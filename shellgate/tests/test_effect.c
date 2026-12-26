@@ -36294,6 +36294,33 @@ static void test_helper_glob_fallback_respects_both_option_windows(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_source_fields(gate, positional, buffer, size, SG_EFFECT_UNKNOWN,
                       rule.id);
+
+  rule.first.helper_path_argument = 2;
+  rule.first.helper_glob_footer_fields = 1;
+  rule.first.minimum_fields = rule.first.maximum_fields = 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char with_footer[] =
+      "delegate_fixture -- archive_fixture header ./*.fixture digest";
+  fields.fields = "11:./a.fixture,";
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+  check_source_fields(gate, with_footer, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate, positional, buffer, size, SG_EFFECT_MATCH, rule.id);
+  rule.first.maximum_fields = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  fields.fields = "11:./a.fixture,11:./b.fixture,";
+  check_source_fields(gate, positional, buffer, size, SG_EFFECT_MATCH, rule.id);
+  check_source_fields(gate, with_footer, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  fields.fields = NULL;
+  fields.pathname_evidence = 0;
+  rule.first.minimum_fields = rule.first.maximum_fields = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, with_footer, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  rule.first.helper_glob_footer_fields = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, with_footer, buffer, size, SG_EFFECT_UNKNOWN,
+                      rule.id);
+  rule.first.helper_glob_footer_fields = SHELL_DEP_MAX_TOKENS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(owner);

@@ -2287,6 +2287,10 @@ static bool valid_clause(const sg_effect_clause_t *c) {
           c->kind != SG_EFFECT_COMMAND_SOURCE_TAIL_NO_GLOB_FALLBACK)) ||
        !c->operand_model || c->operand_model->literal_fallback.length))
     return false;
+  if (c->helper_glob_footer_fields &&
+      (!helper_glob_kind(c->kind) ||
+       c->helper_glob_footer_fields >= SHELL_DEP_MAX_TOKENS))
+    return false;
   if (c->helper_source_positional_tail &&
       (!helper_glob_kind(c->kind) || !c->operand_model ||
        c->operand_model->helper_data_marker.length ||
@@ -9400,7 +9404,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) fact_truth_t
                             const shell_dep_node_t *node,
                             command_subject_index_t *subjects,
                             operand_storage_t *storage, size_t head_index,
-                            bool proved_helper_only) {
+                            bool proved_helper_only, size_t argv_fields) {
   const sg_effect_operand_model_t *model = clause->operand_model;
   shell_netstring_view_t first;
   size_t data_start = 0;
@@ -9410,6 +9414,10 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) fact_truth_t
   if (window != FACT_YES && (window != FACT_NO || !data_start))
     return proved_helper_only ? FACT_UNKNOWN : window;
   data_start += head_index;
+  size_t footer = clause->helper_glob_footer_fields;
+  if (footer > argv_fields - data_start)
+    return FACT_UNKNOWN;
+  size_t data_end = argv_fields - footer;
   setting_test_t source = {.kind = SETTING_SET,
                            .bytes = model->source_spelling};
   setting_test_t fallback = {.kind = SETTING_SET,
@@ -9434,7 +9442,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) fact_truth_t
     if (selected && compare_setting_value(spelling, source) == FACT_YES) {
       /* An explicit source occurrence outside the selected helper tail,
        * or any selected span crossing its boundary, cannot satisfy it. */
-      if (at < data_start)
+      if (at < data_start || next > data_end)
         return FACT_NO;
       seen = true;
       fact_truth_t grade;
@@ -9508,7 +9516,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
                          size_t tail_length, const shell_dep_node_t *node,
                          command_subject_index_t *subjects,
                          operand_storage_t *storage, size_t head_index,
-                         bool proved_helper_only) {
+                         bool proved_helper_only, size_t argv_fields) {
   if (!head->payload_length)
     return proved_helper_only ? FACT_UNKNOWN : FACT_NO;
   fact_truth_t policy =
@@ -9517,7 +9525,8 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
     return proved_helper_only ? FACT_UNKNOWN : policy;
   if (helper_glob_kind(clause->kind))
     return helper_glob_window_test(clause, head, tail_length, node, subjects,
-                                   storage, head_index, proved_helper_only);
+                                   storage, head_index, proved_helper_only,
+                                   argv_fields);
   if (helper_last_setting_kind(clause->kind))
     return setting_satisfies(
         helper_setting_evidence(clause, head, tail_length));
@@ -9775,13 +9784,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
                                 cursor.used - (size_t)(first.record - argv));
     if (proof == FACT_YES && marked_helper) {
       size_t tail = cursor.used - (size_t)(first.record - argv);
-      proof =
-          helper_arguments ? helper_argument_test(clause, &first, error, tail,
-                                                  node, subjects, storage,
-                                                  index, proved_helper_only)
-          : first.payload_length ? match_effect_argv(clause->peer_policy,
-                                                     first.record, tail, error)
-                                 : FACT_NO;
+      proof = helper_arguments
+                  ? helper_argument_test(clause, &first, error, tail, node,
+                                         subjects, storage, index,
+                                         proved_helper_only, cursor.fields)
+              : first.payload_length
+                  ? match_effect_argv(clause->peer_policy, first.record, tail,
+                                      error)
+                  : FACT_NO;
     }
   } else if (shape == FACT_YES &&
              clause->kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX) {
@@ -9821,7 +9831,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
       else if (helper_argument_kind(clause->kind)) {
         proof = helper_argument_test(
             clause, &field, error, tail, node, subjects, storage,
-            operand_slot_for_width(model, cursor.fields), proved_helper_only);
+            operand_slot_for_width(model, cursor.fields), proved_helper_only,
+            cursor.fields);
       } else if (field.payload_length)
         proof =
             match_effect_argv(clause->peer_policy, field.record, tail, error);
@@ -9893,6 +9904,7 @@ static SHELL_NONNULL(1,
     return a->peer_policy == b->peer_policy &&
            a->helper_path_argument == b->helper_path_argument &&
            a->helper_glob_source_word == b->helper_glob_source_word &&
+           a->helper_glob_footer_fields == b->helper_glob_footer_fields &&
            a->helper_source_positional_tail ==
                b->helper_source_positional_tail &&
            a->marked_field_from_end == b->marked_field_from_end &&

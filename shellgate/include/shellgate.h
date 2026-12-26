@@ -1947,6 +1947,10 @@ typedef struct {
    * a positional data suffix at helper_path_argument. No inner delimiter
    * or option scanning is implied. A suffix may start at exact argv end. */
   bool helper_source_positional_tail;
+  /* Helper source-word guards only: reserve this many final logical
+   * helper fields outside the data window. A source contribution must
+   * fit wholly before this footer, without splitting any expansion. */
+  uint8_t helper_glob_footer_fields;
   /* On the same selectors as path_tail_strict, an optional inclusive
    * lexical depth measured from a root that actually contains the target.
    * Zero is unbounded, a root itself has depth zero, and an immediate
