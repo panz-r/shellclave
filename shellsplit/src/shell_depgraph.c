@@ -7438,19 +7438,22 @@ static SHELL_NONNULL(1) void dep_status_record_file_bindings(
 
 /* Copies and moves draw from a compatible binding established by this
  * setup. Closing or moving a descriptor erases both access directions
- * at that slot without closing other aliases. The journal retains identity. */
+ * at that slot without closing other aliases. The journal retains identity.
+ * The persistent exec caller can close a literal slot regardless of its
+ * incoming access or whether a close was already performed. */
 static SHELL_NONNULL(1, 2, 3, 4) dep_setup_bindings_t
     dep_status_file_binding_operation(const char *cmd,
                                       const dep_token_list_t *tokens,
                                       uint32_t *i,
-                                      dep_setup_file_access_t *files) {
+                                      dep_setup_file_access_t *files,
+                                      bool persistent_close) {
   dep_fd_op_t op;
   if (dep_decode_dup_operation(cmd, tokens, i, &op) != DEP_DUP_PARSED ||
       !shell_dep_setup_fd(op.fd))
     return 0;
   dep_setup_bindings_t dest = dep_status_file_binding(op.fd);
   if (op.kind == DEP_FD_OP_CLOSE) {
-    if (!((files->read | files->write) & dest))
+    if (!persistent_close && !((files->read | files->write) & dest))
       return 0;
     files->read &= (dep_setup_bindings_t)~dest;
     files->write &= (dep_setup_bindings_t)~dest;
@@ -7484,15 +7487,18 @@ static SHELL_NONNULL(1, 2, 4, 6) dep_setup_bindings_t
     dep_status_ordered_binding(const char *cmd, const dep_token_list_t *tokens,
                                dep_redirect_t kind, uint32_t *index, bool local,
                                dep_setup_file_access_t *files,
-                               dep_setup_open_counts_t *open_counts) {
+                               dep_setup_open_counts_t *open_counts,
+                               bool persistent_close) {
   dep_setup_bindings_t bindings =
       *index + 1 < tokens->count
           ? dep_status_file_bindings(&tokens->tokens[*index], kind,
                                      &tokens->tokens[*index + 1])
           : 0;
   if (!bindings) {
-    if (kind == DEP_REDIRECT_DUP && local && (files->read || files->write))
-      return dep_status_file_binding_operation(cmd, tokens, index, files);
+    if (kind == DEP_REDIRECT_DUP && local &&
+        (persistent_close || files->read || files->write))
+      return dep_status_file_binding_operation(cmd, tokens, index, files,
+                                               persistent_close);
     return 0;
   }
   if (local)
@@ -7521,7 +7527,7 @@ static SHELL_NONNULL(1, 2, 3, 5) bool dep_status_binding_prefix(
     dep_redirect_t kind = classify_redirect(&tokens->tokens[*next]);
     if (kind != DEP_REDIRECT_NONE) {
       if (!dep_status_ordered_binding(cmd, tokens, kind, next, true, files,
-                                      open_counts))
+                                      open_counts, false))
         return false;
     }
     ++*next;
@@ -25493,7 +25499,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool dep_group_event_setup(
     tokens->tokens[1] = event->target;
     tokens->count = event->target.start ? 2 : 1;
     uint32_t pos = 0;
-    return dep_status_file_binding_operation(cmd, tokens, &pos, files) != 0;
+    return dep_status_file_binding_operation(cmd, tokens, &pos, files, false) !=
+           0;
   }
   case DEP_GROUP_EVENT_HERESTRING:
   case DEP_GROUP_EVENT_HEREDOC: {
@@ -37283,7 +37290,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       if (file_redirections) {
         dep_setup_bindings_t affected = dep_status_ordered_binding(
             cmd, tokens, kind, &t, local_file_bindings, &files,
-            setup_background ? &background_open_counts : NULL);
+            setup_background ? &background_open_counts : NULL,
+            persistent_local_setup);
         file_redirections = affected != 0;
         redirects_fd_zero |= (affected & 1u) != 0;
       }

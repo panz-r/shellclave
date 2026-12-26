@@ -125,7 +125,8 @@ typedef struct {
  * The search does not certify tool identity or external command semantics.
  * A certified literal argument-free exec can keep a descriptor opened,
  * copied, moved or closed within its own ordinary setup. Its invocation
- * returns success only after setup; no incoming copy source is certified
+ * returns success only after setup. A literal close can also target an
+ * incoming or already closed slot, but no incoming copy source is certified
  * by this case.
  * Optional surviving pathname dependencies and same-slot inherited
  * standard boundaries add no control points. The original certified
