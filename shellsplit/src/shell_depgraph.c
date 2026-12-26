@@ -35576,6 +35576,7 @@ typedef struct {
   bool dynamic_cwd_transition;
   bool is_export, command_word_active, readonly_assignment, saw_argv_word;
   bool range_backgrounded, arithmetic_command, conditional_command;
+  bool own_async_atom;
 } dep_command_resume_t;
 
 /* Group-tail redirect events with their per-group and per-file chains. All
@@ -37342,10 +37343,16 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       ++first_inline;
     const bool has_inline_input =
         first_inline < fast->count && execution->owner[first_inline] == si;
+    uint32_t async_event = SHELL_MAX_GROUPS + si;
+    bool own_async_atom =
+        !depth && range->kind == SHELL_COMMAND_SIMPLE &&
+        async->unit[async_event] == async_event + 1u &&
+        async->last[async_event] == async_event && !async->early[async_event] &&
+        (cwd_group < 0 || !group_exec[cwd_group].inherited_background);
     bool setup_background =
         (limits->capture_input_opens || limits->capture_output_opens) &&
         !depth && range_backgrounded && range->kind == SHELL_COMMAND_SIMPLE &&
-        !setup_in_pipeline && !range->group_depth;
+        !setup_in_pipeline && (!range->group_depth || own_async_atom);
     bool file_redirections =
         (setup_foreground || setup_background) && !has_inline_input;
     /* A certified exec can use bindings opened by its own setup, even
@@ -37706,6 +37713,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           &route_workspace->snapshot_sources
                [parse_context.snapshot->prepared_source[cmd_node_idx]];
       command_word_active = command_resume->command_word_active;
+      own_async_atom = command_resume->own_async_atom;
       expandable_arguments = locals->expandable_arguments;
       argument_substitutions = locals->argument_substitutions;
       prefix_expanded = locals->prefix_expanded;
@@ -37860,6 +37868,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         .is_export = is_export,
         .command_word_active = command_word_active,
         .range_backgrounded = range_backgrounded,
+        .own_async_atom = own_async_atom,
         .arithmetic_command = arithmetic_command,
         .conditional_command = conditional_command,
     };
@@ -38756,13 +38765,9 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           &streams->has_bash_candidate);
     }
 
-    uint32_t async_event = SHELL_MAX_GROUPS + si;
     node->cmd.status_async_atom =
-        !depth && node->cmd.kind == SHELL_COMMAND_SIMPLE &&
-        node->cmd.effective_command_known &&
-        async->unit[async_event] == async_event + 1u &&
-        async->last[async_event] == async_event && !async->early[async_event] &&
-        (cwd_group < 0 || !group_exec[cwd_group].inherited_background);
+        own_async_atom && node->cmd.effective_command_known;
+
     /* Status proof is construction metadata, not a reason to rescan graph
      * edges later. Keep ordinary return outcomes distinct from expansion,
      * exit, and command-replacement outcomes that terminate this shell. */
@@ -55385,7 +55390,8 @@ dep_validate_graph(const shell_dep_graph_t *g) {
             n->cmd.status_background_path_reads) &&
            (n->cmd.kind != SHELL_COMMAND_SIMPLE || !n->cmd.backgrounded ||
             !n->cmd.has_redirections || n->cmd.status_file_redirections ||
-            n->cmd.group_depth || n->execution_ordinal)))
+            (n->cmd.group_depth && !n->cmd.status_async_atom) ||
+            n->execution_ordinal)))
         dep_validation_error(&r, "CMD node %u: inconsistent background setup",
                              i);
       if (n->cmd.status_redirect_only &&

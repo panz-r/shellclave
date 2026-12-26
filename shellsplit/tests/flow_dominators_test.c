@@ -7839,6 +7839,55 @@ static void parent_async_launch_continuation(void) {
   shell_flow_forward_index(&graph, launches_by_arm[1], &reached);
   CHECK(!shell_flow_point_contains(&reached, launches_by_arm[0]));
 
+  const char redirected[] =
+      "if probe; then first <input >target & else second >>target & fi";
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_input_opens = limits.capture_output_opens = true;
+  CHECK(shellsplit_test_dep_graph_parse(redirected, sizeof redirected - 1u,
+                                        "/project", &limits,
+                                        &dep) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&dep).valid);
+  CHECK(shell_flow_parent_graph_build(&dep, &graph));
+  shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+  CHECK(!shell_flow_parent_may_launch_pair(&graph, &reached));
+  found = 0;
+  for (uint16_t i = 0; i < graph.point_count; ++i) {
+    const shell_flow_point_t *point = &graph.points[i];
+    CHECK(point->kind != SHELL_FLOW_FILE_SETUP);
+    if (point->kind == SHELL_FLOW_ASYNC_LAUNCH) {
+      ++found;
+      CHECK(dep.nodes[point->owner].cmd.status_background_path_opens == 2);
+    }
+  }
+  CHECK(found == 2);
+
+  /* A nested expansion can suspend the construction before the command
+   * role is finalized. Its parent async unit is still the original one. */
+  static const struct {
+    const char *source;
+    bool atom;
+  } resumed[] = {
+      {"worker \"$(printf x)\" & proceed", true},
+      {"prefix=\"$(printf x)\" worker & proceed", true},
+      {"worker \"$(printf x)\" | another & proceed", false},
+  };
+  for (size_t j = 0; j < sizeof resumed / sizeof *resumed; ++j) {
+    const char *text = resumed[j].source;
+    CHECK(shellsplit_test_dep_graph_parse(text, strlen(text), "/project", NULL,
+                                          &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    unsigned named = 0;
+    for (uint32_t owner = 0; owner < dep.node_count; ++owner) {
+      const shell_dep_node_t *node = &dep.nodes[owner];
+      if (node->type != SHELL_NODE_CMD || !node->cmd.token_count ||
+          node->cmd.token_lens[0] != 6 ||
+          memcmp(node->cmd.tokens[0], "worker", 6))
+        continue;
+      CHECK(node->cmd.status_async_atom == resumed[j].atom);
+      ++named;
+    }
+    CHECK(named == 1);
+  }
   const char *unsupported[] = {"first && second & next",
                                "first || second &",
                                "first | second &",

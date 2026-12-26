@@ -29893,6 +29893,7 @@ static void test_background_path_access_separates_readers_and_writers(void) {
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *commands = command_policy("worker_fixture");
   add_command_pattern(commands, "other_fixture");
+  add_command_pattern(commands, "probe");
   st_policy_t *worker = command_policy("worker_fixture");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   sg_effect_rule_t rule = {
@@ -29904,6 +29905,18 @@ static void test_background_path_access_separates_readers_and_writers(void) {
   shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
   limits.capture_input_opens = true;
   limits.capture_output_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  rule.background_use_parent_routes = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "if probe; then worker_fixture >report & "
+                    "else worker_fixture <report & fi",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then worker_fixture >report & "
+                    "else worker_fixture <other & fi; worker_fixture <report &",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.background_use_parent_routes = false;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate, "worker_fixture <in & worker_fixture <./in &",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);

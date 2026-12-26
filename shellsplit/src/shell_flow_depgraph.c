@@ -44,7 +44,9 @@ static SHELL_NONNULL(1) bool control_async_atom(const shell_dep_node_t *node) {
   return cmd->status_async_atom && cmd->token_count &&
          cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
          cmd->pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
-         !cmd->has_redirections && !cmd->pipeline_negated;
+         (!cmd->has_redirections || cmd->status_background_path_reads ||
+          cmd->status_background_path_opens) &&
+         !cmd->pipeline_negated;
 }
 
 static SHELL_NONNULL(1, 2,
@@ -609,6 +611,21 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
         !e->flags && e->source_fd == 0 && e->target_fd == SHELL_DEP_FD_NONE &&
         to->type == SHELL_NODE_FD && to->fd.number == 0)
       continue;
+    /* The complete child redirection census admits these literal
+     * observations without installing any setup on the parent. */
+    if (e->dir == SHELL_DIR_FORWARD &&
+        !(e->flags & ~SHELL_DEP_EDGE_FLAG_FD_OPEN_APPEND)) {
+      bool open = e->type == SHELL_EDGE_FD_OPEN;
+      if ((open || e->type == SHELL_EDGE_READ) &&
+          model->stages[e->to].kind == CONTROL_ASYNC_LAUNCH &&
+          e->target_fd <= 2u && shell_flow_literal_test_document(from))
+        continue;
+      if ((open || e->type == SHELL_EDGE_WRITE ||
+           e->type == SHELL_EDGE_APPEND) &&
+          model->stages[e->from].kind == CONTROL_ASYNC_LAUNCH &&
+          e->source_fd <= 2u && shell_flow_literal_test_document(to))
+        continue;
+    }
     if (e->type == SHELL_EDGE_ARG || control_inherited_io(e, from, to) ||
         control_file_io(e, from, to) ||
         control_retained_binding(g, e, from, to))
