@@ -1878,8 +1878,10 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
   if ((model->setting_marker_values.data ||
        model->setting_marker_values.length) &&
       c->kind != SG_EFFECT_COMMAND_HELPER_LAST_OPTION_IN_SET &&
+      c->kind != SG_EFFECT_COMMAND_HELPER_LAST_OPTION_DECIMAL_RANGE &&
       ((c->kind != SG_EFFECT_COMMAND_LAST_OPTION_IN_SET &&
-        c->kind != SG_EFFECT_COMMAND_LAST_SHORT_OPTION_IN_SET) ||
+        c->kind != SG_EFFECT_COMMAND_LAST_SHORT_OPTION_IN_SET &&
+        c->kind != SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE) ||
        !valid_setting_marker_values(c)))
     return false;
   if (model->data_window_offset) {
@@ -2233,7 +2235,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
           valid_window_value_options(values, option) &&
           valid_window_value_options(values, alias) &&
           valid_window_value_options(values, stop) &&
-          (last_decimal || valid_setting_marker_values(&setting)) &&
+          valid_setting_marker_values(&setting) &&
           valid_setting_fallback_markers(&setting) &&
           valid_setting_state_markers(&setting, inner.setting_opaque_markers,
                                       inner.setting_fallback_markers) &&

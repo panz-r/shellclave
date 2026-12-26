@@ -29041,6 +29041,36 @@ static void test_helper_declared_last_option(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "guard_fixture -- publish_fixture -t50 -- -t61",
         SG_EFFECT_NO_MATCH, 0, 0);
+  model.decimal_units =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("1:s,1:1,1:m,2:60,");
+  model.decimal_unbounded_values =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("4:none,");
+  model.setting_marker_values = (sg_effect_operand_bytes_t)OPERAND_TEXT(
+      "6:--fast,3:20s,2:-F,2:1m,2:-U,4:none,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "guard_fixture -- publish_fixture --deadline=2m --fast",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "guard_fixture -- publish_fixture --fast --deadline=2m",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "guard_fixture -- publish_fixture -UF", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "guard_fixture -- publish_fixture -FU", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "guard_fixture -- publish_fixture --deadline=2m -L --fast",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "guard_fixture -- publish_fixture --deadline=2m -- --fast",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "guard_fixture -- publish_fixture -U", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "guard_fixture -- publish_fixture --label --fast",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  model.setting_marker_values =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("2:-L,3:20s,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  model.setting_marker_values =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("2:-t,3:20s,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(owner);
   st_policy_free(helper);
@@ -32516,6 +32546,16 @@ static void test_declared_deadline_operand(void) {
   CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
   check(gate, "TIMEOUT=30 deadline_fixture build", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, 4893);
+  model.setting_marker_values =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("6:--fast,2:20,6:--slow,2:45,");
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check(gate, "TIMEOUT=99 deadline_fixture --fast build", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "TIMEOUT=4 deadline_fixture --slow build", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4892);
+  check(gate, "TIMEOUT=4 deadline_fixture --seconds --fast build",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4892);
+  model.setting_marker_values = (sg_effect_operand_bytes_t){0};
   rules[0].second.kind = SG_EFFECT_COMMAND_ENV_PRECEDENCE_DEFAULT;
   rules[0].second.environment_precedence = "TIMEOUT:MAX_WAIT=9";
   rules[0].second.environment_precedence_length =
