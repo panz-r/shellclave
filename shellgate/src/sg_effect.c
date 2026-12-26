@@ -3290,7 +3290,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     if (r->first.kind != SG_EFFECT_COMMAND_EDITOR_OPTION_STATE ||
         (r->action != SG_EFFECT_REQUIRE && r->action != SG_EFFECT_DENY_IF) ||
         (!unary_effect_rule(r) &&
-         !(r->second.kind == SG_EFFECT_COMMAND_ARGV_TAIL &&
+         !(helper_launch_subject_kind(r->second.kind) &&
            valid_helper_launch_scope(r))) ||
         r->invalidator)
       return false;
@@ -22781,7 +22781,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9) sg_error_t
   unsigned passing =
       shell_editor_matching_configurations(clause->editor_option_required);
   bool proof_only = step->rule.action == SG_EFFECT_DENY_IF;
-  bool helper_scope = step->rule.second.kind == SG_EFFECT_COMMAND_ARGV_TAIL;
+  bool helper_scope = helper_launch_subject_kind(step->rule.second.kind);
   uint32_t next = 0;
   for (;;) {
     uint32_t owner =
@@ -22812,7 +22812,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9) sg_error_t
       return error;
     if (subject != FACT_NO && helper_scope) {
       operand_storage_t operands;
-      fact_truth_t scope = memoized_declared_helper_scope(
+      fact_truth_t scope = memoized_helper_launch_subject(
           forms, &step->rule.second, node, owner, &operands, &error, subjects);
       if (error != SG_OK)
         return error;

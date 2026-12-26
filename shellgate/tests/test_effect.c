@@ -11223,7 +11223,41 @@ static void test_selected_wrapper_launch_editor_state(void) {
   rule.join = SG_EFFECT_JOIN_OWNER;
   rule.second.owner_policy = helper;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  st_policy_t *file_helper = command_policy("publish_fixture *");
+  sg_effect_operand_model_t file_model = model;
+  file_model.window_value_options = (sg_effect_operand_bytes_t){0};
+  file_model.helper_window_marker =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("--");
+  rule.second = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_IS_FILE,
+      .owner_policy = owner,
+      .peer_policy = file_helper,
+      .operand_model = &file_model,
+      .helper_path_argument = 1u,
+      .helper_binding_descriptor = 2,
+      .helper_binding_output_modes = SHELL_DEP_LAUNCH_WRITE_APPEND,
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_output_files = limits.capture_output_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "shopt -u histverify; delegate_fixture -- publish_fixture "
+                    "/project/log 2>>log",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "shopt -u histverify; delegate_fixture -- publish_fixture "
+                    "/project/log 2>>log 2>log",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "shopt -s histverify; delegate_fixture -- publish_fixture "
+                    "/project/log 2>>log",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "shopt -u histverify; (shopt -s histverify); "
+                    "delegate_fixture -- publish_fixture /project/log 2>>log",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
+  st_policy_free(file_helper);
   st_policy_free(helper);
   st_policy_free(owner);
 }
