@@ -2782,6 +2782,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   }
   if (r->pipeline_completion_phase &&
       ((!pipeline_completion_action(r->action) &&
+        !pipeline_member_pair_action(r->action) &&
         r->second.kind != SG_EFFECT_COMMAND_PIPELINE_COMPLETION) ||
        (unsigned)r->pipeline_completion_phase >
            SG_EFFECT_PIPELINE_AFTER_RAW_RETURN))
@@ -2930,7 +2931,14 @@ static bool valid_rule(const sg_effect_rule_t *r) {
             r->first.kind == SG_EFFECT_PATHNAME_OPEN_BUDGET_IN_CWD_TREE) &&
            !r->first.owner_policy && unary_effect_rule(r);
   if (pipeline_member_pair_action(r->action))
-    return !r->join && !r->invalidator && pipeline_member_selector(&r->first) &&
+    return !r->join && !r->invalidator &&
+           (r->pipeline_completion_phase ==
+                SG_EFFECT_PIPELINE_ANY_NORMAL_COMPLETION ||
+            r->pipeline_completion_phase ==
+                SG_EFFECT_PIPELINE_AFTER_RAW_FAILURE ||
+            r->pipeline_completion_phase ==
+                SG_EFFECT_PIPELINE_AFTER_SETUP_FAILURE) &&
+           pipeline_member_selector(&r->first) &&
            pipeline_member_selector(&r->second) && valid_clause(&r->second);
   if (prior_pipeline_role_kind(r->second.kind))
     return prior_return_action(r->action) && !r->invalidator && !r->join &&
@@ -19249,6 +19257,8 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t
                               uint32_t *visits, sg_effect_result_t *best,
                               int *rank) {
   bool proof_only = step->pipeline_query & SG_PIPE_PROVED;
+  bool setup = step->rule.pipeline_completion_phase ==
+               SG_EFFECT_PIPELINE_AFTER_SETUP_FAILURE;
   pipeline_member_witness_t suffix;
   memset(&suffix, SHELL_FLOW_NO_OWNER, sizeof suffix);
   uint8_t current_head = SHELL_FLOW_NO_OWNER;
@@ -19269,8 +19279,11 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t
         current_head = head;
       }
     }
-    uint8_t failed =
-        members ? members->member[i].raw_failure : SHELL_STATUS_EITHER;
+    uint8_t failed = members ? setup ? members->member[i].setup_failure
+                                     : members->member[i].raw_failure
+                     : setup && !node->cmd.has_redirections
+                         ? 0
+                         : SHELL_STATUS_EITHER;
     if (failed && suffix.possible[failed] != SHELL_FLOW_NO_OWNER) {
       fact_truth_t first =
           pipeline_member_subject(node, &step->rule.first, subjects, &error);

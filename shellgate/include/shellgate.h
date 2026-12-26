@@ -2616,10 +2616,13 @@ typedef enum {
    * a raw failure of the first must not coexist with a raw success of
    * the second. "First" and "second" are source order, not scheduling.
    * Each clause is COMMAND (with its own owner policy) or a passive
-   * conditional/arithmetic body selector. A setup failure is not a raw
-   * return. Match only joint outcomes compatible with normal pipeline
-   * completion, not a later recovery or a different pipeline. A
-   * possible-only pair or uncertified membership is UNKNOWN. */
+   * conditional/arithmetic body selector. Default or AFTER_RAW_FAILURE
+   * conditions on the first member's raw failure; AFTER_SETUP_FAILURE
+   * instead requires failed setup before that body or command. The
+   * second member always selects raw success. Match only joint outcomes
+   * compatible with normal pipeline completion, not a later recovery or
+   * a different pipeline. A possible-only pair or uncertified membership
+   * is UNKNOWN. */
   SG_EFFECT_REQUIRE_PIPE_MEMBER_FAILURE_STATUS,
   /* Restrict only when the second member's successful raw result is
    * established on the modeled completions of the first's raw failure. */
