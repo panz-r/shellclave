@@ -1447,6 +1447,14 @@ static SHELL_NONNULL(1) bool valid_setting_stop(const sg_effect_clause_t *c) {
   const sg_effect_operand_model_t *model = c->operand_model;
   sg_effect_operand_bytes_t stop = model->setting_stop_marker;
   sg_effect_operand_bytes_t option = model->operand_prefix;
+  const sg_effect_operand_bytes_t terminator = {"--", 2};
+  if (model->window_stop_at_double_dash &&
+      (c->kind == SG_EFFECT_COMMAND_LAST_MARKER_IS ||
+       c->kind == SG_EFFECT_COMMAND_MARKER_ABSENT) &&
+      (equal_operand_bytes(option, terminator) ||
+       (c->kind == SG_EFFECT_COMMAND_LAST_MARKER_IS &&
+        equal_operand_bytes(model->rejecting_marker, terminator))))
+    return false;
   if (!stop.length)
     return true;
   sg_effect_operand_bytes_t alias = mixed_named_option_kind(c->kind)
@@ -1854,10 +1862,12 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
       c->kind == SG_EFFECT_COMMAND_LAST_OPTION_IN_SET ||
       c->kind == SG_EFFECT_COMMAND_LAST_SHORT_OPTION_IN_SET ||
       c->kind == SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE;
+  bool direct_marker_window = c->kind == SG_EFFECT_COMMAND_LAST_MARKER_IS ||
+                              c->kind == SG_EFFECT_COMMAND_MARKER_ABSENT;
   if (((model->window_positional_data &&
         (!direct_data_window || !model->setting_stop_at_operand)) ||
        (model->window_stop_at_double_dash && !direct_data_window &&
-        !named_setting_window &&
+        !named_setting_window && !direct_marker_window &&
         !((c->kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
            c->kind == SG_EFFECT_COMMAND_HELPER_KEY) &&
           c->argument_marker_length) &&
@@ -1959,8 +1969,6 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
         option.length <= 2u || memcmp(option.data, "--", 2) || alias.length)
       return false;
   }
-  bool direct_marker_window = c->kind == SG_EFFECT_COMMAND_LAST_MARKER_IS ||
-                              c->kind == SG_EFFECT_COMMAND_MARKER_ABSENT;
   if (((model->window_short_option_clusters && !named_setting_window &&
         !direct_marker_window) ||
        (model->setting_stop_at_operand && !named_setting_window &&
@@ -2024,9 +2032,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
       c->kind != SG_EFFECT_COMMAND_HELPER_KEY)
     return false;
   if (model->helper_data_stop_at_double_dash &&
-      c->kind != SG_EFFECT_COMMAND_HELPER_LAST_OPTION_IN_SET &&
-      c->kind != SG_EFFECT_COMMAND_HELPER_LAST_OPTION_DECIMAL_RANGE &&
-      (!model->helper_data_marker.length || helper_last_setting_kind(c->kind)))
+      !helper_last_setting_kind(c->kind) && !model->helper_data_marker.length)
     return false;
   if (model->helper_data_positional &&
       ((c->kind != SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL &&
@@ -2211,6 +2217,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
           valid_window_value_options(values, accept) &&
           valid_window_value_options(values, reject) &&
           valid_window_value_options(values, stop) &&
+          valid_setting_stop(&setting) &&
           valid_setting_fallback_markers(&setting) &&
           valid_setting_state_markers(&setting, inner.setting_opaque_markers,
                                       inner.setting_fallback_markers) &&

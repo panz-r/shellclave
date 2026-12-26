@@ -1253,12 +1253,13 @@ typedef enum {
   SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PROTECTED_PARAMETER,
   /* Unary REQUIRE: the last selected marker in the admitted helper argv
    * must be helper_accepting_marker rather than helper_rejecting_marker.
-   * helper_data_marker optionally ends the scan; helper_data_value_options
-   * declares unrelated options whose values are not settings. Declared
-   * helper short clusters admit single-letter markers before a value-taking
-   * member. With a setting-with-environment fallback, setting_value names the
-   * required logical environment bytes when neither marker was selected.
-   * Otherwise omission does not prove a default. */
+   * helper_data_marker optionally ends the scan;
+   * helper_data_stop_at_double_dash can independently end it at an unconsumed
+   * "--". helper_data_value_options declares unrelated options whose values are
+   * not settings. Declared helper short clusters admit single-letter markers
+   * before a value-taking member. With a setting-with-environment fallback,
+   * setting_value names the required logical environment bytes when neither
+   * marker was selected. Otherwise omission does not prove a default. */
   SG_EFFECT_COMMAND_HELPER_LAST_MARKER_IS,
   /* Unary REQUIRE: the last explicit named option in the admitted helper
    * must have a value from setting_value's netstring set. Configure
@@ -1791,7 +1792,7 @@ typedef struct {
    * positional field. Requires helper_data_stop_at_operand. It never changes
    * wrapper selection or a separately fixed helper root. */
   bool helper_data_positional;
-  /* Stop at an independent "--" in the helper's data window or named setting
+  /* Stop at an independent "--" in the helper's data window or last-setting
    * scan only, without changing wrapper marker selection. A helper_data_marker
    * of "--" still starts the requested tail unless a value-taking option
    * consumes it. */
@@ -1856,10 +1857,10 @@ typedef struct {
    * an option never start the data tail. An explicit delimiter still starts
    * after itself. Use only for an admitted nonpermuting form. */
   bool window_positional_data;
-  /* In a declared direct or wrapper marker window or a named setting scan,
-   * independent "--" closes the window even with another stop marker.
-   * If "--" is the desired marker, it still selects the following tail.
-   * A separate option value equal to "--" is never the terminator. */
+  /* In a declared direct or wrapper marker window or a direct last-setting
+   * scan, an independent "--" closes the window even with another stop
+   * marker. An operand-tail marker of "--" still selects the following
+   * tail. A separate option value equal to "--" is never the terminator. */
   bool window_stop_at_double_dash;
   /* Optional netstring set of exact nonempty values that a declared
    * decimal operand/setting interprets as unbounded. For example, a

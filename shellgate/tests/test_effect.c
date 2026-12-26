@@ -29163,7 +29163,31 @@ static void test_helper_declared_last_marker(void) {
         SG_VERDICT_DENY, rule.id);
   check(gate, "guard_fixture -- fetch_fixture -v -- -n", SG_EFFECT_NO_MATCH, 0,
         0);
+  /* A policy may stop at either the helper's payload marker or its
+   * declared hard terminator. Consumed occurrences stay option values. */
+  model.helper_data_marker =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("--payload");
+  model.helper_data_stop_at_double_dash = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "guard_fixture -- fetch_fixture -v --payload -n",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "guard_fixture -- fetch_fixture -v -- -n", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "guard_fixture -- fetch_fixture -v -L -- -n", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "guard_fixture -- fetch_fixture -v -L --payload -n",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "guard_fixture -- fetch_fixture -- -v", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  model.helper_data_marker = (sg_effect_operand_bytes_t){0};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "guard_fixture -- fetch_fixture -v -- -n", SG_EFFECT_NO_MATCH, 0,
+        0);
   model.helper_rejecting_marker = (sg_effect_operand_bytes_t)OPERAND_TEXT("-L");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  model.helper_data_short_option_clusters = false;
+  model.helper_accepting_marker = (sg_effect_operand_bytes_t)OPERAND_TEXT("--");
+  model.helper_rejecting_marker = (sg_effect_operand_bytes_t)OPERAND_TEXT("-n");
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(owner);
@@ -32972,6 +32996,9 @@ static void test_declared_last_verification_marker(void) {
   add_command_pattern(shape, "marker_fixture peer -xL --no-verify");
   add_command_pattern(shape, "marker_fixture peer -xL --no-verify --verify");
   add_command_pattern(shape, "marker_fixture peer -xL");
+  add_command_pattern(shape, "marker_fixture peer --verify -- --no-verify");
+  add_command_pattern(shape, "marker_fixture peer -- --no-verify");
+  add_command_pattern(shape, "marker_fixture peer --no-verify -- --verify");
   CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
   sg_effect_operand_model_t model = {
       .shape_policy = shape,
@@ -32998,6 +33025,19 @@ static void test_declared_last_verification_marker(void) {
   check(gate, "marker_fixture peer -- --verify", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 4916);
   check(gate, "marker_fixture peer", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4916);
+  model.window_stop_at_double_dash = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "marker_fixture peer --verify -- --no-verify", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "marker_fixture peer --no-verify -- --verify", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "marker_fixture peer -- --no-verify", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  model.rejecting_marker = (sg_effect_operand_bytes_t)OPERAND_TEXT("--");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  model.rejecting_marker =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("--no-verify");
+  model.window_stop_at_double_dash = false;
   rule.action = SG_EFFECT_REQUIRE_SETTING_WITH_ENV_FALLBACK;
   rule.first.setting_value = "on";
   rule.first.setting_value_length = 2;
