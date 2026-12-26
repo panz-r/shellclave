@@ -11264,6 +11264,30 @@ static void test_umask_allowed_permission_bits(void) {
                     "if probe; then umask 000; else umask 077; fi; "
                     "umask 007; create >shared",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_UMASK,
+      .required_umask = 0001,
+      .forbidden_umask = 0010,
+      .owner_policy = creator,
+      .umask_cover_violations = true,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  /* The three exact masks widen. A later symbolic assignment overwrites
+   * every uncertain bit but other-execute; copying other to group
+   * correlates those two execute bits on the new finite cover. */
+  static const char correlated[] =
+      "if probe; then umask 000; elif probe; then umask 011; "
+      "else umask 001; fi; umask u=rwx,g=rwx,o+rw; umask g=o; create";
+  check(gate, correlated, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.umask_cover_violations = false;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, correlated, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.umask_cover_violations = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "if probe; then umask 000; elif probe; then umask 011; "
+        "else umask 001; fi; umask u=rwx,g=rwx,o+rw; umask g+x; create",
+        SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(creator);
   st_policy_free(commands);

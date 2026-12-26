@@ -1765,8 +1765,21 @@ static inline SHELL_NONNULL(1, 2) uint32_t
                            const shell_flow_point_t *point, uint32_t before,
                            uint32_t after_bits) {
   uint32_t exact = umask_cover_exact(after_bits);
-  if (exact != UMASK_COVER_UNKNOWN || before == UMASK_COVER_UNKNOWN)
+  if (exact != UMASK_COVER_UNKNOWN)
     return exact;
+  if (before == UMASK_COVER_UNKNOWN) {
+    uint32_t set = after_bits & SHELL_DEP_UMASK_BITS;
+    uint32_t clear =
+        (after_bits >> SHELL_DEP_UMASK_CLEAR_SHIFT) & SHELL_DEP_UMASK_BITS;
+    uint32_t unknown = SHELL_DEP_UMASK_BITS ^ (set | clear);
+    /* A transfer can discard every ambiguous bit but one after a widened
+     * join. Enumerate the resulting two-mask superset, not the old paths.
+     * Later copies must transform these masks together: two copies of the
+     * remaining bit are correlated, not independent unknowns. */
+    return unknown && !(unknown & (unknown - 1u))
+               ? umask_cover_insert(set + 1u, (set | unknown) + 1u)
+               : UMASK_COVER_UNKNOWN;
+  }
   uint32_t first = before & UMASK_COVER_SLOT;
   uint32_t second = before >> UMASK_COVER_SHIFT;
   if (!first)

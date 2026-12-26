@@ -924,7 +924,9 @@ typedef struct {
 /* Optional exact covers use the same flow state and transfer function as
  * the projected bit guarantees. Materialize setup covers only when setup
  * facts are requested. More than two values or any opaque alternative
- * discards the cover and leaves the ordinary per-bit proof. */
+ * discards the cover and leaves the ordinary per-bit proof. A later
+ * transfer can reconstruct a two-value cover when only one bit remains
+ * unknown, without reopening the earlier branch history. */
 void shell_flow_umask_index_build_covered(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
     const shell_flow_command_index_t *commands,
