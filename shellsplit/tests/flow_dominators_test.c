@@ -6226,7 +6226,11 @@ static void retained_history_editor_writes(void) {
       {"shopt -su histverify; shopt -u -- histreedit",
        {0, SHELL_EDITOR_HISTORY_REEDIT << SHELL_EDITOR_DISABLE_SHIFT},
        2},
-      {"shopt -s histverify | [[ a == a ]]", {0}, 1},
+      {"shopt -s histverify | [[ a == a ]]", {SHELL_EDITOR_HISTORY_VERIFY}, 1},
+      {"[[ a == a ]] | shopt -u histverify histreedit",
+       {SHELL_EDITOR_OPTION_ALL << SHELL_EDITOR_DISABLE_SHIFT},
+       1},
+      {"shopt -s histverify | true", {0, 0}, 2},
   };
   static shell_dep_graph_t graph;
   for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {

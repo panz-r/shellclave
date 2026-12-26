@@ -10373,6 +10373,34 @@ static void test_editor_option_policy_selects_isolated_children(void) {
   sg_gate_free(gate);
 }
 
+static void test_editor_option_policy_selects_pipeline_child_only(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  sg_effect_rule_t rules[2] = {{
+      .id = 61215,
+      .action = SG_EFFECT_DENY_IF,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_EDITOR_OPTION_WRITE,
+                .editor_option_writes = SHELL_EDITOR_HISTORY_VERIFY},
+  }};
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check(gate, "shopt -s histverify | [[ a == a ]]", SG_EFFECT_NO_MATCH, 0, 0);
+  rules[1] = rules[0];
+  rules[1].id++;
+  rules[1].first.editor_option_scope = SG_EFFECT_EDITOR_SCOPE_CHILD;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  check(gate, "shopt -s histverify | [[ a == a ]]", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rules[1].id);
+  check(gate, "shopt -s unknown_option histverify | [[ a == a ]]",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[1].id);
+  check(gate, "shopt -s histverify | true", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "! [[ a == a ]] | shopt -s histverify", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rules[1].id);
+  sg_gate_free(gate);
+}
+
 static void test_umask_policy(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_suggestions(gate, false) == SG_OK);
@@ -38535,6 +38563,7 @@ int main(void) {
   test_umask_policy();
   test_history_editor_option_write_policy();
   test_editor_option_policy_selects_isolated_children();
+  test_editor_option_policy_selects_pipeline_child_only();
   test_proved_launch_umask();
   test_enforced_entry_umask();
   test_umask_allowed_permission_bits();

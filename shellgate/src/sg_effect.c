@@ -19709,7 +19709,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
         !shell_flow_owner_contains(&writes->failure, (uint8_t)i))
       continue;
     const shell_dep_node_t *node = &graph->nodes[i];
-    bool child = (node->cmd.group_kinds & SHELL_GROUP_SUBSHELL) != 0;
+    bool child = node->cmd.status_pipeline ||
+                 (node->cmd.group_kinds & SHELL_GROUP_SUBSHELL);
     if (!(node->cmd.status_editor_options & clause->editor_option_writes) ||
         (clause->editor_option_scope != SG_EFFECT_EDITOR_SCOPE_ALL &&
          child !=

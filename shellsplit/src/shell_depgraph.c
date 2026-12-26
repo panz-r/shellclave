@@ -16680,7 +16680,41 @@ enum {
   DEP_PIPE_FILE_POLARITY_BIAS = SHELL_DEP_TEST_FILE_ALL_FALSE,
   DEP_PIPE_CANDIDATE_BITS = 3,
   DEP_PIPE_CANDIDATE_MASK = (1u << DEP_PIPE_CANDIDATE_BITS) - 1u,
+  /* File-test orientation and editor writes are mutually exclusive.
+   * Keep the existing per-range byte: reserve unused orientations for
+   * three nonempty enable masks and three nonempty disable masks. */
+  DEP_PIPE_EDITOR_BASE = 2u * DEP_PIPE_FILE_POLARITY_BIAS + 1u,
 };
+
+_Static_assert(DEP_PIPE_EDITOR_BASE + 2u * SHELL_EDITOR_OPTION_ALL - 1u <=
+                   (UINT8_MAX >> DEP_PIPE_CANDIDATE_BITS),
+               "pipeline candidate payload fits");
+
+static unsigned dep_pipeline_builtin_payload(int8_t polarity, uint8_t editor) {
+  if (!editor)
+    return polarity + DEP_PIPE_FILE_POLARITY_BIAS;
+  unsigned enabled = editor & SHELL_EDITOR_OPTION_ALL;
+  return DEP_PIPE_EDITOR_BASE +
+         (enabled ? enabled
+                  : SHELL_EDITOR_OPTION_ALL +
+                        ((unsigned)editor >> SHELL_EDITOR_DISABLE_SHIFT)) -
+         1u;
+}
+
+static SHELL_NONNULL(1) void dep_pipeline_publish_builtin_payload(
+    shell_dep_cmd_t *cmd, uint8_t candidate) {
+  cmd->status_builtin_return = candidate & DEP_PIPE_CANDIDATE_MASK;
+  unsigned payload = candidate >> DEP_PIPE_CANDIDATE_BITS;
+  if (payload < DEP_PIPE_EDITOR_BASE)
+    cmd->status_file_test_polarity = (int)payload - DEP_PIPE_FILE_POLARITY_BIAS;
+  else {
+    unsigned code = payload - DEP_PIPE_EDITOR_BASE + 1u;
+    cmd->status_editor_options = code <= SHELL_EDITOR_OPTION_ALL
+                                     ? code
+                                     : (code - SHELL_EDITOR_OPTION_ALL)
+                                           << SHELL_EDITOR_DISABLE_SHIFT;
+  }
+}
 
 /* A synchronous run belongs to one source scope. A failed stage recipe
  * blocks the whole run rather than turning a later suffix into a proof. */
@@ -16757,11 +16791,7 @@ static SHELL_NONNULL(1, 2, 3) void dep_status_pipeline_event(
   dep_publish_pipeline_status(graph, run->owners, run->count, status);
   if (run->invoked_candidate) {
     shell_dep_cmd_t *invoked = &graph->nodes[run->invoked_owner].cmd;
-    invoked->status_builtin_return =
-        run->invoked_candidate & DEP_PIPE_CANDIDATE_MASK;
-    invoked->status_file_test_polarity =
-        (run->invoked_candidate >> DEP_PIPE_CANDIDATE_BITS) -
-        DEP_PIPE_FILE_POLARITY_BIAS;
+    dep_pipeline_publish_builtin_payload(invoked, run->invoked_candidate);
   }
 }
 
@@ -38563,11 +38593,11 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
             if (in_pipeline) {
               /* This candidate remains private until the complete pipeline
                * is admitted. Share the existing bounded per-range slot. */
-              unsigned orientation =
-                  command_resume->builtin_file_test_polarity +
-                  DEP_PIPE_FILE_POLARITY_BIAS;
+              unsigned payload = dep_pipeline_builtin_payload(
+                  command_resume->builtin_file_test_polarity,
+                  command_resume->editor_transfer);
               locals->range_pipeline_candidate[si] =
-                  certificate | (orientation << DEP_PIPE_CANDIDATE_BITS);
+                  certificate | (payload << DEP_PIPE_CANDIDATE_BITS);
             } else {
               node->cmd.status_builtin_return = certificate;
               node->cmd.status_editor_options = command_resume->editor_transfer;
@@ -47709,7 +47739,8 @@ static SHELL_NONNULL(1, 2) bool dep_validation_builtin_return(
   if (!target.start || !target.len)
     return false;
   if (cmd->status_editor_options &&
-      (cmd->status_pipeline || !dep_token_static_equals(&target, "shopt")))
+      (cmd->status_pipeline == SHELL_DEP_PIPE_STATUS_UNSUPPORTED ||
+       !dep_token_static_equals(&target, "shopt")))
     return false;
   if (dep_persistent_exec_return(cmd))
     return !cmd->status_file_test_polarity &&
