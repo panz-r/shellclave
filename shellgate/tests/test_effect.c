@@ -10471,6 +10471,12 @@ static void test_editor_option_state_at_selected_launch(void) {
         SG_VERDICT_DENY, rule.id);
   check(gate, "shopt -q histverify histreedit || publish", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, rule.id);
+  check(gate, "shopt -s histreedit; shopt -q histverify histreedit || publish",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "shopt -s histreedit; shopt -q histverify histreedit && publish",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "shopt -q histverify missing_flag || publish", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
   check(gate, "(shopt -q histverify && publish); publish", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, rule.id);
   check(gate, "shopt -s histverify; publish", SG_EFFECT_NO_MATCH, 0, 0);
@@ -10496,6 +10502,8 @@ static void test_editor_option_state_at_selected_launch(void) {
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   rule.first.editor_option_required = SHELL_EDITOR_OPTION_ALL;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "shopt -q histverify histreedit || publish", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
   check(gate,
         "if probe; then shopt -s histverify; shopt -u histreedit; else "
         "shopt -u histverify; shopt -s histreedit; fi; publish",

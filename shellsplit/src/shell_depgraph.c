@@ -13164,7 +13164,7 @@ static SHELL_NONNULL(1) uint8_t
                            uint8_t *editor_transfer) {
   bool options = true;
   uint8_t editor_writes = 0, editor_query = 0;
-  bool saw_operand = false;
+  bool editor_predicate = true;
   if (editor_transfer)
     *editor_transfer = 0;
   unsigned flags = 0;
@@ -13209,9 +13209,8 @@ static SHELL_NONNULL(1) uint8_t
       any_failing |= fact.option_state == SHELL_BASH_OPTION_INVALID ||
                      fact.option_state == SHELL_BASH_OPTION_OFF;
       any_unknown |= fact.option_state == SHELL_BASH_OPTION_UNKNOWN;
-      editor_query =
-          !saw_operand && flags == SHELL_SHOPT_QUIET ? fact.editor_option : 0;
-      saw_operand = true;
+      editor_predicate &= flags == SHELL_SHOPT_QUIET && fact.editor_option;
+      editor_query |= fact.editor_option;
     }
   }
   /* A named mutation does not print an option report, including under
@@ -13219,7 +13218,8 @@ static SHELL_NONNULL(1) uint8_t
    * force a failing return; in the ordinary namespace they do. */
   if (editor_transfer)
     *editor_transfer =
-        editor_writes | (editor_query << SHELL_EDITOR_QUERY_SHIFT);
+        editor_writes |
+        (editor_predicate ? editor_query << SHELL_EDITOR_QUERY_SHIFT : 0);
   if ((flags & SHELL_SHOPT_MUTATE) && (any_setting || any_failing))
     return any_failing && !(flags & SHELL_SHOPT_SET_NAMESPACE)
                ? SHELL_DEP_RETURN_FAILURE
@@ -16693,7 +16693,7 @@ enum {
       DEP_PIPE_EDITOR_BASE + 2u * SHELL_EDITOR_OPTION_ALL,
 };
 
-_Static_assert(DEP_PIPE_EDITOR_QUERY_BASE + SHELL_EDITOR_HISTORY_REEDIT - 1u <=
+_Static_assert(DEP_PIPE_EDITOR_QUERY_BASE + SHELL_EDITOR_OPTION_ALL - 1u <=
                    (UINT8_MAX >> DEP_PIPE_CANDIDATE_BITS),
                "pipeline candidate payload fits");
 

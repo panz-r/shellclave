@@ -964,7 +964,7 @@ typedef struct {
    * synchronous scope; only a raw successful return proves the update. */
   uint16_t status_env;
   /* Disjoint enable/disable masks from a certified literal shopt write,
-   * or a singleton quiet option query at SHELL_EDITOR_QUERY_SHIFT.
+   * or the queried quiet option mask at SHELL_EDITOR_QUERY_SHIFT.
    * A diagnosed invalid name does not undo other writes. Transfers and
    * tests apply to raw returns, never failed setup, and are scope local.
    * Zero is no certificate, not a claim about entry state. */
