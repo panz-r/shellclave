@@ -2259,7 +2259,11 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
                 single_declared_tree_kind(c->kind)
             ? valid_launch_tree_scope(c)
         : helper_file_root_union(c->kind)
-            ? valid_path_root_frames(c->path, c->path_length)
+            ? c->path &&
+                  valid_anchored_path_root_frames(
+                      c->path, c->path_length, c->scope_path_at_command_cwd) &&
+                  (!c->scope_path_at_command_cwd ||
+                   model->helper_file_relative_to_invocation)
         : (helper_path_kind(c->kind) || executable)
             ? valid_path_components(c->path, c->path_length, true)
             : c->minimum_decimal <= c->maximum_decimal;
@@ -2823,6 +2827,7 @@ static bool valid_clause(const sg_effect_clause_t *c) {
       c->kind != SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE &&
       c->kind != SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE &&
       !path_tail_fixed_root_union(c->kind) &&
+      !helper_file_root_union(c->kind) &&
       !auxiliary_route_binding_kind(c->kind) &&
       !(launch_tree_union_kind(c->kind) && c->launch_root_union) &&
       !stdio_file_disjoint_kind(c->kind))
@@ -3404,6 +3409,16 @@ static bool valid_rule(const sg_effect_rule_t *r) {
         r->second.kind != SG_EFFECT_NONE)) ||
       r->second.path_tail_common_root ||
       (r->invalidator && r->invalidator->path_tail_common_root))
+    return false;
+
+  if ((helper_file_root_union(r->first.kind) &&
+       r->first.scope_path_at_command_cwd &&
+       (!unary_effect_rule(r) ||
+        (r->action != SG_EFFECT_REQUIRE && r->action != SG_EFFECT_DENY_IF))) ||
+      (helper_file_root_union(r->second.kind) &&
+       r->second.scope_path_at_command_cwd) ||
+      (r->invalidator && helper_file_root_union(r->invalidator->kind) &&
+       r->invalidator->scope_path_at_command_cwd))
     return false;
 
   bool lexical_key = lexical_absolute_route_key(&r->first);
@@ -11110,6 +11125,24 @@ static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
       (helper_path_lane_t){cwd_offset, cwd_absolute}, &key);
   if (!projected.data)
     return FACT_UNKNOWN;
+  if (clause->scope_path_at_command_cwd) {
+    if (!cwd_absolute)
+      return FACT_UNKNOWN;
+    const char *cwd_path = graph->cwd_buf.data + cwd_offset;
+    size_t cwd_length = strlen(cwd_path);
+    if (!valid_path_components(cwd_path, cwd_length, true))
+      return FACT_UNKNOWN;
+    uint8_t candidates = relative_root_candidates(
+        (document_key_view_t){projected.data, projected.length, false},
+        (sg_effect_operand_bytes_t){cwd_path, cwd_length}, roots,
+        common_roots ? *common_roots : (uint8_t)((1u << root_count) - 1u),
+        clause->path_tail_strict, clause->maximum_path_tail_depth);
+    if (common_roots)
+      *common_roots = candidates;
+    bool outside =
+        clause->kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_OUTSIDE_TREES;
+    return (candidates != 0) != outside ? FACT_YES : FACT_NO;
+  }
   if (common_roots) {
     *common_roots = path_common_root_candidates(
         projected.data, projected.length, roots, *common_roots,
@@ -11691,6 +11724,7 @@ static SHELL_NONNULL(1,
              a->count_only_pathname_matches == b->count_only_pathname_matches));
   if (helper_path_kind(a->kind) || helper_executable_kind(a->kind))
     return a->peer_policy == b->peer_policy &&
+           a->scope_path_at_command_cwd == b->scope_path_at_command_cwd &&
            scope_path_match(a) == scope_path_match(b) &&
            a->path_footer_fields == b->path_footer_fields &&
            a->path_tail_strict == b->path_tail_strict &&

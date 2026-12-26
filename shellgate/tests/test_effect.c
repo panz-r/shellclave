@@ -30915,6 +30915,25 @@ static void test_helper_declared_bounded_path_tail_union(void) {
   rules[1].first.path = "/project/out";
   rules[1].first.path_length = sizeof("/project/out") - 1u;
   CHECK(sg_gate_set_effect_rules(gate, &rules[1], 1) == SG_ERR_INVALID);
+  rules[1].first.path = "3:out,4:work,";
+  rules[1].first.path_length = sizeof("3:out,4:work,") - 1u;
+  rules[1].first.scope_path_at_command_cwd = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rules[1], 1) == SG_OK);
+  check(gate,
+        "cd /workspace; delegate -- publish --emit --file=out/a --file=out/b",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "cd /workspace && delegate -- publish --emit "
+        "--file=/project/out/a --file=out/b",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[1].id);
+  check(gate,
+        "cd /workspace; delegate -- publish --emit "
+        "--file=/workspace/out/a --file=out/b",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rules[1].id);
+  check(gate, "delegate -- publish --emit --file=out/a --file=work/b",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[1].id);
+  model.helper_file_relative_to_invocation = false;
+  CHECK(sg_gate_set_effect_rules(gate, &rules[1], 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(helper);
   st_policy_free(owner);
