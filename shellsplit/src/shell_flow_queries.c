@@ -875,6 +875,30 @@ void shell_flow_pipeline_passive_body_masking_build(
       flow_pipeline_passive_body_masking(dep, head, aggregate, out);
 }
 
+static SHELL_NONNULL(1, 3) uint8_t
+    flow_pipeline_mark_members(const shell_dep_graph_t *dep, uint8_t head,
+                               uint8_t *head_by_owner) {
+  for (uint8_t owner = head;; ++owner) {
+    const shell_dep_node_t *node = &dep->nodes[owner];
+    if (node->type != SHELL_NODE_CMD)
+      continue;
+    head_by_owner[owner] = head;
+    if (shell_dep_pipeline_tail(node->cmd.status_pipeline))
+      return owner;
+  }
+}
+
+void shell_flow_pipeline_source_heads(const shell_dep_graph_t *dep,
+                                      uint8_t *head_by_owner) {
+  memset(head_by_owner, SHELL_FLOW_NO_OWNER, dep->node_count);
+  for (uint32_t i = 0; i < dep->node_count; ++i) {
+    const shell_dep_node_t *node = &dep->nodes[i];
+    if (node->type == SHELL_NODE_CMD &&
+        node->cmd.status_pipeline == SHELL_DEP_PIPE_STATUS_HEAD)
+      i = flow_pipeline_mark_members(dep, (uint8_t)i, head_by_owner);
+  }
+}
+
 void shell_flow_pipeline_status_index_build(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
     const shell_flow_point_set_t *reached,
@@ -888,14 +912,7 @@ void shell_flow_pipeline_status_index_build(
                                              &first)) != SHELL_FLOW_NO_OWNER;) {
     out->normal_return[head] = status;
     out->first_completion[head] = first;
-    for (uint8_t owner = head;; ++owner) {
-      const shell_dep_node_t *node = &dep->nodes[owner];
-      if (node->type != SHELL_NODE_CMD)
-        continue;
-      out->head[owner] = head;
-      if (shell_dep_pipeline_tail(node->cmd.status_pipeline))
-        break;
-    }
+    flow_pipeline_mark_members(dep, head, out->head);
   }
 }
 

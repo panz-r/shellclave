@@ -746,6 +746,14 @@ void shell_flow_pipeline_phase_status_build(
     shell_flow_pipeline_phase_t phase, shell_flow_pipeline_phase_status_t *out)
     SHELL_NONNULL(1, 2, 3, 5);
 
+/* Map complete certified source runs from dep without requiring a CFG.
+ * head_by_owner is disjoint writable storage of at least dep->node_count
+ * bytes. NO_OWNER means unrepresented, not known to be outside a
+ * pipeline. The map contains no reachability or outcome proof. O(owners). */
+void shell_flow_pipeline_source_heads(const shell_dep_graph_t *dep,
+                                      uint8_t *head_by_owner)
+    SHELL_NONNULL(1, 2);
+
 /* Demand-built membership and normal-completion status of certified
  * synchronous pipelines. head maps each represented member to its source
  * head; other owners have NO_OWNER. normal_return stores the union of
