@@ -7959,8 +7959,64 @@ static SHELL_NONNULL(1) bool relative_target_depth_allowed(const char *path,
   return true;
 }
 
-/* Keep the conjunction of targets inside each CWD route. The target
- * witnessing a mismatch may be different on each directory alternative. */
+typedef struct {
+  const sg_effect_operand_bytes_t *roots;
+  size_t count;
+} path_tail_scope_t;
+
+/* Both root and target are interpreted in the same lane. A zero root
+ * count leaves that lane unresolved; another lane cannot prove it safe.
+ * The target witnessing a failure can differ between lanes. */
+static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
+    path_tail_scopes_test(const shell_dep_graph_t *graph,
+                          const shell_dep_cmd_t *cmd,
+                          const path_tail_scope_t scope[2],
+                          const shell_netstring_view_t *first, size_t length,
+                          bool strict, unsigned maximum_depth) {
+  uint16_t alternate = cmd->cwd_alternate;
+  unsigned lanes = alternate ? 2 : 1;
+  path_tail_t tail;
+  path_tail_init(&tail, first, length);
+  fact_truth_t all[2];
+  for (unsigned lane = 0; lane < lanes; lane++)
+    all[lane] = scope[lane].count ? FACT_YES : FACT_UNKNOWN;
+  shell_dep_doc_t doc;
+  fact_truth_t field;
+  while ((field = path_tail_next(&tail, cmd, &doc)) != FACT_NO) {
+    for (unsigned lane = 0; lane < lanes; lane++) {
+      if (!scope[lane].count || all[lane] == FACT_NO)
+        continue;
+      fact_truth_t inside = FACT_UNKNOWN;
+      if (field == FACT_YES) {
+        if (alternate) {
+          doc.cwd_known = doc.cwd_absolute = true;
+          doc.cwd_offset = lane ? alternate - 1u : cmd->cwd_offset;
+        }
+        effect_file_key_t path;
+        path.length = FILE_KEY_UNREAD;
+        resolve_file_key(graph, &doc, &path);
+        if (path.length != FILE_KEY_UNKNOWN && !path.has_parent_component) {
+          inside =
+              path_in_root_union(path.bytes, path.length, scope[lane].roots,
+                                 scope[lane].count, strict)
+                  ? FACT_YES
+                  : FACT_NO;
+          if (inside == FACT_YES && strict &&
+              !relative_target_depth_allowed(path.bytes, path.length,
+                                             scope[lane].roots[0].length,
+                                             maximum_depth))
+            inside = FACT_NO;
+        }
+      }
+      if (inside < all[lane])
+        all[lane] = inside;
+    }
+    if (all[0] == FACT_NO && (lanes == 1 || all[1] == FACT_NO))
+      return FACT_NO;
+  }
+  return lanes == 1 || all[0] == all[1] ? all[0] : FACT_UNKNOWN;
+}
+
 static SHELL_NONNULL(1, 2, 4) fact_truth_t
     path_tail_tree_test(const shell_dep_graph_t *graph,
                         const shell_dep_cmd_t *cmd, const char *root,
@@ -7976,6 +8032,7 @@ static SHELL_NONNULL(1, 2, 4) fact_truth_t
   uint16_t alternate = cmd->cwd_alternate;
   unsigned lanes = alternate ? 2 : 1;
   sg_effect_operand_bytes_t cwd[2];
+  path_tail_scope_t scope[2] = {{roots, count}, {roots, count}};
   if (cwd_root) {
     cwd[0] = command_cwd_bytes(graph, cmd);
     if (alternate) {
@@ -7985,48 +8042,13 @@ static SHELL_NONNULL(1, 2, 4) fact_truth_t
       cwd[1] = (sg_effect_operand_bytes_t){other_root, strlen(other_root)};
     }
     for (unsigned lane = 0; lane < lanes; lane++)
-      if (!cwd[lane].data ||
-          !valid_path_components(cwd[lane].data, cwd[lane].length, true))
-        return FACT_UNKNOWN;
+      scope[lane] = (path_tail_scope_t){
+          &cwd[lane],
+          cwd[lane].data &&
+              valid_path_components(cwd[lane].data, cwd[lane].length, true)};
   }
-  path_tail_t tail;
-  path_tail_init(&tail, first, length);
-  fact_truth_t all[2] = {FACT_YES, FACT_YES};
-  shell_dep_doc_t doc;
-  fact_truth_t field;
-  while ((field = path_tail_next(&tail, cmd, &doc)) != FACT_NO) {
-    for (unsigned lane = 0; lane < lanes; lane++) {
-      if (all[lane] == FACT_NO)
-        continue;
-      fact_truth_t inside = FACT_UNKNOWN;
-      if (field == FACT_YES) {
-        if (alternate) {
-          doc.cwd_known = doc.cwd_absolute = true;
-          doc.cwd_offset = lane ? alternate - 1u : cmd->cwd_offset;
-        }
-        effect_file_key_t path;
-        path.length = FILE_KEY_UNREAD;
-        resolve_file_key(graph, &doc, &path);
-        if (path.length != FILE_KEY_UNKNOWN && !path.has_parent_component) {
-          const sg_effect_operand_bytes_t *scope =
-              cwd_root ? &cwd[lane] : roots;
-          inside =
-              path_in_root_union(path.bytes, path.length, scope, count, strict)
-                  ? FACT_YES
-                  : FACT_NO;
-          if (inside == FACT_YES && strict &&
-              !relative_target_depth_allowed(path.bytes, path.length,
-                                             root_length, maximum_depth))
-            inside = FACT_NO;
-        }
-      }
-      if (inside < all[lane])
-        all[lane] = inside;
-    }
-    if (all[0] == FACT_NO && (lanes == 1 || all[1] == FACT_NO))
-      return FACT_NO;
-  }
-  return lanes == 1 || all[0] == all[1] ? all[0] : FACT_UNKNOWN;
+  return path_tail_scopes_test(graph, cmd, scope, first, length, strict,
+                               maximum_depth);
 }
 
 typedef enum {
@@ -8096,13 +8118,27 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
   shell_dep_doc_t doc;
   if (!path_field_document(cmd, root, &doc))
     return FACT_UNKNOWN;
-  effect_file_key_t key;
-  key.length = FILE_KEY_UNREAD;
-  resolve_file_key(graph, &doc, &key);
-  if (key.length == FILE_KEY_UNKNOWN || key.has_parent_component)
-    return FACT_UNKNOWN;
-  return path_tail_tree_test(graph, cmd, key.bytes, first, length, key.length,
-                             true, maximum_depth, false, false);
+  effect_file_key_t key[2];
+  sg_effect_operand_bytes_t roots[2];
+  path_tail_scope_t scope[2] = {0};
+  uint16_t alternate = cmd->cwd_alternate;
+  unsigned lanes = alternate ? 2 : 1;
+  for (unsigned lane = 0; lane < lanes; lane++) {
+    if (alternate) {
+      doc.cwd_known = doc.cwd_absolute = true;
+      doc.cwd_offset = lane ? alternate - 1u : cmd->cwd_offset;
+    }
+    key[lane].length = FILE_KEY_UNREAD;
+    resolve_file_key(graph, &doc, &key[lane]);
+    if (key[lane].length != FILE_KEY_UNKNOWN &&
+        !key[lane].has_parent_component) {
+      roots[lane] =
+          (sg_effect_operand_bytes_t){key[lane].bytes, key[lane].length};
+      scope[lane] = (path_tail_scope_t){&roots[lane], 1};
+    }
+  }
+  return path_tail_scopes_test(graph, cmd, scope, first, length, true,
+                               maximum_depth);
 }
 
 typedef struct {

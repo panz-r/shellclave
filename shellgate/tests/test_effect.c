@@ -31303,6 +31303,18 @@ static void test_declared_workspace_output_set(void) {
   check(gate, "false && write_job_set --workspace jobs/alpha jobs/beta/a",
         SG_EFFECT_NO_MATCH, 0, 0);
 
+  check(gate,
+        "cd /workspace; write_job_set --workspace jobs/alpha jobs/alpha/a",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(
+      gate,
+      "cd /workspace; write_job_set --workspace jobs/alpha jobs/alpha-other/a",
+      SG_EFFECT_MATCH, SG_VERDICT_DENY, 4879);
+  check(gate,
+        "cd /workspace; write_job_set --workspace jobs/alpha "
+        "/project/jobs/alpha/a",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4879);
+
   sg_effect_operand_model_t bad_root = root;
   sg_effect_rule_t invalid = rule;
   invalid.second.operand_model = &bad_root;
