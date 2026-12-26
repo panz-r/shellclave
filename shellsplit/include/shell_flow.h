@@ -586,6 +586,18 @@ bool shell_flow_parent_may_share_access_route(
     const shell_flow_owner_set_t *writers,
     const shell_flow_owner_set_t *readers) SHELL_NONNULL(1, 2, 3, 4);
 
+/* Return the dependency owners of one represented pair in route order,
+ * or false without modifying the two-element output. Same selection and
+ * aliasing constraints as the boolean query; pairs may repeat an owner
+ * only when a route can pass through that launch point again. Materialize
+ * one backward closure only after a forward hit. O(points + edges). */
+bool shell_flow_parent_access_witness(const shell_flow_graph_t *graph,
+                                      const shell_flow_point_set_t *reached,
+                                      const shell_flow_owner_set_t *writers,
+                                      const shell_flow_owner_set_t *readers,
+                                      uint8_t witness[2])
+    SHELL_NONNULL(1, 2, 3, 4, 5);
+
 static inline SHELL_NONNULL(1) void shell_flow_owner_insert(
     shell_flow_owner_set_t *set, uint8_t owner) {
   set->bits[owner / 8u] |= (uint8_t)(1u << (owner % 8u));
