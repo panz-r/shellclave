@@ -18541,6 +18541,10 @@ static SHELL_NONNULL(1, 3, 4, 5) fact_truth_t
 static SHELL_NONNULL(1, 2) bool has_retained_binding_choices(
     const shell_dep_node_t *node, const sg_effect_clause_t *selector);
 
+static SHELL_NONNULL(1, 2, 3) bool retained_binding_path_cover_available(
+    const shell_dep_graph_t *graph, const shell_dep_node_t *node,
+    const sg_effect_clause_t *selector);
+
 static SHELL_NONNULL(1, 2, 3, 5, 6, 7) uint16_t finite_binding_keys(
     const shell_dep_graph_t *graph, const shell_dep_node_t *node,
     const sg_effect_clause_t *selector, const sg_effect_clause_t *extra_scope,
@@ -20451,6 +20455,23 @@ static SHELL_NONNULL(1, 2) uint16_t
              : whole_launch_output_pair(cmd, selector->output_descriptor - 1u);
 }
 
+/* The one retained document of a route can still have multiple
+ * original opening directories. Standard alternatives are separate. */
+static SHELL_NONNULL(1, 2, 3) uint16_t
+    common_route_document(const shell_dep_graph_t *graph,
+                          const shell_dep_cmd_t *cmd,
+                          const sg_effect_clause_t *selector) {
+  if (auxiliary_route_binding_kind(selector->kind)) {
+    unsigned slot = selector->auxiliary_descriptor - SHELL_DEP_LAUNCH_FD_FIRST;
+    uint16_t file = cmd->launch_files[slot];
+    return select_auxiliary_file(graph, file, selector, slot) == FACT_YES ? file
+                                                                          : 0;
+  }
+  return launch_input_binding_kind(selector->kind)
+             ? common_launch_input_document(cmd)
+             : cmd->launch_output_files[selector->output_descriptor - 1u];
+}
+
 /* These documents are the wrapper's retained bindings, not paths
  * reconstructed from its helper argument. Admission is checked separately
  * before any of the original-open locations becomes a resource key. */
@@ -20535,6 +20556,18 @@ static SHELL_NONNULL(1, 2) bool has_retained_binding_choices(
           ? retained_binding_alternatives(&node->cmd, selector)
           : 0;
   return choices && choices != UINT16_MAX;
+}
+
+static SHELL_NONNULL(1, 2, 3) bool retained_binding_path_cover_available(
+    const shell_dep_graph_t *graph, const shell_dep_node_t *node,
+    const sg_effect_clause_t *selector) {
+  if (has_retained_binding_choices(node, selector))
+    return true;
+  if (node->type != SHELL_NODE_CMD || !route_binding_kind(selector->kind))
+    return false;
+  uint16_t file = common_route_document(graph, &node->cmd, selector);
+  return file && file != SHELL_DEP_LAUNCH_FILE_NONE &&
+         graph->nodes[file - 1u].doc.cwd_alternate;
 }
 
 static SHELL_NONNULL(1, 3, 4, 5, 6) uint16_t
@@ -20641,20 +20674,9 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) uint16_t finite_binding_keys(
   uint16_t pack = retained_binding_alternatives(cmd, selector);
   if (!prove_all && (!pack || pack == UINT16_MAX))
     pack = optional_documents;
-  if (!pack && auxiliary_route_binding_kind(selector->kind)) {
-    unsigned slot = selector->auxiliary_descriptor - SHELL_DEP_LAUNCH_FD_FIRST;
-    uint16_t file = cmd->launch_files[slot];
-    /* The descriptor has no modeled file-ID union. One captured file can
-     * still carry the bounded alternatives of its original opening CWD. */
-    if (select_auxiliary_file(graph, file, selector, slot) == FACT_YES)
-      pack = launch_binding_documents(file, 0);
-  } else if (!pack) {
-    uint16_t file =
-        launch_input_binding_kind(selector->kind)
-            ? common_launch_input_document(cmd)
-            : cmd->launch_output_files[selector->output_descriptor - 1u];
-    pack = launch_binding_documents(file, 0);
-  }
+  if (!pack)
+    pack = launch_binding_documents(common_route_document(graph, cmd, selector),
+                                    0);
   fact_truth_t subject =
       memoized_command_test(subjects, node, selector->owner_policy, error);
   if (subject == FACT_NO)
@@ -21518,7 +21540,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
       continue;
     if (key == ROUTE_KEY_UNRESOLVED) {
       if (step->rule.action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED &&
-          has_retained_binding_choices(&graph->nodes[owner], &step->rule.first))
+          retained_binding_path_cover_available(graph, &graph->nodes[owner],
+                                                &step->rule.first))
         return verify_binding_choices(step, graph, flow, commands, reached,
                                       opens, open_memo, schedule, visits,
                                       subjects, owner_out);
@@ -21654,8 +21677,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
     if (error != SG_OK)
       return error;
     if (key == ROUTE_KEY_UNRESOLVED) {
-      if (flow &&
-          has_retained_binding_choices(&graph->nodes[owner], &step->rule.first))
+      if (flow && retained_binding_path_cover_available(
+                      graph, &graph->nodes[owner], &step->rule.first))
         return verify_binding_choices(step, graph, flow, commands, reached,
                                       opens, open_memo, schedule, visits,
                                       subjects, owner_out);
