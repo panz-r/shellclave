@@ -429,12 +429,20 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
         continue;
       }
       uint8_t body = shape->body[i];
+      bool scope_restore = recipe.kind == CONTROL_SUBSHELL &&
+                           (recipe.flags & CONTROL_SCOPE_RESTORE);
+      /* Non-restoring compounds share one setup completion before their
+       * dispatch. An isolated scope with restore ports already has an entry
+       * serving that role. A failed setup bypasses both, without inversion. */
+      if (setup && !scope_restore) {
+        control_link(out, stage, stage + 1u);
+        control_link(out, stage, setup_failure);
+        ++stage;
+      }
       if (recipe.kind == CONTROL_ORDERED_CASE) {
         if (!body || recipe.case_bodies < 2 || ++scheduled > shape->stage_count)
           return false;
         control_link(out, stage, b->base[body - 1u]);
-        if (setup)
-          control_link(out, stage, setup_failure);
         control_list_job_t ordered =
             control_job(job, body, success, failure, invoked);
         ordered.remaining_arms = recipe.case_bodies;
@@ -453,13 +461,6 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
       if (recipe.kind == CONTROL_CASE) {
         unsigned remaining = recipe.case_bodies;
         unsigned outcomes = control_case_outcomes(recipe);
-        /* An ordinary open failure precedes selection and is not inverted.
-         * A singleton can share the setup point's successful edge directly. */
-        if (setup && outcomes > 1) {
-          control_link(out, stage, stage + 1u);
-          control_link(out, stage, setup_failure);
-          ++stage;
-        }
         unsigned internal = outcomes - 1u, leaf = internal;
         /* Binary heap numbering gives a balanced choice using exactly k-1
          * routers for k outcomes (one entry for the singleton). Only the
@@ -497,8 +498,6 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
         }
         if (remaining)
           return false;
-        if (setup && outcomes == 1)
-          control_link(out, stage, setup_failure);
         for (unsigned child = 1; child < internal; ++child)
           control_link(out, stage + (child - 1u) / 2u, stage + child);
         if (completion_slot)
@@ -507,8 +506,7 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
       }
       if (!body)
         return false;
-      if (recipe.kind == CONTROL_SUBSHELL &&
-          (recipe.flags & CONTROL_SCOPE_RESTORE)) {
+      if (scope_restore) {
         uint16_t entry = stage + setup;
         uint16_t yes = entry + SHELL_FLOW_SCOPE_SUCCESS_OFFSET;
         uint16_t no = entry + SHELL_FLOW_SCOPE_FAILURE_OFFSET;
@@ -538,10 +536,6 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
         continue;
       }
       control_link(out, stage, b->base[body - 1u]);
-      /* Setup precedes both branch selection and brace body execution.
-       * Failure is not the successful no-arm result of a conditional. */
-      if (setup)
-        control_link(out, stage, setup_failure);
       if (recipe.kind != CONTROL_IF) {
         if (++scheduled > shape->stage_count)
           return false;
@@ -708,17 +702,18 @@ bool shell_flow_program_emit(const control_shape_t *shape,
       continue;
     }
     if (recipe.kind >= CONTROL_LIST) {
+      if (setup)
+        out->points[used++] = (shell_flow_point_t){
+            .owner = (uint8_t)i, .kind = SHELL_FLOW_FILE_SETUP};
       out->points[used++] = (shell_flow_point_t){
           .owner = (uint8_t)i,
-          .kind = setup ? SHELL_FLOW_FILE_SETUP : SHELL_FLOW_ROUTE};
+          .kind = setup ? SHELL_FLOW_SETUP_COMPLETE : SHELL_FLOW_ROUTE};
       unsigned outcomes =
           recipe.kind == CONTROL_CASE ? control_case_outcomes(recipe) : 1u;
       /* Each extra route is backed by a distinct nonempty direct body.
        * Bodies belong to only one group, so this stays within the point bound.
        */
       for (unsigned routed = 2; routed < outcomes; ++routed)
-        out->points[used++] = (shell_flow_point_t){.owner = (uint8_t)i};
-      if (outcomes > 1 && setup)
         out->points[used++] = (shell_flow_point_t){.owner = (uint8_t)i};
       continue;
     }

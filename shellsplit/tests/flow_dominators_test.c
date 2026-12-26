@@ -4897,11 +4897,11 @@ static void compact_routes(void) {
       {"verify || inspect && deploy", 14, 15},
       {"! verify <config || deploy", 11, 12},
       {"{ verify; } && deploy", 11, 11},
-      {"{ verify; } >log && deploy", 11, 12},
+      {"{ verify; } >log && deploy", 12, 13},
       {"if verify <<<input; then deploy; fi", 11, 12},
       {"{ verify <<<input; } && deploy", 12, 13},
       {"if verify; then deploy; fi", 10, 10},
-      {"if verify; then deploy; fi >log", 10, 11},
+      {"if verify; then deploy; fi >log", 11, 12},
       {"case build in build) verify;; esac && deploy", 11, 11},
       {"case a in a) verify;& b) ;; esac && deploy", 11, 11},
       {"case a in a) verify;;& b) ;; esac && deploy", 11, 11},
@@ -4911,13 +4911,13 @@ static void compact_routes(void) {
       {"case a in a) inspect;;& b) probe;; a) inspect;& c) verify;; esac && "
        "deploy",
        17, 19},
-      {"case build in build) verify;; esac >log && deploy", 11, 12},
-      {"case release in build) verify;; esac <<<data", 4, 3},
-      {"case release in build) verify;; esac <<'EOF'\nEOF\n", 4, 3},
-      {"{ { verify; } <<<data; inspect; }", 11, 12},
-      {"{ { verify; } <<'EOF'\ntext\nEOF\ninspect; }", 11, 12},
-      {"case release in build) verify;; esac <<<data 9<<<side", 4, 3},
-      {"case release in build) ;; esac >log", 4, 3},
+      {"case build in build) verify;; esac >log && deploy", 12, 13},
+      {"case release in build) verify;; esac <<<data", 5, 4},
+      {"case release in build) verify;; esac <<'EOF'\nEOF\n", 5, 4},
+      {"{ { verify; } <<<data; inspect; }", 12, 13},
+      {"{ { verify; } <<'EOF'\ntext\nEOF\ninspect; }", 12, 13},
+      {"case release in build) verify;; esac <<<data 9<<<side", 5, 4},
+      {"case release in build) ;; esac >log", 5, 4},
       {"case \"$mode\" in build) verify;; release) inspect;; esac >log && "
        "deploy",
        16, 20},
@@ -11393,6 +11393,42 @@ static void redirect_only_setup(void) {
   }
 }
 
+static void compound_setup_completes_before_dispatch(void) {
+  const char *const scripts[] = {
+      "{ true; } >a >b",
+      "( true ) >a >b",
+      "if true; then false; fi >a >b",
+      "case build in release) false;; esac >a >b",
+      "case \"$mode\" in a) true;; *) false;; esac >a >b",
+      "case a in a) true;& *) false;; esac >a >b",
+  };
+  static shell_dep_graph_t graph;
+  for (size_t t = 0; t < sizeof scripts / sizeof *scripts; ++t) {
+    shell_flow_graph_t flow;
+    shell_flow_point_set_t reached, failed;
+    shell_flow_command_index_t phases;
+    const char *src = scripts[t];
+    CHECK(shellsplit_test_dep_graph_parse(src, strlen(src), "/project", NULL,
+                                          &graph) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&graph).valid);
+    CHECK(shell_flow_graph_build(&graph, &flow));
+    shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_command_index_build(&flow, &reached, &phases);
+    CHECK(phases.setup_count == 1u);
+    uint16_t at = phases.setup[0];
+    const shell_flow_point_t *setup = &flow.points[at];
+    CHECK(graph.nodes[setup->owner].type == SHELL_NODE_GROUP);
+    uint16_t complete = shell_flow_setup_completion_point(&flow, at);
+    CHECK(complete != SHELL_FLOW_NO_POINT);
+    CHECK(flow.points[complete].kind == SHELL_FLOW_SETUP_COMPLETE);
+    shell_flow_forward_index(&flow, setup->successor[1], &failed);
+    CHECK(!shell_flow_point_contains(&failed, complete));
+    CHECK(shell_flow_point_contains(&failed, SHELL_FLOW_EXIT_FAILURE_ID));
+    for (uint16_t j = 0; j < phases.invocation_count; ++j)
+      CHECK(!shell_flow_point_contains(&failed, phases.invocation[j]));
+  }
+}
+
 static void opaque_redirect_only_boundaries(void) {
   const char *const scripts[] = {"MODE=changed >vault", ">\"$name\"",
                                  "10>vault", "time >vault"};
@@ -14770,6 +14806,7 @@ int main(void) {
   pre_open_umask_projection();
   setup_coverage_classification();
   redirect_only_setup();
+  compound_setup_completes_before_dispatch();
   pre_open_branch_oracle();
   opaque_redirect_only_boundaries();
   umask_branch_oracle();

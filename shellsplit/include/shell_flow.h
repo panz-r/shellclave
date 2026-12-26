@@ -37,9 +37,9 @@ typedef enum {
    * status-preserving returns to the parent. Neither is a command return. */
   SHELL_FLOW_SCOPE_ENTRY,
   SHELL_FLOW_SCOPE_RESTORE,
-  /* A certified redirect-only command passed all setup. This port precedes
-   * status routing (which may invert success); it is not an invocation,
-   * raw return, or runtime assertion that the route occurred. */
+  /* Certified redirection setup completed. A redirect-only command routes
+   * its status here; a compound can dispatch its body from here. Neither
+   * an invocation nor a raw return, and not a claim the route occurred. */
   SHELL_FLOW_SETUP_COMPLETE,
 } shell_flow_point_kind_t;
 

@@ -22104,8 +22104,9 @@ static void test_attempt_budget_filters_modeled_completions(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
-  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
-                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(
+            gate, SG_REJECT_MASK_DEFAULT &
+                      ~(SHELL_FEAT_CONDITIONALS | SHELL_FEAT_CASE)) == SG_OK);
   st_policy_t *commands = command_policy("publish_fixture *");
   add_command_pattern(commands, "publish_fixture * *");
   add_command_pattern(commands, "publish_fixture * * *");
@@ -22255,6 +22256,16 @@ static void test_attempt_budget_filters_modeled_completions(void) {
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 60189);
   check_with_limits(gate, "( umask 077; false ) >a >b", &capture,
                     SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "{ true; } >a >b", &capture, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 60189);
+  check_with_limits(gate, "( true ) >a >b", &capture, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 60189);
+  check_with_limits(gate, "if true; then false; fi >a >b", &capture,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "case build in release) false;; esac >a >b", &capture,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60189);
+  check_with_limits(gate, "case a in a) true;& *) false;; esac >a >b || true",
+                    &capture, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60189);
   limits[0].action = SG_EFFECT_DENY_IF_PATH_ATTEMPTS_PER_KEY_EXCEED;
   limits[0].join = SG_EFFECT_JOIN_FILE;
   limits[0].second = (sg_effect_clause_t){
