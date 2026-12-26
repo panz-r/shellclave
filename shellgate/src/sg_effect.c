@@ -8050,8 +8050,16 @@ static SHELL_NONNULL(1, 4) source_field_count_t
   size_t unlisted = count - listed;
   if (evidence == SHELL_WORD_PATHNAME_UNMATCHED)
     return (source_field_count_t){unlisted, unlisted};
-  if (evidence == SHELL_WORD_PATHNAME_MIXED)
-    return (source_field_count_t){unlisted ? unlisted : 1u, count - !unlisted};
+  if (evidence == SHELL_WORD_PATHNAME_MIXED) {
+    /* Count the union of unlisted fields and certified pathname matches.
+     * With only cardinality evidence, their intersection is unknown. */
+    size_t matches = value->pathname_match_count;
+    size_t minimum = matches ? matches : 1u;
+    size_t maximum = matches ? matches : count - 1u;
+    return (source_field_count_t){unlisted > minimum ? unlisted : minimum,
+                                  unlisted +
+                                      (listed < maximum ? listed : maximum)};
+  }
   return (source_field_count_t){unlisted, count};
 }
 

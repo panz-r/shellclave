@@ -36754,6 +36754,36 @@ static void test_exact_mixed_expansion_match_count(void) {
   fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
   CHECK(sg_gate_evaluate(gate, source, sizeof source - 1u, buffer, size,
                          &result) == SG_ERR_EXPAND);
+  sg_effect_operand_model_t fallback = model;
+  fallback.literal_fallback = (sg_effect_operand_bytes_t)OPERAND_TEXT(
+      "11:./a.fixture,11:./b.fixture,11:./*.fixture,");
+  rule.first.operand_model = &fallback;
+  rule.first.count_only_pathname_matches = false;
+  rule.action = SG_EFFECT_REQUIRE;
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MIXED;
+  fields.pathname_match_count = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, source, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  fields.pathname_match_count = 1;
+  check_source_fields(gate, source, buffer, size, SG_EFFECT_MATCH, rule.id);
+  fields.pathname_match_count = 0;
+  check_source_fields(gate, source, buffer, size, SG_EFFECT_UNKNOWN, rule.id);
+  fallback.literal_fallback =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("11:./a.fixture,11:./*.fixture,");
+  fields.pathname_match_count = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, source, buffer, size, SG_EFFECT_UNKNOWN, rule.id);
+  rule.first.maximum_fields = 3;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, source, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  fallback.literal_fallback =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("11:./*.fixture,");
+  fields.pathname_match_count = 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, source, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  rule.first.minimum_fields = rule.first.maximum_fields = 3;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, source, buffer, size, SG_EFFECT_UNKNOWN, rule.id);
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(shape);
