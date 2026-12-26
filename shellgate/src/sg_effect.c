@@ -3467,8 +3467,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
         (r->action == SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED &&
          route_binding_kind(path_kind)) ||
         (proved_path_budget_action(r->action) &&
-         r->action != SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED &&
-         !combined_open_budget(r) &&
+         (!combined_open_budget(r) ||
+          r->action == SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED) &&
          helper_wrapper_file_operand_kind(path_kind));
     bool bounded_commands = r->action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS &&
                             (r->first.kind == SG_EFFECT_COMMAND ||
@@ -3667,15 +3667,15 @@ static bool valid_rule(const sg_effect_rule_t *r) {
                       !r->second.path;
       bool binding =
           r->action == SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED &&
-          route_binding_kind(r->second.kind);
+          (route_binding_kind(r->second.kind) ||
+           helper_wrapper_file_operand_kind(r->second.kind));
       return unary_effect_rule(r) ||
              ((pathname || binding) && r->join == SG_EFFECT_JOIN_FILE &&
               valid_clause(&r->second));
     }
     return (r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
             r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
-            (r->action != SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED &&
-             helper_wrapper_file_operand_kind(r->first.kind)) ||
+            helper_wrapper_file_operand_kind(r->first.kind) ||
             (r->action == SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED &&
              route_binding_kind(r->first.kind))) &&
            unary_effect_rule(r);
@@ -18517,6 +18517,12 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) uint16_t
                           route_keys_t *keys, command_subject_index_t *subjects,
                           sg_error_t *error, bool create);
 
+static SHELL_NONNULL(1, 3, 4, 5) fact_truth_t
+    helper_binding_in_open_scope(const shell_dep_graph_t *graph, uint8_t owner,
+                                 const sg_effect_clause_t *selector,
+                                 const sg_effect_clause_t *scope,
+                                 command_subject_index_t *subjects);
+
 static SHELL_NONNULL(1, 2) bool has_retained_binding_choices(
     const shell_dep_node_t *node, const sg_effect_clause_t *selector);
 
@@ -18914,6 +18920,11 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
                   : FACT_UNKNOWN;
           if (error != SG_OK)
             return error;
+          if (subject == FACT_YES && helper && aggregate && operand != clause &&
+              helper_wrapper_file_operand_kind(operand->kind)) {
+            subject = helper_binding_in_open_scope(graph, owner, operand,
+                                                   clause, subjects);
+          }
           if (subject == FACT_NO || (proof_only && subject != FACT_YES))
             continue;
           if (aux_slots) {
@@ -20533,35 +20544,54 @@ static SHELL_NONNULL(1, 2, 4) fact_truth_t
              : FACT_UNKNOWN;
 }
 
-/* A fixed lexical scope must follow the actual open, not the directory
- * of a later owner. Each retained binding contributes at most one use even
- * when its original open denotes several covered lexical requests. */
-static SHELL_NONNULL(1, 2, 3, 5) uint16_t finite_binding_occurrence(
-    const shell_dep_graph_t *graph, const shell_dep_cmd_t *cmd,
-    const sg_effect_clause_t *selector, const sg_effect_clause_t *extra_scope,
-    document_key_context_t *keys, uint16_t pack, bool prove_all) {
+/* A fixed lexical scope follows the original open, not the current
+ * directory of a later owner. Alternative paths are one invocation:
+ * mixed membership is possible, but is not a proved occurrence. */
+static SHELL_NONNULL(1, 2, 5) fact_truth_t
+    finite_binding_occurrence(const shell_dep_graph_t *graph,
+                              const shell_dep_cmd_t *cmd,
+                              const sg_effect_clause_t *selector,
+                              const sg_effect_clause_t *extra_scope,
+                              document_key_context_t *keys, uint16_t pack) {
+  fact_truth_t grade = FACT_UNKNOWN;
+  bool seen = false;
   while (pack) {
     effect_file_key_t scratch[2];
     original_file_cover_t cover =
         original_file_cover(graph, (uint8_t)pack - 1u, keys, scratch);
     for (unsigned k = 0; k < cover.count; ++k) {
       document_key_view_t view = cover.file[k];
-      fact_truth_t scope = bound_route_scope(graph, cmd, selector, &view);
+      fact_truth_t scope =
+          selector ? bound_route_scope(graph, cmd, selector, &view) : FACT_YES;
       if (extra_scope && extra_scope->path && scope != FACT_NO) {
         fact_truth_t extra =
             binding_budget_membership(graph, cmd, view, extra_scope);
         if (extra < scope)
           scope = extra;
       }
-      if (!prove_all && scope != FACT_NO)
-        return 1;
-      if (prove_all &&
-          (scope != FACT_YES || view.length == FILE_KEY_UNKNOWN || view.parent))
-        return 0;
+      if (scope == FACT_YES && (view.length == FILE_KEY_UNKNOWN || view.parent))
+        scope = FACT_UNKNOWN;
+      if (scope == FACT_UNKNOWN || (seen && scope != grade))
+        return FACT_UNKNOWN;
+      grade = scope;
+      seen = true;
     }
     pack >>= 8;
   }
-  return prove_all;
+  return grade;
+}
+
+static SHELL_NONNULL(1, 3, 4, 5) fact_truth_t
+    helper_binding_in_open_scope(const shell_dep_graph_t *graph, uint8_t owner,
+                                 const sg_effect_clause_t *selector,
+                                 const sg_effect_clause_t *scope,
+                                 command_subject_index_t *subjects) {
+  const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
+  uint16_t documents = retained_helper_binding_documents(cmd, selector);
+  if (!documents || documents == UINT16_MAX)
+    return FACT_UNKNOWN;
+  return finite_binding_occurrence(graph, cmd, NULL, scope,
+                                   subjects->document_keys, documents);
 }
 
 /* In aggregate proof mode, no pathname labels need interning: prove that
@@ -20584,9 +20614,11 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) uint16_t finite_binding_keys(
   if (!pack || pack == UINT16_MAX || subject != FACT_YES)
     return UINT16_MAX;
 
-  if (aggregate)
-    return finite_binding_occurrence(graph, cmd, selector, extra_scope,
-                                     subjects->document_keys, pack, prove_all);
+  if (aggregate) {
+    fact_truth_t grade = finite_binding_occurrence(
+        graph, cmd, selector, extra_scope, subjects->document_keys, pack);
+    return prove_all ? grade == FACT_YES : grade != FACT_NO;
+  }
   uint16_t labels = 0;
   while (pack) {
     effect_file_key_t scratch;
