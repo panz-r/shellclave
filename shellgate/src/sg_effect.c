@@ -12720,7 +12720,7 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11, 13) sg_error_t
       if (subject == FACT_NO)
         continue;
     }
-    if (opens->phase_truth[slot] == FACT_YES) {
+    if (flow && opens->phase_truth[slot] == FACT_YES) {
       /* Several selected opens can belong to the same setup phase.
        * Each must have proof of its own lexical pathname, not just
        * whichever path happens to appear first in the graph. */
