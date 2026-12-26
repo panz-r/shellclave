@@ -2808,11 +2808,9 @@ static bool origin_data_position_rule(const sg_effect_rule_t *rule) {
   sg_effect_kind_t origin = rule->first.kind;
   sg_effect_kind_t placement = rule->second.kind;
   bool direct = origin == SG_EFFECT_COMMAND_ARG_NO_PROTECTED_PARAMETER ||
-                (rule->action == SG_EFFECT_REQUIRE &&
-                 origin == SG_EFFECT_COMMAND_ARG_SOURCE_LITERAL);
+                origin == SG_EFFECT_COMMAND_ARG_SOURCE_LITERAL;
   bool helper = origin == SG_EFFECT_COMMAND_HELPER_NO_PROTECTED_PARAMETER ||
-                (rule->action == SG_EFFECT_REQUIRE &&
-                 origin == SG_EFFECT_COMMAND_HELPER_ARG_SOURCE_LITERAL);
+                origin == SG_EFFECT_COMMAND_HELPER_ARG_SOURCE_LITERAL;
   return (rule->action == SG_EFFECT_REQUIRE ||
           rule->action == SG_EFFECT_DENY_IF) &&
          ((direct && placement == SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL) ||

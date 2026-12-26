@@ -29264,6 +29264,22 @@ test_literal_code_policy_allows_the_same_field_as_marked_data(void) {
       buffer, bytes, SG_EFFECT_NO_MATCH, 0);
   check_source_fields(gate, "interpret_fixture --label -- literal -- sample",
                       buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(
+      gate,
+      "for item in one; do fragment=literal; "
+      "interpret_fixture --label -- \"$fragment\" -- sample; done",
+      buffer, bytes, SG_EFFECT_MATCH, 62207);
+  check_source_fields(
+      gate,
+      "for item in one; do fragment=literal; "
+      "interpret_fixture -- safe \"$fragment\" --label sample; done",
+      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate,
+                      "interpret_fixture --label -- \"$fragment\" -- sample",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  rule.action = SG_EFFECT_REQUIRE;
   sg_effect_operand_model_t helper_model = {
       .shape_policy = wrapper,
       .command = OPERAND_TEXT("delegate_fixture"),
@@ -29302,6 +29318,23 @@ test_literal_code_policy_allows_the_same_field_as_marked_data(void) {
       "interpret_fixture --data safe \"$fragment\" --label sample; done",
       buffer, bytes, SG_EFFECT_NO_MATCH, 0);
   rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(
+      gate,
+      "for item in one; do fragment=literal; delegate_fixture -- "
+      "interpret_fixture --label --data \"$fragment\" --data sample; done",
+      buffer, bytes, SG_EFFECT_MATCH, 62207);
+  check_source_fields(
+      gate,
+      "for item in one; do fragment=literal; delegate_fixture -- "
+      "interpret_fixture --data safe \"$fragment\" --label sample; done",
+      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(
+      gate,
+      "for item in one; do fragment=literal; delegate_fixture -- "
+      "interpret_fixture --label --data \"$fragment\" label sample; done",
+      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  rule.second.helper_marked_field_argument = 4;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   free(buffer);
   sg_gate_free(gate);
