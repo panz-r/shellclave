@@ -1912,6 +1912,11 @@ typedef struct {
    * the requested interval does not establish a matching hard cap.
    * Not supported for the legacy FSIZE/NOFILE backends or setup limits. */
   bool resource_hard_limit;
+  /* COMMAND_CPU_SOFT_LIMIT only: in addition to the chosen interval, the
+   * selected child must have no room to raise its soft CPU limit without
+   * changing the hard cap. This tests the modeled launch relationship,
+   * not runtime usage or the ability to replace the hard cap. */
+  bool cpu_soft_equals_hard;
   /* For STDOUT/STDERR_INHERITED_ROUTE only: a bit per original inherited
    * descriptor number 0–9, or zero to match any inherited destination.
    * Select the boundary endpoint after duplication, not the local

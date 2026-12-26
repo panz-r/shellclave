@@ -65,7 +65,7 @@ struct sg_effect_plan {
   uint32_t setup_limit_resources;
   bool setup_umask, umask_cover_violations, file_projection_reuse;
   bool exact_environment, source_origins;
-  bool scalar_origins;
+  bool scalar_origins, cpu_limit_relation;
   sg_effect_step_t steps[];
 };
 
@@ -2264,6 +2264,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
 }
 
 static bool valid_clause(const sg_effect_clause_t *c) {
+  if (c->cpu_soft_equals_hard && c->kind != SG_EFFECT_COMMAND_CPU_SOFT_LIMIT)
+    return false;
   if (c->kind == SG_EFFECT_COMMAND_EDITOR_OPTION_STATE) {
     return c->owner_policy && c->editor_option_required &&
            shell_editor_valid_request(c->editor_option_required) &&
@@ -4090,6 +4092,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     return SG_ERR_MEMORY;
   plan->count = count;
   plan->soft_launch_limits = plan->hard_launch_limits = 0;
+  plan->cpu_limit_relation = false;
   plan->launch_captures = 0;
   plan->pipeline_proof_phases = 0;
   plan->setup_umask = plan->umask_cover_violations = false;
@@ -4128,6 +4131,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
       resource = soft_limit_resource(step->rule.first.kind);
       if (resource != SHELL_FLOW_SOFT_LIMIT_COUNT) {
         uint32_t bit = UINT32_C(1) << resource;
+        plan->cpu_limit_relation |= step->rule.first.cpu_soft_equals_hard;
         if (step->rule.first.resource_hard_limit)
           plan->hard_launch_limits |= bit;
         else
@@ -10048,11 +10052,21 @@ static fact_truth_t soft_limit_interval(shell_flow_soft_limit_range_t range,
   return FACT_UNKNOWN;
 }
 
-static fact_truth_t
-launch_soft_limit_test(const shell_flow_soft_limit_index_t *index,
-                       uint32_t owner, uint32_t minimum, uint32_t maximum) {
-  return index ? soft_limit_interval(index->launch[owner], minimum, maximum)
-               : FACT_UNKNOWN;
+static SHELL_NONNULL(1) fact_truth_t
+    launch_soft_limit_test(const sg_effect_clause_t *clause,
+                           const shell_flow_soft_limit_index_t *index,
+                           const uint8_t *relation, uint32_t owner) {
+  if (!index)
+    return FACT_UNKNOWN;
+  fact_truth_t interval =
+      soft_limit_interval(index->launch[owner], clause->minimum_soft_limit,
+                          clause->maximum_soft_limit);
+  if (!clause->cpu_soft_equals_hard || interval == FACT_NO)
+    return interval;
+  uint8_t options = relation[owner];
+  return options == SHELL_FLOW_RESOURCE_BELOW_HARD ? FACT_NO
+         : options == SHELL_FLOW_RESOURCE_AT_HARD  ? interval
+                                                   : FACT_UNKNOWN;
 }
 
 /* Use the original pathname-open census and its setup coverage, not the
@@ -10224,7 +10238,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
                           argv_property_memo_t *form_memo,
                           pipe_endpoint_index_t *pipes,
                           file_projection_cache_t *file_cache,
-                          const shell_flow_soft_limit_index_t *limits) {
+                          const shell_flow_soft_limit_index_t *limits,
+                          const uint8_t *limit_relation) {
   const sg_effect_clause_t *clause = &step->rule.first;
   if (!reachable && step->rule.action == SG_EFFECT_DENY_IF &&
       helper_root_target_kind(clause->kind))
@@ -10316,9 +10331,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
         : soft_limit_kind(clause->kind)
             ? launch_requirement_violation(
                   graph, clause, owner,
-                  launch_soft_limit_test(limits, owner,
-                                         (uint32_t)clause->minimum_soft_limit,
-                                         clause->maximum_soft_limit),
+                  launch_soft_limit_test(clause, limits, limit_relation, owner),
                   &error, subjects)
         : step->rule.action == SG_EFFECT_DENY_IF &&
                 (launch_cwd_file_kind(clause->kind) ||
@@ -19879,6 +19892,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
   shell_flow_editor_write_index_t editor_writes;
   bool editor_state_ready = false;
   shell_flow_editor_state_index_t editor_state;
+  uint8_t cpu_limit_relation[SHELL_DEP_MAX_NODES];
   uint8_t pipe_failures_indexed = 0;
   uint8_t first_pipe_failure[SG_PIPE_QUERY_COUNT];
   shell_flow_pipeline_masking_t
@@ -20505,10 +20519,18 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
               return SG_ERR_TRUNC;
             visits += flow.point_count;
             ensure_flow_schedule(&flow, &reached, &schedule);
-            shell_flow_resource_limit_index_build(
-                graph, &flow, &commands, &schedule.value, limit_seeds, resource,
-                soft ? soft->launch : NULL, hard ? hard->launch : NULL,
-                setup_row ? setup_row->setup : NULL);
+            if (resource == SHELL_FLOW_SOFT_LIMIT_CPU &&
+                plan->cpu_limit_relation)
+              shell_flow_resource_limit_index_build_relational(
+                  graph, &flow, &commands, &schedule.value, limit_seeds,
+                  resource, soft ? soft->launch : NULL,
+                  hard ? hard->launch : NULL, NULL, cpu_limit_relation);
+            else
+              shell_flow_resource_limit_index_build(
+                  graph, &flow, &commands, &schedule.value, limit_seeds,
+                  resource, soft ? soft->launch : NULL,
+                  hard ? hard->launch : NULL,
+                  setup_row ? setup_row->setup : NULL);
             limit_indexed |= bit;
           }
           limit_index = step->rule.first.resource_hard_limit ? hard : soft;
@@ -20523,7 +20545,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
         error = eval_required_command(
             step, graph, modeled ? &commands : NULL, &visits, &best, &rank,
             &decided, &subjects, &data_form, &pipes,
-            plan->file_projection_reuse ? &file_cache : NULL, limit_index);
+            plan->file_projection_reuse ? &file_cache : NULL, limit_index,
+            step->rule.first.cpu_soft_equals_hard ? cpu_limit_relation : NULL);
       if (error != SG_OK)
         return error;
       if (decided)
