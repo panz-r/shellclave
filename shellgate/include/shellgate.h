@@ -3549,6 +3549,12 @@ sg_error_t sg_gate_set_cwd(sg_gate_t *gate, const char *cwd)
 void sg_gate_set_entry_resource_limits(
     sg_gate_t *gate, const shell_dep_entry_resource_limits_t *entry)
     SHELL_NONNULL(1);
+/* For raw source only, copy the exact caller-enforced umask plus one
+ * (0000..0777), or zero to clear the assumption. Out-of-range values are
+ * rejected without changing configuration. Does not call umask(2), or
+ * replace the assumption retained by a supplied dependency graph. */
+sg_error_t sg_gate_set_entry_umask(sg_gate_t *gate, uint16_t encoded_umask)
+    SHELL_NONNULL(1);
 sg_error_t sg_gate_set_reject_mask(sg_gate_t *gate, uint32_t mask)
     SHELL_NONNULL(1);
 sg_error_t sg_gate_set_stop_mode(sg_gate_t *gate, sg_stop_mode_t mode)
