@@ -33112,6 +33112,70 @@ static void test_launch_files_under_effective_workspace(void) {
   st_policy_free(owner);
 }
 
+static void test_declared_file_tail_depth_under_effective_workspace(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  st_policy_t *owner = command_policy("clean_paths -- * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("clean_paths"),
+      .argument = 2,
+  };
+  sg_effect_rule_t rule = {
+      .id = 61190,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST,
+                .environment_precedence = "JOB_ROOT:DEFAULT_ROOT",
+                .environment_precedence_length =
+                    sizeof("JOB_ROOT:DEFAULT_ROOT") - 1u,
+                .workspace_root_precedence = true,
+                .relative_environment_root = true,
+                .path_tail_strict = true,
+                .maximum_path_tail_depth = 1,
+                .owner_policy = owner,
+                .operand_model = &model},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "JOB_ROOT=./job:./job/cache clean_paths -- job/cache/item job/output",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "JOB_ROOT=./job:./job/cache clean_paths -- job/cache job/output",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "JOB_ROOT=./job:./job/cache clean_paths -- job/cache/deep/item "
+        "job/output",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "JOB_ROOT=./job:./job/cache clean_paths -- job job/output",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "JOB_ROOT=./job DEFAULT_ROOT=./job/cache clean_paths -- job/cache/item "
+        "job/output",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "cd /workspace && { cd /other; JOB_ROOT=./job:./cache clean_paths -- "
+        "job/item cache/item; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "if probe; then export JOB_ROOT=./job:./job/cache || exit 1; "
+        "else export JOB_ROOT=./job || exit 1; fi; "
+        "clean_paths -- job/cache/item job/output",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "JOB_ROOT=./job clean_paths -- job/../job job/output",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "JOB_ROOT=./job clean_paths -- job/../job job/sub/out",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.kind = SG_EFFECT_COMMAND_FILE_TAIL_OUTSIDE_ENV_PATH_LIST;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+}
+
 static void test_declared_file_tail_under_effective_workspace(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -37141,6 +37205,7 @@ int main(void) {
   test_executable_request_under_effective_root();
   test_launch_files_under_effective_workspace();
   test_declared_file_tail_under_effective_workspace();
+  test_declared_file_tail_depth_under_effective_workspace();
   test_inherited_environment_value_alternatives();
   test_workspace_relative_path_environment();
   test_launch_path_environment_tree();

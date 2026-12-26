@@ -2226,7 +2226,9 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
 
 static bool valid_clause(const sg_effect_clause_t *c) {
   if ((c->path_tail_strict || c->maximum_path_tail_depth) &&
-      !scoped_path_tail_kind(c->kind))
+      !scoped_path_tail_kind(c->kind) &&
+      c->kind != SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_TREE &&
+      c->kind != SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST)
     return false;
   if (c->marked_field_from_end &&
       c->kind != SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL)
@@ -10596,10 +10598,9 @@ enum launch_path_relation {
   LAUNCH_PATH_EXACT,
 };
 
-static fact_truth_t
-launch_path_in_environment_scope(document_key_view_t path,
-                                 launch_environment_root_t root,
-                                 enum launch_path_relation relation) {
+static fact_truth_t launch_path_in_environment_scope(
+    document_key_view_t path, launch_environment_root_t root,
+    enum launch_path_relation relation, unsigned maximum_depth) {
   if (root.valid != FACT_YES)
     return root.valid;
   if (path.length == FILE_KEY_UNKNOWN)
@@ -10612,7 +10613,9 @@ launch_path_in_environment_scope(document_key_view_t path,
   if (base != FACT_YES)
     return base;
   if (!relative)
-    return relation == LAUNCH_PATH_EXACT && path.length != root.base.length
+    return (relation == LAUNCH_PATH_EXACT && path.length != root.base.length) ||
+                   !relative_target_depth_allowed(
+                       path.path, path.length, root.base.length, maximum_depth)
                ? FACT_NO
                : FACT_YES;
   size_t skip = root.base.length + (root.base.length != 1u);
@@ -10621,7 +10624,11 @@ launch_path_in_environment_scope(document_key_view_t path,
     return FACT_NO;
   return (!strict || length > root.relative.length) &&
                  path_in_lexical_tree(path.path + skip, length,
-                                      root.relative.data, root.relative.length)
+                                      root.relative.data,
+                                      root.relative.length) &&
+                 relative_target_depth_allowed(path.path, path.length,
+                                               skip + root.relative.length,
+                                               maximum_depth)
              ? FACT_YES
              : FACT_NO;
 }
@@ -10666,7 +10673,7 @@ static fact_truth_t executable_in_environment_roots(
     if (root.valid == FACT_NO)
       return FACT_NO;
     fact_truth_t member = launch_path_in_environment_scope(
-        request, root, LAUNCH_PATH_STRICT_TREE);
+        request, root, LAUNCH_PATH_STRICT_TREE, 0);
     opaque |= member == FACT_UNKNOWN;
     matched |= member == FACT_YES;
   }
@@ -10709,11 +10716,13 @@ static SHELL_NONNULL(5) fact_truth_t
 
 static SHELL_NONNULL(2) fact_truth_t
     path_in_environment_root_list(document_key_view_t path,
-                                  const launch_environment_root_list_t *roots) {
+                                  const launch_environment_root_list_t *roots,
+                                  bool strict, unsigned maximum_depth) {
   fact_truth_t proof = FACT_NO;
   for (uint8_t i = 0; i < roots->count; ++i) {
     fact_truth_t member = launch_path_in_environment_scope(
-        path, roots->members[i], LAUNCH_PATH_TREE);
+        path, roots->members[i],
+        strict ? LAUNCH_PATH_STRICT_TREE : LAUNCH_PATH_TREE, maximum_depth);
     if (member == FACT_YES)
       return FACT_YES;
     if (member > proof)
@@ -10742,9 +10751,9 @@ static fact_truth_t launch_paths_in_environment_roots(
       project_environment_root_list(bytes, cwd, relative_enabled, list, &roots);
   if (valid != FACT_YES)
     return valid;
-  fact_truth_t proof = path_in_environment_root_list(first, &roots);
+  fact_truth_t proof = path_in_environment_root_list(first, &roots, false, 0);
   if (second && proof != FACT_UNKNOWN &&
-      path_in_environment_root_list(*second, &roots) != proof)
+      path_in_environment_root_list(*second, &roots, false, 0) != proof)
     return FACT_UNKNOWN;
   return proof;
 }
@@ -10780,7 +10789,7 @@ static SHELL_NONNULL(2) fact_truth_t
                            : path_in_environment_root_list(
                                  retained_document_key(test->graph, file - 1u,
                                                        test->keys, &scratch),
-                                 &roots);
+                                 &roots, false, 0);
     if (test->clause->kind == SG_EFFECT_AUX_FD_FILES_OUTSIDE_ENV_PATH_LIST &&
         one != FACT_UNKNOWN)
       one = one == FACT_YES ? FACT_NO : FACT_YES;
@@ -10860,9 +10869,9 @@ static SHELL_NONNULL(1) fact_truth_t
     launch_environment_root_t root =
         project_environment_root(bytes, cwd, clause->relative_environment_root);
     fact_truth_t match =
-        launch_path_in_environment_scope(path, root, LAUNCH_PATH_EXACT);
-    return other && launch_path_in_environment_scope(*other, root,
-                                                     LAUNCH_PATH_EXACT) != match
+        launch_path_in_environment_scope(path, root, LAUNCH_PATH_EXACT, 0);
+    return other && launch_path_in_environment_scope(
+                        *other, root, LAUNCH_PATH_EXACT, 0) != match
                ? FACT_UNKNOWN
                : match;
   }
@@ -10872,8 +10881,10 @@ static SHELL_NONNULL(1) fact_truth_t
                                       clause->relative_environment_root, true,
                                       &roots) != FACT_YES)
       return FACT_UNKNOWN;
-    fact_truth_t membership = path_in_environment_root_list(path, &roots);
-    if (other && path_in_environment_root_list(*other, &roots) != membership)
+    fact_truth_t membership =
+        path_in_environment_root_list(path, &roots, false, 0);
+    if (other &&
+        path_in_environment_root_list(*other, &roots, false, 0) != membership)
       return FACT_UNKNOWN;
     return membership == FACT_YES  ? FACT_NO
            : membership == FACT_NO ? FACT_YES
@@ -10903,7 +10914,8 @@ static SHELL_NONNULL(1) fact_truth_t
         project_environment_root(bytes, cwd, clause->relative_environment_root),
         kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_TREE
             ? LAUNCH_PATH_STRICT_TREE
-            : LAUNCH_PATH_TREE);
+            : LAUNCH_PATH_TREE,
+        0);
   if (env_path_list_kind(kind))
     return env_path_list_test(bytes, clause, wanted, wanted_length);
   return equal_operand_bytes(bytes, cwd) ? FACT_YES : FACT_NO;
@@ -11237,13 +11249,14 @@ static bool workspace_tail_root_list(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_FILE_TAIL_OUTSIDE_ENV_PATH_LIST;
 }
 
-static SHELL_NONNULL(1, 2, 3, 4, 7, 8) fact_truth_t
+static SHELL_NONNULL(1, 2, 3, 4, 7, 8, 9) fact_truth_t
     scan_workspace_tail(const shell_dep_graph_t *graph,
                         const shell_dep_cmd_t *cmd, path_tail_t *tail,
                         batch_workspace_root_t *declared, uint8_t count,
                         bool absent, uint32_t *visits, sg_error_t *error,
-                        enum workspace_tail_relation relation,
+                        const sg_effect_clause_t *clause,
                         uint32_t anchored_cwd) {
+  enum workspace_tail_relation relation = workspace_tail_relation(clause->kind);
   uint8_t active = 0;
   for (uint8_t j = 0; j < count; ++j)
     active += declared[j].validity == FACT_YES;
@@ -11270,8 +11283,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 7, 8) fact_truth_t
       fact_truth_t contained =
           relation == WORKSPACE_TAIL_EXACT
               ? launch_path_in_environment_scope(file, entry->roots.members[0],
-                                                 LAUNCH_PATH_EXACT)
-              : path_in_environment_root_list(file, &entry->roots);
+                                                 LAUNCH_PATH_EXACT, 0)
+              : path_in_environment_root_list(file, &entry->roots,
+                                              clause->path_tail_strict,
+                                              clause->maximum_path_tail_depth);
       fact_truth_t field_pass = contained;
       if (relation == WORKSPACE_TAIL_OUTSIDE && contained != FACT_UNKNOWN)
         field_pass = contained == FACT_YES ? FACT_NO : FACT_YES;
@@ -11332,9 +11347,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 8, 9) fact_truth_t
       prepare_batch_workspace_root(&declared[j], roots[j], cwd, relative,
                                    lists);
     path_tail_t cursor = *tail;
-    fact_truth_t proof = scan_workspace_tail(
-        graph, cmd, &cursor, declared, count, absent, visits, error,
-        workspace_tail_relation(clause->kind), offset);
+    fact_truth_t proof =
+        scan_workspace_tail(graph, cmd, &cursor, declared, count, absent,
+                            visits, error, clause, offset);
     if (proof == FACT_UNKNOWN || !cmd->cwd_alternate)
       return proof;
     if (lane)

@@ -1831,9 +1831,10 @@ typedef struct {
    * end. An origin guard joined to this placement must count from the
    * same boundary and use the same distance. */
   bool marked_field_from_end;
-  /* On COMMAND_PATH_TAIL_IN_{TREE,TREES,CWD_TREE}, require each
-   * selected request to be a strict lexical descendant of at least one
-   * applicable root. A root by itself does not satisfy its own tree. */
+  /* On COMMAND_PATH_TAIL_IN_{TREE,TREES,CWD_TREE} and
+   * COMMAND_FILE_TAIL_IN_ENV_{TREE,PATH_LIST}, require each request to be
+   * a strict lexical descendant of at least one applicable root.
+   * A root by itself does not satisfy its own tree. */
   bool path_tail_strict;
   /* On modeled COMMAND_*_SOFT_LIMIT kinds select the inherited hard cap
    * instead. Same resource and interval units, but a soft limit within
@@ -1845,7 +1846,7 @@ typedef struct {
    * Select the boundary endpoint after duplication, not the local
    * execution descriptor. This does not distinguish underlying OS files. */
   uint16_t inherited_output_destinations;
-  /* On COMMAND_PATH_TAIL_IN_{TREE,TREES,CWD_TREE}, an optional inclusive
+  /* On the same selectors as path_tail_strict, an optional inclusive
    * lexical depth measured from a root that actually contains the target.
    * Zero is unbounded, a root itself has depth zero, and an immediate
    * child has depth one. This does not constrain on-disk traversal. */
