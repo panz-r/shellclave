@@ -3159,7 +3159,10 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       r->second.kind == SG_EFFECT_COMMAND_EDITOR_OPTION_STATE) {
     if (r->first.kind != SG_EFFECT_COMMAND_EDITOR_OPTION_STATE ||
         (r->action != SG_EFFECT_REQUIRE && r->action != SG_EFFECT_DENY_IF) ||
-        !unary_effect_rule(r) || r->invalidator)
+        (!unary_effect_rule(r) &&
+         !(r->second.kind == SG_EFFECT_COMMAND_ARGV_TAIL &&
+           valid_helper_launch_scope(r))) ||
+        r->invalidator)
       return false;
   }
   if (r->first.kind == SG_EFFECT_EDITOR_OPTION_WRITE ||
@@ -21837,18 +21840,19 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
   return SG_OK;
 }
 
-static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t
+static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9) sg_error_t
     eval_editor_option_state(const sg_effect_step_t *step,
                              const shell_dep_graph_t *graph,
                              const shell_flow_command_index_t *commands,
                              const shell_flow_editor_state_index_t *state,
                              command_subject_index_t *subjects,
                              uint32_t *visits, sg_effect_result_t *best,
-                             int *rank) {
+                             int *rank, argv_property_memo_t *forms) {
   const sg_effect_clause_t *clause = &step->rule.first;
   unsigned passing =
       shell_editor_matching_configurations(clause->editor_option_required);
   bool proof_only = step->rule.action == SG_EFFECT_DENY_IF;
+  bool helper_scope = step->rule.second.kind == SG_EFFECT_COMMAND_ARGV_TAIL;
   uint32_t next = 0;
   for (;;) {
     uint32_t owner =
@@ -21877,6 +21881,15 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t
         memoized_command_test(subjects, node, clause->owner_policy, &error);
     if (error != SG_OK)
       return error;
+    if (subject != FACT_NO && helper_scope) {
+      operand_storage_t operands;
+      fact_truth_t scope = memoized_declared_helper_scope(
+          forms, &step->rule.second, node, owner, &operands, &error, subjects);
+      if (error != SG_OK)
+        return error;
+      if (scope < subject)
+        subject = scope;
+    }
     fact_truth_t truth = requirement_violation(subject, met);
     consider(best, rank, step, truth, UINT32_MAX, UINT32_MAX, owner,
              UINT32_MAX);
@@ -22071,9 +22084,10 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
       editor_state_ready = true;
     }
     if (step->rule.first.kind == SG_EFFECT_COMMAND_EDITOR_OPTION_STATE) {
-      error = eval_editor_option_state(step, graph, modeled ? &commands : NULL,
-                                       modeled ? &editor_state : NULL,
-                                       &subjects, &visits, &best, &rank);
+      error =
+          eval_editor_option_state(step, graph, modeled ? &commands : NULL,
+                                   modeled ? &editor_state : NULL, &subjects,
+                                   &visits, &best, &rank, &data_form);
       if (error != SG_OK)
         return error;
       continue;

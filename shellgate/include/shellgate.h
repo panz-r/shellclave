@@ -1542,7 +1542,9 @@ typedef enum {
    * does not prove complete
    * option coverage or any particular entry value. */
   SG_EFFECT_EDITOR_OPTION_WRITE,
-  /* Unary REQUIRE or proof-only DENY_IF at a selected command launch.
+  /* REQUIRE or proof-only DENY_IF at a selected command launch. An
+   * optional COMMAND_ARGV_TAIL OWNER join scopes the wrapper state to an
+   * independently admitted helper, without claiming child shell state.
    * Set a disjoint editor_option_required mask for the wanted enabled and
    * disabled options. REQUIRE needs proof of all selected values;
    * DENY_IF needs a proved contradictory value, not just uncertainty.
