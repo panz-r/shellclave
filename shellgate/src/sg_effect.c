@@ -2866,12 +2866,14 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return false;
   }
   if ((r->pipeline_peer_raw_return || r->pipeline_peer_phases ||
-       r->pipeline_pair_outcomes) &&
+       r->pipeline_trigger_phases || r->pipeline_pair_outcomes) &&
       !pipeline_member_pair_action(r->action))
     return false;
-  if ((r->pipeline_peer_phases & ~SG_EFFECT_PIPE_PEER_ALL) ||
+  if (((r->pipeline_peer_phases | r->pipeline_trigger_phases) &
+       ~SG_EFFECT_PIPE_PEER_ALL) ||
       (r->pipeline_pair_outcomes & ~SHELL_STATUS_EITHER) ||
-      (r->pipeline_peer_phases && r->pipeline_peer_raw_return))
+      (r->pipeline_peer_phases && r->pipeline_peer_raw_return) ||
+      (r->pipeline_trigger_phases && r->pipeline_completion_phase))
     return false;
   if (r->pipeline_completion_phase &&
       ((!pipeline_completion_action(r->action) &&
@@ -3928,6 +3930,15 @@ static SHELL_NONNULL(1) uint8_t
 }
 
 static SHELL_NONNULL(1) uint8_t
+    pipeline_trigger_phases(const sg_effect_rule_t *r) {
+  return r->pipeline_trigger_phases ? r->pipeline_trigger_phases
+         : r->pipeline_completion_phase ==
+                 SG_EFFECT_PIPELINE_AFTER_SETUP_FAILURE
+             ? SG_EFFECT_PIPE_PEER_SETUP_FAILURE
+             : SG_EFFECT_PIPE_PEER_RAW_FAILURE;
+}
+
+static SHELL_NONNULL(1) uint8_t
     pipeline_pair_outcomes(const sg_effect_rule_t *r) {
   return r->pipeline_pair_outcomes ? r->pipeline_pair_outcomes
                                    : SHELL_STATUS_EITHER;
@@ -3947,8 +3958,8 @@ static SHELL_NONNULL(1,
     return head->rule.first.kind == SG_EFFECT_COMMAND;
   return next->rule.second.kind == head->rule.second.kind &&
          next->rule.second.owner_policy == head->rule.second.owner_policy &&
-         next->rule.pipeline_completion_phase ==
-             head->rule.pipeline_completion_phase &&
+         pipeline_trigger_phases(&next->rule) ==
+             pipeline_trigger_phases(&head->rule) &&
          pipeline_peer_phases(&next->rule) ==
              pipeline_peer_phases(&head->rule) &&
          pipeline_pair_outcomes(&next->rule) ==
@@ -19607,8 +19618,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8) sg_error_t
   bool proof_only = step->pipeline_query & SG_PIPE_PROVED;
   uint8_t phases = pipeline_peer_phases(&step->rule);
   uint8_t outcomes = pipeline_pair_outcomes(&step->rule);
-  bool setup = step->rule.pipeline_completion_phase ==
-               SG_EFFECT_PIPELINE_AFTER_SETUP_FAILURE;
+  uint8_t trigger = pipeline_trigger_phases(&step->rule);
   pipeline_member_witness_t run, unresolved;
   memset(&run, SHELL_FLOW_NO_OWNER, sizeof run);
   memset(&unresolved, SHELL_FLOW_NO_OWNER, sizeof unresolved);
@@ -19633,31 +19643,30 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8) sg_error_t
       memset(&run, SHELL_FLOW_NO_OWNER, sizeof run);
       current_head = head;
     }
-    uint8_t failed = members ? setup ? members->member[i].setup_failure
-                                     : members->member[i].raw_failure
-                     : setup && !node->cmd.has_redirections
-                         ? 0
-                         : SHELL_STATUS_EITHER;
-    failed &= outcomes;
-    if (failed && suffix->possible[failed] != SHELL_FLOW_NO_OWNER) {
+    uint8_t possible_phases =
+        SG_EFFECT_PIPE_PEER_RAW_SUCCESS | SG_EFFECT_PIPE_PEER_RAW_FAILURE |
+        (node->cmd.has_redirections ? SG_EFFECT_PIPE_PEER_SETUP_FAILURE : 0);
+    uint8_t triggered =
+        members ? pipeline_member_selected(&members->member[i], trigger)
+        : trigger & possible_phases ? SHELL_STATUS_EITHER
+                                    : 0;
+    triggered &= outcomes;
+    if (triggered && suffix->possible[triggered] != SHELL_FLOW_NO_OWNER) {
       fact_truth_t first =
           pipeline_member_subject(node, &step->rule.first, subjects, &error);
       if (error != SG_OK)
         return error;
       bool proved =
-          first == FACT_YES && suffix->proved[failed] != SHELL_FLOW_NO_OWNER;
+          first == FACT_YES && suffix->proved[triggered] != SHELL_FLOW_NO_OWNER;
       if (first != FACT_NO && (!proof_only || proved)) {
         uint8_t second =
-            proved ? suffix->proved[failed] : suffix->possible[failed];
+            proved ? suffix->proved[triggered] : suffix->possible[triggered];
         consider(best, rank, step, proved ? FACT_YES : FACT_UNKNOWN, UINT32_MAX,
                  UINT32_MAX, i, second);
         if (proved)
           return SG_OK;
       }
     }
-    uint8_t possible_phases =
-        SG_EFFECT_PIPE_PEER_RAW_SUCCESS | SG_EFFECT_PIPE_PEER_RAW_FAILURE |
-        (node->cmd.has_redirections ? SG_EFFECT_PIPE_PEER_SETUP_FAILURE : 0);
     uint8_t selected =
         members ? pipeline_member_selected(&members->member[i], phases)
         : phases & possible_phases ? SHELL_STATUS_EITHER

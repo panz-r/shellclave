@@ -2939,6 +2939,10 @@ typedef struct {
    * SG_EFFECT_PIPE_PEER_* outcomes. Zero keeps the legacy selection.
    * An explicit mask cannot be combined with pipeline_peer_raw_return. */
   uint8_t pipeline_peer_phases;
+  /* Pipeline member pair actions only: an explicit union of the same
+   * phase bits for the first member. Zero keeps the legacy raw-failure
+   * or setup-failure trigger. Do not mix with pipeline_completion_phase. */
+  uint8_t pipeline_trigger_phases;
   /* Pipeline member pair actions only: require a common completion with
    * one of these SHELL_STATUS_* outcomes. Zero includes both. This tests
    * the aggregate after pipeline negation, not later list recovery. */

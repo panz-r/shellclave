@@ -36902,6 +36902,46 @@ static void test_pipeline_pair_conditions_on_aggregate_completion(void) {
   st_policy_free(commands);
 }
 
+static void test_pipeline_pair_trigger_phase_union(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  CHECK(sg_gate_set_reject_mask(
+            gate, SG_REJECT_MASK_DEFAULT &
+                      ~(SHELL_FEAT_CONDITIONALS | SHELL_FEAT_ARITH)) == SG_OK);
+  sg_effect_rule_t rule = {
+      .id = 61228,
+      .action = SG_EFFECT_REQUIRE_PIPE_MEMBER_FAILURE_STATUS,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_PIPE_ARITHMETIC_BODY},
+      .second = {.kind = SG_EFFECT_PIPE_CONDITIONAL_BODY},
+      .pipeline_trigger_phases = SG_EFFECT_PIPE_PEER_RAW_SUCCESS,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char passed[] = "(( 1 )) | [[ x == x ]]";
+  check(gate, passed, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "(( 0 )) | [[ x == x ]]", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "(( 1 )) | [[ x != x ]]", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.pipeline_trigger_phases =
+      SG_EFFECT_PIPE_PEER_RAW_FAILURE | SG_EFFECT_PIPE_PEER_SETUP_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "(( 1 )) <input | [[ x == x ]]", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "(( 0 )) | [[ x == x ]]", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  sg_effect_rule_t cohort[2] = {rule, rule};
+  cohort[0].id = rule.id - 1u;
+  cohort[1].pipeline_trigger_phases = SG_EFFECT_PIPE_PEER_RAW_SUCCESS;
+  CHECK(sg_gate_set_effect_rules(gate, cohort, 2) == SG_OK);
+  check(gate, passed, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.pipeline_completion_phase = SG_EFFECT_PIPELINE_AFTER_SETUP_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.pipeline_completion_phase = SG_EFFECT_PIPELINE_ANY_NORMAL_COMPLETION;
+  rule.pipeline_trigger_phases = 8;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+}
+
 static void test_pipeline_member_compiled_cohorts(void) {
   st_policy_t *commands;
   sg_gate_t *gate = pipeline_failure_gate(&commands);
@@ -38916,6 +38956,7 @@ int main(void) {
   test_pipeline_member_any_peer_return();
   test_pipeline_member_peer_phase_union();
   test_pipeline_pair_conditions_on_aggregate_completion();
+  test_pipeline_pair_trigger_phase_union();
   test_pipeline_member_compiled_cohorts();
   test_passive_pipeline_body_policy();
   test_passive_body_normal_completion();
