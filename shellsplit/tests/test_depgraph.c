@@ -17559,6 +17559,8 @@ TEST(shopt_raw_usage_failure_does_not_certify_mutation) {
     ASSERT(command >= 0);
     ASSERT(graph.nodes[command].cmd.status_builtin_return == cases[i].expected);
   }
+  ASSERT(parse("shopt -s missing_opt nullglob", &graph) != SHELL_DEP_OK);
+  ASSERT(parse("shopt -so nullglob pipefail", &graph) != SHELL_DEP_OK);
   ASSERT(parse("shopt -s -- -u lastpipe", &graph) == SHELL_DEP_EUNMODELED);
   ASSERT(parse("command shopt -- -s nullglob", &graph) == SHELL_DEP_OK);
   ASSERT(parse("shopt -s nullglob", &graph) == SHELL_DEP_EUNMODELED);

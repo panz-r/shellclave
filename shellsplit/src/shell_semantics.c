@@ -1914,17 +1914,18 @@ semantic_command_step(semantic_command_task_t *command,
       case SHELL_SHOPT_OPERAND: {
         builtin.shopt_options_closed = true;
         unsigned mutation = builtin.shopt_flags & SHELL_SHOPT_MUTATE;
-        /* Bash rejects conflicting flags before it visits any names.
-         * A lexically impossible name is diagnosed, not changed. The
-         * catalog's absence alone does not admit a possible mutation. */
+        /* Conflicting flags prevent all setting. A name absent from the
+         * pinned namespace is diagnosed; it cannot change the shell state.
+         * Bash can still apply the other names in the same request. */
         if (!builtin.shopt_usage && mutation &&
-            mutation != SHELL_SHOPT_MUTATE &&
-            !shell_shopt_word_name_impossible(&word) &&
-            !shell_shopt_setting_preserves_clean(
-                shell_shopt_operand_state(&word, builtin.shopt_flags,
-                                          SHELL_BASH_OPTION_CLEAN_DEPENDENCY),
-                builtin.shopt_flags))
-          return SEMANTIC_TASK_UNMODELED;
+            mutation != SHELL_SHOPT_MUTATE) {
+          shell_bash_option_state_t option_state = shell_shopt_operand_state(
+              &word, builtin.shopt_flags, SHELL_BASH_OPTION_CLEAN_DEPENDENCY);
+          if (option_state != SHELL_BASH_OPTION_INVALID &&
+              !shell_shopt_setting_preserves_clean(option_state,
+                                                   builtin.shopt_flags))
+            return SEMANTIC_TASK_UNMODELED;
+        }
         break;
       }
       }

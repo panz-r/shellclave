@@ -6743,6 +6743,13 @@ static void printed_option_routes(void) {
   literal_builtin_route("shopt",
                         "shopt -u aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/b || next",
                         SHELL_DEP_RETURN_FAILURE, 2, 0, true, true);
+  literal_builtin_route("shopt", "shopt -u missing_opt nullglob && next",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("shopt",
+                        "command -- shopt -uo nullglob pipefail || next",
+                        SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
+  literal_builtin_route("shopt", "builtin shopt -s pipefail && next",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
   literal_builtin_route("shopt", "shopt -u nullglob -junk && next",
                         SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
   literal_builtin_route("shopt", "! [[ a == a ]] | shopt -p",

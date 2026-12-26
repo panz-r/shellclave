@@ -13157,8 +13157,8 @@ static SHELL_NONNULL(1) bool dep_shopt_bad_query_name(
 }
 
 /* A usage failure has no option transfer. A mutating flag with names
- * certifies a result only when the fixed state is preserved or a proved
- * lexical non-name cannot mutate it. */
+ * certifies a result only when the fixed state is preserved or the name
+ * does not exist in the selected pinned namespace. */
 static SHELL_NONNULL(1) uint8_t
     dep_shopt_query_return(const dep_token_list_t *tokens, uint32_t command) {
   bool options = true;
@@ -13191,12 +13191,12 @@ static SHELL_NONNULL(1) uint8_t
     shell_bash_option_state_t state = shell_shopt_operand_state(
         &word, flags, SHELL_BASH_OPTION_CLEAN_DEPENDENCY);
     if (mutation) {
-      if (shell_shopt_setting_preserves_clean(state, flags))
-        any_setting = true;
-      else if (!shell_shopt_word_name_impossible(&word))
-        return SHELL_DEP_RETURN_UNPROVED;
-      else
+      if (state == SHELL_BASH_OPTION_INVALID)
         any_failing = true;
+      else if (shell_shopt_setting_preserves_clean(state, flags))
+        any_setting = true;
+      else
+        return SHELL_DEP_RETURN_UNPROVED;
     } else {
       any_failing |=
           state == SHELL_BASH_OPTION_INVALID || state == SHELL_BASH_OPTION_OFF;
