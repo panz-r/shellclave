@@ -292,7 +292,15 @@ _Static_assert(sizeof(set_options) / sizeof(set_options[0]) < 32,
                "set option names must fit their selector mask");
 
 /* These entries describe the launcher, not a writable shopt variable. */
-enum { SHOPT_LAUNCH_ONLY = 1u << 7 };
+enum {
+  SHOPT_LAUNCH_ONLY = 1u << 7,
+  /* History error/review modes act on the interactive Readline editor.
+   * Neither can change parsing, expansion, or control in the supported
+   * noninteractive -c executor. Their observed Boolean state is unknown
+   * until a flow consumer can establish it. */
+  SHOPT_NONINTERACTIVE_EDITOR = 1u << 6,
+  SHOPT_TRAITS = SHOPT_LAUNCH_ONLY | SHOPT_NONINTERACTIVE_EDITOR,
+};
 
 static const struct {
   const char *name;
@@ -331,8 +339,8 @@ static const struct {
     {"globstar", SHELL_BASH_OPTION_UNKNOWN},
     {"gnu_errfmt", SHELL_BASH_OPTION_UNKNOWN},
     {"histappend", SHELL_BASH_OPTION_UNKNOWN},
-    {"histreedit", SHELL_BASH_OPTION_UNKNOWN},
-    {"histverify", SHELL_BASH_OPTION_UNKNOWN},
+    {"histreedit", SHELL_BASH_OPTION_UNKNOWN | SHOPT_NONINTERACTIVE_EDITOR},
+    {"histverify", SHELL_BASH_OPTION_UNKNOWN | SHOPT_NONINTERACTIVE_EDITOR},
     {"hostcomplete", SHELL_BASH_OPTION_UNKNOWN},
     {"huponexit", SHELL_BASH_OPTION_UNKNOWN},
     {"inherit_errexit", SHELL_BASH_OPTION_UNKNOWN},
@@ -397,7 +405,7 @@ shell_bash_option_state(const char *name, size_t length, bool set_namespace,
     return SHELL_BASH_OPTION_INVALID;
   shell_bash_option_state_t state =
       set_namespace ? set_option_state(name, length)
-                    : shopt_option_flags(name, length) & ~SHOPT_LAUNCH_ONLY;
+                    : shopt_option_flags(name, length) & ~SHOPT_TRAITS;
   if (state != SHELL_BASH_OPTION_INVALID &&
       domain == SHELL_BASH_OPTION_UNSPECIFIED)
     return SHELL_BASH_OPTION_UNKNOWN;
@@ -413,8 +421,9 @@ shell_shopt_operand_fact(const shell_shopt_word_t *word, unsigned flags) {
                         ? set_option_state(word->name, word->length)
                         : shopt_option_flags(word->name, word->length);
   return (shell_shopt_operand_fact_t){
-      .option_state = option & ~SHOPT_LAUNCH_ONLY,
-      .launch_only = (option & SHOPT_LAUNCH_ONLY) != 0};
+      .option_state = option & ~SHOPT_TRAITS,
+      .launch_only = (option & SHOPT_LAUNCH_ONLY) != 0,
+      .noninteractive_editor = (option & SHOPT_NONINTERACTIVE_EDITOR) != 0};
 }
 
 bool shell_bash_set_option_name(const char *name, size_t length) {
@@ -1938,7 +1947,8 @@ semantic_command_step(semantic_command_task_t *command,
           shell_shopt_operand_fact_t fact =
               shell_shopt_operand_fact(&word, builtin.shopt_flags);
           if (fact.option_state != SHELL_BASH_OPTION_INVALID &&
-              !shell_shopt_setting_preserves_clean(fact, builtin.shopt_flags))
+              !shell_shopt_setting_admitted(fact, builtin.shopt_flags,
+                                            semantic_option_domain))
             return SEMANTIC_TASK_UNMODELED;
         }
         break;

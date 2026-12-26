@@ -2082,7 +2082,10 @@ void shell_dep_pipe_stream_mates(const shell_dep_graph_t *graph,
  * Assignment-only scalar names follow shell lexical spelling, so `f\\\nd=value`
  * and `fd+=value` still identify `fd`. A non-`exec` close is local, whereas
  * `exec` persists a close. Commands that mutate shell option state through
- * `set` or `shopt`, or statically recognized
+ * `set` or `shopt` are rejected, except literal writes to the history
+ * editor switches histreedit and histverify under the clean noninteractive
+ * executor. The switches' query results do not assume an initial value.
+ * Statically recognized
  * current-shell metaprogramming builtins (`eval`, `.`, `source`, `trap`,
  * `alias`, `unalias`, `fc`, `let`, `enable`, `compgen`, `complete`, `compopt`,
  * and `bind`), are rejected as unsupported,

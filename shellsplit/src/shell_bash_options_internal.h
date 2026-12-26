@@ -162,7 +162,7 @@ static inline SHELL_NONNULL(1) bool shell_shopt_word_name_impossible(
 
 typedef struct {
   shell_bash_option_state_t option_state;
-  bool launch_only;
+  bool launch_only, noninteractive_editor;
 } shell_shopt_operand_fact_t;
 
 /* A launch-only option reports executor state but a named shopt setting
@@ -180,6 +180,17 @@ shell_shopt_setting_preserves_clean(shell_shopt_operand_fact_t fact,
           (fact.launch_only || fact.option_state == SHELL_BASH_OPTION_OFF)) ||
          (mutation == SHELL_SHOPT_SET &&
           (fact.launch_only || fact.option_state == SHELL_BASH_OPTION_ON));
+}
+
+/* Only the clean noninteractive executor admits writes to the editor
+ * switches. They can still be observed by a query or BASHOPTS; a write
+ * is not a no-op, and later code must not assert the initial value. */
+static inline bool
+shell_shopt_setting_admitted(shell_shopt_operand_fact_t fact, unsigned flags,
+                             shell_bash_option_domain_t domain) {
+  return shell_shopt_setting_preserves_clean(fact, flags) ||
+         (domain == SHELL_BASH_OPTION_CLEAN_DEPENDENCY &&
+          fact.noninteractive_editor);
 }
 
 #endif /* SHELL_BASH_OPTIONS_INTERNAL_H */

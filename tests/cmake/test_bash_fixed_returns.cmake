@@ -48,6 +48,10 @@ check_return(0 FALSE [==[OLDPWD="$PWD/workspace" builtin cd -- - && [[ "$PWD" ==
 check_return(1 TRUE [==[unset HOME; cd]==])
 check_return(1 TRUE [==[unset OLDPWD; cd -]==])
 
+check_return(0 FALSE [==[shopt -s histverify histreedit; shopt -q histverify histreedit]==])
+check_return(1 FALSE [==[shopt -s histverify; shopt -u histverify; shopt -q histverify]==])
+check_return(1 TRUE [==[shopt -u histverify; shopt -s missing_flag histverify; rc=$?; shopt -q histverify && exit "$rc"; exit 91]==])
+
 check_return(1 FALSE [==[test ready '<' ready]==])
 check_return(1 FALSE [==[[ 'work tree' '>' 'work tree' ]]==])
 check_return(0 FALSE [==[test B '<' a]==])

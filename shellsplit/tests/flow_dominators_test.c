@@ -6743,6 +6743,14 @@ static void printed_option_routes(void) {
   literal_builtin_route("shopt",
                         "shopt -u aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/b || next",
                         SHELL_DEP_RETURN_FAILURE, 2, 0, true, true);
+  literal_builtin_route("shopt", "shopt -s histverify histreedit && next",
+                        SHELL_DEP_RETURN_SUCCESS, 2, 0, true, true);
+  literal_builtin_route("shopt", "builtin shopt -u histverify <present || next",
+                        SHELL_DEP_RETURN_SUCCESS, 2, 1, true, true);
+  literal_builtin_route("shopt", "( shopt -s missing_flag histverify ) || next",
+                        SHELL_DEP_RETURN_FAILURE, 2, 0, true, true);
+  literal_builtin_route("shopt", "shopt -q histverify && next",
+                        SHELL_DEP_RETURN_EITHER, 2, 0, true, true);
   literal_builtin_route("shopt", "shopt -u missing_opt nullglob && next",
                         SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
   literal_builtin_route("shopt",
