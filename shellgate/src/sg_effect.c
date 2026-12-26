@@ -15022,7 +15022,8 @@ static SHELL_NONNULL(1,
            a->scope_path_at_command_cwd == b->scope_path_at_command_cwd)) &&
          scope_path_match(a) == scope_path_match(b) &&
          a->path_length == b->path_length &&
-         (!a->path_length || !memcmp(a->path, b->path, a->path_length));
+         (a->path == b->path ||
+          (a->path && b->path && !memcmp(a->path, b->path, a->path_length)));
 }
 
 /* Distinct helper guards of the same wrapper need distinct route proofs. */
@@ -18532,6 +18533,13 @@ typedef enum {
   OPEN_STREAM_VERIFY_BINDINGS,
 } open_stream_mode_t;
 
+static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint16_t
+    possible_scalar_path_keys(const shell_dep_graph_t *graph, uint8_t owner,
+                              const sg_effect_clause_t *selector,
+                              route_keys_t *keys, operand_storage_t *storage,
+                              command_subject_index_t *subjects,
+                              sg_error_t *error, bool create);
+
 static SHELL_NONNULL(1, 3, 4, 5, 6) uint16_t
     possible_binding_keys(const shell_dep_graph_t *graph, uint8_t owner,
                           const sg_effect_clause_t *selector,
@@ -18975,7 +18983,10 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
         invocation_count[owner] = slots;
         continue;
       }
-      bool verify_bindings = project_helper_binding ||
+      bool verify_scalar = mode == OPEN_STREAM_VERIFY_BINDINGS &&
+                           operand->kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
+                           !operand->path && node->cmd.cwd_alternate;
+      bool verify_bindings = project_helper_binding || verify_scalar ||
                              (mode == OPEN_STREAM_VERIFY_BINDINGS && binding);
       sg_effect_clause_t budget_cwd;
       char relative_root[SG_EFFECT_MAX_PATH + 1u];
@@ -19004,7 +19015,10 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
         /* Project both scopes before charging a binding. Per-key queries
          * retain each candidate; aggregate queries retain one possible use. */
         uint16_t labels =
-            verify_bindings
+            verify_scalar ? possible_scalar_path_keys(graph, owner, operand,
+                                                      &stream->keys, &storage,
+                                                      subjects, &error, true)
+            : verify_bindings
                 ? possible_binding_keys(graph, owner, operand, &stream->keys,
                                         subjects, &error, true)
                 : finite_binding_keys(graph, node, operand, budget_scope,
@@ -20057,13 +20071,6 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12, 13) sg_error_t
   return SG_OK;
 }
 
-static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint16_t
-    possible_scalar_path_keys(const shell_dep_graph_t *graph, uint8_t owner,
-                              const sg_effect_clause_t *selector,
-                              route_keys_t *keys, operand_storage_t *storage,
-                              command_subject_index_t *subjects,
-                              sg_error_t *error);
-
 /* A possible invalidating binding need not reset unrelated keys.
  * The same finite owner projection serves explicit invalidators and
  * producer attempts. No cover is used as a proof of successful repair. */
@@ -20082,7 +20089,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
     uint8_t owner = flow->points[commands->invocation[j]].owner;
     by_owner[owner] =
         operand ? possible_scalar_path_keys(graph, owner, selector, keys,
-                                            &storage, subjects, &error)
+                                            &storage, subjects, &error, false)
                 : possible_binding_keys(graph, owner, selector, keys, subjects,
                                         &error, false);
     if (error != SG_OK)
@@ -20553,13 +20560,14 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint16_t
                               const sg_effect_clause_t *selector,
                               route_keys_t *keys, operand_storage_t *storage,
                               command_subject_index_t *subjects,
-                              sg_error_t *error) {
-  const shell_dep_doc_t *doc;
+                              sg_error_t *error, bool create) {
+  const shell_dep_doc_t *doc = NULL;
   fact_truth_t subject = selected_file_operand(graph, owner, selector, storage,
                                                &doc, error, subjects);
   if (subject != FACT_YES)
     return subject == FACT_NO ? 0 : UINT16_MAX;
-  effect_file_key_t scratch[2] = {{.length = FILE_KEY_UNREAD}};
+  effect_file_key_t scratch[2];
+  scratch[0].length = FILE_KEY_UNREAD;
   resolve_file_key(graph, doc, &scratch[0]);
   shell_dep_doc_t lexical = *doc;
   lexical.cwd_alternate = graph->nodes[owner].cmd.cwd_alternate;
@@ -20567,7 +20575,7 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint16_t
                                scratch[0].has_parent_component};
   original_file_cover_t cover =
       lexical_file_cover(graph, &lexical, first, scratch);
-  return file_cover_route_labels(&cover, keys, 0, false);
+  return file_cover_route_labels(&cover, keys, 0, create);
 }
 
 /* A finite wrapper binding is admitted using the same projected argument
@@ -21592,8 +21600,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
       continue;
     if (key == ROUTE_KEY_UNRESOLVED) {
       if (step->rule.action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED &&
-          retained_binding_path_cover_available(graph, &graph->nodes[owner],
-                                                &step->rule.first))
+          (retained_binding_path_cover_available(graph, &graph->nodes[owner],
+                                                 &step->rule.first) ||
+           (step->rule.first.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
+            !step->rule.first.path && graph->nodes[owner].cmd.cwd_alternate)))
         return verify_binding_choices(step, graph, flow, commands, reached,
                                       opens, open_memo, schedule, visits,
                                       subjects, owner_out);
@@ -21745,8 +21755,12 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
     if (error != SG_OK)
       return error;
     if (key == ROUTE_KEY_UNRESOLVED) {
-      if (flow && retained_binding_path_cover_available(
-                      graph, &graph->nodes[owner], &step->rule.first))
+      if (flow &&
+          (retained_binding_path_cover_available(graph, &graph->nodes[owner],
+                                                 &step->rule.first) ||
+           (prior_return_action(step->rule.action) &&
+            step->rule.first.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
+            !step->rule.first.path && graph->nodes[owner].cmd.cwd_alternate)))
         return verify_binding_choices(step, graph, flow, commands, reached,
                                       opens, open_memo, schedule, visits,
                                       subjects, owner_out);

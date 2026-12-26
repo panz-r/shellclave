@@ -15782,6 +15782,26 @@ static void test_prior_success_for_declared_batch_invocations(void) {
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "verify_fixture run 3<a && publish_fixture a b",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60194);
+  rule.first = original_target;
+  rule.second = original_verifier;
+  rule.first.kind = SG_EFFECT_COMMAND_FILE_OPERAND;
+  rule.invalidator = NULL;
+  rule.action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "verify_fixture /project/left/a && verify_fixture /project/right/a "
+        "&& { cd /project/left || cd /project/right || exit 1; publish_fixture "
+        "a; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "verify_fixture /project/left/a && { "
+        "cd /project/left || cd /project/right || exit 1; publish_fixture a; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "verify_fixture /project/left/a && verify_fixture /project/right/a "
+        "&& { cd /project/left || cd /project/right || exit 1; publish_fixture "
+        "b; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(verify);
