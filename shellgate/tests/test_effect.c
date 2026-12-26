@@ -22238,7 +22238,13 @@ static void test_attempt_budget_filters_modeled_completions(void) {
                     0);
   check_with_limits(gate, ": >a >logs/../b; true", &capture, SG_EFFECT_NO_MATCH,
                     0, 0);
-  check_with_limits(gate, ">a >b; true", &capture, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, ">a >b; true", &capture, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 60189);
+  check_with_limits(gate, ">a >b || true", &capture, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 60189);
+  check_with_limits(gate, "! >a >b", &capture, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, ">a && >b", &capture, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 60189);
   limits[0].action = SG_EFFECT_DENY_IF_PATH_ATTEMPTS_PER_KEY_EXCEED;
   limits[0].join = SG_EFFECT_JOIN_FILE;
   limits[0].second = (sg_effect_clause_t){

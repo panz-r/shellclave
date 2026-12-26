@@ -2854,17 +2854,17 @@ typedef enum {
    * every alternative qualifies. Unresolved operands and slots are not counted.
    * Repetitions count separately; a slot is a capability rather than a claim
    * that the child opened or used the file. Also accepts a unary captured
-   * open selector; count original opens upon reaching their owning
-   * invocation, not merely when setup begins. Setup-only owners do not
-   * contribute to this lower bound. A path-free declared operand or suffix
-   * can share the captured selector's scope and budget with its openings. */
+   * open selector; count original opens on a modeled completed setup
+   * route, including setup-only owners, not merely when setup begins.
+   * A path-free declared operand or suffix can share the captured
+   * selector's scope and budget with its openings. */
   SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED,
 
   /* Act on a modeled walk exceeding the cap for one proved lexical key.
    * Select a unary declared file operand or file suffix. Different keys
    * get independent budgets; uncertain identities never count. Captured
    * opens may share this per-key cap with declared arguments in their scope;
-   * as for the total proof action, setup must reach its owning invocation. */
+   * as for the total proof action, setup must reach a completion port. */
   SG_EFFECT_DENY_IF_PATH_ATTEMPTS_PER_KEY_EXCEED,
 
   /* Act when some modeled route includes more than max_attempts distinct

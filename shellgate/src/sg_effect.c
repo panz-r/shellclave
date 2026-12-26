@@ -17912,6 +17912,13 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
       if (!completion_live || shell_flow_point_contains(completion_live, at))
         shell_flow_owner_insert(&live_setup, flow->points[at].owner);
     }
+    for (uint16_t j = 0; j < phases->setup_count; ++j) {
+      const shell_flow_point_t *setup = &flow->points[phases->setup[j]];
+      uint16_t at = setup->successor[0];
+      if (flow->points[at].kind == SHELL_FLOW_SETUP_COMPLETE &&
+          (!completion_live || shell_flow_point_contains(completion_live, at)))
+        shell_flow_owner_insert(&live_setup, setup->owner);
+    }
   } else if (flow && completion_live) {
     for (uint16_t j = 0; j < phases->setup_count; ++j) {
       uint16_t at = phases->setup[j];
@@ -18267,17 +18274,19 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
       }
       ++setup;
     }
-    /* Proof-only opens are known when setup has completed and the
-     * invocation starts, independently of any selected raw return. */
-    if (proof_only && captures && proof_setup < phases->invocation_count &&
-        phases->invocation[proof_setup] == at) {
+    /* Successful setup can lead to invocation or finish a certified
+     * redirect-only command. Charge neither on the setup-failure edge. */
+    bool starts = proof_setup < phases->invocation_count &&
+                  phases->invocation[proof_setup] == at;
+    if (proof_only && captures &&
+        (starts || flow->points[at].kind == SHELL_FLOW_SETUP_COMPLETE)) {
       uint8_t owner = flow->points[at].owner;
       if (counts[owner]) {
         cursor[owner] = next;
         stream->only_setup = next ? SHELL_FLOW_NO_POINT : at;
         next += counts[owner];
       }
-      ++proof_setup;
+      proof_setup += starts;
     }
     if (operand && invoke < invocation_points.count &&
         invocation_points.points[invoke] == at) {
@@ -18489,7 +18498,9 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
                                           : &step->rule.second;
   unsigned charge = graph->edge_count + (flow ? flow->point_count : 0u);
   if (flow && completion_live)
-    charge += flow->point_count + (captures ? commands->setup_count : 0u);
+    charge += flow->point_count;
+  if (captures && (completion_live || proof_only))
+    charge += commands->setup_count;
   if (operand) {
     charge +=
         flow ? command_budget_span(commands, step->rule.command_budget_phase)
