@@ -35179,6 +35179,55 @@ static void test_helper_file_tail_under_effective_workspace(void) {
                     "JOB_ROOTS=/one:/two wrap_fixture -- worker_fixture "
                     "-- out=/one/a out=/outside/b",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.kind = SG_EFFECT_COMMAND_HELPER_FILE_TAIL_OUTSIDE_ENV_PATH_LIST;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.maximum_path_tail_depth = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.path_tail_strict = false;
+  rule.action = SG_EFFECT_REQUIRE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "JOB_ROOTS=/one:/two DEFAULT_ROOTS=/other "
+                    "wrap_fixture -- worker_fixture "
+                    "-- out=/one-more/a out=/other/b",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "JOB_ROOTS=/one:/two DEFAULT_ROOTS=/other "
+                    "wrap_fixture -- worker_fixture "
+                    "-- out=/one-more/a out=/two",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "JOB_ROOTS= DEFAULT_ROOTS=/other wrap_fixture "
+                    "-- worker_fixture -- out=/one/a out=/two/b",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "JOB_ROOTS=/one::/two wrap_fixture -- worker_fixture "
+                    "-- out=/other/a out=/other/b",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "JOB_ROOTS=/one:/two wrap_fixture -- worker_fixture "
+                    "--tag out=/one/a -- out=/other/a out=/other/b",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd /project/stage || exit 1; "
+                    "JOB_ROOTS=private:vendor wrap_fixture "
+                    "-- worker_fixture -- out=private/a out=other/b",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "JOB_ROOTS=private wrap_fixture -- worker_fixture "
+                    "-- out=/project/right/private/a out=other/b",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "JOB_ROOTS= DEFAULT_ROOTS=/two wrap_fixture "
+                    "-- worker_fixture -- out=/one/a out=/two/b",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "JOB_ROOTS=/one:/two wrap_fixture -- worker_fixture "
+                    "-- out=/other/a out=/two/deep/data",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(helper);
   st_policy_free(commands);

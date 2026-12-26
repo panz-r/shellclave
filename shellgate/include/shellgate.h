@@ -1532,6 +1532,11 @@ typedef enum {
    * explicit helper_file_relative_to_invocation contract. This is not
    * a claim that the wrapper forwards its environment or preserves CWD. */
   SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_ENV_PATH_LIST,
+  /* REQUIRE or proof-only DENY_IF: no selected helper pathname may
+   * name a protected root or descend into it. The complete effective
+   * root list is selected as for the preceding helper workspace kind.
+   * An absent, malformed, or unproved list does not prove exclusion. */
+  SG_EFFECT_COMMAND_HELPER_FILE_TAIL_OUTSIDE_ENV_PATH_LIST,
 } sg_effect_kind_t;
 
 typedef struct {

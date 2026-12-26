@@ -91,7 +91,8 @@ static bool executable_environment_roots_kind(sg_effect_kind_t kind) {
 }
 
 static bool helper_workspace_tail_kind(sg_effect_kind_t kind) {
-  return kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_ENV_PATH_LIST;
+  return kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_ENV_PATH_LIST ||
+         kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_OUTSIDE_ENV_PATH_LIST;
 }
 
 static bool env_workspace_tail_kind(sg_effect_kind_t kind) {
@@ -2328,6 +2329,7 @@ static bool valid_clause(const sg_effect_clause_t *c) {
   if ((c->path_tail_strict || c->maximum_path_tail_depth) &&
       (c->kind == SG_EFFECT_COMMAND_PATH_TAIL_OUTSIDE_TREES ||
        c->kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_OUTSIDE_TREES ||
+       c->kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_OUTSIDE_ENV_PATH_LIST ||
        (!scoped_path_tail_kind(c->kind) &&
         c->kind != SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_TREE &&
         c->kind != SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST &&
@@ -11638,7 +11640,8 @@ enum workspace_tail_relation {
 static enum workspace_tail_relation
 workspace_tail_relation(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_FILE_TAIL_IS_ENV_PATH ? WORKSPACE_TAIL_EXACT
-         : kind == SG_EFFECT_COMMAND_FILE_TAIL_OUTSIDE_ENV_PATH_LIST
+         : (kind == SG_EFFECT_COMMAND_FILE_TAIL_OUTSIDE_ENV_PATH_LIST ||
+            kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_OUTSIDE_ENV_PATH_LIST)
              ? WORKSPACE_TAIL_OUTSIDE
              : WORKSPACE_TAIL_TREE;
 }
