@@ -1537,6 +1537,12 @@ typedef enum {
    * root list is selected as for the preceding helper workspace kind.
    * An absent, malformed, or unproved list does not prove exclusion. */
   SG_EFFECT_COMMAND_HELPER_FILE_TAIL_OUTSIDE_ENV_PATH_LIST,
+  /* REQUIRE or proof-only DENY_IF: the separately admitted helper head
+   * explicitly requests an executable below one of the effective
+   * wrapper toolchain roots. A relative request must contain a slash and
+   * opt into helper_file_relative_to_invocation. A bare name is unproved.
+   * Neither PATH lookup nor the executable actually run is inferred. */
+  SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_ENV_PATH_LIST,
 } sg_effect_kind_t;
 
 typedef struct {

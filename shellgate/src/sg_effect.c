@@ -95,8 +95,17 @@ static bool helper_workspace_tail_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_OUTSIDE_ENV_PATH_LIST;
 }
 
-static bool env_workspace_tail_kind(sg_effect_kind_t kind) {
+static bool helper_workspace_executable_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_ENV_PATH_LIST;
+}
+
+static bool helper_workspace_selector_kind(sg_effect_kind_t kind) {
   return helper_workspace_tail_kind(kind) ||
+         helper_workspace_executable_kind(kind);
+}
+
+static bool env_workspace_tail_kind(sg_effect_kind_t kind) {
+  return helper_workspace_selector_kind(kind) ||
          kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_TREE ||
          kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST ||
          kind == SG_EFFECT_COMMAND_FILE_TAIL_OUTSIDE_ENV_PATH_LIST ||
@@ -364,7 +373,8 @@ static bool helper_proof_only_kind(sg_effect_kind_t kind) {
 
 static bool helper_executable_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE ||
-         kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IS;
+         kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IS ||
+         helper_workspace_executable_kind(kind);
 }
 
 static bool helper_typed_value_kind(sg_effect_kind_t kind) {
@@ -414,7 +424,8 @@ static bool argv_property_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_ARG_TAIL_IS_DATA || marked_data_kind(kind) ||
          kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX ||
          literal_source_kind(kind) || kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
-         (helper_argument_kind(kind) && !helper_workspace_tail_kind(kind)) ||
+         (helper_argument_kind(kind) &&
+          !helper_workspace_selector_kind(kind)) ||
          declared_setting_kind(kind) || scoped_path_tail_kind(kind) ||
          protected_parameter_kind(kind) || source_field_bounds(kind) ||
          kind == SG_EFFECT_COMMAND_DECIMAL_IN_RANGE ||
@@ -1830,6 +1841,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     return false;
   if (model->helper_file_relative_to_invocation &&
       !helper_file_tree_kind(c->kind) &&
+      !helper_workspace_executable_kind(c->kind) &&
       c->kind != SG_EFFECT_COMMAND_HELPER_KEY)
     return false;
   if (model->helper_data_stop_at_double_dash &&
@@ -1919,7 +1931,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
                           (model->literal_fallback.length &&
                            valid_setting_set(model->literal_fallback)));
     }
-    if (helper_workspace_tail_kind(c->kind))
+    if (helper_workspace_selector_kind(c->kind))
       valid_constraint =
           c->helper_path_argument < SHELL_DEP_MAX_TOKENS &&
           !model->operand_prefix.length && !model->no_file.length &&
@@ -11647,7 +11659,7 @@ workspace_tail_relation(sg_effect_kind_t kind) {
 }
 
 static bool workspace_tail_root_list(sg_effect_kind_t kind) {
-  return helper_workspace_tail_kind(kind) ||
+  return helper_workspace_selector_kind(kind) ||
          kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST ||
          kind == SG_EFFECT_COMMAND_FILE_TAIL_OUTSIDE_ENV_PATH_LIST;
 }
@@ -11660,6 +11672,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 7, 8, 9) fact_truth_t
                         const sg_effect_clause_t *clause,
                         uint32_t anchored_cwd) {
   enum workspace_tail_relation relation = workspace_tail_relation(clause->kind);
+  bool executable = helper_workspace_executable_kind(clause->kind);
   uint8_t active = 0;
   for (uint8_t j = 0; j < count; ++j)
     active += declared[j].validity == FACT_YES;
@@ -11675,8 +11688,22 @@ static SHELL_NONNULL(1, 2, 3, 4, 7, 8, 9) fact_truth_t
       doc.cwd_known = doc.cwd_absolute = true;
     }
     effect_file_key_t key;
-    key.length = FILE_KEY_UNREAD;
-    resolve_file_key(graph, field == FACT_YES ? &doc : NULL, &key);
+    fact_truth_t identity = FACT_YES;
+    if (executable && field == FACT_YES) {
+      key.length = FILE_KEY_UNKNOWN;
+      key.has_parent_component = false;
+      if (doc.value[0] == '/' ||
+          (clause->operand_model->helper_file_relative_to_invocation &&
+           memchr(doc.value, '/', doc.value_len)))
+        identity = executable_request_path(graph, doc.value, doc.value_len,
+                                           doc.cwd_offset, doc.cwd_absolute,
+                                           key.bytes, &key.length);
+      else
+        identity = FACT_UNKNOWN;
+    } else {
+      key.length = FILE_KEY_UNREAD;
+      resolve_file_key(graph, field == FACT_YES ? &doc : NULL, &key);
+    }
     document_key_view_t file = {key.bytes, key.length,
                                 key.has_parent_component};
     for (uint8_t j = 0; j < count; ++j) {
@@ -11684,12 +11711,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 7, 8, 9) fact_truth_t
       if (entry->result == FACT_NO || entry->validity != FACT_YES)
         continue;
       fact_truth_t contained =
-          relation == WORKSPACE_TAIL_EXACT
+          identity != FACT_YES ? identity
+          : relation == WORKSPACE_TAIL_EXACT
               ? launch_path_in_environment_scope(file, entry->roots.members[0],
                                                  LAUNCH_PATH_EXACT, 0)
-              : path_in_environment_root_list(file, &entry->roots,
-                                              clause->path_tail_strict,
-                                              clause->maximum_path_tail_depth);
+              : path_in_environment_root_list(
+                    file, &entry->roots, executable || clause->path_tail_strict,
+                    clause->maximum_path_tail_depth);
       fact_truth_t field_pass = contained;
       if (relation == WORKSPACE_TAIL_OUTSIDE && contained != FACT_UNKNOWN)
         field_pass = contained == FACT_YES ? FACT_NO : FACT_YES;
@@ -15689,7 +15717,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
   shell_netstring_view_t field;
   if (*error != SG_OK || selected != FACT_YES || shape != FACT_YES)
     return FACT_UNKNOWN;
-  if (helper_workspace_tail_kind(selector->kind)) {
+  if (helper_workspace_selector_kind(selector->kind)) {
     shell_netstring_view_t head;
     bool known =
         model->helper_window_marker.length
@@ -15699,12 +15727,18 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
     if (!known || !head.payload_length)
       return FACT_UNKNOWN;
     size_t length = cursor.used - (size_t)(head.record - argv);
-    size_t helper_index;
     if (match_effect_argv(selector->peer_policy, head.record, length, error) !=
-            FACT_YES ||
-        locate_helper_field(model, &head, length,
-                            selector->helper_path_argument, &field,
-                            &helper_index, false) != FACT_YES)
+        FACT_YES)
+      return FACT_UNKNOWN;
+    if (helper_workspace_executable_kind(selector->kind)) {
+      /* Only argv[0] is the request. The rest of the admitted suffix
+       * constrains the helper grammar but supplies no competing path. */
+      path_tail_init(tail, &head, head.record_length);
+      return FACT_YES;
+    }
+    if (locate_helper_field(model, &head, length,
+                            selector->helper_path_argument, &field, NULL,
+                            false) != FACT_YES)
       return FACT_UNKNOWN;
     path_tail_init(tail, &field, cursor.used - (size_t)(field.record - argv));
     tail->prefix = model->helper_path_prefix;
