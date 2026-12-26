@@ -4668,6 +4668,59 @@ static void test_admitted_helper_scopes_wrapper_environment(void) {
   check_with_limits(gate,
                     "VERIFY=off delegate_fixture -- other_fixture artifact",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_CWD_IN_ENV_PATH_LIST,
+      .owner_policy = owner,
+      .workspace_root_precedence = true,
+      .environment_precedence = "JOB_ROOT:DEFAULT_ROOT",
+      .environment_precedence_length = sizeof("JOB_ROOT:DEFAULT_ROOT") - 1u,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "JOB_ROOT=/outside:/project DEFAULT_ROOT=/other "
+                    "delegate_fixture -- publish_fixture artifact",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "JOB_ROOT=/outside DEFAULT_ROOT=/project "
+                    "delegate_fixture -- publish_fixture artifact",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "JOB_ROOT=/outside DEFAULT_ROOT=/project "
+                    "delegate_fixture -- other_fixture artifact",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "JOB_ROOT=/outside delegate_fixture --label -- "
+                    "publish_fixture artifact",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "JOB_ROOT=/outside delegate_fixture --label -- "
+                    "publish_fixture artifact",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "delegate_fixture -- publish_fixture artifact",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.kind = SG_EFFECT_COMMAND_OUTPUT_APPEND_IN_ENV_PATH_LIST;
+  rule.first.output_descriptor = 1;
+  limits.capture_launch_output_files = true;
+  rule.action = SG_EFFECT_REQUIRE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "JOB_ROOT=/project delegate_fixture -- publish_fixture "
+                    "artifact >> /project/audit",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "JOB_ROOT=/project delegate_fixture -- publish_fixture "
+                    "artifact > /project/audit",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "JOB_ROOT=/project delegate_fixture -- publish_fixture "
+                    "artifact >> /other/audit",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "JOB_ROOT=/project delegate_fixture -- other_fixture "
+                    "artifact > /other/audit",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   rule.join = 0;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   rule.join = SG_EFFECT_JOIN_OWNER;

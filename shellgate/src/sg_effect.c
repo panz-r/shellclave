@@ -3014,7 +3014,12 @@ static SHELL_NONNULL(1) bool helper_environment_scope_rule(
     const sg_effect_rule_t *rule) {
   return rule->second.kind == SG_EFFECT_COMMAND_ARGV_TAIL &&
          (rule->first.kind == SG_EFFECT_COMMAND_ENV_ABSENT ||
-          rule->first.kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_LITERAL);
+          rule->first.kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_LITERAL ||
+          env_workspace_cwd_kind(rule->first.kind) ||
+          env_workspace_input_kind(rule->first.kind) ||
+          env_workspace_output_kind(rule->first.kind) ||
+          env_workspace_auxiliary_list_kind(rule->first.kind) ||
+          rule->first.kind == SG_EFFECT_COMMAND_AUX_FILE_IS_ENV_PATH);
 }
 
 static SHELL_NONNULL(1) bool helper_launch_limit_scope_rule(

@@ -2996,6 +2996,9 @@ typedef struct {
    * original open to the same wrapper selected by a second COMMAND_ARGV_TAIL
    * clause; both roles borrow the same owner policy. The open's setup
    * state, not the helper's launch state, supplies the observed attribute.
+   * Environment workspace requirements may use the same OWNER selector:
+   * the joined property is the wrapper's launch environment and lexical
+   * path, not an assertion about a helper's later directory or effects.
    * REQUIRE_PRIOR_SUCCESS uses the second clause as a verifier, while
    * REQUIRE_NO_SHARED_KEY_ROUTE compares its two declared roles directly.
    * REQUIRE_SETTING_WITH_ENV_FALLBACK reads the second clause at the
