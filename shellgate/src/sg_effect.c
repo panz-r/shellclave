@@ -3374,7 +3374,8 @@ static SHELL_NONNULL(1) bool background_helper_tail_role(
   return helper_root_target_kind(clause->kind) ||
          (helper_file_tail_kind(clause->kind) && !clause->path_tail_strict &&
           !clause->maximum_path_tail_depth &&
-          !clause->scope_path_at_command_cwd);
+          (!clause->scope_path_at_command_cwd ||
+           helper_file_root_union(clause->kind)));
 }
 
 /* An admitted helper contributes only its declared paths; the modeled
@@ -3417,13 +3418,19 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       (r->invalidator && r->invalidator->path_tail_common_root))
     return false;
 
-  if (((helper_file_root_union(r->first.kind) &&
-        r->first.scope_path_at_command_cwd &&
+  bool anchored_helper_writer = helper_file_root_union(r->first.kind) &&
+                                r->first.scope_path_at_command_cwd;
+  bool anchored_helper_reader = helper_file_root_union(r->second.kind) &&
+                                r->second.scope_path_at_command_cwd;
+  bool bg_declared =
+      r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS;
+  if (!helper_path_total_rule(r) &&
+      ((anchored_helper_writer && !bg_declared &&
+        r->action != SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_READS &&
         (!unary_effect_rule(r) ||
          (r->action != SG_EFFECT_REQUIRE && r->action != SG_EFFECT_DENY_IF))) ||
-       (helper_file_root_union(r->second.kind) &&
-        r->second.scope_path_at_command_cwd)) &&
-      !helper_path_total_rule(r))
+       (anchored_helper_reader && !bg_declared &&
+        r->action != SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_WRITES)))
     return false;
   if (r->invalidator && helper_file_root_union(r->invalidator->kind) &&
       r->invalidator->scope_path_at_command_cwd)

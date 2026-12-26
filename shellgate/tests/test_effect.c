@@ -29145,6 +29145,41 @@ static void test_background_helper_path_batches(void) {
                     "submit -- save_fixture --files out/a cache/b & "
                     "inspect_fixture <cache/c &",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.background_use_parent_routes = true;
+  rule.first.scope_path_at_command_cwd = true;
+  rule.first.path = "3:out,5:cache,";
+  rule.first.path_length = sizeof("3:out,5:cache,") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "cd /workspace && { submit -- save_fixture --files out/a "
+                    "cache/b & inspect_fixture </workspace/cache/b & }",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "cd /workspace; submit -- save_fixture --files out/a "
+                    "cache/b & inspect_fixture </project/cache/b &",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "cd /workspace && { submit -- save_fixture --files out/a "
+                    "/project/cache/b & inspect_fixture </project/cache/b & }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS;
+  rule.second = rule.first;
+  rule.second.peer_policy = reader;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "cd /workspace && { submit -- save_fixture --files out/a cache/b & "
+        "submit -- load_fixture --files cache/b & }",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "cd /workspace && { submit -- save_fixture --files out/a cache/b & "
+        "submit -- load_fixture --files /project/cache/b & }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.maximum_path_tail_depth = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.background_use_parent_routes = false;
+  rule.action = SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_READS;
+  rule.second =
+      (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND, .owner_policy = direct};
   sg_effect_operand_model_t paired = model;
   paired.helper_path_prefix =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("--root=");
