@@ -148,6 +148,14 @@ typedef struct {
    * zero. The pointer is non-NULL for callback invocations and must not
    * be retained. This never identifies individual match positions. */
   size_t *pathname_match_count;
+  /* Optional exact positions for PATHNAME_MIXED with at most 16 fields.
+   * To certify their classification, set bit i for each matched field
+   * i in the returned netargv, starting at zero. Other fields retained
+   * unmatched patterns. Leave zero if positions vary across reaching
+   * states or cannot be certified. If the count is also supplied, both
+   * must agree. Like pathname_match_count, this output points to
+   * callback-scoped storage initialized to zero. */
+  size_t *pathname_match_mask;
 } shell_expand_word_request_t;
 
 typedef shell_expand_status_t (*shell_expand_word_netargv_fn)(

@@ -71,14 +71,18 @@ typedef struct {
   bool loop_frame_reserved : 1;
   /* A certificate from the resolver of this exact word occurrence. */
   unsigned char pathname_evidence : 2;
+  bool pathname_positions_known : 1;
   /* Private SAIR one-field abstract value. Zero for all concrete/resolver
    * values. If nonzero, resolved is false and byte spans are NULL/zero. */
   uint8_t abstract_kind;
   /* Exact composition fragment bits; not a property of the payload.
    * Raw payload aliases must not copy this occurrence-local certificate. */
   uint16_t retained_fragments;
-  /* Nonzero only for a mixed occurrence with an exact match count. */
-  uint16_t pathname_match_count;
+  /* Optional occurrence-local detail for certified mixed evidence. */
+  union {
+    uint16_t pathname_match_count;
+    uint16_t pathname_match_mask; /* Only if pathname_positions_known. */
+  };
 } shell_dep_word_value_t;
 
 #ifdef __cplusplus
@@ -88,6 +92,23 @@ static_assert(SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES <= UINT8_MAX,
 _Static_assert(SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES <= UINT8_MAX,
                "whole-word abstract kind fits its packed byte");
 #endif
+
+static inline unsigned shell_pathname_mask_count(uint16_t mask) {
+  unsigned count = 0;
+  while (mask) {
+    ++count;
+    mask &= (uint16_t)(mask - 1u);
+  }
+  return count;
+}
+
+/* Zero means the mixed outcome has no certified precise count. */
+static inline SHELL_NONNULL(1) size_t
+    shell_word_mixed_match_count(const shell_dep_word_value_t *value) {
+  return value->pathname_positions_known
+             ? shell_pathname_mask_count(value->pathname_match_mask)
+             : value->pathname_match_count;
+}
 
 static inline bool shell_expand_display_byte_plain(unsigned char byte) {
   return byte >= 0x20 && byte <= 0x7e && byte != '\\';

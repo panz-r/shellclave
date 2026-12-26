@@ -24778,7 +24778,7 @@ typedef struct {
   const char *distinct_word_fields;
   const char *spelling;
   shell_expand_status_t pathname_evidence;
-  size_t pathname_match_count;
+  size_t pathname_match_count, pathname_match_mask;
 } glob_fields_fixture_t;
 
 static shell_expand_status_t
@@ -24801,6 +24801,8 @@ resolve_fixture_glob(const shell_expand_word_request_t *request,
   *len = *argv ? strlen(*argv) : 0;
   if (fixture->pathname_match_count)
     *request->pathname_match_count = fixture->pathname_match_count;
+  if (fixture->pathname_match_mask)
+    *request->pathname_match_mask = fixture->pathname_match_mask;
   return fixture->pathname_evidence ? fixture->pathname_evidence
                                     : SHELL_EXPAND_RESOLVED;
 }
@@ -36784,6 +36786,21 @@ static void test_exact_mixed_expansion_match_count(void) {
   rule.first.minimum_fields = rule.first.maximum_fields = 3;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_source_fields(gate, source, buffer, size, SG_EFFECT_UNKNOWN, rule.id);
+  fields.pathname_match_count = 0;
+  fields.pathname_match_mask = 7u;
+  CHECK(sg_gate_evaluate(gate, source, sizeof source - 1u, buffer, size,
+                         &result) == SG_ERR_EXPAND);
+  fields.pathname_match_mask = 8u;
+  CHECK(sg_gate_evaluate(gate, source, sizeof source - 1u, buffer, size,
+                         &result) == SG_ERR_EXPAND);
+  fields.pathname_match_mask = 1u;
+  fields.pathname_match_count = 2;
+  CHECK(sg_gate_evaluate(gate, source, sizeof source - 1u, buffer, size,
+                         &result) == SG_ERR_EXPAND);
+  fields.pathname_match_count = 0;
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED;
+  CHECK(sg_gate_evaluate(gate, source, sizeof source - 1u, buffer, size,
+                         &result) == SG_ERR_EXPAND);
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(shape);

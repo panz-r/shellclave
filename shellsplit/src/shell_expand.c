@@ -190,7 +190,7 @@ shell_expand_resolve(const shell_dep_expand_request_t *request, void *context) {
   }
   if (!entry->value.dynamic || !request->eligible || !cache->expand)
     return &entry->value;
-  size_t pathname_match_count = 0;
+  size_t pathname_match_count = 0, pathname_match_mask = 0;
   shell_expand_word_request_t query = {
       .source = cache->source,
       .source_length = cache->length,
@@ -203,6 +203,7 @@ shell_expand_resolve(const shell_dep_expand_request_t *request, void *context) {
       .cwd_known = request->cwd_known,
       .cwd_absolute = request->cwd_absolute,
       .pathname_match_count = &pathname_match_count,
+      .pathname_match_mask = &pathname_match_mask,
   };
   shell_source_suspension_t previous;
   shell_source_operation_suspend(&previous);
@@ -255,12 +256,27 @@ shell_expand_resolve(const shell_dep_expand_request_t *request, void *context) {
        (entry->value.pathname_evidence == SHELL_WORD_PATHNAME_MIXED &&
         entry->value.count < 2)))
     goto rejected;
-  if (pathname_match_count) {
-    if (entry->value.pathname_evidence != SHELL_WORD_PATHNAME_MIXED ||
-        pathname_match_count > UINT16_MAX ||
-        pathname_match_count >= entry->value.count)
+  if (pathname_match_count || pathname_match_mask) {
+    if (entry->value.pathname_evidence != SHELL_WORD_PATHNAME_MIXED)
       goto rejected;
-    entry->value.pathname_match_count = (uint16_t)pathname_match_count;
+    if (pathname_match_mask) {
+      if (entry->value.count > 16)
+        goto rejected;
+      size_t domain = (UINT32_C(1) << entry->value.count) - 1u;
+      if ((pathname_match_mask & ~domain) || pathname_match_mask == domain)
+        goto rejected;
+      uint16_t mask = (uint16_t)pathname_match_mask;
+      if (pathname_match_count &&
+          pathname_match_count != shell_pathname_mask_count(mask))
+        goto rejected;
+      entry->value.pathname_positions_known = true;
+      entry->value.pathname_match_mask = mask;
+    } else {
+      if (pathname_match_count > UINT16_MAX ||
+          pathname_match_count >= entry->value.count)
+        goto rejected;
+      entry->value.pathname_match_count = (uint16_t)pathname_match_count;
+    }
   }
   if (shell_expand_purpose_is_scalar(request->purpose) &&
       entry->value.count != 1) {
