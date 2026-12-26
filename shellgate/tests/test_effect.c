@@ -37486,6 +37486,25 @@ static void test_pipeline_stage_scope_uses_original_open_descriptor(void) {
                     SG_VERDICT_DENY, rule.id);
   check_with_limits(gate, "(( 0 )) | 4<receipt", &limits, SG_EFFECT_NO_MATCH, 0,
                     0);
+  /* Interleave normal-status and pair rules with the same lexical scope,
+   * distinct descriptor scopes, and different terminal-phase filters. */
+  sg_effect_rule_t interleaved[4] = {rule, rule, rule, rule};
+  for (unsigned i = 0; i < 4; ++i) {
+    interleaved[i].id = rule.id + i;
+    interleaved[i].second.path_open_modes = 1u << SHELL_DEP_PATH_OPEN_TRUNCATE;
+  }
+  interleaved[0].action = SG_EFFECT_REQUIRE_PIPELINE_NORMAL_FAILURE;
+  interleaved[0].first = interleaved[0].second;
+  interleaved[0].second = (sg_effect_clause_t){0};
+  interleaved[0].pipeline_peer_phases = 0;
+  interleaved[0].pipeline_pair_outcomes = 0;
+  interleaved[0].pipeline_completion_phase =
+      SG_EFFECT_PIPELINE_AFTER_SETUP_FAILURE;
+  interleaved[1].second.pipeline_open_descriptor_plus_one = 3;
+  interleaved[2].pipeline_pair_outcomes = SHELL_STATUS_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, interleaved, 4) == SG_OK);
+  check_with_limits(gate, original, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    interleaved[3].id);
   rule.second.pipeline_open_descriptor_plus_one = SHELL_DEP_FD_NONE;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);

@@ -4016,17 +4016,21 @@ static SHELL_NONNULL(1) uint8_t
                                    : SHELL_STATUS_EITHER;
 }
 
+static SHELL_NONNULL(1, 2) bool same_pipeline_open_scope(
+    const sg_effect_clause_t *a, const sg_effect_clause_t *b) {
+  return a->path_open_modes == b->path_open_modes &&
+         a->pipeline_open_descriptor_plus_one ==
+             b->pipeline_open_descriptor_plus_one &&
+         scope_path_match(a) == scope_path_match(b) &&
+         a->setup_path_at_open_cwd == b->setup_path_at_open_cwd &&
+         a->path_length == b->path_length &&
+         (!a->path_length || !memcmp(a->path, b->path, a->path_length));
+}
+
 static SHELL_NONNULL(1, 2) bool same_pipeline_selector(
     const sg_effect_clause_t *a, const sg_effect_clause_t *b) {
   return a->kind == b->kind && a->owner_policy == b->owner_policy &&
-         (!pipeline_open_stage_kind(a->kind) ||
-          (a->path_open_modes == b->path_open_modes &&
-           a->pipeline_open_descriptor_plus_one ==
-               b->pipeline_open_descriptor_plus_one &&
-           scope_path_match(a) == scope_path_match(b) &&
-           a->setup_path_at_open_cwd == b->setup_path_at_open_cwd &&
-           a->path_length == b->path_length &&
-           (!a->path_length || !memcmp(a->path, b->path, a->path_length))));
+         (!pipeline_open_stage_kind(a->kind) || same_pipeline_open_scope(a, b));
 }
 
 static SHELL_NONNULL(1,
@@ -19648,26 +19652,56 @@ static SHELL_NONNULL(1, 4) void build_passive_body_witnesses(
   }
 }
 
+typedef struct {
+  const sg_effect_clause_t *clause;
+  uint8_t owners[SHELL_DEP_MAX_NODES];
+} pipeline_open_scope_row_t;
+
+/* Both roles may borrow a row during one pair evaluation. Updating the
+ * least recently used slot never overwrites the just-selected first role. */
+typedef struct {
+  pipeline_open_scope_row_t row[2];
+  bool recent;
+} pipeline_open_scope_memo_t;
+
 /* One existential owner grade per selector, from the shared original
  * open census. Input/output aliases cannot create extra stage witnesses. */
-static SHELL_NONNULL(1, 2, 4, 5, 6) sg_error_t
-    pipeline_redirect_scope(const shell_dep_graph_t *graph,
-                            const sg_effect_clause_t *clause,
-                            const shell_flow_command_index_t *phases,
-                            setup_open_index_t *opens, uint32_t *visits,
-                            uint8_t *by_owner) {
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t pipeline_redirect_scope(
+    const shell_dep_graph_t *graph, const sg_effect_clause_t *clause,
+    const shell_flow_command_index_t *phases, setup_open_index_t *opens,
+    uint32_t *visits, pipeline_open_scope_memo_t *memo, const uint8_t **out) {
   uint8_t requested = open_budget_captures(clause);
   uint8_t available =
       requested &
       ((graph->input_opens_captured ? SG_CAPTURE_INPUT_OPENS : 0u) |
        (graph->output_opens_captured ? SG_CAPTURE_OUTPUT_OPENS : 0u));
+  /* A reused projection costs the same logical visits, so caching does
+   * not alter the truncation boundary. */
+  if (available) {
+    if (graph->edge_count > SG_EFFECT_MAX_VISITS - *visits)
+      return SG_ERR_TRUNC;
+    *visits += graph->edge_count;
+  }
+  unsigned slot = memo->recent;
+  if (!memo->row[slot].clause ||
+      !same_pipeline_open_scope(memo->row[slot].clause, clause))
+    slot ^= 1u;
+  pipeline_open_scope_row_t *row = &memo->row[slot];
+  if (row->clause && same_pipeline_open_scope(row->clause, clause)) {
+    memo->recent = slot;
+    *out = row->owners;
+    return SG_OK;
+  }
+  slot = memo->recent ^ 1u;
+  memo->recent = slot;
+  row = &memo->row[slot];
+  row->clause = clause;
+  uint8_t *by_owner = row->owners;
+  *out = by_owner;
   memset(by_owner, available == requested ? FACT_NO : FACT_UNKNOWN,
          graph->node_count);
   if (!available)
     return SG_OK;
-  if (graph->edge_count > SG_EFFECT_MAX_VISITS - *visits)
-    return SG_ERR_TRUNC;
-  *visits += graph->edge_count;
   if (available & SG_CAPTURE_INPUT_OPENS)
     index_input_opens(graph, phases, opens);
   else
@@ -19735,7 +19769,7 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
 /* Observe aggregate normal completion of the selected stage's pipeline.
  * Neither the stage's own status nor subsequent list recovery decides this.
  * A missing status index or unrepresented pipeline cannot prove failure. */
-static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 10) sg_error_t
+static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 10, 11) sg_error_t
     eval_pipeline_normal(const sg_effect_step_t *step,
                          const shell_dep_graph_t *graph,
                          const shell_flow_pipeline_status_index_t *status,
@@ -19743,13 +19777,14 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 10) sg_error_t
                          command_subject_index_t *subjects, uint32_t *visits,
                          sg_effect_result_t *best, int *rank,
                          const shell_flow_command_index_t *commands,
-                         setup_open_index_t *opens) {
+                         setup_open_index_t *opens,
+                         pipeline_open_scope_memo_t *scope_memo) {
   bool open_stage = pipeline_open_stage_kind(step->rule.first.kind);
   bool scoped = open_stage && open_budget_captures(&step->rule.first);
-  uint8_t scope[SHELL_DEP_MAX_NODES];
+  const uint8_t *scope = NULL;
   if (scoped) {
-    sg_error_t error = pipeline_redirect_scope(graph, &step->rule.first,
-                                               commands, opens, visits, scope);
+    sg_error_t error = pipeline_redirect_scope(
+        graph, &step->rule.first, commands, opens, visits, scope_memo, &scope);
     if (error != SG_OK)
       return error;
   }
@@ -19844,7 +19879,7 @@ static SHELL_NONNULL(1) uint8_t
  * three completion masks, retain a selected witness and, separately, a
  * member with no competing terminal result. This linear source census
  * imposes no causal order on concurrent pipeline members. */
-static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8, 10) sg_error_t
+static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8, 10, 11) sg_error_t
     eval_pipeline_member_pair(const sg_effect_step_t *step,
                               const shell_dep_graph_t *graph,
                               const uint8_t *head_by_owner,
@@ -19853,8 +19888,9 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8, 10) sg_error_t
                               uint32_t *visits, sg_effect_result_t *best,
                               int *rank,
                               const shell_flow_command_index_t *command_phases,
-                              setup_open_index_t *opens) {
-  uint8_t redirect_scope[2][SHELL_DEP_MAX_NODES];
+                              setup_open_index_t *opens,
+                              pipeline_open_scope_memo_t *scope_memo) {
+  const uint8_t *redirect_scope[2] = {NULL, NULL};
   const sg_effect_clause_t *roles[2] = {&step->rule.first, &step->rule.second};
   bool scoped[2];
   for (unsigned role = 0; role < 2; ++role) {
@@ -19863,7 +19899,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8, 10) sg_error_t
     if (scoped[role]) {
       sg_error_t scope_error =
           pipeline_redirect_scope(graph, roles[role], command_phases, opens,
-                                  visits, redirect_scope[role]);
+                                  visits, scope_memo, &redirect_scope[role]);
       if (scope_error != SG_OK)
         return scope_error;
     }
@@ -20251,6 +20287,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
   bool limit_seeds_checked = false;
   shell_flow_umask_setup_index_t setup_umask;
   setup_open_index_t setup_opens;
+  pipeline_open_scope_memo_t pipeline_open_scopes = {0};
   setup_opens.ready = setup_opens.input_ready = false;
   setup_opens.scope = NULL;
   memset(setup_opens.original_owner, 0,
@@ -20487,10 +20524,11 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
           pipeline_members_ready = true;
         }
         uint32_t before = visits;
-        error = eval_pipeline_member_pair(
-            step, graph, pipeline_status.head,
-            modeled ? &pipeline_members : NULL, &subjects, &visits, &best,
-            &rank, modeled ? &commands : NULL, &setup_opens);
+        error = eval_pipeline_member_pair(step, graph, pipeline_status.head,
+                                          modeled ? &pipeline_members : NULL,
+                                          &subjects, &visits, &best, &rank,
+                                          modeled ? &commands : NULL,
+                                          &setup_opens, &pipeline_open_scopes);
         if (error != SG_OK)
           return error;
         /* A certain result would stop each original sorted run on its
@@ -20539,7 +20577,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
         error = eval_pipeline_normal(
             step, graph, modeled ? &pipeline_status : NULL, selected_phase,
             &subjects, &visits, &best, &rank, modeled ? &commands : NULL,
-            &setup_opens);
+            &setup_opens, &pipeline_open_scopes);
         if (error != SG_OK)
           return error;
         continue;
