@@ -2538,6 +2538,10 @@ static void passive_tail_setup_status_routes(void) {
     const shell_flow_point_t *body = &graph.points[setup->successor[0]];
     const shell_flow_point_t *failure = &graph.points[setup->successor[1]];
     CHECK(body->returning_status == normal[j]);
+    CHECK(body->owner != setup->owner);
+    CHECK(shell_flow_setup_completion_point(
+              &graph, graph.points[SHELL_FLOW_ENTRY_ID].successor[0]) ==
+          setup->successor[0]);
     CHECK(failure->returning_status == failed[j]);
     CHECK(failure->successor_count == 1);
     CHECK(failure->successor[0] == (failed[j] == SHELL_STATUS_SUCCESS

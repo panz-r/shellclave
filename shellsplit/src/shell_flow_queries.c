@@ -516,6 +516,19 @@ uint16_t shell_flow_setup_completion_point(const shell_flow_graph_t *graph,
   const shell_flow_point_t *at = &graph->points[setup];
   uint16_t successor = at->successor[0];
   const shell_flow_point_t *completion = &graph->points[successor];
+  /* Passive pipeline setup has separate effective-status ports even
+   * when both ports return the same mask. A sibling owns neither setup. */
+  if (completion->kind == SHELL_FLOW_PIPELINE_STATUS) {
+    if (at->successor_count != SHELL_FLOW_PIPE_SETUP_EDGE_COUNT ||
+        successor == at->successor[SHELL_FLOW_PIPE_SETUP_FAILURE_EDGE])
+      return SHELL_FLOW_NO_POINT;
+    const shell_flow_point_t *failed =
+        &graph->points[at->successor[SHELL_FLOW_PIPE_SETUP_FAILURE_EDGE]];
+    return failed->kind == SHELL_FLOW_PIPELINE_STATUS &&
+                   failed->owner == completion->owner
+               ? successor
+               : SHELL_FLOW_NO_POINT;
+  }
   if (completion->owner != at->owner)
     return SHELL_FLOW_NO_POINT;
   switch (completion->kind) {

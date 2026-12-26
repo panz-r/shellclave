@@ -569,9 +569,10 @@ uint8_t shell_flow_owner_next(const shell_flow_owner_set_t *set, uint8_t start)
     SHELL_NONNULL(1);
 
 /* For a FILE_SETUP point in a built graph, return its separately
- * represented same-owner completion port, or SHELL_FLOW_NO_POINT if
- * continuation cannot distinguish completed setup from other routes.
- * The port is before any predicate result, isolated body, or raw return. */
+ * represented completion port, or SHELL_FLOW_NO_POINT if continuation
+ * cannot distinguish completed setup from other routes. Completion ports
+ * preserve setup-point order. The setup point owns the opens even when its
+ * completion is a status port owned by a different pipeline member. */
 uint16_t shell_flow_setup_completion_point(const shell_flow_graph_t *graph,
                                            uint16_t setup) SHELL_NONNULL(1);
 
