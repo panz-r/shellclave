@@ -356,9 +356,14 @@ static bool helper_file_tree_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE;
 }
 
+static bool helper_wrapper_file_operand_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_IS_FILE ||
+         kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_IS_FILE;
+}
+
 static bool helper_path_kind(sg_effect_kind_t kind) {
   return helper_file_tree_kind(kind) || helper_path_pair_kind(kind) ||
-         kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_IS_FILE;
+         helper_wrapper_file_operand_kind(kind);
 }
 
 static bool helper_field_cardinality(sg_effect_kind_t kind) {
@@ -383,7 +388,7 @@ static bool helper_proof_only_kind(sg_effect_kind_t kind) {
          helper_typed_value_kind(kind) ||
          kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_DESCRIPTOR_ROUTES ||
          kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_FILE_IN_TREE ||
-         kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_IS_FILE ||
+         helper_wrapper_file_operand_kind(kind) ||
          kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_LACKS_FILE_IN_TREE ||
          kind == SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PREFIX ||
          kind == SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL;
@@ -678,6 +683,8 @@ static SHELL_NONNULL(1) uint8_t
   if (kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_IS_FILE)
     return clause->helper_binding_descriptor ? SG_CAPTURE_OUTPUT_OPENS
                                              : SG_CAPTURE_INPUT_OPENS;
+  if (kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_IS_FILE)
+    return SG_CAPTURE_INPUT_OPENS | SG_CAPTURE_OUTPUT_OPENS;
   if (kind == SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND)
     return SG_CAPTURE_INPUT_OPENS;
   if (kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IS_OPERAND)
@@ -2127,6 +2134,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
         c->kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_FILE_IN_TREE;
     bool wrapper_stdio_operand =
         c->kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_IS_FILE;
+    bool wrapper_aux_operand =
+        c->kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_IS_FILE;
     bool valid_constraint =
         helper_literal_origin_kind(c->kind)
             ? !c->path && !c->path_length && c->helper_value_argument
@@ -2174,6 +2183,14 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
           (c->helper_binding_descriptor ? !(c->helper_binding_output_modes &
                                             ~SHELL_DEP_LAUNCH_WRITE_FILE)
                                         : !c->helper_binding_output_modes);
+    if (wrapper_aux_operand)
+      valid_constraint =
+          !c->path && !c->path_length &&
+          c->helper_path_argument < SHELL_DEP_MAX_TOKENS &&
+          c->helper_binding_descriptor >= SHELL_DEP_LAUNCH_FD_FIRST &&
+          c->helper_binding_descriptor <
+              SHELL_DEP_LAUNCH_FD_FIRST + SHELL_DEP_LAUNCH_FD_COUNT &&
+          !(c->helper_binding_open_modes & ~OPEN_BUDGET_MODES);
     if (wrapper_aux)
       valid_constraint = c->path &&
                          valid_path_components(c->path, c->path_length, true) &&
@@ -4778,7 +4795,8 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     }
     plan->launch_captures |= rule_launch_scope_open_captures(&step->rule);
     if (step->rule.first.kind ==
-        SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_LACKS_FILE_IN_TREE)
+            SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_LACKS_FILE_IN_TREE ||
+        step->rule.first.kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_IS_FILE)
       plan->launch_captures |= SG_CAPTURE_LAUNCH_AUX;
     if (step->rule.first.kind ==
             SG_EFFECT_COMMAND_HELPER_WRAPPER_DESCRIPTOR_ROUTES ||
@@ -10255,11 +10273,11 @@ static SHELL_NONNULL(1, 2, 3, 6) sg_effect_operand_bytes_t
  * shell binding. The file query correlates directory lanes only when the
  * setup census proves the wrapper opened the descriptor itself. */
 static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
-    helper_stdio_matches_path(const shell_dep_graph_t *graph,
-                              const shell_dep_cmd_t *cmd,
-                              const sg_effect_clause_t *clause,
-                              const shell_netstring_view_t *field,
-                              document_key_context_t *keys) {
+    helper_descriptor_matches_path(const shell_dep_graph_t *graph,
+                                   const shell_dep_cmd_t *cmd,
+                                   const sg_effect_clause_t *clause,
+                                   const shell_netstring_view_t *field,
+                                   document_key_context_t *keys) {
   const sg_effect_operand_model_t *model = clause->operand_model;
   sg_effect_operand_bytes_t request = helper_path_operand(
       (sg_effect_operand_bytes_t){(const char *)field->payload,
@@ -10285,12 +10303,17 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
     wanted.length = path.length;
   }
   unsigned fd = clause->helper_binding_descriptor;
-  sg_effect_clause_t binding = {
-      .kind = fd ? SG_EFFECT_COMMAND_OUTPUT_FILE_IS_OPERAND
-                 : SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND,
-      .output_descriptor = fd,
-      .required_output_file_modes = clause->helper_binding_output_modes,
-  };
+  sg_effect_clause_t binding = {0};
+  if (clause->kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_IS_FILE) {
+    binding.kind = SG_EFFECT_AUX_FD_FILE_IS_OPERAND;
+    binding.auxiliary_descriptor = fd;
+    binding.auxiliary_open_modes = clause->helper_binding_open_modes;
+  } else {
+    binding.kind = fd ? SG_EFFECT_COMMAND_OUTPUT_FILE_IS_OPERAND
+                      : SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND;
+    binding.output_descriptor = fd;
+    binding.required_output_file_modes = clause->helper_binding_output_modes;
+  }
   return file_binding_operand_test(graph, cmd, &binding, &wanted, keys);
 }
 
@@ -10730,9 +10753,9 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
       pair ? &other : &field, &path_index, false);
   if (located != FACT_YES)
     return proved_helper_only ? FACT_UNKNOWN : located;
-  if (clause->kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_IS_FILE)
-    return helper_stdio_matches_path(subjects->graph, &node->cmd, clause,
-                                     &field, subjects->document_keys);
+  if (helper_wrapper_file_operand_kind(clause->kind))
+    return helper_descriptor_matches_path(subjects->graph, &node->cmd, clause,
+                                          &field, subjects->document_keys);
   if (pair) {
     const shell_dep_cmd_t *cmd = &node->cmd;
     uint16_t alternate =
@@ -11049,10 +11072,11 @@ static SHELL_NONNULL(1,
     return a->peer_policy == b->peer_policy &&
            a->wrapper_route_descriptor == b->wrapper_route_descriptor &&
            a->allowed_wrapper_routes == b->allowed_wrapper_routes;
-  if (a->kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_IS_FILE)
+  if (helper_wrapper_file_operand_kind(a->kind))
     return a->peer_policy == b->peer_policy &&
            a->helper_binding_descriptor == b->helper_binding_descriptor &&
            a->helper_binding_output_modes == b->helper_binding_output_modes &&
+           a->helper_binding_open_modes == b->helper_binding_open_modes &&
            a->helper_path_argument == b->helper_path_argument;
   if (a->kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_FILE_IN_TREE)
     return a->peer_policy == b->peer_policy &&

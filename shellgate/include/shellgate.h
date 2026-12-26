@@ -1643,6 +1643,12 @@ typedef enum {
    * Capture final bindings and original opens for a retained graph. This does
    * not assert descriptor forwarding, byte use, or filesystem identity. */
   SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_IS_FILE,
+  /* As for the helper's standard binding, compare the selected lexical
+   * pathname request to the wrapper's retained auxiliary FILE capability.
+   * Select fd 3–9 with helper_binding_descriptor. The optional
+   * helper_binding_open_modes mask uses 1u << SHELL_DEP_PATH_OPEN_*.
+   * A descriptor capability does not mean the helper inherited or used it. */
+  SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_IS_FILE,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -2015,7 +2021,8 @@ typedef struct {
   union {
     uint8_t setup_path_open_modes;
     uint8_t
-        helper_binding_output_modes; /* Optional original WRITE_FILE bits. */
+        helper_binding_output_modes;   /* Optional original WRITE_FILE bits. */
+    uint8_t helper_binding_open_modes; /* Original auxiliary pathname modes. */
     uint8_t maximum_auxiliary_files; /* Inclusive for auxiliary file counts. */
     /* Nonempty enable/disable mask using SHELL_EDITOR_* bits and shift. */
     uint8_t editor_option_writes;

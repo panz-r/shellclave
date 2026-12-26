@@ -31991,6 +31991,72 @@ static void test_helper_path_matches_surviving_wrapper_stdio(void) {
   st_policy_free(owner);
 }
 
+static void test_helper_path_matches_surviving_auxiliary_file(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("delegate_fixture -- * *");
+  st_policy_t *helper = command_policy("publish_fixture *");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("delegate_fixture"),
+      .argument = 1,
+      .helper_window_marker = OPERAND_TEXT("--"),
+      .helper_file_relative_to_invocation = true,
+  };
+  sg_effect_rule_t rule = {
+      .id = 62587,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_IS_FILE,
+                .owner_policy = owner,
+                .peer_policy = helper,
+                .operand_model = &model,
+                .helper_path_argument = 1,
+                .helper_binding_descriptor = 4,
+                .helper_binding_open_modes = 1u << SHELL_DEP_PATH_OPEN_READ},
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_fds = true;
+  limits.capture_input_opens = limits.capture_output_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "delegate_fixture -- publish_fixture key 4<./key",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "delegate_fixture -- publish_fixture key 4<other",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "delegate_fixture -- publish_fixture key 4>>key",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "delegate_fixture -- publish_fixture key 3<key",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.helper_binding_open_modes = 1u << SHELL_DEP_PATH_OPEN_APPEND;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "delegate_fixture -- publish_fixture key 4>>key",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t different_modes[2] = {rule, rule};
+  different_modes[1].id++;
+  different_modes[1].first.helper_binding_open_modes =
+      1u << SHELL_DEP_PATH_OPEN_READ;
+  CHECK(sg_gate_set_effect_rules(gate, different_modes, 2) == SG_OK);
+  check_with_limits(gate, "delegate_fixture -- publish_fixture key 4>>key",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    different_modes[1].id);
+  different_modes[0].first.helper_binding_open_modes =
+      1u << SHELL_DEP_PATH_OPEN_READ;
+  different_modes[1].first.helper_binding_open_modes =
+      1u << SHELL_DEP_PATH_OPEN_APPEND;
+  CHECK(sg_gate_set_effect_rules(gate, different_modes, 2) == SG_OK);
+  check_with_limits(gate, "delegate_fixture -- publish_fixture key 4<key",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    different_modes[1].id);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  rule.first.helper_binding_descriptor = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(helper);
+  st_policy_free(owner);
+}
+
 static void test_admitted_helper_constrains_wrapper_stdio_file(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -44313,6 +44379,7 @@ int main(void) {
   test_wrapper_scoped_file_or_explicit_routes();
   test_admitted_helper_constrains_wrapper_stdio_file();
   test_helper_path_matches_surviving_wrapper_stdio();
+  test_helper_path_matches_surviving_auxiliary_file();
   test_helper_declared_absolute_path_tail();
   test_helper_declared_protected_target_trees();
   test_helper_declared_bounded_path_tail_union();
