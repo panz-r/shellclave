@@ -7971,13 +7971,13 @@ static void test_cleanup_of_selected_helper_resource(void) {
   st_policy_t *clean = command_policy("release *");
   CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
   CHECK(sg_gate_add_policy_borrowed(gate, clean, SG_VERDICT_ALLOW) == SG_OK);
-  const sg_effect_operand_model_t wrapped = {
+  sg_effect_operand_model_t wrapped = {
       .shape_policy = wrapper,
       .command = OPERAND_TEXT("submit"),
       .argument = 2,
       .helper_key_prefix = OPERAND_TEXT("job="),
   };
-  const sg_effect_operand_model_t direct = {
+  sg_effect_operand_model_t direct = {
       .shape_policy = clean,
       .command = OPERAND_TEXT("release"),
       .argument = 1,
@@ -8023,6 +8023,43 @@ static void test_cleanup_of_selected_helper_resource(void) {
   rule.cleanup_exits = SG_EFFECT_CLEANUP_EXIT_SUCCESS;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "submit -- reserve job=A; submit -- release job=A",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  wrapped.lexical_absolute_route_key = true;
+  wrapped.route_key_relative_to_invocation = true;
+  wrapped.helper_file_relative_to_invocation = true;
+  direct.lexical_absolute_route_key = true;
+  direct.route_key_relative_to_invocation = true;
+  rule.second = (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND_KEY,
+                                     .owner_policy = clean,
+                                     .operand_model = &direct};
+  rule.cleanup_requires_success = false;
+  rule.cleanup_exits = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char cover[] = "cd /project/left || cd /project/right || exit 1; "
+                       "submit -- reserve job=./A; release /project/left/A; "
+                       "release /project/right/A";
+  check(gate, cover, SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "cd /project/left || cd /project/right || exit 1; "
+        "submit -- reserve job=./A; release /project/left/A",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "cd /project/left || cd /project/right || exit 1; "
+        "submit -- reserve job=./A; release ./A",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "cd /project/left || cd /project/right || exit 1; "
+        "release /project/left/A; submit -- reserve job=./A; "
+        "release /project/right/A",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.cleanup_requires_success = true;
+  rule.cleanup_exits = SG_EFFECT_CLEANUP_EXIT_SUCCESS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, cover, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "cd /project/left || cd /project/right || exit 1; "
+        "submit -- reserve job=./A; release /project/left/A && "
+        "release /project/right/A",
         SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(clean);

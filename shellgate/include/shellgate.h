@@ -2257,9 +2257,11 @@ typedef enum {
    * without a join. Every modeled exit route after raw creation success
    * must pass a later cleanup invocation of the same declared byte key.
    * For a helper key, creation and cleanup phases belong to the wrapper.
-   * Unresolved cleanup operands cannot discharge a known obligation. Keys are
-   * not normalized as paths; this does not prove resource existence or cleanup
-   * success. With JOIN_FILE, a cleanup command can name its key by a common
+   * Unresolved cleanup operands cannot discharge a known obligation. Command
+   * keys are bytes unless explicitly declared lexical. With a finite CWD cover
+   * for a relative creator, require an exact cleanup for every covered key on
+   * every selected modeled exit. This does not prove existence or removal.
+   * With JOIN_FILE, a cleanup command can name its key by a common
    * final stdin/output file-in-tree binding instead of a declared argv operand.
    * For cleanup after successful creation, the creator may also name its
    * key by a final binding, distinct from its original pathname opens.
