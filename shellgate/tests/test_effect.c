@@ -27644,6 +27644,7 @@ static void test_declared_permission_mode_applies_to_every_target_role(void) {
   add_command_pattern(owner, "set_mode_fixture * --label * *");
   add_command_pattern(owner, "set_mode_fixture * --label * * *");
   add_command_pattern(owner, "set_mode_fixture * --label * * * *");
+  add_command_pattern(owner, "cd *");
   CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
   sg_effect_operand_model_t mode = {
       .shape_policy = owner,
@@ -27688,6 +27689,24 @@ static void test_declared_permission_mode_applies_to_every_target_role(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "set_mode_fixture 0777 public/../a private/b", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, 60197);
+  const char roots[] = "12:/project/one,14:/workspace/two,";
+  rule.second.path = roots;
+  rule.second.path_length = sizeof roots - 1u;
+  rule.second.file_path_match = SG_EFFECT_PATH_IN_TREES;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "cd /workspace; set_mode_fixture 0777 one/file two/file",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60197);
+  check(gate, "cd /workspace; set_mode_fixture 0640 one/file two/file",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "cd /workspace; set_mode_fixture 0777 one/file elsewhere/file",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_REQUIRE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "cd /workspace; set_mode_fixture 0777 one/file elsewhere/file",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60197);
+  rule.second.path = "/project/private";
+  rule.second.path_length = sizeof("/project/private") - 1u;
+  rule.second.file_path_match = SG_EFFECT_PATH_IN_TREE;
   targets.path_window_marker = (sg_effect_operand_bytes_t)OPERAND_TEXT("--");
   targets.window_value_options =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("7:--label,");

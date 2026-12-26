@@ -2109,9 +2109,12 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
            (model->path_window_marker.length
                 ? valid_tail_marker_option(model, model->path_window_marker)
                 : plain_file_model(model)) &&
-           c->file_path_match <= SG_EFFECT_PATH_OUTSIDE_TREE &&
-           valid_path_components(c->path, c->path_length,
-                                 c->file_path_match != SG_EFFECT_PATH_EXACT);
+           (lexical_tree_union_mode(scope_path_match(c))
+                ? valid_path_root_frames(c->path, c->path_length)
+                : c->file_path_match <= SG_EFFECT_PATH_OUTSIDE_TREE &&
+                      valid_path_components(c->path, c->path_length,
+                                            c->file_path_match !=
+                                                SG_EFFECT_PATH_EXACT));
   return valid_file_scope(c);
 }
 
@@ -2613,7 +2616,8 @@ static SHELL_NONNULL(1) bool combined_open_budget(const sg_effect_rule_t *r) {
 }
 
 static bool valid_rule(const sg_effect_rule_t *r) {
-  if (lexical_tree_union_mode(scope_path_match(&r->second)) ||
+  if ((lexical_tree_union_mode(scope_path_match(&r->second)) &&
+       r->second.kind != SG_EFFECT_PERMISSION_TARGET_TAIL) ||
       (r->invalidator &&
        lexical_tree_union_mode(scope_path_match(r->invalidator))))
     return false;
@@ -9534,8 +9538,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
                      unsigned char argv[EFFECT_ARGV_CAPACITY],
                      path_tail_t *tail, sg_error_t *error, size_t *field_start);
 
-/* Project exact argv once for the declared suffix and stop at the first
- * definite target. An earlier unproved member does not erase that proof. */
+/* Keep the existential target test inside each covered directory route.
+ * A different selected target can witness a protected path in each lane. */
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7) fact_truth_t selected_file_tail_scope(
     const shell_dep_graph_t *graph, const sg_effect_clause_t *selector,
     uint32_t owner, operand_storage_t *storage, uint32_t *visits,
@@ -9547,23 +9551,36 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) fact_truth_t selected_file_tail_scope(
                                            argv, &tail, error, field_start);
   if (selected != FACT_YES || *error != SG_OK)
     return selected;
-  fact_truth_t scope = FACT_NO;
+  uint16_t alternate = node->cmd.cwd_alternate;
+  unsigned lanes = alternate ? 2 : 1;
+  fact_truth_t scope[2] = {FACT_NO, FACT_NO};
   shell_dep_doc_t doc;
   fact_truth_t field;
   while ((field = path_tail_next(&tail, &node->cmd, &doc)) != FACT_NO) {
-    if (*visits == SG_EFFECT_MAX_VISITS) {
-      *error = SG_ERR_TRUNC;
-      return FACT_UNKNOWN;
+    for (unsigned lane = 0; lane < lanes; lane++) {
+      if (scope[lane] == FACT_YES)
+        continue;
+      if (*visits == SG_EFFECT_MAX_VISITS) {
+        *error = SG_ERR_TRUNC;
+        return FACT_UNKNOWN;
+      }
+      ++*visits;
+      fact_truth_t match = FACT_UNKNOWN;
+      if (field == FACT_YES) {
+        if (alternate) {
+          doc.cwd_known = doc.cwd_absolute = true;
+          doc.cwd_alternate = 0;
+          doc.cwd_offset = lane ? alternate - 1u : node->cmd.cwd_offset;
+        }
+        match = path_test(graph, &doc, selector);
+      }
+      if (match > scope[lane])
+        scope[lane] = match;
     }
-    ++*visits;
-    fact_truth_t match =
-        field == FACT_YES ? path_test(graph, &doc, selector) : FACT_UNKNOWN;
-    if (match == FACT_YES)
+    if (scope[0] == FACT_YES && (lanes == 1 || scope[1] == FACT_YES))
       return FACT_YES;
-    if (match > scope)
-      scope = match;
   }
-  return scope;
+  return lanes == 1 || scope[0] == scope[1] ? scope[0] : FACT_UNKNOWN;
 }
 
 /* A scope is only the selected requested path operand. A proven
