@@ -17800,8 +17800,19 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
           }
           doc = &field;
         }
-        if (!binding && (!aggregate || proof_only || clause->path ||
-                         cwd_scope || distinct_invocation_paths)) {
+        bool covered_cwd_total = flow && aggregate && cwd_scope && !binding &&
+                                 !distinct_invocation_paths &&
+                                 node->cmd.cwd_alternate;
+        fact_truth_t covered_path = FACT_UNKNOWN;
+        if (covered_cwd_total) {
+          if (match == FACT_YES) {
+            shell_dep_doc_t projected = *doc;
+            projected.cwd_offset = node->cmd.cwd_offset;
+            projected.cwd_alternate = node->cmd.cwd_alternate;
+            covered_path = test_file_cwd_cover(graph, &projected, clause, true);
+          }
+        } else if (!binding && (!aggregate || proof_only || clause->path ||
+                                cwd_scope || distinct_invocation_paths)) {
           scratch.length = FILE_KEY_UNREAD;
           resolve_file_key(graph, match == FACT_YES ? doc : NULL, &scratch);
           view = (document_key_view_t){scratch.bytes, scratch.length,
@@ -17810,7 +17821,12 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
           view.length = FILE_KEY_UNKNOWN;
         }
         uint8_t label;
-        if (proof_only) {
+        if (covered_cwd_total) {
+          /* A declared target follows its own invocation directory. A
+           * total charges one field even if the two lexical keys differ. */
+          label =
+              proof_only ? covered_path == FACT_YES : covered_path != FACT_NO;
+        } else if (proof_only) {
           if (view.length == FILE_KEY_UNKNOWN || view.parent ||
               (cwd_scope && !scope) ||
               (scope && scope->path &&

@@ -22404,6 +22404,25 @@ static void test_pathname_budget_uses_each_occurrence_workspace(void) {
   rule.second = (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
                                      .owner_policy = writer,
                                      .operand_model = &model};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "worker_fixture >>a; publish_fixture b",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "worker_fixture >>a; publish_fixture /project/right/b",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "worker_fixture >>a; publish_fixture /outside/b",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "worker_fixture >>a; publish_fixture /project/right/b",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   rule.action = SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate,
