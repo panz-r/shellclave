@@ -15885,6 +15885,87 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 10, 11) fact_truth_t
   return any ? selected : FACT_NO;
 }
 
+/* A requested tail shares its invocation's bounded CWD cover. Compare
+ * scope and identity within each lane, then record only common identities
+ * as certain. Different known keys need not make a disjoint pair unknown. */
+typedef struct {
+  const sg_effect_clause_t *selector[2];
+  sg_effect_clause_t lexical[2];
+  char root[2][SG_EFFECT_MAX_PATH + 1u];
+} background_tail_scope_t;
+
+static SHELL_NONNULL(1, 2, 4) void background_tail_scope(
+    const shell_dep_graph_t *graph, const shell_dep_cmd_t *cmd,
+    const sg_effect_clause_t *selector, background_tail_scope_t *scope) {
+  unsigned lanes = 1u + !!cmd->cwd_alternate;
+  for (unsigned lane = 0; lane < lanes; ++lane) {
+    scope->selector[lane] = selector;
+    if (!selector || !selector->scope_path_at_command_cwd)
+      continue;
+    sg_effect_operand_bytes_t cwd = command_cwd_bytes(graph, cmd);
+    if (cmd->cwd_alternate) {
+      uint32_t offset = lane ? cmd->cwd_alternate - 1u : cmd->cwd_offset;
+      const char *path = graph->cwd_buf.data + offset;
+      cwd = (sg_effect_operand_bytes_t){path, strlen(path)};
+    }
+    scope->selector[lane] =
+        relative_open_selector(cwd, selector, scope->root[lane],
+                               &scope->lexical[lane])
+            ? &scope->lexical[lane]
+            : NULL;
+  }
+}
+
+static SHELL_NONNULL(1, 2, 3, 7, 8, 9, 10) bool background_record_tail_document(
+    const shell_dep_graph_t *graph, const shell_dep_cmd_t *cmd,
+    const background_tail_scope_t *scope, bool scoped, uint32_t owner,
+    bool read, shell_dep_doc_t *doc, background_paths_t *paths,
+    background_output_memo_t *memo, bool *unresolved) {
+  unsigned lanes = 1u + !!cmd->cwd_alternate;
+  effect_file_key_t keys[2];
+  fact_truth_t members[2];
+  for (unsigned lane = 0; lane < lanes; ++lane) {
+    if (cmd->cwd_alternate) {
+      doc->cwd_known = doc->cwd_absolute = true;
+      doc->cwd_offset = lane ? cmd->cwd_alternate - 1u : cmd->cwd_offset;
+    }
+    effect_file_key_t *key = &keys[lane];
+    key->length = FILE_KEY_UNREAD;
+    resolve_file_key(graph, doc, key);
+    members[lane] = !scoped ? FACT_YES
+                    : scope->selector[lane]
+                        ? test_file_identity(key->bytes, key->length,
+                                             key->has_parent_component,
+                                             scope->selector[lane])
+                        : FACT_UNKNOWN;
+  }
+  bool certain =
+      lanes == 1 ||
+      (members[0] == FACT_YES && members[1] == FACT_YES &&
+       keys[0].length != FILE_KEY_UNKNOWN && keys[0].length == keys[1].length &&
+       !keys[0].has_parent_component && !keys[1].has_parent_component &&
+       !memcmp(keys[0].bytes, keys[1].bytes, keys[0].length));
+  bool any = false;
+  unsigned distinct = certain ? 1u : lanes;
+  for (unsigned lane = 0; lane < distinct; ++lane) {
+    if (members[lane] == FACT_NO)
+      continue;
+    any = true;
+    const effect_file_key_t *key = &keys[lane];
+    fact_truth_t conflict =
+        members[lane] == FACT_YES
+            ? background_record_graded_key(
+                  (document_key_view_t){key->bytes, key->length,
+                                        key->has_parent_component},
+                  owner, read, certain, paths, memo)
+            : FACT_UNKNOWN;
+    *unresolved |= conflict == FACT_UNKNOWN;
+    if (conflict == FACT_YES)
+      break;
+  }
+  return any;
+}
+
 /* Projection is identical for the two declared roles. Only the writer
  * inserts keys; the reader consults the writer arena without growing it. */
 static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 9, 10) fact_truth_t
@@ -15936,44 +16017,28 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 9, 10) fact_truth_t
                                            argv, &tail, error, NULL);
   *unresolved = selected == FACT_UNKNOWN;
   if (selected == FACT_YES) {
-    sg_effect_clause_t lexical;
-    char root[SG_EFFECT_MAX_PATH + 1u];
-    const sg_effect_clause_t *scope = selector;
-    if (scoped && selector->scope_path_at_command_cwd)
-      scope = relative_open_selector(command_cwd_bytes(graph, &node->cmd),
-                                     selector, root, &lexical)
-                  ? &lexical
-                  : NULL;
+    const shell_dep_cmd_t *cmd = &node->cmd;
+    background_tail_scope_t scope;
+    background_tail_scope(graph, cmd, scoped ? selector : NULL, &scope);
     bool any = false;
     shell_dep_doc_t doc;
     fact_truth_t field;
-    while ((field = path_tail_next(&tail, &node->cmd, &doc)) != FACT_NO) {
-      if (++*visits > SG_EFFECT_MAX_VISITS) {
+    unsigned lanes = 1u + !!cmd->cwd_alternate;
+    while ((field = path_tail_next(&tail, cmd, &doc)) != FACT_NO) {
+      if (*visits > SG_EFFECT_MAX_VISITS - lanes) {
         *error = SG_ERR_TRUNC;
         return FACT_UNKNOWN;
       }
-      fact_truth_t conflict = FACT_UNKNOWN;
+      *visits += lanes;
       if (field == FACT_YES) {
-        effect_file_key_t key;
-        key.length = FILE_KEY_UNREAD;
-        resolve_file_key(graph, &doc, &key);
-        fact_truth_t member =
-            !scope   ? FACT_UNKNOWN
-            : scoped ? test_file_identity(key.bytes, key.length,
-                                          key.has_parent_component, scope)
-                     : FACT_YES;
-        if (member == FACT_NO)
-          continue;
-        if (member == FACT_YES)
-          conflict = background_record_key(
-              (document_key_view_t){key.bytes, key.length,
-                                    key.has_parent_component},
-              owner, read, paths, memo);
+        any |= background_record_tail_document(graph, cmd, &scope, scoped,
+                                               owner, read, &doc, paths, memo,
+                                               unresolved);
+        if (memo->conflict == FACT_YES)
+          break;
+      } else {
+        any = *unresolved = true;
       }
-      any = true;
-      if (conflict == FACT_YES)
-        break;
-      *unresolved |= conflict == FACT_UNKNOWN;
     }
     if (!any)
       return FACT_NO;

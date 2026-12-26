@@ -1236,9 +1236,10 @@ typedef enum {
    * path and file_path_match before it participates in independence.
    * May start after path_window_marker. With scope_path_at_command_cwd,
    * the path is instead a canonical relative selector (or ".") against
-   * each invocation's proved CWD. A possibly in-scope opaque field or
-   * working directory prevents independence proof. No async lifetime
-   * or runtime file identity is inferred. */
+   * each invocation's proved CWD. On a bounded CWD cover, test the
+   * scope in the same lane as the operand and compare all included
+   * identities. A possibly in-scope opaque field or directory prevents
+   * independence proof. No async lifetime or runtime identity is inferred. */
   SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE,
   /* Unary REQUIRE_PIPE_FAILURE_STATUS or DENY_IF_PIPE_FAILURE_MASKED
    * for a local conditional or arithmetic stage, respectively. Neither

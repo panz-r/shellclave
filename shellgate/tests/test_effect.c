@@ -25726,6 +25726,49 @@ static void test_background_relative_declared_role(void) {
         "assemble_fixture work/out & cd /project/sub; inspect_fixture a "
         "/project/work/out &",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60297);
+  const char *safe[] = {
+      "assemble_fixture /project/outside & "
+      "cd /project/left || cd /project/right || exit 1; "
+      "inspect_fixture work/out work/log &",
+      "assemble_fixture /project/left/work/out & "
+      "cd /project/left || cd /project/right || exit 1; "
+      "inspect_fixture /project/control work/log &",
+  };
+  for (size_t i = 0; i < sizeof safe / sizeof *safe; ++i)
+    check(gate, safe[i], SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "assemble_fixture /project/right/work/out & "
+        "cd /project/left || cd /project/right || exit 1; "
+        "inspect_fixture work/out work/log &",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "assemble_fixture /project/left/work/out & "
+        "cd /project/left || cd /project/right || exit 1; "
+        "inspect_fixture /project/left/work/out work/log &",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_effect_clause_t relative = rule.second;
+  rule.second.kind = SG_EFFECT_COMMAND_FILE_TAIL;
+  rule.second.path = NULL;
+  rule.second.path_length = 0;
+  rule.second.scope_path_at_command_cwd = false;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "assemble_fixture /project/control & "
+        "cd /project/left || cd /project/right || exit 1; "
+        "inspect_fixture /project/control work/log &",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  sg_effect_clause_t original_writer = rule.first;
+  rule.first = relative;
+  rule.second = original_writer;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "assemble_fixture /project/right/work/out & "
+        "cd /project/left || cd /project/right || exit 1; "
+        "inspect_fixture work/out work/log &",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, safe[0], SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first = original_writer;
+  rule.second = relative;
   reads.path_window_marker = (sg_effect_operand_bytes_t)OPERAND_TEXT("--");
   reads.window_value_options =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("7:--label,");
