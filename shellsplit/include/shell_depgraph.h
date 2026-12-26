@@ -149,6 +149,10 @@ typedef struct {
    * queue may have applied. The final amount is certified only on raw
    * success; a soft-only prefix still preserves the hard limit. */
   bool opaque_prefix_on_failure : 1;
+  /* For a complete finite one-sided CPU queue: largest soft request or
+   * smallest hard request, plus one. Zero when no representable extremum
+   * is retained. The final amount remains in value. */
+  uint16_t cpu_queue_extreme;
 } shell_dep_soft_limit_transfer_t;
 
 #define SHELL_DEP_CPU_LIMIT_NONE SHELL_DEP_SOFT_LIMIT_NONE

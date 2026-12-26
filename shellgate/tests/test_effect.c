@@ -11843,6 +11843,16 @@ static void test_impossible_one_sided_cpu_update(void) {
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate, "ulimit -S -t 8 && worker", SG_EFFECT_MATCH, SG_VERDICT_DENY,
         rule.id);
+  check(gate, "ulimit -t 7 && ulimit -St8 -t7 && worker", SG_EFFECT_NO_MATCH, 0,
+        0);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  check(gate, "ulimit -t 7 && ulimit -Ht6 -t7 && worker", SG_EFFECT_NO_MATCH, 0,
+        0);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  check(gate, "ulimit -t 7 && ulimit -St7 -t6 && worker", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "ulimit -t 7 && ulimit -Ht7 -t7 && worker", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(worker);
 }

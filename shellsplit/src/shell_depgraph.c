@@ -13624,10 +13624,14 @@ typedef enum {
   DEP_ULIMIT_USAGE,
 } dep_ulimit_mode_t;
 
+_Static_assert(sizeof(shell_dep_soft_limit_transfer_t) <= 8,
+               "CPU queue endpoint uses existing transfer padding");
+
 typedef struct {
   dep_ulimit_amount_t amount;
   uint32_t writes;
   unsigned modes, resource, settings;
+  uint32_t minimum_amount, maximum_amount;
   dep_ulimit_mode_t mode;
   bool typed_write, numeric_queue, repeated_exact, opaque_amount;
   bool may_write_on_failure;
@@ -13644,11 +13648,18 @@ static SHELL_NONNULL(1, 2, 5) void dep_ulimit_record_write(
     plan->resource = resource;
     plan->opaque_amount = opaque;
     plan->numeric_queue = plan->repeated_exact = numeric;
+    plan->minimum_amount = plan->maximum_amount = amount->decimal.amount;
   } else {
     plan->numeric_queue &= numeric && resource == plan->resource;
     plan->repeated_exact &=
         plan->numeric_queue &&
         amount->decimal.amount == plan->amount.decimal.amount;
+  }
+  if (plan->numeric_queue) {
+    if (plan->minimum_amount > amount->decimal.amount)
+      plan->minimum_amount = amount->decimal.amount;
+    if (plan->maximum_amount < amount->decimal.amount)
+      plan->maximum_amount = amount->decimal.amount;
   }
   /* A complete same-resource numeric queue finishes at its last setting
    * when Bash reports success. Intermediate amounts are not this result. */
@@ -13850,6 +13861,12 @@ static SHELL_NONNULL(1) shell_dep_soft_limit_transfer_t
       .may_write_on_failure = plan.may_write_on_failure,
       .opaque_prefix_on_failure = plan.settings > 1u && !plan.repeated_exact,
   };
+  if (resource == SHELL_FLOW_SOFT_LIMIT_CPU && plan.settings > 1u &&
+      (soft || hard)) {
+    uint32_t extreme = soft ? plan.maximum_amount : plan.minimum_amount;
+    if (extreme < UINT16_MAX)
+      result.cpu_queue_extreme = extreme + 1u;
+  }
   if (kind == DEP_ULIMIT_WRITABLE_OPAQUE_AMOUNT) {
     result.value = SHELL_DEP_SOFT_LIMIT_UNKNOWN;
     result.caps_soft = modern && hard;
@@ -47853,6 +47870,7 @@ static SHELL_NONNULL(1) bool dep_validation_soft_limits(
       dep_ulimit_soft_limits(&argv, cmd->effective_command_token, child);
   return cmd->status_soft_limit.value == limit.value &&
          cmd->status_soft_limit.resource == limit.resource &&
+         cmd->status_soft_limit.cpu_queue_extreme == limit.cpu_queue_extreme &&
          cmd->status_soft_limit.unlimited == limit.unlimited &&
          cmd->status_soft_limit.caps_soft == limit.caps_soft &&
          cmd->status_soft_limit.raises_soft == limit.raises_soft &&
@@ -55131,6 +55149,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
                              i);
       if ((n->cmd.status_soft_limit.value ||
            n->cmd.status_soft_limit.resource ||
+           n->cmd.status_soft_limit.cpu_queue_extreme ||
            n->cmd.status_soft_limit.unlimited ||
            n->cmd.status_soft_limit.caps_soft ||
            n->cmd.status_soft_limit.raises_soft ||

@@ -2247,15 +2247,18 @@ static inline SHELL_NONNULL(1, 2) flow_resource_bounds_t
   if (effect.resource != resource || phase == SHELL_FLOW_INVOKE ||
       (phase == SHELL_FLOW_RETURN_FAILURE && !effect.may_write_on_failure))
     return before;
-  /* A finite CPU request cannot leave either limit on the wrong side
-   * of its untouched counterpart. Other resources, copies, queues and
-   * failed setup are not inferred here. The shared CFG is unchanged. */
+  /* A finite one-sided CPU request cannot cross its untouched
+   * counterpart. Complete queues can prove an impossible success from
+   * an interior request even if their final amount would be admissible. */
   if (phase == SHELL_FLOW_RETURN_SUCCESS &&
-      resource == SHELL_FLOW_SOFT_LIMIT_CPU && !effect.may_write_on_failure &&
-      !effect.unlimited && effect.value != SHELL_DEP_SOFT_LIMIT_UNKNOWN &&
-      ((!effect.writes_hard && effect.value > before.hard.upper) ||
-       (effect.caps_soft && effect.value < before.soft.lower)))
-    return flow_resource_bottom;
+      resource == SHELL_FLOW_SOFT_LIMIT_CPU && !effect.unlimited &&
+      effect.value != SHELL_DEP_SOFT_LIMIT_UNKNOWN) {
+    uint32_t extreme =
+        effect.cpu_queue_extreme ? effect.cpu_queue_extreme : effect.value;
+    if ((!effect.writes_hard && extreme > before.hard.upper) ||
+        (effect.caps_soft && extreme < before.soft.lower))
+      return flow_resource_bottom;
+  }
   if (phase == SHELL_FLOW_RETURN_FAILURE && effect.opaque_prefix_on_failure) {
     /* A hard-only CPU queue can partially commit cap changes, never a
      * soft write. Any resulting hard cap still bounds that soft value. */
