@@ -1652,8 +1652,9 @@ typedef struct {
    * options in window_value_options or the existing short alias. The shape
    * policy still admits the whole argv; no external grammar is inferred.
    * The independent marker must begin with "--". Named settings select
-   * their short option or alias inside the cluster. Standalone mapped and
-   * fallback markers must likewise start with "--". */
+   * their short option or alias inside the cluster. Declared single-letter
+   * mapped, fallback and opaque flags apply in byte order before the first
+   * value-taking short option. Long markers still match whole fields. */
   bool window_short_option_clusters;
   /* Separate delimiter and value-taking option list inside the admitted
    * helper argv for HELPER_FILE_IN_TREE and HELPER_FILE_TAIL_IN_TREE.
@@ -1703,7 +1704,7 @@ typedef struct {
    * violation; no unit spelling or runtime behavior is built in. */
   sg_effect_operand_bytes_t decimal_units;
   /* Named-option IN_SET clauses may assign values to up to eight exact
-   * standalone option markers in the same window and last-wins order.
+   * option markers in the same window and last-wins order.
    * Frame (marker, value) pairs as adjacent netstrings, for example
    * "12:--no-confirm,3:off,". Markers consumed as another option's
    * argument or outside the window do not select a value. No flag

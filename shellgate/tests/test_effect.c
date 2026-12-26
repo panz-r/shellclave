@@ -30964,7 +30964,7 @@ static void test_declared_last_setting_set(void) {
                     "--legacy",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4918);
   model.setting_fallback_markers =
-      (sg_effect_operand_bytes_t)OPERAND_TEXT("2:-I,");
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("3:-II,");
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   model.setting_fallback_markers =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("9:--inherit,");
@@ -31035,6 +31035,41 @@ static void test_opaque_config_short_clusters(void) {
   check(gate, "transport --strict -vCvault", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "PROFILE=strict transport -Cvault", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, rule.id);
+  model.setting_marker_values = (sg_effect_operand_bytes_t)OPERAND_TEXT(
+      "8:--strict,6:strict,2:-s,6:strict,2:-o,3:old,");
+  model.setting_opaque_markers =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("2:-F,");
+  model.setting_fallback_markers =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("2:-I,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "PROFILE=old transport -FIs", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "PROFILE=old transport -sFI", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "PROFILE=strict transport -sIF", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "transport -so", SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "transport -os", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport -sLIFo", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport -sL -o", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport -s -- -o", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport -sCpold", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport -opstrict", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "PROFILE=strict transport -p -s", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  model.setting_explicit_over_opaque = false;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "transport -sF", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "transport -Fs", SG_EFFECT_NO_MATCH, 0, 0);
+  model.setting_fallback_markers =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("2:-s,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  model.setting_fallback_markers =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("2:-C,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  model.setting_fallback_markers =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("2:-L,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  model.setting_fallback_markers = (sg_effect_operand_bytes_t){0};
   model.setting_opaque_value_options =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("2:-p,");
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
@@ -31229,6 +31264,25 @@ static void test_helper_setting_environment_fallback(void) {
         "REGISTRY=internal launcher_fixture -- inspect_fixture "
         "--registry=external --reset --load-config",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60293);
+  sg_effect_operand_model_t clusters = config;
+  clusters.helper_data_short_option_clusters = true;
+  clusters.setting_marker_values =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("2:-s,8:internal,");
+  clusters.setting_opaque_markers =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("2:-F,");
+  clusters.setting_fallback_markers =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("2:-I,");
+  rule.first.operand_model = &clusters;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "REGISTRY=external launcher_fixture -Is -- inspect_fixture",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60293);
+  check(gate, "REGISTRY=external launcher_fixture -- inspect_fixture -FIs",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "REGISTRY=external launcher_fixture -- inspect_fixture -sFI",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60293);
+  check(gate, "REGISTRY=internal launcher_fixture -- inspect_fixture -sIF",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60293);
+  rule.first.operand_model = &config;
   config.setting_fallback_markers = (sg_effect_operand_bytes_t){0};
   config.setting_explicit_over_opaque = false;
   rule.action = SG_EFFECT_DENY_IF;
