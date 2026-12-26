@@ -17990,10 +17990,79 @@ static SHELL_NONNULL(1) command_phase_span_t
   }
 }
 
+/* A known lexical alias contributes only once to this invocation.
+ * Uninternable identities can increase only the upper bound. */
+static SHELL_NONNULL(1) bool distinct_invocation_key(route_keys_t *keys,
+                                                     document_key_view_t view,
+                                                     bool proof_only) {
+  if (view.length == FILE_KEY_UNKNOWN || view.parent)
+    return !proof_only;
+  uint8_t before = keys->count;
+  uint8_t key = route_key_label(keys, view.path, (uint16_t)view.length);
+  return key ? key > before : !proof_only;
+}
+
+typedef struct {
+  uint16_t count, examined;
+  bool complete;
+} distinct_lane_tally_t;
+
+/* The path frame is immutable. Reuse one arena in successive directory
+ * lanes instead of interning a product of alternatives. Collapse counts,
+ * not identities, after deduplication within each complete lane. */
+static SHELL_NONNULL(1, 2, 3, 5, 6, 9) sg_error_t covered_distinct_path_tail(
+    const shell_dep_graph_t *graph, const shell_dep_cmd_t *cmd,
+    const sg_effect_clause_t *scope, path_tail_t tail, route_keys_t *keys,
+    uint32_t *visits, unsigned field_limit, bool proof_only,
+    distinct_lane_tally_t *summary) {
+  for (unsigned lane = 0; lane < 2; ++lane) {
+    path_tail_t remaining = tail;
+    route_keys_init(keys);
+    distinct_lane_tally_t tally = {.complete = true};
+    shell_dep_doc_t doc;
+    fact_truth_t field;
+    while ((field = path_tail_next(&remaining, cmd, &doc)) != FACT_NO) {
+      if (tally.examined == field_limit) {
+        tally.complete = false;
+        break;
+      }
+      if (++*visits > SG_EFFECT_MAX_VISITS)
+        return SG_ERR_TRUNC;
+      ++tally.examined;
+      fact_truth_t member = FACT_UNKNOWN;
+      effect_file_key_t key;
+      document_key_view_t view = {.length = FILE_KEY_UNKNOWN};
+      if (field == FACT_YES) {
+        doc.cwd_known = doc.cwd_absolute = true;
+        doc.cwd_offset = lane ? cmd->cwd_alternate - 1u : cmd->cwd_offset;
+        key.length = FILE_KEY_UNREAD;
+        resolve_file_key(graph, &doc, &key);
+        view = (document_key_view_t){key.bytes, key.length,
+                                     key.has_parent_component};
+        member = scope->kind == SG_EFFECT_PATHNAME_OPEN_BUDGET_IN_CWD_TREE
+                     ? test_setup_relative_scope(graph, &doc, view, scope)
+                 : scope->path ? test_file_identity(view.path, view.length,
+                                                    view.parent, scope)
+                               : FACT_YES;
+      }
+      if ((member == FACT_YES || (!proof_only && member != FACT_NO)) &&
+          distinct_invocation_key(keys, view, proof_only))
+        ++tally.count;
+    }
+    if (!lane)
+      *summary = tally;
+    else if (proof_only ? tally.count < summary->count
+                        : tally.count > summary->count)
+      summary->count = tally.count;
+  }
+  return SG_OK;
+}
+
 /* A FILE node identifies an open occurrence and its one setup owner.
  * This retains one entry for a combined redirect, but separate entries
  * when distinct redirects normalize to the same lexical key. When supplied,
- * field_visits meters actual tail decoding; other consumers precharge it. */
+ * field_visits meters actual tail decoding. Aggregate budgets supply
+ * writable field_visits; other consumers precharge their bounded scan. */
 static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
     const shell_dep_graph_t *graph, const shell_flow_graph_t *flow,
     const shell_flow_command_index_t *phases, const sg_effect_clause_t *clause,
@@ -18303,6 +18372,22 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
         stream->unproved = OPEN_STREAM_INVOKE | owner;
         return SG_OK; /* An unresolved suffix can contain several attempts. */
       }
+      if (flow && distinct_invocation_paths && node->cmd.cwd_alternate) {
+        distinct_lane_tally_t tally;
+        error = covered_distinct_path_tail(
+            graph, &node->cmd, clause, tail, &stream->keys, field_visits,
+            field_limit - fields, proof_only, &tally);
+        if (error != SG_OK)
+          return error;
+        if (!proof_only && !tally.complete) {
+          stream->unproved = OPEN_STREAM_INVOKE | owner;
+          return SG_OK;
+        }
+        fields += tally.examined;
+        invocation_count[owner] = tally.count;
+        stream->count += tally.count;
+        continue;
+      }
       /* A total of declared pathname fields is not a tally of objects.
        * Keep identity mandatory for any scope, key, or deduplication. */
       bool occurrence_only = aggregate && !binding && !cwd_scope &&
@@ -18396,14 +18481,9 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
             stream->unproved = OPEN_STREAM_INVOKE | owner;
             return SG_OK;
           }
-          if (distinct_invocation_paths && view.length != FILE_KEY_UNKNOWN &&
-              !view.parent) {
-            uint8_t before = stream->keys.count;
-            uint8_t key = route_key_label(&stream->keys, view.path,
-                                          (uint16_t)view.length);
-            if ((key && key <= before) || (!key && proof_only))
-              continue;
-          }
+          if (distinct_invocation_paths &&
+              !distinct_invocation_key(&stream->keys, view, proof_only))
+            continue;
           if (!aggregate && stream->count == SHELL_DEP_MAX_NODES) {
             if (proof_only)
               break;

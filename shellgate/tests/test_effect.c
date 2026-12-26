@@ -22925,6 +22925,25 @@ static void test_declared_path_tail_route_budgets(void) {
   CHECK(sg_gate_set_effect_rules(gate, combined + 1, 1) == SG_ERR_INVALID);
   combined[1].max_attempts = 0;
   CHECK(sg_gate_set_effect_rules(gate, combined + 1, 1) == SG_ERR_INVALID);
+  const char mixed_aliases[] =
+      "cd /project/left || cd /project/right || exit 1; "
+      "discard_many -- file /project/right/file";
+  const char relative_aliases[] =
+      "cd /project/left || cd /project/right || exit 1; "
+      "discard_many -- file ./file";
+  const char separate_fields[] =
+      "cd /project/left || cd /project/right || exit 1; "
+      "discard_many -- one two";
+  proved_prefix.max_attempts = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &proved_prefix, 1) == SG_OK);
+  check(gate, relative_aliases, SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, mixed_aliases, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        proved_prefix.id);
+  proved_prefix.action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
+  CHECK(sg_gate_set_effect_rules(gate, &proved_prefix, 1) == SG_OK);
+  check(gate, mixed_aliases, SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, separate_fields, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        proved_prefix.id);
   /* A short argv does not spend the maximum per-rule field allowance.
    * In particular, reusing a compiled projection is not another scan. */
   enum { SMALL_BUDGETS = 4500 };
