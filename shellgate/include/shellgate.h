@@ -1516,6 +1516,10 @@ typedef enum {
    * Supply a path or a mode mask. Optional owner_policy also requires an
    * admitted simple invocation; no owner policy admits passive stages. */
   SG_EFFECT_PIPE_STAGE_OPEN,
+  /* The helper source field-count obligation applied independently to
+   * each selected original word. One expansion cannot compensate for
+   * another missing or oversized expansion in the same helper. */
+  SG_EFFECT_COMMAND_HELPER_EACH_SOURCE_WORD_FIELDS,
 } sg_effect_kind_t;
 
 typedef struct {

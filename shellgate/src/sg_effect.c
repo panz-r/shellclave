@@ -339,9 +339,14 @@ static bool helper_path_kind(sg_effect_kind_t kind) {
   return helper_file_tree_kind(kind) || helper_path_pair_kind(kind);
 }
 
+static bool helper_field_cardinality(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_HELPER_SOURCE_TAIL_FIELDS ||
+         kind == SG_EFFECT_COMMAND_HELPER_EACH_SOURCE_WORD_FIELDS;
+}
+
 static bool helper_glob_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_HELPER_TAIL_NO_GLOB_FALLBACK ||
-         kind == SG_EFFECT_COMMAND_HELPER_SOURCE_TAIL_FIELDS;
+         helper_field_cardinality(kind);
 }
 
 static bool helper_proof_only_kind(sg_effect_kind_t kind) {
@@ -411,8 +416,7 @@ static bool argv_property_kind(sg_effect_kind_t kind) {
 }
 
 static bool numeric_argv_bounds(sg_effect_kind_t kind) {
-  return source_field_bounds(kind) ||
-         kind == SG_EFFECT_COMMAND_HELPER_SOURCE_TAIL_FIELDS ||
+  return source_field_bounds(kind) || helper_field_cardinality(kind) ||
          kind == SG_EFFECT_COMMAND_DECIMAL_IN_RANGE ||
          kind == SG_EFFECT_COMMAND_HELPER_DECIMAL_IN_RANGE ||
          kind == SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE ||
@@ -1917,7 +1921,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
             ? valid_path_components(c->path, c->path_length, true)
             : c->minimum_decimal <= c->maximum_decimal;
     if (helper_glob_kind(c->kind)) {
-      bool cardinality = c->kind == SG_EFFECT_COMMAND_HELPER_SOURCE_TAIL_FIELDS;
+      bool cardinality = helper_field_cardinality(c->kind);
       valid_constraint = (cardinality ? c->minimum_fields <= c->maximum_fields
                                       : !c->path && !c->path_length) &&
                          model->helper_data_marker.length &&
@@ -9371,7 +9375,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) fact_truth_t
   size_t target = logical_operand_slot(node->cmd.token_count,
                                        clause->helper_glob_source_word,
                                        clause->marked_field_from_end);
-  bool count = clause->kind == SG_EFFECT_COMMAND_HELPER_SOURCE_TAIL_FIELDS;
+  bool count = helper_field_cardinality(clause->kind);
+  bool each = clause->kind == SG_EFFECT_COMMAND_HELPER_EACH_SOURCE_WORD_FIELDS;
   source_field_count_t fields = {0};
   fact_truth_t all = FACT_YES;
   for (uint32_t t = 1; t < node->cmd.token_count; t++) {
@@ -9387,25 +9392,31 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) fact_truth_t
       if (at < data_start)
         return FACT_NO;
       seen = true;
+      fact_truth_t grade;
       if (count) {
         source_field_count_t contribution =
             source_word_cardinality(&node->cmd, t, fallback, storage, value);
-        fields.lower += contribution.lower;
-        fields.upper += contribution.upper;
+        if (!each) {
+          fields.lower += contribution.lower;
+          fields.upper += contribution.upper;
+          at = next;
+          continue;
+        }
+        grade = source_field_count_grade(clause, contribution);
       } else {
-        fact_truth_t grade =
+        grade =
             source_word_fallback_free(&node->cmd, t, fallback, storage, value);
-        if (grade == FACT_NO)
-          return FACT_NO;
-        if (grade == FACT_UNKNOWN)
-          all = FACT_UNKNOWN;
       }
+      if (grade == FACT_NO)
+        return FACT_NO;
+      if (grade == FACT_UNKNOWN)
+        all = FACT_UNKNOWN;
     }
     at = next;
   }
-  return !seen   ? FACT_UNKNOWN
-         : count ? source_field_count_grade(clause, fields)
-                 : all;
+  return !seen            ? FACT_UNKNOWN
+         : count && !each ? source_field_count_grade(clause, fields)
+                          : all;
 }
 
 /* A requested absolute helper pathname requires no directory contract.
@@ -9837,7 +9848,7 @@ static SHELL_NONNULL(1,
            a->helper_path_argument == b->helper_path_argument &&
            a->helper_glob_source_word == b->helper_glob_source_word &&
            a->marked_field_from_end == b->marked_field_from_end &&
-           (a->kind != SG_EFFECT_COMMAND_HELPER_SOURCE_TAIL_FIELDS ||
+           (!helper_field_cardinality(a->kind) ||
             (a->minimum_fields == b->minimum_fields &&
              a->maximum_fields == b->maximum_fields));
   if (helper_path_kind(a->kind) || helper_executable_kind(a->kind))

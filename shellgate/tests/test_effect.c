@@ -36137,6 +36137,37 @@ static void test_helper_glob_fallback_respects_both_option_windows(void) {
   check_source_fields(gate, shifted, buffer, size, SG_EFFECT_UNKNOWN, rule.id);
   model.helper_data_window_offset = SHELL_DEP_MAX_TOKENS;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+
+  model.helper_data_window_offset = 0;
+  const char separate_counts[] =
+      "delegate_fixture -- archive_fixture --data ./*.fixture ./*.fixture";
+  fields.fields = "11:./a.fixture,11:./b.fixture,";
+  fields.distinct_word_offset =
+      strrchr(separate_counts, ' ') + 1 - separate_counts;
+  fields.distinct_word_fields = NULL;
+  rule.first.minimum_fields = rule.first.maximum_fields = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, separate_counts, buffer, size, SG_EFFECT_NO_MATCH,
+                      0);
+  rule.first.kind = SG_EFFECT_COMMAND_HELPER_EACH_SOURCE_WORD_FIELDS;
+  rule.first.minimum_fields = rule.first.maximum_fields = 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, separate_counts, buffer, size, SG_EFFECT_MATCH,
+                      rule.id);
+  fields.fields = "11:./a.fixture,";
+  fields.distinct_word_fields = "11:./b.fixture,";
+  check_source_fields(gate, separate_counts, buffer, size, SG_EFFECT_NO_MATCH,
+                      0);
+  fields.distinct_word_fields = "11:./*.fixture,";
+  check_source_fields(gate, separate_counts, buffer, size, SG_EFFECT_UNKNOWN,
+                      rule.id);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, separate_counts, buffer, size, SG_EFFECT_NO_MATCH,
+                      0);
+  fields.distinct_word_fields = NULL;
+  check_source_fields(gate, separate_counts, buffer, size, SG_EFFECT_MATCH,
+                      rule.id);
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(owner);
