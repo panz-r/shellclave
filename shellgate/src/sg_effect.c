@@ -17737,14 +17737,14 @@ typedef struct {
 typedef struct {
   shell_flow_owner_set_t writers, all, opaque_writers, opaque_readers;
   bool any_opaque_writer, any_opaque_reader;
-} background_declared_cohorts_t;
+} background_access_cohorts_t;
 
 typedef struct {
   route_keys_t keys;
   uint8_t possible_owner[SHELL_DEP_MAX_NODES];
   uint8_t certain_owner[SHELL_DEP_MAX_NODES];
   background_parent_cache_t *parent;
-  background_declared_cohorts_t *cohorts;
+  background_access_cohorts_t *cohorts;
   uint32_t *visits;
   /* Retain distinct lexical owner witnesses only for the parent-route
    * comparison. A bounded overflow is possible, never an exclusion. */
@@ -17991,8 +17991,24 @@ static SHELL_NONNULL(1, 2) void background_remember_owner(uint32_t *first,
     *second = owner;
 }
 
+/* A projected writer is either an observed pathname use or an
+ * explicitly opaque owner. Bare selected launches need not write. */
+static void background_mark_writer(background_access_cohorts_t *cohorts,
+                                   uint8_t owner, bool unresolved) {
+  if (!cohorts)
+    return;
+  shell_flow_owner_insert(&cohorts->writers, owner);
+  shell_flow_owner_insert(&cohorts->all, owner);
+  if (unresolved) {
+    shell_flow_owner_insert(&cohorts->opaque_writers, owner);
+    cohorts->any_opaque_writer = true;
+  }
+}
+
 static SHELL_NONNULL(1) void background_project_writer(
-    background_writers_t *projected, uint32_t owner, bool unresolved) {
+    background_writers_t *projected, uint32_t owner, bool unresolved,
+    background_access_cohorts_t *cohorts) {
+  background_mark_writer(cohorts, (uint8_t)owner, unresolved);
   background_remember_owner(&projected->first, &projected->second, owner);
   if (unresolved)
     background_remember_owner(&projected->unknown, &projected->next_unknown,
@@ -18144,7 +18160,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9) sg_error_t
         const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
         if (shell_flow_owner_contains(selected, (uint8_t)owner) &&
             (cmd->has_redirections || cmd->group_depth))
-          background_project_writer(projected, owner, true);
+          background_project_writer(projected, owner, true, paths->cohorts);
       }
       return SG_OK;
     }
@@ -18234,7 +18250,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9) sg_error_t
     if (conflict == FACT_YES)
       return SG_OK;
     if (projected) {
-      background_project_writer(projected, owner, conflict == FACT_UNKNOWN);
+      background_project_writer(projected, owner, conflict == FACT_UNKNOWN,
+                                paths->cohorts);
       continue;
     }
     uint32_t opaque =
@@ -18262,7 +18279,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9) sg_error_t
     if (possible_group_open ||
         (cmd->has_redirections && coverage != 1u + seen[owner])) {
       if (projected)
-        background_project_writer(projected, owner, true);
+        background_project_writer(projected, owner, true, paths->cohorts);
       else
         background_open_unproved(memo, owner, writer);
     }
@@ -18773,11 +18790,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t background_declared_reads(
 /* Unknown writers can overlap either access direction; unknown readers
  * need a writer specifically. All sets reflect actual admitted roles and
  * the complete parent launch census, not merely command-name matches. */
-static SHELL_NONNULL(1, 2, 3, 4) sg_error_t
-    background_declared_route_uncertainty(
-        const background_parent_cache_t *parent,
-        const background_declared_cohorts_t *cohorts, uint32_t *visits,
-        background_output_memo_t *memo) {
+static SHELL_NONNULL(1, 2, 3, 4) sg_error_t background_access_route_uncertainty(
+    const background_parent_cache_t *parent,
+    const background_access_cohorts_t *cohorts, uint32_t *visits,
+    background_output_memo_t *memo) {
   uint8_t witness[2];
   if (memo->conflict != FACT_NO)
     return SG_OK;
@@ -18855,11 +18871,15 @@ static SHELL_NONNULL(1, 2, 5, 6, 7) sg_error_t background_output_conflict(
     return SG_OK;
   background_paths_t paths;
   paths.parent = parent;
-  background_declared_cohorts_t cohorts = {0};
-  paths.cohorts = parent && !captures ? &cohorts : NULL;
+  background_access_cohorts_t cohorts = {0};
   paths.visits = visits;
   route_keys_init(&paths.keys);
   bool project_captured_writes = reader && (captures & SG_CAPTURE_OUTPUT_OPENS);
+  paths.cohorts =
+      parent && (!captures || (project_captured_writes &&
+                               !(captures & SG_CAPTURE_INPUT_OPENS)))
+          ? &cohorts
+          : NULL;
   background_writers_t projected = {UINT32_MAX, UINT32_MAX, UINT32_MAX,
                                     UINT32_MAX};
   bool capture_only = background_captured_role_kind(selector->kind);
@@ -18899,16 +18919,11 @@ static SHELL_NONNULL(1, 2, 5, 6, 7) sg_error_t background_output_conflict(
     if (project_captured_writes) {
       if (selection == FACT_UNKNOWN &&
           (node->cmd.has_redirections || node->cmd.group_depth))
-        background_project_writer(&projected, owner, true);
+        background_project_writer(&projected, owner, true, paths.cohorts);
       continue;
     }
     if (paths.cohorts) {
-      shell_flow_owner_insert(&cohorts.writers, (uint8_t)owner);
-      shell_flow_owner_insert(&cohorts.all, (uint8_t)owner);
-      if (unresolved) {
-        shell_flow_owner_insert(&cohorts.opaque_writers, (uint8_t)owner);
-        cohorts.any_opaque_writer = true;
-      }
+      background_mark_writer(&cohorts, (uint8_t)owner, unresolved);
     } else if (first_owner != UINT32_MAX &&
                (unresolved || first_unknown != UINT32_MAX))
       background_open_unproved(memo, owner,
@@ -18933,7 +18948,8 @@ static SHELL_NONNULL(1, 2, 5, 6, 7) sg_error_t background_output_conflict(
     if (error != SG_OK || memo->conflict == FACT_YES ||
         projected.first == UINT32_MAX)
       return error;
-    if (projected.second != UINT32_MAX && projected.unknown != UINT32_MAX)
+    if (!paths.cohorts && projected.second != UINT32_MAX &&
+        projected.unknown != UINT32_MAX)
       background_open_unproved(memo, projected.unknown,
                                projected.first == projected.unknown
                                    ? projected.second
@@ -18941,9 +18957,13 @@ static SHELL_NONNULL(1, 2, 5, 6, 7) sg_error_t background_output_conflict(
     if (captures & SG_CAPTURE_INPUT_OPENS)
       return background_captured_reads(graph, reader, subjects, visits, &paths,
                                        memo, &projected);
-    return background_declared_reads(graph, reader, subjects, visits, &paths,
-                                     memo, projected.first, projected.second,
-                                     projected.unknown, projected.next_unknown);
+    error = background_declared_reads(
+        graph, reader, subjects, visits, &paths, memo, projected.first,
+        projected.second, projected.unknown, projected.next_unknown);
+    if (error == SG_OK && paths.cohorts)
+      error =
+          background_access_route_uncertainty(parent, &cohorts, visits, memo);
+    return error;
   }
   if (reader && first_owner != UINT32_MAX && captures == SG_CAPTURE_INPUT_OPENS)
     return background_captured_reads(graph, reader, subjects, visits, &paths,
@@ -18956,8 +18976,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7) sg_error_t background_output_conflict(
       return error;
   }
   if (paths.cohorts)
-    return background_declared_route_uncertainty(parent, &cohorts, visits,
-                                                 memo);
+    return background_access_route_uncertainty(parent, &cohorts, visits, memo);
   if (captures && second_owner != UINT32_MAX) {
     error = background_open_conflict(graph, &selected, &writers, selector,
                                      &paths, visits, memo, false,

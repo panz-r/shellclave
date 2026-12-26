@@ -29707,6 +29707,22 @@ static void test_background_setup_writes_against_declared_reads(void) {
   check_with_limits(
       gate, "assemble_fixture >shared/out & inspect_fixture shared/out other &",
       &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60179);
+  rule.first =
+      (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND, .owner_policy = writer};
+  rule.background_use_parent_routes = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "if probe; then { assemble_fixture & } >outer; "
+                    "else assemble_fixture >a & inspect_fixture b other & fi",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then { assemble_fixture & } >outer; "
+                    "inspect_fixture b other & else assemble_fixture >a & fi",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "if probe; then { assemble_fixture & } >outer; "
+                    "else assemble_fixture >a & inspect_fixture a other & fi",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(writer);
