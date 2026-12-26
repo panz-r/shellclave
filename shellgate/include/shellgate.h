@@ -1494,6 +1494,12 @@ typedef enum {
    * does not prove complete
    * option coverage or any particular entry value. */
   SG_EFFECT_EDITOR_OPTION_WRITE,
+  /* Unary REQUIRE or proof-only DENY_IF at a selected command launch.
+   * Set a disjoint editor_option_required mask for the wanted enabled and
+   * disabled options. REQUIRE needs proof of all selected values;
+   * DENY_IF needs a proved contradictory value, not just uncertainty.
+   * Read state before the invocation, after any successful setup. */
+  SG_EFFECT_COMMAND_EDITOR_OPTION_STATE,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -1838,6 +1844,7 @@ typedef struct {
     uint8_t maximum_auxiliary_files; /* Inclusive for auxiliary file counts. */
     /* Nonempty enable/disable mask using SHELL_EDITOR_* bits and shift. */
     uint8_t editor_option_writes;
+    uint8_t editor_option_required; /* For COMMAND_EDITOR_OPTION_STATE. */
   };
   /* Producer descriptor for STDIN_PIPE_FROM and the first clause of a
    * paired pipe environment rule: 0 or 1 for stdout, 2 for stderr.

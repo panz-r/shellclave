@@ -2258,6 +2258,14 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
 }
 
 static bool valid_clause(const sg_effect_clause_t *c) {
+  if (c->kind == SG_EFFECT_COMMAND_EDITOR_OPTION_STATE) {
+    unsigned on = c->editor_option_required & SHELL_EDITOR_OPTION_ALL;
+    unsigned off = c->editor_option_required >> SHELL_EDITOR_DISABLE_SHIFT;
+    return c->owner_policy && (on || off) && !(on & off) &&
+           !(off & ~SHELL_EDITOR_OPTION_ALL) && !c->editor_option_scope &&
+           !c->editor_option_return_mask && !c->path && !c->path_length &&
+           !c->operand_model && !c->peer_policy;
+  }
   if (c->kind == SG_EFFECT_EDITOR_OPTION_WRITE) {
     unsigned supported =
         SHELL_EDITOR_OPTION_ALL |
@@ -2780,6 +2788,13 @@ static bool route_exclusion_action(sg_effect_action_t action) {
 }
 
 static bool valid_rule(const sg_effect_rule_t *r) {
+  if (r->first.kind == SG_EFFECT_COMMAND_EDITOR_OPTION_STATE ||
+      r->second.kind == SG_EFFECT_COMMAND_EDITOR_OPTION_STATE) {
+    if (r->first.kind != SG_EFFECT_COMMAND_EDITOR_OPTION_STATE ||
+        (r->action != SG_EFFECT_REQUIRE && r->action != SG_EFFECT_DENY_IF) ||
+        !unary_effect_rule(r) || r->invalidator)
+      return false;
+  }
   if (r->first.kind == SG_EFFECT_EDITOR_OPTION_WRITE ||
       r->second.kind == SG_EFFECT_EDITOR_OPTION_WRITE) {
     if (r->first.kind != SG_EFFECT_EDITOR_OPTION_WRITE ||
@@ -2986,7 +3001,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
         r->first.kind == SG_EFFECT_COMMAND_FILE_IS) &&
        r->action != SG_EFFECT_REQUIRE))
     return false;
-  if (r->first.kind == SG_EFFECT_EDITOR_OPTION_WRITE)
+  if (r->first.kind == SG_EFFECT_EDITOR_OPTION_WRITE ||
+      r->first.kind == SG_EFFECT_COMMAND_EDITOR_OPTION_STATE)
     return true;
   if (r->second.kind == SG_EFFECT_AUX_FD_FILE_SLOT)
     return false;
@@ -3719,7 +3735,8 @@ static SHELL_NONNULL(1) bool unary_cwd_match_rule(
 /* A step is immutable after installation. Choose its analysis queries
  * once; evaluating the policy still builds each needed index lazily. */
 static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
-  if (rule->first.kind == SG_EFFECT_EDITOR_OPTION_WRITE)
+  if (rule->first.kind == SG_EFFECT_EDITOR_OPTION_WRITE ||
+      rule->first.kind == SG_EFFECT_COMMAND_EDITOR_OPTION_STATE)
     return SG_FLOW_UNARY_COMMAND;
   if (pipeline_member_pair_action(rule->action))
     return SG_FLOW_PIPE_FAILURE;
@@ -19737,6 +19754,55 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
   return SG_OK;
 }
 
+static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t
+    eval_editor_option_state(const sg_effect_step_t *step,
+                             const shell_dep_graph_t *graph,
+                             const shell_flow_command_index_t *commands,
+                             const shell_flow_editor_state_index_t *state,
+                             command_subject_index_t *subjects,
+                             uint32_t *visits, sg_effect_result_t *best,
+                             int *rank) {
+  const sg_effect_clause_t *clause = &step->rule.first;
+  unsigned wanted = clause->editor_option_required;
+  unsigned opposite =
+      ((wanted & SHELL_EDITOR_OPTION_ALL) << SHELL_EDITOR_DISABLE_SHIFT) |
+      (wanted >> SHELL_EDITOR_DISABLE_SHIFT);
+  bool proof_only = step->rule.action == SG_EFFECT_DENY_IF;
+  uint32_t next = 0;
+  for (;;) {
+    uint32_t owner =
+        next_effect_owner(commands, graph->node_count, &next, visits);
+    if (owner == EFFECT_OWNER_LIMIT)
+      return SG_ERR_TRUNC;
+    if (owner == EFFECT_OWNER_END)
+      return SG_OK;
+    const shell_dep_node_t *node = &graph->nodes[owner];
+    if (node->type != SHELL_NODE_CMD ||
+        node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
+      continue;
+    unsigned cover =
+        commands && shell_flow_command_is_invoked(commands, (uint8_t)owner)
+            ? state->launch[owner]
+            : 0;
+    fact_truth_t met = !cover                       ? FACT_UNKNOWN
+                       : (cover & wanted) != wanted ? FACT_NO
+                       : (cover & opposite)         ? FACT_UNKNOWN
+                                                    : FACT_YES;
+    if (met == FACT_YES || (proof_only && met != FACT_NO))
+      continue;
+    sg_error_t error = SG_OK;
+    fact_truth_t subject =
+        memoized_command_test(subjects, node, clause->owner_policy, &error);
+    if (error != SG_OK)
+      return error;
+    fact_truth_t truth = requirement_violation(subject, met);
+    consider(best, rank, step, truth, UINT32_MAX, UINT32_MAX, owner,
+             UINT32_MAX);
+    if (truth == FACT_YES)
+      return SG_OK;
+  }
+}
+
 static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
     effect_eval(const sg_effect_plan_t *plan, const shell_dep_graph_t *graph,
                 sg_effect_result_t *out,
@@ -19758,6 +19824,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
   bool model_checked = false, modeled = false;
   bool commands_indexed = false, editor_writes_ready = false;
   shell_flow_editor_write_index_t editor_writes;
+  bool editor_state_ready = false;
+  shell_flow_editor_state_index_t editor_state;
   uint8_t pipe_failures_indexed = 0;
   uint8_t first_pipe_failure[SG_PIPE_QUERY_COUNT];
   shell_flow_pipeline_masking_t
@@ -19905,6 +19973,23 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
       shell_flow_pipeline_status_index_build(graph, &flow, &reached,
                                              &pipeline_status);
       pipeline_status_ready = true;
+    }
+    if (step->rule.first.kind == SG_EFFECT_COMMAND_EDITOR_OPTION_STATE) {
+      if (modeled && !editor_state_ready) {
+        if (flow.point_count > SG_EFFECT_MAX_VISITS - visits)
+          return SG_ERR_TRUNC;
+        visits += flow.point_count;
+        ensure_flow_schedule(&flow, &reached, &schedule);
+        shell_flow_editor_state_index_build(graph, &flow, &commands,
+                                            &schedule.value, &editor_state);
+        editor_state_ready = true;
+      }
+      error = eval_editor_option_state(step, graph, modeled ? &commands : NULL,
+                                       modeled ? &editor_state : NULL,
+                                       &subjects, &visits, &best, &rank);
+      if (error != SG_OK)
+        return error;
+      continue;
     }
     if (step->rule.first.kind == SG_EFFECT_EDITOR_OPTION_WRITE) {
       if (!modeled)

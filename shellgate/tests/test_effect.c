@@ -10428,6 +10428,51 @@ static void test_editor_option_policy_selects_original_return(void) {
   sg_gate_free(gate);
 }
 
+static void test_editor_option_state_at_selected_launch(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  st_policy_t *selector = command_policy("publish");
+  CHECK(sg_gate_add_policy_borrowed(gate, selector, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t rule = {
+      .id = 61218,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_EDITOR_OPTION_STATE,
+                .owner_policy = selector,
+                .editor_option_required = SHELL_EDITOR_HISTORY_VERIFY},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "publish", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "shopt -s histverify; publish", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "shopt -u histverify; publish", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "shopt -u histverify; shopt -s histverify <input; publish",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "shopt -u histverify; (shopt -s histverify; publish); publish",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "shopt -s histverify; (shopt -u histverify); publish",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "shopt -s histverify; unknown; publish", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "false | true; publish", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "publish", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "shopt -u histverify; publish", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check(gate,
+        "shopt -u histverify; shopt -s histverify | [[ x == x ]]; publish",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.editor_option_required |= SHELL_EDITOR_HISTORY_VERIFY
+                                       << SHELL_EDITOR_DISABLE_SHIFT;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(selector);
+}
+
 static void test_umask_policy(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_suggestions(gate, false) == SG_OK);
@@ -38592,6 +38637,7 @@ int main(void) {
   test_editor_option_policy_selects_isolated_children();
   test_editor_option_policy_selects_pipeline_child_only();
   test_editor_option_policy_selects_original_return();
+  test_editor_option_state_at_selected_launch();
   test_proved_launch_umask();
   test_enforced_entry_umask();
   test_umask_allowed_permission_bits();
