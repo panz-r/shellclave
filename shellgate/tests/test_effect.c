@@ -30647,6 +30647,15 @@ static void test_helper_declared_bounded_path_tail_union(void) {
         "cd /project/out && { cd /project/other; delegate -- publish --emit "
         "--file=a --file=b; }",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rules[0].id);
+  rules[1].first.path_tail_common_root = true;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  check(gate, "delegate -- publish --emit --file=out/a --file=work/cache/b",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[1].id);
+  check(gate,
+        "delegate -- publish --emit --file=work/cache/a --file=work/cache/b",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "delegate -- publish --emit --file=work/a --file=work/cache/b",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[1].id);
   rules[1].first.path = "/project/out";
   rules[1].first.path_length = sizeof("/project/out") - 1u;
   CHECK(sg_gate_set_effect_rules(gate, &rules[1], 1) == SG_ERR_INVALID);
@@ -38908,6 +38917,17 @@ static void test_declared_target_paths_under_approved_trees(void) {
   check(gate, "stage_files -- a/../a/file", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
         60634);
   check(gate, "stage_files --", SG_EFFECT_MATCH, SG_VERDICT_DENY, 60634);
+  rule.first.path_tail_common_root = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "stage_files -- a/out /workspace/out", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "stage_files --label -- -- a/out a/second", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "stage_files -- a/out a/../a/file", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "cd /project/a && { cd /workspace; stage_files -- one two; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.path_tail_common_root = false;
   rule.action = SG_EFFECT_DENY_IF;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "stage_files -- a/../a/file", SG_EFFECT_NO_MATCH, 0, 0);

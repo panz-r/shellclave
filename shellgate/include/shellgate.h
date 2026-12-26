@@ -2139,6 +2139,11 @@ typedef struct {
    * membership for CWD, declared operands and retained standard or
    * selected auxiliary files. */
   bool path_tail_strict;
+  /* On positive fixed-root union tail requirements, every selected path
+   * on one modeled route must share a containing root. Other routes may
+   * use a different approved root. Strict membership and depth still
+   * apply to each request relative to that root. */
+  bool path_tail_common_root;
   /* On modeled COMMAND_*_SOFT_LIMIT kinds select the inherited hard cap
    * instead. Same resource and interval units, but a soft limit within
    * the requested interval does not establish a matching hard cap.
