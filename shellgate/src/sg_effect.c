@@ -3825,7 +3825,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            ((r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
              !r->second.path) ||
             r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
-            launch_output_binding_kind(r->second.kind)) &&
+            launch_output_binding_kind(r->second.kind) ||
+            directional_helper_binding_role(&r->second, false)) &&
            valid_clause(&r->second);
   if (pathname_budget_kind(r->first.kind)) {
     if (prior_return_action(r->action))

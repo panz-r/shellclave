@@ -15884,6 +15884,31 @@ static void test_mode_scoped_open_prerequisite(void) {
                     "cd ./job && { relay_fixture -- check_fixture "
                     "/project/job/a <a || : >a; }",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.path_open_modes = 1u << SHELL_DEP_PATH_OPEN_READ;
+  rule.action = SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED;
+  rule.second.helper_binding_descriptor = 2;
+  rule.second.helper_binding_output_modes = SHELL_DEP_LAUNCH_WRITE_APPEND;
+  limits.capture_launch_output_files = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "cd ./job && { relay_fixture -- check_fixture "
+                    "/project/job/a 2>>a && : <a; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd ./job && { relay_fixture -- check_fixture "
+                    "/project/job/a 2>>a 2>>b && : <a; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "cd ./job && { relay_fixture -- check_fixture "
+                    "/project/job/a 2>>a && { : >a >b; : <a; }; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "cd ./job && { relay_fixture -- check_fixture "
+                    "/project/job/a 2>>a && { : >b; : <a; }; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.second.helper_binding_descriptor = 0;
+  rule.second.helper_binding_output_modes = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(wrapper);
   st_policy_free(helper);
