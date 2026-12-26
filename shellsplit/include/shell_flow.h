@@ -576,6 +576,15 @@ typedef struct {
   uint8_t bits[(SHELL_DEP_MAX_NODES + 7u) / 8u];
 } shell_flow_owner_set_t;
 
+/* Build the parent continuation and retain one bit per async launch
+ * lexically enclosed by a represented compound setup. The owner set is
+ * separate from both graphs and is defined only on success. A marked
+ * launch does not prove that the group opened a file or that the child
+ * used it. No second ancestry scan or copy of the group structure. */
+bool shell_flow_parent_graph_build_scoped(
+    const shell_dep_graph_t *graph, shell_flow_graph_t *out,
+    shell_flow_owner_set_t *enclosing_setup) SHELL_NONNULL(1, 2, 3);
+
 /* Parent launch route query for selected roles. Allow a writer to conflict with
  * a writer or reader. Both initialized owner sets include every possible role;
  * missing owner bits mean excluded, not unknown. Reads never conflict with

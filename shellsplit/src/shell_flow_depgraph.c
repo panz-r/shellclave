@@ -292,8 +292,8 @@ enum {
 };
 
 bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
-                                      control_shape_t *model,
-                                      bool parent_only) {
+                                      control_shape_t *model, bool parent_only,
+                                      shell_flow_owner_set_t *enclosing_setup) {
   if (g->sair_source || g->status != SHELL_DEP_STATUS_OK)
     return false;
   model->owner_count = (uint8_t)g->node_count;
@@ -786,24 +786,48 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
       model->tail[i] = tail;
     }
   }
-  return used_bridges == bridges &&
-         (!has_groups || visited == model->stage_count);
+  if (used_bridges != bridges || (has_groups && visited != model->stage_count))
+    return false;
+  if (enclosing_setup) {
+    *enclosing_setup = (shell_flow_owner_set_t){0};
+    /* Immediate parents came from the validated group census. By owner
+     * order a compound precedes every member, so the discarded member
+     * counts can carry its transitive setup bit in place. */
+    for (uint32_t i = 0; i < g->node_count; ++i) {
+      uint8_t outer = parent[i];
+      if (outer > i)
+        return false;
+      members[i] = outer && (members[outer - 1u] ||
+                             (model->stages[outer - 1u].flags & CONTROL_SETUP));
+      if (members[i] && model->stages[i].kind == CONTROL_ASYNC_LAUNCH)
+        shell_flow_owner_insert(enclosing_setup, (uint8_t)i);
+    }
+  }
+  return true;
 }
 
 static SHELL_NONNULL(1, 2) bool build_continuation_graph(
-    const shell_dep_graph_t *graph, shell_flow_graph_t *out, bool parent_only) {
+    const shell_dep_graph_t *graph, shell_flow_graph_t *out, bool parent_only,
+    shell_flow_owner_set_t *enclosing_setup) {
   control_shape_t shape = {0};
   out->point_count = 0;
-  return shell_flow_program_from_depgraph(graph, &shape, parent_only) &&
+  return shell_flow_program_from_depgraph(graph, &shape, parent_only,
+                                          enclosing_setup) &&
          shell_flow_program_emit(&shape, out);
 }
 
 bool shell_flow_graph_build(const shell_dep_graph_t *graph,
                             shell_flow_graph_t *out) {
-  return build_continuation_graph(graph, out, false);
+  return build_continuation_graph(graph, out, false, NULL);
 }
 
 bool shell_flow_parent_graph_build(const shell_dep_graph_t *graph,
                                    shell_flow_graph_t *out) {
-  return build_continuation_graph(graph, out, true);
+  return build_continuation_graph(graph, out, true, NULL);
+}
+
+bool shell_flow_parent_graph_build_scoped(
+    const shell_dep_graph_t *graph, shell_flow_graph_t *out,
+    shell_flow_owner_set_t *enclosing_setup) {
+  return build_continuation_graph(graph, out, true, enclosing_setup);
 }

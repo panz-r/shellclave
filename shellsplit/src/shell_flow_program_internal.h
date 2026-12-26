@@ -98,9 +98,12 @@ typedef struct {
 } control_shape_t;
 
 /* Adapter for the unchanged effect graph. model is zero initialized and
- * disjoint from graph. No partially admitted program is published. */
+ * disjoint from graph. When requested in parent mode, enclosing_setup
+ * is a separate writable owner set, defined only on success. No
+ * partially admitted program is published. */
 bool shell_flow_program_from_depgraph(const shell_dep_graph_t *graph,
-                                      control_shape_t *model, bool parent_only)
+                                      control_shape_t *model, bool parent_only,
+                                      shell_flow_owner_set_t *enclosing_setup)
     SHELL_NONNULL(1, 2);
 
 /* The program is the unchanged result of a successful admission adapter.
