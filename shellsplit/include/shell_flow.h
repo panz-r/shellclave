@@ -123,6 +123,10 @@ typedef struct {
  * requires literal argv and supported local setup. It can return either
  * status after invocation; a setup failure takes the separate failure route.
  * The search does not certify tool identity or external command semantics.
+ * A certified literal argument-free exec can keep a descriptor opened,
+ * copied, moved or closed within its own ordinary setup. Its invocation
+ * returns success only after setup; no incoming copy source is certified
+ * by this case.
  * Optional surviving pathname dependencies and same-slot inherited
  * standard boundaries add no control points. The original certified
  * redirection, if represented, still owns its separate setup phase.

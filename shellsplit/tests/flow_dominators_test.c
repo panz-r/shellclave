@@ -3451,6 +3451,45 @@ static void mixed_retained_bindings_are_not_control_points(void) {
   }
 }
 
+static void persistent_exec_certifies_setup_local_transfers(void) {
+  static shell_dep_graph_t graph;
+  static shell_flow_graph_t flow;
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_stdin = true;
+  limits.capture_launch_output_files = true;
+  const char *const scripts[] = {
+      "exec 3>>out 1>&3 3>&- && worker",
+      "exec 3<input 0<&3- && worker",
+      "exec 3>>out 2>&3- && worker",
+  };
+  for (size_t i = 0; i < sizeof scripts / sizeof *scripts; ++i) {
+    CHECK(shellsplit_test_dep_graph_parse(scripts[i], strlen(scripts[i]),
+                                          "/project", &limits,
+                                          &graph) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&graph).valid);
+    CHECK(shell_flow_graph_build(&graph, &flow));
+    const shell_flow_point_t *setup =
+        &flow.points[flow.points[SHELL_FLOW_ENTRY_ID].successor[0]];
+    CHECK(setup->kind == SHELL_FLOW_FILE_SETUP);
+    const shell_flow_point_t *launch = &flow.points[setup->successor[0]];
+    CHECK(launch->kind == SHELL_FLOW_INVOKE && launch->owner == setup->owner);
+    CHECK(setup->successor_count == 2);
+    CHECK(flow.points[launch->successor[0]].kind == SHELL_FLOW_RETURN_SUCCESS);
+    shell_flow_point_set_t reached;
+    shell_flow_forward_index(&flow, setup->successor[1], &reached);
+    CHECK(!shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_SUCCESS_ID));
+    CHECK(shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_FAILURE_ID));
+    for (uint16_t pos = 0; pos < flow.point_count; ++pos)
+      if (flow.points[pos].kind == SHELL_FLOW_INVOKE)
+        CHECK(!shell_flow_point_contains(&reached, pos));
+  }
+  static const char inherited[] = "exec 3>&2 && worker";
+  CHECK(shellsplit_test_dep_graph_parse(inherited, sizeof inherited - 1u,
+                                        "/project", &limits,
+                                        &graph) == SHELL_DEP_OK);
+  CHECK(!shell_flow_graph_build(&graph, &flow));
+}
+
 static void script_flows(void) {
   static const struct {
     const char *script;
@@ -14766,6 +14805,7 @@ int main(void) {
   launch_stdin_alternatives();
   launch_mixed_file_subsets();
   mixed_retained_bindings_are_not_control_points();
+  persistent_exec_certifies_setup_local_transfers();
   script_flows();
   cleanup_normal_exit_paths();
   explicit_exit_routes();

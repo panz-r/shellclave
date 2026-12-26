@@ -37258,10 +37258,19 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         !setup_in_pipeline && !range->group_depth;
     bool file_redirections =
         (setup_foreground || setup_background) && !has_inline_input;
+    /* A literal descriptor-only exec can commit bindings opened by its
+     * own setup. It still cannot certify copies of an incoming descriptor. */
+    bool persistent_local_setup =
+        command == 0 && !cwd_isolated && !setup_in_pipeline &&
+        effective_wrapper == SHELL_DEP_COMMAND_DIRECT &&
+        exec_analysis.kind == DEP_EXEC_DESCRIPTORS &&
+        exec_analysis.persistent_redirects &&
+        dep_builtin_no_operands(tokens, effective_command);
     const bool local_file_bindings =
         file_redirections &&
         (setup_background ||
-         (setup_foreground && (setup_in_pipeline || local_setup_owner)));
+         (setup_foreground &&
+          (setup_in_pipeline || local_setup_owner || persistent_local_setup)));
     dep_setup_open_counts_t background_open_counts = {0};
     for (uint32_t t = 0; t < tokens->count; ++t) {
       const dep_token_t *op = &tokens->tokens[t];
