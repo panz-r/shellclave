@@ -10304,6 +10304,44 @@ static void test_external_pipeline_prior_success(void) {
   st_policy_free(commands);
 }
 
+static void test_history_editor_option_write_policy(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  sg_effect_rule_t rule = {
+      .id = 61212,
+      .action = SG_EFFECT_DENY_IF,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_EDITOR_OPTION_WRITE,
+                .editor_option_writes = SHELL_EDITOR_HISTORY_VERIFY},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  sg_effect_result_t result =
+      check(gate, "shopt -s histverify; shopt -u histverify", SG_EFFECT_MATCH,
+            SG_VERDICT_DENY, rule.id);
+  CHECK(graph.nodes[result.first_owner].cmd.status_editor_options ==
+        SHELL_EDITOR_HISTORY_VERIFY);
+  check(gate, "shopt -s missing_flag histverify || true", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "(shopt -s histverify); true", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "false && shopt -s histverify", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "shopt -q histverify; shopt -s histreedit", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "shopt -s histverify <input", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  st_policy_t *selector = command_policy("shopt -s histverify");
+  rule.first.owner_policy = selector;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "shopt -s histverify", SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "shopt -s missing_flag histverify", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.editor_option_writes = 0x80;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.editor_option_writes = SHELL_EDITOR_HISTORY_VERIFY;
+  rule.action = SG_EFFECT_REQUIRE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(selector);
+}
+
 static void test_umask_policy(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_suggestions(gate, false) == SG_OK);
@@ -38464,6 +38502,7 @@ int main(void) {
   test_keyed_verification_reset();
   test_prior_success();
   test_umask_policy();
+  test_history_editor_option_write_policy();
   test_proved_launch_umask();
   test_enforced_entry_umask();
   test_umask_allowed_permission_bits();

@@ -1480,6 +1480,13 @@ typedef enum {
    * Check lexical requests only, including the roots themselves. Wrapper
    * paths do not select a helper target and unproved positions stay unknown. */
   SG_EFFECT_COMMAND_HELPER_FILE_TAIL_OUTSIDE_TREES,
+  /* Unary proof-only DENY_IF: a selected literal history-editor option
+   * assignment has a represented raw return in the current shell. Mask
+   * editor_option_writes selects option and assigned direction. A later
+   * restoration does not erase the earlier event. An isolated child is
+   * not a current-shell assignment. No finding does not prove complete
+   * option coverage or any particular entry value. */
+  SG_EFFECT_EDITOR_OPTION_WRITE,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -1820,6 +1827,8 @@ typedef struct {
   union {
     uint8_t setup_path_open_modes;
     uint8_t maximum_auxiliary_files; /* Inclusive for auxiliary file counts. */
+    /* Nonempty enable/disable mask using SHELL_EDITOR_* bits and shift. */
+    uint8_t editor_option_writes;
   };
   /* Producer descriptor for STDIN_PIPE_FROM and the first clause of a
    * paired pipe environment rule: 0 or 1 for stdout, 2 for stderr.

@@ -2258,6 +2258,13 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
 }
 
 static bool valid_clause(const sg_effect_clause_t *c) {
+  if (c->kind == SG_EFFECT_EDITOR_OPTION_WRITE) {
+    unsigned supported =
+        SHELL_EDITOR_OPTION_ALL |
+        (SHELL_EDITOR_OPTION_ALL << SHELL_EDITOR_DISABLE_SHIFT);
+    return c->editor_option_writes && !(c->editor_option_writes & ~supported) &&
+           !c->path && !c->path_length && !c->operand_model && !c->peer_policy;
+  }
   if ((c->path_tail_strict || c->maximum_path_tail_depth) &&
       (c->kind == SG_EFFECT_COMMAND_PATH_TAIL_OUTSIDE_TREES ||
        c->kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_OUTSIDE_TREES ||
@@ -2771,6 +2778,13 @@ static bool route_exclusion_action(sg_effect_action_t action) {
 }
 
 static bool valid_rule(const sg_effect_rule_t *r) {
+  if (r->first.kind == SG_EFFECT_EDITOR_OPTION_WRITE ||
+      r->second.kind == SG_EFFECT_EDITOR_OPTION_WRITE) {
+    if (r->first.kind != SG_EFFECT_EDITOR_OPTION_WRITE ||
+        r->action != SG_EFFECT_DENY_IF || !unary_effect_rule(r) ||
+        r->invalidator)
+      return false;
+  }
   if ((lexical_tree_union_mode(scope_path_match(&r->second)) &&
        r->second.kind != SG_EFFECT_PERMISSION_TARGET_TAIL) ||
       (r->invalidator &&
@@ -2970,6 +2984,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
         r->first.kind == SG_EFFECT_COMMAND_FILE_IS) &&
        r->action != SG_EFFECT_REQUIRE))
     return false;
+  if (r->first.kind == SG_EFFECT_EDITOR_OPTION_WRITE)
+    return true;
   if (r->second.kind == SG_EFFECT_AUX_FD_FILE_SLOT)
     return false;
   if (r->first.kind == SG_EFFECT_AUX_FD_FILE_SLOT)
@@ -3701,6 +3717,8 @@ static SHELL_NONNULL(1) bool unary_cwd_match_rule(
 /* A step is immutable after installation. Choose its analysis queries
  * once; evaluating the policy still builds each needed index lazily. */
 static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
+  if (rule->first.kind == SG_EFFECT_EDITOR_OPTION_WRITE)
+    return SG_FLOW_UNARY_COMMAND;
   if (pipeline_member_pair_action(rule->action))
     return SG_FLOW_PIPE_FAILURE;
   if (passive_pipeline_open_rule(rule))
@@ -19674,6 +19692,40 @@ static SHELL_NONNULL(1, 4) shell_flow_soft_limit_index_t *limit_row(
   return slot == 1u ? &rows->first : &rows->extra[slot - 2u];
 }
 
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
+    eval_editor_option_write(const sg_effect_step_t *step,
+                             const shell_dep_graph_t *graph,
+                             const shell_flow_editor_write_index_t *writes,
+                             command_subject_index_t *subjects,
+                             uint32_t *visits, sg_effect_result_t *best,
+                             int *rank) {
+  const sg_effect_clause_t *clause = &step->rule.first;
+  sg_error_t error = SG_OK;
+  for (uint32_t i = 0; i < graph->node_count; ++i) {
+    if (++*visits > SG_EFFECT_MAX_VISITS)
+      return SG_ERR_TRUNC;
+    if (!shell_flow_owner_contains(&writes->success, (uint8_t)i) &&
+        !shell_flow_owner_contains(&writes->failure, (uint8_t)i))
+      continue;
+    const shell_dep_node_t *node = &graph->nodes[i];
+    if (!(node->cmd.status_editor_options & clause->editor_option_writes) ||
+        (node->cmd.group_kinds & SHELL_GROUP_SUBSHELL))
+      continue;
+    fact_truth_t subject =
+        clause->owner_policy ? memoized_command_test(
+                                   subjects, node, clause->owner_policy, &error)
+                             : FACT_YES;
+    if (error != SG_OK)
+      return error;
+    if (subject == FACT_YES) {
+      consider(best, rank, step, FACT_YES, UINT32_MAX, UINT32_MAX, i,
+               UINT32_MAX);
+      break;
+    }
+  }
+  return SG_OK;
+}
+
 static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
     effect_eval(const sg_effect_plan_t *plan, const shell_dep_graph_t *graph,
                 sg_effect_result_t *out,
@@ -19693,7 +19745,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
   prior_success_results_t results = {0};
   prior_file_test_memo_t prior_file_test = {0};
   bool model_checked = false, modeled = false;
-  bool commands_indexed = false;
+  bool commands_indexed = false, editor_writes_ready = false;
+  shell_flow_editor_write_index_t editor_writes;
   uint8_t pipe_failures_indexed = 0;
   uint8_t first_pipe_failure[SG_PIPE_QUERY_COUNT];
   shell_flow_pipeline_masking_t
@@ -19841,6 +19894,24 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
       shell_flow_pipeline_status_index_build(graph, &flow, &reached,
                                              &pipeline_status);
       pipeline_status_ready = true;
+    }
+    if (step->rule.first.kind == SG_EFFECT_EDITOR_OPTION_WRITE) {
+      if (!modeled)
+        continue;
+      if (!editor_writes_ready) {
+        unsigned charge = commands.success_count + commands.failure_count;
+        if (charge > SG_EFFECT_MAX_VISITS - visits)
+          return SG_ERR_TRUNC;
+        visits += charge;
+        shell_flow_editor_write_index_build(graph, &flow, &commands,
+                                            &editor_writes);
+        editor_writes_ready = true;
+      }
+      error = eval_editor_option_write(step, graph, &editor_writes, &subjects,
+                                       &visits, &best, &rank);
+      if (error != SG_OK)
+        return error;
+      continue;
     }
     if (predicate_guard) {
       error = eval_prior_file_test(
