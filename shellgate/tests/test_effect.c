@@ -22386,6 +22386,24 @@ static void test_pathname_budget_uses_each_occurrence_workspace(void) {
       &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "cd ./job && publish_fixture b >a", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
+  rule.second = (sg_effect_clause_t){0};
+  rule.join = 0;
+  check_with_limits(gate,
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "worker_fixture >>a >>b",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "worker_fixture >>a >>/project/right/b",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "worker_fixture >>a >>sub/../b",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.join = SG_EFFECT_JOIN_FILE;
+  rule.second = (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                                     .owner_policy = writer,
+                                     .operand_model = &model};
   rule.action = SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate,
