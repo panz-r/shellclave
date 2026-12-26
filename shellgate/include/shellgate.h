@@ -1106,8 +1106,9 @@ typedef enum {
   SG_EFFECT_COMMAND_HELPER_DECIMAL_IN_RANGE,
   /* Unary REQUIRE: the independently admitted helper's argv[0] must be
    * an explicit canonical absolute executable request inside path. Use
-   * a fixed helper offset or helper_window_marker. This does not resolve
-   * the executable or allow search-based requests. */
+   * a fixed helper offset or helper_window_marker. With launch_root_union,
+   * path contains a framed union of absolute canonical roots. This does not
+   * resolve the executable or allow search-based requests. */
   SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE,
   /* Unary REQUIRE or DENY_IF: no selected auxiliary pathname capability
    * names the same lexical file as fd auxiliary_peer_descriptor (0–2).
@@ -2026,7 +2027,8 @@ typedef struct {
      * one to eight framed canonical roots instead of one lexical root.
      * With scope_path_at_command_cwd, every framed root is relative to the
      * selected invocation's proved directory. Checks the surviving binding,
-     * not earlier opens or later helper effects. */
+     * not earlier opens or later helper effects. For a helper executable
+     * request the roots are absolute only. */
     bool launch_root_union;
   };
   /* For FSIZE, NOFILE and umask, path is a canonical relative selector

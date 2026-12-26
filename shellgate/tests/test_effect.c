@@ -29707,6 +29707,7 @@ static void test_helper_declared_executable_scope(void) {
   add_command_pattern(helper, "/opt//tools/./release publish");
   add_command_pattern(helper, "/opt/tools-old/release publish");
   add_command_pattern(helper, "/opt/tools/../release publish");
+  add_command_pattern(helper, "/srv/toolchain/bin/release publish");
   CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
   sg_effect_operand_model_t model = {
       .shape_policy = owner,
@@ -29743,6 +29744,23 @@ static void test_helper_declared_executable_scope(void) {
         SG_VERDICT_DENY, 60269);
   check(gate, "delegate_fixture -- /opt/tools/inspect publish",
         SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t roots = rule;
+  roots.id = 60320;
+  roots.first.launch_root_union = true;
+  roots.first.path = "10:/opt/tools,18:/srv/toolchain/bin,";
+  roots.first.path_length = strlen(roots.first.path);
+  CHECK(sg_gate_set_effect_rules(gate, &roots, 1) == SG_OK);
+  check(gate, "delegate_fixture -- /opt/tools/release publish",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "delegate_fixture -- /srv/toolchain/bin/release publish",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "delegate_fixture -- /opt/tools-old/release publish",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, roots.id);
+  check(gate, "delegate_fixture -- /opt/tools/../release publish",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, roots.id);
+  roots.first.path = "4:tool,";
+  roots.first.path_length = strlen(roots.first.path);
+  CHECK(sg_gate_set_effect_rules(gate, &roots, 1) == SG_ERR_INVALID);
   sg_effect_rule_t exact = rule;
   exact.id = 60318;
   exact.first.kind = SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IS;

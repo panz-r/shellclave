@@ -997,6 +997,9 @@ scope_path_match(const sg_effect_clause_t *clause) {
     return SG_EFFECT_PATH_IN_TREES;
   if (setup_attribute_kind(clause->kind))
     return (sg_effect_path_match_t)clause->setup_file_path_match;
+  if (clause->kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE)
+    return clause->launch_root_union ? SG_EFFECT_PATH_IN_TREES
+                                     : SG_EFFECT_PATH_IN_TREE;
   if (clause->kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREES)
     return SG_EFFECT_PATH_IN_TREES;
   if (clause->kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_OUTSIDE_TREES)
@@ -2118,6 +2121,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
             ? !c->path && !c->path_length && c->helper_value_argument
         : origin ? valid_environment_name(c->protected_parameter,
                                           c->protected_parameter_length)
+        : c->kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE
+            ? valid_launch_tree_scope(c)
         : helper_file_root_union(c->kind)
             ? valid_path_root_frames(c->path, c->path_length)
         : (helper_path_kind(c->kind) || executable)
@@ -2651,7 +2656,8 @@ static bool valid_clause(const sg_effect_clause_t *c) {
   if (c->workspace_root_precedence && !env_workspace_kind(c->kind))
     return false;
   if (c->relative_environment_root && !env_workspace_kind(c->kind) &&
-      !launch_tree_union_kind(c->kind))
+      !launch_tree_union_kind(c->kind) &&
+      c->kind != SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE)
     return false;
   if (c->operand_model)
     return operand_kind(c->kind) && valid_operand_clause(c, c->operand_model);
@@ -10588,9 +10594,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
     }
     if (!valid_path_components(path, length, true))
       return FACT_UNKNOWN;
-    return path_in_lexical_tree(path, length, clause->path, clause->path_length)
-               ? FACT_YES
-               : FACT_NO;
+    return test_file_identity(path, length, false, clause);
   }
   const sg_effect_operand_model_t *model = clause->operand_model;
   bool pair = helper_path_pair_kind(clause->kind);
@@ -10995,6 +10999,7 @@ static SHELL_NONNULL(1,
              a->count_only_pathname_matches == b->count_only_pathname_matches));
   if (helper_path_kind(a->kind) || helper_executable_kind(a->kind))
     return a->peer_policy == b->peer_policy &&
+           scope_path_match(a) == scope_path_match(b) &&
            a->path_footer_fields == b->path_footer_fields &&
            a->path_tail_strict == b->path_tail_strict &&
            a->maximum_path_tail_depth == b->maximum_path_tail_depth &&
