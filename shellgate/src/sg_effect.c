@@ -2225,6 +2225,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
 }
 
 static bool valid_clause(const sg_effect_clause_t *c) {
+  if (c->path_tail_strict && !scoped_path_tail_kind(c->kind))
+    return false;
   if (c->marked_field_from_end &&
       c->kind != SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL)
     return false;
@@ -9426,7 +9428,8 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
                           const sg_effect_clause_t *clause,
                           const shell_netstring_view_t *first, size_t length) {
   return path_tail_tree_test(
-      graph, cmd, clause->path, first, length, clause->path_length, false, 0,
+      graph, cmd, clause->path, first, length, clause->path_length,
+      clause->path_tail_strict, 0,
       clause->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREES,
       clause->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_CWD_TREE);
 }
@@ -9641,11 +9644,11 @@ static SHELL_NONNULL(1,
                                            a->argument_marker_length},
                (sg_effect_operand_bytes_t){b->argument_marker,
                                            b->argument_marker_length});
-  if (a->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE ||
-      a->kind == SG_EFFECT_COMMAND_PATH_TAIL_IN_TREES)
-    return equal_operand_bytes(
-        (sg_effect_operand_bytes_t){a->path, a->path_length},
-        (sg_effect_operand_bytes_t){b->path, b->path_length});
+  if (scoped_path_tail_kind(a->kind))
+    return a->path_tail_strict == b->path_tail_strict &&
+           equal_operand_bytes(
+               (sg_effect_operand_bytes_t){a->path, a->path_length},
+               (sg_effect_operand_bytes_t){b->path, b->path_length});
   if (literal_source_kind(a->kind))
     return !helper_literal_origin_kind(a->kind) ||
            (a->peer_policy == b->peer_policy &&

@@ -31868,6 +31868,59 @@ static void test_declared_target_paths_under_approved_trees(void) {
   st_policy_free(owner);
 }
 
+static void test_declared_path_tail_strict_descendants(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  st_policy_t *owner = command_policy("prune -- *");
+  add_command_pattern(owner, "prune -- * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t selection = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("prune"),
+      .argument = 1,
+      .path_window_marker = OPERAND_TEXT("--"),
+  };
+  const char roots[] = "10:/project/a,10:/workspace,";
+  sg_effect_rule_t rules[2] = {{
+      .id = 61186,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_PATH_TAIL_IN_TREES,
+                .path = roots,
+                .path_length = sizeof roots - 1u,
+                .owner_policy = owner,
+                .operand_model = &selection},
+  }};
+  rules[1] = rules[0];
+  rules[1].id++;
+  rules[1].first.path_tail_strict = true;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  check(gate, "prune -- a/file /workspace/sub/./record", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "prune -- a/. /workspace/record", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rules[1].id);
+  check(gate, "prune -- a/file /workspace", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rules[1].id);
+  check(gate, "prune -- a/../a/file", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rules[0].id);
+  rules[1].first.kind = SG_EFFECT_COMMAND_PATH_TAIL_IN_CWD_TREE;
+  rules[1].first.path = NULL;
+  rules[1].first.path_length = 0;
+  rules[1].action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rules[1], 1) == SG_OK);
+  check(gate, "prune -- .", SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[1].id);
+  check(gate, "prune -- a/file", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "cd /workspace && { cd /other; prune -- /workspace; }",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[1].id);
+  check(gate, "cd /workspace && { cd /other; prune -- /workspace/file; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rules[1].first.kind = SG_EFFECT_COMMAND;
+  rules[1].first.operand_model = NULL;
+  CHECK(sg_gate_set_effect_rules(gate, &rules[1], 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+}
+
 static void test_surviving_launch_file_tree_union(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -37033,6 +37086,7 @@ int main(void) {
   test_launch_path_environment_tree();
   test_declared_traversal_roots();
   test_declared_target_paths_under_approved_trees();
+  test_declared_path_tail_strict_descendants();
   test_surviving_launch_file_tree_union();
   test_declared_workspace_output_set();
   test_declared_root_before_movable_target_delimiter();

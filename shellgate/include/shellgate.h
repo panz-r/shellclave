@@ -1831,6 +1831,10 @@ typedef struct {
    * end. An origin guard joined to this placement must count from the
    * same boundary and use the same distance. */
   bool marked_field_from_end;
+  /* On COMMAND_PATH_TAIL_IN_{TREE,TREES,CWD_TREE}, require each
+   * selected request to be a strict lexical descendant of at least one
+   * applicable root. A root by itself does not satisfy its own tree. */
+  bool path_tail_strict;
   /* On modeled COMMAND_*_SOFT_LIMIT kinds select the inherited hard cap
    * instead. Same resource and interval units, but a soft limit within
    * the requested interval does not establish a matching hard cap.
