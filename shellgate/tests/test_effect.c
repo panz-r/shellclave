@@ -32004,6 +32004,17 @@ static void test_explicit_executable_request_under_effective_root_list(void) {
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60195);
   check_with_limits(gate, "TOOL_ROOTS=./release:/elsewhere ./release/bin/tool",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60195);
+  check_with_limits(
+      gate, "cd /workspace; TOOL_ROOTS=/project/bin:/workspace/bin ./bin/tool",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "cd /workspace; TOOL_ROOTS=/project/bin:/outside ./bin/tool",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60195);
+  check_with_limits(gate, "cd /workspace; TOOL_ROOTS=/outside ./bin/tool",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60195);
+  check_with_limits(
+      gate, "cd /workspace; TOOL_ROOTS=/project/bin:/workspace/bin: ./bin/tool",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60195);
   rule.first.relative_environment_root = true;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate, "TOOL_ROOTS=./release:/elsewhere ./release/bin/tool",
@@ -32012,6 +32023,10 @@ static void test_explicit_executable_request_under_effective_root_list(void) {
       gate,
       "export TOOL_ROOTS=./release:/elsewhere && cd ./release && ./bin/tool",
       &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60195);
+  check_with_limits(gate, "cd /workspace; TOOL_ROOTS=./bin ./bin/tool", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "cd /workspace; TOOL_ROOTS=./else ./bin/tool",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60195);
   rule.action = SG_EFFECT_DENY_IF;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate, "TOOL_ROOTS=$unknown ./release/bin/tool", &limits,

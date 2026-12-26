@@ -10174,29 +10174,47 @@ static SHELL_NONNULL(1) fact_truth_t
   return equal_operand_bytes(bytes, cwd) ? FACT_YES : FACT_NO;
 }
 
-/* Universal proof and a known mismatch are dual here. If a join retains
- * both passing and failing values, report uncertainty, not either verdict. */
+/* Reduce a whole set of launch values before returning a grade. This is
+ * the single-name counterpart to effective_env_winners_test. */
+static SHELL_NONNULL(1, 2) fact_truth_t
+    launch_env_values_test(const shell_flow_env_alternatives_t *actual,
+                           effective_env_value_test_t test, const void *context,
+                           fact_truth_t absence) {
+  unsigned grades = (actual->may_be_absent ? 1u << absence : 0u) |
+                    (actual->opaque_value ? 1u << FACT_UNKNOWN : 0u);
+  for (uint8_t j = 0; j < actual->count && !(grades & (1u << FACT_UNKNOWN));
+       ++j) {
+    shell_flow_env_literal_t value = actual->literals[j];
+    grades |= 1u << test((sg_effect_operand_bytes_t){value.data, value.length},
+                         context);
+  }
+  return resolve_route_grades(grades);
+}
+
+typedef struct {
+  const sg_effect_clause_t *clause;
+  document_key_view_t path;
+  const document_key_view_t *other;
+  sg_effect_operand_bytes_t cwd;
+} workspace_winner_t;
+
+static SHELL_NONNULL(2) fact_truth_t
+    test_workspace_winner(sg_effect_operand_bytes_t bytes, const void *data) {
+  const workspace_winner_t *test = data;
+  return launch_value_predicate(test->clause, bytes, test->path, test->other,
+                                test->cwd.data, test->cwd.length);
+}
+
 static SHELL_NONNULL(1, 2) fact_truth_t
     launch_environment_predicate(const sg_effect_clause_t *clause,
                                  const shell_flow_env_alternatives_t *actual,
                                  document_key_view_t path,
                                  const document_key_view_t *other,
                                  const char *wanted, size_t wanted_length) {
+  workspace_winner_t test = {clause, path, other, {wanted, wanted_length}};
   fact_truth_t absence =
       protected_workspace_path_kind(clause->kind) ? FACT_UNKNOWN : FACT_NO;
-  unsigned grades = (actual->may_be_absent ? 1u << absence : 0u) |
-                    (actual->opaque_value ? 1u << FACT_UNKNOWN : 0u);
-  for (uint8_t j = 0; j < actual->count && !(grades & (1u << FACT_UNKNOWN));
-       ++j) {
-    shell_flow_env_literal_t value = actual->literals[j];
-    sg_effect_operand_bytes_t bytes = {value.data, value.length};
-    fact_truth_t predicate = launch_value_predicate(clause, bytes, path, other,
-                                                    wanted, wanted_length);
-    grades |= 1u << predicate;
-  }
-  return grades == (1u << FACT_YES)  ? FACT_YES
-         : grades == (1u << FACT_NO) ? FACT_NO
-                                     : FACT_UNKNOWN;
+  return launch_env_values_test(actual, test_workspace_winner, &test, absence);
 }
 
 /* Root and descriptor summaries are independently widened. Test their
@@ -10220,17 +10238,77 @@ static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t workspace_binding_alternatives(
 }
 
 typedef struct {
-  const sg_effect_clause_t *clause;
-  document_key_view_t path;
-  const document_key_view_t *other;
-  sg_effect_operand_bytes_t cwd;
-} workspace_winner_t;
+  workspace_winner_t lane[2];
+} executable_workspace_lanes_t;
 
 static SHELL_NONNULL(2) fact_truth_t
-    test_workspace_winner(sg_effect_operand_bytes_t bytes, const void *data) {
-  const workspace_winner_t *test = data;
-  return launch_value_predicate(test->clause, bytes, test->path, test->other,
-                                test->cwd.data, test->cwd.length);
+    test_executable_workspace_lanes(sg_effect_operand_bytes_t bytes,
+                                    const void *data) {
+  const executable_workspace_lanes_t *paths = data;
+  fact_truth_t first = test_workspace_winner(bytes, &paths->lane[0]);
+  return first == test_workspace_winner(bytes, &paths->lane[1]) ? first
+                                                                : FACT_UNKNOWN;
+}
+
+/* Two lexical CWDs require two request projections only when selected by
+ * this policy. For each effective environment value, test the request and
+ * its relative root under the same directory; do not align environment
+ * rows with path lanes. */
+static SHELL_NONNULL(1, 2, 3, 5, 6) fact_truth_t
+    executable_workspace_alternatives(const env_flow_context_t *ctx,
+                                      env_prefix_index_t *index,
+                                      const sg_effect_clause_t *clause,
+                                      uint8_t owner, uint32_t *visits,
+                                      sg_error_t *error) {
+  const shell_dep_graph_t *graph = ctx->graph;
+  const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
+  char word[SG_EFFECT_MAX_PATH + 1u];
+  size_t word_length;
+  fact_truth_t request =
+      executable_request_word(cmd, false, word, &word_length);
+  if (request == FACT_NO)
+    return FACT_NO;
+  char normalized[2][SG_EFFECT_MAX_PATH + 1u];
+  executable_workspace_lanes_t paths;
+  bool rejected[2];
+  for (unsigned lane = 0; lane < 2; lane++) {
+    uint32_t offset = lane ? cmd->cwd_alternate - 1u : cmd->cwd_offset;
+    const char *directory = graph->cwd_buf.data + offset;
+    size_t dir_length = strlen(directory);
+    sg_effect_operand_bytes_t cwd = {0};
+    if (clause->relative_environment_root &&
+        valid_path_components(directory, dir_length, true))
+      cwd = (sg_effect_operand_bytes_t){directory, dir_length};
+    size_t length;
+    fact_truth_t grade = request;
+    if (grade == FACT_YES)
+      grade = executable_request_path(graph, word, word_length, offset, true,
+                                      normalized[lane], &length);
+    rejected[lane] = grade == FACT_NO;
+    paths.lane[lane] = (workspace_winner_t){
+        clause,
+        grade == FACT_YES
+            ? (document_key_view_t){normalized[lane], length, false}
+            : (document_key_view_t){.length = FILE_KEY_UNKNOWN},
+        NULL, cwd};
+  }
+  if (rejected[0] && rejected[1])
+    return FACT_NO;
+  if (clause->workspace_root_precedence)
+    return effective_env_winners_test(ctx, index, owner, visits, error,
+                                      test_executable_workspace_lanes, &paths,
+                                      true, FACT_NO, NULL);
+  const shell_dep_doc_t *local = index->latest[0][owner];
+  if (!local && ctx->flow) {
+    *error = prepare_env_row(ctx, index, 0, visits);
+    if (*error != SG_OK)
+      return FACT_UNKNOWN;
+  }
+  char storage[SG_EFFECT_MAX_OPERAND_TEXT];
+  shell_flow_env_alternatives_t actual = launch_env_alternatives(
+      local, index->active_inherited[0], owner, storage);
+  return launch_env_values_test(&actual, test_executable_workspace_lanes,
+                                &paths, FACT_NO);
 }
 
 /* Retain each descriptor alternative for this owner only. As with a
@@ -10627,9 +10705,24 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10) sg_error_t
       if (scope == FACT_NO || (proof_only && scope == FACT_UNKNOWN))
         continue;
     }
-    if (env_workspace_tail_kind(c->kind)) {
-      fact_truth_t violation = workspace_tail_violation(
-          ctx, index, c, subjects, (uint8_t)i, visits, &error);
+    bool executable_choices =
+        node->cmd.cwd_alternate && executable_environment_roots_kind(c->kind);
+    if (executable_choices || env_workspace_tail_kind(c->kind)) {
+      fact_truth_t violation;
+      if (executable_choices) {
+        fact_truth_t subject =
+            memoized_command_test(subjects, node, c->owner_policy, &error);
+        if (error != SG_OK)
+          return error;
+        if (subject == FACT_NO)
+          continue;
+        violation = requirement_violation(
+            subject, executable_workspace_alternatives(
+                         ctx, index, c, (uint8_t)i, visits, &error));
+      } else {
+        violation = workspace_tail_violation(ctx, index, c, subjects,
+                                             (uint8_t)i, visits, &error);
+      }
       if (error != SG_OK)
         return error;
       if (violation == FACT_YES && scope == FACT_UNKNOWN)
