@@ -3950,6 +3950,15 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
             SG_EFFECT_COMMAND_STDIN_OUTPUT_FILES_DISTINCT ||
         step->rule.first.kind == SG_EFFECT_COMMAND_STDOUT_STDERR_FILES_DISTINCT)
       plan->launch_captures |= SG_CAPTURE_LAUNCH_OUTPUT_FILES;
+    if (step->rule.first.relative_environment_root) {
+      sg_effect_kind_t kind = step->rule.first.kind;
+      if (env_workspace_input_kind(kind) ||
+          kind == SG_EFFECT_COMMAND_AUX_FILE_IS_ENV_PATH)
+        plan->launch_captures |= SG_CAPTURE_INPUT_OPENS;
+      if (env_workspace_output_kind(kind) ||
+          kind == SG_EFFECT_COMMAND_AUX_FILE_IS_ENV_PATH)
+        plan->launch_captures |= SG_CAPTURE_OUTPUT_OPENS;
+    }
     bool layered = layered_setting_rule(&step->rule);
     bool exact_env = layered || exact_env_kind(step->rule.first.kind);
     plan->exact_environment |= exact_env;
@@ -6861,6 +6870,8 @@ typedef struct {
   document_key_context_t *keys;
   uint8_t path_truth[SHELL_DEP_MAX_NODES];
   uint8_t phase_truth[SHELL_DEP_MAX_EDGES];
+  /* Zero means a missing witness, 255 conflicting setup owners. */
+  uint8_t original_owner[SHELL_DEP_MAX_NODES];
   /* Zero means no eligible witness of the indicated class can be proved. */
   uint8_t proved_classes, scope_proved_classes;
   bool scope_proof_ready;
@@ -6871,6 +6882,14 @@ enum { OPEN_CLASS_ANY = 1u, OPEN_CLASS_NONAPPEND = 2u };
 _Static_assert(SHELL_DEP_MAX_NODES <= UINT8_MAX &&
                    SHELL_DEP_MAX_EDGES <= UINT16_MAX,
                "file output census widths");
+
+static SHELL_NONNULL(1) void setup_open_note_owner(setup_open_index_t *index,
+                                                   uint32_t document,
+                                                   uint32_t owner) {
+  uint8_t *current = &index->original_owner[document];
+  uint8_t candidate = (uint8_t)(owner + 1u);
+  *current = !*current || *current == candidate ? candidate : UINT8_MAX;
+}
 
 /* Setup and freshness consumers share one demand-driven file census.
  * FACT_YES means an explicit output open belongs to a reached setup,
@@ -6901,10 +6920,12 @@ static SHELL_NONNULL(1, 3) void index_setup_opens(
     bool proved =
         phase == SHELL_FLOW_SETUP_REACHED && edge->type == SHELL_EDGE_FD_OPEN;
     index->phase_truth[slot] = proved ? FACT_YES : FACT_UNKNOWN;
-    if (proved)
+    if (proved) {
+      setup_open_note_owner(index, edge->to, edge->from);
       index->proved_classes |=
           OPEN_CLASS_ANY |
           (output_edge_appends(edge) ? 0u : OPEN_CLASS_NONAPPEND);
+    }
   }
   index->ready = true;
 }
@@ -7100,6 +7121,10 @@ static SHELL_NONNULL(1, 3) void index_input_opens(
     index->edges[slot] = (uint16_t)i;
     index->phase_truth[slot] = (uint8_t)fact.certainty;
     index->input_proved |= fact.certainty == FACT_YES;
+    if (fact.certainty == FACT_YES) {
+      const shell_dep_edge_t *edge = &graph->edges[i];
+      setup_open_note_owner(index, edge->from, edge->to);
+    }
   }
   index->input_ready = true;
 }
@@ -10472,17 +10497,16 @@ static SHELL_NONNULL(2) fact_truth_t
 }
 
 static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
-    workspace_lane_values_test(const env_flow_context_t *ctx,
-                               env_prefix_index_t *index,
-                               const sg_effect_clause_t *clause, uint8_t owner,
-                               uint32_t *visits, sg_error_t *error,
-                               const workspace_lanes_t *paths) {
+    workspace_values_test(const env_flow_context_t *ctx,
+                          env_prefix_index_t *index,
+                          const sg_effect_clause_t *clause, uint8_t owner,
+                          uint32_t *visits, sg_error_t *error,
+                          effective_env_value_test_t test, const void *paths) {
   fact_truth_t absence =
       protected_workspace_path_kind(clause->kind) ? FACT_UNKNOWN : FACT_NO;
   if (clause->workspace_root_precedence)
-    return effective_env_winners_test(ctx, index, owner, visits, error,
-                                      test_workspace_lanes, paths, true,
-                                      absence, NULL);
+    return effective_env_winners_test(ctx, index, owner, visits, error, test,
+                                      paths, true, absence, NULL);
   const shell_dep_doc_t *local = index->latest[0][owner];
   if (!local && ctx->flow) {
     *error = prepare_env_row(ctx, index, 0, visits);
@@ -10492,7 +10516,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
   char storage[SG_EFFECT_MAX_OPERAND_TEXT];
   shell_flow_env_alternatives_t actual = launch_env_alternatives(
       local, index->active_inherited[0], owner, storage);
-  return launch_env_values_test(&actual, test_workspace_lanes, paths, absence);
+  return launch_env_values_test(&actual, test, paths, absence);
 }
 
 static SHELL_NONNULL(1, 2) sg_effect_operand_bytes_t
@@ -10545,8 +10569,8 @@ static SHELL_NONNULL(1, 2, 3, 5, 6) fact_truth_t
   }
   if (rejected[0] && rejected[1])
     return FACT_NO;
-  return workspace_lane_values_test(ctx, index, clause, owner, visits, error,
-                                    &paths);
+  return workspace_values_test(ctx, index, clause, owner, visits, error,
+                               test_workspace_lanes, &paths);
 }
 
 static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
@@ -10565,8 +10589,125 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
         clause, file_projection_in_cwd(graph, projection, offset, &keys[lane]),
         NULL, workspace_lane_cwd(graph, clause, offset)};
   }
-  return workspace_lane_values_test(ctx, index, clause, owner, visits, error,
-                                    &paths);
+  return workspace_values_test(ctx, index, clause, owner, visits, error,
+                               test_workspace_lanes, &paths);
+}
+
+typedef struct {
+  const sg_effect_clause_t *clause;
+  document_key_view_t file[4];
+  sg_effect_operand_bytes_t cwd[2];
+  uint8_t root_lanes[4];
+  unsigned file_count, cwd_count;
+} workspace_descriptor_paths_t;
+
+static SHELL_NONNULL(2) fact_truth_t
+    test_workspace_descriptor_paths(sg_effect_operand_bytes_t bytes,
+                                    const void *context) {
+  const workspace_descriptor_paths_t *paths = context;
+  unsigned grades = 0;
+  for (unsigned i = 0; i < paths->file_count; i++)
+    for (unsigned j = 0; j < paths->cwd_count; j++) {
+      if (!(paths->root_lanes[i] & (1u << j)))
+        continue;
+      sg_effect_operand_bytes_t cwd = paths->cwd[j];
+      fact_truth_t grade = launch_value_predicate(
+          paths->clause, bytes, paths->file[i], NULL, cwd.data, cwd.length);
+      grades |= 1u << grade;
+      if (grade == FACT_UNKNOWN || (grades & (grades - 1u)))
+        return FACT_UNKNOWN;
+    }
+  return resolve_route_grades(grades);
+}
+
+/* Retained opens can survive beyond their original command. Their own
+ * lexical paths and the launch's effective relative roots form independent
+ * covers unless a separate fact binds their evaluation phases. */
+static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9) fact_truth_t
+    descriptor_workspace_cover(const env_flow_context_t *ctx,
+                               env_prefix_index_t *index,
+                               const sg_effect_clause_t *clause, uint8_t owner,
+                               uint16_t documents, document_key_context_t *keys,
+                               uint32_t *visits, sg_error_t *error,
+                               setup_open_index_t *opens) {
+  const shell_dep_graph_t *graph = ctx->graph;
+  const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
+  workspace_descriptor_paths_t paths = {.clause = clause, .cwd_count = 1};
+  if (clause->relative_environment_root) {
+    paths.cwd[0] = canonical_command_cwd(graph, cmd);
+    if (cmd->cwd_alternate) {
+      paths.cwd[0] = workspace_lane_cwd(graph, clause, cmd->cwd_offset);
+      paths.cwd[1] = workspace_lane_cwd(graph, clause, cmd->cwd_alternate - 1u);
+      paths.cwd_count = 2;
+    }
+  }
+  if (paths.cwd_count == 2 && ctx->flow) {
+    bool output = (env_workspace_output_kind(clause->kind) ||
+                   clause->kind == SG_EFFECT_COMMAND_AUX_FILE_IS_ENV_PATH) &&
+                  graph->output_opens_captured;
+    bool input = (env_workspace_input_kind(clause->kind) ||
+                  clause->kind == SG_EFFECT_COMMAND_AUX_FILE_IS_ENV_PATH) &&
+                 graph->input_opens_captured;
+    unsigned scans =
+        input ? (!opens->ready + !opens->input_ready) : output && !opens->ready;
+    if (scans * graph->edge_count > SG_EFFECT_MAX_VISITS - *visits) {
+      *error = SG_ERR_TRUNC;
+      return FACT_UNKNOWN;
+    }
+    *visits += scans * graph->edge_count;
+    if (input)
+      index_input_opens(graph, ctx->reachable, opens);
+    else if (output)
+      index_setup_opens(graph, ctx->reachable, opens);
+  }
+  uint8_t all_roots = (uint8_t)((1u << paths.cwd_count) - 1u);
+  effect_file_key_t scratch[4];
+  for (uint16_t pending = documents; pending; pending >>= 8) {
+    uint32_t id = (uint8_t)pending - 1u;
+    const shell_dep_doc_t *doc = &graph->nodes[id].doc;
+    unsigned first = paths.file_count;
+    document_key_view_t view =
+        retained_document_key(graph, id, keys, &scratch[first]);
+    if (view.length != FILE_KEY_UNKNOWN || !doc->cwd_alternate) {
+      paths.root_lanes[paths.file_count] = all_roots;
+      paths.file[paths.file_count++] = view;
+      continue;
+    }
+    /* Match lane identities, not array positions. A binding from another
+     * owner keeps the product even if its widened directory set is equal. */
+    bool same_phase = paths.cwd_count == 2 &&
+                      opens->original_owner[id] == owner + 1u &&
+                      ((doc->cwd_offset == cmd->cwd_offset &&
+                        doc->cwd_alternate == cmd->cwd_alternate) ||
+                       (doc->cwd_offset + 1u == cmd->cwd_alternate &&
+                        doc->cwd_alternate == cmd->cwd_offset + 1u));
+    shell_dep_doc_t lane = *doc;
+    lane.cwd_known = lane.cwd_absolute = true;
+    lane.cwd_alternate = 0;
+    for (unsigned j = 0; j < 2; j++) {
+      unsigned at = paths.file_count++;
+      if (j)
+        lane.cwd_offset = doc->cwd_alternate - 1u;
+      paths.root_lanes[at] =
+          same_phase ? (uint8_t)(lane.cwd_offset == cmd->cwd_offset ? 1u : 2u)
+                     : all_roots;
+      scratch[at].length = FILE_KEY_UNREAD;
+      resolve_file_key(graph, &lane, &scratch[at]);
+      paths.file[at] =
+          (document_key_view_t){scratch[at].bytes, scratch[at].length,
+                                scratch[at].has_parent_component};
+    }
+  }
+  return workspace_values_test(ctx, index, clause, owner, visits, error,
+                               test_workspace_descriptor_paths, &paths);
+}
+
+static SHELL_NONNULL(1) bool descriptor_needs_workspace_cover(
+    const shell_dep_graph_t *graph, uint16_t docs, bool split_roots) {
+  if (!docs || docs == UINT16_MAX)
+    return false;
+  return split_roots || graph->nodes[(uint8_t)docs - 1u].doc.cwd_alternate ||
+         ((docs >> 8) && graph->nodes[(docs >> 8) - 1u].doc.cwd_alternate);
 }
 
 /* Retain each descriptor alternative for this owner only. As with a
@@ -10857,13 +10998,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t
 }
 
 /* A NULL owner index retains every represented command candidate. */
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10) sg_error_t
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11) sg_error_t
     eval_required_env(const sg_effect_step_t *step,
                       const env_flow_context_t *ctx, env_prefix_index_t *index,
                       command_subject_index_t *subjects, uint32_t *visits,
                       sg_effect_result_t *best, int *rank, bool *decided,
                       file_projection_cache_t *file_cache,
-                      pipe_endpoint_index_t *pipes) {
+                      pipe_endpoint_index_t *pipes, setup_open_index_t *opens) {
   const shell_dep_graph_t *graph = ctx->graph;
   const shell_flow_graph_t *flow = ctx->flow;
   const shell_flow_command_index_t *reachable = ctx->reachable;
@@ -11043,7 +11184,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10) sg_error_t
       if (request == FACT_YES)
         path = (document_key_view_t){scratch.bytes, length, false};
     }
-    uint16_t path_alternatives = 0;
+    uint16_t path_alternatives = 0, descriptor_documents = 0;
     bool input_workspace = env_workspace_input_kind(c->kind);
     if (input_workspace || env_workspace_output_kind(c->kind)) {
       uint16_t file =
@@ -11075,10 +11216,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10) sg_error_t
                 ? node->cmd.launch_stdin_alternatives
                 : node->cmd
                       .launch_output_alternatives[c->output_descriptor - 1u];
+      descriptor_documents = launch_binding_documents(file, path_alternatives);
     }
     if (c->kind == SG_EFFECT_COMMAND_AUX_FILE_IS_ENV_PATH) {
       uint32_t slot = c->auxiliary_descriptor - SHELL_DEP_LAUNCH_FD_FIRST;
       uint16_t file = node->cmd.launch_files[slot];
+      descriptor_documents = launch_binding_documents(file, 0);
       mode = select_auxiliary_file(graph, file, c, slot);
       path_disproved = mode == FACT_NO;
       if (!path_disproved && file != SHELL_DEP_LAUNCH_FILE_UNKNOWN)
@@ -11099,7 +11242,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10) sg_error_t
       if (subject == FACT_NO)
         continue;
     }
-    if (need_row && !operand_choices) {
+    bool descriptor_cover =
+        !path_disproved &&
+        descriptor_needs_workspace_cover(graph, descriptor_documents,
+                                         node->cmd.cwd_alternate &&
+                                             c->relative_environment_root);
+    if (need_row && !operand_choices && !descriptor_cover) {
       error = prepare_env_row(ctx, index, 0, visits);
       if (error != SG_OK)
         return error;
@@ -11108,6 +11256,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10) sg_error_t
     fact_truth_t predicate;
     if (path_disproved) {
       predicate = FACT_NO;
+    } else if (descriptor_cover) {
+      predicate = descriptor_workspace_cover(
+          ctx, index, c, (uint8_t)i, descriptor_documents,
+          subjects->document_keys, visits, &error, opens);
+      if (error != SG_OK)
+        return error;
     } else if (operand_choices) {
       predicate = file_workspace_alternatives(ctx, index, c, (uint8_t)i, visits,
                                               &error, &projected);
@@ -18763,6 +18917,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
   setup_open_index_t setup_opens;
   setup_opens.ready = setup_opens.input_ready = false;
   setup_opens.scope = NULL;
+  memset(setup_opens.original_owner, 0,
+         graph->node_count * sizeof(setup_opens.original_owner[0]));
   setup_opens.keys = document_keys;
   shell_flow_point_set_t reached;
   shell_flow_command_index_t commands;
@@ -19312,7 +19468,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
       else
         error = eval_required_env(
             step, &context, &env_prefix, &subjects, &visits, &best, &rank,
-            &decided, plan->file_projection_reuse ? &file_cache : NULL, &pipes);
+            &decided, plan->file_projection_reuse ? &file_cache : NULL, &pipes,
+            &setup_opens);
       if (error != SG_OK)
         return error;
       if (decided)

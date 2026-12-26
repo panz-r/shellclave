@@ -32189,6 +32189,7 @@ static void test_launch_files_under_effective_workspace(void) {
   shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
   limits.capture_launch_env = true;
   limits.capture_launch_output_files = true;
+  limits.capture_output_opens = true;
   check_with_limits(
       gate,
       "cd ./stage && JOB_ROOT=/project/stage emit_fixture --output=a 2>log",
@@ -32233,7 +32234,7 @@ static void test_launch_files_under_effective_workspace(void) {
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60140);
   check_with_limits(gate,
                     "cd ./stage; JOB_ROOT=x emit_fixture --output=x/a 2>x/log",
-                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60141);
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate,
                     "exec 3>before/log && cd ./stage && "
                     "JOB_ROOT=. emit_fixture --output=a 2>&3",
@@ -32277,6 +32278,27 @@ static void test_launch_files_under_effective_workspace(void) {
                     "cd ./stage; JOB_ROOT=/outside DEFAULT_ROOT=./job "
                     "emit_fixture --output=job/a",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60140);
+  CHECK(sg_gate_set_effect_rules(gate, &rules[1], 1) == SG_OK);
+  check_with_limits(
+      gate, "cd ./stage; JOB_ROOT=/project emit_fixture --output=a 2>log",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "cd ./stage; JOB_ROOT=/project/stage emit_fixture --output=a 2>log",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60141);
+  check_with_limits(
+      gate, "cd ./stage; JOB_ROOT=/elsewhere emit_fixture --output=a 2>log",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60141);
+  check_with_limits(gate,
+                    "cd ./stage; exec 3>before/log && cd /other && "
+                    "JOB_ROOT=/project emit_fixture --output=a 2>&3",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "cd ./stage; JOB_ROOT=./job emit_fixture --output=a 2>job/log",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd ./stage; exec 3>job/log && JOB_ROOT=./job emit_fixture "
+                    "--output=a 2>&3",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60141);
   rules[1].first.output_descriptor = 4;
   CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_ERR_INVALID);
   rules[0].first.kind = SG_EFFECT_COMMAND_FILE_IS_ENV_PATH;
