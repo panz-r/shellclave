@@ -31065,6 +31065,59 @@ static void test_declared_root_before_movable_target_delimiter(void) {
   st_policy_free(owner);
 }
 
+static void test_declared_target_paths_under_approved_trees(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("stage_files --");
+  add_command_pattern(owner, "stage_files -- *");
+  add_command_pattern(owner, "stage_files -- * *");
+  add_command_pattern(owner, "stage_files --label -- -- * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t selection = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("stage_files"),
+      .argument = 1,
+      .path_window_marker = OPERAND_TEXT("--"),
+      .window_value_options = OPERAND_TEXT("7:--label,"),
+  };
+  const char roots[] = "10:/project/a,10:/workspace,";
+  sg_effect_rule_t rule = {
+      .id = 60634,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_PATH_TAIL_IN_TREES,
+                .path = roots,
+                .path_length = sizeof roots - 1u,
+                .owner_policy = owner,
+                .operand_model = &selection},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "stage_files -- a/out /workspace/out", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "stage_files --label -- -- a/out /workspace/out",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "stage_files -- a/out /workspace-other/out", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 60634);
+  check(gate, "stage_files -- a/../a/file", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        60634);
+  check(gate, "stage_files --", SG_EFFECT_MATCH, SG_VERDICT_DENY, 60634);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "stage_files -- a/../a/file", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "stage_files -- a/out /workspace-other/out", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 60634);
+  const char narrower[] = "10:/project/a,";
+  sg_effect_rule_t rules[] = {rule, rule};
+  rules[1].id = 60635;
+  rules[1].first.path = narrower;
+  rules[1].first.path_length = sizeof narrower - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  check(gate, "stage_files -- a/out /workspace/out", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 60635);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+}
+
 static void test_declared_workspace_output_set(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -35517,6 +35570,7 @@ int main(void) {
   test_workspace_relative_path_environment();
   test_launch_path_environment_tree();
   test_declared_traversal_roots();
+  test_declared_target_paths_under_approved_trees();
   test_declared_workspace_output_set();
   test_declared_root_before_movable_target_delimiter();
   test_declared_verification_setting_fallback();

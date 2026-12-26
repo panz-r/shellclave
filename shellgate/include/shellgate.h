@@ -1425,6 +1425,11 @@ typedef enum {
    * Relative slash-bearing requests need a proved absolute invocation
    * CWD. A tree root itself is not a request within that tree. */
   SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IN_TREES,
+  /* REQUIRE or proof-only DENY_IF: every selected lexical path in a
+   * nonempty declared argv tail must be in at least one of the canonical
+   * absolute trees in path/path_length, framed as for CWD_IN_TREES.
+   * Uses the same fixed or declared marker window as PATH_TAIL_IN_TREE. */
+  SG_EFFECT_COMMAND_PATH_TAIL_IN_TREES,
 } sg_effect_kind_t;
 
 typedef struct {
