@@ -3859,14 +3859,14 @@ static bool valid_rule(const sg_effect_rule_t *r) {
             helper_launch_subject_kind(r->second.kind)) &&
            r->second.owner_policy && !r->join && valid_clause(&r->second);
   if (r->join == SG_EFFECT_JOIN_SCOPE &&
-      (r->first.kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
-       r->second.kind == SG_EFFECT_COMMAND_ARGV_TAIL))
+      (helper_launch_subject_kind(r->first.kind) ||
+       helper_launch_subject_kind(r->second.kind)))
     return (r->action == SG_EFFECT_DENY_IF ||
             r->action == SG_EFFECT_RESTRICT_ON_MATCH) &&
            (r->first.kind == SG_EFFECT_COMMAND ||
-            r->first.kind == SG_EFFECT_COMMAND_ARGV_TAIL) &&
+            helper_launch_subject_kind(r->first.kind)) &&
            (r->second.kind == SG_EFFECT_COMMAND ||
-            r->second.kind == SG_EFFECT_COMMAND_ARGV_TAIL) &&
+            helper_launch_subject_kind(r->second.kind)) &&
            valid_clause(&r->second);
   if (r->action == SG_EFFECT_DENY_IF_SHARED_KEY_ROUTE ||
       r->action == SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE) {
@@ -4365,6 +4365,11 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   if (rule->first.kind == SG_EFFECT_EDITOR_OPTION_WRITE ||
       rule->first.kind == SG_EFFECT_COMMAND_EDITOR_OPTION_STATE)
     return SG_FLOW_UNARY_COMMAND;
+  if (rule->join == SG_EFFECT_JOIN_SCOPE &&
+      (helper_launch_subject_kind(rule->first.kind) ||
+       helper_launch_subject_kind(rule->second.kind)))
+    return 0; /* Submission-wide; neither role needs a shared execution route.
+               */
   if (background_output_action(rule->action))
     return 0; /* The independent-owner comparison uses the dependency graph. */
   if (pipeline_member_pair_action(rule->action) ||
@@ -7878,7 +7883,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) fact_truth_t
                      operand_storage_t *storage,
                      command_subject_index_t *subjects, sg_error_t *error,
                      uint32_t *owner) {
-  if (clause->kind == SG_EFFECT_COMMAND_ARGV_TAIL) {
+  if (helper_launch_subject_kind(clause->kind)) {
     const shell_dep_node_t *node = &graph->nodes[i];
     if (node->type != SHELL_NODE_CMD ||
         node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
@@ -7899,8 +7904,8 @@ static sg_error_t eval_scope(const sg_effect_step_t *step,
                              sg_effect_result_t *best, int *rank, bool *decided,
                              command_subject_index_t *subjects) {
   const sg_effect_clause_t *a = &step->rule.first, *b = &step->rule.second;
-  bool a_node = node_kind(a->kind) || a->kind == SG_EFFECT_COMMAND_ARGV_TAIL;
-  bool b_node = node_kind(b->kind) || b->kind == SG_EFFECT_COMMAND_ARGV_TAIL;
+  bool a_node = node_kind(a->kind) || helper_launch_subject_kind(a->kind);
+  bool b_node = node_kind(b->kind) || helper_launch_subject_kind(b->kind);
   uint32_t a_count = a_node ? graph->node_count : graph->edge_count;
   uint32_t b_count = b_node ? graph->node_count : graph->edge_count;
   scope_witness_t top = {0}, runner_up = {0};

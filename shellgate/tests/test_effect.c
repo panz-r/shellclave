@@ -42620,6 +42620,30 @@ static void test_route_exclusion_of_independent_helper_forms(void) {
       "relay_fixture -- third_party_fixture; "
       "file_relay_fixture -- credential_fixture /project/key <key",
       &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_DENY_IF;
+  rule.join = SG_EFFECT_JOIN_SCOPE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate,
+      "if probe; then file_relay_fixture -- credential_fixture "
+      "/project/key <key; else relay_fixture -- third_party_fixture; fi",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate,
+      "if probe; then file_relay_fixture -- credential_fixture "
+      "/project/key <key <other; else relay_fixture -- third_party_fixture; fi",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first = bound;
+  rule.second = bound;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate, "file_relay_fixture -- credential_fixture /project/key <key",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "file_relay_fixture -- credential_fixture /project/key <key; "
+      "file_relay_fixture -- credential_fixture /project/other <other",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(file_wrapper);
   st_policy_free(read_label);
