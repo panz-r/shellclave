@@ -1074,18 +1074,13 @@ static SHELL_NONNULL(1, 2, 4,
 /* Internal callers supply an installed entry start, not an arbitrary offset. */
 static SHELL_NONNULL(1) uint32_t
     dep_cwd_offset_entry(const dep_cwd_index_t *index, uint32_t offset) {
-  uint32_t lo = 0, hi = index->count;
-  if (hi) {
-    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_CWD_INDEX);
-    /* The initial entry starts at zero. A freshly installed directory is
-     * the last entry; neither case needs the general lower-bound search. */
-    if (!offset)
-      return 0;
-    uint32_t last = index->offsets[hi - 1];
-    if (offset >= last)
-      return offset == last ? hi - 1 : hi;
-    --hi;
-  }
+  DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_CWD_INDEX);
+  /* The first and newest installed directories need just one probe. */
+  if (!offset || index->count <= 1u)
+    return 0;
+  uint32_t lo = 0, hi = index->count - 1u;
+  if (offset == index->offsets[hi])
+    return hi;
   while (lo < hi) {
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_CWD_INDEX);
     uint32_t mid = lo + (hi - lo) / 2;
@@ -4029,6 +4024,7 @@ typedef struct {
   bool cwd_known;
   bool cwd_absolute;
   uint32_t entry_cwd_offset;
+  uint16_t entry_cwd_alternate;
   bool entry_cwd_known;
   bool entry_cwd_absolute;
 } dep_group_exec_t;
@@ -6255,6 +6251,9 @@ struct dep_snapshot_source {
 typedef struct {
   uint32_t offset;
   bool known, absolute;
+  /* Nonzero stores the second absolute pool offset plus one. The first
+   * offset remains diagnostic to consumers requiring a single CWD. */
+  uint16_t alternate;
 } dep_cwd_state_t;
 
 typedef struct {
@@ -16862,11 +16861,28 @@ static SHELL_NONNULL(1) bool dep_owner_phase_active(
 }
 
 static dep_cwd_state_t dep_cwd_join(dep_cwd_state_t a, dep_cwd_state_t b) {
-  if (!a.known || !b.known || a.offset != b.offset ||
-      a.absolute != b.absolute) {
-    a.known = false;
-    a.absolute = false;
+  if (a.known && b.known && a.offset == b.offset && a.absolute == b.absolute)
+    return a;
+  if ((a.alternate || (a.known && a.absolute)) &&
+      (b.alternate || (b.known && b.absolute))) {
+    uint32_t first = a.offset + 1u;
+    /* At most two trials, with no new pool entries or per-route allocation. */
+    const uint16_t offsets[] = {(uint16_t)(b.offset + 1u), b.alternate};
+    for (unsigned i = 0; i < 2; i++) {
+      uint16_t next = offsets[i];
+      if (!next || next == first || next == a.alternate)
+        continue;
+      if (a.alternate) {
+        a.alternate = 0;
+        break;
+      }
+      a.alternate = next;
+    }
+  } else {
+    a.alternate = 0;
   }
+  a.known = false;
+  a.absolute = false;
   return a;
 }
 
@@ -16909,7 +16925,7 @@ static SHELL_NONNULL(1) dep_cwd_state_t
     found = true;
     /* Once absolute provenance is lost, later joins cannot change
      * the first path's diagnostic offset or make it known again. */
-    if (!fallback.known && !fallback.absolute)
+    if (!fallback.known && !fallback.alternate)
       break;
   }
   return fallback;
@@ -17068,14 +17084,14 @@ static SHELL_NONNULL(1) void dep_cwd_branch_finish(
 
 /* Save the pre-command alternatives and select only paths that execute this
  * stage. Called once per source event, before its words or redirects expand. */
-static SHELL_NONNULL(1, 3, 4,
-                     5) void dep_cwd_begin(const dep_parse_context_t *context,
-                                           uint32_t event, uint32_t *offset,
-                                           bool *known, bool *absolute) {
+static SHELL_NONNULL(1, 3, 4, 5) uint16_t
+    dep_cwd_begin(const dep_parse_context_t *context, uint32_t event,
+                  uint32_t *offset, bool *known, bool *absolute) {
   DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_CONTROL_ENDPOINTS);
   dep_snapshot_frame_t *frame = context->snapshot;
   uint32_t scope = (uint32_t)(dep_snapshot_event_group(context, event) + 1);
-  dep_cwd_state_t incoming = {*offset, *known, *absolute};
+  dep_cwd_state_t incoming = {
+      .offset = *offset, .known = *known, .absolute = *absolute};
   if (!frame->cwd_initialized) {
     frame->cwd_scope[0].mask = DEP_STATUS_EITHER;
     frame->cwd_scope[0].state[0] = frame->cwd_scope[0].state[1] = incoming;
@@ -17131,6 +17147,7 @@ static SHELL_NONNULL(1, 3, 4,
     body->mask = flow->mask & run;
     body->state[0] = body->state[1] = incoming;
   }
+  return incoming.alternate;
 }
 
 /* Return skipped outcomes unchanged, and replace only executing outcomes.
@@ -17176,7 +17193,7 @@ static SHELL_NONNULL(1,
 static SHELL_NONNULL(1) void dep_cwd_finish_command(
     const dep_parse_context_t *context, uint32_t event,
     dep_cwd_state_t candidate, bool changes_directory, bool setup_may_fail,
-    bool may_change_on_failure) {
+    bool may_change_on_failure, bool opaque_directory) {
   dep_cwd_flow_t executed;
   executed.mask = context->event_static_status[event];
   uint8_t run = dep_cwd_run_mask(context, event);
@@ -17187,6 +17204,8 @@ static SHELL_NONNULL(1) void dep_cwd_finish_command(
   bool local_process = context->execution->pipeline
                            .local_process[context->execution->owner[range]];
   if (context->owner_setup_stop[owner] != UINT32_MAX || local_process)
+    candidate = stopped;
+  else if (!changes_directory && !opaque_directory && stopped.alternate)
     candidate = stopped;
   const shell_range_t *cmd = &context->fast->cmds[range];
   bool negated = cmd->pipeline_negation_count & 1u;
@@ -17228,9 +17247,10 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) void dep_complete_cwd_groups(
     DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_GROUP_EVENTS);
     dep_cwd_branch_finish(context, group);
     const dep_cwd_flow_t *body = &frame->cwd_scope[group + 1];
-    dep_cwd_state_t entry = {groups[group].entry_cwd_offset,
-                             groups[group].entry_cwd_known,
-                             groups[group].entry_cwd_absolute};
+    dep_cwd_state_t entry = {.offset = groups[group].entry_cwd_offset,
+                             .known = groups[group].entry_cwd_known,
+                             .absolute = groups[group].entry_cwd_absolute,
+                             .alternate = groups[group].entry_cwd_alternate};
     dep_group_completion_t completion = dep_group_completion(context, group);
     dep_cwd_flow_t completed = {0};
     for (unsigned pending = (body->mask | completion.added) & 0x1fu; pending;
@@ -17259,10 +17279,11 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) void dep_complete_cwd_groups(
       destination_known = &groups[parent].cwd_known;
       destination_absolute = &groups[parent].cwd_absolute;
     }
-    dep_cwd_state_t continued = dep_cwd_selected(
-        parent_flow, DEP_STATUS_EITHER,
-        (dep_cwd_state_t){*destination_offset, *destination_known,
-                          *destination_absolute});
+    dep_cwd_state_t continued =
+        dep_cwd_selected(parent_flow, DEP_STATUS_EITHER,
+                         (dep_cwd_state_t){.offset = *destination_offset,
+                                           .known = *destination_known,
+                                           .absolute = *destination_absolute});
     *destination_offset = continued.offset;
     *destination_known = continued.known;
     *destination_absolute = continued.absolute;
@@ -22981,7 +23002,7 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
     uint32_t node_offset, uint32_t cwd_capacity,
     dep_subgraph_streams_t *out_streams,
     const dep_subgraph_streams_t *subgraph_streams) {
-  uint16_t cwd_offsets[DEP_CWD_INDEX_CAPACITY];
+  uint16_t cwd_offsets[DEP_CWD_INDEX_CAPACITY] = {0};
   const dep_cwd_index_t *child_cwd = &subgraph_streams->cwd_index;
   if (!dep_merge_cwd_pool(&out->cwd_buf, &out_streams->cwd_index,
                           &subgraph->cwd_buf, child_cwd, cwd_capacity,
@@ -23005,6 +23026,11 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
     uint32_t *cwd_offset = NULL;
     if (node->type == SHELL_NODE_CMD) {
       cwd_offset = &node->cmd.cwd_offset;
+      if (node->cmd.cwd_alternate) {
+        uint32_t ordinal =
+            dep_cwd_offset_entry(child_cwd, node->cmd.cwd_alternate - 1u);
+        node->cmd.cwd_alternate = (uint16_t)(cwd_offsets[ordinal] + 1u);
+      }
       /* Imported or lowered commands do not expose launch proofs from their
        * private analysis units through the enclosing graph. */
       memset(node->cmd.launch_files, 0, sizeof(node->cmd.launch_files));
@@ -23065,12 +23091,6 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
         last_entry = dep_cwd_offset_entry(child_cwd, source);
         last_offset = source;
       }
-      /* dep_merge_cwd_pool writes every ordinal below the child index count,
-       * and graph construction always installs that index's first entry. The
-       * analyzer loses that relation across the call. */
-#ifdef __clang_analyzer__
-      __attribute__((suppress))
-#endif
       *cwd_offset = cwd_offsets[source ? last_entry : 0];
     }
   }
@@ -36345,13 +36365,16 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         event_cwd_known = &group_exec[parent].cwd_known;
         event_cwd_absolute = &group_exec[parent].cwd_absolute;
       }
-      dep_cwd_begin(&parse_context, group, event_cwd_offset, event_cwd_known,
-                    event_cwd_absolute);
+      uint16_t cwd_alternate =
+          dep_cwd_begin(&parse_context, group, event_cwd_offset,
+                        event_cwd_known, event_cwd_absolute);
       if (dep_coverage_position_blocked(locals->semantic_barrier,
                                         fast->groups[group].start)) {
         *event_cwd_known = false;
         *event_cwd_absolute = false;
+        cwd_alternate = 0;
       }
+      group_exec[group].entry_cwd_alternate = cwd_alternate;
       group_exec[group].cwd_offset = *event_cwd_offset;
       group_exec[group].cwd_known = *event_cwd_known;
       group_exec[group].cwd_absolute = *event_cwd_absolute;
@@ -36878,11 +36901,13 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     dep_execution_certainty_t source_execution =
         dep_event_execution(&parse_context, source_event);
     bool active = source_execution != DEP_EXECUTION_NEVER;
-    dep_cwd_begin(&parse_context, source_event, range_cwd_offset,
-                  range_cwd_known, range_cwd_absolute);
+    uint16_t cwd_alternate =
+        dep_cwd_begin(&parse_context, source_event, range_cwd_offset,
+                      range_cwd_known, range_cwd_absolute);
     if (dep_coverage_position_blocked(locals->semantic_barrier, rstart)) {
       *range_cwd_known = false;
       *range_cwd_absolute = false;
+      cwd_alternate = 0;
     }
 
     uint32_t cd_next_cwd_offset = *range_cwd_offset;
@@ -37134,6 +37159,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     node->cmd.pipeline_time_id = 0;
     node->cmd.cwd_known = *range_cwd_known;
     node->cmd.cwd_absolute = node->cmd.cwd_known && *range_cwd_absolute;
+    node->cmd.cwd_alternate = active ? cwd_alternate : 0;
     node->cmd.token_count = 0;
     node->cmd.abstract_present_args = node->cmd.abstract_nonempty_args = 0;
     node->cmd.abstract_predicate_truth = SHELL_CONDITIONAL_UNKNOWN;
@@ -38814,11 +38840,14 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     if (dynamic_cwd_transition && active && setup_completed)
       *range_cwd_known = false;
     dep_cwd_finish_command(&parse_context, source_event,
-                           (dep_cwd_state_t){*range_cwd_offset,
-                                             *range_cwd_known,
-                                             *range_cwd_absolute},
+                           (dep_cwd_state_t){.offset = *range_cwd_offset,
+                                             .known = *range_cwd_known,
+                                             .absolute = *range_cwd_absolute},
                            is_cd && cd_target_kind != DEP_CD_INVALID,
-                           setup_may_fail, range_cd_failure_writes[si]);
+                           setup_may_fail, range_cd_failure_writes[si],
+                           dynamic_cwd_transition ||
+                               dep_coverage_position_blocked(
+                                   locals->semantic_barrier, range->start));
   }
 
   dep_execution_control_edges(out, &parse_context, max_edges);
@@ -55035,6 +55064,15 @@ dep_validate_graph(const shell_dep_graph_t *g) {
         dep_validation_error(
             &r, "CMD node %u: cwd_offset %u is inside a pool entry", i,
             n->cmd.cwd_offset);
+      }
+      if (n->cmd.cwd_alternate) {
+        uint32_t other = n->cmd.cwd_alternate - 1u;
+        uint32_t first = n->cmd.cwd_offset;
+        if (n->cmd.cwd_known || n->cmd.cwd_absolute || other == first ||
+            other >= g->cwd_buf.len || first >= g->cwd_buf.len ||
+            !dep_cwd_offset_starts_entry(g, other) ||
+            g->cwd_buf.data[first] != '/' || g->cwd_buf.data[other] != '/')
+          dep_validation_error(&r, "CMD node %u: inconsistent CWD choices", i);
       }
       if (r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS &&
           index.command_group_conflict[i]) {

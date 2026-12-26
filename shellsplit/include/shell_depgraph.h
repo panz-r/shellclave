@@ -1024,6 +1024,11 @@ typedef struct {
    * offset is not an authoritative path unless cwd_known is true. */
   bool cwd_known;
   bool cwd_absolute; /* False when CWD is rooted at a relative initial path */
+  /* If nonzero, cwd_offset and cwd_alternate - 1 name exactly the
+   * represented absolute alternatives. This is a covering set, not a proof
+   * that both routes are feasible. Consumers needing a single path still
+   * require cwd_known. Neither path proves filesystem identity. */
+  uint16_t cwd_alternate;
   /* For opt-in external launches: after successful setup and
    * at successful exec, one-based FILE document index in each numeric
    * auxiliary slot. Includes direct invocations and locally certified
