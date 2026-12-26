@@ -9841,6 +9841,10 @@ static void test_prior_success(void) {
   check_with_limits(
       gate, "exec -c -a allowed 3>>audit 1>&3 3>&- && verify a; deploy",
       &optional_bindings, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate,
+      "command -p command -- exec 3>>audit 1>&3 3>&- && verify a && deploy",
+      &optional_bindings, SG_EFFECT_NO_MATCH, 0, 0);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   st_policy_free(other_owner);
   /* A local predicate can route a verifier, not replace its successful

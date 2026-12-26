@@ -15190,13 +15190,15 @@ static SHELL_NONNULL(1) bool dep_pipeline_supported_setup(
  * Setup failure follows its separate continuation. */
 static SHELL_NONNULL(1) bool dep_persistent_exec_return(
     const shell_dep_cmd_t *cmd) {
+  unsigned i = cmd->effective_command_token;
   return dep_foreground_observation(cmd) && !cmd->status_pipeline &&
-         cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
-         cmd->effective_command_token == 0 && cmd->token_count &&
-         cmd->status_file_redirections && cmd->has_redirections &&
-         cmd->pipeline_time_mode == SHELL_PIPE_TIME_NONE && cmd->tokens[0] &&
+         (cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT ||
+          cmd->effective_command_wrapper == SHELL_DEP_COMMAND_SEARCH) &&
+         i < cmd->token_count && cmd->status_file_redirections &&
+         cmd->has_redirections &&
+         cmd->pipeline_time_mode == SHELL_PIPE_TIME_NONE && cmd->tokens[i] &&
          dep_token_static_equals(
-             &(dep_token_t){cmd->tokens[0], cmd->token_lens[0]}, "exec");
+             &(dep_token_t){cmd->tokens[i], cmd->token_lens[i]}, "exec");
 }
 
 /* Shared by launch descriptor and environment publication. The command
@@ -37282,7 +37284,6 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     bool persistent_local_setup =
         command == 0 && !setup_in_pipeline &&
         (!cwd_isolated || (range->group_kinds & SHELL_GROUP_SUBSHELL)) &&
-        effective_wrapper == SHELL_DEP_COMMAND_DIRECT &&
         dep_literal_descriptor_exec(exec_analysis);
     const bool local_file_bindings =
         file_redirections &&
@@ -47894,10 +47895,20 @@ static SHELL_NONNULL(1, 2) bool dep_validation_builtin_return(
     return false;
   if (dep_persistent_exec_return(cmd)) {
     dep_token_list_t argv;
-    return !cmd->status_file_test_polarity &&
-           cmd->status_builtin_return == SHELL_DEP_RETURN_SUCCESS &&
-           dep_validation_borrow_argv(cmd, cmd->token_count, &argv) &&
-           dep_literal_descriptor_exec(dep_analyze_exec(&argv, i, true));
+    if (cmd->status_file_test_polarity ||
+        cmd->status_builtin_return != SHELL_DEP_RETURN_SUCCESS ||
+        !dep_validation_borrow_argv(cmd, cmd->token_count, &argv))
+      return false;
+    bool persistent = true;
+    if (cmd->effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT) {
+      uint32_t effective = 0;
+      bool dynamic = false;
+      if (!dep_effective_static_builtin(&argv, 0, &effective, &dynamic,
+                                        &persistent, NULL, NULL, NULL) ||
+          effective != i)
+        return false;
+    }
+    return dep_literal_descriptor_exec(dep_analyze_exec(&argv, i, persistent));
   }
   if (dep_builtin_is_test(
           shell_source_static_builtin_kind(target.start, target.len))) {

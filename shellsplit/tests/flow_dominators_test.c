@@ -3471,6 +3471,8 @@ static void persistent_exec_certifies_setup_local_transfers(void) {
       "exec -- 3>>out 1>&3 3>&- && worker",
       "exec -cl -a literal 3<input 0<&3- && worker",
       "exec '-a' '' -- 3>>out 2>&3- && worker",
+      "command exec -- 3>>out 1>&3 3>&- && worker",
+      "command -p command -- exec -c 3<input 0<&3- && worker",
   };
   for (size_t i = 0; i < sizeof scripts / sizeof *scripts; ++i) {
     CHECK(shellsplit_test_dep_graph_parse(scripts[i], strlen(scripts[i]),
@@ -3497,6 +3499,15 @@ static void persistent_exec_certifies_setup_local_transfers(void) {
   CHECK(shellsplit_test_dep_graph_parse(inherited, sizeof inherited - 1u,
                                         "/project", &limits,
                                         &graph) == SHELL_DEP_OK);
+  CHECK(!shell_flow_graph_build(&graph, &flow));
+  /* A builtin wrapper in the chain restores the original descriptors.
+   * It must not be certified as a persistent transfer. */
+  static const char restoring[] =
+      "builtin command exec -- 3>>out 1>&3 && worker";
+  CHECK(shellsplit_test_dep_graph_parse(restoring, sizeof restoring - 1u,
+                                        "/project", &limits,
+                                        &graph) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&graph).valid);
   CHECK(!shell_flow_graph_build(&graph, &flow));
 }
 
