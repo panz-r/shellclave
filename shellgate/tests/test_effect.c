@@ -18567,6 +18567,9 @@ static void test_auxiliary_environment_protected_roots(void) {
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *commands = command_policy("worker_fixture");
   add_command_pattern(commands, "unset -v *");
+  add_command_pattern(commands, "cd *");
+  add_command_pattern(commands, "exec");
+  add_command_pattern(commands, "exit 1");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   st_policy_t *owner = command_policy("worker_fixture");
   sg_effect_rule_t rule = {
@@ -18600,6 +18603,22 @@ static void test_auxiliary_environment_protected_roots(void) {
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60296);
   check_with_limits(gate, "unset -v PRIVATE && worker_fixture 3<public/in",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60296);
+  check_with_limits(
+      gate,
+      "cd /project/left || cd /project/right || exit 1; "
+      "exec 3<cred/in || exit 1; cd /project || exit 1; "
+      "PRIVATE=/project/left/cred:/project/right/cred worker_fixture",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "exec 3<cred/in || exit 1; cd /project || exit 1; "
+                    "PRIVATE=/project/left/cred worker_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "exec 3<cred/in || exit 1; cd /project || exit 1; "
+                    "PRIVATE=/project/cred worker_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   rule.action = SG_EFFECT_DENY_IF;
   rule.first.workspace_root_precedence = true;
   rule.first.environment_precedence = "PRIVATE:DEFAULT_PRIVATE";

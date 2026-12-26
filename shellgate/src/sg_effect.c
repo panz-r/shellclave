@@ -12950,20 +12950,24 @@ static SHELL_NONNULL(2) fact_truth_t
       value, test->cwd, test->clause->relative_environment_root, true, &roots);
   if (member != FACT_YES)
     return member == FACT_NO ? test->no_roots : member;
-  effect_file_key_t scratch;
+  effect_file_key_t scratch[2];
   for (uint32_t slot = 0; slot < SHELL_DEP_LAUNCH_FD_COUNT && member; ++slot) {
     if (test->selected[slot] == FACT_NO)
       continue;
     uint16_t file = test->cmd->launch_files[slot];
-    fact_truth_t one = file == SHELL_DEP_LAUNCH_FILE_UNKNOWN
-                           ? FACT_UNKNOWN
-                           : path_in_environment_root_list(
-                                 retained_document_key(test->graph, file - 1u,
-                                                       test->keys, &scratch),
-                                 &roots, false, 0);
-    if (test->clause->kind == SG_EFFECT_AUX_FD_FILES_OUTSIDE_ENV_PATH_LIST &&
-        one != FACT_UNKNOWN)
-      one = one == FACT_YES ? FACT_NO : FACT_YES;
+    fact_truth_t one = FACT_UNKNOWN;
+    if (file != SHELL_DEP_LAUNCH_FILE_UNKNOWN) {
+      original_file_cover_t cover =
+          original_file_cover(test->graph, file - 1u, test->keys, scratch);
+      unsigned grades = 0;
+      for (unsigned lane = 0; lane < cover.count; ++lane)
+        grades |= 1u << path_in_environment_root_list(cover.file[lane], &roots,
+                                                      false, 0);
+      one = resolve_route_grades(grades);
+      if (test->clause->kind == SG_EFFECT_AUX_FD_FILES_OUTSIDE_ENV_PATH_LIST &&
+          one != FACT_UNKNOWN)
+        one = one == FACT_YES ? FACT_NO : FACT_YES;
+    }
     if (one == FACT_NO && test->selected[slot] == FACT_UNKNOWN)
       one = FACT_UNKNOWN;
     if (one < member)
