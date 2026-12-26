@@ -683,10 +683,15 @@ static bool pipeline_member_pair_action(sg_effect_action_t action) {
          action == SG_EFFECT_REQUIRE_PIPE_MEMBER_PHASE_WITNESS;
 }
 
+static bool pipeline_open_stage_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_PIPE_REDIRECT_STAGE ||
+         kind == SG_EFFECT_PIPE_STAGE_OPEN;
+}
+
 static SHELL_NONNULL(1) bool pipeline_member_selector(
     const sg_effect_clause_t *clause) {
   return passive_pipeline_body_kind(clause->kind) ||
-         clause->kind == SG_EFFECT_PIPE_REDIRECT_STAGE ||
+         pipeline_open_stage_kind(clause->kind) ||
          (clause->kind == SG_EFFECT_COMMAND && clause->owner_policy);
 }
 
@@ -787,7 +792,7 @@ static SHELL_NONNULL(1) uint8_t
   if (output_open_kind(clause->kind))
     return SG_CAPTURE_OUTPUT_OPENS;
   if (!pathname_budget_kind(clause->kind) &&
-      !(clause->kind == SG_EFFECT_PIPE_REDIRECT_STAGE &&
+      !(pipeline_open_stage_kind(clause->kind) &&
         (clause->path || clause->path_open_modes)))
     return 0;
   uint16_t modes =
@@ -904,7 +909,7 @@ scope_path_match(const sg_effect_clause_t *clause) {
           authored_path_effect_kind(clause->kind) ||
           clause->kind == SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE ||
           clause->kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE ||
-          clause->kind == SG_EFFECT_PIPE_REDIRECT_STAGE)
+          pipeline_open_stage_kind(clause->kind))
              ? (sg_effect_path_match_t)clause->file_path_match
              : SG_EFFECT_PATH_EXACT;
 }
@@ -2269,10 +2274,12 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
 }
 
 static bool valid_clause(const sg_effect_clause_t *c) {
-  if (c->kind == SG_EFFECT_PIPE_REDIRECT_STAGE) {
+  if (pipeline_open_stage_kind(c->kind)) {
     sg_effect_path_match_t mode = scope_path_match(c);
-    return !c->owner_policy && !c->peer_policy && !c->operand_model &&
-           !c->cpu_soft_equals_hard && !c->resource_hard_limit &&
+    bool redirect_only = c->kind == SG_EFFECT_PIPE_REDIRECT_STAGE;
+    return (redirect_only ? !c->owner_policy : c->path || c->path_open_modes) &&
+           !c->peer_policy && !c->operand_model && !c->cpu_soft_equals_hard &&
+           !c->resource_hard_limit &&
            !(c->path_open_modes & ~OPEN_BUDGET_MODES) &&
            mode <= SG_EFFECT_PATH_OUTSIDE_TREE &&
            (c->setup_path_at_open_cwd
@@ -2883,11 +2890,10 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   }
   if ((r->pipeline_peer_raw_return || r->pipeline_peer_phases ||
        r->pipeline_trigger_phases || r->pipeline_pair_outcomes ||
-       r->pipeline_peer_order ||
-       r->second.kind == SG_EFFECT_PIPE_REDIRECT_STAGE) &&
+       r->pipeline_peer_order || pipeline_open_stage_kind(r->second.kind)) &&
       !pipeline_member_pair_action(r->action))
     return false;
-  if (r->first.kind == SG_EFFECT_PIPE_REDIRECT_STAGE &&
+  if (pipeline_open_stage_kind(r->first.kind) &&
       !pipeline_member_pair_action(r->action) &&
       !pipeline_completion_action(r->action))
     return false;
@@ -3517,9 +3523,10 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       launch_output_file_kind(r->first.kind) ||
       executable_path_kind(r->first.kind) || argv_property_kind(r->first.kind))
     return r->action == SG_EFFECT_REQUIRE && unary_effect_rule(r);
-  if (r->first.kind == SG_EFFECT_PIPE_REDIRECT_STAGE)
+  if (pipeline_open_stage_kind(r->first.kind))
     return pipeline_completion_action(r->action) && unary_effect_rule(r) &&
-           (!r->pipeline_completion_phase ||
+           (r->first.kind == SG_EFFECT_PIPE_STAGE_OPEN ||
+            !r->pipeline_completion_phase ||
             r->pipeline_completion_phase ==
                 SG_EFFECT_PIPELINE_AFTER_SETUP_SUCCESS ||
             r->pipeline_completion_phase ==
@@ -3982,7 +3989,7 @@ static SHELL_NONNULL(1) uint8_t
 static SHELL_NONNULL(1, 2) bool same_pipeline_selector(
     const sg_effect_clause_t *a, const sg_effect_clause_t *b) {
   return a->kind == b->kind && a->owner_policy == b->owner_policy &&
-         (a->kind != SG_EFFECT_PIPE_REDIRECT_STAGE ||
+         (!pipeline_open_stage_kind(a->kind) ||
           (a->path_open_modes == b->path_open_modes &&
            scope_path_match(a) == scope_path_match(b) &&
            a->setup_path_at_open_cwd == b->setup_path_at_open_cwd &&
@@ -4219,7 +4226,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     }
     plan->launch_captures |= open_budget_captures(&step->rule.first) |
                              background_open_captures(step->rule.action);
-    if (step->rule.second.kind == SG_EFFECT_PIPE_REDIRECT_STAGE)
+    if (pipeline_open_stage_kind(step->rule.second.kind))
       plan->launch_captures |= open_budget_captures(&step->rule.second);
     if (plan->setup_umask || step->rule.metadata_reset_on_output ||
         step->rule.action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED)
@@ -19615,12 +19622,26 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) sg_error_t
   return SG_OK;
 }
 
-static SHELL_NONNULL(1) fact_truth_t
-    pipeline_redirect_subject(const shell_dep_cmd_t *cmd, fact_truth_t scope) {
-  if (cmd->kind != SHELL_COMMAND_SIMPLE || cmd->token_count ||
-      !cmd->has_redirections)
+static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
+    pipeline_open_subject(const shell_dep_node_t *node,
+                          const sg_effect_clause_t *clause, fact_truth_t scope,
+                          command_subject_index_t *subjects,
+                          sg_error_t *error) {
+  const shell_dep_cmd_t *cmd = &node->cmd;
+  if (!cmd->has_redirections || scope == FACT_NO)
     return FACT_NO;
-  return cmd->status_redirect_only || scope == FACT_NO ? scope : FACT_UNKNOWN;
+  if (clause->kind == SG_EFFECT_PIPE_REDIRECT_STAGE) {
+    if (cmd->kind != SHELL_COMMAND_SIMPLE || cmd->token_count)
+      return FACT_NO;
+    return cmd->status_redirect_only ? scope : FACT_UNKNOWN;
+  }
+  if (!clause->owner_policy)
+    return scope;
+  if (cmd->kind != SHELL_COMMAND_SIMPLE || !cmd->token_count)
+    return FACT_NO;
+  fact_truth_t subject =
+      memoized_command_test(subjects, node, clause->owner_policy, error);
+  return subject < scope ? subject : scope;
 }
 
 /* Observe aggregate normal completion of the selected stage's pipeline.
@@ -19635,8 +19656,8 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 10) sg_error_t
                          sg_effect_result_t *best, int *rank,
                          const shell_flow_command_index_t *commands,
                          setup_open_index_t *opens) {
-  bool redirect = step->rule.first.kind == SG_EFFECT_PIPE_REDIRECT_STAGE;
-  bool scoped = redirect && open_budget_captures(&step->rule.first);
+  bool open_stage = pipeline_open_stage_kind(step->rule.first.kind);
+  bool scoped = open_stage && open_budget_captures(&step->rule.first);
   uint8_t scope[SHELL_DEP_MAX_NODES];
   if (scoped) {
     sg_error_t error = pipeline_redirect_scope(graph, &step->rule.first,
@@ -19660,15 +19681,10 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 10) sg_error_t
     if (node->type != SHELL_NODE_CMD ||
         node->cmd.status_pipeline == SHELL_DEP_PIPE_STATUS_NONE)
       continue;
-    fact_truth_t redirect_grade =
-        redirect ? pipeline_redirect_subject(&node->cmd,
-                                             scoped ? scope[i] : FACT_YES)
-                 : FACT_NO;
-    if (redirect ? redirect_grade == FACT_NO
-                 : node->cmd.status_redirect_only ||
-                       (passive ? node->cmd.kind != passive_kind
-                                : node->cmd.kind != SHELL_COMMAND_SIMPLE ||
-                                      !node->cmd.token_count))
+    if (!open_stage && (node->cmd.status_redirect_only ||
+                        (passive ? node->cmd.kind != passive_kind
+                                 : node->cmd.kind != SHELL_COMMAND_SIMPLE ||
+                                       !node->cmd.token_count)))
       continue;
     uint8_t head = status ? status->head[i] : SHELL_FLOW_NO_OWNER;
     uint8_t outcome = head == SHELL_FLOW_NO_OWNER ? SHELL_STATUS_EITHER
@@ -19678,9 +19694,11 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 10) sg_error_t
       continue;
     sg_error_t error = SG_OK;
     fact_truth_t subject =
-        redirect  ? redirect_grade
-        : passive ? FACT_YES
-                  : memoized_command_test(
+        open_stage ? pipeline_open_subject(node, &step->rule.first,
+                                           scoped ? scope[i] : FACT_YES,
+                                           subjects, &error)
+        : passive  ? FACT_YES
+                   : memoized_command_test(
                         subjects, node, step->rule.first.owner_policy, &error);
     if (error != SG_OK)
       return error;
@@ -19706,8 +19724,8 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
     return node->cmd.kind == SHELL_COMMAND_CONDITIONAL ? FACT_YES : FACT_NO;
   if (clause->kind == SG_EFFECT_PIPE_ARITHMETIC_BODY)
     return node->cmd.kind == SHELL_COMMAND_ARITHMETIC ? FACT_YES : FACT_NO;
-  if (clause->kind == SG_EFFECT_PIPE_REDIRECT_STAGE)
-    return pipeline_redirect_subject(&node->cmd, redirect_scope);
+  if (pipeline_open_stage_kind(clause->kind))
+    return pipeline_open_subject(node, clause, redirect_scope, subjects, error);
   return node->cmd.kind == SHELL_COMMAND_SIMPLE && node->cmd.token_count &&
                  !node->cmd.status_redirect_only
              ? memoized_command_test(subjects, node, clause->owner_policy,
@@ -19752,7 +19770,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8, 10) sg_error_t
   const sg_effect_clause_t *roles[2] = {&step->rule.first, &step->rule.second};
   bool scoped[2];
   for (unsigned role = 0; role < 2; ++role) {
-    scoped[role] = roles[role]->kind == SG_EFFECT_PIPE_REDIRECT_STAGE &&
+    scoped[role] = pipeline_open_stage_kind(roles[role]->kind) &&
                    open_budget_captures(roles[role]);
     if (scoped[role]) {
       sg_error_t scope_error =

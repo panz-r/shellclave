@@ -1512,6 +1512,10 @@ typedef enum {
    * setup_path_at_open_cwd anchors a relative selector at the open's CWD.
    * The stage's setup outcome does not prove any individual open outcome. */
   SG_EFFECT_PIPE_REDIRECT_STAGE,
+  /* The same original-open scope on any represented pipeline stage.
+   * Supply a path or a mode mask. Optional owner_policy also requires an
+   * admitted simple invocation; no owner policy admits passive stages. */
+  SG_EFFECT_PIPE_STAGE_OPEN,
 } sg_effect_kind_t;
 
 typedef struct {

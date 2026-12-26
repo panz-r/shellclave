@@ -37213,6 +37213,55 @@ static void test_redirect_stage_conditions_pipeline_normal_result(void) {
   st_policy_free(commands);
 }
 
+static void test_pipeline_policy_admits_owner_and_captured_open_together(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  CHECK(sg_gate_set_reject_mask(
+            gate, SG_REJECT_MASK_DEFAULT &
+                      ~(SHELL_FEAT_CONDITIONALS | SHELL_FEAT_ARITH)) == SG_OK);
+  st_policy_t *worker = command_policy("worker");
+  sg_effect_rule_t rule = {
+      .id = 61235,
+      .action = SG_EFFECT_REQUIRE_PIPE_MEMBER_FAILURE_STATUS,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_PIPE_ARITHMETIC_BODY},
+      .second = {.kind = SG_EFFECT_PIPE_STAGE_OPEN,
+                 .owner_policy = worker,
+                 .path = "/project/receipt",
+                 .path_length = sizeof("/project/receipt") - 1u,
+                 .path_open_modes = 1u << SHELL_DEP_PATH_OPEN_TRUNCATE},
+      .pipeline_peer_phases = SG_EFFECT_PIPE_PEER_RAW_SUCCESS,
+      .pipeline_pair_outcomes = SHELL_STATUS_SUCCESS,
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_output_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "(( 0 )) | worker >receipt", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "(( 0 )) | worker >other", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "(( 0 )) | peer >receipt", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "(( 0 )) | >receipt", &limits, SG_EFFECT_NO_MATCH, 0,
+                    0);
+  rule.action = SG_EFFECT_REQUIRE_PIPELINE_NORMAL_FAILURE;
+  rule.first = rule.second;
+  rule.second = (sg_effect_clause_t){0};
+  rule.pipeline_peer_phases = 0;
+  rule.pipeline_pair_outcomes = 0;
+  rule.pipeline_completion_phase = SG_EFFECT_PIPELINE_AFTER_SETUP_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "worker >receipt | [[ x == x ]]", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "[[ x == x ]] | worker >receipt", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "peer >receipt | [[ x == x ]]", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(worker);
+  st_policy_free(commands);
+}
+
 static void test_pipeline_member_compiled_cohorts(void) {
   st_policy_t *commands;
   sg_gate_t *gate = pipeline_failure_gate(&commands);
@@ -39234,6 +39283,7 @@ int main(void) {
   test_pipeline_pair_resolves_scope_at_redirect_setup();
   test_pipeline_member_requires_peer_witness();
   test_redirect_stage_conditions_pipeline_normal_result();
+  test_pipeline_policy_admits_owner_and_captured_open_together();
   test_pipeline_member_compiled_cohorts();
   test_passive_pipeline_body_policy();
   test_passive_body_normal_completion();
