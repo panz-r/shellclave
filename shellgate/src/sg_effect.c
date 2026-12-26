@@ -3231,9 +3231,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return command_byte_key_kind(r->first.kind) &&
            command_byte_key_kind(r->second.kind) && !r->join &&
            valid_clause(&r->second);
-  if (r->first.kind == SG_EFFECT_COMMAND_KEY &&
-      creator_cleanup_action(r->action))
-    return r->second.kind == SG_EFFECT_COMMAND_KEY && !r->join &&
+  if (creator_cleanup_action(r->action) && command_byte_key_kind(r->first.kind))
+    return command_byte_key_kind(r->second.kind) && !r->join &&
            valid_clause(&r->second);
   if (r->first.kind == SG_EFFECT_COMMAND_HELPER_KEY)
     return r->action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS &&
@@ -20095,7 +20094,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
                                   modeled ? &commands : NULL, &reached,
                                   &setup_opens, &open_attempts, &cleanup_index,
                                   &schedule, &visits, &best, &rank, &subjects);
-      } else if (step->rule.first.kind == SG_EFFECT_COMMAND_KEY ||
+      } else if (command_byte_key_kind(step->rule.first.kind) ||
                  step->rule.first.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
                  route_binding_kind(step->rule.first.kind) ||
                  (modeled && !step->rule.first.path))

@@ -7601,6 +7601,73 @@ static void test_shared_key_route(void) {
   st_policy_free(commands);
 }
 
+static void test_cleanup_of_selected_helper_resource(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  st_policy_t *wrapper = command_policy("submit -- * *");
+  st_policy_t *create = command_policy("reserve *");
+  st_policy_t *clean = command_policy("release *");
+  CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, clean, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t wrapped = {
+      .shape_policy = wrapper,
+      .command = OPERAND_TEXT("submit"),
+      .argument = 2,
+      .helper_key_prefix = OPERAND_TEXT("job="),
+  };
+  const sg_effect_operand_model_t direct = {
+      .shape_policy = clean,
+      .command = OPERAND_TEXT("release"),
+      .argument = 1,
+  };
+  sg_effect_rule_t rule = {
+      .id = 61203,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT,
+      .first = {.kind = SG_EFFECT_COMMAND_HELPER_KEY,
+                .owner_policy = wrapper,
+                .peer_policy = create,
+                .helper_key_argument = 1,
+                .operand_model = &wrapped},
+      .second = {.kind = SG_EFFECT_COMMAND_KEY,
+                 .owner_policy = clean,
+                 .operand_model = &direct},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "submit -- reserve job=A && release A", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "submit -- reserve job=A && release B", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "submit -- reserve job=A || release A", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "submit -- probe job=A; false | true", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_REQUIRE_CLEANUP_AFTER_CREATOR_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "submit -- reserve job=A <input || release A", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "submit -- reserve job=A && release A", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_REQUIRE_CLEANUP_AFTER_CREATOR_RETURN;
+  rule.second = rule.first;
+  rule.second.peer_policy = clean;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "submit -- reserve job=A; submit -- release job=A",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "submit -- reserve job=A; submit -- inspect job=A",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.cleanup_requires_success = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "submit -- reserve job=A; submit -- release job=A",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.cleanup_exits = SG_EFFECT_CLEANUP_EXIT_SUCCESS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "submit -- reserve job=A; submit -- release job=A",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(clean);
+  st_policy_free(create);
+  st_policy_free(wrapper);
+}
+
 static void test_declared_key_cleanup(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -37919,6 +37986,7 @@ int main(void) {
   test_shared_key_route();
   test_shared_route_keys_from_admitted_helpers();
   test_declared_key_cleanup();
+  test_cleanup_of_selected_helper_resource();
   test_cleanup_after_single_reverse_query();
   test_declared_fresh_key();
   test_declared_key_budget();

@@ -2088,13 +2088,14 @@ typedef enum {
    * unmodeled candidate, or an unresolved selected key in a multi-path scope
    * is UNKNOWN.
    * Unresolved cleanup operands cannot discharge known keys. Alternatively both
-   * clauses are COMMAND_KEY, with no join. Every modeled exit route after raw
-   * creation success must pass a later cleanup invocation of the same declared
-   * byte key. Unresolved cleanup operands cannot discharge a known obligation.
-   * Keys are not normalized as paths; this does not prove resource existence or
-   * cleanup success.
-   * With JOIN_FILE, a cleanup command can name its key by a common final
-   * stdin/output file-in-tree binding instead of a declared argv operand.
+   * clauses are COMMAND_KEY or COMMAND_HELPER_KEY, including a mix and
+   * without a join. Every modeled exit route after raw creation success
+   * must pass a later cleanup invocation of the same declared byte key.
+   * For a helper key, creation and cleanup phases belong to the wrapper.
+   * Unresolved cleanup operands cannot discharge a known obligation. Keys are
+   * not normalized as paths; this does not prove resource existence or cleanup
+   * success. With JOIN_FILE, a cleanup command can name its key by a common
+   * final stdin/output file-in-tree binding instead of a declared argv operand.
    * For cleanup after successful creation, the creator may also name its
    * key by a final binding, distinct from its original pathname opens.
    * For captured opens, a path-free COMMAND_FILE_TAIL cleanup can discharge
