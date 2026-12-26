@@ -2273,8 +2273,19 @@ static inline SHELL_NONNULL(1, 2) flow_resource_bounds_t
           before.soft, (shell_flow_soft_limit_range_t){floor, UINT32_MAX});
     }
     const shell_flow_soft_limit_range_t unknown = {1, UINT32_MAX};
-    if (effect.writes_hard)
-      return flow_resource_ranges(unknown, unknown);
+    if (effect.writes_hard) {
+      if (resource != SHELL_FLOW_SOFT_LIMIT_CPU)
+        return flow_resource_ranges(unknown, unknown);
+      /* Each committed joint request writes the same amount to both
+       * endpoints. Failure may leave the incoming (possibly unequal)
+       * pair, so keep its comparison as well as equality. */
+      uint32_t upper = extreme ? extreme : UINT32_MAX;
+      const shell_flow_soft_limit_range_t possible_write = {1, upper};
+      return (flow_resource_bounds_t){
+          flow_limit_join(before.soft, possible_write),
+          flow_limit_join(before.hard, possible_write),
+          before.relation | SHELL_FLOW_RESOURCE_AT_HARD};
+    }
     uint32_t ceiling = before.hard.upper;
     if (extreme && extreme < ceiling)
       ceiling = extreme > before.soft.upper ? extreme : before.soft.upper;

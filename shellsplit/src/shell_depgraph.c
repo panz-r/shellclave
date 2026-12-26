@@ -13861,9 +13861,8 @@ static SHELL_NONNULL(1) shell_dep_soft_limit_transfer_t
       .may_write_on_failure = plan.may_write_on_failure,
       .opaque_prefix_on_failure = plan.settings > 1u && !plan.repeated_exact,
   };
-  if (resource == SHELL_FLOW_SOFT_LIMIT_CPU && plan.settings > 1u &&
-      (soft || hard)) {
-    uint32_t extreme = soft ? plan.maximum_amount : plan.minimum_amount;
+  if (resource == SHELL_FLOW_SOFT_LIMIT_CPU && plan.settings > 1u) {
+    uint32_t extreme = hard ? plan.minimum_amount : plan.maximum_amount;
     if (extreme < UINT16_MAX)
       result.cpu_queue_extreme = extreme + 1u;
   }
