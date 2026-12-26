@@ -22605,6 +22605,19 @@ static void test_cleanup_covers_each_member_of_declared_batch_creation(void) {
   CHECK(sg_gate_set_effect_rules(gate, paired, 2) == SG_OK);
   check(gate, "create_fixture a b || cleanup_fixture a b", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 60192);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "cd /project/left || cd /project/right || exit 1; "
+        "create_fixture a b || { cleanup_fixture /project/left/a "
+        "/project/left/b; "
+        "cleanup_fixture /project/right/a /project/right/b; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "cd /project/left || cd /project/right || exit 1; "
+        "create_fixture a b || { cleanup_fixture /project/left/a "
+        "/project/left/b; "
+        "cleanup_fixture /project/right/a; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(creator);

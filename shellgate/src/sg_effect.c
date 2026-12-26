@@ -21213,16 +21213,21 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
     shell_dep_doc_t doc;
     fact_truth_t field;
     while ((field = path_tail_next(&tail, &node->cmd, &doc)) != FACT_NO) {
-      uint8_t label =
-          field == FACT_YES
-              ? classified_file_target(graph, &doc, &keys, true, true)
-              : ROUTE_KEY_UNRESOLVED;
-      if (label == ROUTE_KEY_UNRESOLVED || used == SHELL_DEP_MAX_NODES) {
+      uint16_t labels =
+          field != FACT_YES ? UINT16_MAX
+          : node->cmd.cwd_alternate
+              ? operand_file_route_labels(graph, &doc, node->cmd.cwd_alternate,
+                                          &keys, true)
+              : classified_file_target(graph, &doc, &keys, true, true);
+      uint8_t count = labels >> 8 ? 2 : labels ? 1 : 0;
+      if (labels == UINT16_MAX || labels == ROUTE_KEY_UNRESOLVED ||
+          count > SHELL_DEP_MAX_NODES - used) {
         *owner_out = owner;
         return SG_OK;
       }
-      source_labels[used++] = label;
-      ++counts[owner];
+      counts[owner] += count;
+      for (; labels; labels >>= 8)
+        source_labels[used++] = (uint8_t)labels;
     }
   }
   if (!used)
