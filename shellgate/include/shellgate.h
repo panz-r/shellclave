@@ -2939,6 +2939,10 @@ typedef struct {
    * SG_EFFECT_PIPE_PEER_* outcomes. Zero keeps the legacy selection.
    * An explicit mask cannot be combined with pipeline_peer_raw_return. */
   uint8_t pipeline_peer_phases;
+  /* Pipeline member pair actions only: require a common completion with
+   * one of these SHELL_STATUS_* outcomes. Zero includes both. This tests
+   * the aggregate after pipeline negation, not later list recovery. */
+  uint8_t pipeline_pair_outcomes;
   /* For metadata prerequisites of declared file operands/tails, input
    * opens or final launch pathnames: also invalidate either observed pathname
    * on represented shell output opens or file routes. Opens count before

@@ -2865,10 +2865,12 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   } else if (pairs.data) {
     return false;
   }
-  if ((r->pipeline_peer_raw_return || r->pipeline_peer_phases) &&
+  if ((r->pipeline_peer_raw_return || r->pipeline_peer_phases ||
+       r->pipeline_pair_outcomes) &&
       !pipeline_member_pair_action(r->action))
     return false;
   if ((r->pipeline_peer_phases & ~SG_EFFECT_PIPE_PEER_ALL) ||
+      (r->pipeline_pair_outcomes & ~SHELL_STATUS_EITHER) ||
       (r->pipeline_peer_phases && r->pipeline_peer_raw_return))
     return false;
   if (r->pipeline_completion_phase &&
@@ -3925,6 +3927,12 @@ static SHELL_NONNULL(1) uint8_t
                                             : 0);
 }
 
+static SHELL_NONNULL(1) uint8_t
+    pipeline_pair_outcomes(const sg_effect_rule_t *r) {
+  return r->pipeline_pair_outcomes ? r->pipeline_pair_outcomes
+                                   : SHELL_STATUS_EITHER;
+}
+
 static SHELL_NONNULL(1,
                      2) bool same_pipeline_run(const sg_effect_step_t *head,
                                                const sg_effect_step_t *next) {
@@ -3941,7 +3949,10 @@ static SHELL_NONNULL(1,
          next->rule.second.owner_policy == head->rule.second.owner_policy &&
          next->rule.pipeline_completion_phase ==
              head->rule.pipeline_completion_phase &&
-         pipeline_peer_phases(&next->rule) == pipeline_peer_phases(&head->rule);
+         pipeline_peer_phases(&next->rule) ==
+             pipeline_peer_phases(&head->rule) &&
+         pipeline_pair_outcomes(&next->rule) ==
+             pipeline_pair_outcomes(&head->rule);
 }
 
 _Static_assert(SG_EFFECT_MAX_RULES <= UINT16_MAX, "pipeline run count");
@@ -19595,6 +19606,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8) sg_error_t
                               int *rank) {
   bool proof_only = step->pipeline_query & SG_PIPE_PROVED;
   uint8_t phases = pipeline_peer_phases(&step->rule);
+  uint8_t outcomes = pipeline_pair_outcomes(&step->rule);
   bool setup = step->rule.pipeline_completion_phase ==
                SG_EFFECT_PIPELINE_AFTER_SETUP_FAILURE;
   pipeline_member_witness_t run, unresolved;
@@ -19626,6 +19638,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8) sg_error_t
                      : setup && !node->cmd.has_redirections
                          ? 0
                          : SHELL_STATUS_EITHER;
+    failed &= outcomes;
     if (failed && suffix->possible[failed] != SHELL_FLOW_NO_OWNER) {
       fact_truth_t first =
           pipeline_member_subject(node, &step->rule.first, subjects, &error);
