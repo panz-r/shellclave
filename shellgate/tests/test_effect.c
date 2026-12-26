@@ -11539,6 +11539,55 @@ static void test_admitted_helper_scopes_wrapper_resource_limit(void) {
   st_policy_free(owner);
 }
 
+static void test_helper_descriptor_scopes_wrapper_launch_state(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("delegate_fixture -- * *");
+  st_policy_t *helper = command_policy("publish_fixture *");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("delegate_fixture"),
+      .argument = 1,
+      .helper_window_marker = OPERAND_TEXT("--"),
+  };
+  sg_effect_rule_t rule = {
+      .id = 62593,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .join = SG_EFFECT_JOIN_OWNER,
+      .first = {.kind = SG_EFFECT_COMMAND_CPU_SOFT_LIMIT,
+                .owner_policy = owner,
+                .maximum_cpu_seconds = 7},
+      .second = {.kind = SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_IS_FILE,
+                 .owner_policy = owner,
+                 .peer_policy = helper,
+                 .operand_model = &model,
+                 .helper_path_argument = 1,
+                 .helper_binding_descriptor = 2},
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_output_opens = limits.capture_launch_output_files = true;
+  limits.capture_input_opens = limits.capture_launch_fds = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "ulimit -St 7 && delegate_fixture -- publish_fixture "
+                    "/project/log 2>log",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "ulimit -St 8 && delegate_fixture -- publish_fixture "
+                    "/project/log 2>log",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "ulimit -St 8 && delegate_fixture -- publish_fixture "
+                    "/project/log 2>other",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(helper);
+  st_policy_free(owner);
+}
+
 static void test_inherited_cpu_soft_limit(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -44772,6 +44821,7 @@ int main(void) {
   test_umask_allowed_permission_bits();
   test_inherited_cpu_soft_limit();
   test_admitted_helper_scopes_wrapper_resource_limit();
+  test_helper_descriptor_scopes_wrapper_launch_state();
   test_inherited_memlock_soft_limit();
   test_inherited_descriptor_soft_limit();
   test_inherited_process_soft_limit();

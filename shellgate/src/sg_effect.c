@@ -3111,9 +3111,14 @@ static SHELL_NONNULL(1) bool helper_environment_scope_rule(
           rule->first.kind == SG_EFFECT_COMMAND_AUX_FILE_IS_ENV_PATH);
 }
 
+static bool helper_launch_subject_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
+         helper_wrapper_file_operand_kind(kind);
+}
+
 static SHELL_NONNULL(1) bool helper_launch_limit_scope_rule(
     const sg_effect_rule_t *rule) {
-  return rule->second.kind == SG_EFFECT_COMMAND_ARGV_TAIL &&
+  return helper_launch_subject_kind(rule->second.kind) &&
          soft_limit_kind(rule->first.kind);
 }
 
@@ -11938,7 +11943,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
     fact_truth_t scope = FACT_YES;
     if (helper_limit_scope) {
       scope =
-          memoized_declared_helper_scope(form_memo, &step->rule.second, node,
+          memoized_helper_launch_subject(form_memo, &step->rule.second, node,
                                          owner, &storage, &error, subjects);
       if (error != SG_OK)
         return error;
