@@ -2817,6 +2817,8 @@ typedef enum {
    * prove independence only when no in-scope candidate collides. Known
    * local nonfile alternatives do not contribute a lexical path; inherited
    * or unresolved bindings are not such exclusions.
+   * A helper-backed standard descriptor can select either role by the
+   * matching admitted helper pathname, fd 0 for reads or 1–2 for writes.
    * A possible overlap need not occur. A supported standalone
    * asynchronous launch may also select an auxiliary binding, with explicit
    * read or write modes appropriate to the declared role. Mixed selectors work

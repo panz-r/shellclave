@@ -2994,6 +2994,12 @@ static bool background_captured_role_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_ARGV_TAIL;
 }
 
+static SHELL_NONNULL(1) bool background_helper_stdio_role(
+    const sg_effect_clause_t *clause, bool read) {
+  return clause->kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_IS_FILE &&
+         (clause->helper_binding_descriptor == 0) == read;
+}
+
 static bool background_output_action(sg_effect_action_t action) {
   return action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_OUTPUTS ||
          action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_OUTPUTS_CAPTURED ||
@@ -3658,6 +3664,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       r->first.kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE ||
       background_helper_tail_role(&r->first) ||
       launch_output_binding_kind(r->first.kind) ||
+      background_helper_stdio_role(&r->first, false) ||
       auxiliary_access_role(&r->first, false);
   bool declared_reader =
       (r->second.kind == SG_EFFECT_COMMAND_HELPER_KEY && !r->second.path &&
@@ -3667,6 +3674,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       r->second.kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE ||
       background_helper_tail_role(&r->second) ||
       launch_input_binding_kind(r->second.kind) ||
+      background_helper_stdio_role(&r->second, true) ||
       auxiliary_access_role(&r->second, true);
   if (r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS)
     return declared_writer && declared_reader &&
@@ -17862,6 +17870,24 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 9, 10) fact_truth_t
   if (selector->kind == SG_EFFECT_COMMAND_HELPER_KEY)
     return background_helper_key(graph, selector, owner, subjects, visits, read,
                                  paths, memo, unresolved, error);
+  sg_effect_clause_t bound;
+  if (selector->kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_IS_FILE) {
+    operand_storage_t operands;
+    fact_truth_t subject =
+        selected_wrapper_subject(node, selector, &operands, subjects, error);
+    *unresolved = subject == FACT_UNKNOWN;
+    if (subject != FACT_YES || *error != SG_OK)
+      return subject;
+    /* The helper request selects the binding. Join the original captured
+     * lexical identity, not a second file inferred from the helper argv. */
+    bound = (sg_effect_clause_t){
+        .kind = read ? SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE
+                     : SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE,
+        .owner_policy = selector->owner_policy,
+        .output_descriptor = selector->helper_binding_descriptor,
+    };
+    selector = &bound;
+  }
   uint16_t choices = read && launch_input_binding_kind(selector->kind)
                          ? whole_launch_stdin_pair(&node->cmd)
                      : !read && launch_output_binding_kind(selector->kind)

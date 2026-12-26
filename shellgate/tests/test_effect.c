@@ -27840,6 +27840,45 @@ static void test_background_helper_path_batches(void) {
                     "submit -- save_fixture --files output >old >new & "
                     "submit -- \"$name\" --files input <old <newer &",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_effect_operand_model_t file_model = capture_model;
+  file_model.helper_window_marker =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("--");
+  file_model.helper_path_prefix =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("--file=");
+  rule.action = SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS;
+  rule.first = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_IS_FILE,
+      .owner_policy = wrapper,
+      .peer_policy = writer,
+      .operand_model = &file_model,
+      .helper_path_argument = 2,
+      .helper_binding_descriptor = 2,
+      .helper_binding_output_modes = SHELL_DEP_LAUNCH_WRITE_APPEND,
+  };
+  rule.second = rule.first;
+  rule.second.peer_policy = reader;
+  rule.second.helper_binding_descriptor = 0;
+  rule.second.helper_binding_output_modes = 0;
+  limits.capture_launch_stdin = limits.capture_launch_output_files = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "submit -- save_fixture mode --file=/project/a 2>>a & "
+                    "submit -- load_fixture mode --file=/project/a <a &",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "submit -- save_fixture mode --file=/project/a 2>>a & "
+                    "submit -- load_fixture mode --file=/project/a <a <b &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "submit -- save_fixture mode --file=/project/a 2>a & "
+                    "submit -- load_fixture mode --file=/project/a <a &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "submit -- save_fixture mode --file=/project/a 2>>a & "
+                    "submit -- load_fixture mode --file=/project/b <b &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.second.helper_binding_descriptor = 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_effect_rule_t budget = restricted;
   budget.id = 60453;
   budget.action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
