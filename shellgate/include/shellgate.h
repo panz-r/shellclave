@@ -3260,8 +3260,8 @@ typedef struct {
    * trigger this form. No claim of actual concurrency is made. */
   bool background_conflict_proof_only;
   /* Background disjointness rules only. Exclude a conflict when the
-   * supported parent continuation proves no route with two possibly
-   * selected asynchronous launches (at least one writer). Unsupported
+   * supported parent continuation excludes a pair of selected owners
+   * (at least one writer) on every modeled route. Unsupported
    * graphs keep represented-scope comparisons.
    * Neither conclusion establishes runtime job lifetime. */
   bool background_use_parent_routes;

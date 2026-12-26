@@ -17538,21 +17538,143 @@ static SHELL_NONNULL(1,
 }
 
 typedef struct {
+  shell_flow_graph_t graph;
+  shell_flow_reverse_t reverse;
+  shell_flow_point_set_t reached, owner_forward, owner_reverse;
+  uint16_t launch_point[SHELL_DEP_MAX_NODES];
+  uint8_t forward_owner;
+  const st_policy_t *writer, *reader;
+  bool checked, available, all_excluded, role_checked, role_excluded;
+  bool reverse_indexed, owner_reverse_ready;
+} background_parent_cache_t;
+
+#ifdef SHELLGATE_TEST_ALLOCATOR
+#include "test_sg_failures.h"
+
+static _Thread_local uint32_t test_background_parent_pair_budget;
+
+void sg_test_set_background_parent_pair_budget(unsigned budget) {
+  test_background_parent_pair_budget = budget;
+}
+#endif
+
+/* A caller compares many keys of the same launch against preceding
+ * owners. Keep both directions rooted at that launch, without bouncing
+ * the cached forward owner back and forth. Build incoming adjacency
+ * only when a forward miss first needs the other direction. */
+static SHELL_NONNULL(1, 4) fact_truth_t
+    background_parent_pair(background_parent_cache_t *cache, uint8_t a,
+                           uint8_t b, uint32_t *visits) {
+  uint16_t first = cache->launch_point[a], second = cache->launch_point[b];
+  if (first == SHELL_FLOW_NO_POINT || second == SHELL_FLOW_NO_POINT)
+    return FACT_UNKNOWN;
+  if (!shell_flow_point_contains(&cache->reached, first) ||
+      !shell_flow_point_contains(&cache->reached, second))
+    return FACT_NO;
+  unsigned points = cache->graph.point_count;
+  uint32_t limit = SG_EFFECT_MAX_VISITS;
+#ifdef SHELLGATE_TEST_ALLOCATOR
+  if (test_background_parent_pair_budget &&
+      test_background_parent_pair_budget < limit)
+    limit = test_background_parent_pair_budget;
+#endif
+  if (cache->forward_owner != a) {
+    if (*visits >= limit || points > limit - *visits)
+      return FACT_UNKNOWN;
+    *visits += points;
+    shell_flow_forward_index(&cache->graph, first, &cache->owner_forward);
+    cache->forward_owner = a;
+    cache->owner_reverse_ready = false;
+  }
+  if (shell_flow_point_contains(&cache->owner_forward, second))
+    return FACT_YES;
+  if (!cache->owner_reverse_ready) {
+    unsigned cost = points * (cache->reverse_indexed ? 1u : 2u);
+    if (*visits >= limit || cost > limit - *visits)
+      return FACT_UNKNOWN;
+    *visits += cost;
+    if (!cache->reverse_indexed) {
+      shell_flow_reverse_build(&cache->graph, &cache->reverse);
+      cache->reverse_indexed = true;
+    }
+    shell_flow_reverse_index(&cache->graph, &cache->reverse, &first, 1,
+                             &cache->owner_reverse);
+    cache->owner_reverse_ready = true;
+  }
+  return shell_flow_point_contains(&cache->owner_reverse, second) ? FACT_YES
+                                                                  : FACT_NO;
+}
+
+typedef struct {
   const sg_effect_clause_t *selector;
   const sg_effect_clause_t *reader;
   fact_truth_t conflict;
   uint32_t first, second;
   uint8_t captures;
+  bool uses_parent;
 } background_output_memo_t;
+
+enum { BACKGROUND_KEY_WITNESSES = 4 };
+typedef struct {
+  uint8_t owner[BACKGROUND_KEY_WITNESSES];
+  uint8_t count, certain;
+} background_key_witnesses_t;
 
 typedef struct {
   route_keys_t keys;
   uint8_t possible_owner[SHELL_DEP_MAX_NODES];
   uint8_t certain_owner[SHELL_DEP_MAX_NODES];
+  background_parent_cache_t *parent;
+  uint32_t *visits;
+  /* Retain distinct lexical owner witnesses only for the parent-route
+   * comparison. A bounded overflow is possible, never an exclusion. */
+  background_key_witnesses_t witnesses[SHELL_DEP_MAX_NODES];
 } background_paths_t;
 
 static SHELL_NONNULL(1) void background_open_unproved(
     background_output_memo_t *memo, uint32_t owner, uint32_t other);
+
+static SHELL_NONNULL(4, 5) fact_truth_t
+    background_record_parent_key(uint8_t label, uint8_t owner, bool read,
+                                 background_paths_t *paths,
+                                 background_output_memo_t *memo, bool certain,
+                                 bool new_label) {
+  background_key_witnesses_t *key = &paths->witnesses[label - 1u];
+  if (new_label)
+    *key = (background_key_witnesses_t){0};
+  uint8_t same = UINT8_MAX;
+  for (uint8_t j = 0; j < key->count; ++j) {
+    uint8_t other = key->owner[j];
+    if (other == owner) {
+      same = j;
+      continue;
+    }
+    fact_truth_t pair =
+        background_parent_pair(paths->parent, owner, other, paths->visits);
+    if (pair == FACT_NO)
+      continue;
+    if (pair == FACT_YES && certain && (key->certain & (1u << j))) {
+      memo->first = other;
+      memo->second = owner;
+      memo->conflict = FACT_YES;
+      return FACT_YES;
+    }
+    background_open_unproved(memo, owner, other);
+  }
+  if (!read) {
+    if (same == UINT8_MAX) {
+      if (key->count == BACKGROUND_KEY_WITNESSES) {
+        background_open_unproved(memo, owner, key->owner[0]);
+        return FACT_UNKNOWN;
+      }
+      same = key->count++;
+      key->owner[same] = owner;
+    }
+    if (certain)
+      key->certain |= (uint8_t)(1u << same);
+  }
+  return FACT_NO;
+}
 
 /* Writers populate the arena first. A read can look up its key without
  * inserting or retaining readers. A finite alternative names a known
@@ -17572,6 +17694,9 @@ static SHELL_NONNULL(5, 6) fact_truth_t
            : route_key_label(&paths->keys, view.path, (uint16_t)view.length);
   if (!label)
     return read ? FACT_NO : FACT_UNKNOWN;
+  if (paths->parent)
+    return background_record_parent_key(label, (uint8_t)owner, read, paths,
+                                        memo, certain, label > before);
   if (label > before) {
     paths->possible_owner[label - 1u] = (uint8_t)owner;
     paths->certain_owner[label - 1u] =
@@ -18384,13 +18509,6 @@ static bool background_simple_invocation(const shell_dep_node_t *node) {
          node->cmd.kind == SHELL_COMMAND_SIMPLE && node->cmd.token_count;
 }
 
-typedef struct {
-  shell_flow_graph_t graph;
-  shell_flow_point_set_t reached;
-  const st_policy_t *writer, *reader;
-  bool checked, available, all_excluded, role_checked, role_excluded;
-} background_parent_cache_t;
-
 /* The parent-only graph contains no child status or effects. Keep one
  * graph and one last role result across opted-in background rules. A
  * positive or unknown command admission stays possible; an exact policy
@@ -18423,6 +18541,13 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t background_check_launch_pair(
     *visits += cache->graph.point_count;
     shell_flow_forward_index(&cache->graph, SHELL_FLOW_ENTRY_ID,
                              &cache->reached);
+    for (uint32_t i = 0; i < graph->node_count; ++i)
+      cache->launch_point[i] = SHELL_FLOW_NO_POINT;
+    for (uint16_t i = 0; i < cache->graph.point_count; ++i)
+      if (cache->graph.points[i].kind == SHELL_FLOW_ASYNC_LAUNCH)
+        cache->launch_point[cache->graph.points[i].owner] = i;
+    cache->forward_owner = SHELL_FLOW_NO_OWNER;
+    cache->reverse_indexed = cache->owner_reverse_ready = false;
     cache->all_excluded =
         !shell_flow_parent_may_launch_pair(&cache->graph, &cache->reached);
   }
@@ -18537,13 +18662,16 @@ static SHELL_NONNULL(1, 2, 5, 6, 7) sg_error_t background_output_conflict(
     const shell_dep_graph_t *graph, const sg_effect_clause_t *selector,
     const sg_effect_clause_t *reader, uint8_t captures,
     command_subject_index_t *subjects, uint32_t *visits,
-    background_output_memo_t *memo) {
+    background_output_memo_t *memo, background_parent_cache_t *parent) {
   if (memo->selector && memo->captures == captures &&
+      memo->uses_parent == (parent != NULL) &&
       equal_route_selector(memo->selector, selector) &&
       (memo->reader == reader ||
        (memo->reader && reader && equal_route_selector(memo->reader, reader))))
     return SG_OK;
   background_paths_t paths;
+  paths.parent = parent;
+  paths.visits = visits;
   route_keys_init(&paths.keys);
   bool project_captured_writes = reader && (captures & SG_CAPTURE_OUTPUT_OPENS);
   background_writers_t projected = {UINT32_MAX, UINT32_MAX, UINT32_MAX,
@@ -18552,8 +18680,10 @@ static SHELL_NONNULL(1, 2, 5, 6, 7) sg_error_t background_output_conflict(
   uint32_t first_owner = UINT32_MAX, second_owner = UINT32_MAX;
   uint32_t first_unknown = UINT32_MAX, second_unknown = UINT32_MAX;
   shell_flow_owner_set_t selected = {0};
-  *memo = (background_output_memo_t){
-      .selector = selector, .reader = reader, .captures = captures};
+  *memo = (background_output_memo_t){.selector = selector,
+                                     .reader = reader,
+                                     .captures = captures,
+                                     .uses_parent = parent != NULL};
   sg_error_t error = SG_OK;
   operand_storage_t storage;
   for (uint32_t owner = 0; owner < graph->node_count; ++owner) {
@@ -24392,9 +24522,12 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
         if (excluded)
           continue;
       }
-      error =
-          background_output_conflict(graph, &step->rule.first, reader, captures,
-                                     &subjects, &visits, &background_outputs);
+      error = background_output_conflict(
+          graph, &step->rule.first, reader, captures, &subjects, &visits,
+          &background_outputs,
+          step->rule.background_use_parent_routes && background_parent.available
+              ? &background_parent
+              : NULL);
       if (error != SG_OK)
         return error;
       if (step->rule.background_conflict_proof_only &&

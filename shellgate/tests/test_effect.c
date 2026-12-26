@@ -28223,6 +28223,32 @@ static void test_disjoint_background_output_sets(void) {
         "if probe; then assemble_fixture -- a & "
         "else assemble_fixture -- a & fi; other_fixture &",
         SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "if probe; then assemble_fixture -- a & "
+        "else assemble_fixture -- a & fi; assemble_fixture -- b &",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "if probe; then assemble_fixture -- a & "
+        "else assemble_fixture -- a & assemble_fixture -- a & fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "if probe; then assemble_fixture -- a & "
+        "elif probe; then assemble_fixture -- a & "
+        "elif probe; then assemble_fixture -- a & "
+        "elif probe; then assemble_fixture -- a & "
+        "else assemble_fixture -- a & fi; assemble_fixture -- b &",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_test_set_background_parent_pair_budget(1);
+  check(gate, "assemble_fixture -- a & assemble_fixture -- a &",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.background_conflict_proof_only = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "assemble_fixture -- a & assemble_fixture -- a &",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  sg_test_set_background_parent_pair_budget(0);
+  check(gate, "assemble_fixture -- a & assemble_fixture -- a &",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.background_conflict_proof_only = false;
   rule.background_use_parent_routes = false;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "assemble_fixture -- & assemble_fixture -- c &",
@@ -29852,6 +29878,10 @@ static void test_background_parent_writer_reader_roles(void) {
   check(gate, "emit_fixture a & read_fixture a &", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, rule.id);
   check(gate, "read_fixture a & read_fixture a &", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "if probe; then emit_fixture a & else read_fixture a & fi; "
+        "read_fixture b &",
+        SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(writer);
