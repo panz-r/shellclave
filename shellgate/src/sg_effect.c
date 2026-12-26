@@ -17266,20 +17266,24 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 10, 11) fact_truth_t
     return selected;
   bool any = false;
   for (; choices; choices >>= 8) {
-    if (*visits == SG_EFFECT_MAX_VISITS) {
+    effect_file_key_t scratch[2];
+    original_file_cover_t cover = original_file_cover(
+        graph, (uint8_t)choices - 1u, subjects->document_keys, scratch);
+    if (*visits > SG_EFFECT_MAX_VISITS - cover.count) {
       *error = SG_ERR_TRUNC;
       return FACT_UNKNOWN;
     }
-    ++*visits;
-    effect_file_key_t scratch;
-    document_key_view_t view = retained_document_key(
-        graph, (uint8_t)choices - 1u, subjects->document_keys, &scratch);
-    fact_truth_t scope = bound_route_scope(graph, &node->cmd, selector, &view);
-    if (scope == FACT_NO)
-      continue;
-    any = true;
-    *unresolved |= background_record_graded_key(view, owner, read, false, paths,
-                                                memo) == FACT_UNKNOWN;
+    *visits += cover.count;
+    for (unsigned lane = 0; lane < cover.count; ++lane) {
+      document_key_view_t view = cover.file[lane];
+      fact_truth_t scope =
+          bound_route_scope(graph, &node->cmd, selector, &view);
+      if (scope == FACT_NO)
+        continue;
+      any = true;
+      *unresolved |= background_record_graded_key(view, owner, read, false,
+                                                  paths, memo) == FACT_UNKNOWN;
+    }
   }
   return any ? selected : FACT_NO;
 }
@@ -17379,7 +17383,10 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 9, 10) fact_truth_t
                          ? whole_launch_output_pair(
                                &node->cmd, selector->output_descriptor - 1u)
                          : 0;
-  if (choices != UINT16_MAX && choices >> 8)
+  /* One retained descriptor can still carry multiple lexical requests
+   * from its original opening CWD. Do not rebase it at this launch. */
+  if (choices && choices != UINT16_MAX &&
+      ((choices >> 8) || graph->nodes[(uint8_t)choices - 1u].doc.cwd_alternate))
     return background_binding_choices(graph, selector, owner, subjects, visits,
                                       paths, memo, choices, read, unresolved,
                                       error);
