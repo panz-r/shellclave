@@ -3286,7 +3286,8 @@ static void launch_stdin_basic(void) {
         SHELL_DEP_LAUNCH_STDIN_PIPE);
   CHECK(launch_stdin("probe | ( worker ) <input", true) == 0);
   CHECK(launch_stdin("( worker ) <input &", true) == 0);
-  CHECK(launch_stdin("( exec 3<input; worker )", true) == 0);
+  CHECK(launch_stdin("( exec 3<input; worker )", true) ==
+        SHELL_DEP_LAUNCH_STDIN_INHERITED);
   CHECK(launch_stdin("( exit 0; worker <input )", true) == 0);
   CHECK(launch_stdin("worker", false) == 0);
   CHECK(launch_stdin("worker <input", false) == 0);
@@ -3488,6 +3489,38 @@ static void persistent_exec_certifies_setup_local_transfers(void) {
                                         "/project", &limits,
                                         &graph) == SHELL_DEP_OK);
   CHECK(!shell_flow_graph_build(&graph, &flow));
+}
+
+static void persistent_exec_is_scoped_to_its_subshell(void) {
+  static shell_dep_graph_t graph;
+  static shell_flow_graph_t flow;
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_stdin = true;
+  limits.capture_launch_output_files = true;
+  static const char source[] = "(exec 3<input 0<&3- 2>&- && inner); outer";
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        &limits, &graph) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  CHECK(shell_flow_graph_build(&graph, &flow));
+  unsigned covered = 0;
+  for (uint16_t pos = 0; pos < flow.point_count; ++pos) {
+    const shell_flow_point_t *point = &flow.points[pos];
+    if (point->kind != SHELL_FLOW_INVOKE)
+      continue;
+    const shell_dep_cmd_t *owner = &graph.nodes[point->owner].cmd;
+    if (owner->token_lens[0] != 5)
+      continue;
+    if (!memcmp(owner->tokens[0], "inner", 5)) {
+      CHECK(owner->launch_stdin_routes == SHELL_DEP_LAUNCH_STDIN_FILE);
+      CHECK(owner->launch_output_modes[1] == SHELL_DEP_LAUNCH_WRITE_CLOSED);
+      covered |= 1u;
+    } else if (!memcmp(owner->tokens[0], "outer", 5)) {
+      CHECK(owner->launch_stdin_routes == SHELL_DEP_LAUNCH_STDIN_INHERITED);
+      CHECK(owner->launch_output_modes[1] == SHELL_DEP_LAUNCH_WRITE_INHERITED);
+      covered |= 2u;
+    }
+  }
+  CHECK(covered == 3u);
 }
 
 static void script_flows(void) {
@@ -14806,6 +14839,7 @@ int main(void) {
   launch_mixed_file_subsets();
   mixed_retained_bindings_are_not_control_points();
   persistent_exec_certifies_setup_local_transfers();
+  persistent_exec_is_scoped_to_its_subshell();
   script_flows();
   cleanup_normal_exit_paths();
   explicit_exit_routes();

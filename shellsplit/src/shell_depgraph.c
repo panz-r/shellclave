@@ -15174,11 +15174,12 @@ static SHELL_NONNULL(1) bool dep_pipeline_supported_setup(
 }
 
 /* A literal, argument-free exec may transfer certified redirections to
- * the current shell. Only its post-setup raw success is fixed; a failing
- * open still follows the separate setup-failure continuation. */
+ * its current shell, including an admitted isolated child. The fixed
+ * return belongs to the invocation, not to the parent's descriptor state.
+ * Setup failure follows its separate continuation. */
 static SHELL_NONNULL(1) bool dep_persistent_exec_return(
     const shell_dep_cmd_t *cmd) {
-  return dep_foreground_transfer(cmd) && !cmd->status_pipeline &&
+  return dep_foreground_observation(cmd) && !cmd->status_pipeline &&
          cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
          cmd->effective_command_token == 0 && cmd->token_count == 1 &&
          cmd->status_file_redirections && cmd->has_redirections &&
@@ -37268,7 +37269,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     /* A literal descriptor-only exec can commit bindings opened by its
      * own setup. It still cannot certify copies of an incoming descriptor. */
     bool persistent_local_setup =
-        command == 0 && !cwd_isolated && !setup_in_pipeline &&
+        command == 0 && !setup_in_pipeline &&
+        (!cwd_isolated || (range->group_kinds & SHELL_GROUP_SUBSHELL)) &&
         effective_wrapper == SHELL_DEP_COMMAND_DIRECT &&
         exec_analysis.kind == DEP_EXEC_DESCRIPTORS &&
         exec_analysis.persistent_redirects &&
@@ -38742,9 +38744,12 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           }
         }
       }
-      if (!command && !depth && !cwd_isolated && !expansion_outcomes &&
+      if (!command && !depth && !expansion_outcomes &&
           exec_analysis.persistent_redirects &&
-          dep_persistent_exec_return(&node->cmd))
+          dep_persistent_exec_return(&node->cmd) &&
+          (!cwd_isolated ||
+           dep_scoped_builtin_source(&node->cmd, command, tokens->count,
+                                     expansion_outcomes)))
         node->cmd.status_builtin_return = SHELL_DEP_RETURN_SUCCESS;
       /* The report certificate describes a builtin form, not the sampled
        * export state. Preserve it even on a graph that omitted the optional
