@@ -161,6 +161,7 @@ static bool env_workspace_membership_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_ENV_PATH_LIST ||
          kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_ENV_TREE ||
          kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_ENV_PATH_LIST ||
+         kind == SG_EFFECT_AUX_FD_FILES_IN_ENV_PATH_LIST ||
          env_workspace_output_mode_kind(kind);
 }
 
@@ -13016,8 +13017,10 @@ static SHELL_NONNULL(2) fact_truth_t
         if (same_phase &&
             (cover.cwd[j] != test->cmd->cwd_offset) != (lane != 0))
           continue;
-        grades |= 1u << path_in_environment_root_list(cover.file[j],
-                                                      &roots[lane], false, 0);
+        grades |=
+            1u << path_in_environment_root_list(
+                cover.file[j], &roots[lane], test->clause->path_tail_strict,
+                test->clause->maximum_path_tail_depth);
       }
       fact_truth_t one =
           cover.count ? resolve_route_grades(grades) : FACT_UNKNOWN;

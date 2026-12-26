@@ -18645,6 +18645,28 @@ static void test_auxiliary_environment_protected_roots(void) {
                     "cd /project/left || cd /project/right || exit 1; "
                     "exec 3<local || exit 1; PRIVATE=. worker_fixture",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.path_tail_strict = true;
+  rule.first.maximum_path_tail_depth = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "PRIVATE=/project worker_fixture 3<public/in 4>ignored/out",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "PRIVATE=/project:/project/public worker_fixture "
+                    "3<public/in 4>ignored/out",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "PRIVATE=/project/public worker_fixture 3<public",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "PRIVATE=.:./inner worker_fixture 3<inner/file",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "PRIVATE=. worker_fixture 3<inner/file",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.path_tail_strict = false;
+  rule.first.maximum_path_tail_depth = 0;
   limits.capture_input_opens = false;
   rule.first.kind = SG_EFFECT_AUX_FD_FILES_OUTSIDE_ENV_PATH_LIST;
   rule.action = SG_EFFECT_DENY_IF;

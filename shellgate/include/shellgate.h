@@ -2136,7 +2136,8 @@ typedef struct {
    * a strict lexical descendant of at least one applicable root.
    * A root by itself does not satisfy its own tree. Also supported by
    * fixed-tree declared single pathnames and effective-environment
-   * membership for CWD, declared operands and retained standard files. */
+   * membership for CWD, declared operands and retained standard or
+   * selected auxiliary files. */
   bool path_tail_strict;
   /* On modeled COMMAND_*_SOFT_LIMIT kinds select the inherited hard cap
    * instead. Same resource and interval units, but a soft limit within
