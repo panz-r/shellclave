@@ -1902,8 +1902,9 @@ typedef struct {
   /* Named IN_SET and DECIMAL_RANGE options may take a value only in
    * --name=VALUE form. A bare --name never consumes the next field; it
    * is unknown unless separately mapped by setting_marker_values.
-   * Incompatible with a short primary option or alias, or a declaration
-   * of the same spelling as an opaque value-taking option. */
+   * A separately declared short alias keeps its own required value grammar.
+   * Incompatible with a short primary option or an opaque value-taking
+   * option with the same spelling as the long primary option. */
   bool setting_equals_only;
   /* Named last-option settings, exact flag markers (direct or helper), and
    * direct marked placements, prefix checks, scalar selectors and pathname

@@ -2105,13 +2105,11 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     bool helper = helper_last_setting_kind(c->kind);
     sg_effect_operand_bytes_t option =
         helper ? model->helper_value_prefix : model->setting_option;
-    sg_effect_operand_bytes_t alias =
-        helper ? model->helper_second_path_prefix : model->setting_short_alias;
     if ((c->kind != SG_EFFECT_COMMAND_LAST_OPTION_IN_SET &&
          c->kind != SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE &&
          c->kind != SG_EFFECT_COMMAND_HELPER_LAST_OPTION_IN_SET &&
          c->kind != SG_EFFECT_COMMAND_HELPER_LAST_OPTION_DECIMAL_RANGE) ||
-        option.length <= 2u || memcmp(option.data, "--", 2) || alias.length)
+        option.length <= 2u || memcmp(option.data, "--", 2))
       return false;
   }
   if (((model->window_short_option_clusters && !named_setting_window &&
@@ -10175,7 +10173,8 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
         selection.length = field.payload_length;
         expect_value = false;
       } else if (option_takes_next_value(&field, prefix, short_option)) {
-        if (clause->operand_model->setting_equals_only)
+        if (clause->operand_model->setting_equals_only &&
+            same_operand_word(field.payload, field.payload_length, prefix))
           return SETTING_UNPROVED;
         expect_value = true;
       } else if (short_option.length &&
