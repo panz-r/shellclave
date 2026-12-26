@@ -664,6 +664,10 @@ static bool stdio_file_disjoint_kind(sg_effect_kind_t kind) {
 static SHELL_NONNULL(1) uint8_t
     launch_scope_open_captures(const sg_effect_clause_t *clause) {
   sg_effect_kind_t kind = clause->kind;
+  if (kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_FILE_IN_TREE &&
+      clause->scope_path_at_command_cwd)
+    return clause->wrapper_route_descriptor ? SG_CAPTURE_OUTPUT_OPENS
+                                            : SG_CAPTURE_INPUT_OPENS;
   if (kind == SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND)
     return SG_CAPTURE_INPUT_OPENS;
   if (kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IS_OPERAND)
@@ -686,7 +690,8 @@ static SHELL_NONNULL(1) uint8_t
   if (kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_CWD_TREE ||
       (kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE &&
        clause->scope_path_at_command_cwd) ||
-      (launch_output_mode_tree_kind(kind) && !clause->path))
+      (launch_output_mode_tree_kind(kind) &&
+       (!clause->path || clause->scope_path_at_command_cwd)))
     return SG_CAPTURE_OUTPUT_OPENS;
   if (kind == SG_EFFECT_COMMAND_AUX_FILE_IN_TREE &&
       clause->scope_path_at_command_cwd)
@@ -957,9 +962,11 @@ static bool lexical_tree_union_mode(sg_effect_path_match_t mode) {
          mode == SG_EFFECT_PATH_OUTSIDE_TREES;
 }
 
-static bool fixed_launch_tree_kind(sg_effect_kind_t kind) {
+static bool launch_tree_union_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE ||
-         kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE;
+         kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE ||
+         kind == SG_EFFECT_COMMAND_OUTPUT_FILE_MODE_IN_TREE ||
+         kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_FILE_IN_TREE;
 }
 
 static sg_effect_path_match_t
@@ -968,7 +975,7 @@ scope_path_match(const sg_effect_clause_t *clause) {
     return SG_EFFECT_PATH_OUTSIDE_TREE;
   if (clause->kind == SG_EFFECT_PATHNAME_OPEN_BUDGET_IN_CWD_TREE)
     return SG_EFFECT_PATH_IN_TREE;
-  if (fixed_launch_tree_kind(clause->kind) && clause->launch_root_union)
+  if (launch_tree_union_kind(clause->kind) && clause->launch_root_union)
     return SG_EFFECT_PATH_IN_TREES;
   if (setup_attribute_kind(clause->kind))
     return (sg_effect_path_match_t)clause->setup_file_path_match;
@@ -1720,6 +1727,16 @@ static bool receiving_pipe_scope_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_AUX_PIPE_FROM;
 }
 
+static SHELL_NONNULL(1) bool valid_launch_tree_scope(
+    const sg_effect_clause_t *clause) {
+  return clause->path &&
+         (clause->launch_root_union
+              ? valid_anchored_path_root_frames(
+                    clause->path, clause->path_length,
+                    clause->scope_path_at_command_cwd)
+              : valid_path_components(clause->path, clause->path_length, true));
+}
+
 static SHELL_NONNULL(1) bool valid_environment_selector(
     const sg_effect_clause_t *c) {
   return c->owner_policy &&
@@ -2063,8 +2080,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     }
     if (wrapper_stdio_file)
       valid_constraint =
-          c->path && valid_path_components(c->path, c->path_length, true) &&
-          c->wrapper_route_descriptor <= 2u &&
+          valid_launch_tree_scope(c) && c->wrapper_route_descriptor <= 2u &&
           (c->wrapper_route_descriptor
                ? !(c->allowed_wrapper_routes & ~SHELL_DEP_LAUNCH_WRITE_FILE)
                : !c->allowed_wrapper_routes);
@@ -2559,13 +2575,13 @@ static bool valid_clause(const sg_effect_clause_t *c) {
       c->kind != SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE &&
       c->kind != SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE &&
       !auxiliary_route_binding_kind(c->kind) &&
-      !(fixed_launch_tree_kind(c->kind) && c->launch_root_union) &&
+      !(launch_tree_union_kind(c->kind) && c->launch_root_union) &&
       !stdio_file_disjoint_kind(c->kind))
     return false;
   if (c->workspace_root_precedence && !env_workspace_kind(c->kind))
     return false;
   if (c->relative_environment_root && !env_workspace_kind(c->kind) &&
-      !fixed_launch_tree_kind(c->kind))
+      !launch_tree_union_kind(c->kind))
     return false;
   if (c->operand_model)
     return operand_kind(c->kind) && valid_operand_clause(c, c->operand_model);
@@ -2710,8 +2726,8 @@ static bool valid_clause(const sg_effect_clause_t *c) {
            (c->output_descriptor == 1 || c->output_descriptor == 2) &&
            c->required_output_file_modes &&
            !(c->required_output_file_modes & ~SHELL_DEP_LAUNCH_WRITE_FILE) &&
-           (c->path ? valid_path_components(c->path, c->path_length, true)
-                    : !c->path_length);
+           (c->launch_root_union || c->path ? valid_launch_tree_scope(c)
+                                            : !c->path_length);
   if (launch_output_append_kind(c->kind))
     return c->owner_policy &&
            (c->output_descriptor == 1 || c->output_descriptor == 2) &&
@@ -2723,10 +2739,8 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     return c->owner_policy && !c->path && !c->path_length &&
            (c->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_CWD_TREE ||
             c->output_descriptor == 1 || c->output_descriptor == 2);
-  if (fixed_launch_tree_kind(c->kind) && c->launch_root_union)
-    return c->owner_policy && c->path &&
-           valid_anchored_path_root_frames(c->path, c->path_length,
-                                           c->scope_path_at_command_cwd) &&
+  if (launch_tree_union_kind(c->kind) && c->launch_root_union)
+    return c->owner_policy && valid_launch_tree_scope(c) &&
            (c->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE ||
             c->output_descriptor == 1 || c->output_descriptor == 2);
   if (c->kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE)
@@ -3097,7 +3111,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       (r->invalidator &&
        lexical_tree_union_mode(scope_path_match(r->invalidator))))
     return false;
-  if (fixed_launch_tree_kind(r->first.kind) && r->first.launch_root_union &&
+  if (launch_tree_union_kind(r->first.kind) && r->first.launch_root_union &&
       !(unary_effect_rule(r) &&
         (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF)))
     return false;
@@ -6434,7 +6448,7 @@ static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
                                document_key_context_t *keys) {
   if (!selector->scope_path_at_command_cwd)
     return retained_path_test(graph, selector, document, keys);
-  if (fixed_launch_tree_kind(selector->kind) && selector->launch_root_union)
+  if (launch_tree_union_kind(selector->kind) && selector->launch_root_union)
     return relative_launch_root_union(graph, cmd, selector, document, keys);
   effect_file_key_t scratch;
   document_key_view_t view =
@@ -10635,6 +10649,8 @@ static SHELL_NONNULL(1,
     return a->peer_policy == b->peer_policy &&
            a->wrapper_route_descriptor == b->wrapper_route_descriptor &&
            a->allowed_wrapper_routes == b->allowed_wrapper_routes &&
+           a->launch_root_union == b->launch_root_union &&
+           a->scope_path_at_command_cwd == b->scope_path_at_command_cwd &&
            equal_operand_bytes(
                (sg_effect_operand_bytes_t){a->path, a->path_length},
                (sg_effect_operand_bytes_t){b->path, b->path_length});

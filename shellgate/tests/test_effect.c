@@ -30653,6 +30653,68 @@ static void test_admitted_helper_constrains_wrapper_stdio_file(void) {
                     "delegate_fixture -- publish_fixture artifact "
                     "2>>job/../log",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rules[1].first.launch_root_union = true;
+  rules[1].first.path = "12:/project/job,14:/project/cache,";
+  rules[1].first.path_length =
+      sizeof("12:/project/job,14:/project/cache,") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rules[1], 1) == SG_OK);
+  check_with_limits(gate,
+                    "delegate_fixture -- publish_fixture artifact 2>>cache/log",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "delegate_fixture -- publish_fixture artifact 2>cache/log",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[1].id);
+  rules[1].first.scope_path_at_command_cwd = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rules[1], 1) == SG_ERR_INVALID);
+  rules[1].first.path = "3:job,5:cache,";
+  rules[1].first.path_length = sizeof("3:job,5:cache,") - 1u;
+  rules[1].action = SG_EFFECT_REQUIRE;
+  CHECK(sg_gate_set_effect_rules(gate, &rules[1], 1) == SG_OK);
+  limits.capture_output_opens = true;
+  check_with_limits(gate,
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "delegate_fixture -- publish_fixture artifact 2>>cache/log",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "delegate_fixture -- publish_fixture artifact 2>cache/log",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[1].id);
+  check_with_limits(gate,
+                    "exec 3>>/project/right/cache/log && { "
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "delegate_fixture -- publish_fixture artifact 2>&3; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rules[1].id);
+  check_with_limits(
+      gate,
+      "cd /project/left || cd /project/right || exit 1; "
+      "delegate_fixture -- publish_fixture artifact 2>>cache-old/log",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[1].id);
+  rules[0].first.launch_root_union = true;
+  rules[0].first.scope_path_at_command_cwd = true;
+  rules[0].first.path = rules[1].first.path;
+  rules[0].first.path_length = rules[1].first.path_length;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  limits.capture_input_opens = true;
+  check_with_limits(gate,
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "delegate_fixture -- publish_fixture artifact <job/in",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t direct = rules[1];
+  direct.id += 3;
+  direct.first.kind = SG_EFFECT_COMMAND_OUTPUT_FILE_MODE_IN_TREE;
+  direct.first.peer_policy = NULL;
+  direct.first.operand_model = NULL;
+  direct.first.output_descriptor = 2;
+  direct.first.required_output_file_modes = SHELL_DEP_LAUNCH_WRITE_APPEND;
+  CHECK(sg_gate_set_effect_rules(gate, &direct, 1) == SG_OK);
+  check_with_limits(gate,
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "delegate_fixture -- publish_fixture artifact 2>>job/log",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "delegate_fixture -- publish_fixture artifact 2>job/log",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, direct.id);
   rules[1].first.wrapper_route_descriptor = 0;
   CHECK(sg_gate_set_effect_rules(gate, &rules[1], 1) == SG_ERR_INVALID);
   sg_gate_free(gate);

@@ -1993,11 +1993,12 @@ typedef struct {
    * parent components are not accepted as a directory declaration. */
   union {
     bool relative_environment_root;
-    /* On unary COMMAND_STDIN_FILE_IN_TREE or COMMAND_OUTPUT_FILE_IN_TREE,
-     * path carries one to eight framed canonical roots instead of one
-     * lexical root. With scope_path_at_command_cwd, every framed root
-     * is relative to the selected invocation's proved directory. Checks
-     * the surviving binding, not earlier opens. */
+    /* On unary standard-descriptor file-in-tree clauses (including output
+     * mode and independently admitted wrapper/helper forms), path carries
+     * one to eight framed canonical roots instead of one lexical root.
+     * With scope_path_at_command_cwd, every framed root is relative to the
+     * selected invocation's proved directory. Checks the surviving binding,
+     * not earlier opens or later helper effects. */
     bool launch_root_union;
   };
   /* For FSIZE, NOFILE and umask, path is a canonical relative selector
