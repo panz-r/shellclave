@@ -2583,6 +2583,7 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     return false;
   if ((c->source_footer_fields && c->kind != SG_EFFECT_COMMAND_FILE_TAIL &&
        !helper_file_tail_kind(c->kind) &&
+       c->kind != SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT &&
        !helper_workspace_tail_kind(c->kind) && !helper_glob_kind(c->kind) &&
        (!source_field_bounds(c->kind) || !c->operand_model ||
         !c->operand_model->data_window_marker.length)) ||
@@ -10336,8 +10337,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
 static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t helper_targets_below_root(
     const shell_dep_graph_t *graph, const sg_effect_clause_t *clause,
     sg_effect_operand_bytes_t root, const shell_netstring_view_t *first,
-    const unsigned char *end, sg_effect_operand_bytes_t prefix,
-    helper_path_lane_t lane) {
+    const unsigned char *end, size_t remaining,
+    sg_effect_operand_bytes_t prefix, helper_path_lane_t lane) {
   if (!root.data)
     return FACT_UNKNOWN;
   if (clause->path) {
@@ -10357,7 +10358,8 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t helper_targets_below_root(
                             (size_t)(end - first->record));
   fact_truth_t result = FACT_YES;
   shell_netstring_view_t field;
-  while (shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK) {
+  while (remaining-- &&
+         shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK) {
     effect_file_key_t key;
     sg_effect_operand_bytes_t target =
         helper_file_lane_field(graph, clause, &field, prefix, lane, &key);
@@ -10366,8 +10368,6 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t helper_targets_below_root(
     else if (!path_in_root_union(target.data, target.length, &root, 1, true,
                                  clause->maximum_path_tail_depth))
       return FACT_NO;
-    if (clause->kind == SG_EFFECT_COMMAND_HELPER_TARGET_BELOW_ROOT)
-      break;
   }
   return result;
 }
@@ -10377,7 +10377,7 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t helper_targets_below_root(
 static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t helper_path_relation_lane(
     const shell_dep_graph_t *graph, const sg_effect_clause_t *clause,
     const shell_netstring_view_t *first, const shell_netstring_view_t *second,
-    const unsigned char *end, helper_path_lane_t lane) {
+    const unsigned char *end, size_t target_count, helper_path_lane_t lane) {
   const sg_effect_operand_model_t *model = clause->operand_model;
   sg_effect_operand_bytes_t left_prefix = model->helper_path_prefix;
   sg_effect_operand_bytes_t right_prefix = model->helper_second_path_prefix;
@@ -10388,7 +10388,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t helper_path_relation_lane(
       graph, clause, first, left_prefix, lane, &left_key);
   if (helper_root_target_kind(clause->kind))
     return helper_targets_below_root(graph, clause, left, second, end,
-                                     right_prefix, lane);
+                                     target_count, right_prefix, lane);
   sg_effect_operand_bytes_t right = helper_file_lane_field(
       graph, clause, second, right_prefix, lane, &right_key);
   if (!left.data || !right.data)
@@ -10775,19 +10775,26 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
     return helper_descriptor_matches_path(subjects->graph, &node->cmd, clause,
                                           &field, subjects->document_keys);
   if (pair) {
+    size_t target_count =
+        clause->kind == SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT
+            ? declared_path_tail_count(argv_fields, head_index + path_index,
+                                       clause->path_footer_fields)
+            : 1u;
+    if (!target_count)
+      return FACT_UNKNOWN;
     const shell_dep_cmd_t *cmd = &node->cmd;
     uint16_t alternate =
         model->helper_file_relative_to_invocation ? cmd->cwd_alternate : 0u;
     const unsigned char *end = head->record + tail_length;
     fact_truth_t first = helper_path_relation_lane(
-        subjects->graph, clause, &field, &other, end,
+        subjects->graph, clause, &field, &other, end, target_count,
         (helper_path_lane_t){cmd->cwd_offset,
                              (cmd->cwd_known && cmd->cwd_absolute) ||
                                  alternate});
     if (!alternate || first == FACT_UNKNOWN)
       return first;
     return helper_path_relation_lane(
-               subjects->graph, clause, &field, &other, end,
+               subjects->graph, clause, &field, &other, end, target_count,
                (helper_path_lane_t){alternate - 1u, true}) == first
                ? first
                : FACT_UNKNOWN;

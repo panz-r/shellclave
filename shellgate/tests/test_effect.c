@@ -31726,6 +31726,21 @@ static void test_helper_declared_staged_replacement(void) {
         "delegate_fixture -- publish_fixture --root=/project/stage --label "
         "--emit --target=/project/stage/a --target=/project/stage/b",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, 60272);
+  rule.first.path_footer_fields = 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "delegate_fixture -- publish_fixture --root=/project/stage --label "
+        "--emit --emit --target=/project/stage/a --target=/outside",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "delegate_fixture -- publish_fixture --root=/project/stage --label "
+        "--emit --emit --target=/outside --target=/project/stage/a",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "delegate_fixture -- publish_fixture --root=/project/stage --label "
+        "--emit --emit --target=/outside",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.path_footer_fields = 0;
   rule.first.kind = SG_EFFECT_COMMAND_HELPER_TARGET_BELOW_ROOT;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate,

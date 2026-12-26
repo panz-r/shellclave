@@ -1162,7 +1162,9 @@ typedef enum {
   SG_EFFECT_AUX_FD_FILE_IS_OPERAND,
   /* Unary REQUIRE or DENY_IF: check every exact declared target from
    * helper_second_path_argument to the end of the admitted helper argv.
-   * The target suffix must start after helper_path_argument. Every target
+   * path_footer_fields leaves that many final logical fields to the
+   * admitted shape but outside the target suffix. The suffix must still
+   * be nonempty and start after helper_path_argument. Every target
    * must be strictly below that one canonical lexical root. An unresolved
    * target cannot discharge REQUIRE. For either helper root/target form
    * DENY_IF reports only a proved conflict with the selected helper or its
