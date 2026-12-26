@@ -2091,8 +2091,8 @@ void shell_dep_pipe_stream_mates(const shell_dep_graph_t *graph,
  * modelled builtin such as `exec`. An equivalent launcher must establish the
  * same option and command-lookup state before source validation, including
  * nocasematch, pipefail, noglob, nullglob and failglob disabled, braceexpand
- * and interactive-comments enabled, no startup
- * aliases or traps, no disabled
+ * and interactive-comments enabled, ordinary non-login and non-restricted
+ * startup, no startup aliases or traps, no disabled
  * or shadowed modelled builtins. A literal set request preserving a
  * documented fixed option may be certified as a no-change operation.
  * The contract also requires a frozen `POSIXLY_CORRECT`, `BASH_COMPAT`,

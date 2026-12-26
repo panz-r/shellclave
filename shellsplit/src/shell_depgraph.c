@@ -13188,19 +13188,18 @@ static SHELL_NONNULL(1) uint8_t
     unsigned mutation = flags & SHELL_SHOPT_MUTATE;
     if (mutation == SHELL_SHOPT_MUTATE)
       return SHELL_DEP_RETURN_FAILURE;
-    shell_bash_option_state_t state = shell_shopt_operand_state(
-        &word, flags, SHELL_BASH_OPTION_CLEAN_DEPENDENCY);
+    shell_shopt_operand_fact_t fact = shell_shopt_operand_fact(&word, flags);
     if (mutation) {
-      if (state == SHELL_BASH_OPTION_INVALID)
+      if (fact.option_state == SHELL_BASH_OPTION_INVALID)
         any_failing = true;
-      else if (shell_shopt_setting_preserves_clean(state, flags))
+      else if (shell_shopt_setting_preserves_clean(fact, flags))
         any_setting = true;
       else
         return SHELL_DEP_RETURN_UNPROVED;
     } else {
-      any_failing |=
-          state == SHELL_BASH_OPTION_INVALID || state == SHELL_BASH_OPTION_OFF;
-      any_unknown |= state == SHELL_BASH_OPTION_UNKNOWN;
+      any_failing |= fact.option_state == SHELL_BASH_OPTION_INVALID ||
+                     fact.option_state == SHELL_BASH_OPTION_OFF;
+      any_unknown |= fact.option_state == SHELL_BASH_OPTION_UNKNOWN;
     }
   }
   /* A named mutation does not print an option report, including under

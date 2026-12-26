@@ -160,23 +160,26 @@ static inline SHELL_NONNULL(1) bool shell_shopt_word_name_impossible(
   return !word->length || word->impossible_name;
 }
 
-static inline SHELL_NONNULL(1) shell_bash_option_state_t
-    shell_shopt_operand_state(const shell_shopt_word_t *word, unsigned flags,
-                              shell_bash_option_domain_t domain) {
-  return word->length > sizeof(word->name)
-             ? SHELL_BASH_OPTION_INVALID
-             : shell_bash_option_state(word->name, word->length,
-                                       flags & SHELL_SHOPT_SET_NAMESPACE,
-                                       domain);
-}
+typedef struct {
+  shell_bash_option_state_t option_state;
+  bool launch_only;
+} shell_shopt_operand_fact_t;
+
+/* A launch-only option reports executor state but a named shopt setting
+ * request cannot change it. The set -o namespace has no such entries. */
+shell_shopt_operand_fact_t
+shell_shopt_operand_fact(const shell_shopt_word_t *word, unsigned flags)
+    SHELL_NONNULL(1);
 
 /* Known no-change setting, not a read-only query or a conflicting mode. */
 static inline bool
-shell_shopt_setting_preserves_clean(shell_bash_option_state_t state,
+shell_shopt_setting_preserves_clean(shell_shopt_operand_fact_t fact,
                                     unsigned flags) {
   unsigned mutation = flags & SHELL_SHOPT_MUTATE;
-  return (mutation == SHELL_SHOPT_UNSET && state == SHELL_BASH_OPTION_OFF) ||
-         (mutation == SHELL_SHOPT_SET && state == SHELL_BASH_OPTION_ON);
+  return (mutation == SHELL_SHOPT_UNSET &&
+          (fact.launch_only || fact.option_state == SHELL_BASH_OPTION_OFF)) ||
+         (mutation == SHELL_SHOPT_SET &&
+          (fact.launch_only || fact.option_state == SHELL_BASH_OPTION_ON));
 }
 
 #endif /* SHELL_BASH_OPTIONS_INTERNAL_H */

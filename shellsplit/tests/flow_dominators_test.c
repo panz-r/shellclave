@@ -6750,6 +6750,15 @@ static void printed_option_routes(void) {
                         SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
   literal_builtin_route("shopt", "builtin shopt -s pipefail && next",
                         SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("shopt",
+                        "shopt -s login_shell restricted_shell || next",
+                        SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
+  literal_builtin_route("shopt",
+                        "command -- shopt -uq login_shell <present || next",
+                        SHELL_DEP_RETURN_SUCCESS, 2, 1, true, true);
+  literal_builtin_route("shopt",
+                        "builtin shopt -q login_shell restricted_shell && next",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
   literal_builtin_route("shopt", "shopt -u nullglob -junk && next",
                         SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
   literal_builtin_route("shopt", "! [[ a == a ]] | shopt -p",

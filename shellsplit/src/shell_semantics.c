@@ -291,6 +291,9 @@ static const struct {
 _Static_assert(sizeof(set_options) / sizeof(set_options[0]) < 32,
                "set option names must fit their selector mask");
 
+/* These entries describe the launcher, not a writable shopt variable. */
+enum { SHOPT_LAUNCH_ONLY = 1u << 7 };
+
 static const struct {
   const char *name;
   uint8_t clean_state;
@@ -338,7 +341,7 @@ static const struct {
     {"lithist", SHELL_BASH_OPTION_UNKNOWN},
     {"localvar_inherit", SHELL_BASH_OPTION_UNKNOWN},
     {"localvar_unset", SHELL_BASH_OPTION_UNKNOWN},
-    {"login_shell", SHELL_BASH_OPTION_UNKNOWN},
+    {"login_shell", SHELL_BASH_OPTION_OFF | SHOPT_LAUNCH_ONLY},
     {"mailwarn", SHELL_BASH_OPTION_UNKNOWN},
     {"no_empty_cmd_completion", SHELL_BASH_OPTION_UNKNOWN},
     {"nocaseglob", SHELL_BASH_OPTION_UNKNOWN},
@@ -349,7 +352,7 @@ static const struct {
     {"progcomp", SHELL_BASH_OPTION_UNKNOWN},
     {"progcomp_alias", SHELL_BASH_OPTION_UNKNOWN},
     {"promptvars", SHELL_BASH_OPTION_UNKNOWN},
-    {"restricted_shell", SHELL_BASH_OPTION_UNKNOWN},
+    {"restricted_shell", SHELL_BASH_OPTION_OFF | SHOPT_LAUNCH_ONLY},
     {"shift_verbose", SHELL_BASH_OPTION_UNKNOWN},
     {"sourcepath", SHELL_BASH_OPTION_UNKNOWN},
     {"varredir_close", SHELL_BASH_OPTION_UNKNOWN},
@@ -365,8 +368,8 @@ static SHELL_NONNULL(1) shell_bash_option_state_t
   return SHELL_BASH_OPTION_INVALID;
 }
 
-static SHELL_NONNULL(1) shell_bash_option_state_t
-    shopt_option_state(const char *name, size_t length) {
+static SHELL_NONNULL(1) unsigned shopt_option_flags(const char *name,
+                                                    size_t length) {
   size_t low = 0, high = sizeof(shopt_options) / sizeof(shopt_options[0]);
   while (low < high) {
     size_t mid = low + (high - low) / 2;
@@ -392,13 +395,26 @@ shell_bash_option_state(const char *name, size_t length, bool set_namespace,
                         shell_bash_option_domain_t domain) {
   if (!length)
     return SHELL_BASH_OPTION_INVALID;
-  shell_bash_option_state_t state = set_namespace
-                                        ? set_option_state(name, length)
-                                        : shopt_option_state(name, length);
+  shell_bash_option_state_t state =
+      set_namespace ? set_option_state(name, length)
+                    : shopt_option_flags(name, length) & ~SHOPT_LAUNCH_ONLY;
   if (state != SHELL_BASH_OPTION_INVALID &&
       domain == SHELL_BASH_OPTION_UNSPECIFIED)
     return SHELL_BASH_OPTION_UNKNOWN;
   return state;
+}
+
+shell_shopt_operand_fact_t
+shell_shopt_operand_fact(const shell_shopt_word_t *word, unsigned flags) {
+  if (word->length > sizeof(word->name))
+    return (shell_shopt_operand_fact_t){.option_state =
+                                            SHELL_BASH_OPTION_INVALID};
+  unsigned option = flags & SHELL_SHOPT_SET_NAMESPACE
+                        ? set_option_state(word->name, word->length)
+                        : shopt_option_flags(word->name, word->length);
+  return (shell_shopt_operand_fact_t){
+      .option_state = option & ~SHOPT_LAUNCH_ONLY,
+      .launch_only = (option & SHOPT_LAUNCH_ONLY) != 0};
 }
 
 bool shell_bash_set_option_name(const char *name, size_t length) {
@@ -1919,11 +1935,10 @@ semantic_command_step(semantic_command_task_t *command,
          * Bash can still apply the other names in the same request. */
         if (!builtin.shopt_usage && mutation &&
             mutation != SHELL_SHOPT_MUTATE) {
-          shell_bash_option_state_t option_state = shell_shopt_operand_state(
-              &word, builtin.shopt_flags, SHELL_BASH_OPTION_CLEAN_DEPENDENCY);
-          if (option_state != SHELL_BASH_OPTION_INVALID &&
-              !shell_shopt_setting_preserves_clean(option_state,
-                                                   builtin.shopt_flags))
+          shell_shopt_operand_fact_t fact =
+              shell_shopt_operand_fact(&word, builtin.shopt_flags);
+          if (fact.option_state != SHELL_BASH_OPTION_INVALID &&
+              !shell_shopt_setting_preserves_clean(fact, builtin.shopt_flags))
             return SEMANTIC_TASK_UNMODELED;
         }
         break;
