@@ -31576,6 +31576,41 @@ static void test_approved_cwd_tree_union(void) {
   st_policy_free(owner);
 }
 
+static void test_cwd_restrictions_use_reached_invocations(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("false");
+  add_command_pattern(commands, "cd *");
+  st_policy_t *owner = command_policy("worker");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  const char roots[] = "5:/safe,10:/workspace,";
+  sg_effect_rule_t rule = {
+      .id = 60633,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_DENY_IF,
+      .first = {.kind = SG_EFFECT_CWD_OUTSIDE_TREES,
+                .path = roots,
+                .path_length = sizeof roots - 1u,
+                .owner_policy = owner},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "false && worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "false || worker", SG_EFFECT_MATCH, SG_VERDICT_DENY, 60633);
+  check(gate, "cd /workspace && worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "cd /workspace; worker", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_RESTRICT_ON_MATCH;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "false && worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "false || worker", SG_EFFECT_MATCH, SG_VERDICT_DENY, 60633);
+  check(gate, "cd /workspace; worker", SG_EFFECT_UNKNOWN, SG_VERDICT_REVIEW,
+        60633);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(owner);
+}
+
 static void test_cwd_within_launch_environment_workspace(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -35472,6 +35507,7 @@ int main(void) {
   test_exact_executable_request();
   test_approved_executable_tree_union();
   test_approved_cwd_tree_union();
+  test_cwd_restrictions_use_reached_invocations();
   test_cwd_within_launch_environment_workspace();
   test_explicit_executable_request_under_effective_root_list();
   test_executable_request_under_effective_root();

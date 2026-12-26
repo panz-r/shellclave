@@ -3463,6 +3463,16 @@ static void copy_operand_bytes(sg_effect_operand_bytes_t *span, char **dst) {
   }
 }
 
+/* Restrictive unary CWD clauses judge invocation context, not syntax
+ * on a skipped branch. Pair joins retain their separate scope semantics. */
+static SHELL_NONNULL(1) bool unary_cwd_match_rule(
+    const sg_effect_rule_t *rule) {
+  return cwd_kind(rule->first.kind) && rule->second.kind == SG_EFFECT_NONE &&
+         !rule->join &&
+         (rule->action == SG_EFFECT_DENY_IF ||
+          rule->action == SG_EFFECT_RESTRICT_ON_MATCH);
+}
+
 /* A step is immutable after installation. Choose its analysis queries
  * once; evaluating the policy still builds each needed index lazily. */
 static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
@@ -3513,7 +3523,7 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
       (rule->action == SG_EFFECT_DENY_IF &&
        helper_last_setting_kind(rule->first.kind)))
     return SG_FLOW_DECLARED_SETTING;
-  if (operand_pair_requirement(rule->action) ||
+  if (unary_cwd_match_rule(rule) || operand_pair_requirement(rule->action) ||
       launch_disjoint_kind(rule->first.kind) ||
       launch_file_requirement_kind(rule->first.kind) ||
       helper_root_target_kind(rule->first.kind) ||
@@ -9169,6 +9179,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
   if (!reachable && step->rule.action == SG_EFFECT_DENY_IF &&
       helper_root_target_kind(clause->kind))
     return SG_OK;
+  bool cwd_match = unary_cwd_match_rule(&step->rule);
   bool destination = destination_kind(clause->kind);
   bool origin_binding_scope = origin_binding_scope_rule(&step->rule);
   bool origin_data_position = origin_data_position_rule(&step->rule);
@@ -9220,6 +9231,23 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
         return error;
       if (scope == FACT_NO)
         continue;
+    }
+    if (cwd_match) {
+      effect_fact_t witness;
+      if (!project_clause(graph, owner, clause, &witness, &storage, &error,
+                          subjects))
+        continue;
+      fact_truth_t match =
+          clause_test(graph, clause, &witness, NULL, &error, subjects);
+      if (error != SG_OK)
+        return error;
+      consider(best, rank, step, match, UINT32_MAX, UINT32_MAX, owner,
+               UINT32_MAX);
+      if (match == FACT_YES) {
+        *decided = true;
+        return SG_OK;
+      }
+      continue;
     }
     uint32_t edge = UINT32_MAX;
     fact_truth_t violation =
