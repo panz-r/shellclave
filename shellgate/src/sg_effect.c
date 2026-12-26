@@ -3460,14 +3460,16 @@ static bool valid_rule(const sg_effect_rule_t *r) {
                 ? unary_effect_rule(r)
                 : r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second));
   /* A relative union counts scoped occurrences, allowing aliases within
-   * one admitted invocation. Surviving binding comparisons have a
-   * separate directory contract. */
+   * one admitted invocation. Standard file bindings retain the original
+   * file name but use this union at the selected launch. */
   if (r->first.kind == SG_EFFECT_PATHNAME_OPEN_BUDGET_IN_CWD_TREE &&
       lexical_tree_union_mode(scope_path_match(&r->first)) &&
       (!total_budget_action(r->action) ||
        (r->second.kind != SG_EFFECT_NONE &&
         r->second.kind != SG_EFFECT_COMMAND_FILE_OPERAND &&
-        r->second.kind != SG_EFFECT_COMMAND_FILE_TAIL)))
+        r->second.kind != SG_EFFECT_COMMAND_FILE_TAIL &&
+        r->second.kind != SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE &&
+        r->second.kind != SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE)))
     return false;
   if (r->first.kind == SG_EFFECT_AUX_FD_FILE_SLOT)
     return (r->action == SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS ||
@@ -18384,7 +18386,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
           binding && flow && !verify_bindings &&
                   (has_retained_binding_choices(node, operand) ||
                    (optional_documents && optional_documents != UINT16_MAX))
-              ? scope
+              ? (cwd_union ? clause : scope)
               : NULL;
       if (verify_bindings || budget_scope) {
         /* Project both scopes before charging a binding. Per-key queries
@@ -19854,6 +19856,31 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) uint16_t
                              subjects, error, create, false, false, 0);
 }
 
+/* Keep the original open's normalized pathname. An anchored union is
+ * interpreted in the selected launch's directory lanes, independently
+ * of the original open. Equal directory offsets do not imply covariance. */
+static SHELL_NONNULL(1, 2, 4) fact_truth_t
+    binding_budget_membership(const shell_dep_graph_t *graph,
+                              const shell_dep_cmd_t *cmd,
+                              document_key_view_t file,
+                              const sg_effect_clause_t *scope) {
+  if (scope->kind != SG_EFFECT_PATHNAME_OPEN_BUDGET_IN_CWD_TREE ||
+      !lexical_tree_union_mode(scope_path_match(scope)))
+    return test_file_identity(file.path, file.length, file.parent, scope);
+
+  shell_dep_doc_t launch = {.cwd_offset = cmd->cwd_offset,
+                            .cwd_known = cmd->cwd_known || cmd->cwd_alternate,
+                            .cwd_absolute =
+                                cmd->cwd_absolute || cmd->cwd_alternate};
+  fact_truth_t first = test_setup_relative_scope(graph, &launch, file, scope);
+  if (!cmd->cwd_alternate || first == FACT_UNKNOWN)
+    return first;
+  launch.cwd_offset = cmd->cwd_alternate - 1u;
+  return first == test_setup_relative_scope(graph, &launch, file, scope)
+             ? first
+             : FACT_UNKNOWN;
+}
+
 /* A fixed lexical scope must follow the actual open, not the directory
  * of a later owner. Each retained binding contributes at most one use even
  * when its original open denotes several covered lexical requests. */
@@ -19869,8 +19896,8 @@ static SHELL_NONNULL(1, 2, 3, 5) uint16_t finite_binding_occurrence(
       document_key_view_t view = cover.file[k];
       fact_truth_t scope = bound_route_scope(graph, cmd, selector, &view);
       if (extra_scope && extra_scope->path && scope != FACT_NO) {
-        fact_truth_t extra = test_file_identity(view.path, view.length,
-                                                view.parent, extra_scope);
+        fact_truth_t extra =
+            binding_budget_membership(graph, cmd, view, extra_scope);
         if (extra < scope)
           scope = extra;
       }

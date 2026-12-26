@@ -21347,6 +21347,30 @@ static void test_combined_open_and_live_binding_budget(void) {
                     SG_VERDICT_DENY, rule.id);
   rule.command_budget_phase = SG_EFFECT_COMMAND_BUDGET_INVOCATION;
   rule.action = SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS;
+  const char rooted_split[] =
+      "cd /project/left || cd /project/right || exit 1; "
+      "inspect_fixture <log/seed; worker_fixture </project/right/log/a";
+  rule.first.kind = SG_EFFECT_PATHNAME_OPEN_BUDGET_IN_CWD_TREE;
+  rule.first.file_path_match = SG_EFFECT_PATH_IN_TREES;
+  rule.first.path = "3:log,5:cache,";
+  rule.first.path_length = sizeof("3:log,5:cache,") - 1u;
+  rule.action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, rooted_split, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd /project/right || exit 1; "
+                    "inspect_fixture <log/seed; worker_fixture "
+                    "</project/right/log/a",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, rooted_split, &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "cd /project/right || exit 1; "
+                    "inspect_fixture <log/seed; worker_fixture "
+                    "</project/left/log/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   rule.first = rule.second;
   rule.first.kind = SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE;
   rule.first.output_descriptor = 2;
