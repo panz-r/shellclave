@@ -376,6 +376,7 @@ static bool helper_proof_only_kind(sg_effect_kind_t kind) {
          helper_literal_origin_kind(kind) || helper_glob_kind(kind) ||
          helper_typed_value_kind(kind) ||
          kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_DESCRIPTOR_ROUTES ||
+         kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_LACKS_FILE_IN_TREE ||
          kind == SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PREFIX ||
          kind == SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL;
 }
@@ -393,6 +394,7 @@ static bool command_byte_key_kind(sg_effect_kind_t kind) {
 static bool helper_argument_kind(sg_effect_kind_t kind) {
   return helper_path_kind(kind) || helper_origin_kind(kind) ||
          kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_DESCRIPTOR_ROUTES ||
+         kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_LACKS_FILE_IN_TREE ||
          helper_glob_kind(kind) ||
          kind == SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL ||
          kind == SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PREFIX ||
@@ -1989,6 +1991,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     bool executable = helper_executable_kind(c->kind);
     bool wrapper_routes =
         c->kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_DESCRIPTOR_ROUTES;
+    bool wrapper_aux =
+        c->kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_LACKS_FILE_IN_TREE;
     bool valid_constraint =
         helper_literal_origin_kind(c->kind)
             ? !c->path && !c->path_length && c->helper_value_argument
@@ -2010,6 +2014,10 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
           !c->path && !c->path_length && c->wrapper_route_descriptor <= 2u &&
           c->allowed_wrapper_routes && !(c->allowed_wrapper_routes & ~allowed);
     }
+    if (wrapper_aux)
+      valid_constraint = c->path &&
+                         valid_path_components(c->path, c->path_length, true) &&
+                         valid_auxiliary_selector(c);
     if (helper_glob_kind(c->kind)) {
       bool cardinality = helper_field_cardinality(c->kind);
       valid_constraint = (cardinality ? c->minimum_fields <= c->maximum_fields
@@ -2140,9 +2148,9 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
                       model->helper_value_prefix.length
          : executable
              ? c->helper_path_argument || model->helper_path_prefix.length
-         : wrapper_routes             ? false
-         : last_marker || last_option ? c->helper_path_argument != 0
-                                      : !c->helper_path_argument) ||
+         : wrapper_routes || wrapper_aux ? false
+         : last_marker || last_option    ? c->helper_path_argument != 0
+                                         : !c->helper_path_argument) ||
         !valid_constraint)
       return false;
     if (!marker.length)
@@ -4468,6 +4476,9 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
                                     : SG_CAPTURE_LAUNCH_STDIN;
     }
     plan->launch_captures |= rule_launch_scope_open_captures(&step->rule);
+    if (step->rule.first.kind ==
+        SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_LACKS_FILE_IN_TREE)
+      plan->launch_captures |= SG_CAPTURE_LAUNCH_AUX;
     if (step->rule.first.kind ==
         SG_EFFECT_COMMAND_HELPER_WRAPPER_DESCRIPTOR_ROUTES)
       plan->launch_captures |= step->rule.first.wrapper_route_descriptor
@@ -10091,6 +10102,12 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
               : launch_stdin_allowed(node->cmd.launch_stdin_routes,
                                      clause->allowed_wrapper_routes);
   }
+  if (clause->kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_LACKS_FILE_IN_TREE) {
+    sg_effect_clause_t binding = *clause;
+    binding.kind = SG_EFFECT_AUX_FD_LACKS_FILE_IN_TREE;
+    return launch_file_test(subjects->graph, &node->cmd, &binding,
+                            subjects->document_keys);
+  }
   if (helper_glob_kind(clause->kind))
     return helper_glob_window_test(clause, head, tail_length, node, subjects,
                                    storage, head_index, proved_helper_only,
@@ -10430,6 +10447,13 @@ static SHELL_NONNULL(1,
     return a->peer_policy == b->peer_policy &&
            a->wrapper_route_descriptor == b->wrapper_route_descriptor &&
            a->allowed_wrapper_routes == b->allowed_wrapper_routes;
+  if (a->kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_LACKS_FILE_IN_TREE)
+    return a->peer_policy == b->peer_policy &&
+           a->auxiliary_descriptor == b->auxiliary_descriptor &&
+           a->auxiliary_open_modes == b->auxiliary_open_modes &&
+           equal_operand_bytes(
+               (sg_effect_operand_bytes_t){a->path, a->path_length},
+               (sg_effect_operand_bytes_t){b->path, b->path_length});
   if (a->kind == SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL)
     return a->peer_policy == b->peer_policy &&
            a->helper_value_argument == b->helper_value_argument &&

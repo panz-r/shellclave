@@ -1573,6 +1573,13 @@ typedef enum {
    * helper. Capture launch stdin or output routes, respectively, in retained
    * graphs. */
   SG_EFFECT_COMMAND_HELPER_WRAPPER_DESCRIPTOR_ROUTES,
+  /* REQUIRE or proof-only DENY_IF: a wrapper with independently admitted
+   * helper argv must not carry a selected auxiliary FILE capability rooted
+   * in path after shell setup. Optional auxiliary_descriptor and original
+   * auxiliary_open_modes narrow the selection. Capture launch fds for a
+   * retained graph. This does not assert forwarding, I/O, or actual identity.
+   */
+  SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_LACKS_FILE_IN_TREE,
 } sg_effect_kind_t;
 
 typedef struct {

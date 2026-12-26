@@ -30199,6 +30199,86 @@ static void test_admitted_helper_constrains_wrapper_descriptor_routes(void) {
   st_policy_free(owner);
 }
 
+static void test_admitted_helper_excludes_wrapper_auxiliary_file(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("delegate_fixture -- * *");
+  st_policy_t *helper = command_policy("publish_fixture artifact");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("delegate_fixture"),
+      .argument = 1,
+      .helper_window_marker = OPERAND_TEXT("--"),
+  };
+  sg_effect_rule_t rules[2] = {{
+      .id = 62583,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first =
+          {
+              .kind = SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_LACKS_FILE_IN_TREE,
+              .owner_policy = owner,
+              .peer_policy = helper,
+              .operand_model = &model,
+              .path = "/project/private",
+              .path_length = sizeof("/project/private") - 1u,
+              .auxiliary_descriptor = 4,
+              .auxiliary_open_modes = 1u << SHELL_DEP_PATH_OPEN_READ,
+          },
+  }};
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_fds = true;
+  const char copied[] =
+      "delegate_fixture -- publish_fixture artifact 3<private/key 4<&3";
+  check_with_limits(gate, copied, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    rules[0].id);
+  check_with_limits(
+      gate, "delegate_fixture -- publish_fixture artifact 3<private/key",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "delegate_fixture -- publish_fixture artifact 3<private/key "
+      "4<&3 4<&-",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "delegate_fixture -- publish_fixture artifact "
+                    "4>private/key",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "delegate_fixture -- publish_fixture artifact "
+                    "4<private/../public",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rules[0].id);
+  check_with_limits(gate,
+                    "exec 3<private/key && cd public && "
+                    "delegate_fixture -- publish_fixture artifact 4<&3",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[0].id);
+  rules[0].action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check_with_limits(gate,
+                    "delegate_fixture -- other_fixture artifact "
+                    "4<private/key",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "delegate_fixture -- publish_fixture artifact "
+                    "4<private/../public",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rules[1] = rules[0];
+  rules[1].id++;
+  rules[0].first.path = "/project/unrelated";
+  rules[0].first.path_length = sizeof("/project/unrelated") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  check_with_limits(gate, copied, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    rules[1].id);
+  rules[1].first.auxiliary_descriptor = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &rules[1], 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(helper);
+  st_policy_free(owner);
+}
+
 static void test_declared_helper_output_scope(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -41677,6 +41757,7 @@ int main(void) {
   test_declared_helper_after_option_window();
   test_declared_helper_output_scope();
   test_admitted_helper_constrains_wrapper_descriptor_routes();
+  test_admitted_helper_excludes_wrapper_auxiliary_file();
   test_helper_declared_absolute_path_tail();
   test_helper_declared_protected_target_trees();
   test_helper_declared_bounded_path_tail_union();
