@@ -7327,13 +7327,13 @@ static void test_shared_route_keys_from_admitted_helpers(void) {
   st_policy_t *publish = command_policy("publish *");
   CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
   CHECK(sg_gate_add_policy_borrowed(gate, launch, SG_VERDICT_ALLOW) == SG_OK);
-  const sg_effect_operand_model_t wrapped = {
+  sg_effect_operand_model_t wrapped = {
       .shape_policy = owner,
       .command = OPERAND_TEXT("submit"),
       .argument = 2,
       .helper_key_prefix = OPERAND_TEXT("job="),
   };
-  const sg_effect_operand_model_t direct = {
+  sg_effect_operand_model_t direct = {
       .shape_policy = launch,
       .command = OPERAND_TEXT("launch"),
       .argument = 1,
@@ -7385,6 +7385,39 @@ static void test_shared_route_keys_from_admitted_helpers(void) {
   check(gate, "submit -- prepare job=A; launch A", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, rule.id);
   check(gate, "submit -- prepare job=A; launch B", SG_EFFECT_NO_MATCH, 0, 0);
+  wrapped.lexical_absolute_route_key = true;
+  wrapped.route_key_relative_to_invocation = true;
+  wrapped.helper_file_relative_to_invocation = true;
+  direct.lexical_absolute_route_key = true;
+  rule.action = SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "cd /project/left || cd /project/right || exit 1; "
+        "submit -- prepare job=./A; launch /out/A",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "cd /project/left || cd /project/right || exit 1; "
+        "submit -- prepare job=./A; launch /project/right/A",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "cd /project/left || cd /project/right || exit 1; "
+        "if probe; then submit -- prepare job=./A; "
+        "else launch /project/right/A; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "cd /project/left || cd /project/right || exit 1; "
+        "submit -- prepare job=../A; launch /out/A",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_DENY_IF_SHARED_KEY_ROUTE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "cd /project/left || cd /project/right || exit 1; "
+        "submit -- prepare job=./A; launch /project/right/A",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "cd /project/right && submit -- prepare job=./A && "
+        "launch /project/right/A",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(publish);
   st_policy_free(prepare);

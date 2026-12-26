@@ -17863,15 +17863,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) fact_truth_t
 }
 
 /* Return at most two tracked labels, or UINT16_MAX if even the cover is
- * incomplete. Never intern unrelated targets while resetting a proof.
- * Cover membership alone cannot establish a producer or consumer key. */
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) uint16_t
-    possible_command_reset_keys(const shell_dep_graph_t *graph,
-                                const shell_dep_node_t *node,
-                                const sg_effect_clause_t *selector,
-                                route_keys_t *keys, operand_storage_t *storage,
-                                sg_error_t *error,
-                                command_subject_index_t *subjects) {
+ * incomplete. Lookup-only ignores unrelated targets while resetting a
+ * proof; new labels support conservative co-occurrence checks. Cover
+ * membership alone cannot establish a producer or consumer key. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) uint16_t possible_command_cover_keys(
+    const shell_dep_graph_t *graph, const shell_dep_node_t *node,
+    const sg_effect_clause_t *selector, route_keys_t *keys,
+    operand_storage_t *storage, sg_error_t *error,
+    command_subject_index_t *subjects, bool create) {
   unsigned char argv[EFFECT_ARGV_CAPACITY];
   sg_effect_operand_bytes_t raw;
   fact_truth_t selected = selected_declared_route_bytes(
@@ -17879,8 +17878,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) uint16_t
   if (selected != FACT_YES)
     return selected == FACT_NO ? 0 : UINT16_MAX;
   const sg_effect_operand_model_t *model = selector->operand_model;
-  if (!model->lexical_absolute_route_key)
-    return route_key_lookup(keys, raw.data, (uint16_t)raw.length);
+  if (!model->lexical_absolute_route_key) {
+    uint8_t label =
+        create ? route_key_label(keys, raw.data, (uint16_t)raw.length)
+               : route_key_lookup(keys, raw.data, (uint16_t)raw.length);
+    return !label && create ? UINT16_MAX : label;
+  }
 
   const shell_dep_cmd_t *cmd = &node->cmd;
   uint16_t alt = raw.data[0] != '/' && model->route_key_relative_to_invocation
@@ -17897,7 +17900,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) uint16_t
                                         &path);
     if (!projected)
       return UINT16_MAX;
-    uint8_t label = route_key_lookup(keys, path.bytes, (uint16_t)path.length);
+    uint8_t label =
+        create ? route_key_label(keys, path.bytes, (uint16_t)path.length)
+               : route_key_lookup(keys, path.bytes, (uint16_t)path.length);
+    if (!label && create)
+      return UINT16_MAX;
     if (label && label != (uint8_t)labels)
       labels = labels ? labels | ((uint16_t)label << 8) : label;
   }
@@ -19726,9 +19733,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
           changed[j] = possible_binding_keys(graph, owner, invalidator, &keys,
                                              subjects, &error, false);
         } else if (command_byte_key_kind(invalidator->kind)) {
-          changed[j] = possible_command_reset_keys(graph, &graph->nodes[owner],
+          changed[j] = possible_command_cover_keys(graph, &graph->nodes[owner],
                                                    invalidator, &keys, &storage,
-                                                   &error, subjects);
+                                                   &error, subjects, false);
         } else {
           uint8_t label =
               classified_route_key(graph, owner, invalidator, &keys, &storage,
@@ -19754,9 +19761,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
           if (*visits == SG_EFFECT_MAX_VISITS)
             return SG_ERR_TRUNC;
           ++*visits;
-          possible_producer[j] =
-              possible_command_reset_keys(graph, &graph->nodes[owner], writer,
-                                          &keys, &storage, &error, subjects);
+          possible_producer[j] = possible_command_cover_keys(
+              graph, &graph->nodes[owner], writer, &keys, &storage, &error,
+              subjects, false);
           if (error != SG_OK)
             return error;
         } else {
@@ -19867,6 +19874,11 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t
       if (route_binding_kind(role[r]->kind)) {
         possible = exclusion_binding_keys(graph, owner, role[r], keys, subjects,
                                           &error, proof_only);
+      } else if (!proof_only && command_byte_key_kind(role[r]->kind) &&
+                 role[r]->operand_model->route_key_relative_to_invocation) {
+        possible =
+            possible_command_cover_keys(graph, &graph->nodes[owner], role[r],
+                                        keys, &storage, &error, subjects, true);
       } else {
         /* A command class has no per-operand key. One label represents any
          * possible member and uses the existing singleton cut fast path. */
@@ -20084,6 +20096,9 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_batch_exclusion_role(
       if (route_binding_kind(selector->kind))
         labels = exclusion_binding_keys(graph, owner, selector, keys, subjects,
                                         &error, proof_only);
+      else if (!proof_only && command_byte_key_kind(selector->kind))
+        labels = possible_command_cover_keys(graph, node, selector, keys,
+                                             &storage, &error, subjects, true);
       else {
         uint8_t key =
             classified_operand_route_key(graph, owner, selector, keys, &storage,
