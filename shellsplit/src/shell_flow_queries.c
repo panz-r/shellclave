@@ -2146,6 +2146,11 @@ typedef struct {
   shell_flow_soft_limit_range_t soft, hard;
 } flow_resource_bounds_t;
 
+/* No encoded resource value is zero. Keep the join identity internally
+ * distinct from public zero-initialized, unreachable owner ranges. */
+static const flow_resource_bounds_t flow_resource_bottom = {{UINT32_MAX, 0},
+                                                            {UINT32_MAX, 0}};
+
 static inline flow_resource_bounds_t
 flow_limit_apply(flow_resource_bounds_t before,
                  shell_dep_soft_limit_transfer_t effect,
@@ -2199,8 +2204,9 @@ static inline SHELL_NONNULL(1, 2) flow_resource_bounds_t
                           flow_resource_bounds_t before,
                           shell_flow_soft_limit_resource_t resource) {
   shell_flow_point_kind_t phase = point->kind;
-  if (phase != SHELL_FLOW_INVOKE && phase != SHELL_FLOW_RETURN_SUCCESS &&
-      phase != SHELL_FLOW_RETURN_FAILURE)
+  if (!before.soft.upper ||
+      (phase != SHELL_FLOW_INVOKE && phase != SHELL_FLOW_RETURN_SUCCESS &&
+       phase != SHELL_FLOW_RETURN_FAILURE))
     return before;
   shell_dep_soft_limit_transfer_t effect =
       dep->nodes[point->owner].cmd.status_soft_limit;
@@ -2219,6 +2225,15 @@ static inline SHELL_NONNULL(1, 2) flow_resource_bounds_t
   if (effect.resource != resource || phase == SHELL_FLOW_INVOKE ||
       (phase == SHELL_FLOW_RETURN_FAILURE && !effect.may_write_on_failure))
     return before;
+  /* A finite CPU request cannot leave either limit on the wrong side
+   * of its untouched counterpart. Other resources, copies, queues and
+   * failed setup are not inferred here. The shared CFG is unchanged. */
+  if (phase == SHELL_FLOW_RETURN_SUCCESS &&
+      resource == SHELL_FLOW_SOFT_LIMIT_CPU && !effect.may_write_on_failure &&
+      !effect.unlimited && effect.value != SHELL_DEP_SOFT_LIMIT_UNKNOWN &&
+      ((!effect.writes_hard && effect.value > before.hard.upper) ||
+       (effect.caps_soft && effect.value < before.soft.lower)))
+    return flow_resource_bottom;
   if (phase == SHELL_FLOW_RETURN_FAILURE && effect.opaque_prefix_on_failure) {
     /* A hard-only CPU queue can partially commit cap changes, never a
      * soft write. Any resulting hard cap still bounds that soft value. */
@@ -2241,6 +2256,8 @@ static inline SHELL_NONNULL(1, 2, 4) void flow_soft_limit_step(
     flow_resource_bounds_t *incoming, flow_scheduled_work_t *work,
     shell_flow_soft_limit_resource_t resource) {
   const shell_flow_point_t *point = &graph->points[at];
+  if (!incoming[at].soft.upper)
+    return;
   flow_resource_bounds_t after =
       point->kind == SHELL_FLOW_SCOPE_RESTORE
           ? incoming[shell_flow_scope_entry_id(at, point->returning_status)]
@@ -2351,7 +2368,7 @@ void shell_flow_resource_limit_index_build(
   }
   flow_resource_bounds_t incoming[SHELL_FLOW_MAX_POINTS];
   for (uint16_t j = 0; j < graph->point_count; ++j)
-    incoming[j] = (flow_resource_bounds_t){{UINT32_MAX, 0}, {UINT32_MAX, 0}};
+    incoming[j] = flow_resource_bottom;
   incoming[SHELL_FLOW_ENTRY_ID] =
       flow_limit_entry(dep->entry_resource_limits, resource);
   if (schedule->acyclic) {
@@ -2369,6 +2386,8 @@ void shell_flow_resource_limit_index_build(
   for (uint16_t j = 0; j < commands->invocation_count; ++j) {
     uint16_t id = commands->invocation[j];
     uint8_t owner = graph->points[id].owner;
+    if (!incoming[id].soft.upper)
+      continue;
     if (soft_launch)
       soft_launch[owner] = incoming[id].soft;
     if (hard_launch)
@@ -2377,7 +2396,8 @@ void shell_flow_resource_limit_index_build(
   if (soft_setup)
     for (uint16_t j = 0; j < commands->setup_count; ++j) {
       uint16_t id = commands->setup[j];
-      soft_setup[graph->points[id].owner] = incoming[id].soft;
+      if (incoming[id].soft.upper)
+        soft_setup[graph->points[id].owner] = incoming[id].soft;
     }
 }
 

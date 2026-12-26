@@ -10255,6 +10255,10 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
     if (node->type != SHELL_NODE_CMD ||
         node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
       continue;
+    /* A built limit projection can exclude a structural invocation.
+     * An unavailable projection remains subject to ordinary uncertainty. */
+    if (limits && !limits->launch[owner].upper)
+      continue;
     fact_truth_t scope = FACT_YES;
     if (origin_binding_scope) {
       const sg_effect_clause_t *binding = &step->rule.second;

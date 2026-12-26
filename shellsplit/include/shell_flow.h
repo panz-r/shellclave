@@ -1054,7 +1054,8 @@ typedef struct {
 
 /* Project any requested caller-owned per-owner arrays in one flow pass.
  * Each non-NULL span holds dep->node_count entries, disjoint from all other
- * storage, and at least one span is supplied. Unreached owners receive zero.
+ * storage, and at least one span is supplied. Owners unreached in this
+ * resource projection receive zero; the shared graph is unchanged.
  * Hard bounds describe the same resource in the same units as soft bounds.
  * Legacy Bash backends (FSIZE and NOFILE) do not certify hard endpoints.
  * Setup still precedes the call's own resource mutation. Graph, phases,
