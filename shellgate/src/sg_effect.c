@@ -17659,6 +17659,7 @@ typedef struct {
   const st_policy_t *writer, *reader;
   bool checked, available, all_excluded, role_checked, role_excluded;
   bool reverse_indexed, owner_reverse_ready;
+  shell_flow_owner_set_t enclosing_setup;
 } background_parent_cache_t;
 
 #ifdef SHELLGATE_TEST_ALLOCATOR
@@ -18247,7 +18248,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9) sg_error_t
     const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
     uint16_t coverage = read ? cmd->status_background_path_reads
                              : cmd->status_background_path_opens;
-    if (cmd->group_depth ||
+    bool possible_group_open =
+        cmd->group_depth &&
+        (!paths->parent || !cmd->status_async_atom ||
+         shell_flow_owner_contains(&paths->parent->enclosing_setup,
+                                   (uint8_t)owner));
+    if (possible_group_open ||
         (cmd->has_redirections && coverage != 1u + seen[owner])) {
       if (projected)
         background_project_writer(projected, owner, true);
@@ -18658,7 +18664,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t background_check_launch_pair(
     if (graph->edge_count + graph->node_count > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
     *visits += graph->edge_count + graph->node_count;
-    cache->available = shell_flow_parent_graph_build(graph, &cache->graph);
+    cache->available = shell_flow_parent_graph_build_scoped(
+        graph, &cache->graph, &cache->enclosing_setup);
     if (!cache->available)
       return SG_OK;
     if (cache->graph.point_count > SG_EFFECT_MAX_VISITS - *visits)
@@ -18668,9 +18675,11 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t background_check_launch_pair(
                              &cache->reached);
     for (uint32_t i = 0; i < graph->node_count; ++i)
       cache->launch_point[i] = SHELL_FLOW_NO_POINT;
-    for (uint16_t i = 0; i < cache->graph.point_count; ++i)
-      if (cache->graph.points[i].kind == SHELL_FLOW_ASYNC_LAUNCH)
-        cache->launch_point[cache->graph.points[i].owner] = i;
+    for (uint16_t i = 0; i < cache->graph.point_count; ++i) {
+      const shell_flow_point_t *point = &cache->graph.points[i];
+      if (point->kind == SHELL_FLOW_ASYNC_LAUNCH)
+        cache->launch_point[point->owner] = i;
+    }
     cache->forward_owner = SHELL_FLOW_NO_OWNER;
     cache->reverse_indexed = cache->owner_reverse_ready = false;
     cache->all_excluded =

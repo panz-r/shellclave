@@ -30232,6 +30232,24 @@ static void test_background_path_access_separates_readers_and_writers(void) {
                     "if probe; then worker_fixture >report & "
                     "else worker_fixture <other & fi; worker_fixture <report &",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "if probe; then worker_fixture >report & "
+                    "else worker_fixture <report & fi; worker_fixture <other &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "{ if probe; then worker_fixture >report & "
+                    "else worker_fixture <report & fi; } >group_report; "
+                    "worker_fixture <other &",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  /* A foreground sibling's captured open cannot stand in for setup
+   * enclosing either nested async launch. The enclosing case above
+   * deliberately stays uncertain. */
+  check_with_limits(gate,
+                    "{ other_fixture; } >group_report; "
+                    "if probe; then worker_fixture >report & "
+                    "else worker_fixture <report & fi; "
+                    "worker_fixture <other &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   rule.background_use_parent_routes = false;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate, "worker_fixture <in & worker_fixture <./in &",
