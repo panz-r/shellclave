@@ -1778,8 +1778,9 @@ typedef struct {
   /* Instead of last-wins between the explicit and opaque layers, declare
    * that any valid explicit value outranks opaque configuration regardless
    * of argv order. A selected opaque source still blocks environment
-   * fallback when no explicit value exists. Cannot be combined with a
-   * setting_fallback_markers reset: that interaction is not modeled. */
+   * fallback when no explicit value exists. A declared fallback marker
+   * clears both selections; precedence applies only to explicit values
+   * and opaque selectors after the most recent unconsumed reset. */
   bool setting_explicit_over_opaque;
 } sg_effect_operand_model_t;
 

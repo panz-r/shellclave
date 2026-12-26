@@ -30834,7 +30834,31 @@ static void test_declared_last_setting_set(void) {
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4918);
   model.setting_fallback_markers =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("7:--reset,");
-  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "PROFILE=old transport_fixture peer --strict --config=x "
+                    "--reset",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4918);
+  check_with_limits(gate,
+                    "PROFILE=modern transport_fixture peer --legacy "
+                    "--load-config --reset",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "PROFILE=modern transport_fixture peer --strict --reset "
+                    "--config=x",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4918);
+  check_with_limits(gate,
+                    "PROFILE=old transport_fixture peer --reset --strict "
+                    "--config=x",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "PROFILE=old transport_fixture peer --strict "
+                    "--config --reset",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "PROFILE=modern transport_fixture peer --legacy "
+                    "-- --reset",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4918);
   model.setting_explicit_over_opaque = false;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate,
@@ -31194,6 +31218,18 @@ static void test_helper_setting_environment_fallback(void) {
         "REGISTRY=internal launcher_fixture -- inspect_fixture "
         "--config=file",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60293);
+  config.setting_fallback_markers =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("7:--reset,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "REGISTRY=external launcher_fixture -- inspect_fixture "
+        "--registry=internal --config=file --reset",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60293);
+  check(gate,
+        "REGISTRY=internal launcher_fixture -- inspect_fixture "
+        "--registry=external --reset --load-config",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60293);
+  config.setting_fallback_markers = (sg_effect_operand_bytes_t){0};
   config.setting_explicit_over_opaque = false;
   rule.action = SG_EFFECT_DENY_IF;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);

@@ -1759,9 +1759,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
        !valid_setting_opaque_value_options(c)))
     return false;
   if (model->setting_explicit_over_opaque &&
-      ((!model->setting_opaque_markers.length &&
-        !model->setting_opaque_value_options.length) ||
-       model->setting_fallback_markers.length))
+      !model->setting_opaque_markers.length &&
+      !model->setting_opaque_value_options.length)
     return false;
   if (model->setting_allowed_prefixes && !setting_set_kind(c->kind) &&
       c->kind != SG_EFFECT_COMMAND_HELPER_LAST_OPTION_IN_SET)
@@ -8685,6 +8684,8 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
       }
     }
     if (!expect_value && window_takes_value(&reset, &field)) {
+      /* A reset ends the current precedence window even if an explicit
+       * value previously outranked one or more opaque sources. */
       last_value = NULL;
       last = SETTING_ABSENT;
       opaque_seen = false;
