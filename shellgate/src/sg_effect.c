@@ -3098,6 +3098,9 @@ static bool origin_binding_scope_rule(const sg_effect_rule_t *rule) {
 
 static SHELL_NONNULL(1) bool helper_environment_scope_rule(
     const sg_effect_rule_t *rule) {
+  if (helper_wrapper_file_operand_kind(rule->second.kind))
+    return rule->first.kind == SG_EFFECT_COMMAND_ENV_ABSENT ||
+           rule->first.kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_LITERAL;
   return rule->second.kind == SG_EFFECT_COMMAND_ARGV_TAIL &&
          (rule->first.kind == SG_EFFECT_COMMAND_ENV_ABSENT ||
           rule->first.kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_LITERAL ||
@@ -11312,6 +11315,22 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
   return (fact_truth_t)memo->truth[owner];
 }
 
+/* Both selectors are positive wrapper subjects. A plain helper scope
+ * only proves the argv, while a binding scope also proves the descriptor. */
+static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
+    memoized_helper_launch_subject(argv_property_memo_t *memo,
+                                   const sg_effect_clause_t *clause,
+                                   const shell_dep_node_t *node, uint32_t owner,
+                                   operand_storage_t *storage,
+                                   sg_error_t *error,
+                                   command_subject_index_t *subjects) {
+  return helper_wrapper_file_operand_kind(clause->kind)
+             ? memoized_helper_binding_scope(memo, clause, node, owner, storage,
+                                             error, subjects)
+             : memoized_declared_helper_scope(memo, clause, node, owner,
+                                              storage, error, subjects);
+}
+
 /* The selected original open and declared helper refer to the same
  * wrapper owner. A redirection can happen before the wrapper invokes. */
 static SHELL_NONNULL(1, 2, 4, 5, 6) fact_truth_t
@@ -13437,7 +13456,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
       peer = pipes->environment_reverse ? graph->edges[edge].from
                                         : graph->edges[edge].to;
     } else if (helper_scope) {
-      scope = memoized_declared_helper_scope(forms, &step->rule.second, node, i,
+      scope = memoized_helper_launch_subject(forms, &step->rule.second, node, i,
                                              &operands, &error, subjects);
       if (error != SG_OK)
         return error;

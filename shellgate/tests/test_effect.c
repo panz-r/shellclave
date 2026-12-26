@@ -4599,6 +4599,79 @@ static void test_proved_launch_environment_presence(void) {
   st_policy_free(commands);
 }
 
+static void test_helper_descriptor_scopes_wrapper_environment(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("delegate_fixture -- * *");
+  st_policy_t *helper = command_policy("publish_fixture *");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("delegate_fixture"),
+      .argument = 1,
+      .helper_window_marker = OPERAND_TEXT("--"),
+  };
+  sg_effect_rule_t rule = {
+      .id = 62592,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_DENY_IF,
+      .join = SG_EFFECT_JOIN_OWNER,
+      .first = {.kind = SG_EFFECT_COMMAND_ENV_ABSENT,
+                .owner_policy = owner,
+                .environment_name = "RELEASE_KEY",
+                .environment_name_length = sizeof("RELEASE_KEY") - 1u},
+      .second = {.kind = SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_IS_FILE,
+                 .owner_policy = owner,
+                 .peer_policy = helper,
+                 .operand_model = &model,
+                 .helper_binding_descriptor = 2,
+                 .helper_path_argument = 1},
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  limits.capture_launch_output_files = limits.capture_output_opens = true;
+  limits.capture_launch_fds = limits.capture_input_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "RELEASE_KEY=fixture delegate_fixture -- "
+                    "publish_fixture /project/log 2>log",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "RELEASE_KEY=fixture delegate_fixture -- "
+                    "publish_fixture /project/log 2>log 2>other",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "RELEASE_KEY=fixture delegate_fixture -- "
+                    "other_fixture /project/log 2>log",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_ENV_EFFECTIVE_LITERAL,
+      .owner_policy = owner,
+      .environment_assignment = "VERIFY=on",
+      .environment_assignment_length = sizeof("VERIFY=on") - 1u,
+  };
+  rule.action = SG_EFFECT_REQUIRE;
+  rule.second.kind = SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_IS_FILE;
+  rule.second.helper_binding_descriptor = 4;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "VERIFY=off delegate_fixture -- publish_fixture "
+                    "/project/log 4<log",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "VERIFY=on delegate_fixture -- publish_fixture "
+                    "/project/log 4<log",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "VERIFY=off delegate_fixture -- publish_fixture "
+                    "/project/log 4<other",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+  st_policy_free(helper);
+}
+
 static void test_admitted_helper_scopes_wrapper_environment(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -44652,6 +44725,7 @@ int main(void) {
   test_launch_environment_absence();
   test_effective_launch_environment();
   test_admitted_helper_scopes_wrapper_environment();
+  test_helper_descriptor_scopes_wrapper_environment();
   test_proved_launch_environment_presence();
   test_proved_environment_literal_mismatch();
   test_effective_environment_on_pipe_producer();
