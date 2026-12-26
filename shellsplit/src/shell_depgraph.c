@@ -45333,6 +45333,7 @@ static SHELL_NONNULL(1, 7) shell_dep_error_t dep_graph_parse_root(
   out->scalar_assignment_count = 0;
   out->entry_scalars = NULL;
   out->entry_scalar_count = 0;
+  out->entry_resource_limits = NULL;
   out->sair_source = NULL;
   out->output_opens_captured = false;
   out->input_opens_captured = false;
@@ -45462,6 +45463,8 @@ static SHELL_NONNULL(1, 7) shell_dep_error_t dep_graph_parse_root(
     if (ir)
       *ir = (shell_analysis_ir_t){0};
   }
+  if (status == SHELL_DEP_OK)
+    out->entry_resource_limits = limits->entry_resource_limits;
   if (unresolved_paths) {
     memset(unresolved_paths, 0, SHELL_DEP_MAX_NODES);
     /* A parse without node capacity retains no node and has no stream table
@@ -47144,6 +47147,7 @@ shell_dep_error_t shell_dep_graph_parse_resolved(
     out->scalar_assignment_count = 0;
     out->entry_scalars = NULL;
     out->entry_scalar_count = 0;
+    out->entry_resource_limits = NULL;
     out->sair_source = NULL;
     out->output_opens_captured = false;
     out->input_opens_captured = false;

@@ -926,8 +926,9 @@ typedef struct {
   shell_flow_soft_limit_range_t launch[SHELL_DEP_MAX_NODES];
 } shell_flow_soft_limit_index_t;
 
-/* A bit indexed by the resource enum marks a reachable raw success
- * whose exact transfer can establish an endpoint. Compute once per shared
+/* A bit indexed by the resource enum marks supplied entry evidence or a
+ * reachable raw success whose exact transfer can establish an endpoint.
+ * Compute once per shared
  * entry closure. A missing bit means every reached launch stays unknown
  * for that resource, not that it is absent or unconstrained at runtime. */
 uint32_t shell_flow_soft_limit_seed_mask(
@@ -936,11 +937,12 @@ uint32_t shell_flow_soft_limit_seed_mask(
 
 /* Schedule and command phases are the same entry closure of graph.
  * seeds is the seed mask from the same dep, graph and command phases.
- * resource selects one resource (not COUNT). Entry is unknown. A single
- * literal setter's raw success establishes a value; its raw failure keeps
- * the prior bound. A bounded child soft-only setter uses the same
- * transfer inside its scope; either scoped return restores the parent.
- * An unsupported invocation can change a bound even on failure. A certified
+ * resource selects one resource (not COUNT). Entry is unknown except for
+ * supplied caller bounds. A single literal setter's raw success establishes
+ * a value; its raw failure keeps the prior bound unless a mixed report
+ * queue can fail after that setter. A bounded child soft-only setter uses the
+ * same transfer inside its scope; either scoped return restores the parent. An
+ * unsupported invocation can change a bound even on failure. A certified
  * single-resource request with an unresolved value affects that resource
  * only on raw success. A certified finite hard cap narrows the possible
  * soft range on raw success without overwriting a smaller known value. */

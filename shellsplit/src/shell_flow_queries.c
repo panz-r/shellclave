@@ -1945,6 +1945,10 @@ shell_flow_soft_limit_seed_mask(const shell_dep_graph_t *dep,
                                 const shell_flow_graph_t *graph,
                                 const shell_flow_command_index_t *commands) {
   uint32_t seeds = 0;
+  if (dep->entry_resource_limits)
+    for (unsigned i = 0; i < SHELL_FLOW_SOFT_LIMIT_COUNT; ++i)
+      if (dep->entry_resource_limits->soft_upper[i])
+        seeds |= UINT32_C(1) << i;
   for (uint16_t i = 0; i < commands->success_count; ++i) {
     uint8_t owner = graph->points[commands->success[i]].owner;
     shell_dep_soft_limit_transfer_t effect =
@@ -1989,6 +1993,10 @@ void shell_flow_resource_limit_index_build(
   for (uint16_t j = 0; j < graph->point_count; ++j)
     incoming[j] = (flow_resource_bounds_t){{UINT32_MAX, 0}, {UINT32_MAX, 0}};
   incoming[SHELL_FLOW_ENTRY_ID] = (flow_resource_bounds_t){unknown, unknown};
+  if (dep->entry_resource_limits &&
+      dep->entry_resource_limits->soft_upper[resource])
+    incoming[SHELL_FLOW_ENTRY_ID].soft.upper =
+        dep->entry_resource_limits->soft_upper[resource];
   if (schedule->acyclic) {
     for (uint16_t j = 0; j < schedule->order.count; ++j)
       flow_soft_limit_step(dep, graph, schedule->order.points[j], incoming,

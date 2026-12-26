@@ -106,6 +106,15 @@ typedef enum {
   SHELL_FLOW_SOFT_LIMIT_COUNT,
 } shell_flow_soft_limit_resource_t;
 
+/* Trusted bound on the caller shell at entry, indexed by resource. A
+ * positive element is a finite soft ceiling in the same units plus one
+ * as a transfer. Zero supplies no evidence. The caller must enforce every
+ * supplied ceiling before running the script; the graph does not read
+ * kernel limits or infer them from the command policy. */
+typedef struct {
+  uint32_t soft_upper[SHELL_FLOW_SOFT_LIMIT_COUNT];
+} shell_dep_entry_resource_limits_t;
+
 typedef struct {
   uint32_t value; /* Encoded amount, or a bit mask for resource COUNT. */
   uint8_t resource;
@@ -497,6 +506,9 @@ typedef struct {
   bool capture_input_opens;
   /* Retain common post-setup lexical write targets for descriptors 1 and 2. */
   bool capture_launch_output_files;
+  /* Optional immutable entry limits, borrowed by the successful graph.
+   * Keep the object alive and unchanged through every graph use. */
+  const shell_dep_entry_resource_limits_t *entry_resource_limits;
 } shell_dep_limits_t;
 
 static const shell_dep_limits_t SHELL_DEP_LIMITS_DEFAULT = {
@@ -512,7 +524,8 @@ static const shell_dep_limits_t SHELL_DEP_LIMITS_DEFAULT = {
     false,
     false,
     false,
-    false};
+    false,
+    NULL};
 
 /**
  * Get human-readable error string for depgraph error code.
@@ -1583,6 +1596,9 @@ typedef struct {
   uint32_t sair_source_len;
   const shell_sair_operation_t *sair_operations;
   uint32_t sair_operation_count;
+  /* Caller-enforced entry assumptions, not effects produced by the script.
+   * NULL means entry limits were not supplied. Borrow as in parse limits. */
+  const shell_dep_entry_resource_limits_t *entry_resource_limits;
   /* Successful source graph retained output setup independently of bytes. */
   bool output_opens_captured;
   /* Successful source graph also retained input setup independently. */
