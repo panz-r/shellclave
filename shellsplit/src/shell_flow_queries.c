@@ -1857,13 +1857,15 @@ flow_limit_apply(flow_resource_bounds_t before,
     return before;
   }
   before.soft = amount;
-  /* A successful finite soft-only write proves the kernel accepted the
-   * value beneath the unchanged hard cap. A later hard copy can use
-   * that lower bound even when the soft limit has since been lowered. */
-  if (!effect.writes_hard && shell_dep_resource_tracks_hard(resource) &&
-      amount.lower == amount.upper && amount.lower != UINT32_MAX) {
+  /* A soft-only write cannot exceed the retained hard ceiling, even
+   * when its amount is opaque. If the recorded exact amount contradicts
+   * that ceiling, keep the already modeled edge conservative instead of
+   * changing reachability from this per-resource query. */
+  if (!effect.writes_hard && shell_dep_resource_tracks_hard(resource)) {
     if (before.hard.upper < amount.lower)
-      before.hard.upper = UINT32_MAX; /* Keep infeasible edges conservative. */
+      before.hard.upper = UINT32_MAX;
+    if (before.soft.upper > before.hard.upper)
+      before.soft.upper = before.hard.upper;
     if (before.hard.lower < amount.lower)
       before.hard.lower = amount.lower;
   }
