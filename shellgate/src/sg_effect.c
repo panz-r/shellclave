@@ -661,6 +661,7 @@ static SHELL_NONNULL(1) bool lexical_route_role(
 static SHELL_NONNULL(1) bool open_verifier_role(
     const sg_effect_clause_t *clause) {
   return lexical_route_role(clause) ||
+         helper_wrapper_file_operand_kind(clause->kind) ||
          clause->kind == SG_EFFECT_COMMAND_FILE_TAIL;
 }
 
@@ -4440,7 +4441,8 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
        helper_wrapper_file_operand_kind(rule->second.kind)))
     return SG_FLOW_CLEANUP;
   if (prior_helper_file_rule(rule))
-    return SG_FLOW_KEYED_PAIR;
+    return setup_path_selector_kind(rule->first.kind) ? SG_FLOW_OPEN_KEY_PRIOR
+                                                      : SG_FLOW_KEYED_PAIR;
   if (command_route_exclusion(rule->action) ||
       (lexical_key_route_exclusion(rule->action) &&
        (helper_wrapper_file_operand_kind(rule->first.kind) ||

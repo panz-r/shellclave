@@ -15848,7 +15848,45 @@ static void test_mode_scoped_open_prerequisite(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   rule.first.path_open_modes |= 1u << SHELL_DEP_PATH_OPEN_READ_WRITE;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  st_policy_t *wrapper = command_policy("relay_fixture -- * *");
+  st_policy_t *helper = command_policy("check_fixture *");
+  CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t file_model = {
+      .shape_policy = wrapper,
+      .command = OPERAND_TEXT("relay_fixture"),
+      .argument = 1,
+      .helper_window_marker = OPERAND_TEXT("--"),
+  };
+  rule.second = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_IS_FILE,
+      .owner_policy = wrapper,
+      .peer_policy = helper,
+      .operand_model = &file_model,
+      .helper_path_argument = 1,
+  };
+  rule.first.path_open_modes = 1u << SHELL_DEP_PATH_OPEN_TRUNCATE;
+  rule.action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS;
+  limits.capture_launch_stdin = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "cd ./job && { relay_fixture -- check_fixture "
+                    "/project/job/a <a && : >./a; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd ./job && { relay_fixture -- check_fixture "
+                    "/project/job/a <a && : >b; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "cd ./job && { relay_fixture -- check_fixture "
+                    "/project/job/a <a <b && : >a; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "cd ./job && { relay_fixture -- check_fixture "
+                    "/project/job/a <a || : >a; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
+  st_policy_free(wrapper);
+  st_policy_free(helper);
   st_policy_free(commands);
   st_policy_free(verify);
 }
