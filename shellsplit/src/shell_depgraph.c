@@ -13614,7 +13614,8 @@ typedef struct {
   uint32_t writes;
   unsigned modes, resource, settings;
   dep_ulimit_mode_t mode;
-  bool typed_write, repeated_exact, opaque_amount, may_write_on_failure;
+  bool typed_write, numeric_queue, repeated_exact, opaque_amount;
+  bool may_write_on_failure;
 } dep_ulimit_plan_t;
 
 static SHELL_NONNULL(1, 2, 5) void dep_ulimit_record_write(
@@ -13622,21 +13623,21 @@ static SHELL_NONNULL(1, 2, 5) void dep_ulimit_record_write(
     unsigned resource, bool opaque, uint32_t *footprint) {
   if (resource < SHELL_FLOW_SOFT_LIMIT_COUNT)
     *footprint |= UINT32_C(1) << resource;
+  bool numeric = !opaque && amount->length && !amount->decimal.invalid &&
+                 !amount->decimal.overflow;
   if (++plan->settings == 1u) {
-    plan->amount = *amount;
     plan->resource = resource;
     plan->opaque_amount = opaque;
-    plan->repeated_exact = !opaque && amount->length &&
-                           !amount->decimal.invalid &&
-                           !amount->decimal.overflow;
+    plan->numeric_queue = plan->repeated_exact = numeric;
   } else {
-    /* Identical concrete writes on one tracked backend have only one
-     * post-write value, even if a later request or report fails. */
+    plan->numeric_queue &= numeric && resource == plan->resource;
     plan->repeated_exact &=
-        !opaque && resource == plan->resource && amount->length &&
-        !amount->decimal.invalid && !amount->decimal.overflow &&
+        plan->numeric_queue &&
         amount->decimal.amount == plan->amount.decimal.amount;
   }
+  /* A complete same-resource numeric queue finishes at its last setting
+   * when Bash reports success. Intermediate amounts are not this result. */
+  plan->amount = *amount;
 }
 
 /* Compile option ownership once for reports, preflight errors and
@@ -13712,9 +13713,10 @@ static SHELL_NONNULL(1) dep_ulimit_plan_t
   if (all || !plan.settings)
     plan.mode = DEP_ULIMIT_REPORT;
   else if (plan.settings == 1u ||
-           (plan.repeated_exact &&
-            plan.resource < SHELL_FLOW_SOFT_LIMIT_COUNT &&
-            shell_dep_resource_tracks_hard(plan.resource))) {
+           (plan.numeric_queue && plan.resource < SHELL_FLOW_SOFT_LIMIT_COUNT &&
+            shell_dep_resource_tracks_hard(plan.resource) &&
+            (plan.repeated_exact || plan.modes != DEP_ULIMIT_HARD ||
+             plan.resource == SHELL_FLOW_SOFT_LIMIT_CPU))) {
     plan.typed_write = true;
     /* Another operation can fail or emit output whose write then fails.
      * Raw success proves the setter ran; failure alone does not. */
@@ -13790,9 +13792,10 @@ static SHELL_NONNULL(1) dep_ulimit_setting_kind_t
              : DEP_ULIMIT_WRITABLE_INVALID;
 }
 
-/* Typed transfers require one representable write outcome. Repeated
- * identical numeric requests share that outcome on modern backends.
- * Other queues can partially mutate resources, even on failure. */
+/* Typed transfers require one representable successful write outcome.
+ * Same-resource finite queues on modern backends may have an opaque
+ * prefix on failure. Unequal hard-only ordered CPU changes cannot touch
+ * the inherited soft amount; other unequal hard-only queues stay opaque. */
 static SHELL_NONNULL(1) shell_dep_soft_limit_transfer_t
     dep_ulimit_soft_limits(const dep_token_list_t *tokens, uint32_t command,
                            bool child) {
@@ -13830,6 +13833,7 @@ static SHELL_NONNULL(1) shell_dep_soft_limit_transfer_t
   shell_dep_soft_limit_transfer_t result = {
       .resource = (uint8_t)resource,
       .may_write_on_failure = plan.may_write_on_failure,
+      .opaque_prefix_on_failure = plan.settings > 1u && !plan.repeated_exact,
   };
   if (kind == DEP_ULIMIT_WRITABLE_OPAQUE_AMOUNT) {
     result.value = SHELL_DEP_SOFT_LIMIT_UNKNOWN;
@@ -47786,6 +47790,8 @@ static SHELL_NONNULL(1) bool dep_validation_soft_limits(
              limit.may_write_on_failure &&
          cmd->status_soft_limit.soft_only_footprint ==
              limit.soft_only_footprint &&
+         cmd->status_soft_limit.opaque_prefix_on_failure ==
+             limit.opaque_prefix_on_failure &&
          (!child || shell_dep_soft_limit_scoped(limit));
 }
 
@@ -55056,7 +55062,8 @@ dep_validate_graph(const shell_dep_graph_t *g) {
            n->cmd.status_soft_limit.writes_hard ||
            n->cmd.status_soft_limit.hard_from_soft ||
            n->cmd.status_soft_limit.may_write_on_failure ||
-           n->cmd.status_soft_limit.soft_only_footprint) &&
+           n->cmd.status_soft_limit.soft_only_footprint ||
+           n->cmd.status_soft_limit.opaque_prefix_on_failure) &&
           !dep_validation_soft_limits(n))
         dep_validation_error(&r, "CMD node %u: invalid soft limit transfer", i);
       if (n->cmd.status_umask && !dep_validation_umask(n))

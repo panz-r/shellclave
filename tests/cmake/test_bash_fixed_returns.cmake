@@ -364,6 +364,10 @@ check_return(0 FALSE [=[same() { [[ $# == 3 && $1 == label && $2 == --code && $3
 # Soft CPU seconds are a caller-shell property, not an elapsed timer.
 # A child scope and a failed setup leave the caller's soft bound alone.
 check_return(0 FALSE "ulimit -S -t 7 && [[ $(ulimit -S -t) == 7 ]]")
+# Success observes the final queued value. A later invalid setting can
+# fail after an earlier operation changed the live limit.
+check_return(0 FALSE [==[ulimit -St8 -t7 && [[ $(ulimit -St) == 7 ]]]==])
+check_return(0 TRUE [==[ulimit -t8 && ulimit -St7 && { ulimit -St8 -t9; [[ $? == 1 && $(ulimit -St) == 8 && $(ulimit -Ht) == 8 ]]; }]==])
 check_return(0 FALSE "ulimit -S -t 7 && { (ulimit -S -t 3) && [[ $(ulimit -S -t) == 7 ]]; }")
 check_return(0 TRUE "ulimit -S -t 7 && { ulimit -S -t 3 <missing-dir/no-input || [[ $(ulimit -S -t) == 7 ]]; }")
 # Soft descriptor and CPU limits are independent. Mutate limits only in

@@ -2046,6 +2046,16 @@ static inline SHELL_NONNULL(1, 2) flow_resource_bounds_t
   if (effect.resource != resource || phase == SHELL_FLOW_INVOKE ||
       (phase == SHELL_FLOW_RETURN_FAILURE && !effect.may_write_on_failure))
     return before;
+  if (phase == SHELL_FLOW_RETURN_FAILURE && effect.opaque_prefix_on_failure) {
+    /* A hard-only CPU queue can partially commit cap changes, never a
+     * soft write. Any resulting hard cap still bounds that soft value. */
+    if (effect.caps_soft)
+      return (flow_resource_bounds_t){before.soft,
+                                      {before.soft.lower, UINT32_MAX}};
+    return effect.writes_hard
+               ? (flow_resource_bounds_t){{1, UINT32_MAX}, {1, UINT32_MAX}}
+               : (flow_resource_bounds_t){{1, before.hard.upper}, before.hard};
+  }
   flow_resource_bounds_t after = flow_limit_apply(before, effect, resource);
   if (phase == SHELL_FLOW_RETURN_FAILURE)
     return (flow_resource_bounds_t){flow_limit_join(after.soft, before.soft),

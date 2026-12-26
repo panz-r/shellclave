@@ -10737,6 +10737,41 @@ static void test_caller_entry_hard_limit(void) {
   st_policy_free(worker);
 }
 
+static void test_unequal_hard_cpu_queue_preserves_soft_on_failure(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  st_policy_t *worker = command_policy("worker");
+  CHECK(sg_gate_add_policy_borrowed(gate, worker, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t rule = {
+      .id = 61223,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_CPU_SOFT_LIMIT,
+                .maximum_cpu_seconds = 6,
+                .owner_policy = worker},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char partial[] =
+      "ulimit -St6 && ulimit -Ht8 && { ulimit -Ht7 -t5 || worker; }";
+  check(gate, partial, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  check(gate, "ulimit -t 8 && { ulimit -Ht7 -t5 || worker; }", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "ulimit -St6 && ulimit -Ht8 && (ulimit -Ht7 -t5 || worker)",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.resource_hard_limit = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, partial, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "ulimit -St6 && ulimit -Ht8 && ulimit -Ht7 -t6 && worker",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -St6 && ulimit -Ht8 && { (ulimit -Ht7 -t6); worker; }",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(worker);
+}
+
 static void test_gate_source_entry_resource_limits(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -10843,8 +10878,15 @@ static void test_repeated_exact_resource_queue(void) {
   check(gate, "ulimit -St7 -t 07 && worker", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "ulimit -St8 -t 08 && worker", SG_EFFECT_MATCH, SG_VERDICT_DENY,
         rule.id);
-  check(gate, "ulimit -St7 -t8 && worker", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+  check(gate, "ulimit -St8 -t7 && worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -St7 -t8 && worker", SG_EFFECT_MATCH, SG_VERDICT_DENY,
         rule.id);
+  check(gate, "ulimit -St7 && { ulimit -St8 -t7 -c >status || worker; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "ulimit -t7 && { ulimit -St8 -t7 -c >status || worker; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -t8 && { ulimit -St8 -t9 || worker; }", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
   check(gate, "ulimit -St7 -c7 && worker", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
         rule.id);
   check(gate, "ulimit -St7 && { ulimit -St7 -t07 -c >status || worker; }",
@@ -10855,6 +10897,12 @@ static void test_repeated_exact_resource_queue(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "ulimit -t7 -t07 && worker", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "ulimit -St7 -t07 && worker", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "ulimit -t8 -t7 && worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -t7 -t8 && worker", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "ulimit -Ht8 -t7 && worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -Ht7 -t8 && worker", SG_EFFECT_MATCH, SG_VERDICT_DENY,
         rule.id);
   sg_gate_free(gate);
   st_policy_free(worker);
@@ -36849,6 +36897,7 @@ int main(void) {
   test_resource_report_and_write_return_phases();
   test_caller_entry_resource_ceiling();
   test_caller_entry_hard_limit();
+  test_unequal_hard_cpu_queue_preserves_soft_on_failure();
   test_gate_source_entry_resource_limits();
   test_unknown_soft_setting_keeps_hard_ceiling();
   test_repeated_exact_resource_queue();

@@ -145,6 +145,10 @@ typedef struct {
   /* For a bounded COUNT footprint, every selected operation uses -S only.
    * Tracked hard limits then survive even a partially applied queue. */
   bool soft_only_footprint : 1;
+  /* On raw failure an earlier, different write in the same resource
+   * queue may have applied. The final amount is certified only on raw
+   * success; a soft-only prefix still preserves the hard limit. */
+  bool opaque_prefix_on_failure : 1;
 } shell_dep_soft_limit_transfer_t;
 
 #define SHELL_DEP_CPU_LIMIT_NONE SHELL_DEP_SOFT_LIMIT_NONE
