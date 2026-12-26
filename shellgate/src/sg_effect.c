@@ -2294,9 +2294,10 @@ static bool valid_clause(const sg_effect_clause_t *c) {
           c->kind != SG_EFFECT_COMMAND_SOURCE_TAIL_NO_GLOB_FALLBACK)) ||
        !c->operand_model || c->operand_model->literal_fallback.length))
     return false;
-  if (((c->helper_glob_footer_fields || c->helper_require_source_occurrence) &&
-       !helper_glob_kind(c->kind)) ||
-      c->helper_glob_footer_fields >= SHELL_DEP_MAX_TOKENS)
+  if ((c->helper_glob_footer_fields && !helper_glob_kind(c->kind)) ||
+      c->helper_glob_footer_fields >= SHELL_DEP_MAX_TOKENS ||
+      (c->source_require_occurrence && !helper_glob_kind(c->kind) &&
+       !source_field_bounds(c->kind)))
     return false;
   if (c->helper_source_positional_tail &&
       (!helper_glob_kind(c->kind) || !c->operand_model ||
@@ -8121,8 +8122,8 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
     if (included) {
       if (first < data_index)
         return FACT_NO;
+      seen = true;
       if (each) {
-        seen = true;
         fact_truth_t grade =
             check_fallback
                 ? source_word_fallback_free(&node->cmd, (uint32_t)t, fallback,
@@ -8145,6 +8146,8 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
     }
     first += count;
   }
+  if (!seen && clause->source_require_occurrence)
+    return FACT_NO;
   if (each)
     return seen ? all : FACT_UNKNOWN;
   return source_field_count_grade(clause, total);
@@ -8166,7 +8169,8 @@ source_fields_requirement(const shell_dep_node_t *node,
 
   bool tail = source_field_tail_kind(clause->kind);
   size_t token = tail ? model->argument : source_field_word(&node->cmd, model);
-  if (!token || token > node->cmd.token_count)
+  bool missing = !token || token > node->cmd.token_count;
+  if (missing && !clause->source_require_occurrence)
     return operand_requirement_violation(node, clause, SHAPE_UNPROVED,
                                          FACT_UNKNOWN, error, subjects);
 
@@ -8182,7 +8186,9 @@ source_fields_requirement(const shell_dep_node_t *node,
                                          error, subjects);
 
   fact_truth_t proved;
-  if (tail) {
+  if (missing) {
+    proved = FACT_NO;
+  } else if (tail) {
     proved =
         source_tail_field_count(node, clause, token, storage, subjects, 0, 0);
   } else {
@@ -9248,7 +9254,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
   const shell_dep_cmd_t *cmd = &node->cmd;
   bool tail = source_field_tail_kind(clause->kind);
   size_t token = tail ? model->argument : source_field_word(cmd, model);
-  if (shape == FACT_YES && token && token <= cmd->token_count) {
+  bool missing = !token || token > cmd->token_count;
+  if (shape == FACT_YES && (!missing || clause->source_require_occurrence)) {
     sg_effect_operand_model_t layout = *model;
     layout.argument = 1u;
     layout.from_end = false;
@@ -9258,6 +9265,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
     proof = option_window_tail(&layout, argv, &cursor, &field,
                                model->data_window_marker, &index);
     if (proof == FACT_YES || (proof == FACT_NO && index == cursor.fields)) {
+      if (missing)
+        return operand_requirement_violation(node, clause, SHAPE_MATCHED,
+                                             FACT_NO, error, subjects);
       size_t first = 1;
       for (size_t t = 1; t < token; ++t)
         first +=
@@ -9274,6 +9284,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
                           shell_command_argument_value(
                               node, subjects->arguments, (uint32_t)token));
       }
+    } else if (clause->source_require_occurrence) {
+      /* A failed window lookup is not evidence that an occurrence is
+       * absent from a declared, independently reached data window. */
+      proof = FACT_UNKNOWN;
     }
   }
   return operand_requirement_violation(node, clause,
@@ -10070,7 +10084,8 @@ static SHELL_NONNULL(1,
   if (source_field_bounds(a->kind))
     return a->minimum_fields == b->minimum_fields &&
            a->maximum_fields == b->maximum_fields &&
-           a->count_only_pathname_matches == b->count_only_pathname_matches;
+           a->count_only_pathname_matches == b->count_only_pathname_matches &&
+           a->source_require_occurrence == b->source_require_occurrence;
   if (a->kind == SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL &&
       (a->marked_field_argument != b->marked_field_argument ||
        a->marked_field_from_end != b->marked_field_from_end))

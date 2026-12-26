@@ -36142,6 +36142,78 @@ static void test_declared_source_tail_fields(void) {
   st_policy_free(shape);
 }
 
+static void test_direct_glob_requires_source_occurrence(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_GLOBS) == SG_OK);
+  st_policy_t *shape = command_policy("catalog_fixture --");
+  add_command_pattern(shape, "catalog_fixture -- *");
+  add_command_pattern(shape, "catalog_fixture --tag * -- *");
+  add_command_pattern(shape, "catalog_fixture --tag *");
+  CHECK(sg_gate_add_policy_borrowed(gate, shape, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t model = {
+      .shape_policy = shape,
+      .command = OPERAND_TEXT("catalog_fixture"),
+      .argument = 2,
+      .source_spelling = OPERAND_TEXT("11:./*.fixture,"),
+  };
+  sg_effect_rule_t rule = {
+      .id = 61195,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_SOURCE_TAIL_FIELDS,
+                .owner_policy = shape,
+                .operand_model = &model,
+                .source_require_occurrence = true},
+  };
+  glob_fields_fixture_t fields = {0};
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_fixture_glob, &fields) ==
+        SG_OK);
+  size_t bytes = sg_gate_evaluate_size_hint(128);
+  char *buffer = malloc(bytes);
+  CHECK(buffer);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, "catalog_fixture -- ./*.fixture", buffer, bytes,
+                      SG_EFFECT_NO_MATCH, 0);
+  check(gate, "catalog_fixture -- fixed", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "catalog_fixture --", SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  fields.unresolved = true;
+  check_source_fields(gate, "catalog_fixture -- ./*.fixture", buffer, bytes,
+                      SG_EFFECT_UNKNOWN, rule.id);
+  fields.unresolved = false;
+  rule.action = SG_EFFECT_DENY_IF;
+  sg_effect_rule_t both[] = {rule, rule};
+  both[0].first.source_require_occurrence = false;
+  both[0].id = 61202;
+  CHECK(sg_gate_set_effect_rules(gate, both, 2) == SG_OK);
+  check(gate, "catalog_fixture --", SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+
+  model.data_window_marker = (sg_effect_operand_bytes_t)OPERAND_TEXT("--");
+  model.window_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("5:--tag,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "catalog_fixture --tag --", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "catalog_fixture --tag -- -- fixed", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check_source_fields(gate, "catalog_fixture -- ./*.fixture", buffer, bytes,
+                      SG_EFFECT_NO_MATCH, 0);
+  rule.first.kind = SG_EFFECT_COMMAND_WORD_FIELDS;
+  model.source_spelling =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("./*.fixture");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, "catalog_fixture -- ./*.fixture", buffer, bytes,
+                      SG_EFFECT_NO_MATCH, 0);
+  check(gate, "catalog_fixture -- fixed", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "catalog_fixture --tag --", SG_EFFECT_NO_MATCH, 0, 0);
+  free(buffer);
+  sg_gate_free(gate);
+  st_policy_free(shape);
+}
+
 static void test_declared_guarded_glob_targets(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -40300,6 +40372,7 @@ int main(void) {
   test_pathname_counts_distinguish_static_source_words();
   test_all_unmatched_glob_expansion_evidence();
   test_helper_glob_fallback_respects_both_option_windows();
+  test_direct_glob_requires_source_occurrence();
   test_declared_guarded_glob_targets();
   test_declared_code_literal_origin();
   test_literal_origin_on_selected_input_pipe();
