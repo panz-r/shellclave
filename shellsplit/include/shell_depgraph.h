@@ -1348,6 +1348,10 @@ typedef struct {
   uint32_t cwd_offset;
   bool cwd_known;
   bool cwd_absolute;
+  /* A captured pathname may be based on two covered absolute CWDs.
+   * Nonzero denotes the second pool offset plus one; cwd_known stays false.
+   * The original open owns this cover, not a later descriptor consumer. */
+  uint16_t cwd_alternate;
   const char *name;
   uint32_t name_len;
   const char *value;

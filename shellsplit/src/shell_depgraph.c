@@ -4227,14 +4227,13 @@ static SHELL_NONNULL(1) uint8_t
 
 /* Record the working directory a FILE document's name resolves against.
  * document indexes an installed FILE document of graph. */
-static SHELL_NONNULL(1) void dep_file_doc_set_cwd(shell_dep_graph_t *graph,
-                                                  uint32_t document,
-                                                  uint32_t cwd_offset,
-                                                  bool cwd_known,
-                                                  bool cwd_absolute) {
+static SHELL_NONNULL(1) void dep_file_doc_set_cwd(
+    shell_dep_graph_t *graph, uint32_t document, uint32_t cwd_offset,
+    bool cwd_known, bool cwd_absolute, uint16_t cwd_alternate) {
   shell_dep_doc_t *doc = &graph->nodes[document].doc;
   doc->cwd_known = cwd_known && cwd_offset < graph->cwd_buf.len;
-  doc->cwd_offset = doc->cwd_known ? cwd_offset : 0;
+  doc->cwd_alternate = cwd_alternate;
+  doc->cwd_offset = doc->cwd_known || cwd_alternate ? cwd_offset : 0;
   doc->cwd_absolute = doc->cwd_known && cwd_absolute;
 }
 
@@ -5099,6 +5098,15 @@ static SHELL_NONNULL(1, 2) bool dep_expansion_cwd_absolute(
   const dep_group_exec_t *group =
       &context->group_exec[context->node_group[owner]];
   return group->entry_cwd_known && group->entry_cwd_absolute;
+}
+
+static SHELL_NONNULL(1, 2) uint16_t
+    dep_expansion_cwd_alternate(const shell_dep_graph_t *graph,
+                                const dep_parse_context_t *context,
+                                uint32_t owner) {
+  if (graph->nodes[owner].type == SHELL_NODE_CMD)
+    return graph->nodes[owner].cmd.cwd_alternate;
+  return context->group_exec[context->node_group[owner]].entry_cwd_alternate;
 }
 
 enum {
@@ -23024,13 +23032,10 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
     shell_dep_node_t *node = copy;
     *node = subgraph->nodes[i];
     uint32_t *cwd_offset = NULL;
+    uint16_t *alternate = NULL;
     if (node->type == SHELL_NODE_CMD) {
       cwd_offset = &node->cmd.cwd_offset;
-      if (node->cmd.cwd_alternate) {
-        uint32_t ordinal =
-            dep_cwd_offset_entry(child_cwd, node->cmd.cwd_alternate - 1u);
-        node->cmd.cwd_alternate = (uint16_t)(cwd_offsets[ordinal] + 1u);
-      }
+      alternate = &node->cmd.cwd_alternate;
       /* Imported or lowered commands do not expose launch proofs from their
        * private analysis units through the enclosing graph. */
       memset(node->cmd.launch_files, 0, sizeof(node->cmd.launch_files));
@@ -23068,8 +23073,10 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
           node->cmd.pipe_stdout_target += node_offset;
       }
     } else if (node->type == SHELL_NODE_DOC &&
-               node->doc.kind == SHELL_DOC_FILE && node->doc.cwd_known) {
+               node->doc.kind == SHELL_DOC_FILE &&
+               (node->doc.cwd_known || node->doc.cwd_alternate)) {
       cwd_offset = &node->doc.cwd_offset;
+      alternate = &node->doc.cwd_alternate;
     } else if (node->type == SHELL_NODE_GROUP) {
       /* Imported or lowered units do not certify outer status routing. */
       node->group.status_stage_count = 0;
@@ -23083,6 +23090,10 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
         node->group.pipeline_time_id += node_offset;
       if (node_offset && node->group.parent != UINT32_MAX)
         node->group.parent += node_offset;
+    }
+    if (alternate && *alternate) {
+      uint32_t ordinal = dep_cwd_offset_entry(child_cwd, *alternate - 1u);
+      *alternate = (uint16_t)(cwd_offsets[ordinal] + 1u);
     }
     if (cwd_offset) {
       /* Entry zero and repeated directories need no index search. */
@@ -24405,7 +24416,8 @@ static SHELL_NONNULL(1, 4, 5, 7, 8, 15, 16, 18, 19, 20) shell_dep_error_t
   dep_file_doc_set_cwd(
       out, document_node, (uint32_t)(cwd - out->cwd_buf.data),
       dep_expansion_cwd_known(out, context, expansion_owner),
-      dep_expansion_cwd_absolute(out, context, expansion_owner));
+      dep_expansion_cwd_absolute(out, context, expansion_owner),
+      dep_expansion_cwd_alternate(out, context, expansion_owner));
   shell_dep_error_t resolution_error = dep_resolve_word(
       out, context, &operand, cwd, expansion_owner,
       SHELL_EXPAND_WORD_FILE_SUBSTITUTION_PATH, active, document_node, NULL);
@@ -36398,7 +36410,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           document = edge->from;
         if (document != UINT32_MAX)
           dep_file_doc_set_cwd(out, document, *event_cwd_offset,
-                               *event_cwd_known, *event_cwd_absolute);
+                               *event_cwd_known, *event_cwd_absolute,
+                               cwd_alternate);
       }
 
       const char *event_cwd = out->cwd_buf.data + *event_cwd_offset;
@@ -37906,7 +37919,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
                                      tokens->tokens[ti + 1].start,
                                      tokens->tokens[ti + 1].len);
               dep_file_doc_set_cwd(out, document, node->cmd.cwd_offset,
-                                   node->cmd.cwd_known, node->cmd.cwd_absolute);
+                                   node->cmd.cwd_known, node->cmd.cwd_absolute,
+                                   node->cmd.cwd_alternate);
             }
           }
           ti += consumes ? 2 : 1;
@@ -38032,7 +38046,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           if (!document_added)
             return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
           dep_file_doc_set_cwd(out, document, node->cmd.cwd_offset,
-                               node->cmd.cwd_known, node->cmd.cwd_absolute);
+                               node->cmd.cwd_known, node->cmd.cwd_absolute,
+                               node->cmd.cwd_alternate);
           shell_dep_error_t resolution_error = dep_resolve_word(
               out, &parse_context, target,
               out->cwd_buf.data + *range_cwd_offset, cmd_node_idx,
@@ -49230,6 +49245,19 @@ static bool dep_cwd_offset_starts_entry(const shell_dep_graph_t *g,
   return offset == 0 || g->cwd_buf.data[offset - 1] == '\0';
 }
 
+/* Check pool offsets only at the explicit graph validation boundary. */
+static SHELL_NONNULL(1) bool dep_cwd_pair_valid(const shell_dep_graph_t *graph,
+                                                uint32_t first,
+                                                uint16_t alternate, bool known,
+                                                bool absolute) {
+  uint32_t other = alternate - 1u;
+  return !known && !absolute && first != other && first < graph->cwd_buf.len &&
+         other < graph->cwd_buf.len &&
+         dep_cwd_offset_starts_entry(graph, first) &&
+         dep_cwd_offset_starts_entry(graph, other) &&
+         graph->cwd_buf.data[first] == '/' && graph->cwd_buf.data[other] == '/';
+}
+
 /* Source storage is borrowed, so compare address values and bounded
  * lengths without subtracting unrelated C pointers. */
 static bool dep_time_contains_span(const shell_dep_time_t *time,
@@ -55075,15 +55103,10 @@ dep_validate_graph(const shell_dep_graph_t *g) {
             &r, "CMD node %u: cwd_offset %u is inside a pool entry", i,
             n->cmd.cwd_offset);
       }
-      if (n->cmd.cwd_alternate) {
-        uint32_t other = n->cmd.cwd_alternate - 1u;
-        uint32_t first = n->cmd.cwd_offset;
-        if (n->cmd.cwd_known || n->cmd.cwd_absolute || other == first ||
-            other >= g->cwd_buf.len || first >= g->cwd_buf.len ||
-            !dep_cwd_offset_starts_entry(g, other) ||
-            g->cwd_buf.data[first] != '/' || g->cwd_buf.data[other] != '/')
-          dep_validation_error(&r, "CMD node %u: inconsistent CWD choices", i);
-      }
+      if (n->cmd.cwd_alternate &&
+          !dep_cwd_pair_valid(g, n->cmd.cwd_offset, n->cmd.cwd_alternate,
+                              n->cmd.cwd_known, n->cmd.cwd_absolute))
+        dep_validation_error(&r, "CMD node %u: inconsistent CWD choices", i);
       if (r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS &&
           index.command_group_conflict[i]) {
         dep_validation_error(&r, "CMD node %u: more than one containing group",
@@ -55613,7 +55636,8 @@ dep_validate_graph(const shell_dep_graph_t *g) {
       }
       if (r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS &&
           doc->kind != SHELL_DOC_FILE &&
-          (doc->cwd_known || doc->cwd_absolute || doc->cwd_offset)) {
+          (doc->cwd_known || doc->cwd_absolute || doc->cwd_offset ||
+           doc->cwd_alternate)) {
         dep_validation_error(&r, "DOC node %u: non-file CWD metadata", i);
       }
       if (r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS &&
@@ -55626,6 +55650,12 @@ dep_validate_graph(const shell_dep_graph_t *g) {
               g->cwd_buf.data[doc->cwd_offset] != '/'))))) {
         dep_validation_error(&r, "DOC node %u: invalid file CWD", i);
       }
+      if (r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS &&
+          doc->kind == SHELL_DOC_FILE && doc->cwd_alternate &&
+          ((doc->flags & SHELL_DEP_DOC_FLAG_IMPLICIT) ||
+           !dep_cwd_pair_valid(g, doc->cwd_offset, doc->cwd_alternate,
+                               doc->cwd_known, doc->cwd_absolute)))
+        dep_validation_error(&r, "DOC node %u: inconsistent CWD choices", i);
     } else if (n->type == SHELL_NODE_GROUP) {
       if (n->group.pipeline_negated !=
           ((n->group.pipeline_negation_count & 1u) != 0)) {
