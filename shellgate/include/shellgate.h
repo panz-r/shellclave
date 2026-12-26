@@ -1945,6 +1945,10 @@ typedef struct {
    * applies. Unlike setting_fallback_markers, these do not clear opaque
    * configuration. Use on a layered setting with an opaque selector. */
   sg_effect_operand_bytes_t setting_override_reset_markers;
+  /* Exact markers deactivating the opaque layer alone. A prior explicit
+   * value becomes effective again; without one, ordinary fallback applies.
+   * Selectors and all three reset kinds must have disjoint spellings. */
+  sg_effect_operand_bytes_t setting_opaque_reset_markers;
   /* Exact nonempty no-operand markers selecting an opaque setting source.
    * For example, an admitted --load-profile flag may activate settings
    * outside the shell analysis. It participates in last-wins order: a

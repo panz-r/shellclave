@@ -36054,6 +36054,18 @@ static void test_opaque_config_short_clusters(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "transport -sF", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "transport -Fs", SG_EFFECT_NO_MATCH, 0, 0);
+  model.setting_opaque_reset_markers =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("2:-N,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "PROFILE=old transport -sFN", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "PROFILE=strict transport -oFN", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "PROFILE=strict transport -NFs", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "PROFILE=strict transport -NsF", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "PROFILE=strict transport -sCN", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  model.setting_opaque_reset_markers = (sg_effect_operand_bytes_t){0};
   model.setting_fallback_markers =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("2:-s,");
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
@@ -36271,6 +36283,29 @@ static void test_helper_setting_environment_fallback(void) {
   check(gate, "REGISTRY=internal launcher_fixture --config -- inspect_fixture",
         SG_EFFECT_NO_MATCH, 0, 0);
   config.setting_opaque_long_attached_optional = false;
+  config.setting_opaque_reset_markers =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("11:--no-config,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "REGISTRY=external launcher_fixture -- inspect_fixture "
+        "--registry=internal --config=file --no-config",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "REGISTRY=internal launcher_fixture -- inspect_fixture "
+        "--registry=external --config=file --no-config",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60293);
+  check(gate,
+        "REGISTRY=internal launcher_fixture -- inspect_fixture "
+        "--config --no-config",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60293);
+  check(gate,
+        "REGISTRY=internal launcher_fixture -- inspect_fixture "
+        "--config=file --no-config",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  config.setting_override_reset_markers = config.setting_opaque_reset_markers;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  config.setting_override_reset_markers = (sg_effect_operand_bytes_t){0};
+  config.setting_opaque_reset_markers = (sg_effect_operand_bytes_t){0};
   config.setting_explicit_over_opaque = true;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate,

@@ -1491,6 +1491,7 @@ static SHELL_NONNULL(1) sg_effect_operand_model_t
       .window_short_option_clusters = model->helper_data_short_option_clusters,
       .setting_fallback_markers = model->setting_fallback_markers,
       .setting_override_reset_markers = model->setting_override_reset_markers,
+      .setting_opaque_reset_markers = model->setting_opaque_reset_markers,
       .setting_opaque_markers = model->setting_opaque_markers,
       .setting_opaque_value_options = model->setting_opaque_value_options,
       .setting_opaque_long_attached_optional =
@@ -1831,10 +1832,9 @@ static SHELL_NONNULL(1) bool valid_setting_opaque_value_options(
   return !model->setting_opaque_long_attached_optional || long_option;
 }
 
-static SHELL_NONNULL(1) bool valid_setting_override_reset_markers(
-    const sg_effect_clause_t *clause) {
+static SHELL_NONNULL(1) bool valid_setting_layer_reset_markers(
+    const sg_effect_clause_t *clause, sg_effect_operand_bytes_t markers) {
   const sg_effect_operand_model_t *model = clause->operand_model;
-  sg_effect_operand_bytes_t markers = model->setting_override_reset_markers;
   if (!markers.length)
     return !markers.data;
   if (!model->setting_opaque_markers.length &&
@@ -1846,6 +1846,18 @@ static SHELL_NONNULL(1) bool valid_setting_override_reset_markers(
                                      model->setting_opaque_markers) &&
          valid_setting_state_markers(clause, markers,
                                      model->setting_opaque_value_options);
+}
+
+static SHELL_NONNULL(1) bool valid_setting_layer_resets(
+    const sg_effect_clause_t *clause) {
+  const sg_effect_operand_model_t *model = clause->operand_model;
+  sg_effect_operand_bytes_t explicit_reset =
+      model->setting_override_reset_markers;
+  sg_effect_operand_bytes_t opaque_reset = model->setting_opaque_reset_markers;
+  return valid_setting_layer_reset_markers(clause, explicit_reset) &&
+         valid_setting_layer_reset_markers(clause, opaque_reset) &&
+         (!opaque_reset.length || !explicit_reset.length ||
+          valid_setting_state_markers(clause, opaque_reset, explicit_reset));
 }
 
 static bool auxiliary_pipe_scope_kind(sg_effect_kind_t kind) {
@@ -2041,10 +2053,12 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
        !valid_setting_opaque_value_options(c)))
     return false;
   if ((model->setting_override_reset_markers.data ||
-       model->setting_override_reset_markers.length) &&
+       model->setting_override_reset_markers.length ||
+       model->setting_opaque_reset_markers.data ||
+       model->setting_opaque_reset_markers.length) &&
       !helper_last_setting_kind(c->kind) &&
       (!setting_supports_state_sources(c->kind) ||
-       !valid_setting_override_reset_markers(c)))
+       !valid_setting_layer_resets(c)))
     return false;
   if (model->setting_explicit_over_opaque &&
       !model->setting_opaque_markers.length &&
@@ -2340,7 +2354,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
           valid_setting_state_markers(&setting, inner.setting_opaque_markers,
                                       inner.setting_fallback_markers) &&
           valid_setting_opaque_value_options(&setting) &&
-          valid_setting_override_reset_markers(&setting);
+          valid_setting_layer_resets(&setting);
     }
     bool last_decimal =
         c->kind == SG_EFFECT_COMMAND_HELPER_LAST_OPTION_DECIMAL_RANGE;
@@ -2368,7 +2382,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
           valid_setting_state_markers(&setting, inner.setting_opaque_markers,
                                       inner.setting_fallback_markers) &&
           valid_setting_opaque_value_options(&setting) &&
-          valid_setting_override_reset_markers(&setting) &&
+          valid_setting_layer_resets(&setting) &&
           (last_decimal ? c->minimum_decimal <= c->maximum_decimal
                         : valid_setting_set_with_empty(
                               (sg_effect_operand_bytes_t){
@@ -4423,7 +4437,8 @@ static size_t operand_text_bytes(const sg_effect_operand_model_t *m) {
          m->decimal_unbounded_values.length +
          m->setting_fallback_markers.length + m->setting_opaque_markers.length +
          m->setting_opaque_value_options.length +
-         m->setting_override_reset_markers.length;
+         m->setting_override_reset_markers.length +
+         m->setting_opaque_reset_markers.length;
 }
 
 static SHELL_NONNULL(1, 2) bool equal_operand_model(
@@ -4477,6 +4492,8 @@ static SHELL_NONNULL(1, 2) bool equal_operand_model(
                               b->setting_fallback_markers) &&
           equal_operand_bytes(a->setting_override_reset_markers,
                               b->setting_override_reset_markers) &&
+          equal_operand_bytes(a->setting_opaque_reset_markers,
+                              b->setting_opaque_reset_markers) &&
           equal_operand_bytes(a->setting_opaque_markers,
                               b->setting_opaque_markers) &&
           equal_operand_bytes(a->setting_opaque_value_options,
@@ -4876,6 +4893,7 @@ static SHELL_NONNULL(1, 2, 3) void compile_clause(
     copy_operand_bytes(&model->setting_marker_values, next_text);
     copy_operand_bytes(&model->setting_fallback_markers, next_text);
     copy_operand_bytes(&model->setting_override_reset_markers, next_text);
+    copy_operand_bytes(&model->setting_opaque_reset_markers, next_text);
     copy_operand_bytes(&model->setting_opaque_markers, next_text);
     copy_operand_bytes(&model->setting_opaque_value_options, next_text);
     c->operand_model = model;
@@ -4911,7 +4929,8 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     if (!valid_rule(&rules[i]) ||
         (rules[i].first.operand_model &&
          (rules[i].first.operand_model->setting_fallback_markers.length ||
-          rules[i].first.operand_model->setting_override_reset_markers.length) &&
+          rules[i].first.operand_model->setting_override_reset_markers.length ||
+          rules[i].first.operand_model->setting_opaque_reset_markers.length) &&
          !layered_setting_rule(&rules[i])))
       return SG_ERR_INVALID;
     size_t n = compiled_clause_bytes(&rules[i].first, &models) +
@@ -9685,6 +9704,7 @@ static SHELL_NONNULL(1, 2) void window_short_value_options(
 enum {
   SETTING_SHORT_RESET = 1,
   SETTING_SHORT_RESET_OVERRIDE,
+  SETTING_SHORT_RESET_OPAQUE,
   SETTING_SHORT_OPAQUE,
   SETTING_SHORT_ACCEPT,
   SETTING_SHORT_REJECT,
@@ -9695,7 +9715,7 @@ typedef struct {
   const unsigned char *value;
   size_t length;
   setting_evidence_t last;
-  bool opaque;
+  bool opaque, opaque_wins;
 } setting_selection_t;
 
 static SHELL_NONNULL(1) bool add_short_setting_marker(
@@ -9716,18 +9736,19 @@ static SHELL_NONNULL(1, 3) void apply_setting_marker(
   } else if (action == SETTING_SHORT_RESET_OVERRIDE) {
     *selection = (setting_selection_t){.last = SETTING_ABSENT,
                                        .opaque = selection->opaque};
+  } else if (action == SETTING_SHORT_RESET_OPAQUE) {
+    selection->opaque = selection->opaque_wins = false;
   } else if (action == SETTING_SHORT_OPAQUE) {
     selection->opaque = true;
-    if (!explicit_over_opaque) {
-      selection->value = NULL;
-      selection->last = SETTING_UNPROVED;
-    }
+    selection->opaque_wins = !explicit_over_opaque;
   } else if (action == SETTING_SHORT_ACCEPT || action == SETTING_SHORT_REJECT) {
+    selection->opaque_wins = false;
     selection->last =
         action == SETTING_SHORT_ACCEPT ? SETTING_MATCH : SETTING_MISMATCH;
   } else {
     sg_effect_operand_bytes_t value =
         values[action - SETTING_SHORT_EXPLICIT].value;
+    selection->opaque_wins = false;
     selection->value = (const unsigned char *)value.data;
     selection->length = value.length;
   }
@@ -9756,6 +9777,9 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
   window_option_view_t override_reset;
   window_option_view(clause->operand_model->setting_override_reset_markers,
                      &override_reset);
+  window_option_view_t opaque_reset;
+  window_option_view(clause->operand_model->setting_opaque_reset_markers,
+                     &opaque_reset);
   window_option_view_t opaque;
   window_option_view(clause->operand_model->setting_opaque_markers, &opaque);
   window_option_view_t opaque_options;
@@ -9812,6 +9836,9 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
       has_short_markers |=
           add_short_setting_marker(short_markers, override_reset.options[i],
                                    SETTING_SHORT_RESET_OVERRIDE);
+    for (size_t i = 0; i < opaque_reset.count; ++i)
+      has_short_markers |= add_short_setting_marker(
+          short_markers, opaque_reset.options[i], SETTING_SHORT_RESET_OPAQUE);
     for (size_t i = 0; i < opaque.count; ++i)
       has_short_markers |= add_short_setting_marker(
           short_markers, opaque.options[i], SETTING_SHORT_OPAQUE);
@@ -9836,7 +9863,8 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
            field.payload[1] == '-') ||
           (stop_at_operand &&
            !setting_option_shaped(field.payload, field.payload_length)))))
-      return expect_value || skip_value || expect_opaque_value
+      return expect_value || skip_value || expect_opaque_value ||
+                     selection.opaque_wins
                  ? SETTING_UNPROVED
              : selection.value ? setting_value_evidence(clause, selection.value,
                                                         selection.length)
@@ -9890,6 +9918,7 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
           else if (offset == field.payload_length)
             expect_value = true;
           else {
+            selection.opaque_wins = false;
             selection.value = field.payload + offset;
             selection.length = field.payload_length - offset;
           }
@@ -9903,6 +9932,11 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
     }
     if (!expect_value && window_takes_value(&override_reset, &field)) {
       apply_setting_marker(&selection, SETTING_SHORT_RESET_OVERRIDE,
+                           marker_values, explicit_over_opaque);
+      continue;
+    }
+    if (!expect_value && window_takes_value(&opaque_reset, &field)) {
+      apply_setting_marker(&selection, SETTING_SHORT_RESET_OPAQUE,
                            marker_values, explicit_over_opaque);
       continue;
     }
@@ -9946,6 +9980,7 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
       if (expect_value) {
         if (!field.payload_length && !empty_is_value)
           return SETTING_UNPROVED;
+        selection.opaque_wins = false;
         selection.value = field.payload;
         selection.length = field.payload_length;
         expect_value = false;
@@ -9957,6 +9992,7 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
                  field.payload_length > short_option.length &&
                  !memcmp(field.payload, short_option.data,
                          short_option.length)) {
+        selection.opaque_wins = false;
         selection.value = field.payload + short_option.length;
         selection.length = field.payload_length - short_option.length;
       } else if (hybrid && field.payload_length > prefix.length &&
@@ -9965,6 +10001,7 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
         size_t start = prefix.length + 1u;
         if (field.payload_length == start && !empty_is_value)
           return SETTING_UNPROVED;
+        selection.opaque_wins = false;
         selection.value = field.payload + start;
         selection.length = field.payload_length - start;
       }
@@ -9977,10 +10014,12 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
     }
     if (whole_marker) {
       if (same_operand_word(field.payload, field.payload_length, prefix))
-        selection.last = SETTING_MATCH;
+        apply_setting_marker(&selection, SETTING_SHORT_ACCEPT, marker_values,
+                             explicit_over_opaque);
       else if (same_operand_word(field.payload, field.payload_length,
                                  rejecting))
-        selection.last = SETTING_MISMATCH;
+        apply_setting_marker(&selection, SETTING_SHORT_REJECT, marker_values,
+                             explicit_over_opaque);
       continue;
     }
     if (!operand_prefix((const char *)field.payload, field.payload_length,
@@ -9989,6 +10028,7 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
     size_t value_length = field.payload_length - prefix.length;
     if (!value_length && !empty_is_value)
       return SETTING_UNPROVED;
+    selection.opaque_wins = false;
     selection.value = field.payload + prefix.length;
     selection.length = value_length;
   }
