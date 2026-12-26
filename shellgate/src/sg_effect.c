@@ -1529,7 +1529,8 @@ static SHELL_NONNULL(1) bool valid_setting_opaque_value_options(
     if (model->setting_equals_only &&
         equal_operand_bytes(option, model->operand_prefix))
       return false;
-    if (!long_window_marker(option))
+    if (!long_window_marker(option) && !(model->window_short_option_clusters &&
+                                         valid_short_setting_option(option)))
       return false;
   }
   return true;
@@ -8361,10 +8362,15 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
   sg_effect_operand_bytes_t stop = clause->operand_model->setting_stop_marker;
   bool stop_at_operand = clause->operand_model->setting_stop_at_operand;
   bool clusters = clause->operand_model->window_short_option_clusters;
-  uint64_t short_values[4] = {0};
-  if (clusters)
+  uint64_t short_values[4] = {0}, short_opaque[4] = {0};
+  if (clusters) {
     window_short_value_options(&extra, short_values, short_option,
                                (sg_effect_operand_bytes_t){0});
+    for (size_t i = 0; i < opaque_options.count; ++i)
+      add_window_short_option(short_opaque, opaque_options.options[i]);
+    for (size_t i = 0; i < 4; ++i)
+      short_values[i] |= short_opaque[i];
+  }
   shell_netstring_iter_t iter;
   shell_netstring_iter_init(&iter, frames, length);
   setting_evidence_t last = absent_marker ? SETTING_MATCH : SETTING_ABSENT;
@@ -8402,21 +8408,27 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
       skip_value = true;
       continue;
     }
+    opaque_option_t option = OPAQUE_OPTION_NONE;
     if (clusters && !expect_value) {
       size_t offset = window_short_cluster_value_offset(short_values, &field);
       if (offset) {
-        bool selected =
-            short_option.length &&
-            field.payload[offset - 1u] == (unsigned char)short_option.data[1];
-        if (!selected)
-          skip_value = offset == field.payload_length;
-        else if (offset == field.payload_length)
-          expect_value = true;
-        else {
-          last_value = field.payload + offset;
-          last_length = field.payload_length - offset;
+        unsigned code = field.payload[offset - 1u];
+        if (short_opaque[code / 64u] & (UINT64_C(1) << (code % 64u))) {
+          option = offset == field.payload_length ? OPAQUE_OPTION_EXPECT_VALUE
+                                                  : OPAQUE_OPTION_WITH_VALUE;
+        } else {
+          bool selected = short_option.length &&
+                          code == (unsigned char)short_option.data[1];
+          if (!selected)
+            skip_value = offset == field.payload_length;
+          else if (offset == field.payload_length)
+            expect_value = true;
+          else {
+            last_value = field.payload + offset;
+            last_length = field.payload_length - offset;
+          }
+          continue;
         }
-        continue;
       }
     }
     if (!expect_value && window_takes_value(&reset, &field)) {
@@ -8426,7 +8438,8 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
       continue;
     }
     if (!expect_value) {
-      opaque_option_t option = opaque_setting_option(&opaque_options, &field);
+      if (option == OPAQUE_OPTION_NONE)
+        option = opaque_setting_option(&opaque_options, &field);
       if (option == OPAQUE_OPTION_EMPTY_VALUE)
         return SETTING_UNPROVED;
       if (option != OPAQUE_OPTION_NONE) {

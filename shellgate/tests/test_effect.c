@@ -29412,6 +29412,72 @@ static void test_declared_last_setting_set(void) {
   st_policy_free(owner);
 }
 
+static void test_opaque_config_short_clusters(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  st_policy_t *owner = command_policy("transport");
+  add_command_pattern(owner, "transport *");
+  add_command_pattern(owner, "transport * *");
+  add_command_pattern(owner, "transport * * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("transport"),
+      .argument = 1,
+      .setting_option = OPERAND_TEXT("--profile"),
+      .setting_short_alias = OPERAND_TEXT("-p"),
+      .setting_stop_marker = OPERAND_TEXT("--"),
+      .window_value_options = OPERAND_TEXT("2:-L,"),
+      .setting_opaque_value_options = OPERAND_TEXT("2:-C,8:--config,"),
+      .setting_marker_values = OPERAND_TEXT("8:--strict,6:strict,"),
+      .window_short_option_clusters = true,
+  };
+  sg_effect_rule_t rule = {
+      .id = 61185,
+      .action = SG_EFFECT_REQUIRE_SETTING_WITH_ENV_FALLBACK,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_LAST_OPTION_IN_SET,
+                .owner_policy = owner,
+                .operand_model = &model,
+                .setting_value = "6:strict,",
+                .setting_value_length = sizeof("6:strict,") - 1u},
+      .second = {.kind = SG_EFFECT_COMMAND_ENV_PRECEDENCE,
+                 .owner_policy = owner,
+                 .environment_precedence = "PROFILE",
+                 .environment_precedence_length = sizeof("PROFILE") - 1u},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "PROFILE=strict transport -vCpold", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "PROFILE=strict transport -vC --strict", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "PROFILE=old transport -vC -- --strict", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "PROFILE=strict transport -C '' --strict", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "transport -vC", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "transport --strict -Cvault", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "PROFILE=strict transport -vLCvault", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "PROFILE=strict transport -- -vCvault", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport -vCvault -pstrict", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport -vCpold --profile=old", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  model.setting_explicit_over_opaque = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "transport --strict -vCvault", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "PROFILE=strict transport -Cvault", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  model.setting_opaque_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("2:-p,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  model.setting_opaque_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("2:-L,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+}
+
 static void test_declared_marker_absence(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -37013,6 +37079,7 @@ int main(void) {
   test_declared_last_verification_pair();
   test_declared_last_setting_set();
   test_declared_marker_absence();
+  test_opaque_config_short_clusters();
   test_direct_typed_value_in_declared_data_tail();
   test_declared_deadline_operand();
   test_declared_source_fields();
