@@ -219,7 +219,8 @@ shell_expand_resolve(const shell_dep_expand_request_t *request, void *context) {
   if (status == SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES ||
       status == SHELL_EXPAND_RESOLVED_PATHNAME_UNMATCHED ||
       status == SHELL_EXPAND_RESOLVED_PATHNAME_MIXED ||
-      status == SHELL_EXPAND_RESOLVED_PATHNAME_ALL_UNMATCHED) {
+      status == SHELL_EXPAND_RESOLVED_PATHNAME_ALL_UNMATCHED ||
+      status == SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES_WITH_LITERALS) {
     const char *name;
     size_t name_length;
     /* An unquoted simple parameter may introduce glob metacharacters
@@ -230,12 +231,21 @@ shell_expand_resolve(const shell_dep_expand_request_t *request, void *context) {
          !shell_word_bare_named_parameter(request->word, request->word_length,
                                           &name, &name_length)))
       goto rejected;
-    entry->value.pathname_evidence =
-        status == SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES
-            ? SHELL_WORD_PATHNAME_MATCHED
-        : status == SHELL_EXPAND_RESOLVED_PATHNAME_MIXED
-            ? SHELL_WORD_PATHNAME_MIXED
-            : SHELL_WORD_PATHNAME_UNMATCHED;
+    switch (status) {
+    case SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES:
+      entry->value.pathname_evidence = SHELL_WORD_PATHNAME_MATCHED;
+      break;
+    case SHELL_EXPAND_RESOLVED_PATHNAME_MIXED:
+      entry->value.pathname_evidence = SHELL_WORD_PATHNAME_MIXED;
+      break;
+    case SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES_WITH_LITERALS:
+      entry->value.pathname_evidence =
+          SHELL_WORD_PATHNAME_MATCHES_WITH_LITERALS;
+      break;
+    default:
+      entry->value.pathname_evidence = SHELL_WORD_PATHNAME_UNMATCHED;
+      break;
+    }
   } else if (status != SHELL_EXPAND_RESOLVED) {
     goto rejected;
   }
@@ -261,11 +271,11 @@ shell_expand_resolve(const shell_dep_expand_request_t *request, void *context) {
       (!entry->value.count ||
        (status == SHELL_EXPAND_RESOLVED_PATHNAME_UNMATCHED &&
         entry->value.count != 1) ||
-       (entry->value.pathname_evidence == SHELL_WORD_PATHNAME_MIXED &&
+       (shell_word_has_mixed_pathname_matches(entry->value.pathname_evidence) &&
         entry->value.count < 2)))
     goto rejected;
   if (pathname_match_count || pathname_match_mask) {
-    if (entry->value.pathname_evidence != SHELL_WORD_PATHNAME_MIXED)
+    if (!shell_word_has_mixed_pathname_matches(entry->value.pathname_evidence))
       goto rejected;
     if (pathname_match_mask) {
       if (entry->value.count > 16)

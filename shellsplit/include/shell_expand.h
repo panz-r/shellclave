@@ -93,6 +93,12 @@ typedef enum {
    * matches. Unlike the singleton UNMATCHED status, this also covers
    * multiple patterns introduced by brace expansion or field splitting. */
   SHELL_EXPAND_RESOLVED_PATHNAME_ALL_UNMATCHED = 5,
+  /* A complete mix of pathname matches and ordinary literal fields,
+   * for example ./{src*,README}.txt with at least one match and no
+   * retained unmatched pattern. Requires at least one field of each
+   * class, all nonempty and NUL-free. Use the same optional match-count
+   * or position evidence as PATHNAME_MIXED. */
+  SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES_WITH_LITERALS = 6,
   SHELL_EXPAND_FAILED = -1,
 } shell_expand_status_t;
 
@@ -145,16 +151,18 @@ typedef struct {
   const char *cwd;
   bool cwd_known, cwd_absolute;
   /* Optional output, initialized to zero by the library. A callback
-   * returning PATHNAME_MIXED may write the exact number of matched
+   * returning PATHNAME_MIXED or PATHNAME_MATCHES_WITH_LITERALS may
+   * write the exact number of matched
    * fields (1..65535, strictly less than the returned field count) if
    * it can certify that count for every reaching state. Otherwise leave
    * zero. The pointer is non-NULL for callback invocations and must not
    * be retained. This never identifies individual match positions. */
   size_t *pathname_match_count;
-  /* Optional exact positions for PATHNAME_MIXED with at most 16 fields.
+  /* Optional exact positions for either mixed result with at most 16 fields.
    * To certify their classification, set bit i for each matched field
-   * i in the returned netargv, starting at zero. Other fields retained
-   * unmatched patterns. Leave zero if positions vary across reaching
+   * i in the returned netargv, starting at zero. The result status tells
+   * whether other fields are unmatched patterns or ordinary literals.
+   * Leave zero if positions vary across reaching
    * states or cannot be certified. If the count is also supplied, both
    * must agree. Like pathname_match_count, this output points to
    * callback-scoped storage initialized to zero. */

@@ -52,6 +52,7 @@ enum {
   SHELL_WORD_PATHNAME_MATCHED,
   SHELL_WORD_PATHNAME_UNMATCHED,
   SHELL_WORD_PATHNAME_MIXED,
+  SHELL_WORD_PATHNAME_MATCHES_WITH_LITERALS,
 };
 
 typedef struct {
@@ -70,7 +71,7 @@ typedef struct {
    * The payload is immutable; only the unused frame bytes may be written. */
   bool loop_frame_reserved : 1;
   /* A certificate from the resolver of this exact word occurrence. */
-  unsigned char pathname_evidence : 2;
+  unsigned char pathname_evidence : 3;
   bool pathname_positions_known : 1;
   /* Private SAIR one-field abstract value. Zero for all concrete/resolver
    * values. If nonzero, resolved is false and byte spans are NULL/zero. */
@@ -100,6 +101,11 @@ static inline unsigned shell_pathname_mask_count(uint16_t mask) {
     mask &= (uint16_t)(mask - 1u);
   }
   return count;
+}
+
+static inline bool shell_word_has_mixed_pathname_matches(unsigned evidence) {
+  return evidence == SHELL_WORD_PATHNAME_MIXED ||
+         evidence == SHELL_WORD_PATHNAME_MATCHES_WITH_LITERALS;
 }
 
 /* Zero means the mixed outcome has no certified precise count. */

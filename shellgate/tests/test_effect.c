@@ -37237,6 +37237,54 @@ static void test_mixed_glob_expansion_evidence(void) {
   st_policy_free(shape);
 }
 
+static void test_pathname_matches_with_literal_siblings(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_GLOBS) == SG_OK);
+  st_policy_t *shape = command_policy("collect_fixture -- * * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, shape, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = shape,
+      .command = OPERAND_TEXT("collect_fixture"),
+      .argument = 2,
+      .source_spelling = OPERAND_TEXT("22:./{a*,literal}.fixture,"),
+  };
+  sg_effect_rule_t rule = {
+      .id = 62581,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_SOURCE_TAIL_NO_GLOB_FALLBACK,
+                .owner_policy = shape,
+                .operand_model = &model,
+                .source_require_pathname_evidence = true},
+  };
+  static const char source[] = "collect_fixture -- ./{a*,literal}.fixture";
+  glob_fields_fixture_t fields = {
+      .fields = "11:./a.fixture,12:./ab.fixture,17:./literal.fixture,",
+      .spelling = "./{a*,literal}.fixture",
+      .pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES_WITH_LITERALS,
+  };
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_fixture_glob, &fields) ==
+        SG_OK);
+  size_t bytes = sg_gate_evaluate_size_hint(sizeof source);
+  char *buffer = malloc(bytes);
+  CHECK(buffer);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  fields.pathname_match_count = 2;
+  fields.pathname_match_mask = 7;
+  CHECK(sg_gate_evaluate(gate, source, sizeof source - 1u, buffer, bytes,
+                         &result) == SG_ERR_EXPAND);
+  fields.pathname_match_mask = fields.pathname_match_count = 0;
+  fields.fields = "11:./a.fixture,";
+  CHECK(sg_gate_evaluate(gate, source, sizeof source - 1u, buffer, bytes,
+                         &result) == SG_ERR_EXPAND);
+  free(buffer);
+  sg_gate_free(gate);
+  st_policy_free(shape);
+}
+
 static void test_pathname_counts_distinguish_static_source_words(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -41432,6 +41480,7 @@ int main(void) {
   test_mixed_glob_expansion_evidence();
   test_glob_evidence_from_unquoted_parameter();
   test_pathname_counts_distinguish_static_source_words();
+  test_pathname_matches_with_literal_siblings();
   test_code_origin_from_whole_computed_arguments();
   test_code_origin_from_certified_pathname_fields();
   test_exact_mixed_expansion_match_count();
