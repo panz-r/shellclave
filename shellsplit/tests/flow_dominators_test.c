@@ -10712,7 +10712,66 @@ static void scoped_umask_and_limit_share_restore_ports(void) {
   CHECK(checked == 2);
 }
 
+static void cpu_resource_relation_survives_joins_and_restores(void) {
+  static const struct {
+    const char *source;
+    unsigned relation;
+  } cases[] = {
+      {"worker", SHELL_FLOW_RESOURCE_RELATION_EITHER},
+      {"if probe; then ulimit -t 7; else ulimit -t 10; fi && worker",
+       SHELL_FLOW_RESOURCE_AT_HARD},
+      {"if probe; then ulimit -t 7 && ulimit -St6; else "
+       "ulimit -t 10 && ulimit -St9; fi && worker",
+       SHELL_FLOW_RESOURCE_BELOW_HARD},
+      {"ulimit -St7 && ulimit -S -t hard && worker",
+       SHELL_FLOW_RESOURCE_AT_HARD},
+      {"ulimit -St7 && ulimit -H -t soft && worker",
+       SHELL_FLOW_RESOURCE_AT_HARD},
+      {"ulimit -t 9 && (ulimit -St7 && worker)",
+       SHELL_FLOW_RESOURCE_BELOW_HARD},
+      {"ulimit -t 9 && { (ulimit -St7); worker; }",
+       SHELL_FLOW_RESOURCE_AT_HARD},
+      {"ulimit -t 9 && { ulimit -St7 -c >status || worker; }",
+       SHELL_FLOW_RESOURCE_RELATION_EITHER},
+      {"ulimit -t 7 && ulimit -St8 && worker", 0},
+  };
+  static shell_dep_graph_t dep;
+  for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+    const char *source = cases[i].source;
+    shell_flow_graph_t graph;
+    shell_flow_point_set_t reached;
+    shell_flow_command_index_t commands;
+    shell_flow_schedule_t schedule;
+    uint8_t relation[SHELL_DEP_MAX_NODES];
+    CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    CHECK(shell_flow_graph_build(&dep, &graph));
+    shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_command_index_build(&graph, &reached, &commands);
+    shell_flow_schedule_build(&graph, &reached, &schedule);
+    uint32_t seeds = shell_flow_soft_limit_seed_mask(&dep, &graph, &commands);
+    shell_flow_resource_limit_index_build_relational(
+        &dep, &graph, &commands, &schedule, seeds, SHELL_FLOW_SOFT_LIMIT_CPU,
+        NULL, NULL, NULL, relation);
+    unsigned found = 0;
+    for (uint16_t j = 0; j < commands.invocation_count; ++j) {
+      uint8_t owner = graph.points[commands.invocation[j]].owner;
+      const shell_dep_cmd_t *cmd = &dep.nodes[owner].cmd;
+      if (cmd->token_lens[0] != 6 || memcmp(cmd->tokens[0], "worker", 6))
+        continue;
+      if (relation[owner] != cases[i].relation)
+        fprintf(stderr, "%s: relationship=%u expected=%u\n", source,
+                relation[owner], cases[i].relation);
+      CHECK(relation[owner] == cases[i].relation);
+      ++found;
+    }
+    CHECK(found == 1);
+  }
+}
+
 static void numeric_umask_facts(void) {
+  cpu_resource_relation_survives_joins_and_restores();
   scoped_umask_and_limit_share_restore_ports();
   scoped_limit_uses_shared_scope_ports();
   limit_queries_preserve_launch_state();

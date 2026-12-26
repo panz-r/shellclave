@@ -1069,6 +1069,28 @@ void shell_flow_resource_limit_index_build(
     shell_flow_resource_limit_range_t *hard_launch,
     shell_flow_resource_limit_range_t *soft_setup) SHELL_NONNULL(1, 2, 3, 4);
 
+enum {
+  SHELL_FLOW_RESOURCE_BELOW_HARD = 1u,
+  SHELL_FLOW_RESOURCE_AT_HARD = 2u,
+  SHELL_FLOW_RESOURCE_RELATION_EITHER = 3u,
+};
+
+/* Optional relationship projection for modern resources. Each byte is
+ * a set of possible comparisons between soft and hard at launch. Zero
+ * means unreachable; EITHER includes lack of exact evidence. Requests
+ * for legacy resources get no relationship proof. The non-NULL relation
+ * span and optional numeric spans have the same size and aliasing contract
+ * as shell_flow_resource_limit_index_build. All use one flow pass. */
+void shell_flow_resource_limit_index_build_relational(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule, uint32_t seeds,
+    shell_flow_soft_limit_resource_t resource,
+    shell_flow_resource_limit_range_t *soft_launch,
+    shell_flow_resource_limit_range_t *hard_launch,
+    shell_flow_resource_limit_range_t *soft_setup, uint8_t *relation_launch)
+    SHELL_NONNULL(1, 2, 3, 4, 10);
+
 /* The same transfer and schedule, also projecting the inherited bound
  * at each reached FILE_SETUP phase into optional caller storage. The
  * command's own setter cannot establish the bound for its redirections. */

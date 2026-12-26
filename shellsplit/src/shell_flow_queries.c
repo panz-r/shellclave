@@ -2144,12 +2144,24 @@ void shell_flow_umask_index_build_covered(
  * range. Only the soft lane is materialized in a launch or setup index. */
 typedef struct {
   shell_flow_soft_limit_range_t soft, hard;
+  uint8_t relation;
 } flow_resource_bounds_t;
 
 /* No encoded resource value is zero. Keep the join identity internally
  * distinct from public zero-initialized, unreachable owner ranges. */
-static const flow_resource_bounds_t flow_resource_bottom = {{UINT32_MAX, 0},
-                                                            {UINT32_MAX, 0}};
+static const flow_resource_bounds_t flow_resource_bottom = {
+    .soft = {UINT32_MAX, 0}, .hard = {UINT32_MAX, 0}};
+
+static inline flow_resource_bounds_t
+flow_resource_ranges(shell_flow_soft_limit_range_t soft,
+                     shell_flow_soft_limit_range_t hard) {
+  uint8_t relation = SHELL_FLOW_RESOURCE_RELATION_EITHER;
+  if (soft.upper < hard.lower)
+    relation = SHELL_FLOW_RESOURCE_BELOW_HARD;
+  else if (soft.lower >= hard.upper)
+    relation = SHELL_FLOW_RESOURCE_AT_HARD;
+  return (flow_resource_bounds_t){soft, hard, relation};
+}
 
 static inline flow_resource_bounds_t
 flow_limit_apply(flow_resource_bounds_t before,
@@ -2173,6 +2185,11 @@ flow_limit_apply(flow_resource_bounds_t before,
      * lower bound implied by its untouched soft limit. */
     if (before.hard.lower < before.soft.lower)
       before.hard.lower = before.soft.lower;
+    if (effect.hard_from_soft ||
+        (effect.raises_soft && resource == SHELL_FLOW_SOFT_LIMIT_CPU))
+      before.relation = SHELL_FLOW_RESOURCE_AT_HARD;
+    else
+      before.relation = flow_resource_ranges(before.soft, before.hard).relation;
     return before;
   }
   before.soft = amount;
@@ -2188,7 +2205,10 @@ flow_limit_apply(flow_resource_bounds_t before,
     if (before.hard.lower < amount.lower)
       before.hard.lower = amount.lower;
   }
-  return before;
+  return effect.writes_hard
+             ? (flow_resource_bounds_t){before.soft, before.hard,
+                                        SHELL_FLOW_RESOURCE_AT_HARD}
+             : flow_resource_ranges(before.soft, before.hard);
 }
 
 static inline shell_flow_soft_limit_range_t
@@ -2219,8 +2239,10 @@ static inline SHELL_NONNULL(1, 2) flow_resource_bounds_t
         !(effect.value & (UINT32_C(1) << resource)))
       return before;
     if (effect.soft_only_footprint && shell_dep_resource_tracks_hard(resource))
-      return (flow_resource_bounds_t){{1, before.hard.upper}, before.hard};
-    return (flow_resource_bounds_t){{1, UINT32_MAX}, {1, UINT32_MAX}};
+      return flow_resource_ranges(
+          (shell_flow_soft_limit_range_t){1, before.hard.upper}, before.hard);
+    const shell_flow_soft_limit_range_t unknown = {1, UINT32_MAX};
+    return flow_resource_ranges(unknown, unknown);
   }
   if (effect.resource != resource || phase == SHELL_FLOW_INVOKE ||
       (phase == SHELL_FLOW_RETURN_FAILURE && !effect.may_write_on_failure))
@@ -2238,16 +2260,21 @@ static inline SHELL_NONNULL(1, 2) flow_resource_bounds_t
     /* A hard-only CPU queue can partially commit cap changes, never a
      * soft write. Any resulting hard cap still bounds that soft value. */
     if (effect.caps_soft)
-      return (flow_resource_bounds_t){before.soft,
-                                      {before.soft.lower, UINT32_MAX}};
+      return flow_resource_ranges(
+          before.soft,
+          (shell_flow_soft_limit_range_t){before.soft.lower, UINT32_MAX});
+    const shell_flow_soft_limit_range_t unknown = {1, UINT32_MAX};
     return effect.writes_hard
-               ? (flow_resource_bounds_t){{1, UINT32_MAX}, {1, UINT32_MAX}}
-               : (flow_resource_bounds_t){{1, before.hard.upper}, before.hard};
+               ? flow_resource_ranges(unknown, unknown)
+               : flow_resource_ranges(
+                     (shell_flow_soft_limit_range_t){1, before.hard.upper},
+                     before.hard);
   }
   flow_resource_bounds_t after = flow_limit_apply(before, effect, resource);
   if (phase == SHELL_FLOW_RETURN_FAILURE)
     return (flow_resource_bounds_t){flow_limit_join(after.soft, before.soft),
-                                    flow_limit_join(after.hard, before.hard)};
+                                    flow_limit_join(after.hard, before.hard),
+                                    after.relation | before.relation};
   return after;
 }
 
@@ -2272,11 +2299,13 @@ static inline SHELL_NONNULL(1, 2, 4) void flow_soft_limit_step(
     uint16_t to = next.points[e];
     flow_resource_bounds_t prior = incoming[to];
     flow_resource_bounds_t joined = {flow_limit_join(after.soft, prior.soft),
-                                     flow_limit_join(after.hard, prior.hard)};
+                                     flow_limit_join(after.hard, prior.hard),
+                                     after.relation | prior.relation};
     if (joined.soft.lower != prior.soft.lower ||
         joined.soft.upper != prior.soft.upper ||
         joined.hard.lower != prior.hard.lower ||
-        joined.hard.upper != prior.hard.upper) {
+        joined.hard.upper != prior.hard.upper ||
+        joined.relation != prior.relation) {
       incoming[to] = joined;
       if (work)
         flow_scheduled_queue(work, to);
@@ -2291,7 +2320,7 @@ flow_limit_entry(const shell_dep_entry_resource_limits_t *entry,
                  shell_flow_soft_limit_resource_t resource) {
   const shell_flow_resource_limit_range_t unknown = {
       1, SHELL_DEP_SOFT_LIMIT_UNKNOWN};
-  flow_resource_bounds_t bounds = {unknown, unknown};
+  flow_resource_bounds_t bounds = {.soft = unknown, .hard = unknown};
   if (entry) {
     if (entry->soft_upper[resource])
       bounds.soft.upper = entry->soft_upper[resource];
@@ -2308,7 +2337,7 @@ flow_limit_entry(const shell_dep_entry_resource_limits_t *entry,
         bounds.hard.lower = bounds.soft.lower;
     }
   }
-  return bounds;
+  return flow_resource_ranges(bounds.soft, bounds.hard);
 }
 
 _Static_assert(SHELL_FLOW_SOFT_LIMIT_COUNT <= 32, "resource seed mask");
@@ -2336,15 +2365,17 @@ shell_flow_soft_limit_seed_mask(const shell_dep_graph_t *dep,
   return seeds;
 }
 
-void shell_flow_resource_limit_index_build(
+static SHELL_NONNULL(1, 2, 3, 4) void flow_resource_limit_project(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
     const shell_flow_command_index_t *commands,
     const shell_flow_schedule_t *schedule, uint32_t seeds,
     shell_flow_soft_limit_resource_t resource,
     shell_flow_resource_limit_range_t *soft_launch,
     shell_flow_resource_limit_range_t *hard_launch,
-    shell_flow_resource_limit_range_t *soft_setup) {
+    shell_flow_resource_limit_range_t *soft_setup, uint8_t *relation_launch) {
   size_t bytes = dep->node_count * sizeof(shell_flow_resource_limit_range_t);
+  if (relation_launch)
+    memset(relation_launch, 0, dep->node_count);
   if (soft_launch)
     memset(soft_launch, 0, bytes);
   if (hard_launch)
@@ -2360,6 +2391,8 @@ void shell_flow_resource_limit_index_build(
         soft_launch[owner] = unknown;
       if (hard_launch)
         hard_launch[owner] = unknown;
+      if (relation_launch)
+        relation_launch[owner] = SHELL_FLOW_RESOURCE_RELATION_EITHER;
     }
     if (soft_setup)
       for (uint16_t j = 0; j < commands->setup_count; ++j)
@@ -2392,6 +2425,10 @@ void shell_flow_resource_limit_index_build(
       soft_launch[owner] = incoming[id].soft;
     if (hard_launch)
       hard_launch[owner] = incoming[id].hard;
+    if (relation_launch)
+      relation_launch[owner] = shell_dep_resource_tracks_hard(resource)
+                                   ? incoming[id].relation
+                                   : SHELL_FLOW_RESOURCE_RELATION_EITHER;
   }
   if (soft_setup)
     for (uint16_t j = 0; j < commands->setup_count; ++j) {
@@ -2399,6 +2436,31 @@ void shell_flow_resource_limit_index_build(
       if (incoming[id].soft.upper)
         soft_setup[graph->points[id].owner] = incoming[id].soft;
     }
+}
+
+void shell_flow_resource_limit_index_build(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule, uint32_t seeds,
+    shell_flow_soft_limit_resource_t resource,
+    shell_flow_resource_limit_range_t *soft_launch,
+    shell_flow_resource_limit_range_t *hard_launch,
+    shell_flow_resource_limit_range_t *soft_setup) {
+  flow_resource_limit_project(dep, graph, commands, schedule, seeds, resource,
+                              soft_launch, hard_launch, soft_setup, NULL);
+}
+
+void shell_flow_resource_limit_index_build_relational(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule, uint32_t seeds,
+    shell_flow_soft_limit_resource_t resource,
+    shell_flow_resource_limit_range_t *soft_launch,
+    shell_flow_resource_limit_range_t *hard_launch,
+    shell_flow_resource_limit_range_t *soft_setup, uint8_t *relation_launch) {
+  flow_resource_limit_project(dep, graph, commands, schedule, seeds, resource,
+                              soft_launch, hard_launch, soft_setup,
+                              relation_launch);
 }
 
 void shell_flow_soft_limit_index_build_phases(
