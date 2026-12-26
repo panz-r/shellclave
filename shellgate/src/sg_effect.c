@@ -5576,6 +5576,26 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
   return resolve_route_grades(grades);
 }
 
+static SHELL_NONNULL(1, 3) fact_truth_t
+    test_cwd_path(const char *path, size_t path_length,
+                  const sg_effect_clause_t *clause) {
+  if (cwd_tree_kind(clause->kind)) {
+    if (!valid_path_components(path, path_length, true))
+      return FACT_UNKNOWN;
+    bool contained = cwd_tree_union_kind(clause->kind)
+                         ? path_in_framed_trees(path, path_length, clause->path,
+                                                clause->path_length, false)
+                         : path_in_lexical_tree(path, path_length, clause->path,
+                                                clause->path_length);
+    bool outside = clause->kind == SG_EFFECT_CWD_OUTSIDE_TREE ||
+                   clause->kind == SG_EFFECT_CWD_OUTSIDE_TREES;
+    return contained != outside ? FACT_YES : FACT_NO;
+  }
+  bool same = path_length == clause->path_length &&
+              !memcmp(path, clause->path, clause->path_length);
+  return (same != (clause->kind == SG_EFFECT_CWD_IS_NOT)) ? FACT_YES : FACT_NO;
+}
+
 static fact_truth_t property_test(const shell_dep_graph_t *g,
                                   const sg_effect_clause_t *c, uint32_t owner,
                                   document_key_context_t *keys) {
@@ -5628,26 +5648,15 @@ static fact_truth_t property_test(const shell_dep_graph_t *g,
     return cmd->backgrounded ? FACT_YES : FACT_NO;
   if (launch_file_kind(c->kind))
     return launch_file_test(g, cmd, c, keys);
-  sg_effect_operand_bytes_t cwd = command_cwd_bytes(g, cmd);
-  if (!cwd.data)
-    return FACT_UNKNOWN;
-  const char *path = cwd.data;
-  size_t path_length = cwd.length;
-  if (cwd_tree_kind(c->kind)) {
-    if (!valid_path_components(path, path_length, true))
-      return FACT_UNKNOWN;
-    bool contained =
-        cwd_tree_union_kind(c->kind)
-            ? path_in_framed_trees(path, path_length, c->path, c->path_length,
-                                   false)
-            : path_in_lexical_tree(path, path_length, c->path, c->path_length);
-    bool outside = c->kind == SG_EFFECT_CWD_OUTSIDE_TREE ||
-                   c->kind == SG_EFFECT_CWD_OUTSIDE_TREES;
-    return contained != outside ? FACT_YES : FACT_NO;
+  if (cmd->cwd_alternate) {
+    const char *first = g->cwd_buf.data + cmd->cwd_offset;
+    const char *second = g->cwd_buf.data + cmd->cwd_alternate - 1u;
+    fact_truth_t truth = test_cwd_path(first, strlen(first), c);
+    return truth == test_cwd_path(second, strlen(second), c) ? truth
+                                                             : FACT_UNKNOWN;
   }
-  bool same =
-      path_length == c->path_length && !memcmp(path, c->path, c->path_length);
-  return (same != (c->kind == SG_EFFECT_CWD_IS_NOT)) ? FACT_YES : FACT_NO;
+  sg_effect_operand_bytes_t cwd = command_cwd_bytes(g, cmd);
+  return cwd.data ? test_cwd_path(cwd.data, cwd.length, c) : FACT_UNKNOWN;
 }
 
 /* Shape membership and extraction are distinct facts about one argv.

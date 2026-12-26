@@ -31714,6 +31714,17 @@ static void test_approved_cwd_tree_union(void) {
         60631);
   check(gate, "cd /workspace/sub; worker", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
         60631);
+  check(gate, "cd /project/a && { cd /workspace/sub; worker; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "cd /project/a && { cd /workspace/sub; worker; worker; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "cd /project/a && { cd /workspace/sub; (cd /other); worker; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "cd /project/a && { cd /workspace/sub; cd /project/a/third; worker; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60631);
+  check(gate, "cd /project/a && { cd /workspace/sub; cd \"$next\"; worker; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60631);
   root_union[12] = 'a';
   rule.first.kind = SG_EFFECT_CWD_OUTSIDE_TREES;
   rule.action = SG_EFFECT_DENY_IF;
@@ -31721,6 +31732,7 @@ static void test_approved_cwd_tree_union(void) {
   check(gate, "cd /workspace/sub && worker", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "cd /other && worker", SG_EFFECT_MATCH, SG_VERDICT_DENY, 60631);
   check(gate, "cd /workspace/sub; worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "cd /other; worker", SG_EFFECT_MATCH, SG_VERDICT_DENY, 60631);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(owner);
