@@ -3521,7 +3521,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (explicit_distinct_key_cap(r->action) &&
       (!r->max_attempts || r->max_attempts > 3u))
     return false;
-  if (r->background_conflict_proof_only && !background_output_action(r->action))
+  if ((r->background_conflict_proof_only || r->background_use_parent_routes) &&
+      !background_output_action(r->action))
     return false;
   if (r->command_budget_phase != SG_EFFECT_COMMAND_BUDGET_INVOCATION) {
     sg_effect_kind_t path_kind =
@@ -18291,6 +18292,37 @@ static bool background_simple_invocation(const shell_dep_node_t *node) {
          node->cmd.kind == SHELL_COMMAND_SIMPLE && node->cmd.token_count;
 }
 
+/* The parent-only graph contains no child status or effects. Use it only
+ * to exclude two launches in the entire represented submission. If
+ * unsupported, keep the existing conservative lexical comparison. */
+static SHELL_NONNULL(1, 2) sg_error_t
+    background_check_launch_pair(const shell_dep_graph_t *graph,
+                                 uint32_t *visits, bool *excluded) {
+  *excluded = false;
+  unsigned candidates = 0;
+  for (uint32_t i = 0; i < graph->node_count; ++i) {
+    if (++*visits > SG_EFFECT_MAX_VISITS)
+      return SG_ERR_TRUNC;
+    if (background_simple_invocation(&graph->nodes[i]) && ++candidates == 2)
+      break;
+  }
+  if (candidates < 2)
+    return SG_OK;
+  if (graph->edge_count + graph->node_count > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += graph->edge_count + graph->node_count;
+  shell_flow_graph_t parent;
+  if (!shell_flow_parent_graph_build(graph, &parent))
+    return SG_OK;
+  if (parent.point_count > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += parent.point_count;
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(&parent, SHELL_FLOW_ENTRY_ID, &reached);
+  *excluded = !shell_flow_parent_may_launch_pair(&parent, &reached);
+  return SG_OK;
+}
+
 /* Given at least one potential writer, compare each represented reader with
  * other owners only. An unresolved writer/read pair can prohibit a proof of
  * independence, but cannot provide a known lexical conflict. */
@@ -23540,6 +23572,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
                                       .scalar_origins = scalar_origins,
                                       .document_keys = document_keys};
   background_output_memo_t background_outputs = {0};
+  bool background_pair_checked = false, background_pair_excluded = false;
   argv_property_memo_t data_form = {0};
   setting_projection_memo_t declared_setting;
   declared_setting.clause = NULL;
@@ -24204,6 +24237,15 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
       continue;
     }
     if (background_output_action(step->rule.action)) {
+      if (step->rule.background_use_parent_routes && !background_pair_checked) {
+        error = background_check_launch_pair(graph, &visits,
+                                             &background_pair_excluded);
+        if (error != SG_OK)
+          return error;
+        background_pair_checked = true;
+      }
+      if (step->rule.background_use_parent_routes && background_pair_excluded)
+        continue;
       uint8_t captures = background_open_captures(step->rule.action);
       const sg_effect_clause_t *reader =
           step->rule.second.kind == SG_EFFECT_NONE ? NULL : &step->rule.second;

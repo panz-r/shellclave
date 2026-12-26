@@ -3257,6 +3257,11 @@ typedef struct {
    * incomplete captures may prevent proving independence but do not
    * trigger this form. No claim of actual concurrency is made. */
   bool background_conflict_proof_only;
+  /* Background disjointness rules only. Exclude a conflict when the
+   * supported parent continuation proves no route with two asynchronous
+   * launches. Unsupported graphs keep represented-scope comparisons.
+   * Neither conclusion establishes runtime job lifetime. */
+  bool background_use_parent_routes;
   /* For the two pipeline normal-completion actions only. Select the
    * original stage's raw return or descriptor setup outcome; the
    * compared status is still its enclosing pipeline's normal result.
