@@ -1603,8 +1603,12 @@ typedef enum {
    * descriptor must bind a lexical file in path. Select fd 0–2 with
    * wrapper_route_descriptor; for fd 1–2, allowed_wrapper_routes can
    * additionally require original WRITE_FILE modes. Zero leaves those modes
-   * unrestricted. As with other wrapper checks, peer_policy independently
-   * admits the helper. Capture final launch bindings for retained graphs. */
+   * unrestricted. Optional allowed_wrapper_nonfile_routes additionally admits
+   * explicit nonfile alternatives: DOCUMENT, PIPE, NULL or NO_READ for
+   * input; PIPE, CLOSED or NONE for output. Inheritance is not admitted
+   * by this alternate route. As with other wrapper checks, peer_policy
+   * independently admits the helper. Capture final launch bindings for retained
+   * graphs. */
   SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_FILE_IN_TREE,
 } sg_effect_kind_t;
 
@@ -1951,6 +1955,7 @@ typedef struct {
   /* Wrapper standard-descriptor policy fields. */
   uint8_t wrapper_route_descriptor; /* fd 0–2. */
   uint8_t allowed_wrapper_routes;   /* Nonempty input or output classes. */
+  uint8_t allowed_wrapper_nonfile_routes; /* Scoped path-or-route only. */
   /* sg_effect_path_match_t for FSIZE, NOFILE and umask at setup.
    * Separate from numeric bounds above. Zero is exact. */
   union {

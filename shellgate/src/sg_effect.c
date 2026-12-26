@@ -684,7 +684,8 @@ static SHELL_NONNULL(1) uint8_t
   if (kind == SG_EFFECT_COMMAND_STDOUT_STDERR_FILES_DISTINCT)
     return SG_CAPTURE_OUTPUT_OPENS;
   if (kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_CWD_TREE ||
-      (kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE &&
+      ((kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE ||
+        kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE_OR_ROUTES) &&
        clause->scope_path_at_command_cwd))
     return SG_CAPTURE_INPUT_OPENS;
   if (kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_CWD_TREE ||
@@ -966,6 +967,8 @@ static bool launch_tree_union_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE ||
          kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE ||
          kind == SG_EFFECT_COMMAND_OUTPUT_FILE_MODE_IN_TREE ||
+         kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE_OR_ROUTES ||
+         kind == SG_EFFECT_COMMAND_OUTPUT_FILE_MODE_IN_TREE_OR_ROUTES ||
          kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_FILE_IN_TREE;
 }
 
@@ -2076,14 +2079,24 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
                                    SHELL_DEP_LAUNCH_STDIN_NO_READ;
       valid_constraint =
           !c->path && !c->path_length && c->wrapper_route_descriptor <= 2u &&
-          c->allowed_wrapper_routes && !(c->allowed_wrapper_routes & ~allowed);
+          !c->allowed_wrapper_nonfile_routes && c->allowed_wrapper_routes &&
+          !(c->allowed_wrapper_routes & ~allowed);
     }
-    if (wrapper_stdio_file)
+    if (wrapper_stdio_file) {
+      unsigned allowed =
+          c->wrapper_route_descriptor
+              ? SHELL_DEP_LAUNCH_WRITE_PIPE | SHELL_DEP_LAUNCH_WRITE_CLOSED |
+                    SHELL_DEP_LAUNCH_WRITE_NONE
+              : SHELL_DEP_LAUNCH_STDIN_DOCUMENT | SHELL_DEP_LAUNCH_STDIN_PIPE |
+                    SHELL_DEP_LAUNCH_STDIN_NULL |
+                    SHELL_DEP_LAUNCH_STDIN_NO_READ;
       valid_constraint =
           valid_launch_tree_scope(c) && c->wrapper_route_descriptor <= 2u &&
+          !(c->allowed_wrapper_nonfile_routes & ~allowed) &&
           (c->wrapper_route_descriptor
                ? !(c->allowed_wrapper_routes & ~SHELL_DEP_LAUNCH_WRITE_FILE)
                : !c->allowed_wrapper_routes);
+    }
     if (wrapper_aux)
       valid_constraint = c->path &&
                          valid_path_components(c->path, c->path_length, true) &&
@@ -2719,8 +2732,8 @@ static bool valid_clause(const sg_effect_clause_t *c) {
            !(c->allowed_nonfile_output_routes &
              ~(SHELL_DEP_LAUNCH_WRITE_PIPE | SHELL_DEP_LAUNCH_WRITE_CLOSED |
                SHELL_DEP_LAUNCH_WRITE_NONE)) &&
-           (c->path ? valid_path_components(c->path, c->path_length, true)
-                    : !c->path_length);
+           (c->launch_root_union || c->path ? valid_launch_tree_scope(c)
+                                            : !c->path_length);
   if (c->kind == SG_EFFECT_COMMAND_OUTPUT_FILE_MODE_IN_TREE)
     return c->owner_policy &&
            (c->output_descriptor == 1 || c->output_descriptor == 2) &&
@@ -2739,7 +2752,9 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     return c->owner_policy && !c->path && !c->path_length &&
            (c->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_CWD_TREE ||
             c->output_descriptor == 1 || c->output_descriptor == 2);
-  if (launch_tree_union_kind(c->kind) && c->launch_root_union)
+  if ((c->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE ||
+       c->kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE) &&
+      c->launch_root_union)
     return c->owner_policy && valid_launch_tree_scope(c) &&
            (c->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE ||
             c->output_descriptor == 1 || c->output_descriptor == 2);
@@ -2757,8 +2772,7 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     return c->owner_policy && c->path &&
            valid_path_components(c->path, c->path_length, true);
   if (c->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE_OR_ROUTES)
-    return c->owner_policy && c->path &&
-           valid_path_components(c->path, c->path_length, true) &&
+    return c->owner_policy && valid_launch_tree_scope(c) &&
            c->allowed_stdin_routes &&
            !(c->allowed_stdin_routes &
              ~(SHELL_DEP_LAUNCH_STDIN_DOCUMENT | SHELL_DEP_LAUNCH_STDIN_PIPE |
@@ -10248,12 +10262,24 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
   if (clause->kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_FILE_IN_TREE) {
     unsigned fd = clause->wrapper_route_descriptor;
     unsigned modes = clause->allowed_wrapper_routes;
+    uint8_t nonfile = clause->allowed_wrapper_nonfile_routes;
     sg_effect_clause_t binding = *clause;
-    binding.kind = !fd     ? SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE
-                   : modes ? SG_EFFECT_COMMAND_OUTPUT_FILE_MODE_IN_TREE
-                           : SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE;
-    binding.output_descriptor = (uint16_t)fd;
-    binding.required_output_file_modes = (uint16_t)modes;
+    if (nonfile && !fd) {
+      binding.kind = SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE_OR_ROUTES;
+      binding.allowed_stdin_routes = nonfile;
+    } else if (nonfile) {
+      binding.kind = SG_EFFECT_COMMAND_OUTPUT_FILE_MODE_IN_TREE_OR_ROUTES;
+      binding.output_descriptor = (uint16_t)fd;
+      binding.scoped_output_file_modes =
+          modes ? modes : SHELL_DEP_LAUNCH_WRITE_FILE;
+      binding.allowed_nonfile_output_routes = nonfile;
+    } else {
+      binding.kind = !fd     ? SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE
+                     : modes ? SG_EFFECT_COMMAND_OUTPUT_FILE_MODE_IN_TREE
+                             : SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE;
+      binding.output_descriptor = (uint16_t)fd;
+      binding.required_output_file_modes = (uint16_t)modes;
+    }
     return property_test(subjects->graph, &binding,
                          (uint32_t)(node - subjects->graph->nodes),
                          subjects->document_keys);
@@ -10649,6 +10675,8 @@ static SHELL_NONNULL(1,
     return a->peer_policy == b->peer_policy &&
            a->wrapper_route_descriptor == b->wrapper_route_descriptor &&
            a->allowed_wrapper_routes == b->allowed_wrapper_routes &&
+           a->allowed_wrapper_nonfile_routes ==
+               b->allowed_wrapper_nonfile_routes &&
            a->launch_root_union == b->launch_root_union &&
            a->scope_path_at_command_cwd == b->scope_path_at_command_cwd &&
            equal_operand_bytes(

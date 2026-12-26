@@ -30722,6 +30722,116 @@ static void test_admitted_helper_constrains_wrapper_stdio_file(void) {
   st_policy_free(owner);
 }
 
+static void test_wrapper_scoped_file_or_explicit_routes(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("delegate_fixture -- * *");
+  st_policy_t *helper = command_policy("publish_fixture artifact");
+  st_policy_t *feed = command_policy("feed_fixture");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, feed, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("delegate_fixture"),
+      .argument = 1,
+      .helper_window_marker = OPERAND_TEXT("--"),
+  };
+  sg_effect_rule_t rule = {
+      .id = 62591,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_FILE_IN_TREE,
+                .owner_policy = owner,
+                .peer_policy = helper,
+                .operand_model = &model,
+                .path = "3:job,5:cache,",
+                .path_length = sizeof("3:job,5:cache,") - 1u,
+                .scope_path_at_command_cwd = true,
+                .launch_root_union = true,
+                .allowed_wrapper_nonfile_routes =
+                    SHELL_DEP_LAUNCH_STDIN_PIPE |
+                    SHELL_DEP_LAUNCH_STDIN_NO_READ},
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_stdin = true;
+  limits.capture_launch_output_files = true;
+  limits.capture_input_opens = true;
+  limits.capture_output_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate, "feed_fixture | delegate_fixture -- publish_fixture artifact",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "delegate_fixture -- publish_fixture artifact 0<&-",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "delegate_fixture -- publish_fixture artifact",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate,
+      "feed_fixture | delegate_fixture -- publish_fixture artifact <outside",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "delegate_fixture -- publish_fixture artifact <job/in",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.allowed_wrapper_nonfile_routes |= SHELL_DEP_LAUNCH_STDIN_FILE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.wrapper_route_descriptor = 1;
+  rule.first.allowed_wrapper_routes = SHELL_DEP_LAUNCH_WRITE_APPEND;
+  rule.first.allowed_wrapper_nonfile_routes =
+      SHELL_DEP_LAUNCH_WRITE_PIPE | SHELL_DEP_LAUNCH_WRITE_CLOSED;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate, "delegate_fixture -- publish_fixture artifact | feed_fixture",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "delegate_fixture -- publish_fixture artifact >&-",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "delegate_fixture -- publish_fixture artifact >>cache/status",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "delegate_fixture -- publish_fixture artifact "
+                    ">cache/status | feed_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate, "delegate_fixture -- publish_fixture artifact >>other/status",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate, "delegate_fixture -- publish_fixture artifact >>\"$target\"",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_effect_rule_t rows[] = {rule, rule};
+  rows[1].id++;
+  rows[1].first.allowed_wrapper_nonfile_routes = SHELL_DEP_LAUNCH_WRITE_CLOSED;
+  CHECK(sg_gate_set_effect_rules(gate, rows, 2) == SG_OK);
+  check_with_limits(
+      gate, "delegate_fixture -- publish_fixture artifact | feed_fixture",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rows[1].id);
+  rows[0].action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, rows, 1) == SG_OK);
+  check_with_limits(
+      gate, "delegate_fixture -- publish_fixture artifact >>\"$target\"",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "delegate_fixture -- inspect_fixture artifact >outside",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.kind = SG_EFFECT_COMMAND_OUTPUT_FILE_MODE_IN_TREE_OR_ROUTES;
+  rule.first.peer_policy = NULL;
+  rule.first.operand_model = NULL;
+  rule.first.output_descriptor = 1;
+  rule.first.scoped_output_file_modes = SHELL_DEP_LAUNCH_WRITE_APPEND;
+  rule.first.allowed_nonfile_output_routes = SHELL_DEP_LAUNCH_WRITE_PIPE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate, "delegate_fixture -- publish_fixture artifact | feed_fixture",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "delegate_fixture -- publish_fixture artifact >&-",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(feed);
+  st_policy_free(helper);
+  st_policy_free(owner);
+}
+
 static void test_declared_helper_output_scope(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -42323,6 +42433,7 @@ int main(void) {
   test_declared_helper_output_scope();
   test_admitted_helper_constrains_wrapper_descriptor_routes();
   test_admitted_helper_excludes_wrapper_auxiliary_file();
+  test_wrapper_scoped_file_or_explicit_routes();
   test_admitted_helper_constrains_wrapper_stdio_file();
   test_helper_declared_absolute_path_tail();
   test_helper_declared_protected_target_trees();
