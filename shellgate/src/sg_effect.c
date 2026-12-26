@@ -813,12 +813,19 @@ static bool lexical_tree_union_mode(sg_effect_path_match_t mode) {
          mode == SG_EFFECT_PATH_OUTSIDE_TREES;
 }
 
+static bool fixed_launch_tree_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE ||
+         kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE;
+}
+
 static sg_effect_path_match_t
 scope_path_match(const sg_effect_clause_t *clause) {
   if (clause->kind == SG_EFFECT_AUX_FD_FILES_IN_TREE)
     return SG_EFFECT_PATH_OUTSIDE_TREE;
   if (clause->kind == SG_EFFECT_PATHNAME_OPEN_BUDGET_IN_CWD_TREE)
     return SG_EFFECT_PATH_IN_TREE;
+  if (fixed_launch_tree_kind(clause->kind) && clause->launch_root_union)
+    return SG_EFFECT_PATH_IN_TREES;
   if (setup_attribute_kind(clause->kind))
     return (sg_effect_path_match_t)clause->setup_file_path_match;
   if (clause->kind == SG_EFFECT_COMMAND_FILE_IN_TREE ||
@@ -2159,7 +2166,8 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     return false;
   if (c->workspace_root_precedence && !env_workspace_kind(c->kind))
     return false;
-  if (c->relative_environment_root && !env_workspace_kind(c->kind))
+  if (c->relative_environment_root && !env_workspace_kind(c->kind) &&
+      !fixed_launch_tree_kind(c->kind))
     return false;
   if (c->operand_model)
     return operand_kind(c->kind) && valid_operand_clause(c, c->operand_model);
@@ -2320,6 +2328,11 @@ static bool valid_clause(const sg_effect_clause_t *c) {
   if (launch_cwd_file_kind(c->kind))
     return c->owner_policy && !c->path && !c->path_length &&
            (c->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_CWD_TREE ||
+            c->output_descriptor == 1 || c->output_descriptor == 2);
+  if (fixed_launch_tree_kind(c->kind) && c->launch_root_union)
+    return c->owner_policy && c->path &&
+           valid_path_root_frames(c->path, c->path_length) &&
+           (c->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE ||
             c->output_descriptor == 1 || c->output_descriptor == 2);
   if (c->kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE)
     return c->owner_policy &&
@@ -2591,6 +2604,15 @@ static SHELL_NONNULL(1) bool combined_open_budget(const sg_effect_rule_t *r) {
 }
 
 static bool valid_rule(const sg_effect_rule_t *r) {
+  if (lexical_tree_union_mode(scope_path_match(&r->second)) ||
+      (r->invalidator &&
+       lexical_tree_union_mode(scope_path_match(r->invalidator))))
+    return false;
+  if (fixed_launch_tree_kind(r->first.kind) && r->first.launch_root_union &&
+      !(unary_effect_rule(r) &&
+        (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF)))
+    return false;
+
   if (r->command_keys_are_absolute_paths && !key_operand_relation(r->action))
     return false;
   if (r->metadata_reset_on_output &&

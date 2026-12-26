@@ -1665,9 +1665,9 @@ typedef enum {
   SG_EFFECT_PATH_EXACT = 0,
   SG_EFFECT_PATH_IN_TREE,
   SG_EFFECT_PATH_OUTSIDE_TREE,
-  /* A unary captured pathname-open scope can use one to eight framed
-   * canonical absolute roots, as for CWD_IN_TREES. The complement
-   * requires a represented absolute path outside every root. */
+  /* Unary captured pathname opens can use one to eight framed canonical
+   * absolute roots, as for CWD_IN_TREES. The complement requires a
+   * represented absolute path outside every root. */
   SG_EFFECT_PATH_IN_TREES,
   SG_EFFECT_PATH_OUTSIDE_TREES,
 } sg_effect_path_match_t;
@@ -1746,7 +1746,13 @@ typedef struct {
    * (or .) in the named effective value can be anchored at the invocation's
    * proved CWD. A missing CWD leaves that comparison unknown; unresolved
    * parent components are not accepted as a directory declaration. */
-  bool relative_environment_root;
+  union {
+    bool relative_environment_root;
+    /* On unary COMMAND_STDIN_FILE_IN_TREE or COMMAND_OUTPUT_FILE_IN_TREE,
+     * path carries one to eight framed canonical roots instead of one
+     * lexical root. Checks the surviving binding, not earlier opens. */
+    bool launch_root_union;
+  };
   /* For FSIZE, NOFILE and umask, path is a canonical relative selector
    * anchored at the original open's proved absolute CWD. "." is the CWD
    * itself. Otherwise these selectors keep the absolute-path contract. */

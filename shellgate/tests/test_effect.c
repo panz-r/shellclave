@@ -31167,6 +31167,54 @@ static void test_declared_target_paths_under_approved_trees(void) {
   st_policy_free(owner);
 }
 
+static void test_surviving_launch_file_tree_union(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("emit row");
+  add_command_pattern(owner, "inspect row");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_stdin = true;
+  limits.capture_launch_output_files = true;
+  const char roots[] = "12:/project/log,10:/workspace,";
+  sg_effect_rule_t rule = {
+      .id = 60637,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE,
+                .path = roots,
+                .path_length = sizeof roots - 1u,
+                .launch_root_union = true,
+                .output_descriptor = 1,
+                .owner_policy = owner},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "emit row >/else/a >log/b", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "emit row >log/a >/else/b", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 60637);
+  check_with_limits(gate, "emit row >/workspace/a", &limits, SG_EFFECT_NO_MATCH,
+                    0, 0);
+  check_with_limits(gate, "emit row >/workspace-other/a", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60637);
+  rule.first.kind = SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE;
+  rule.first.output_descriptor = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "inspect row </else/a </workspace/b", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "inspect row <log/a </else/b", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60637);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "inspect row </workspace/../workspace/b", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "inspect row </else/b", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, 60637);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+}
+
 static void test_declared_workspace_output_set(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -35620,6 +35668,7 @@ int main(void) {
   test_launch_path_environment_tree();
   test_declared_traversal_roots();
   test_declared_target_paths_under_approved_trees();
+  test_surviving_launch_file_tree_union();
   test_declared_workspace_output_set();
   test_declared_root_before_movable_target_delimiter();
   test_declared_verification_setting_fallback();
