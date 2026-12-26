@@ -903,7 +903,8 @@ scope_path_match(const sg_effect_clause_t *clause) {
           clause->kind == SG_EFFECT_PERMISSION_TARGET_TAIL ||
           authored_path_effect_kind(clause->kind) ||
           clause->kind == SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE ||
-          clause->kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE)
+          clause->kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE ||
+          clause->kind == SG_EFFECT_PIPE_REDIRECT_STAGE)
              ? (sg_effect_path_match_t)clause->file_path_match
              : SG_EFFECT_PATH_EXACT;
 }
@@ -2268,12 +2269,17 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
 }
 
 static bool valid_clause(const sg_effect_clause_t *c) {
-  if (c->kind == SG_EFFECT_PIPE_REDIRECT_STAGE)
+  if (c->kind == SG_EFFECT_PIPE_REDIRECT_STAGE) {
+    sg_effect_path_match_t mode = scope_path_match(c);
     return !c->owner_policy && !c->peer_policy && !c->operand_model &&
-           !c->setup_path_at_open_cwd &&
+           !c->cpu_soft_equals_hard && !c->resource_hard_limit &&
            !(c->path_open_modes & ~OPEN_BUDGET_MODES) &&
-           (c->path ? valid_path_components(c->path, c->path_length, true)
-                    : !c->path_length);
+           mode <= SG_EFFECT_PATH_OUTSIDE_TREE &&
+           (c->setup_path_at_open_cwd
+                ? valid_relative_setup_path(c->path, c->path_length)
+            : c->path ? valid_path_components(c->path, c->path_length, true)
+                      : !c->path_length && mode == SG_EFFECT_PATH_EXACT);
+  }
   if (c->cpu_soft_equals_hard && c->kind != SG_EFFECT_COMMAND_CPU_SOFT_LIMIT)
     return false;
   if (c->kind == SG_EFFECT_COMMAND_EDITOR_OPTION_STATE) {
@@ -3968,6 +3974,8 @@ static SHELL_NONNULL(1, 2) bool same_pipeline_selector(
   return a->kind == b->kind && a->owner_policy == b->owner_policy &&
          (a->kind != SG_EFFECT_PIPE_REDIRECT_STAGE ||
           (a->path_open_modes == b->path_open_modes &&
+           scope_path_match(a) == scope_path_match(b) &&
+           a->setup_path_at_open_cwd == b->setup_path_at_open_cwd &&
            a->path_length == b->path_length &&
            (!a->path_length || !memcmp(a->path, b->path, a->path_length))));
 }

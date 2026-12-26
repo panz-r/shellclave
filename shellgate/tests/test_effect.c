@@ -37088,6 +37088,52 @@ static void test_pipeline_pair_redirect_path_uses_original_open(void) {
   st_policy_free(commands);
 }
 
+static void test_pipeline_pair_resolves_scope_at_redirect_setup(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  CHECK(sg_gate_set_reject_mask(
+            gate, SG_REJECT_MASK_DEFAULT &
+                      ~(SHELL_FEAT_CONDITIONALS | SHELL_FEAT_ARITH)) == SG_OK);
+  sg_effect_rule_t rule = {
+      .id = 61233,
+      .action = SG_EFFECT_REQUIRE_PIPE_MEMBER_FAILURE_STATUS,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_PIPE_ARITHMETIC_BODY},
+      .second = {.kind = SG_EFFECT_PIPE_REDIRECT_STAGE,
+                 .path = "logs",
+                 .path_length = sizeof("logs") - 1u,
+                 .path_open_modes = 1u << SHELL_DEP_PATH_OPEN_TRUNCATE,
+                 .file_path_match = SG_EFFECT_PATH_IN_TREE,
+                 .setup_path_at_open_cwd = true},
+      .pipeline_peer_phases = SG_EFFECT_PIPE_PEER_REDIRECT_SUCCESS,
+      .pipeline_pair_outcomes = SHELL_STATUS_SUCCESS,
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_output_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char local[] = "cd /project/job && (( 0 )) | >logs/report";
+  const char sibling[] = "cd /project/job && (( 0 )) | >/project/logs/report";
+  check_with_limits(gate, local, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    rule.id);
+  check_with_limits(gate, sibling, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.second.file_path_match = SG_EFFECT_PATH_OUTSIDE_TREE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, local, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, sibling, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    rule.id);
+  sg_effect_rule_t cohort[2] = {rule, rule};
+  cohort[0].id = rule.id - 1u;
+  cohort[1].second.file_path_match = SG_EFFECT_PATH_IN_TREE;
+  CHECK(sg_gate_set_effect_rules(gate, cohort, 2) == SG_OK);
+  check_with_limits(gate, local, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    rule.id);
+  rule.second.path = "../logs";
+  rule.second.path_length = sizeof("../logs") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+}
+
 static void test_pipeline_member_requires_peer_witness(void) {
   st_policy_t *commands;
   sg_gate_t *gate = pipeline_failure_gate(&commands);
@@ -39149,6 +39195,7 @@ int main(void) {
   test_pipeline_pair_relative_peer_position();
   test_pipeline_pair_with_commandless_setup_stage();
   test_pipeline_pair_redirect_path_uses_original_open();
+  test_pipeline_pair_resolves_scope_at_redirect_setup();
   test_pipeline_member_requires_peer_witness();
   test_pipeline_member_compiled_cohorts();
   test_passive_pipeline_body_policy();

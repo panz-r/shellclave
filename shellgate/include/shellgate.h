@@ -1506,9 +1506,10 @@ typedef enum {
    * Neither wrapper operands nor unrelated helper data satisfy the bounds. */
   SG_EFFECT_COMMAND_HELPER_SOURCE_TAIL_FIELDS,
   /* Pipeline member pair actions only: a redirect-only stage. Optional
-   * absolute path and path_open_modes select an original captured pathname
-   * open at that stage, before later redirections can replace it. The
-   * stage's setup outcome is not a verdict on any individual open. */
+   * path and path_open_modes select an original captured pathname before
+   * any replacement. Select an exact path, a lexical tree, or its outside.
+   * setup_path_at_open_cwd anchors a relative selector at the open's CWD.
+   * The stage's setup outcome does not prove any individual open outcome. */
   SG_EFFECT_PIPE_REDIRECT_STAGE,
 } sg_effect_kind_t;
 
