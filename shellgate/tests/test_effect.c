@@ -39459,6 +39459,67 @@ static void test_require_prior_pipeline_completion(void) {
   st_policy_free(proceed);
 }
 
+static void test_prior_pipeline_completion_scoped_to_helper(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  st_policy_t *wrapper = command_policy("relay_fixture * *");
+  st_policy_t *verify = command_policy("verify_fixture");
+  st_policy_t *inspect = command_policy("inspect_fixture");
+  st_policy_t *proceed = command_policy("proceed");
+  CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = wrapper,
+      .command = OPERAND_TEXT("relay_fixture"),
+      .argument = 1,
+  };
+  sg_effect_rule_t rule =
+      pipeline_failure_rule(proceed, SG_VERDICT_DENY, 60309);
+  rule.action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS;
+  rule.second = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_PIPELINE_COMPLETION,
+      .owner_policy = wrapper,
+      .peer_policy = verify,
+      .operand_model = &model,
+      .argument_marker = "--",
+      .argument_marker_length = 2,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "relay_fixture -- verify_fixture | [[ a == a ]]; proceed",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "relay_fixture -- inspect_fixture | [[ a == a ]]; proceed",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "relay_fixture -- verify_fixture | [[ a != a ]] || true; proceed",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "relay_fixture -- \"$name\" | [[ a == a ]]; proceed",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "relay_fixture -- verify_fixture && proceed", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+
+  sg_effect_rule_t combined[] = {rule, rule};
+  combined[1].id++;
+  combined[1].second.peer_policy = inspect;
+  CHECK(sg_gate_set_effect_rules(gate, combined, 2) == SG_OK);
+  check(gate, "relay_fixture -- verify_fixture | [[ a == a ]]; proceed",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, combined[1].id);
+  check(gate, "relay_fixture -- inspect_fixture | [[ a == a ]]; proceed",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, combined[0].id);
+
+  rule.pipeline_completion_phase = SG_EFFECT_PIPELINE_AFTER_RAW_SUCCESS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "relay_fixture -- verify_fixture | [[ a == a ]]; proceed",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "[[ a == a ]] | relay_fixture -- verify_fixture && proceed",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.second.peer_policy = NULL;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(wrapper);
+  st_policy_free(verify);
+  st_policy_free(inspect);
+  st_policy_free(proceed);
+}
+
 static void test_prior_pipeline_original_phase(void) {
   st_policy_t *commands;
   sg_gate_t *gate = pipeline_failure_gate(&commands);
@@ -42500,6 +42561,7 @@ int main(void) {
   test_pipeline_either_raw_return();
   test_pipeline_normal_completion_policy();
   test_require_prior_pipeline_completion();
+  test_prior_pipeline_completion_scoped_to_helper();
   test_pipe_failure_not_byteflow();
   test_pipe_failure_wrapped_member();
   test_pipe_failure_repeated_scope();

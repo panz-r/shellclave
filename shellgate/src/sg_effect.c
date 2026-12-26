@@ -780,6 +780,13 @@ static SHELL_NONNULL(1) bool pipeline_member_selector(
           clause->owner_policy);
 }
 
+static SHELL_NONNULL(1) bool pipeline_helper_selector(
+    const sg_effect_clause_t *clause) {
+  return clause->kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
+         (clause->kind == SG_EFFECT_COMMAND_PIPELINE_COMPLETION &&
+          clause->operand_model);
+}
+
 static bool pipeline_completion_action(sg_effect_action_t action) {
   return action == SG_EFFECT_REQUIRE_PIPELINE_NORMAL_SUCCESS ||
          action == SG_EFFECT_DENY_IF_PIPELINE_NORMAL_FAILURE ||
@@ -2559,9 +2566,15 @@ static bool valid_clause(const sg_effect_clause_t *c) {
        soft_limit_resource(c->kind) == SHELL_FLOW_SOFT_LIMIT_FSIZE ||
        soft_limit_resource(c->kind) == SHELL_FLOW_SOFT_LIMIT_NOFILE))
     return false;
-  if (c->kind == SG_EFFECT_COMMAND_PIPELINE_COMPLETION)
-    return c->owner_policy && !c->peer_policy && !c->operand_model &&
-           !c->path && !c->path_length && !c->required_umask;
+  if (c->kind == SG_EFFECT_COMMAND_PIPELINE_COMPLETION) {
+    if (c->required_umask)
+      return false;
+    if (!c->operand_model)
+      return c->owner_policy && !c->peer_policy && !c->path && !c->path_length;
+    sg_effect_clause_t helper = *c;
+    helper.kind = SG_EFFECT_COMMAND_ARGV_TAIL;
+    return valid_clause(&helper);
+  }
   if (file_observation_kind(c->kind)) {
     bool comparison = c->kind == SG_EFFECT_FILE_COMPARISON_RESULT;
     const uint32_t known =
@@ -4336,7 +4349,8 @@ static SHELL_NONNULL(1, 2) bool same_pipeline_selector(
   return a->kind == b->kind && a->owner_policy == b->owner_policy &&
          (!pipeline_open_stage_kind(a->kind) ||
           same_pipeline_open_scope(a, b)) &&
-         (a->kind != SG_EFFECT_COMMAND_ARGV_TAIL || same_argv_property(a, b));
+         ((!pipeline_helper_selector(a) && !pipeline_helper_selector(b)) ||
+          same_argv_property(a, b));
 }
 
 static SHELL_NONNULL(1,
@@ -10790,7 +10804,7 @@ static SHELL_NONNULL(1,
            equal_operand_bytes(
                (sg_effect_operand_bytes_t){a->path, a->path_length},
                (sg_effect_operand_bytes_t){b->path, b->path_length});
-  if (a->kind == SG_EFFECT_COMMAND_ARGV_TAIL)
+  if (pipeline_helper_selector(a))
     return a->peer_policy == b->peer_policy &&
            equal_operand_bytes(
                (sg_effect_operand_bytes_t){a->argument_marker,
@@ -14221,7 +14235,7 @@ typedef struct {
  * cost. Its verdict and rule identity still belong to the current step. */
 typedef struct {
   const sg_effect_clause_t *target; /* NULL until populated. */
-  const st_policy_t *verifier;
+  const sg_effect_clause_t *verifier;
   uint16_t spent;
   uint16_t edge; /* UINT16_MAX if there is no edge witness. */
   uint8_t owner; /* SHELL_FLOW_NO_OWNER when there is no owner witness. */
@@ -14253,12 +14267,13 @@ static SHELL_NONNULL(1,
          (!a->path_length || !memcmp(a->path, b->path, a->path_length));
 }
 
-/* A built-in passive body role has no borrowed command policy. */
-static SHELL_NONNULL(1, 2) prior_success_result_t *prior_result_for(
+/* Distinct helper guards of the same wrapper need distinct route proofs. */
+static SHELL_NONNULL(1, 2, 3) prior_success_result_t *prior_result_for(
     prior_success_results_t *results, const sg_effect_clause_t *target,
-    const st_policy_t *verifier, uint8_t return_mask) {
+    const sg_effect_clause_t *verifier, uint8_t return_mask) {
   for (uint8_t i = 0; i < PRIOR_RESULT_SLOTS; ++i)
-    if (results->entry[i].verifier == verifier && results->entry[i].target &&
+    if (results->entry[i].target &&
+        same_pipeline_selector(results->entry[i].verifier, verifier) &&
         results->entry[i].return_mask == return_mask &&
         same_phase_selector(results->entry[i].target, target))
       return &results->entry[i];
@@ -15438,10 +15453,15 @@ _Static_assert(SG_EFFECT_PIPELINE_AFTER_RAW_SUCCESS == 1 &&
                            sizeof pipeline_completion_phase[0],
                "compiled pipeline completion phase order");
 
+static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
+    pipeline_member_subject(const shell_dep_node_t *node,
+                            const sg_effect_clause_t *clause,
+                            command_subject_index_t *subjects,
+                            sg_error_t *error, fact_truth_t redirect_scope);
+
 typedef struct {
-  const st_policy_t *selector;
+  const sg_effect_clause_t *selector;
   shell_flow_point_set_t uncovered;
-  sg_effect_kind_t kind;
   uint8_t outcomes, phase;
 } prior_pipeline_memo_t;
 
@@ -15458,10 +15478,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8, 10) sg_error_t
                                const shell_flow_command_index_t *commands,
                                const shell_flow_reverse_t *reverse,
                                prior_pipeline_memo_t *memo, uint8_t phase) {
-  const st_policy_t *selector = role->owner_policy;
   bool passive = passive_pipeline_body_kind(role->kind);
-  if (memo->selector == selector && memo->outcomes == outcomes &&
-      memo->phase == phase && memo->kind == role->kind)
+  if (memo->selector && memo->outcomes == outcomes && memo->phase == phase &&
+      same_pipeline_selector(memo->selector, role))
     return SG_OK;
   shell_flow_owner_set_t selected = {0};
   sg_error_t error = SG_OK;
@@ -15484,7 +15503,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8, 10) sg_error_t
     uint8_t owner = phase ? (uint8_t)i : head;
     if (shell_flow_owner_contains(&selected, owner))
       continue;
-    if (memoized_command_test(subjects, node, selector, &error) == FACT_YES)
+    if (pipeline_member_subject(node, role, subjects, &error, FACT_YES) ==
+        FACT_YES)
       shell_flow_owner_insert(&selected, owner);
     if (error != SG_OK)
       return error;
@@ -15503,8 +15523,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8, 10) sg_error_t
   shell_flow_point_set_t roots = {0};
   shell_flow_point_insert(&roots, SHELL_FLOW_ENTRY_ID);
   shell_flow_forward_edge_cut_index(flow, &roots, &cuts, &memo->uncovered);
-  memo->selector = selector;
-  memo->kind = role->kind;
+  memo->selector = role;
   memo->outcomes = outcomes;
   memo->phase = phase;
   return SG_OK;
@@ -15553,7 +15572,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 11, 14) sg_error_t
                      ? PRIOR_PASSIVE_CONDITIONAL
                      : PRIOR_PASSIVE_ARITHMETIC;
   prior_success_result_t *memo =
-      prior_result_for(results, target, verifier, memo_mask);
+      prior_result_for(results, target, &step->rule.second, memo_mask);
   uint8_t witness;
   uint16_t edge;
   if (memo->target) {
@@ -15643,9 +15662,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 11, 14) sg_error_t
       return q.error;
     witness = q.witness;
     edge = q.edge;
-    *memo =
-        (prior_success_result_t){target, verifier, (uint16_t)(*visits - before),
-                                 edge,   witness,  memo_mask};
+    *memo = (prior_success_result_t){
+        target,  &step->rule.second, (uint16_t)(*visits - before), edge,
+        witness, memo_mask};
   }
   if (witness != SHELL_FLOW_NO_OWNER)
     consider(best, rank, step, FACT_UNKNOWN,
@@ -21233,8 +21252,7 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
     return FACT_NO;
   fact_truth_t owner =
       memoized_command_test(subjects, node, clause->owner_policy, error);
-  if (owner == FACT_NO || *error != SG_OK ||
-      clause->kind != SG_EFFECT_COMMAND_ARGV_TAIL)
+  if (owner == FACT_NO || *error != SG_OK || !pipeline_helper_selector(clause))
     return owner;
   /* Admit the wrapper's helper shape without attributing the modeled
    * wrapper return or setup to the helper process itself. */

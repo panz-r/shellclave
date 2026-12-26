@@ -1348,7 +1348,10 @@ typedef enum {
    * a command form in the verifier pipeline. Use that pipeline's effective
    * normal result, not a member's raw return or later command recovery.
    * An optional pipeline_completion_phase additionally requires that the
-   * same completion edge prove that original member phase. */
+   * same completion edge prove that original member phase. Supply the
+   * operand model, peer_policy and optional marker of COMMAND_ARGV_TAIL
+   * to scope the verifier to an independently admitted helper form;
+   * the selected phase still belongs to the wrapper. */
   SG_EFFECT_COMMAND_PIPELINE_COMPLETION,
   /* REQUIRE or DENY_IF: a policy-declared file operand must be
    * lexically outside each root of the effective protected path list.
