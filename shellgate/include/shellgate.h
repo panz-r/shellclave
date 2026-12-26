@@ -1836,6 +1836,10 @@ typedef struct {
     uint8_t minimum_auxiliary_files; /* Inclusive for auxiliary file counts. */
     uint8_t helper_second_path_argument;  /* Positive helper-relative index. */
     uint8_t helper_marked_field_argument; /* Positive helper-relative index. */
+    /* HELPER_TAIL_NO_GLOB_FALLBACK: a positive parser word index in
+     * the wrapper source, before expansion; zero selects by spelling only.
+     * The selected occurrence must also match source_spelling. */
+    uint8_t helper_glob_source_word;
   };
   /* FSIZE and umask accept APPEND, TRUNCATE and READ_WRITE at setup.
    * NOFILE also accepts READ. Zero selects all applicable modes. */

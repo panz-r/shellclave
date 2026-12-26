@@ -35847,6 +35847,32 @@ static void test_helper_glob_fallback_respects_both_option_windows(void) {
   fields.pathname_evidence = 0;
   fields.fields = NULL;
   check_source_fields(gate, source, buffer, size, SG_EFFECT_NO_MATCH, 0);
+
+  const char both[] = "delegate_fixture -- archive_fixture --label ./*.fixture "
+                      "--data ./*.fixture";
+  fields.fields = "11:./*.fixture,";
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+  check_source_fields(gate, both, buffer, size, SG_EFFECT_MATCH, rule.id);
+  rule.first.helper_glob_source_word = 6;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, both, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_UNMATCHED;
+  check_source_fields(gate, both, buffer, size, SG_EFFECT_MATCH, rule.id);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+  rule.first.helper_glob_source_word = 4;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, both, buffer, size, SG_EFFECT_MATCH, rule.id);
+  sg_effect_rule_t both_checks[2] = {rule, rule};
+  both_checks[0].first.helper_glob_source_word = 6;
+  both_checks[0].outcome = SG_VERDICT_DENY_ESCALATE;
+  both_checks[0].id = rule.id + 1000;
+  CHECK(sg_gate_set_effect_rules(gate, both_checks, 2) == SG_OK);
+  check_source_fields(gate, both, buffer, size, SG_EFFECT_MATCH, rule.id);
+  rule.first.helper_glob_source_word = 7;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, both, buffer, size, SG_EFFECT_UNKNOWN, rule.id);
+  rule.first.helper_glob_source_word = SHELL_DEP_MAX_TOKENS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(owner);

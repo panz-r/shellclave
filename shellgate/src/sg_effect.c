@@ -1908,6 +1908,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
       valid_constraint =
           !c->path && !c->path_length && model->helper_data_marker.length &&
           !model->helper_data_window_offset && model->source_spelling.length &&
+          c->helper_glob_source_word < SHELL_DEP_MAX_TOKENS &&
           model->literal_fallback.length &&
           valid_setting_set(model->source_spelling) &&
           valid_setting_set(model->literal_fallback);
@@ -9262,7 +9263,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) fact_truth_t
     size_t next = at + shell_command_certified_field_count(value);
     sg_effect_operand_bytes_t spelling = {node->cmd.tokens[t],
                                           node->cmd.token_lens[t]};
-    if (next > head_index &&
+    bool selected = !clause->helper_glob_source_word ||
+                    t == clause->helper_glob_source_word;
+    if (selected && next > head_index &&
         compare_setting_value(spelling, source) == FACT_YES) {
       if (at <= head_index)
         return FACT_UNKNOWN;
@@ -9706,7 +9709,8 @@ static SHELL_NONNULL(1,
            a->maximum_decimal == b->maximum_decimal;
   if (helper_glob_kind(a->kind))
     return a->peer_policy == b->peer_policy &&
-           a->helper_path_argument == b->helper_path_argument;
+           a->helper_path_argument == b->helper_path_argument &&
+           a->helper_glob_source_word == b->helper_glob_source_word;
   if (helper_path_kind(a->kind) || helper_executable_kind(a->kind))
     return a->peer_policy == b->peer_policy &&
            a->path_tail_strict == b->path_tail_strict &&
