@@ -8931,6 +8931,9 @@ static SHELL_NONNULL(1, 4) source_field_count_t
   unsigned evidence = value ? value->pathname_evidence : 0;
   if (!count || evidence == SHELL_WORD_PATHNAME_MATCHED)
     return (source_field_count_t){count, count};
+  if (evidence == SHELL_WORD_PATHNAME_LITERAL_FIELDS)
+    return matches_only ? (source_field_count_t){0, 0}
+                        : (source_field_count_t){count, count};
   if (evidence == SHELL_WORD_PATHNAME_CLASSIFIED_FALLBACKS) {
     size_t exact =
         matches_only ? shell_pathname_mask_count(value->pathname_match_mask)
@@ -9011,7 +9014,8 @@ static SHELL_NONNULL(1, 4) fact_truth_t
   if (!count ||
       (value &&
        (value->pathname_evidence == SHELL_WORD_PATHNAME_MATCHED ||
-        value->pathname_evidence == SHELL_WORD_PATHNAME_MATCHES_WITH_LITERALS)))
+        value->pathname_evidence == SHELL_WORD_PATHNAME_MATCHES_WITH_LITERALS ||
+        value->pathname_evidence == SHELL_WORD_PATHNAME_LITERAL_FIELDS)))
     return FACT_YES;
   if (admitted_source_excludes_pathname(value))
     return require_pathname_evidence ? FACT_NO : FACT_YES;

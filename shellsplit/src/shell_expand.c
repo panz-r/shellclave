@@ -102,7 +102,9 @@ static SHELL_NONNULL(1) bool shell_expand_validate(
   shell_netstring_status_t status;
   while ((status = shell_netstring_iter_next(&iter, &view)) ==
          SHELL_NETSTRING_OK) {
-    if (value->pathname_evidence && !view.payload_length)
+    if (value->pathname_evidence &&
+        value->pathname_evidence != SHELL_WORD_PATHNAME_LITERAL_FIELDS &&
+        !view.payload_length)
       return false;
     if (path && !measure_display &&
         memchr(view.payload, 0, view.payload_length))
@@ -247,7 +249,8 @@ shell_expand_resolve(const shell_dep_expand_request_t *request, void *context) {
   }
   bool classified =
       status == SHELL_EXPAND_RESOLVED_PATHNAME_FALLBACKS_WITH_LITERALS;
-  if (classified || status == SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES ||
+  if (classified || status == SHELL_EXPAND_RESOLVED_PATHNAME_LITERAL_FIELDS ||
+      status == SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES ||
       status == SHELL_EXPAND_RESOLVED_PATHNAME_UNMATCHED ||
       status == SHELL_EXPAND_RESOLVED_PATHNAME_MIXED ||
       status == SHELL_EXPAND_RESOLVED_PATHNAME_ALL_UNMATCHED ||
@@ -275,6 +278,9 @@ shell_expand_resolve(const shell_dep_expand_request_t *request, void *context) {
       break;
     case SHELL_EXPAND_RESOLVED_PATHNAME_FALLBACKS_WITH_LITERALS:
       entry->value.pathname_evidence = SHELL_WORD_PATHNAME_CLASSIFIED_FALLBACKS;
+      break;
+    case SHELL_EXPAND_RESOLVED_PATHNAME_LITERAL_FIELDS:
+      entry->value.pathname_evidence = SHELL_WORD_PATHNAME_LITERAL_FIELDS;
       break;
     default:
       entry->value.pathname_evidence = SHELL_WORD_PATHNAME_UNMATCHED;

@@ -104,6 +104,12 @@ typedef enum {
    * Supply disjoint masks using pathname_unmatched_mask and
    * pathname_match_mask; their complement must include a literal. */
   SHELL_EXPAND_RESOLVED_PATHNAME_FALLBACKS_WITH_LITERALS = 7,
+  /* A complete nonempty argv contribution consisting only of ordinary
+   * literal fields, with no pathname matches or retained patterns. The
+   * resolver establishes this for the same eligible word and reaching
+   * states as the other pathname certificates. An empty field may be
+   * literal; leave both masks and the count zero. */
+  SHELL_EXPAND_RESOLVED_PATHNAME_LITERAL_FIELDS = 8,
   SHELL_EXPAND_FAILED = -1,
 } shell_expand_status_t;
 

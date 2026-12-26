@@ -2143,9 +2143,9 @@ typedef struct {
    * literal_fallback list. This does not certify the matched paths. */
   bool count_only_pathname_matches;
   /* NO_GLOB_FALLBACK selectors only, instead of literal_fallback. A
-   * selected nonempty contribution must be certified as all pathname
-   * matches or as matches plus ordinary literals with no retained
-   * unmatched pattern. Ordinary expansion bytes alone are unknown; a
+   * selected nonempty contribution must be certified as pathname matches,
+   * ordinary literal fields, or their mixture with no retained unmatched
+   * pattern. Ordinary expansion bytes alone are unknown; a
    * statically excluded pathname expansion cannot supply that evidence.
    * An exact erased
    * contribution is still admissible, distinct from a missing occurrence. */
