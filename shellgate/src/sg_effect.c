@@ -4316,6 +4316,46 @@ static SHELL_NONNULL(1, 4) fact_truth_t
                                                                     : FACT_NO;
 }
 
+static SHELL_NONNULL(1, 2, 4) fact_truth_t
+    test_setup_relative_scope(const shell_dep_graph_t *graph,
+                              const shell_dep_doc_t *doc,
+                              document_key_view_t file,
+                              const sg_effect_clause_t *selector);
+
+/* A captured open can denote one of two lexical requests. Reuse the
+ * ordinary identity projection for each, without putting either candidate
+ * into the single-identity cache used by file-equality joins. At an original
+ * open's relative scope, its selector root follows the same directory lane. */
+static SHELL_NONNULL(1, 2, 3) fact_truth_t
+    test_file_cwd_cover(const shell_dep_graph_t *graph,
+                        const shell_dep_doc_t *doc,
+                        const sg_effect_clause_t *clause, bool at_open_cwd) {
+  shell_dep_doc_t projected = *doc;
+  projected.cwd_known = projected.cwd_absolute = true;
+  projected.cwd_alternate = 0;
+  effect_file_key_t key;
+  fact_truth_t first = FACT_UNKNOWN;
+  for (unsigned lane = 0; lane < 2; lane++) {
+    key.length = FILE_KEY_UNREAD;
+    resolve_file_key(graph, &projected, &key);
+    fact_truth_t grade =
+        at_open_cwd ? test_setup_relative_scope(
+                          graph, &projected,
+                          (document_key_view_t){key.bytes, key.length,
+                                                key.has_parent_component},
+                          clause)
+                    : test_file_identity(key.bytes, key.length,
+                                         key.has_parent_component, clause);
+    if (lane)
+      return first == grade ? grade : FACT_UNKNOWN;
+    if (grade == FACT_UNKNOWN)
+      return FACT_UNKNOWN;
+    first = grade;
+    projected.cwd_offset = doc->cwd_alternate - 1u;
+  }
+  return FACT_UNKNOWN;
+}
+
 /* key is optional; when present it is initialized for this same document. */
 static fact_truth_t cached_path_test(const shell_dep_graph_t *g,
                                      const shell_dep_doc_t *doc,
@@ -4329,6 +4369,8 @@ static fact_truth_t cached_path_test(const shell_dep_graph_t *g,
     key = &local;
   }
   resolve_file_key(g, doc, key);
+  if (key->length == FILE_KEY_UNKNOWN && doc && doc->cwd_alternate)
+    return test_file_cwd_cover(g, doc, c, false);
   return test_file_identity(key->bytes, key->length, key->has_parent_component,
                             c);
 }
@@ -4345,9 +4387,12 @@ static SHELL_NONNULL(1, 2, 4) fact_truth_t
                        document_key_context_t *keys) {
   if (!clause->path)
     return FACT_YES;
+  const shell_dep_doc_t *doc = &graph->nodes[document].doc;
   effect_file_key_t scratch;
   document_key_view_t view =
       retained_document_key(graph, document, keys, &scratch);
+  if (view.length == FILE_KEY_UNKNOWN && doc->cwd_alternate)
+    return test_file_cwd_cover(graph, doc, clause, false);
   return test_file_identity(view.path, view.length, view.parent, clause);
 }
 
@@ -6884,7 +6929,9 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
     if (!index->path_truth[document]) {
       const shell_dep_doc_t *doc = &graph->nodes[document].doc;
       fact_truth_t truth =
-          at_open_cwd
+          doc->cwd_alternate && (at_open_cwd || view.length == FILE_KEY_UNKNOWN)
+              ? test_file_cwd_cover(graph, doc, clause, at_open_cwd)
+          : at_open_cwd
               ? test_setup_relative_scope(graph, doc, view, clause)
               : test_file_identity(view.path, view.length, view.parent, clause);
       index->path_truth[document] = 1u + truth;

@@ -11334,8 +11334,9 @@ static void test_retained_file_tree_effects(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "cd /outside && inspect row <nested/item", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, 4799);
-  check(gate, "cd /outside; inspect row <nested/item", SG_EFFECT_NO_MATCH, 0,
-        0);
+  check(gate, "cd /outside; inspect row <nested/item", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 4799);
+  check(gate, "cd /outside; inspect row <tree/item", SG_EFFECT_NO_MATCH, 0, 0);
   rule.first.file_path_match = SG_EFFECT_PATH_IN_TREE;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
 
@@ -20716,6 +20717,20 @@ static void test_captured_open_tree_union(void) {
   check_with_limits(gate, "emit row >logs/a", &limits, SG_EFFECT_NO_MATCH, 0,
                     0);
 
+  check_with_limits(gate,
+                    "cd /project/log && { cd /workspace; emit row >local; }",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60636);
+  check_with_limits(
+      gate, "cd /project/log && { cd /workspace; { emit row; } >local; }",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60636);
+  check_with_limits(gate, "cd /workspace; emit row >local", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_RESTRICT_ON_MATCH;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "cd /workspace; emit row >local", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_REVIEW, 60636);
+  rule.action = SG_EFFECT_DENY_IF;
+
   rule.first.kind = SG_EFFECT_INPUT_OPEN;
   rule.first.file_path_match = SG_EFFECT_PATH_OUTSIDE_TREES;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
@@ -20980,6 +20995,13 @@ static void test_proved_setup_umask(void) {
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "umask 000; cd ./job && emit row >vault-old/key",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "umask 000; cd ./job; emit row >vault/session/key",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4795);
+  check_with_limits(gate, "umask 000; cd ./job; emit row >/project/vault/key",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "umask 000; cd ./job; { cd /else; emit row; } >vault/key",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 4795);
   scoped.first.path = ".";
   scoped.first.path_length = 1;
   CHECK(sg_gate_set_effect_rules(gate, &scoped, 1) == SG_OK);
