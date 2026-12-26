@@ -3253,6 +3253,12 @@ static SHELL_NONNULL(1) bool helper_path_total_rule(const sg_effect_rule_t *r) {
            helper_attempt_path_kind(r->second.kind)));
 }
 
+static SHELL_NONNULL(1) bool prior_pipeline_rule(const sg_effect_rule_t *r) {
+  return prior_pipeline_role_kind(r->second.kind) ||
+         (prior_return_action(r->action) &&
+          helper_wrapper_file_operand_kind(r->second.kind));
+}
+
 static bool valid_rule(const sg_effect_rule_t *r) {
   bool lexical_key = lexical_absolute_route_key(&r->first);
   if ((command_byte_key_kind(r->first.kind) &&
@@ -3388,7 +3394,9 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (r->pipeline_completion_phase &&
       ((!pipeline_completion_action(r->action) &&
         !pipeline_member_pair_action(r->action) &&
-        r->second.kind != SG_EFFECT_COMMAND_PIPELINE_COMPLETION) ||
+        r->second.kind != SG_EFFECT_COMMAND_PIPELINE_COMPLETION &&
+        !(prior_pipeline_rule(r) &&
+          helper_wrapper_file_operand_kind(r->second.kind))) ||
        (unsigned)r->pipeline_completion_phase >
            SG_EFFECT_PIPELINE_AFTER_RAW_RETURN))
     return false;
@@ -3582,10 +3590,12 @@ static bool valid_rule(const sg_effect_rule_t *r) {
                 SG_EFFECT_PIPELINE_AFTER_SETUP_FAILURE) &&
            pipeline_member_selector(&r->first) &&
            pipeline_member_selector(&r->second) && valid_clause(&r->second);
-  if (prior_pipeline_role_kind(r->second.kind))
+  if (prior_pipeline_rule(r))
     return prior_return_action(r->action) && !r->invalidator && !r->join &&
-           (r->second.kind == SG_EFFECT_COMMAND_PIPELINE_COMPLETION ||
-            r->action != SG_EFFECT_REQUIRE_PRIOR_RETURN) &&
+           (helper_wrapper_file_operand_kind(r->second.kind)
+                ? pipeline_raw_phase(r->pipeline_completion_phase)
+                : (r->second.kind == SG_EFFECT_COMMAND_PIPELINE_COMPLETION ||
+                   r->action != SG_EFFECT_REQUIRE_PRIOR_RETURN)) &&
            (r->first.kind == SG_EFFECT_COMMAND ||
             r->first.kind == SG_EFFECT_INPUT_OPEN ||
             output_open_kind(r->first.kind)) &&
@@ -4360,8 +4370,7 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
     return SG_FLOW_PIPE_FAILURE;
   if (passive_pipeline_open_rule(rule))
     return SG_FLOW_PASSIVE_PIPE_OPEN;
-  if (file_observation_kind(rule->second.kind) ||
-      prior_pipeline_role_kind(rule->second.kind))
+  if (file_observation_kind(rule->second.kind) || prior_pipeline_rule(rule))
     return SG_FLOW_PRIOR;
   if (batch_invocation_verification(rule))
     return SG_FLOW_OPEN_KEY_PRIOR;
@@ -16151,7 +16160,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 11, 14) sg_error_t
     return SG_OK;
   }
   sg_effect_kind_t role = step->rule.second.kind;
-  bool pipeline_guard = prior_pipeline_role_kind(role);
+  bool pipeline_guard = prior_pipeline_rule(&step->rule);
   uint8_t return_mask = prior_return_mask(step->rule.action);
   enum {
     PRIOR_PIPELINE_COMPLETION = 1u << 2,
@@ -22905,7 +22914,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
      * targets additionally bind to the shared reached-setup census. */
     bool predicate_guard = file_observation_kind(step->rule.second.kind);
     bool pipeline_guard = !pipeline_member_pair_action(step->rule.action) &&
-                          prior_pipeline_role_kind(step->rule.second.kind);
+                          prior_pipeline_rule(&step->rule);
     if (((queries && queries != SG_FLOW_PRIOR) || predicate_guard ||
          pipeline_guard) &&
         modeled && !commands_indexed) {

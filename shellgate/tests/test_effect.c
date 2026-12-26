@@ -41520,7 +41520,47 @@ static void test_prior_pipeline_completion_scoped_to_helper(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   rule.second.peer_policy = NULL;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  st_policy_t *wrapper_file = command_policy("file_relay_fixture -- * *");
+  st_policy_t *verify_file = command_policy("verify_fixture *");
+  CHECK(sg_gate_add_policy_borrowed(gate, wrapper_file, SG_VERDICT_ALLOW) ==
+        SG_OK);
+  const sg_effect_operand_model_t file_model = {
+      .shape_policy = wrapper_file,
+      .command = OPERAND_TEXT("file_relay_fixture"),
+      .argument = 1,
+      .helper_window_marker = OPERAND_TEXT("--"),
+      .helper_file_relative_to_invocation = true,
+  };
+  rule.second = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_IS_FILE,
+      .owner_policy = wrapper_file,
+      .peer_policy = verify_file,
+      .operand_model = &file_model,
+      .helper_path_argument = 1,
+      .helper_binding_descriptor = 2,
+      .helper_binding_output_modes = SHELL_DEP_LAUNCH_WRITE_APPEND,
+  };
+  rule.pipeline_completion_phase = SG_EFFECT_PIPELINE_AFTER_RAW_SUCCESS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_output_files = limits.capture_output_opens = true;
+  check_with_limits(gate,
+                    "[[ a == a ]] | file_relay_fixture -- verify_fixture "
+                    "log/receipt 2>>log/receipt && proceed",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "[[ a == a ]] | file_relay_fixture -- verify_fixture "
+                    "log/receipt 2>>log/wrong && proceed",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "file_relay_fixture -- verify_fixture "
+                    "log/receipt 2>>log/receipt | [[ a == a ]] && proceed",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.pipeline_completion_phase = SG_EFFECT_PIPELINE_ANY_NORMAL_COMPLETION;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
+  st_policy_free(wrapper_file);
+  st_policy_free(verify_file);
   st_policy_free(commands);
   st_policy_free(wrapper);
   st_policy_free(verify);
