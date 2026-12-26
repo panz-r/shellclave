@@ -20641,6 +20641,13 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) uint16_t finite_binding_keys(
   uint16_t pack = retained_binding_alternatives(cmd, selector);
   if (!prove_all && (!pack || pack == UINT16_MAX))
     pack = optional_documents;
+  if (!pack && !auxiliary_route_binding_kind(selector->kind)) {
+    uint16_t file =
+        launch_input_binding_kind(selector->kind)
+            ? common_launch_input_document(cmd)
+            : cmd->launch_output_files[selector->output_descriptor - 1u];
+    pack = launch_binding_documents(file, 0);
+  }
   fact_truth_t subject =
       memoized_command_test(subjects, node, selector->owner_policy, error);
   if (subject == FACT_NO)
@@ -20655,29 +20662,33 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) uint16_t finite_binding_keys(
   }
   uint16_t labels = 0;
   while (pack) {
-    effect_file_key_t scratch;
-    document_key_view_t view = retained_document_key(
-        graph, (uint8_t)pack - 1u, subjects->document_keys, &scratch);
-    fact_truth_t scope = bound_route_scope(graph, cmd, selector, &view);
-    if (scope == FACT_UNKNOWN)
+    effect_file_key_t scratch[2];
+    original_file_cover_t cover = original_file_cover(
+        graph, (uint8_t)pack - 1u, subjects->document_keys, scratch);
+    if (!cover.count)
       return UINT16_MAX;
-    if (scope == FACT_YES) {
-      if (extra_scope && extra_scope->path)
+    for (unsigned lane = 0; lane < cover.count; ++lane) {
+      document_key_view_t view = cover.file[lane];
+      fact_truth_t scope = bound_route_scope(graph, cmd, selector, &view);
+      if (scope == FACT_YES && extra_scope && extra_scope->path)
         scope = test_file_identity(view.path, view.length, view.parent,
                                    extra_scope);
-      if (scope == FACT_UNKNOWN)
+      if (scope == FACT_UNKNOWN || (prove_all && scope != FACT_YES))
         return UINT16_MAX;
-      if (scope == FACT_NO) {
-        pack >>= 8;
+      if (scope == FACT_NO)
         continue;
-      }
+      if (view.length == FILE_KEY_UNKNOWN || view.parent)
+        return UINT16_MAX;
       uint8_t key =
           create ? route_key_label(keys, view.path, (uint16_t)view.length)
                  : route_key_lookup(keys, view.path, (uint16_t)view.length);
       if (!key && create)
         return UINT16_MAX;
-      if (key && key != (uint8_t)labels)
-        labels = labels ? labels | ((uint16_t)key << 8) : key;
+      if (!key || key == (uint8_t)labels || key == (labels >> 8))
+        continue;
+      if ((labels >> 8) || (prove_all && labels))
+        return UINT16_MAX;
+      labels = labels ? labels | ((uint16_t)key << 8) : key;
     }
     pack >>= 8;
   }

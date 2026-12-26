@@ -22733,6 +22733,21 @@ static void test_fresh_input_open(void) {
                     "emit_fixture 2>artifacts/a && { : >artifacts/a >public; "
                     "inspect_fixture <artifacts/a; }",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60119);
+  rule.second.path = "/project";
+  rule.second.path_length = sizeof("/project") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate,
+      "emit_fixture 2>/project/artifacts/a && { "
+      "cd /project/left || cd /project/right || exit 1; "
+      "emit_fixture 2>a; inspect_fixture </project/artifacts/a; }",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "emit_fixture 2>/project/artifacts/a && { "
+      "cd /project/artifacts || cd /project/right || exit 1; "
+      "emit_fixture 2>a; inspect_fixture </project/artifacts/a; }",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   st_policy_t *wrapper = command_policy("relay_fixture -- * *");
   st_policy_t *helper = command_policy("build_fixture *");
   CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
