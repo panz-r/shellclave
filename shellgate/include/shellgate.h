@@ -463,6 +463,8 @@ typedef enum {
   /* The same scope may narrow a typed inherited soft resource-limit
    * requirement to wrappers with an admitted helper. This is the limit
    * at the wrapper's shell launch, not its later child or process tree. */
+  /* Also applies to COMMAND_UMASK on the wrapper's launch. It does not
+   * scope an earlier file setup or prove a mask inside the helper. */
   SG_EFFECT_COMMAND_ARGV_TAIL,
   /* Unary REQUIRE or DENY_IF. In the admitted direct argv form, scan from the
    * declared fixed logical argument index to the end. The last field
