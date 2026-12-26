@@ -8154,8 +8154,7 @@ static SHELL_NONNULL(1) dep_exec_analysis_t
  * with a harmless argv[0] option. Reuse the exec parser's outcome, not a
  * second option grammar; dynamic words cannot supply this certificate. */
 static bool dep_literal_descriptor_exec(dep_exec_analysis_t exec) {
-  return exec.kind == DEP_EXEC_DESCRIPTORS && exec.persistent_redirects &&
-         exec.literal_options;
+  return exec.kind == DEP_EXEC_DESCRIPTORS && exec.literal_options;
 }
 
 /* Every retained CMD has construction metadata recorded before its operands
@@ -15184,16 +15183,14 @@ static SHELL_NONNULL(1) bool dep_pipeline_supported_setup(
   return !cmd->has_redirections || cmd->status_file_redirections;
 }
 
-/* A literal, descriptor-only exec may transfer certified redirections to
- * its current shell, including an admitted isolated child. The fixed
- * return belongs to the invocation, not to the parent's descriptor state.
- * Setup failure follows its separate continuation. */
-static SHELL_NONNULL(1) bool dep_persistent_exec_return(
+/* The fixed return belongs to the invocation, not to whether the
+ * surrounding wrapper restores its descriptors. Setup failure follows a
+ * separate continuation. */
+static SHELL_NONNULL(1) bool dep_descriptor_exec_return_shape(
     const shell_dep_cmd_t *cmd) {
   unsigned i = cmd->effective_command_token;
   return dep_foreground_observation(cmd) && !cmd->status_pipeline &&
-         (cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT ||
-          cmd->effective_command_wrapper == SHELL_DEP_COMMAND_SEARCH) &&
+         dep_builtin_return_wrapper(cmd->effective_command_wrapper) &&
          i < cmd->token_count && cmd->status_file_redirections &&
          cmd->has_redirections &&
          cmd->pipeline_time_mode == SHELL_PIPE_TIME_NONE && cmd->tokens[i] &&
@@ -37279,9 +37276,10 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         !setup_in_pipeline && !range->group_depth;
     bool file_redirections =
         (setup_foreground || setup_background) && !has_inline_input;
-    /* A literal descriptor-only exec can commit bindings opened by its
-     * own setup. It still cannot certify copies of an incoming descriptor. */
-    bool persistent_local_setup =
+    /* A literal descriptor-only exec can use bindings opened by its own
+     * setup regardless of whether the wrapper later restores them. It
+     * still cannot certify copies of incoming descriptors. */
+    bool exec_local_setup =
         command == 0 && !setup_in_pipeline &&
         (!cwd_isolated || (range->group_kinds & SHELL_GROUP_SUBSHELL)) &&
         dep_literal_descriptor_exec(exec_analysis);
@@ -37289,7 +37287,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         file_redirections &&
         (setup_background ||
          (setup_foreground &&
-          (setup_in_pipeline || local_setup_owner || persistent_local_setup)));
+          (setup_in_pipeline || local_setup_owner || exec_local_setup)));
     dep_setup_open_counts_t background_open_counts = {0};
     for (uint32_t t = 0; t < tokens->count; ++t) {
       const dep_token_t *op = &tokens->tokens[t];
@@ -37303,7 +37301,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         dep_setup_bindings_t affected = dep_status_ordered_binding(
             cmd, tokens, kind, &t, local_file_bindings, &files,
             setup_background ? &background_open_counts : NULL,
-            persistent_local_setup);
+            exec_local_setup && exec_analysis.persistent_redirects);
         file_redirections = affected != 0;
         redirects_fd_zero |= (affected & 1u) != 0;
       }
@@ -38756,7 +38754,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       }
       if (!command && !depth && !expansion_outcomes &&
           dep_literal_descriptor_exec(exec_analysis) &&
-          dep_persistent_exec_return(&node->cmd) &&
+          dep_descriptor_exec_return_shape(&node->cmd) &&
           (!cwd_isolated ||
            dep_scoped_builtin_source(&node->cmd, command, tokens->count,
                                      expansion_outcomes)))
@@ -47893,22 +47891,12 @@ static SHELL_NONNULL(1, 2) bool dep_validation_builtin_return(
       (cmd->status_pipeline == SHELL_DEP_PIPE_STATUS_UNSUPPORTED ||
        !dep_token_static_equals(&target, "shopt")))
     return false;
-  if (dep_persistent_exec_return(cmd)) {
+  if (dep_descriptor_exec_return_shape(cmd)) {
     dep_token_list_t argv;
-    if (cmd->status_file_test_polarity ||
-        cmd->status_builtin_return != SHELL_DEP_RETURN_SUCCESS ||
-        !dep_validation_borrow_argv(cmd, cmd->token_count, &argv))
-      return false;
-    bool persistent = true;
-    if (cmd->effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT) {
-      uint32_t effective = 0;
-      bool dynamic = false;
-      if (!dep_effective_static_builtin(&argv, 0, &effective, &dynamic,
-                                        &persistent, NULL, NULL, NULL) ||
-          effective != i)
-        return false;
-    }
-    return dep_literal_descriptor_exec(dep_analyze_exec(&argv, i, persistent));
+    return !cmd->status_file_test_polarity &&
+           cmd->status_builtin_return == SHELL_DEP_RETURN_SUCCESS &&
+           dep_validation_borrow_argv(cmd, cmd->token_count, &argv) &&
+           dep_literal_descriptor_exec(dep_analyze_exec(&argv, i, false));
   }
   if (dep_builtin_is_test(
           shell_source_static_builtin_kind(target.start, target.len))) {

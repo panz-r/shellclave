@@ -3500,15 +3500,44 @@ static void persistent_exec_certifies_setup_local_transfers(void) {
                                         "/project", &limits,
                                         &graph) == SHELL_DEP_OK);
   CHECK(!shell_flow_graph_build(&graph, &flow));
-  /* A builtin wrapper in the chain restores the original descriptors.
-   * It must not be certified as a persistent transfer. */
-  static const char restoring[] =
-      "builtin command exec -- 3>>out 1>&3 && worker";
-  CHECK(shellsplit_test_dep_graph_parse(restoring, sizeof restoring - 1u,
-                                        "/project", &limits,
-                                        &graph) == SHELL_DEP_OK);
+}
+
+static void builtin_exec_restores_setup_after_success(void) {
+  static shell_dep_graph_t graph;
+  static shell_flow_graph_t flow;
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_stdin = true;
+  limits.capture_launch_output_files = true;
+  static const char source[] =
+      "exec <parent 2>>audit && "
+      "builtin command exec -- 3<local 0<&3- 4>temp 2>&4- && worker";
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        &limits, &graph) == SHELL_DEP_OK);
   CHECK(shell_dep_graph_validate(&graph).valid);
-  CHECK(!shell_flow_graph_build(&graph, &flow));
+  CHECK(shell_flow_graph_build(&graph, &flow));
+  unsigned wraps = 0, workers = 0;
+  for (uint16_t pos = 0; pos < flow.point_count; ++pos) {
+    const shell_flow_point_t *point = &flow.points[pos];
+    if (point->kind != SHELL_FLOW_INVOKE)
+      continue;
+    const shell_dep_cmd_t *owner = &graph.nodes[point->owner].cmd;
+    if (owner->token_lens[0] == 7 && !memcmp(owner->tokens[0], "builtin", 7)) {
+      CHECK(flow.points[point->successor[0]].kind == SHELL_FLOW_RETURN_SUCCESS);
+      ++wraps;
+    }
+    if (owner->token_lens[0] == 6 && !memcmp(owner->tokens[0], "worker", 6)) {
+      CHECK(owner->launch_stdin_routes == SHELL_DEP_LAUNCH_STDIN_FILE);
+      CHECK(owner->launch_stdin_file && owner->launch_output_files[1]);
+      const shell_dep_doc_t *in =
+          &graph.nodes[owner->launch_stdin_file - 1u].doc;
+      const shell_dep_doc_t *out =
+          &graph.nodes[owner->launch_output_files[1] - 1u].doc;
+      CHECK(in->path_len == 6 && !memcmp(in->path, "parent", 6));
+      CHECK(out->path_len == 5 && !memcmp(out->path, "audit", 5));
+      ++workers;
+    }
+  }
+  CHECK(wraps == 1 && workers == 1);
 }
 
 static void persistent_exec_is_scoped_to_its_subshell(void) {
@@ -14903,6 +14932,7 @@ int main(void) {
   launch_mixed_file_subsets();
   mixed_retained_bindings_are_not_control_points();
   persistent_exec_certifies_setup_local_transfers();
+  builtin_exec_restores_setup_after_success();
   persistent_exec_is_scoped_to_its_subshell();
   script_flows();
   cleanup_normal_exit_paths();
