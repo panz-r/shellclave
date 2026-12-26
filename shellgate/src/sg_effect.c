@@ -7989,8 +7989,8 @@ static SHELL_NONNULL(1) fact_truth_t
              : FACT_UNKNOWN;
 }
 
-/* Count exact fields whose bytes are listed by the installed policy. The
- * caller owns shape and provenance; this only compares present argv bytes. */
+/* Count listed fields not known to be matches. A listed spelling at a
+ * certified matched position is a real operand, not a retained fallback. */
 static SHELL_NONNULL(1) size_t
     source_listed_fields(const shell_dep_word_value_t *value,
                          setting_test_t fallback) {
@@ -7998,10 +7998,14 @@ static SHELL_NONNULL(1) size_t
   shell_netstring_iter_init(&iter, value->netargv, value->length);
   shell_netstring_view_t field;
   size_t listed = 0;
+  unsigned matched =
+      value->pathname_positions_known ? value->pathname_match_mask : 0u;
   while (shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK) {
     sg_effect_operand_bytes_t bytes = {(const char *)field.payload,
                                        field.payload_length};
-    listed += compare_setting_value(bytes, fallback) == FACT_YES;
+    listed +=
+        !(matched & 1u) && compare_setting_value(bytes, fallback) == FACT_YES;
+    matched >>= 1;
   }
   return listed;
 }
@@ -8029,7 +8033,7 @@ static SHELL_NONNULL(1, 4) source_field_count_t
         evidence == SHELL_WORD_PATHNAME_UNMATCHED)
       return (source_field_count_t){0, 0};
     if (evidence == SHELL_WORD_PATHNAME_MIXED) {
-      size_t exact = value->pathname_match_count;
+      size_t exact = shell_word_mixed_match_count(value);
       return exact ? (source_field_count_t){exact, exact}
                    : (source_field_count_t){1, count - 1u};
     }
@@ -8051,9 +8055,11 @@ static SHELL_NONNULL(1, 4) source_field_count_t
   if (evidence == SHELL_WORD_PATHNAME_UNMATCHED)
     return (source_field_count_t){unlisted, unlisted};
   if (evidence == SHELL_WORD_PATHNAME_MIXED) {
+    if (value->pathname_positions_known)
+      return (source_field_count_t){unlisted, unlisted};
     /* Count the union of unlisted fields and certified pathname matches.
      * With only cardinality evidence, their intersection is unknown. */
-    size_t matches = value->pathname_match_count;
+    size_t matches = shell_word_mixed_match_count(value);
     size_t minimum = matches ? matches : 1u;
     size_t maximum = matches ? matches : count - 1u;
     return (source_field_count_t){unlisted > minimum ? unlisted : minimum,

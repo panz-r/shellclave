@@ -36786,7 +36786,28 @@ static void test_exact_mixed_expansion_match_count(void) {
   rule.first.minimum_fields = rule.first.maximum_fields = 3;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_source_fields(gate, source, buffer, size, SG_EFFECT_UNKNOWN, rule.id);
+  /* The same three final byte strings and same matched cardinality can
+   * yield different counts: only a listed occurrence that is itself a
+   * match may avoid being discarded. */
+  fallback.literal_fallback =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("11:./a.fixture,11:./*.fixture,");
+  rule.first.minimum_fields = rule.first.maximum_fields = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, source, buffer, size, SG_EFFECT_UNKNOWN, rule.id);
+  fields.pathname_match_mask = 1u << 0;
+  check_source_fields(gate, source, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  fields.pathname_match_mask = 1u << 1;
+  check_source_fields(gate, source, buffer, size, SG_EFFECT_MATCH, rule.id);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, source, buffer, size, SG_EFFECT_MATCH, rule.id);
+  rule.action = SG_EFFECT_REQUIRE;
+  rule.first.operand_model = &model;
+  rule.first.count_only_pathname_matches = true;
+  rule.first.minimum_fields = rule.first.maximum_fields = 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   fields.pathname_match_count = 0;
+  check_source_fields(gate, source, buffer, size, SG_EFFECT_NO_MATCH, 0);
   fields.pathname_match_mask = 7u;
   CHECK(sg_gate_evaluate(gate, source, sizeof source - 1u, buffer, size,
                          &result) == SG_ERR_EXPAND);
