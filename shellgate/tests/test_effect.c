@@ -26683,7 +26683,9 @@ static void test_protected_argv_parameter(void) {
   check_source_fields(gate, alternate, buffer, bytes, SG_EFFECT_UNKNOWN, 4849);
   check_source_fields(gate, composite, buffer, bytes, SG_EFFECT_MATCH, 4849);
   check_source_fields(gate, "record_fixture --label $PRIVATE_LABEL", buffer,
-                      bytes, SG_EFFECT_UNKNOWN, 4849);
+                      bytes, SG_EFFECT_MATCH, 4849);
+  check_source_fields(gate, "record_fixture --label ${PRIVATE_LABEL}", buffer,
+                      bytes, SG_EFFECT_MATCH, 4849);
   check(gate, "false && record_fixture --label \"$PRIVATE_LABEL\"",
         SG_EFFECT_NO_MATCH, 0, 0);
   check_source_fields(gate, "record_fixture --other \"$PRIVATE_LABEL\"", buffer,
@@ -26740,6 +26742,28 @@ static void test_protected_argv_parameter(void) {
   check_source_fields(
       gate, "record_fixture --pair \"$OTHER_LABEL\" \"$PRIVATE_LABEL\"", buffer,
       bytes, SG_EFFECT_MATCH, 60601);
+  /* Both selected argv slots come from the same complete bare source
+   * word, even though its value split into distinct fields. */
+  two_rules[0].first.protected_parameter = "PAIR";
+  two_rules[0].first.protected_parameter_length = 4;
+  two_rules[1].first.protected_parameter = "PAIR";
+  two_rules[1].first.protected_parameter_length = 4;
+  CHECK(sg_gate_set_effect_rules(gate, &two_rules[0], 1) == SG_OK);
+  check_source_fields(gate, "record_fixture --pair $PAIR", buffer, bytes,
+                      SG_EFFECT_MATCH, 60600);
+  CHECK(sg_gate_set_effect_rules(gate, &two_rules[1], 1) == SG_OK);
+  check_source_fields(gate, "record_fixture --pair $PAIR", buffer, bytes,
+                      SG_EFFECT_MATCH, 60601);
+  check_source_fields(gate, "record_fixture --pair left right", buffer, bytes,
+                      SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate, "record_fixture --pair left '$PAIR'", buffer, bytes,
+                      SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate, "record_fixture --pair $ERASE left right", buffer,
+                      bytes, SG_EFFECT_NO_MATCH, 0);
+  two_rules[0].first.kind = SG_EFFECT_COMMAND_ARG_TAIL_NO_PROTECTED_PARAMETER;
+  CHECK(sg_gate_set_effect_rules(gate, &two_rules[0], 1) == SG_OK);
+  check_source_fields(gate, "record_fixture --pair $PAIR", buffer, bytes,
+                      SG_EFFECT_MATCH, 60600);
   CHECK(sg_gate_set_effect_rules(gate, &strict, 1) == SG_OK);
   st_policy_free(two_operands);
   enum { many_count = 5000 };

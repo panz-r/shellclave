@@ -5008,6 +5008,7 @@ enum {
   ORIGIN_LITERAL = 2u,
   ORIGIN_JOURNAL_CHECKED = 4u,
   ORIGIN_JOURNAL_PRESENT = 8u,
+  ORIGIN_BARE_REFERENCE = 16u,
 };
 
 typedef struct {
@@ -8278,12 +8279,24 @@ static SHELL_NONNULL(1, 2) origin_word_entry_t *origin_word_entry(
 static SHELL_NONNULL(1, 2, 4) source_reference_match_t
     memoized_source_reference(origin_word_entry_t *entry, const char *word,
                               size_t word_length, const char *name,
-                              size_t length) {
+                              size_t length, bool bare_only) {
   if (!(entry->checked & ORIGIN_REFERENCES)) {
-    entry->status = (uint8_t)shell_word_collect_quoted_references(
-        word, word_length, &entry->set);
+    const char *bare;
+    size_t width;
+    if (shell_word_bare_named_parameter(word, word_length, &bare, &width)) {
+      entry->set.count = 1;
+      entry->set.spans[0] = (shell_word_reference_span_t){
+          (uint16_t)(bare - word), (uint16_t)width};
+      entry->status = SHELL_WORD_REFERENCES_COMPLETE;
+      entry->checked |= ORIGIN_BARE_REFERENCE;
+    } else {
+      entry->status = (uint8_t)shell_word_collect_quoted_references(
+          word, word_length, &entry->set);
+    }
     entry->checked |= ORIGIN_REFERENCES;
   }
+  if (bare_only && !(entry->checked & ORIGIN_BARE_REFERENCE))
+    return SOURCE_REFERENCE_NOT_CLASSIFIED;
   if (entry->status == SHELL_WORD_REFERENCES_OVERFLOW)
     return SOURCE_REFERENCE_OVERFLOW;
   const shell_word_reference_set_t *set = &entry->set;
@@ -8376,8 +8389,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) origin_operand_t
   return observation;
 }
 
-/* This proof is about a parser word contributing one exact field, not
- * about an argv position or apparent equality to a run-time secret. */
+/* Match the parser word that contributed the selected field, not the
+ * apparent equality of its bytes to a secret. A bare named scalar can
+ * contribute multiple exact fields; every field of that complete simple
+ * source word depends on that name. Composed expansions do not have this
+ * multi-field guarantee. */
 static SHELL_NONNULL(1, 3, 4, 5) fact_truth_t
     origin_word_proof(const shell_dep_node_t *node, uint32_t token,
                       const sg_effect_clause_t *clause,
@@ -8390,10 +8406,20 @@ static SHELL_NONNULL(1, 3, 4, 5) fact_truth_t
   if (admitted_static_source_word(value))
     return FACT_YES;
   size_t word_length = node->cmd.token_lens[token];
-  if (value->count != 1u || word_length > EFFECT_ARGV_CAPACITY)
+  if (!value->count || word_length > EFFECT_ARGV_CAPACITY)
     return FACT_UNKNOWN;
   origin_word_entry_t *entry = origin_word_entry(subjects, node, token);
   const char *word = node->cmd.tokens[token];
+  bool protected = protected_parameter_kind(clause->kind);
+  if (value->count != 1u) {
+    return protected &&
+                   memoized_source_reference(entry, word, word_length,
+                                             clause->protected_parameter,
+                                             clause->protected_parameter_length,
+                                             true) == SOURCE_REFERENCE_MATCH
+               ? FACT_NO
+               : FACT_UNKNOWN;
+  }
   if (!(entry->checked & ORIGIN_LITERAL)) {
     source_literal_comparison_t comparison = {value, true};
     size_t decoded;
@@ -8405,10 +8431,10 @@ static SHELL_NONNULL(1, 3, 4, 5) fact_truth_t
   }
   if (entry->literal)
     return FACT_YES;
-  if (protected_parameter_kind(clause->kind)) {
+  if (protected) {
     source_reference_match_t reference = memoized_source_reference(
         entry, word, word_length, clause->protected_parameter,
-        clause->protected_parameter_length);
+        clause->protected_parameter_length, false);
     if (reference == SOURCE_REFERENCE_MATCH)
       return FACT_NO;
     if (journal_origin_proof(entry, token, node, subjects, error)) {

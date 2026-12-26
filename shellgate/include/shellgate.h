@@ -406,10 +406,11 @@ typedef enum {
    * or an observed OS limit. The same proof grades apply to other inherited
    * soft-limit kinds. */
   SG_EFFECT_COMMAND_CPU_SOFT_LIMIT,
-  /* Unary DENY_IF matches a selected exact argv field from one complete
-   * double-quoted word of literal bytes and simple named scalar expansions
-   * that directly references protected_parameter. REQUIRE
-   * additionally refuses unproved origins; a proved source literal passes.
+  /* Unary DENY_IF matches a selected exact argv field from a bare simple
+   * protected_parameter reference or from one complete word of quoted
+   * simple scalar references and literal bytes that uses that name.
+   * For a bare reference, each contributed field retains that dependency.
+   * REQUIRE additionally refuses unproved origins; a source literal passes.
    * Another scalar name does not prove independence from the protected
    * parameter. With REQUIRE or DENY_IF and JOIN_OWNER, a
    * PIPE_STDOUT_TO_STDIN or PIPE_STDERR_TO_STDIN second clause (consumer
