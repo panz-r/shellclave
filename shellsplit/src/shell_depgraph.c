@@ -15434,6 +15434,20 @@ static uint8_t dep_shell_exit_class(uint8_t outcomes) {
                                           : SHELL_DEP_SHELL_EXIT_MUST;
 }
 
+/* A lookup-only wrapper can still terminate the current shell. Only a
+ * definite terminal invocation is certified through wrappers here; leave
+ * their usage failures, expansion, and redirect handling outside this fact. */
+static SHELL_NONNULL(1) uint8_t
+    dep_parent_exit_class(const shell_dep_cmd_t *cmd, uint8_t outcomes) {
+  uint8_t status = dep_shell_exit_class(outcomes);
+  return cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT ||
+                 (status == SHELL_DEP_SHELL_EXIT_MUST &&
+                  !cmd->has_redirections &&
+                  dep_builtin_return_wrapper(cmd->effective_command_wrapper))
+             ? status
+             : SHELL_DEP_SHELL_EXIT_NONE;
+}
+
 /* Resolve a private command transfer using only executing incoming paths.
  * Completed control/CWD/FD flows contain concrete outcomes, never this flag. */
 static uint8_t dep_status_resolve(uint8_t status, uint8_t incoming) {
@@ -39020,8 +39034,11 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
                  dep_token_static_equals(effective_builtin, "exit")) {
         outcomes = dep_analyze_exit(tokens, effective_command);
         if (!depth && !cwd_isolated && dep_foreground_transfer(&node->cmd) &&
-            node->cmd.effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT)
-          node->cmd.status_shell_exit = dep_shell_exit_class(outcomes);
+            (node->cmd.effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT ||
+             (!command && !in_pipeline && !expansion_outcomes &&
+              node->cmd.pipeline_time_mode == SHELL_PIPE_TIME_NONE)))
+          node->cmd.status_shell_exit =
+              dep_parent_exit_class(&node->cmd, outcomes);
         else if (!depth && !cwd_isolated &&
                  dep_scoped_builtin_source(&node->cmd, command, tokens->count,
                                            expansion_outcomes))
@@ -48076,11 +48093,15 @@ static SHELL_NONNULL(1) bool dep_validation_shell_exit(
            cmd->status_shell_exit == SHELL_DEP_SHELL_EXIT_MAY;
   }
   dep_token_list_t argv;
-  return cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
+  uint32_t target = cmd->effective_command_token;
+  return target < cmd->token_count &&
+         (cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT ||
+          (!cmd->status_pipeline &&
+           cmd->pipeline_time_mode == SHELL_PIPE_TIME_NONE)) &&
          dep_validation_borrow_argv(cmd, cmd->token_count, &argv) &&
-         dep_token_static_equals(&argv.tokens[0], "exit") &&
+         dep_token_static_equals(&argv.tokens[target], "exit") &&
          cmd->status_shell_exit ==
-             dep_shell_exit_class(dep_analyze_exit(&argv, 0));
+             dep_parent_exit_class(cmd, dep_analyze_exit(&argv, target));
 }
 
 /* Truncation can omit a target summary, but a retained static wrapper

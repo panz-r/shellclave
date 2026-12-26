@@ -1570,6 +1570,8 @@ static void test_cleanup_attempt(void) {
   add_command_pattern(commands, "true *");
   add_command_pattern(commands, "false");
   add_command_pattern(commands, "exit 0");
+  add_command_pattern(commands, "builtin exit 0");
+  add_command_pattern(commands, "command exit 0");
   add_command_pattern(commands, "exec /app/worker");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   st_policy_t *create = command_policy("make_token *");
@@ -1618,6 +1620,8 @@ static void test_cleanup_attempt(void) {
       "make_token scratch && ( clear_token scratch )",
       "make_token scratch && { ( exit 0 ); clear_token scratch; }",
       "make_token scratch && { clear_token scratch; exit 0; }",
+      "make_token scratch && { clear_token scratch; builtin exit 0; }",
+      "command exit 0; make_token scratch",
       "make_token scratch && ! clear_token scratch",
       "exit 0; make_token scratch",
       "false && make_token scratch",

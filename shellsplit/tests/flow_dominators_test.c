@@ -1510,6 +1510,10 @@ static void explicit_exit_routes(void) {
     bool normal_exit;
   } cases[] = {
       {"exit; later", SHELL_DEP_SHELL_EXIT_MUST, false, false},
+      {"builtin exit -- 7; later", SHELL_DEP_SHELL_EXIT_MUST, false, false},
+      {"! command -p builtin exit 6 || later", SHELL_DEP_SHELL_EXIT_MUST, false,
+       false},
+      {"false; command exit; later", SHELL_DEP_SHELL_EXIT_MUST, false, false},
       {"e'x'it 7; later", SHELL_DEP_SHELL_EXIT_MUST, false, false},
       {"! exit -- 0 || later", SHELL_DEP_SHELL_EXIT_MUST, false, false},
       {"exit --help; later", SHELL_DEP_SHELL_EXIT_NONE, true, true},
@@ -1549,8 +1553,10 @@ static void explicit_exit_routes(void) {
         CHECK(shell_flow_reachable(&index, v) == cases[t].later_reachable);
         ++later_count;
       }
-      if ((cmd->token_lens[0] == 4 && !memcmp(name, "exit", 4)) ||
-          (cmd->token_lens[0] == 6 && !memcmp(name, "e'x'it", 6))) {
+      uint32_t target = cmd->effective_command_token;
+      const char *resolved = cmd->tokens[target];
+      if ((cmd->token_lens[target] == 4 && !memcmp(resolved, "exit", 4)) ||
+          (cmd->token_lens[target] == 6 && !memcmp(resolved, "e'x'it", 6))) {
         CHECK(cmd->status_shell_exit == cases[t].expected_exit);
         if (cases[t].expected_exit != SHELL_DEP_SHELL_EXIT_MUST) {
           graph.nodes[point->owner].cmd.status_shell_exit =
@@ -1577,7 +1583,9 @@ static void explicit_exit_routes(void) {
       "(exit 1) & later",
       "exit 1 | later",
       "exit 1 & later",
-      "command exit 1; later",
+      "command exit 1 | later",
+      "builtin exit --help; later",
+      "builtin exit 1 2; later",
   };
   for (size_t t = 0; t < sizeof isolated / sizeof *isolated; ++t) {
     const char *source = isolated[t];
@@ -3432,7 +3440,7 @@ static void mixed_retained_bindings_are_not_control_points(void) {
       "if probe; then exec 2>>out || exit 1; fi; worker",
       "if probe; then exec <in >>out || exit 1; fi; worker",
       "exec </project/in || exit 1; cd /project/build || exit 1; worker",
-      ("exec <in || exit 1; command cd /project/build || exit 1; "
+      ("exec <in || exit 1; command cd /project/build || builtin exit 1; "
        "worker"),
   };
   for (size_t i = 0; i < sizeof scripts / sizeof *scripts; ++i) {
