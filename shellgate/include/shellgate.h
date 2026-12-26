@@ -1648,7 +1648,8 @@ typedef struct {
   /* Named IN_SET and DECIMAL_RANGE options may take a value only in
    * --name=VALUE form. A bare --name never consumes the next field; it
    * is unknown unless separately mapped by setting_marker_values.
-   * Incompatible with a short primary option or alias. */
+   * Incompatible with a short primary option or alias, or a declaration
+   * of the same spelling as an opaque value-taking option. */
   bool setting_equals_only;
   /* Named last-option settings, exact flag markers (direct or helper), and
    * direct marked placements, prefix checks, scalar selectors and pathname
@@ -1696,6 +1697,13 @@ typedef struct {
    * For a helper setting, only the separately admitted helper's option
    * window participates; wrapper options and helper operands do not. */
   sg_effect_operand_bytes_t setting_opaque_markers;
+  /* Direct commands may select an opaque source with a long option.
+   * Each framed --name consumes the next exact argv field or the suffix
+   * of --name=value. A consumed field cannot introduce another option.
+   * A missing or empty value is unproved; a valid selector still gives
+   * no claim about the selected source's contents. Uses the same admitted
+   * option window and last-wins order as setting_opaque_markers. */
+  sg_effect_operand_bytes_t setting_opaque_value_options;
 } sg_effect_operand_model_t;
 
 typedef enum {

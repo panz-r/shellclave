@@ -1497,6 +1497,32 @@ static SHELL_NONNULL(1) bool valid_setting_fallback_markers(
       (sg_effect_operand_bytes_t){0});
 }
 
+static SHELL_NONNULL(1) bool valid_setting_opaque_value_options(
+    const sg_effect_clause_t *clause) {
+  const sg_effect_operand_model_t *model = clause->operand_model;
+  sg_effect_operand_bytes_t options = model->setting_opaque_value_options;
+  if (!valid_setting_state_markers(clause, options,
+                                   model->setting_fallback_markers) ||
+      !valid_setting_state_markers(clause, options,
+                                   model->setting_opaque_markers))
+    return false;
+  shell_netstring_iter_t iter;
+  shell_netstring_iter_init(&iter, options.data, options.length);
+  shell_netstring_view_t field;
+  while (shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK) {
+    sg_effect_operand_bytes_t option = {(const char *)field.payload,
+                                        field.payload_length};
+    /* Equals-only frees the bare spelling for an exact marker, not
+     * another value-taking option that would also own --name=VALUE. */
+    if (model->setting_equals_only &&
+        equal_operand_bytes(option, model->operand_prefix))
+      return false;
+    if (!long_window_marker(option))
+      return false;
+  }
+  return true;
+}
+
 static bool auxiliary_pipe_scope_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_PIPE_OUTPUT_TO_AUXILIARY ||
          kind == SG_EFFECT_COMMAND_AUX_PIPE_FROM;
@@ -1659,6 +1685,13 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
         c->kind != SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE) ||
        !valid_setting_state_markers(c, model->setting_opaque_markers,
                                     model->setting_fallback_markers)))
+    return false;
+  if ((model->setting_opaque_value_options.data ||
+       model->setting_opaque_value_options.length) &&
+      ((c->kind != SG_EFFECT_COMMAND_LAST_OPTION_IN_SET &&
+        c->kind != SG_EFFECT_COMMAND_LAST_SHORT_OPTION_IN_SET &&
+        c->kind != SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE) ||
+       !valid_setting_opaque_value_options(c)))
     return false;
   if (model->setting_allowed_prefixes && !setting_set_kind(c->kind) &&
       c->kind != SG_EFFECT_COMMAND_HELPER_LAST_OPTION_IN_SET)
@@ -3510,7 +3543,8 @@ static size_t operand_text_bytes(const sg_effect_operand_model_t *m) {
          m->helper_data_marker.length + m->helper_data_value_options.length +
          m->decimal_units.length + m->setting_marker_values.length +
          m->decimal_unbounded_values.length +
-         m->setting_fallback_markers.length + m->setting_opaque_markers.length;
+         m->setting_fallback_markers.length + m->setting_opaque_markers.length +
+         m->setting_opaque_value_options.length;
 }
 
 static SHELL_NONNULL(1, 2) bool equal_operand_model(
@@ -3557,7 +3591,9 @@ static SHELL_NONNULL(1, 2) bool equal_operand_model(
           equal_operand_bytes(a->setting_fallback_markers,
                               b->setting_fallback_markers) &&
           equal_operand_bytes(a->setting_opaque_markers,
-                              b->setting_opaque_markers));
+                              b->setting_opaque_markers) &&
+          equal_operand_bytes(a->setting_opaque_value_options,
+                              b->setting_opaque_value_options));
 }
 
 static void copy_operand_bytes(sg_effect_operand_bytes_t *span, char **dst) {
@@ -3851,6 +3887,7 @@ static SHELL_NONNULL(1, 2, 3) void compile_clause(
     copy_operand_bytes(&model->setting_marker_values, next_text);
     copy_operand_bytes(&model->setting_fallback_markers, next_text);
     copy_operand_bytes(&model->setting_opaque_markers, next_text);
+    copy_operand_bytes(&model->setting_opaque_value_options, next_text);
     c->operand_model = model;
   }
   if (!numeric_argv_bounds(c->kind) && c->path) {
@@ -8118,6 +8155,31 @@ static SHELL_NONNULL(1, 2) bool window_takes_value(
   return false;
 }
 
+typedef enum {
+  OPAQUE_OPTION_NONE,
+  OPAQUE_OPTION_EXPECT_VALUE,
+  OPAQUE_OPTION_WITH_VALUE,
+  OPAQUE_OPTION_EMPTY_VALUE,
+} opaque_option_t;
+
+static SHELL_NONNULL(1, 2) opaque_option_t
+    opaque_setting_option(const window_option_view_t *options,
+                          const shell_netstring_view_t *field) {
+  for (size_t j = 0; j < options->count; ++j) {
+    sg_effect_operand_bytes_t name = options->options[j];
+    if (field->payload_length < name.length ||
+        memcmp(field->payload, name.data, name.length))
+      continue;
+    if (field->payload_length == name.length)
+      return OPAQUE_OPTION_EXPECT_VALUE;
+    if (field->payload[name.length] == '=')
+      return field->payload_length == name.length + 1u
+                 ? OPAQUE_OPTION_EMPTY_VALUE
+                 : OPAQUE_OPTION_WITH_VALUE;
+  }
+  return OPAQUE_OPTION_NONE;
+}
+
 static SHELL_NONNULL(1) void add_window_short_option(
     uint64_t *bits, sg_effect_operand_bytes_t option) {
   if (option.length == 2u && option.data[0] == '-' && option.data[1] != '-') {
@@ -8176,6 +8238,10 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
   window_option_view(clause->operand_model->setting_fallback_markers, &reset);
   window_option_view_t opaque;
   window_option_view(clause->operand_model->setting_opaque_markers, &opaque);
+  window_option_view_t opaque_options;
+  window_option_view(clause->operand_model->setting_opaque_value_options,
+                     &opaque_options);
+  bool expect_opaque_value = false;
   setting_marker_value_t marker_values[EFFECT_SETTING_SET_LIMIT];
   size_t marker_count = 0;
   if (clause->operand_model->setting_marker_values.length) {
@@ -8212,16 +8278,24 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
     shell_netstring_status_t status = shell_netstring_iter_next(&iter, &field);
     if (status == SHELL_NETSTRING_DONE ||
         (status == SHELL_NETSTRING_OK && !expect_value && !skip_value &&
+         !expect_opaque_value &&
          ((stop.length &&
            same_operand_word(field.payload, field.payload_length, stop)) ||
           (stop_at_operand &&
            !setting_option_shaped(field.payload, field.payload_length)))))
-      return expect_value || skip_value ? SETTING_UNPROVED
+      return expect_value || skip_value || expect_opaque_value
+                 ? SETTING_UNPROVED
              : last_value
                  ? setting_value_evidence(clause, last_value, last_length)
                  : last;
     if (status != SHELL_NETSTRING_OK)
       return SETTING_UNPROVED;
+    if (expect_opaque_value) {
+      if (!field.payload_length)
+        return SETTING_UNPROVED;
+      expect_opaque_value = false;
+      continue;
+    }
     if (skip_value) {
       skip_value = false;
       continue;
@@ -8251,6 +8325,17 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
       last_value = NULL;
       last = SETTING_ABSENT;
       continue;
+    }
+    if (!expect_value) {
+      opaque_option_t option = opaque_setting_option(&opaque_options, &field);
+      if (option == OPAQUE_OPTION_EMPTY_VALUE)
+        return SETTING_UNPROVED;
+      if (option != OPAQUE_OPTION_NONE) {
+        expect_opaque_value = option == OPAQUE_OPTION_EXPECT_VALUE;
+        last_value = NULL;
+        last = SETTING_UNPROVED;
+        continue;
+      }
     }
     if (!expect_value && window_takes_value(&opaque, &field)) {
       last_value = NULL;
