@@ -5391,6 +5391,7 @@ typedef struct {
   dep_token_t target;
   bool persistent_redirects;
   bool terminal_option_error;
+  bool literal_options;
   uint8_t outcomes;
 } dep_exec_analysis_t;
 
@@ -8055,6 +8056,7 @@ static SHELL_NONNULL(1) dep_exec_analysis_t
   DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_EXEC_ANALYSIS);
   dep_exec_analysis_t result = {.kind = DEP_EXEC_DESCRIPTORS,
                                 .persistent_redirects = persistent,
+                                .literal_options = true,
                                 .outcomes = DEP_STATUS_MAY_SUCCEED};
   enum { OPTIONS = 1u, ALIAS = 2u, OPERAND = 4u };
   unsigned phases = OPTIONS;
@@ -8068,6 +8070,7 @@ static SHELL_NONNULL(1) dep_exec_analysis_t
     bool single = shell_builtin_visit_single_word(
         word->start, word->len, dep_exec_option_byte, dep_exec_option_dynamic,
         &option);
+    result.literal_options &= single && !option.dynamic;
     unsigned next = 0;
     bool replacement = false;
     if (!single) {
@@ -8145,6 +8148,14 @@ static SHELL_NONNULL(1) dep_exec_analysis_t
     result.kind = DEP_EXEC_RUNTIME;
   }
   return result;
+}
+
+/* Literal option-only invocations never replace the current shell, even
+ * with a harmless argv[0] option. Reuse the exec parser's outcome, not a
+ * second option grammar; dynamic words cannot supply this certificate. */
+static bool dep_literal_descriptor_exec(dep_exec_analysis_t exec) {
+  return exec.kind == DEP_EXEC_DESCRIPTORS && exec.persistent_redirects &&
+         exec.literal_options;
 }
 
 /* Every retained CMD has construction metadata recorded before its operands
@@ -15173,7 +15184,7 @@ static SHELL_NONNULL(1) bool dep_pipeline_supported_setup(
   return !cmd->has_redirections || cmd->status_file_redirections;
 }
 
-/* A literal, argument-free exec may transfer certified redirections to
+/* A literal, descriptor-only exec may transfer certified redirections to
  * its current shell, including an admitted isolated child. The fixed
  * return belongs to the invocation, not to the parent's descriptor state.
  * Setup failure follows its separate continuation. */
@@ -15181,7 +15192,7 @@ static SHELL_NONNULL(1) bool dep_persistent_exec_return(
     const shell_dep_cmd_t *cmd) {
   return dep_foreground_observation(cmd) && !cmd->status_pipeline &&
          cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
-         cmd->effective_command_token == 0 && cmd->token_count == 1 &&
+         cmd->effective_command_token == 0 && cmd->token_count &&
          cmd->status_file_redirections && cmd->has_redirections &&
          cmd->pipeline_time_mode == SHELL_PIPE_TIME_NONE && cmd->tokens[0] &&
          dep_token_static_equals(
@@ -37272,9 +37283,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         command == 0 && !setup_in_pipeline &&
         (!cwd_isolated || (range->group_kinds & SHELL_GROUP_SUBSHELL)) &&
         effective_wrapper == SHELL_DEP_COMMAND_DIRECT &&
-        exec_analysis.kind == DEP_EXEC_DESCRIPTORS &&
-        exec_analysis.persistent_redirects &&
-        dep_builtin_no_operands(tokens, effective_command);
+        dep_literal_descriptor_exec(exec_analysis);
     const bool local_file_bindings =
         file_redirections &&
         (setup_background ||
@@ -38745,7 +38754,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         }
       }
       if (!command && !depth && !expansion_outcomes &&
-          exec_analysis.persistent_redirects &&
+          dep_literal_descriptor_exec(exec_analysis) &&
           dep_persistent_exec_return(&node->cmd) &&
           (!cwd_isolated ||
            dep_scoped_builtin_source(&node->cmd, command, tokens->count,
@@ -47883,9 +47892,13 @@ static SHELL_NONNULL(1, 2) bool dep_validation_builtin_return(
       (cmd->status_pipeline == SHELL_DEP_PIPE_STATUS_UNSUPPORTED ||
        !dep_token_static_equals(&target, "shopt")))
     return false;
-  if (dep_persistent_exec_return(cmd))
+  if (dep_persistent_exec_return(cmd)) {
+    dep_token_list_t argv;
     return !cmd->status_file_test_polarity &&
-           cmd->status_builtin_return == SHELL_DEP_RETURN_SUCCESS;
+           cmd->status_builtin_return == SHELL_DEP_RETURN_SUCCESS &&
+           dep_validation_borrow_argv(cmd, cmd->token_count, &argv) &&
+           dep_literal_descriptor_exec(dep_analyze_exec(&argv, i, true));
+  }
   if (dep_builtin_is_test(
           shell_source_static_builtin_kind(target.start, target.len))) {
     dep_test_return_observation_t observed =

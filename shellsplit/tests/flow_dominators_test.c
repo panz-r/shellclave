@@ -3463,9 +3463,14 @@ static void persistent_exec_certifies_setup_local_transfers(void) {
   limits.capture_launch_stdin = true;
   limits.capture_launch_output_files = true;
   const char *const scripts[] = {
-      "exec 3>>out 1>&3 3>&- && worker", "exec 3<input 0<&3- && worker",
-      "exec 3>>out 2>&3- && worker",     "exec 9>&- 9>&- && worker",
+      "exec 3>>out 1>&3 3>&- && worker",
+      "exec 3<input 0<&3- && worker",
+      "exec 3>>out 2>&3- && worker",
+      "exec 9>&- 9>&- && worker",
       "exec 0<&- 2>&- && worker",
+      "exec -- 3>>out 1>&3 3>&- && worker",
+      "exec -cl -a literal 3<input 0<&3- && worker",
+      "exec '-a' '' -- 3>>out 2>&3- && worker",
   };
   for (size_t i = 0; i < sizeof scripts / sizeof *scripts; ++i) {
     CHECK(shellsplit_test_dep_graph_parse(scripts[i], strlen(scripts[i]),
