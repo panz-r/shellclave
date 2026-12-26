@@ -5233,31 +5233,92 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
                               const sg_effect_clause_t *selector,
                               document_key_view_t view);
 
+typedef struct {
+  document_key_view_t file[2];
+  uint32_t cwd[2];
+  unsigned count;
+} original_file_cover_t;
+
+/* A single absolute lexical key is still cached per occurrence. Expand a
+ * bounded original CWD cover only when that key was not sufficient. Neither
+ * rendering is a filesystem identity. The two output keys are borrowed. */
+static SHELL_NONNULL(1, 3, 4) original_file_cover_t
+    original_file_cover(const shell_dep_graph_t *graph, uint32_t document,
+                        document_key_context_t *keys,
+                        effect_file_key_t scratch[2]) {
+  const shell_dep_doc_t *doc = &graph->nodes[document].doc;
+  original_file_cover_t cover = {.count = 1};
+  cover.file[0] = retained_document_key(graph, document, keys, &scratch[0]);
+  cover.cwd[0] = doc->cwd_offset;
+  if (cover.file[0].length != FILE_KEY_UNKNOWN || !doc->cwd_alternate)
+    return cover;
+  cover.count = 2;
+  cover.cwd[1] = doc->cwd_alternate - 1u;
+  shell_dep_doc_t lane = *doc;
+  lane.cwd_known = lane.cwd_absolute = true;
+  lane.cwd_alternate = 0;
+  for (unsigned j = 0; j < 2; j++) {
+    lane.cwd_offset = cover.cwd[j];
+    scratch[j].length = FILE_KEY_UNREAD;
+    resolve_file_key(graph, &lane, &scratch[j]);
+    cover.file[j] = (document_key_view_t){scratch[j].bytes, scratch[j].length,
+                                          scratch[j].has_parent_component};
+  }
+  return cover;
+}
+
+static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
+    retained_launch_path_scope(const shell_dep_graph_t *graph,
+                               const shell_dep_cmd_t *cmd,
+                               const sg_effect_clause_t *selector,
+                               uint32_t document, document_key_context_t *keys);
+
 static SHELL_NONNULL(1, 4) fact_truth_t
     lexical_launch_pair_distinct(const shell_dep_graph_t *graph, uint8_t input,
                                  uint8_t output, document_key_context_t *keys,
                                  const launch_pair_scope_t *scope) {
-  if (input == output && !scope)
-    return FACT_NO;
-  effect_file_key_t a_scratch, b_scratch;
-  document_key_view_t a =
-      retained_document_key(graph, input - 1u, keys, &a_scratch);
-  document_key_view_t b =
-      input == output
-          ? a
-          : retained_document_key(graph, output - 1u, keys, &b_scratch);
-  if (a.length == FILE_KEY_UNKNOWN || b.length == FILE_KEY_UNKNOWN ||
-      a.parent || b.parent)
-    return FACT_UNKNOWN;
-  if (a.length != b.length || memcmp(a.path, b.path, a.length))
-    return FACT_YES;
-  if (!scope)
-    return FACT_NO;
-  fact_truth_t match =
-      launch_path_selector_test(graph, scope->command, scope->selector, a);
-  return match == FACT_YES  ? FACT_NO
-         : match == FACT_NO ? FACT_YES
-                            : FACT_UNKNOWN;
+  /* Two aliases to one original open do not require a Cartesian test. */
+  if (input == output) {
+    if (!scope)
+      return FACT_NO;
+    fact_truth_t match = retained_launch_path_scope(
+        graph, scope->command, scope->selector, input - 1u, keys);
+    return match == FACT_YES  ? FACT_NO
+           : match == FACT_NO ? FACT_YES
+                              : FACT_UNKNOWN;
+  }
+  effect_file_key_t a_keys[2], b_keys[2];
+  original_file_cover_t a =
+      original_file_cover(graph, input - 1u, keys, a_keys);
+  original_file_cover_t b =
+      original_file_cover(graph, output - 1u, keys, b_keys);
+  unsigned grades = 0;
+  for (unsigned i = 0; i < a.count; i++) {
+    document_key_view_t left = a.file[i];
+    for (unsigned j = 0; j < b.count; j++) {
+      document_key_view_t right = b.file[j];
+      if (left.length == FILE_KEY_UNKNOWN || right.length == FILE_KEY_UNKNOWN ||
+          left.parent || right.parent)
+        return FACT_UNKNOWN;
+      fact_truth_t grade = FACT_YES;
+      if (left.length == right.length &&
+          !memcmp(left.path, right.path, left.length)) {
+        if (!scope)
+          grade = FACT_NO;
+        else {
+          fact_truth_t match = launch_path_selector_test(graph, scope->command,
+                                                         scope->selector, left);
+          grade = match == FACT_YES  ? FACT_NO
+                  : match == FACT_NO ? FACT_YES
+                                     : FACT_UNKNOWN;
+        }
+      }
+      grades |= 1u << grade;
+      if (grade == FACT_UNKNOWN || (grades & (grades - 1u)))
+        return FACT_UNKNOWN;
+    }
+  }
+  return grades == (1u << FACT_YES) ? FACT_YES : FACT_NO;
 }
 
 /* Known selected identities contribute once to both bounds. A possible
@@ -10845,38 +10906,22 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9) fact_truth_t
   effect_file_key_t scratch[4];
   for (uint16_t pending = documents; pending; pending >>= 8) {
     uint32_t id = (uint8_t)pending - 1u;
-    const shell_dep_doc_t *doc = &graph->nodes[id].doc;
-    unsigned first = paths.file_count;
-    document_key_view_t view =
-        retained_document_key(graph, id, keys, &scratch[first]);
-    if (view.length != FILE_KEY_UNKNOWN || !doc->cwd_alternate) {
-      paths.root_lanes[paths.file_count] = all_roots;
-      paths.file[paths.file_count++] = view;
-      continue;
-    }
+    original_file_cover_t cover =
+        original_file_cover(graph, id, keys, &scratch[paths.file_count]);
     /* Match lane identities, not array positions. A binding from another
      * owner keeps the product even if its widened directory set is equal. */
-    bool same_phase = paths.cwd_count == 2 &&
+    bool same_phase = cover.count == 2 && paths.cwd_count == 2 &&
                       opens->original_owner[id] == owner + 1u &&
-                      ((doc->cwd_offset == cmd->cwd_offset &&
-                        doc->cwd_alternate == cmd->cwd_alternate) ||
-                       (doc->cwd_offset + 1u == cmd->cwd_alternate &&
-                        doc->cwd_alternate == cmd->cwd_offset + 1u));
-    shell_dep_doc_t lane = *doc;
-    lane.cwd_known = lane.cwd_absolute = true;
-    lane.cwd_alternate = 0;
-    for (unsigned j = 0; j < 2; j++) {
+                      ((cover.cwd[0] == cmd->cwd_offset &&
+                        cover.cwd[1] + 1u == cmd->cwd_alternate) ||
+                       (cover.cwd[0] + 1u == cmd->cwd_alternate &&
+                        cover.cwd[1] == cmd->cwd_offset));
+    for (unsigned j = 0; j < cover.count; j++) {
       unsigned at = paths.file_count++;
-      if (j)
-        lane.cwd_offset = doc->cwd_alternate - 1u;
+      paths.file[at] = cover.file[j];
       paths.root_lanes[at] =
-          same_phase ? (uint8_t)(lane.cwd_offset == cmd->cwd_offset ? 1u : 2u)
+          same_phase ? (uint8_t)(cover.cwd[j] == cmd->cwd_offset ? 1u : 2u)
                      : all_roots;
-      scratch[at].length = FILE_KEY_UNREAD;
-      resolve_file_key(graph, &lane, &scratch[at]);
-      paths.file[at] =
-          (document_key_view_t){scratch[at].bytes, scratch[at].length,
-                                scratch[at].has_parent_component};
     }
   }
   return workspace_values_test(ctx, index, clause, owner, visits, error,

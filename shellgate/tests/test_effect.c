@@ -15695,6 +15695,8 @@ static void test_auxiliary_stdio_lexical_separation(void) {
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *owner = command_policy("worker_fixture");
+  st_policy_t *setup = command_policy("cd *");
+  CHECK(sg_gate_add_policy_borrowed(gate, setup, SG_VERDICT_ALLOW) == SG_OK);
   CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
   sg_effect_rule_t rule = {
       .id = 60270,
@@ -15721,11 +15723,21 @@ static void test_auxiliary_stdio_lexical_separation(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "worker_fixture 3<input 2>/dev/null", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "cd ./job; worker_fixture 3<input 2>diagnostics",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "cd ./job; worker_fixture 3<input 2>/project/input",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60270);
+  check_with_limits(gate, "cd ./job; worker_fixture 3<input 2>input", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60270);
   rule.first.auxiliary_peer_descriptor = 0;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate, "worker_fixture 3<input <&3", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 60270);
   check_with_limits(gate, "worker_fixture 3<input <other", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "cd ./job; worker_fixture 3<input <&3", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60270);
+  check_with_limits(gate, "cd ./job; worker_fixture 3<input <other", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
   rule.first.auxiliary_peer_descriptor = 3;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
@@ -15750,6 +15762,7 @@ static void test_auxiliary_stdio_lexical_separation(void) {
   check_with_limits(gate, "worker_fixture 4<input 5<&4", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 60270);
   sg_gate_free(gate);
+  st_policy_free(setup);
   st_policy_free(owner);
 }
 
