@@ -3124,12 +3124,16 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            unary_effect_rule(r) && !r->invalidator && !r->first.path &&
            !r->first.path_length;
   bool declared_writer =
+      (r->first.kind == SG_EFFECT_COMMAND_HELPER_KEY && !r->first.path &&
+       !r->first.path_length) ||
       r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
       r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
       r->first.kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE ||
       launch_output_binding_kind(r->first.kind) ||
       auxiliary_access_role(&r->first, false);
   bool declared_reader =
+      (r->second.kind == SG_EFFECT_COMMAND_HELPER_KEY && !r->second.path &&
+       !r->second.path_length) ||
       r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
       r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
       r->second.kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE ||
@@ -15966,6 +15970,42 @@ static SHELL_NONNULL(1, 2, 3, 7, 8, 9, 10) bool background_record_tail_document(
   return any;
 }
 
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
+    selected_helper_key(const shell_dep_node_t *node,
+                        const sg_effect_clause_t *selector,
+                        operand_storage_t *storage, sg_error_t *error,
+                        command_subject_index_t *subjects,
+                        unsigned char argv[EFFECT_ARGV_CAPACITY],
+                        sg_effect_operand_bytes_t *key);
+
+/* JOIN_FILE gives the separately admitted helper key a lexical pathname
+ * meaning for this role. A wrapper is not a second background owner. */
+static SHELL_NONNULL(1, 2, 4, 6, 7, 8, 9) fact_truth_t
+    background_helper_key(const shell_dep_graph_t *graph,
+                          const sg_effect_clause_t *selector, uint32_t owner,
+                          command_subject_index_t *subjects, bool read,
+                          background_paths_t *paths,
+                          background_output_memo_t *memo, bool *unresolved,
+                          sg_error_t *error) {
+  operand_storage_t storage;
+  unsigned char argv[EFFECT_ARGV_CAPACITY];
+  sg_effect_operand_bytes_t key;
+  fact_truth_t selected = selected_helper_key(
+      &graph->nodes[owner], selector, &storage, error, subjects, argv, &key);
+  *unresolved = selected == FACT_UNKNOWN;
+  if (selected != FACT_YES)
+    return selected;
+  if (key.data[0] != '/' || memchr(key.data, 0, key.length)) {
+    *unresolved = true;
+    return FACT_UNKNOWN;
+  }
+  shell_dep_doc_t doc =
+      operand_file_document_at(key.data, (uint32_t)key.length, 0, false, false);
+  *unresolved = background_record_path(graph, &doc, owner, read, paths, memo) ==
+                FACT_UNKNOWN;
+  return selected;
+}
+
 /* Projection is identical for the two declared roles. Only the writer
  * inserts keys; the reader consults the writer arena without growing it. */
 static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 9, 10) fact_truth_t
@@ -15976,6 +16016,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 9, 10) fact_truth_t
                              bool read, background_output_memo_t *memo,
                              bool *unresolved, sg_error_t *error) {
   const shell_dep_node_t *node = &graph->nodes[owner];
+  if (selector->kind == SG_EFFECT_COMMAND_HELPER_KEY)
+    return background_helper_key(graph, selector, owner, subjects, read, paths,
+                                 memo, unresolved, error);
   uint16_t choices =
       read && launch_input_binding_kind(selector->kind)
           ? node->cmd.launch_stdin_alternatives

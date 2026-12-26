@@ -1038,7 +1038,9 @@ typedef enum {
    * phase belongs to the admitted wrapper, not the helper. As the first
    * role of a proof-only command key
    * budget, select the wrapper occurrence by the admitted helper key.
-   * No runtime lock or helper execution is proved. */
+   * Background declared access with JOIN_FILE interprets a selected key
+   * as an absolute lexical pathname of the wrapper's declared role. No
+   * runtime lock, helper execution or file identity is proved. */
   SG_EFFECT_COMMAND_HELPER_KEY,
   /* Unary REQUIRE. First match the exact declared helper argv via
    * peer_policy. Then inspect every field from helper_path_argument

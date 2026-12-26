@@ -25670,6 +25670,99 @@ static void test_background_declared_reader_and_writer_roles(void) {
   st_policy_free(reader);
 }
 
+static void test_background_declared_helper_paths(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *wrapper = command_policy("submit -- * *");
+  st_policy_t *writer = command_policy("save_fixture *");
+  st_policy_t *reader = command_policy("load_fixture *");
+  st_policy_t *other = command_policy("other_fixture *");
+  st_policy_t *direct = command_policy("inspect_fixture *");
+  CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, direct, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t wrapped = {
+      .shape_policy = wrapper,
+      .command = OPERAND_TEXT("submit"),
+      .argument = 2,
+      .helper_key_prefix = OPERAND_TEXT("job="),
+      .helper_key_suffix = OPERAND_TEXT(":file"),
+  };
+  sg_effect_rule_t rule = {
+      .id = 61196,
+      .action = SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS,
+      .outcome = SG_VERDICT_DENY,
+      .join = SG_EFFECT_JOIN_FILE,
+      .first = {.kind = SG_EFFECT_COMMAND_HELPER_KEY,
+                .owner_policy = wrapper,
+                .peer_policy = writer,
+                .operand_model = &wrapped,
+                .helper_key_argument = 1},
+      .second = {.kind = SG_EFFECT_COMMAND_HELPER_KEY,
+                 .owner_policy = wrapper,
+                 .peer_policy = reader,
+                 .operand_model = &wrapped,
+                 .helper_key_argument = 1},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "submit -- save_fixture job=/project/out:file & "
+        "submit -- load_fixture job=/project/./out:file &",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "submit -- save_fixture job=/project/out:file & "
+        "submit -- load_fixture job=/project/other:file &",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "submit -- save_fixture job=/project/out:file & "
+        "submit -- other_fixture job=/project/out:file &",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "submit -- save_fixture job=/project/out:file; "
+        "submit -- load_fixture job=/project/out:file &",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "submit -- save_fixture job=/project/out:file & "
+        "submit -- load_fixture job=/project/sub/../out:file &",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "submit -- save_fixture job=out:file & "
+        "submit -- load_fixture job=/project/out:file &",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "submit -- save_fixture job=/project/out:file & "
+        "submit -- load_fixture job=/project/out &",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_effect_rule_t rules[] = {rule, rule};
+  rules[0].second.peer_policy = other;
+  rules[1].id = 61197;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  check(gate,
+        "submit -- save_fixture job=/project/out:file & "
+        "submit -- load_fixture job=/project/out:file &",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 61197);
+  rule.action = SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_READS;
+  rule.second =
+      (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND, .owner_policy = direct};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_input_opens = true;
+  check_with_limits(gate,
+                    "submit -- save_fixture job=/project/out:file & "
+                    "inspect_fixture item <out &",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "submit -- save_fixture job=/project/out:file & "
+                    "inspect_fixture item <different &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(direct);
+  st_policy_free(other);
+  st_policy_free(reader);
+  st_policy_free(writer);
+  st_policy_free(wrapper);
+}
+
 static void test_background_relative_declared_role(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -39742,6 +39835,7 @@ int main(void) {
   test_protected_launch_environment_output_scope();
   test_protected_export_report_name();
   test_background_declared_reader_and_writer_roles();
+  test_background_declared_helper_paths();
   test_background_relative_declared_role();
   test_background_declared_writes_against_setup_reads();
   test_background_setup_writes_against_declared_reads();
