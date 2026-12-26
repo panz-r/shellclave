@@ -21883,10 +21883,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
                                                    invalidator, &keys, &storage,
                                                    &error, subjects, false);
         } else {
-          uint8_t label =
-              classified_route_key(graph, owner, invalidator, &keys, &storage,
-                                   &error, subjects, false);
-          changed[j] = label == ROUTE_KEY_UNRESOLVED ? UINT16_MAX : label;
+          changed[j] =
+              possible_scalar_path_keys(graph, owner, invalidator, &keys,
+                                        &storage, subjects, &error, false);
         }
         if (error != SG_OK)
           return error;

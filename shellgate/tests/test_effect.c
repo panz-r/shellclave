@@ -15816,6 +15816,28 @@ static void test_prior_success_for_declared_batch_invocations(void) {
       "verify_fixture /project/right/a && { "
       "cd /project/left || cd /project/right || exit 1; publish_fixture a b; }",
       SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.kind = rule.second.kind = SG_EFFECT_COMMAND_FILE_OPERAND;
+  sg_effect_clause_t scalar_reset = invalidator;
+  scalar_reset.kind = SG_EFFECT_COMMAND_FILE_OPERAND;
+  rule.invalidator = &scalar_reset;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "verify_fixture /project/a && { "
+        "cd /project/left || cd /project/right || exit 1; "
+        "revise_fixture a data; publish_fixture /project/a; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "verify_fixture /project/a && { "
+        "cd /project || cd /project/right || exit 1; "
+        "revise_fixture a data; publish_fixture /project/a; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_REQUIRE_PRIOR_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "verify_fixture /project/a || { "
+        "cd /project/left || cd /project/right || exit 1; "
+        "revise_fixture a data; publish_fixture /project/a; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(verify);
