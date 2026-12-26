@@ -3018,6 +3018,12 @@ static SHELL_NONNULL(1) bool helper_launch_umask_scope_rule(
          rule->second.kind == SG_EFFECT_COMMAND_ARGV_TAIL;
 }
 
+static SHELL_NONNULL(1) bool helper_open_scope_rule(
+    const sg_effect_rule_t *rule) {
+  return setup_limit_kind(rule->first.kind) &&
+         rule->second.kind == SG_EFFECT_COMMAND_ARGV_TAIL;
+}
+
 static SHELL_NONNULL(1) bool valid_helper_launch_scope(
     const sg_effect_rule_t *rule) {
   return (rule->action == SG_EFFECT_REQUIRE ||
@@ -3787,13 +3793,14 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       (argv_property_kind(r->second.kind) &&
        !helper_environment_scope_rule(r) &&
        !helper_launch_limit_scope_rule(r) &&
-       !helper_launch_umask_scope_rule(r)))
+       !helper_launch_umask_scope_rule(r) && !helper_open_scope_rule(r)))
     return false;
   if (umask_kind(r->first.kind) || setup_limit_kind(r->first.kind))
     return ((r->action == SG_EFFECT_REQUIRE ||
              r->action == SG_EFFECT_DENY_IF) &&
             unary_effect_rule(r)) ||
-           (helper_launch_umask_scope_rule(r) && valid_helper_launch_scope(r));
+           ((helper_launch_umask_scope_rule(r) || helper_open_scope_rule(r)) &&
+            valid_helper_launch_scope(r));
   if (auxiliary_pipe_scope_kind(r->first.kind) ||
       (auxiliary_pipe_scope_kind(r->second.kind) && !scoped_origin_rule(r)))
     return false;
@@ -10963,6 +10970,26 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
   return (fact_truth_t)memo->truth[owner];
 }
 
+/* The selected original open and declared helper refer to the same
+ * wrapper owner. A redirection can happen before the wrapper invokes. */
+static SHELL_NONNULL(1, 2, 4, 5, 6) fact_truth_t
+    setup_open_owner_subject(const sg_effect_rule_t *rule,
+                             const shell_dep_node_t *node, uint32_t owner,
+                             command_subject_index_t *subjects,
+                             argv_property_memo_t *memo, sg_error_t *error) {
+  fact_truth_t subject =
+      memoized_command_test(subjects, node, rule->first.owner_policy, error);
+  if (subject == FACT_NO || *error != SG_OK || !helper_open_scope_rule(rule))
+    return subject;
+  if (node->type != SHELL_NODE_CMD || node->cmd.kind != SHELL_COMMAND_SIMPLE ||
+      !node->cmd.token_count)
+    return FACT_NO;
+  operand_storage_t storage;
+  fact_truth_t helper = memoized_declared_helper_scope(
+      memo, &rule->second, node, owner, &storage, error, subjects);
+  return subject < helper ? subject : helper;
+}
+
 /* NULL evidence means a possible subject remains unproved. An entirely
  * unobserved launch in a successful CFG index is not a subject. */
 static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t
@@ -11287,14 +11314,15 @@ static SHELL_NONNULL(1) fact_truth_t
 
 /* Use the original pathname-open census and its setup coverage, not the
  * command's launch-state range. Missing capture cannot pass a strict rule. */
-static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10) sg_error_t
+static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11) sg_error_t
     eval_open_setup_limit(const sg_effect_step_t *step,
                           const shell_dep_graph_t *graph,
                           const shell_flow_command_index_t *phases,
                           const shell_flow_soft_limit_setup_index_t *limits,
                           setup_open_index_t *opens,
                           command_subject_index_t *subjects, uint32_t *visits,
-                          sg_effect_result_t *best, int *rank, bool *decided) {
+                          sg_effect_result_t *best, int *rank, bool *decided,
+                          argv_property_memo_t *memo) {
   bool proof_only = step->rule.action == SG_EFFECT_DENY_IF;
   const sg_effect_clause_t *clause = &step->rule.first;
   uint8_t captures = setup_limit_captures(clause);
@@ -11340,8 +11368,8 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10) sg_error_t
     if (scope == FACT_NO || (proof_only && scope == FACT_UNKNOWN))
       continue;
     sg_error_t error = SG_OK;
-    fact_truth_t subject = memoized_command_test(subjects, &graph->nodes[owner],
-                                                 clause->owner_policy, &error);
+    fact_truth_t subject = setup_open_owner_subject(
+        &step->rule, &graph->nodes[owner], owner, subjects, memo, &error);
     if (error != SG_OK)
       return error;
     if (scope < subject)
@@ -22503,9 +22531,9 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
       }
       bool decided = false;
       if (setup_limit)
-        error = eval_open_setup_limit(step, graph, modeled ? &commands : NULL,
-                                      setup_row, &setup_opens, &subjects,
-                                      &visits, &best, &rank, &decided);
+        error = eval_open_setup_limit(
+            step, graph, modeled ? &commands : NULL, setup_row, &setup_opens,
+            &subjects, &visits, &best, &rank, &decided, &data_form);
       else
         error = eval_required_command(
             step, graph, modeled ? &commands : NULL, &visits, &best, &rank,

@@ -19008,6 +19008,80 @@ static void test_invocation_cwd_in_declared_workspace(void) {
   st_policy_free(commands);
 }
 
+static void test_helper_scoped_original_setup_attributes(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("relay_fixture * *");
+  st_policy_t *helper = command_policy("publish_fixture");
+  st_policy_t *inspect = command_policy("inspect_fixture");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("relay_fixture"),
+      .argument = 1,
+  };
+  sg_effect_rule_t rule = {
+      .id = 60192,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .join = SG_EFFECT_JOIN_OWNER,
+      .first = {.kind = SG_EFFECT_FILE_SETUP_FSIZE_SOFT_LIMIT,
+                .owner_policy = owner,
+                .maximum_file_size_kib = 5,
+                .path = "/project/log",
+                .path_length = sizeof("/project/log") - 1u},
+      .second = {.kind = SG_EFFECT_COMMAND_ARGV_TAIL,
+                 .owner_policy = owner,
+                 .peer_policy = helper,
+                 .operand_model = &model,
+                 .argument_marker = "--",
+                 .argument_marker_length = 2},
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_output_opens = true;
+  limits.capture_input_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "ulimit -S -f 5 && relay_fixture -- publish_fixture >>log",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "ulimit -S -f 6 && relay_fixture -- publish_fixture >>log >other",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "ulimit -S -f 6 && relay_fixture -- inspect_fixture >>log",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "ulimit -S -f 6 && relay_fixture -- \"$name\" >>log",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "ulimit -S -f 6 && relay_fixture -- \"$name\" >>log",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t both[] = {rule, rule};
+  both[0].second.peer_policy = inspect;
+  both[1].id++;
+  CHECK(sg_gate_set_effect_rules(gate, both, 2) == SG_OK);
+  check_with_limits(gate,
+                    "ulimit -S -f 6 && relay_fixture -- publish_fixture >>log",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, both[1].id);
+  rule.first = (sg_effect_clause_t){
+      .kind = SG_EFFECT_FILE_SETUP_NOFILE_SOFT_LIMIT,
+      .owner_policy = owner,
+      .maximum_open_descriptors = 24,
+      .setup_path_open_modes = 1u << SHELL_DEP_PATH_OPEN_READ};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "ulimit -S -n 32 && relay_fixture -- publish_fixture <in",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "ulimit -S -n 32 && relay_fixture -- publish_fixture >out",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(inspect);
+  st_policy_free(helper);
+  st_policy_free(owner);
+}
+
 static void test_output_setup_file_size_bound(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -43147,6 +43221,7 @@ int main(void) {
   test_truncation_of_effective_stdin();
   test_truncation_of_surviving_auxiliary_path();
   test_output_setup_file_size_bound();
+  test_helper_scoped_original_setup_attributes();
   test_pathname_setup_descriptor_bound();
   test_invocation_cwd_in_declared_workspace();
   test_declared_empty_option_values_are_not_fallbacks();

@@ -2989,6 +2989,10 @@ typedef struct {
    * both owners; FILE joins lexical FILE identities; PEER_TO_OWNER joins
    * the first pipe consumer to the second owner. Keyed flags are conjunctive.
    * SCOPE checks representation in one graph without a common key.
+   * For FILE_SETUP_*_SOFT_LIMIT, OWNER may scope the
+   * original open to the same wrapper selected by a second COMMAND_ARGV_TAIL
+   * clause; both roles borrow the same owner policy. The open's setup
+   * state, not the helper's launch state, supplies the observed attribute.
    * REQUIRE_PRIOR_SUCCESS uses the second clause as a verifier, while
    * REQUIRE_NO_SHARED_KEY_ROUTE compares its two declared roles directly.
    * REQUIRE_SETTING_WITH_ENV_FALLBACK reads the second clause at the
