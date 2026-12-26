@@ -16825,6 +16825,12 @@ static void test_invocation_cwd_in_declared_workspace(void) {
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60131);
   check(gate, "job_fixture --workspace=job/../.", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 60131);
+  check(gate, "cd ./job/a; job_fixture --workspace=/project",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "cd ./job/a; job_fixture --workspace=.", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "cd ./job/a; job_fixture --workspace=./nested", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 60131);
   rule.action = SG_EFFECT_DENY_IF;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "cd job && job_fixture --workspace=/project/job",
@@ -22351,11 +22357,16 @@ static void test_invocation_cwd_file_tree(void) {
         SG_VERDICT_DENY, 7045);
   check(gate, "cd ./job && clean_fixture /project/job-extra/build",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, 7045);
-  check(gate, "cd ./job; clean_fixture /project/job/build", SG_EFFECT_UNKNOWN,
+  check(gate, "cd ./job; clean_fixture /project/job/build", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "cd ./job; clean_fixture /project/build", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 7045);
   check(gate, "cd ./job && clean_fixture ../build", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 7045);
   check(gate, "false && clean_fixture /other", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "cd ./job; clean_fixture ./build", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "cd ./job; clean_fixture /elsewhere/build", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 7045);
   rule.action = SG_EFFECT_DENY_IF;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "cd ./job && clean_fixture /project/build", SG_EFFECT_MATCH,

@@ -6038,6 +6038,7 @@ typedef struct {
   size_t length;
   operand_shape_t shape;
   bool parent, outside;
+  sg_effect_operand_bytes_t cwd_relative;
 } file_projection_t;
 
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7) file_projection_t
@@ -6052,10 +6053,16 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) file_projection_t
     return (file_projection_t){.outside = true};
   key->length = FILE_KEY_UNREAD;
   resolve_file_key(graph, fact.document, key);
+  sg_effect_operand_bytes_t relative = {0};
+  if (key->length == FILE_KEY_UNKNOWN && fact.document &&
+      graph->nodes[owner].cmd.cwd_alternate)
+    relative = (sg_effect_operand_bytes_t){fact.document->value,
+                                           fact.document->value_len};
   return (file_projection_t){.path = key->bytes,
                              .length = key->length,
                              .shape = fact.shape,
-                             .parent = key->has_parent_component};
+                             .parent = key->has_parent_component,
+                             .cwd_relative = relative};
 }
 
 /* Indexed by owner for the active immutable model. Store just the path
@@ -6068,6 +6075,7 @@ enum file_projection_kind {
   FILE_PROJECTION_UNKNOWN,
   FILE_PROJECTION_KNOWN,
   FILE_PROJECTION_PARENT,
+  FILE_PROJECTION_CWD_COVER,
 };
 typedef struct {
   uint16_t offset, length;
@@ -6104,12 +6112,17 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) file_projection_t
   if (slot->kind == FILE_PROJECTION_OUTSIDE)
     return (file_projection_t){.outside = true};
   if (slot->kind != FILE_PROJECTION_UNTESTED) {
-    bool unknown = slot->kind == FILE_PROJECTION_UNKNOWN;
+    bool covered = slot->kind == FILE_PROJECTION_CWD_COVER;
+    bool unknown = slot->kind == FILE_PROJECTION_UNKNOWN || covered;
     return (file_projection_t){
         .path = cache->bytes + (unknown ? 0u : slot->offset),
         .length = unknown ? FILE_KEY_UNKNOWN : slot->length,
         .shape = slot->shape,
-        .parent = slot->kind == FILE_PROJECTION_PARENT};
+        .parent = slot->kind == FILE_PROJECTION_PARENT,
+        .cwd_relative =
+            covered ? (sg_effect_operand_bytes_t){cache->bytes + slot->offset,
+                                                  slot->length}
+                    : (sg_effect_operand_bytes_t){0}};
   }
   file_projection_t out =
       project_file_requirement(g, model, owner, storage, key, error, subjects);
@@ -6117,17 +6130,24 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) file_projection_t
     return out;
   if (out.outside) {
     slot->kind = FILE_PROJECTION_OUTSIDE;
-  } else if (out.length == FILE_KEY_UNKNOWN) {
+  } else if (out.length == FILE_KEY_UNKNOWN && !out.cwd_relative.length) {
     slot->shape = out.shape;
     slot->kind = FILE_PROJECTION_UNKNOWN;
-  } else if (out.length <= (size_t)FILE_PROJECTION_BYTES - cache->used) {
-    memcpy(cache->bytes + cache->used, out.path, out.length);
-    *slot = (file_projection_slot_t){.offset = cache->used,
-                                     .length = (uint16_t)out.length,
-                                     .kind = out.parent ? FILE_PROJECTION_PARENT
+  } else {
+    bool covered = out.length == FILE_KEY_UNKNOWN;
+    const char *data = covered ? out.cwd_relative.data : out.path;
+    size_t length = covered ? out.cwd_relative.length : out.length;
+    if (length <= (size_t)FILE_PROJECTION_BYTES - cache->used) {
+      memcpy(cache->bytes + cache->used, data, length);
+      *slot =
+          (file_projection_slot_t){.offset = cache->used,
+                                   .length = (uint16_t)length,
+                                   .kind = covered ? FILE_PROJECTION_CWD_COVER
+                                           : out.parent ? FILE_PROJECTION_PARENT
                                                         : FILE_PROJECTION_KNOWN,
-                                     .shape = out.shape};
-    cache->used += (uint16_t)out.length;
+                                   .shape = out.shape};
+      cache->used += (uint16_t)length;
+    }
   }
   return out;
 }
@@ -6274,6 +6294,44 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) fact_truth_t origin_operand_binding_scope(
                                    subjects->document_keys);
 }
 
+/* The selected lexical argument and its invocation CWD are correlated.
+ * Preserve the pair through containment without promoting either candidate
+ * to a single file identity or guessing about the actual filesystem. */
+static SHELL_NONNULL(1, 2, 3) fact_truth_t
+    operand_cwd_lane_test(const shell_dep_graph_t *graph,
+                          const sg_effect_clause_t *clause,
+                          const file_projection_t *projected, uint32_t offset) {
+  effect_file_key_t key;
+  document_key_view_t file = {projected->path, projected->length,
+                              projected->parent};
+  if (projected->cwd_relative.length) {
+    shell_dep_doc_t request = operand_file_document_at(
+        projected->cwd_relative.data, (uint32_t)projected->cwd_relative.length,
+        offset, true, true);
+    key.length = FILE_KEY_UNREAD;
+    resolve_file_key(graph, &request, &key);
+    file =
+        (document_key_view_t){key.bytes, key.length, key.has_parent_component};
+  }
+  if (clause->kind == SG_EFFECT_COMMAND_FILE_IN_CWD_TREE ||
+      clause->kind == SG_EFFECT_COMMAND_CWD_IN_OPERAND_TREE) {
+    if (file.length == FILE_KEY_UNKNOWN || file.parent)
+      return FACT_UNKNOWN;
+    const char *cwd = graph->cwd_buf.data + offset;
+    size_t length = strlen(cwd);
+    if (!valid_path_components(cwd, length, true))
+      return FACT_UNKNOWN;
+    if (clause->kind == SG_EFFECT_COMMAND_FILE_IN_CWD_TREE)
+      return file_tree_membership(file.path, file.length, false, cwd, length,
+                                  false);
+    return valid_path_components(file.path, file.length, true)
+               ? file_tree_membership(cwd, length, false, file.path,
+                                      file.length, false)
+               : FACT_UNKNOWN;
+  }
+  return test_file_identity(file.path, file.length, file.parent, clause);
+}
+
 static fact_truth_t file_requirement(const shell_dep_graph_t *g,
                                      const sg_effect_clause_t *c,
                                      uint32_t owner, operand_storage_t *storage,
@@ -6287,7 +6345,13 @@ static fact_truth_t file_requirement(const shell_dep_graph_t *g,
     return FACT_NO;
   const shell_dep_node_t *node = &g->nodes[owner];
   fact_truth_t path;
-  if (c->kind == SG_EFFECT_COMMAND_FILE_IN_CWD_TREE) {
+  if (node->cmd.cwd_alternate && !origin_file_operand_scope_kind(c->kind)) {
+    path = operand_cwd_lane_test(g, c, &projected, node->cmd.cwd_offset);
+    if (path != FACT_UNKNOWN &&
+        path != operand_cwd_lane_test(g, c, &projected,
+                                      node->cmd.cwd_alternate - 1u))
+      path = FACT_UNKNOWN;
+  } else if (c->kind == SG_EFFECT_COMMAND_FILE_IN_CWD_TREE) {
     sg_effect_operand_bytes_t cwd = command_cwd_bytes(g, &node->cmd);
     path = cwd.data && valid_path_components(cwd.data, cwd.length, true)
                ? file_tree_membership(projected.path, projected.length,
