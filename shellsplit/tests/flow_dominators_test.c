@@ -6207,6 +6207,46 @@ static void fixed_builtin_points(void) {
   }
 }
 
+static void retained_history_editor_writes(void) {
+  static const struct {
+    const char *source;
+    uint8_t effects[2];
+    unsigned count;
+  } cases[] = {
+      {"shopt -s histverify histreedit; shopt -u histverify",
+       {SHELL_EDITOR_OPTION_ALL,
+        SHELL_EDITOR_HISTORY_VERIFY << SHELL_EDITOR_DISABLE_SHIFT},
+       2},
+      {"command -- shopt -s nonexistent histverify <input",
+       {SHELL_EDITOR_HISTORY_VERIFY},
+       1},
+      {"(shopt -s histreedit); shopt -q histverify",
+       {SHELL_EDITOR_HISTORY_REEDIT, 0},
+       2},
+      {"shopt -su histverify; shopt -u -- histreedit",
+       {0, SHELL_EDITOR_HISTORY_REEDIT << SHELL_EDITOR_DISABLE_SHIFT},
+       2},
+      {"shopt -s histverify | [[ a == a ]]", {0}, 1},
+  };
+  static shell_dep_graph_t graph;
+  for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+    CHECK(shellsplit_test_dep_graph_parse(cases[i].source,
+                                          strlen(cases[i].source), "/project",
+                                          NULL, &graph) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&graph).valid);
+    unsigned seen = 0;
+    for (uint32_t j = 0; j < graph.node_count; ++j) {
+      const shell_dep_node_t *node = &graph.nodes[j];
+      if (node->type != SHELL_NODE_CMD ||
+          node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
+        continue;
+      CHECK(seen < cases[i].count);
+      CHECK(node->cmd.status_editor_options == cases[i].effects[seen++]);
+    }
+    CHECK(seen == cases[i].count);
+  }
+}
+
 static void literal_builtin_route(const char *builtin, const char *source,
                                   uint8_t raw, unsigned invoked,
                                   unsigned setups, bool success, bool failure) {
@@ -14327,6 +14367,7 @@ int main(void) {
   fixed_builtin_points();
   printed_option_routes();
   quiet_option_routes();
+  retained_history_editor_writes();
   exact_umask_pipeline_return();
   read_only_umask_routes();
   preserving_wait_routes();

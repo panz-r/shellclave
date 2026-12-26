@@ -298,8 +298,9 @@ enum {
    * Neither can change parsing, expansion, or control in the supported
    * noninteractive -c executor. Their observed Boolean state is unknown
    * until a flow consumer can establish it. */
-  SHOPT_NONINTERACTIVE_EDITOR = 1u << 6,
-  SHOPT_TRAITS = SHOPT_LAUNCH_ONLY | SHOPT_NONINTERACTIVE_EDITOR,
+  SHOPT_EDITOR_SHIFT = 4,
+  SHOPT_EDITOR_MASK = SHELL_EDITOR_OPTION_ALL << SHOPT_EDITOR_SHIFT,
+  SHOPT_TRAITS = SHOPT_LAUNCH_ONLY | SHOPT_EDITOR_MASK,
 };
 
 static const struct {
@@ -339,8 +340,10 @@ static const struct {
     {"globstar", SHELL_BASH_OPTION_UNKNOWN},
     {"gnu_errfmt", SHELL_BASH_OPTION_UNKNOWN},
     {"histappend", SHELL_BASH_OPTION_UNKNOWN},
-    {"histreedit", SHELL_BASH_OPTION_UNKNOWN | SHOPT_NONINTERACTIVE_EDITOR},
-    {"histverify", SHELL_BASH_OPTION_UNKNOWN | SHOPT_NONINTERACTIVE_EDITOR},
+    {"histreedit", SHELL_BASH_OPTION_UNKNOWN |
+                       (SHELL_EDITOR_HISTORY_REEDIT << SHOPT_EDITOR_SHIFT)},
+    {"histverify", SHELL_BASH_OPTION_UNKNOWN |
+                       (SHELL_EDITOR_HISTORY_VERIFY << SHOPT_EDITOR_SHIFT)},
     {"hostcomplete", SHELL_BASH_OPTION_UNKNOWN},
     {"huponexit", SHELL_BASH_OPTION_UNKNOWN},
     {"inherit_errexit", SHELL_BASH_OPTION_UNKNOWN},
@@ -423,7 +426,7 @@ shell_shopt_operand_fact(const shell_shopt_word_t *word, unsigned flags) {
   return (shell_shopt_operand_fact_t){
       .option_state = option & ~SHOPT_TRAITS,
       .launch_only = (option & SHOPT_LAUNCH_ONLY) != 0,
-      .noninteractive_editor = (option & SHOPT_NONINTERACTIVE_EDITOR) != 0};
+      .editor_option = (option & SHOPT_EDITOR_MASK) >> SHOPT_EDITOR_SHIFT};
 }
 
 bool shell_bash_set_option_name(const char *name, size_t length) {

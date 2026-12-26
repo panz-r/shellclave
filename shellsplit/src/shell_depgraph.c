@@ -13160,8 +13160,12 @@ static SHELL_NONNULL(1) bool dep_shopt_bad_query_name(
  * certifies a result only for admitted writes, for a preserved fixed
  * state, or for a name absent from the selected pinned namespace. */
 static SHELL_NONNULL(1) uint8_t
-    dep_shopt_query_return(const dep_token_list_t *tokens, uint32_t command) {
+    dep_shopt_query_return(const dep_token_list_t *tokens, uint32_t command,
+                           uint8_t *editor_transfer) {
   bool options = true;
+  uint8_t editor_writes = 0;
+  if (editor_transfer)
+    *editor_transfer = 0;
   unsigned flags = 0;
   bool any_unknown = false, any_failing = false, any_setting = false;
   for (uint32_t i = command + 1; i < tokens->count; ++i) {
@@ -13192,10 +13196,13 @@ static SHELL_NONNULL(1) uint8_t
     if (mutation) {
       if (fact.option_state == SHELL_BASH_OPTION_INVALID)
         any_failing = true;
-      else if (shell_shopt_setting_admitted(fact, flags,
-                                            SHELL_BASH_OPTION_CLEAN_DEPENDENCY))
+      else if (shell_shopt_setting_admitted(
+                   fact, flags, SHELL_BASH_OPTION_CLEAN_DEPENDENCY)) {
         any_setting = true;
-      else
+        editor_writes |= mutation == SHELL_SHOPT_SET
+                             ? fact.editor_option
+                             : fact.editor_option << SHELL_EDITOR_DISABLE_SHIFT;
+      } else
         return SHELL_DEP_RETURN_UNPROVED;
     } else {
       any_failing |= fact.option_state == SHELL_BASH_OPTION_INVALID ||
@@ -13206,6 +13213,8 @@ static SHELL_NONNULL(1) uint8_t
   /* A named mutation does not print an option report, including under
    * -p. In the set -o namespace, invalid-name diagnostics also do not
    * force a failing return; in the ordinary namespace they do. */
+  if (editor_transfer)
+    *editor_transfer = editor_writes;
   if ((flags & SHELL_SHOPT_MUTATE) && (any_setting || any_failing))
     return any_failing && !(flags & SHELL_SHOPT_SET_NAMESPACE)
                ? SHELL_DEP_RETURN_FAILURE
@@ -14188,12 +14197,12 @@ static SHELL_NONNULL(1) bool dep_registry_report(
 static SHELL_NONNULL(1) uint8_t
     dep_wait_return(const dep_token_list_t *tokens, uint32_t command);
 
-static SHELL_NONNULL(1, 2, 4) uint8_t
-    dep_static_builtin_argv_return(const dep_token_t *target,
-                                   const dep_token_list_t *tokens,
-                                   uint32_t command, bool *export_listing,
-                                   uint32_t *umask_transfer) {
+static SHELL_NONNULL(1, 2, 4) uint8_t dep_static_builtin_argv_return(
+    const dep_token_t *target, const dep_token_list_t *tokens, uint32_t command,
+    bool *export_listing, uint32_t *umask_transfer, uint8_t *editor_transfer) {
   *export_listing = false;
+  if (editor_transfer)
+    *editor_transfer = 0;
   if (dep_token_static_equals(target, "cd")) {
     const dep_token_t *operand;
     bool physical;
@@ -14228,7 +14237,7 @@ static SHELL_NONNULL(1, 2, 4) uint8_t
       return SHELL_DEP_RETURN_FAILURE;
   }
   if (dep_token_static_equals(target, "shopt"))
-    return dep_shopt_query_return(tokens, command);
+    return dep_shopt_query_return(tokens, command, editor_transfer);
   if (dep_token_static_equals(target, "echo") &&
       dep_static_argv_tail(tokens, command))
     return SHELL_DEP_RETURN_EITHER;
@@ -23070,6 +23079,7 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
       node->cmd.status_umask = SHELL_DEP_UMASK_NONE;
       node->cmd.status_soft_limit = (shell_dep_soft_limit_transfer_t){0};
       node->cmd.status_env = SHELL_DEP_ENV_OPAQUE;
+      node->cmd.status_editor_options = 0;
       node->cmd.status_pipeline = SHELL_DEP_PIPE_STATUS_NONE;
       if (node_offset) {
         if (node->cmd.pipeline_time_id != 0)
@@ -35133,7 +35143,7 @@ static SHELL_NONNULL(1, 2, 3, 9) shell_dep_error_t
           goto failed;
       } else if (dep_token_static_equals(&tokens.tokens[command_word],
                                          "shopt")) {
-        if (!dep_shopt_query_return(&tokens, command_word))
+        if (!dep_shopt_query_return(&tokens, command_word, NULL))
           goto failed;
       } else if (dep_token_static_equals(&tokens.tokens[command_word],
                                          "hash")) {
@@ -35330,7 +35340,7 @@ typedef struct {
   uint32_t word, token, document_cursor;
   dep_cwd_state_t cd_next_cwd;
   uint32_t umask_transfer;
-  uint8_t argv_presence, builtin_return;
+  uint8_t argv_presence, builtin_return, editor_transfer;
   int8_t builtin_file_test_polarity;
   uint64_t builtin_metadata_lanes;
   bool search_external, builtin_export_listing;
@@ -36873,6 +36883,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         effective_builtin && dep_token_static_equals(effective_builtin, "cd");
     locals->command_resume.builtin_export_listing = false;
     locals->command_resume.umask_transfer = 0;
+    locals->command_resume.editor_transfer = 0;
     locals->command_resume.builtin_file_test_polarity = 0;
     locals->command_resume.builtin_metadata_lanes = 0;
     locals->command_resume.builtin_return =
@@ -36880,7 +36891,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
             ? dep_static_builtin_argv_return(
                   effective_builtin, tokens, effective_command,
                   &locals->command_resume.builtin_export_listing,
-                  &locals->command_resume.umask_transfer)
+                  &locals->command_resume.umask_transfer,
+                  &locals->command_resume.editor_transfer)
             : SHELL_DEP_RETURN_UNPROVED;
     shell_test_program_t *builtin_test = NULL;
     if (effective_builtin && !dynamic_command &&
@@ -37141,6 +37153,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     node->cmd.status_umask = SHELL_DEP_UMASK_NONE;
     node->cmd.status_soft_limit = (shell_dep_soft_limit_transfer_t){0};
     node->cmd.status_env = SHELL_DEP_ENV_OPAQUE;
+    node->cmd.status_editor_options = 0;
     node->cmd.status_pipeline = SHELL_DEP_PIPE_STATUS_NONE;
     node->cmd.conditional_expression = NULL;
     node->cmd.conditional_expression_length = 0;
@@ -37582,6 +37595,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         .builtin_metadata_lanes = command_resume->builtin_metadata_lanes,
         .builtin_export_listing = command_resume->builtin_export_listing,
         .umask_transfer = command_resume->umask_transfer,
+        .editor_transfer = command_resume->editor_transfer,
         .search_external = command_resume->search_external,
         .effective_wrapper = effective_wrapper,
         .cd_target_kind = cd_target_kind,
@@ -38556,6 +38570,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
                   certificate | (orientation << DEP_PIPE_CANDIDATE_BITS);
             } else {
               node->cmd.status_builtin_return = certificate;
+              node->cmd.status_editor_options = command_resume->editor_transfer;
               node->cmd.status_file_test_polarity =
                   command_resume->builtin_file_test_polarity;
             }
@@ -39399,6 +39414,7 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
       node->cmd.status_umask = SHELL_DEP_UMASK_NONE;
       node->cmd.status_soft_limit = (shell_dep_soft_limit_transfer_t){0};
       node->cmd.status_env = SHELL_DEP_ENV_OPAQUE;
+      node->cmd.status_editor_options = 0;
       if (node->cmd.effective_command_known &&
           node->cmd.effective_command_token >= node->cmd.token_count) {
         node->cmd.effective_command_known = false;
@@ -47692,6 +47708,9 @@ static SHELL_NONNULL(1, 2) bool dep_validation_builtin_return(
   dep_token_t target = {cmd->tokens[i], cmd->token_lens[i]};
   if (!target.start || !target.len)
     return false;
+  if (cmd->status_editor_options &&
+      (cmd->status_pipeline || !dep_token_static_equals(&target, "shopt")))
+    return false;
   if (dep_persistent_exec_return(cmd))
     return !cmd->status_file_test_polarity &&
            cmd->status_builtin_return == SHELL_DEP_RETURN_SUCCESS;
@@ -47728,10 +47747,13 @@ static SHELL_NONNULL(1, 2) bool dep_validation_builtin_return(
       dep_is_export_declaration(&target) ||
       dep_token_static_equals(&target, "readonly")) {
     dep_token_list_t argv;
+    uint8_t editor_transfer;
     return dep_validation_borrow_argv(cmd, cmd->token_count, &argv) &&
            cmd->status_builtin_return ==
                dep_static_builtin_argv_return(&target, &argv, i, export_listing,
-                                              NULL);
+                                              NULL, &editor_transfer) &&
+           (!cmd->status_editor_options ||
+            cmd->status_editor_options == editor_transfer);
   }
   return cmd->status_builtin_return ==
          dep_exact_builtin_return(dep_static_command_status(&target));
@@ -51789,7 +51811,7 @@ static SHELL_NONNULL(1) bool dep_validate_lowered_command_target(
   if (dep_token_static_equals(&target, "shopt")) {
     dep_token_list_t argv;
     return dep_validation_borrow_argv(cmd, cmd->token_count, &argv) &&
-           dep_shopt_query_return(&argv, 0);
+           dep_shopt_query_return(&argv, 0, NULL);
   }
   if (dep_token_static_equals(&target, "hash")) {
     dep_token_list_t argv;
@@ -55076,6 +55098,9 @@ dep_validate_graph(const shell_dep_graph_t *g) {
                     !(n->cmd.kind == SHELL_COMMAND_CONDITIONAL &&
                       n->cmd.conditional_status_covered))
         dep_validation_error(&r, "CMD node %u: invalid builtin return fact", i);
+      if (n->cmd.status_editor_options && !n->cmd.status_builtin_return)
+        dep_validation_error(&r, "CMD node %u: editor write without a return",
+                             i);
       if (n->cmd.status_env &&
           (n->execution_ordinal || n->cmd.status_pipeline ||
            n->cmd.status_env != dep_environment_stage(&n->cmd, export_listing)))

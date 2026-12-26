@@ -3,6 +3,7 @@
 #define SHELL_BASH_OPTIONS_INTERNAL_H
 
 #include "shell_contract.h"
+#include "shell_status.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -162,7 +163,8 @@ static inline SHELL_NONNULL(1) bool shell_shopt_word_name_impossible(
 
 typedef struct {
   shell_bash_option_state_t option_state;
-  bool launch_only, noninteractive_editor;
+  bool launch_only;
+  uint8_t editor_option;
 } shell_shopt_operand_fact_t;
 
 /* A launch-only option reports executor state but a named shopt setting
@@ -189,8 +191,7 @@ static inline bool
 shell_shopt_setting_admitted(shell_shopt_operand_fact_t fact, unsigned flags,
                              shell_bash_option_domain_t domain) {
   return shell_shopt_setting_preserves_clean(fact, flags) ||
-         (domain == SHELL_BASH_OPTION_CLEAN_DEPENDENCY &&
-          fact.noninteractive_editor);
+         (domain == SHELL_BASH_OPTION_CLEAN_DEPENDENCY && fact.editor_option);
 }
 
 #endif /* SHELL_BASH_OPTIONS_INTERNAL_H */

@@ -8,4 +8,14 @@ enum {
   SHELL_STATUS_EITHER = SHELL_STATUS_SUCCESS | SHELL_STATUS_FAILURE,
 };
 
+/* Noninteractive history-editor option identities. In a retained write
+ * byte the low bits enable, and the same bits shifted by DISABLE_SHIFT
+ * disable. These options do not change noninteractive parsing. */
+enum {
+  SHELL_EDITOR_HISTORY_VERIFY = 1u << 0,
+  SHELL_EDITOR_HISTORY_REEDIT = 1u << 1,
+  SHELL_EDITOR_OPTION_ALL = 3u,
+  SHELL_EDITOR_DISABLE_SHIFT = 2,
+};
+
 #endif
