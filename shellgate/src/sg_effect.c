@@ -1716,6 +1716,10 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
           scalar_window) &&
          model->helper_window_marker.length)))
     return false;
+  if (model->helper_file_relative_to_invocation &&
+      c->kind != SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE &&
+      c->kind != SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREE)
+    return false;
   if (model->helper_data_stop_at_double_dash &&
       (!model->helper_data_marker.length || helper_last_setting_kind(c->kind)))
     return false;
@@ -3494,6 +3498,8 @@ static SHELL_NONNULL(1, 2) bool equal_operand_model(
           a->window_stop_at_double_dash == b->window_stop_at_double_dash &&
           a->window_short_option_clusters == b->window_short_option_clusters &&
           a->helper_data_stop_at_operand == b->helper_data_stop_at_operand &&
+          a->helper_file_relative_to_invocation ==
+              b->helper_file_relative_to_invocation &&
           a->helper_data_positional == b->helper_data_positional &&
           a->helper_data_stop_at_double_dash ==
               b->helper_data_stop_at_double_dash &&
@@ -8883,9 +8889,35 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) fact_truth_t
   return seen ? all : FACT_UNKNOWN;
 }
 
+/* A requested absolute helper pathname requires no directory contract.
+ * Relative requests borrow the invocation's covered lexical directory only
+ * if the admitted wrapper/helper form explicitly supplies that contract. */
+static SHELL_NONNULL(1, 2, 3) fact_truth_t
+    helper_file_tree_lane(const shell_dep_graph_t *graph,
+                          const sg_effect_clause_t *clause, const char *path,
+                          size_t length, uint32_t cwd_offset,
+                          bool cwd_absolute) {
+  if (path[0] == '/')
+    return !valid_path_components(path, length, true) ? FACT_UNKNOWN
+           : path_in_lexical_tree(path, length, clause->path,
+                                  clause->path_length)
+               ? FACT_YES
+               : FACT_NO;
+  if (!cwd_absolute ||
+      !clause->operand_model->helper_file_relative_to_invocation)
+    return FACT_UNKNOWN;
+  effect_file_key_t key;
+  key.length = FILE_KEY_UNREAD;
+  shell_dep_doc_t doc =
+      operand_file_document_at(path, (uint32_t)length, cwd_offset, true, true);
+  resolve_file_key(graph, &doc, &key);
+  return file_tree_membership(key.bytes, key.length, key.has_parent_component,
+                              clause->path, clause->path_length, false);
+}
+
 /* A helper command policy must admit the exact logical suffix before any
- * selected operand bears its declared role. The helper's CWD is not known
- * from the wrapper's CWD, so require canonical absolute requested paths. */
+ * selected operand bears its declared role. The default admits only canonical
+ * absolute filenames because helper CWD is not inferred from wrapper argv. */
 static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
     helper_argument_test(const sg_effect_clause_t *clause,
                          const shell_netstring_view_t *head, sg_error_t *error,
@@ -9042,28 +9074,36 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
       &iter, field.record + field.record_length,
       tail_length -
           (size_t)(field.record + field.record_length - head->record));
-  sg_effect_operand_bytes_t prefix = clause->operand_model->helper_path_prefix;
-  fact_truth_t proof = FACT_YES;
+  const sg_effect_operand_model_t *request = clause->operand_model;
+  const shell_dep_cmd_t *cmd = &node->cmd;
+  sg_effect_operand_bytes_t prefix = request->helper_path_prefix;
+  uint16_t alternate =
+      request->helper_file_relative_to_invocation ? cmd->cwd_alternate : 0;
+  unsigned lanes = alternate ? 2 : 1;
+  fact_truth_t proof[2] = {FACT_YES, FACT_YES};
   do {
     const char *path = (const char *)field.payload;
-    if (field.payload_length <= prefix.length ||
-        (prefix.length &&
-         !operand_prefix(path, field.payload_length, prefix))) {
-      proof = FACT_UNKNOWN;
-    } else {
-      path += prefix.length;
-      size_t length = field.payload_length - prefix.length;
-      if (!valid_path_components(path, length, true)) {
-        proof = FACT_UNKNOWN;
-      } else if (!path_in_lexical_tree(path, length, clause->path,
-                                       clause->path_length)) {
-        return FACT_NO;
-      }
+    bool valid =
+        field.payload_length > prefix.length &&
+        (!prefix.length || operand_prefix(path, field.payload_length, prefix));
+    for (unsigned lane = 0; lane < lanes; lane++) {
+      if (proof[lane] == FACT_NO)
+        continue;
+      fact_truth_t grade =
+          valid ? helper_file_tree_lane(subjects->graph, clause,
+                                        path + prefix.length,
+                                        field.payload_length - prefix.length,
+                                        lane ? alternate - 1u : cmd->cwd_offset,
+                                        cmd->cwd_absolute || alternate)
+                : FACT_UNKNOWN;
+      if (grade < proof[lane])
+        proof[lane] = grade;
     }
-    if (clause->kind == SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE)
-      return proof;
+    if (clause->kind == SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE ||
+        (proof[0] == FACT_NO && (lanes == 1 || proof[1] == FACT_NO)))
+      break;
   } while (shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK);
-  return proof;
+  return lanes == 1 || proof[0] == proof[1] ? proof[0] : FACT_UNKNOWN;
 }
 
 /* Fixed and delimiter-based selectors impose the same lexical relation

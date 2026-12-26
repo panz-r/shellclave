@@ -1617,6 +1617,13 @@ typedef struct {
    * can skip clustered option values. The same restrictions as for direct
    * setting/flag checks apply. The wrapper opts in separately. */
   bool helper_data_short_option_clusters;
+  /* HELPER_FILE_IN_TREE or HELPER_FILE_TAIL_IN_TREE only. The policy author
+   * declares that the admitted wrapper/helper form interprets a relative
+   * pathname from the invocation's lexical working directory. This is not
+   * inferred from helper argv and does not prove a wrapper's runtime CWD,
+   * inode identity, or containment through symlinks. Default: require an
+   * explicitly absolute pathname. */
+  bool helper_file_relative_to_invocation;
   /* Optional policy-authored unsigned quantity units for decimal operand
    * and last-option range clauses. The latter grade explicit, environment
    * and declared default values against the same units. Encode up to

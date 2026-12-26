@@ -25119,6 +25119,7 @@ static void test_helper_declared_absolute_path_tail(void) {
   add_command_pattern(owner, "delegate_fixture * * * * * * * * *");
   add_command_pattern(helper, "publish_fixture --label * * *");
   add_command_pattern(helper, "publish_fixture --label * * * *");
+  add_command_pattern(owner, "cd *");
   CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
   sg_effect_operand_model_t model = {
       .shape_policy = owner,
@@ -25160,6 +25161,33 @@ static void test_helper_declared_absolute_path_tail(void) {
         "delegate_fixture --run publish_fixture --emit --file=stage/a "
         "--file=/outside/b",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, 60246);
+  model.helper_file_relative_to_invocation = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "delegate_fixture --run publish_fixture --emit --file=stage/a",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "cd ./stage && delegate_fixture --run publish_fixture --emit --file=a",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "cd ./stage; delegate_fixture --run publish_fixture --emit "
+        "--file=stage/a",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "cd ./stage; delegate_fixture --run publish_fixture --emit --file=a",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60246);
+  check(gate,
+        "cd ./other && delegate_fixture --run publish_fixture --emit --file=a",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60246);
+  sg_effect_operand_model_t absolute = model;
+  absolute.helper_file_relative_to_invocation = false;
+  sg_effect_rule_t contracts[] = {rule, rule};
+  contracts[0].outcome = SG_VERDICT_DENY_ESCALATE;
+  contracts[1].id = 60248;
+  contracts[1].first.operand_model = &absolute;
+  CHECK(sg_gate_set_effect_rules(gate, contracts, 2) == SG_OK);
+  check(gate, "delegate_fixture --run publish_fixture --emit --file=stage/a",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60248);
+  model.helper_file_relative_to_invocation = false;
   model.argument = 1;
   model.setting_option = (sg_effect_operand_bytes_t)OPERAND_TEXT("--label");
   model.setting_short_alias = (sg_effect_operand_bytes_t)OPERAND_TEXT("-l");
