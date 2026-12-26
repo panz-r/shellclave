@@ -8649,6 +8649,11 @@ static bool admitted_static_source_word(const shell_dep_word_value_t *value) {
   return !value || !value->resolved;
 }
 
+static bool
+admitted_source_excludes_pathname(const shell_dep_word_value_t *value) {
+  return admitted_static_source_word(value) || value->pathname_quote_protected;
+}
+
 /* Cardinality and data placement use the same validated argv contribution.
  * An ordinary fallback-looking field can be an actual matched name. */
 static SHELL_NONNULL(1, 4) source_field_count_t
@@ -8661,7 +8666,7 @@ static SHELL_NONNULL(1, 4) source_field_count_t
   if (!count || evidence == SHELL_WORD_PATHNAME_MATCHED)
     return (source_field_count_t){count, count};
   if (matches_only) {
-    if (admitted_static_source_word(value) ||
+    if (admitted_source_excludes_pathname(value) ||
         evidence == SHELL_WORD_PATHNAME_UNMATCHED)
       return (source_field_count_t){0, 0};
     if (shell_word_has_mixed_pathname_matches(evidence)) {
@@ -8733,8 +8738,10 @@ static SHELL_NONNULL(1, 4) fact_truth_t
        (value->pathname_evidence == SHELL_WORD_PATHNAME_MATCHED ||
         value->pathname_evidence == SHELL_WORD_PATHNAME_MATCHES_WITH_LITERALS)))
     return FACT_YES;
+  if (admitted_source_excludes_pathname(value))
+    return require_pathname_evidence ? FACT_NO : FACT_YES;
   if (require_pathname_evidence)
-    return admitted_static_source_word(value) ? FACT_NO : FACT_UNKNOWN;
+    return FACT_UNKNOWN;
   if (count == 1) {
     sg_effect_operand_bytes_t bytes =
         source_single_field(cmd, token, value, storage);

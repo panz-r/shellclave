@@ -39736,13 +39736,13 @@ static void test_glob_evidence_from_unquoted_parameter(void) {
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *shape = command_policy("collect_fixture -- *");
   CHECK(sg_gate_add_policy_borrowed(gate, shape, SG_VERDICT_ALLOW) == SG_OK);
-  const sg_effect_operand_model_t model = {
+  sg_effect_operand_model_t model = {
       .shape_policy = shape,
       .command = OPERAND_TEXT("collect_fixture"),
       .argument = 2,
       .source_spelling = OPERAND_TEXT("8:$PATTERN,10:${PATTERN},"),
   };
-  const sg_effect_rule_t rule = {
+  sg_effect_rule_t rule = {
       .id = 62580,
       .outcome = SG_VERDICT_DENY,
       .action = SG_EFFECT_REQUIRE,
@@ -39783,6 +39783,40 @@ static void test_glob_evidence_from_unquoted_parameter(void) {
   fields.spelling = "${PATTERN}/end";
   CHECK(sg_gate_evaluate(gate, composed, sizeof composed - 1u, buffer, bytes,
                          &result) == SG_ERR_EXPAND);
+  /* The same callback bytes can be literal in one occurrence and of
+   * unknown provenance in another. A quoted prefix alone is not proof. */
+  model.source_spelling = (sg_effect_operand_bytes_t)OPERAND_TEXT(
+      "10:\"$PATTERN\",8:$PATTERN,16:\"prefix\"$PATTERN,");
+  rule.first.kind = SG_EFFECT_COMMAND_SOURCE_TAIL_FIELDS;
+  rule.first.source_require_pathname_evidence = false;
+  rule.first.count_only_pathname_matches = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED;
+  fields.fields = "11:./*.fixture,";
+  fields.spelling = "\"$PATTERN\"";
+  check_source_fields(gate, quoted, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  fields.spelling = "$PATTERN";
+  check_source_fields(gate, "collect_fixture -- $PATTERN", buffer, bytes,
+                      SG_EFFECT_UNKNOWN, rule.id);
+  fields.spelling = "\"prefix\"$PATTERN";
+  fields.fields = "17:prefix./*.fixture,";
+  check_source_fields(gate, "collect_fixture -- \"prefix\"$PATTERN", buffer,
+                      bytes, SG_EFFECT_UNKNOWN, rule.id);
+  rule.first.kind = SG_EFFECT_COMMAND_SOURCE_TAIL_NO_GLOB_FALLBACK;
+  rule.first.count_only_pathname_matches = false;
+  rule.first.source_require_pathname_evidence = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  fields.spelling = "\"$PATTERN\"";
+  fields.fields = "11:./*.fixture,";
+  check_source_fields(gate, quoted, buffer, bytes, SG_EFFECT_MATCH, rule.id);
+  rule.first.source_require_pathname_evidence = false;
+  model.literal_fallback =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("11:./*.fixture,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, quoted, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  fields.spelling = "$PATTERN";
+  check_source_fields(gate, "collect_fixture -- $PATTERN", buffer, bytes,
+                      SG_EFFECT_UNKNOWN, rule.id);
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(shape);

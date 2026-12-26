@@ -1517,8 +1517,9 @@ typedef enum {
   SG_EFFECT_COMMAND_EACH_SOURCE_WORD_FIELDS,
   /* REQUIRE or proof-only DENY_IF: a selected source tail may erase, but
    * must not retain an unmatched glob operand. Requires both the admitted
-   * source spelling set and the literal fallback set. Ordinary results
-   * containing a listed fallback are unknown even alongside other fields;
+   * source spelling set and the literal fallback set. When pathname
+   * expansion cannot be excluded from a word, ordinary results containing
+   * a listed fallback are unknown even alongside other fields;
    * match evidence distinguishes a real pathname with the same spelling.
    * Certified mixed results prove a retained fallback even without its
    * exact position. Resolved names not listed in the declared fallback set are
@@ -2078,15 +2079,16 @@ typedef struct {
   uint16_t inherited_output_destinations;
   /* For source-word field bounds, count only fields certified as actual
    * pathname matches. Unknown expansion provenance contributes a range;
-   * static source words, confirmed erasure, and all-unmatched fallback
-   * contribute zero. Use instead of a
+   * static or wholly double-quoted source words, confirmed erasure, and
+   * all-unmatched fallback contribute zero. Use instead of a
    * literal_fallback list. This does not certify the matched paths. */
   bool count_only_pathname_matches;
   /* NO_GLOB_FALLBACK selectors only, instead of literal_fallback. A
    * selected nonempty contribution must be certified as all pathname
    * matches or as matches plus ordinary literals with no retained
    * unmatched pattern. Ordinary expansion bytes alone are unknown; a
-   * certified static word cannot supply pathname evidence. An exact erased
+   * statically excluded pathname expansion cannot supply that evidence.
+   * An exact erased
    * contribution is still admissible, distinct from a missing occurrence. */
   bool source_require_pathname_evidence;
   /* Helper source-word guards only: the admitted helper shape declares

@@ -312,6 +312,23 @@ shell_expand_resolve(const shell_dep_expand_request_t *request, void *context) {
       goto rejected;
     }
   }
+  /* The callback provides bytes, not quote provenance. Certify the
+   * enclosing quote only when it consumes the entire source word; a
+   * following unquoted expansion could still introduce a pathname pattern. */
+  if (status == SHELL_EXPAND_RESOLVED &&
+      request->purpose == SHELL_EXPAND_WORD_ARGUMENT &&
+      request->word_length > 1u && request->word[0] == '"') {
+    size_t after;
+    entry->value.pathname_quote_protected =
+        shell_source_skip_complete_quoted_text(
+            request->word, request->word_length, 0, '"', &after) &&
+        after == request->word_length;
+    resource = expand_resource_error();
+    if (resource != SHELL_DEP_OK) {
+      cache->error = resource;
+      goto refused;
+    }
+  }
   entry->value.resolved = true;
   return &entry->value;
 
