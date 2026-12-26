@@ -27209,9 +27209,11 @@ static void test_background_helper_path_batches(void) {
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *wrapper = command_policy("submit -- * * *");
   add_command_pattern(wrapper, "submit -- * * * *");
+  add_command_pattern(wrapper, "submit -- * * * * *");
   add_command_pattern(wrapper, "submit -- * * * * * *");
   st_policy_t *writer = command_policy("save_fixture * *");
   add_command_pattern(writer, "save_fixture * * *");
+  add_command_pattern(writer, "save_fixture * * * *");
   add_command_pattern(writer, "save_fixture * * * * *");
   st_policy_t *reader = command_policy("load_fixture * *");
   add_command_pattern(reader, "load_fixture * * *");
@@ -27318,6 +27320,55 @@ static void test_background_helper_path_batches(void) {
                     "submit -- save_fixture --files out/a cache/b & "
                     "inspect_fixture <cache/c &",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t budget = restricted;
+  budget.id = 60453;
+  budget.action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
+  budget.max_attempts = 1u;
+  budget.first.path_footer_fields = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &budget, 1) == SG_OK);
+  check(gate, "submit -- save_fixture --label --files --files out/a cache/b",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, budget.id);
+  check(gate, "submit -- save_fixture --files out/a cacheish/b",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "submit -- other_fixture --files out/a cache/b",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  budget.first.path_footer_fields = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &budget, 1) == SG_OK);
+  check(gate, "submit -- save_fixture --files out/a cache/b",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  budget.first.path_footer_fields = 0;
+  budget.distinct_invocation_paths = true;
+  budget.command_budget_phase = SG_EFFECT_COMMAND_BUDGET_RAW_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, &budget, 1) == SG_OK);
+  check(gate, "submit -- save_fixture --files out/a ./out/a",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "submit -- save_fixture --files out/a cache/b", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, budget.id);
+  budget.command_budget_phase = SG_EFFECT_COMMAND_BUDGET_INVOCATION;
+  budget.action = SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS;
+  CHECK(sg_gate_set_effect_rules(gate, &budget, 1) == SG_OK);
+  check(gate, "submit -- save_fixture --label --files out/a cache/b",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, budget.id);
+  budget.second = budget.first;
+  budget.first = (sg_effect_clause_t){
+      .kind = SG_EFFECT_PATHNAME_OPEN_BUDGET,
+      .file_path_match = SG_EFFECT_PATH_IN_TREE,
+      .path = "/project/out",
+      .path_length = sizeof("/project/out") - 1u,
+      .path_open_modes = 1u << SHELL_DEP_PATH_OPEN_APPEND,
+  };
+  budget.join = SG_EFFECT_JOIN_FILE;
+  budget.action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
+  limits.capture_output_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, &budget, 1) == SG_OK);
+  check_with_limits(gate, "submit -- save_fixture --files out/a cache/b",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "submit -- save_fixture --files out/a cache/b >>out/log",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, budget.id);
+  check_with_limits(
+      gate, "submit -- save_fixture --files out/a cache/b >>elsewhere/log",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(direct);
   st_policy_free(reader);

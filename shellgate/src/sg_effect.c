@@ -3155,6 +3155,16 @@ static SHELL_NONNULL(1) bool background_helper_tail_role(
          !clause->maximum_path_tail_depth && !clause->scope_path_at_command_cwd;
 }
 
+/* An admitted helper contributes only its declared paths; the modeled
+ * invocation or raw completion still belongs to the wrapper. */
+static SHELL_NONNULL(1) bool helper_path_total_rule(const sg_effect_rule_t *r) {
+  return (r->action == SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS ||
+          r->action == SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED) &&
+         (helper_file_tail_kind(r->first.kind) ||
+          (pathname_budget_kind(r->first.kind) &&
+           helper_file_tail_kind(r->second.kind)));
+}
+
 static bool valid_rule(const sg_effect_rule_t *r) {
   bool lexical_key = lexical_absolute_route_key(&r->first);
   if ((command_byte_key_kind(r->first.kind) &&
@@ -3203,7 +3213,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
        r->second.kind != SG_EFFECT_PERMISSION_TARGET_TAIL &&
        !(nonpipe_file_route_kind(r->second.kind) && scoped_origin_rule(r)) &&
        !pipeline_open_stage_kind(r->second.kind) &&
-       !background_file_scope_kind(&r->second) &&
+       !background_file_scope_kind(&r->second) && !helper_path_total_rule(r) &&
        !((r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS ||
           r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_WRITES) &&
          background_helper_tail_role(&r->second))) ||
@@ -3329,13 +3339,14 @@ static bool valid_rule(const sg_effect_rule_t *r) {
          r->command_budget_phase != SG_EFFECT_COMMAND_BUDGET_RAW_FAILURE) ||
         !(total_command_budget_action(r->action) ||
           proved_command_key_budget_action(r->action) || declared_paths ||
-          bounded_commands))
+          helper_path_total_rule(r) || bounded_commands))
       return false;
   }
   if (r->distinct_invocation_paths &&
       ((r->action != SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS &&
         r->action != SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED) ||
        !(r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
+         helper_path_total_rule(r) ||
          (combined_open_budget(r) &&
           r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL))))
     return false;
@@ -3344,7 +3355,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       r->first.kind != SG_EFFECT_COMMAND_FILE_TAIL &&
       r->first.kind != SG_EFFECT_COMMAND_FILE_OPERAND &&
       r->first.kind != SG_EFFECT_AUX_FD_FILE_SLOT &&
-      !route_binding_kind(r->first.kind))
+      !helper_path_total_rule(r) && !route_binding_kind(r->first.kind))
     return false;
   if (r->invalidator_requires_success &&
       (!r->invalidator ||
@@ -3410,8 +3421,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
         file_observation_kind(r->second.kind)))
     return false;
   if (!valid_clause(&r->first) || destination_kind(r->second.kind) ||
-      (file_requirement_kind(r->second.kind) &&
-       !origin_binding_scope_rule(r)) ||
+      (file_requirement_kind(r->second.kind) && !origin_binding_scope_rule(r) &&
+       !helper_path_total_rule(r)) ||
       output_open_kind(r->second.kind) ||
       r->second.kind == SG_EFFECT_INPUT_OPEN ||
       pathname_budget_kind(r->second.kind) ||
@@ -3439,6 +3450,11 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return true;
   if (r->second.kind == SG_EFFECT_AUX_FD_FILE_SLOT)
     return false;
+  if (helper_path_total_rule(r))
+    return !r->invalidator &&
+           (helper_file_tail_kind(r->first.kind)
+                ? unary_effect_rule(r)
+                : r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second));
   /* A relative union counts scoped occurrences, allowing aliases within
    * one admitted invocation. Surviving binding comparisons have a
    * separate directory contract. */
@@ -4243,7 +4259,8 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   if (batch_invocation_verification(rule))
     return SG_FLOW_OPEN_KEY_PRIOR;
   bool input_open = rule->first.kind == SG_EFFECT_INPUT_OPEN;
-  if (total_command_budget_action(rule->action) ||
+  if (helper_path_total_rule(rule) ||
+      total_command_budget_action(rule->action) ||
       proved_path_budget_action(rule->action) ||
       proved_command_key_budget_action(rule->action) ||
       (rule->first.kind == SG_EFFECT_COMMAND_HELPER_KEY &&
@@ -10394,6 +10411,21 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) fact_truth_t
   return count && !each ? source_field_count_grade(clause, fields) : all;
 }
 
+/* Both unary requirements and attempt budgets grade the same normalized
+ * helper target. A parent's existence or the helper's runtime behavior is
+ * not part of this lexical role. */
+static SHELL_NONNULL(1, 2, 4) fact_truth_t
+    helper_file_scope(const sg_effect_clause_t *clause, const char *path,
+                      size_t length, const sg_effect_operand_bytes_t *roots,
+                      size_t root_count) {
+  bool member = path_in_root_union(path, length, roots, root_count,
+                                   clause->path_tail_strict,
+                                   clause->maximum_path_tail_depth);
+  bool outside =
+      clause->kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_OUTSIDE_TREES;
+  return member != outside ? FACT_YES : FACT_NO;
+}
+
 /* A requested absolute helper pathname requires no directory contract.
  * Relative requests borrow the invocation's covered lexical directory only
  * if the admitted wrapper/helper form explicitly supplies that contract. */
@@ -10410,12 +10442,8 @@ static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
       (helper_path_lane_t){cwd_offset, cwd_absolute}, &key);
   if (!projected.data)
     return FACT_UNKNOWN;
-  bool member = path_in_root_union(projected.data, projected.length, roots,
-                                   root_count, clause->path_tail_strict,
-                                   clause->maximum_path_tail_depth);
-  bool outside =
-      clause->kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_OUTSIDE_TREES;
-  return member != outside ? FACT_YES : FACT_NO;
+  return helper_file_scope(clause, projected.data, projected.length, roots,
+                           root_count);
 }
 
 /* A helper command policy must admit the exact logical suffix before any
@@ -18010,16 +18038,30 @@ typedef struct {
 
 /* The path frame is immutable. Reuse one arena in successive directory
  * lanes instead of interning a product of alternatives. Collapse counts,
- * not identities, after deduplication within each complete lane. */
-static SHELL_NONNULL(1, 2, 3, 5, 6, 9) sg_error_t covered_distinct_path_tail(
-    const shell_dep_graph_t *graph, const shell_dep_cmd_t *cmd,
-    const sg_effect_clause_t *scope, path_tail_t tail, route_keys_t *keys,
-    uint32_t *visits, unsigned field_limit, bool proof_only,
-    distinct_lane_tally_t *summary) {
+ * not identities, after the optional intra-invocation deduplication. NULL
+ * scope denotes a helper-only budget, with no second lexical filter. */
+static SHELL_NONNULL(1, 2, 6, 7, 11) sg_error_t
+    covered_path_tail_tally(const shell_dep_graph_t *graph,
+                            const shell_dep_cmd_t *cmd,
+                            const sg_effect_clause_t *scope,
+                            const sg_effect_clause_t *helper, path_tail_t tail,
+                            route_keys_t *keys, uint32_t *visits,
+                            unsigned field_limit, bool proof_only,
+                            bool distinct, distinct_lane_tally_t *summary) {
+  sg_effect_operand_bytes_t roots[EFFECT_PATH_ROOT_LIMIT];
+  size_t root_count = 0;
+  if (helper) {
+    roots[0] = (sg_effect_operand_bytes_t){helper->path, helper->path_length};
+    root_count =
+        helper_file_root_union(helper->kind)
+            ? read_framed_path_roots(helper->path, helper->path_length, roots)
+            : 1u;
+  }
   unsigned lanes = 1u + !!cmd->cwd_alternate;
   for (unsigned lane = 0; lane < lanes; ++lane) {
     path_tail_t remaining = tail;
-    route_keys_init(keys);
+    if (distinct)
+      route_keys_init(keys);
     distinct_lane_tally_t tally = {.complete = true};
     shell_dep_doc_t doc;
     fact_truth_t field;
@@ -18043,14 +18085,24 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 9) sg_error_t covered_distinct_path_tail(
         resolve_file_key(graph, &doc, &key);
         view = (document_key_view_t){key.bytes, key.length,
                                      key.has_parent_component};
-        member = scope->kind == SG_EFFECT_PATHNAME_OPEN_BUDGET_IN_CWD_TREE
+        member = !scope ? FACT_YES
+                 : scope->kind == SG_EFFECT_PATHNAME_OPEN_BUDGET_IN_CWD_TREE
                      ? test_setup_relative_scope(graph, &doc, view, scope)
                  : scope->path ? test_file_identity(view.path, view.length,
                                                     view.parent, scope)
                                : FACT_YES;
+        if (helper && member != FACT_NO) {
+          fact_truth_t admitted =
+              view.length == FILE_KEY_UNKNOWN || view.parent
+                  ? FACT_UNKNOWN
+                  : helper_file_scope(helper, view.path, view.length, roots,
+                                      root_count);
+          if (admitted < member)
+            member = admitted;
+        }
       }
       if ((member == FACT_YES || (!proof_only && member != FACT_NO)) &&
-          distinct_invocation_key(keys, view, proof_only))
+          (!distinct || distinct_invocation_key(keys, view, proof_only)))
         ++tally.count;
     }
     if (!lane)
@@ -18215,7 +18267,9 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
       flow ? command_budget_span(phases, command_phase)
            : (command_phase_span_t){NULL, graph->node_count};
   if (operand) {
-    bool multiple = operand->kind == SG_EFFECT_COMMAND_FILE_TAIL;
+    bool helper_paths = helper_file_tail_kind(operand->kind);
+    bool multiple =
+        operand->kind == SG_EFFECT_COMMAND_FILE_TAIL || helper_paths;
     bool binding = route_binding_kind(operand->kind);
     bool helper = operand->kind == SG_EFFECT_COMMAND_ARGV_TAIL;
     bool command = operand->kind == SG_EFFECT_COMMAND || helper;
@@ -18376,12 +18430,18 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
         stream->unproved = OPEN_STREAM_INVOKE | owner;
         return SG_OK; /* An unresolved suffix can contain several attempts. */
       }
-      if (flow && distinct_invocation_paths &&
-          (node->cmd.cwd_alternate || cwd_union)) {
+      if (helper_paths && !flow) {
+        stream->unproved = OPEN_STREAM_INVOKE | owner;
+        return SG_OK;
+      }
+      if (flow && (helper_paths || (distinct_invocation_paths &&
+                                    (node->cmd.cwd_alternate || cwd_union)))) {
         distinct_lane_tally_t tally;
-        error = covered_distinct_path_tail(
-            graph, &node->cmd, clause, tail, &stream->keys, field_visits,
-            field_limit - fields, proof_only, &tally);
+        error = covered_path_tail_tally(
+            graph, &node->cmd, clause == operand ? NULL : clause,
+            helper_paths ? operand : NULL, tail, &stream->keys, field_visits,
+            field_limit - fields, proof_only, distinct_invocation_paths,
+            &tally);
         if (error != SG_OK)
           return error;
         if (!proof_only && !tally.complete) {

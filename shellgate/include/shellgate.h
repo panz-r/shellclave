@@ -2743,7 +2743,10 @@ typedef enum {
    * candidate with an unknown pathname may count against the common cap if its
    * multiplicity is bounded, without claiming an identity or proven membership.
    * Unsupported setup or an unresolved-length suffix cannot discharge the
-   * obligation. This does not measure runtime I/O. */
+   * obligation. This does not measure runtime I/O. A fixed-tree, union or
+   * complement helper file tail can instead select declared attempts after
+   * independent helper admission, alone or combined with a PATHNAME_OPEN_BUDGET
+   * selector. Its declared invocation or raw-return phase is the wrapper's. */
   SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS,
 
   /* Proof-only compatibility check for explicit pipe endpoint settings.
