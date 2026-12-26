@@ -42607,10 +42607,23 @@ static void test_glob_evidence_from_unquoted_parameter(void) {
   fields.spelling = "\"$PATTERN\"";
   CHECK(sg_gate_evaluate(gate, quoted, sizeof quoted - 1u, buffer, bytes,
                          &result) == SG_ERR_EXPAND);
-  static const char composed[] = "collect_fixture -- ${PATTERN}/end";
-  fields.spelling = "${PATTERN}/end";
-  CHECK(sg_gate_evaluate(gate, composed, sizeof composed - 1u, buffer, bytes,
-                         &result) == SG_ERR_EXPAND);
+  static const char composed[] = "collect_fixture -- ./${PATTERN}/end";
+  model.source_spelling = (sg_effect_operand_bytes_t)OPERAND_TEXT(
+      "8:$PATTERN,10:${PATTERN},16:./${PATTERN}/end,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  fields.spelling = "./${PATTERN}/end";
+  fields.fields = "14:./missing*/end,";
+  check_source_fields(gate, composed, buffer, bytes, SG_EFFECT_MATCH, rule.id);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED;
+  check_source_fields(gate, composed, buffer, bytes, SG_EFFECT_UNKNOWN,
+                      rule.id);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+  fields.fields = "11:./dir-a/end,";
+  check_source_fields(gate, composed, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  static const char unsupported[] = "collect_fixture -- ${PATTERN}$other/end";
+  fields.spelling = "${PATTERN}$other/end";
+  CHECK(sg_gate_evaluate(gate, unsupported, sizeof unsupported - 1u, buffer,
+                         bytes, &result) == SG_ERR_EXPAND);
   /* The same callback bytes can be literal in one occurrence and of
    * unknown provenance in another. A quoted prefix alone is not proof. */
   model.source_spelling = (sg_effect_operand_bytes_t)OPERAND_TEXT(

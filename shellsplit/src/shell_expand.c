@@ -144,6 +144,39 @@ static shell_dep_error_t expand_resource_error(void) {
   return shell_source_structural_exhausted() ? SHELL_DEP_ETRUNC : SHELL_DEP_OK;
 }
 
+static bool expand_pathname_inert_byte(unsigned char byte) {
+  return shell_ascii_alnum(byte) || (byte && strchr("_./:-+@%", byte));
+}
+
+/* A single ordinary unquoted scalar amid inert literal prefix/suffix bytes
+ * may inject a pattern into this argument. Use the existing fragment walk
+ * to find its boundaries, so neither the name scanner nor resolved bytes
+ * guess whether a character was quoted, escaped, or a nested expansion. */
+static SHELL_NONNULL(1) bool expand_pathname_named_fragment(const char *word,
+                                                            size_t length) {
+  shell_word_fragment_scan_t scan = {0};
+  shell_word_fragment_view_t fragment;
+  if (!shell_source_next_word_fragment(word, length, &scan, &fragment) ||
+      fragment.quote || fragment.kind != SHELL_WORD_FRAGMENT_PARAMETER)
+    return false;
+  const char *name;
+  size_t name_length;
+  if (!shell_word_bare_named_parameter(word + fragment.start,
+                                       fragment.after - fragment.start, &name,
+                                       &name_length))
+    return false;
+  size_t count = length - (fragment.after - fragment.start);
+  if (!shell_source_work_charge(count))
+    return false;
+  for (size_t i = 0; i < fragment.start; ++i)
+    if (!expand_pathname_inert_byte((unsigned char)word[i]))
+      return false;
+  for (size_t i = fragment.after; i < length; ++i)
+    if (!expand_pathname_inert_byte((unsigned char)word[i]))
+      return false;
+  return true;
+}
+
 /* Quoted fragments may be joined with inert literal bytes without
  * introducing a pathname pattern. Do not look through an unquoted
  * expansion, brace, tilde or metacharacter. The shared quote walker
@@ -162,8 +195,7 @@ static SHELL_NONNULL(1) bool expand_pathname_quotes_cover_word(const char *word,
       protected |= byte == '\"';
       position = after;
     } else {
-      if (!(shell_ascii_alnum(byte) || (byte && strchr("_./:-+@%", byte))) ||
-          !shell_source_work_charge(1))
+      if (!expand_pathname_inert_byte(byte) || !shell_source_work_charge(1))
         return false;
       ++position;
     }
@@ -255,15 +287,11 @@ shell_expand_resolve(const shell_dep_expand_request_t *request, void *context) {
       status == SHELL_EXPAND_RESOLVED_PATHNAME_MIXED ||
       status == SHELL_EXPAND_RESOLVED_PATHNAME_ALL_UNMATCHED ||
       status == SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES_WITH_LITERALS) {
-    const char *name;
-    size_t name_length;
-    /* An unquoted simple parameter may introduce glob metacharacters
-     * during expansion. Neither its name nor a callback's returned
-     * argument bytes certify a pathname match on their own. */
+    /* Resolution authenticates the complete argument contribution.
+     * Eligibility records only that this source can contribute a pattern. */
     if (request->purpose != SHELL_EXPAND_WORD_ARGUMENT ||
         (!shell_source_word_has_glob(request->word, request->word_length) &&
-         !shell_word_bare_named_parameter(request->word, request->word_length,
-                                          &name, &name_length)))
+         !expand_pathname_named_fragment(request->word, request->word_length)))
       goto rejected;
     switch (status) {
     case SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES:
