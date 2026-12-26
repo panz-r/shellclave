@@ -18089,6 +18089,11 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
     operand_storage_t storage;
     uint16_t fields = 0;
     for (uint16_t j = 0; j < invocation_points.count; ++j) {
+      /* A lower-bound query can still use the represented prefix.
+       * Dropping later occurrences cannot manufacture an excess. */
+      if (proof_only && (stream->count == SHELL_DEP_MAX_NODES ||
+                         (multiple && fields == SHELL_DEP_MAX_NODES)))
+        break;
       uint8_t owner = (uint8_t)j;
       if (flow) {
         uint16_t at = invocation_points.points[j];
@@ -18241,10 +18246,13 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
           match = path_tail_next(&tail, &node->cmd, &field);
           if (match == FACT_NO)
             break;
-          if (++fields > SHELL_DEP_MAX_NODES) {
+          if (fields == SHELL_DEP_MAX_NODES) {
+            if (proof_only)
+              break;
             stream->unproved = OPEN_STREAM_INVOKE | owner;
             return SG_OK;
           }
+          ++fields;
           doc = &field;
         }
         bool covered_cwd_total = flow && aggregate &&
@@ -18332,6 +18340,8 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
             }
           }
           if (stream->count == SHELL_DEP_MAX_NODES) {
+            if (proof_only)
+              break;
             stream->unproved = OPEN_STREAM_INVOKE | owner;
             return SG_OK;
           }

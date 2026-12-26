@@ -22816,6 +22816,34 @@ static void test_declared_path_tail_route_budgets(void) {
         "discard_many -- a b c d; discard_many -- e f g h; "
         "discard_many -- i j",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60137);
+  /* More certified fields than stream slots still prove a lower bound
+   * on one route. The same observations spread over alternatives do not. */
+  static const char group[] = "discard_many -- a b c d;";
+  char linear[sizeof(group) * 35u] = "";
+  char exclusive[sizeof(linear) + 32u] = "if probe; then ";
+  char *linear_at = linear;
+  char *exclusive_at = exclusive + strlen(exclusive);
+  for (size_t j = 0; j < 35u; ++j) {
+    if (j == 17u) {
+      memcpy(exclusive_at, "else ", 5u);
+      exclusive_at += 5u;
+    }
+    memcpy(linear_at, group, sizeof(group) - 1u);
+    memcpy(exclusive_at, group, sizeof(group) - 1u);
+    linear_at += sizeof(group) - 1u;
+    exclusive_at += sizeof(group) - 1u;
+  }
+  memcpy(exclusive_at, "fi", sizeof("fi"));
+  sg_effect_rule_t proved_prefix = combined[1];
+  proved_prefix.action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
+  proved_prefix.max_attempts = 120u;
+  CHECK(sg_gate_set_effect_rules(gate, &proved_prefix, 1) == SG_OK);
+  check(gate, linear, SG_EFFECT_MATCH, SG_VERDICT_DENY, proved_prefix.id);
+  check(gate, exclusive, SG_EFFECT_NO_MATCH, 0, 0);
+  proved_prefix.max_attempts = SHELL_DEP_MAX_NODES;
+  CHECK(sg_gate_set_effect_rules(gate, &proved_prefix, 1) == SG_OK);
+  linear[(SHELL_DEP_MAX_NODES / 4u) * (sizeof(group) - 1u)] = 0;
+  check(gate, linear, SG_EFFECT_NO_MATCH, 0, 0);
   combined[1].max_attempts = SG_EFFECT_MAX_TOTAL_ATTEMPTS;
   CHECK(sg_gate_set_effect_rules(gate, combined + 1, 1) == SG_OK);
   check(gate,
