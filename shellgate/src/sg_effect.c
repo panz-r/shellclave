@@ -21077,6 +21077,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
   bool binding = route_binding_kind(creator->kind) ||
                  helper_wrapper_file_operand_kind(creator->kind);
   bool command_key = command_byte_key_kind(creator->kind);
+  bool scalar = creator->kind == SG_EFFECT_COMMAND_FILE_OPERAND;
   if (!flow) {
     if (graph->node_count > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
@@ -21085,7 +21086,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
       unsigned char argv[EFFECT_ARGV_CAPACITY];
       path_tail_t tail;
       fact_truth_t subject =
-          binding || command_key
+          binding || command_key || scalar
               ? route_occurrence(graph, (uint8_t)owner, creator, &storage,
                                  &error, subjects)
               : select_file_tail(&graph->nodes[owner], &step->rule.first,
@@ -21123,13 +21124,15 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
       continue;
     counts[owner] = 0;
     starts[owner] = (uint8_t)used;
-    if (binding || command_key) {
+    if (binding || command_key || scalar) {
       uint16_t labels =
-          binding ? possible_binding_keys(graph, owner, creator, &keys,
-                                          subjects, &error, true)
-                  : possible_command_cover_keys(graph, &graph->nodes[owner],
-                                                creator, &keys, &storage,
-                                                &error, subjects, true);
+          binding  ? possible_binding_keys(graph, owner, creator, &keys,
+                                           subjects, &error, true)
+          : scalar ? possible_scalar_path_keys(graph, owner, creator, &keys,
+                                               &storage, subjects, &error, true)
+                   : possible_command_cover_keys(graph, &graph->nodes[owner],
+                                                 creator, &keys, &storage,
+                                                 &error, subjects, true);
       if (error != SG_OK)
         return error;
       uint8_t count = labels >> 8 ? 2 : labels ? 1 : 0;
@@ -21249,10 +21252,12 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
     if (key == ROUTE_KEY_UNRESOLVED) {
       const shell_dep_node_t *node = &graph->nodes[owner];
       const sg_effect_clause_t *creator = &step->rule.first;
-      if (has_retained_binding_choices(node, creator) ||
-          (command_byte_key_kind(creator->kind) &&
-           creator->operand_model->route_key_relative_to_invocation &&
-           node->cmd.cwd_alternate))
+      if (retained_binding_path_cover_available(graph, node, creator) ||
+          (node->cmd.cwd_alternate &&
+           ((creator->kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
+             !creator->path) ||
+            (command_byte_key_kind(creator->kind) &&
+             creator->operand_model->route_key_relative_to_invocation))))
         return multi_creator_cleanup_witness(step, graph, flow, commands,
                                              reached, index, schedule, visits,
                                              owner_out, subjects);

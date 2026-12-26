@@ -22640,6 +22640,24 @@ static void test_batch_cleanup_after_declared_creator_returns(void) {
         SG_VERDICT_DENY, 60188);
   check(gate, "create_fixture a; cleanup_fixture odd/../a b", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 60188);
+  check(gate,
+        "cd /project/left || cd /project/right || exit 1; "
+        "create_fixture a; cleanup_fixture /project/left/a /project/right/a",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "cd /project/left || cd /project/right || exit 1; "
+        "create_fixture a; cleanup_fixture /project/right/a",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_REQUIRE_CLEANUP_AFTER_CREATOR_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "cd /project/left || cd /project/right || exit 1; "
+        "create_fixture a || cleanup_fixture /project/left/a /project/right/a",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "cd /project/left || cd /project/right || exit 1; "
+        "create_fixture a && cleanup_fixture /project/left/a /project/right/a",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   rule.action = SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "create_fixture a && cleanup_fixture a b", SG_EFFECT_NO_MATCH, 0,
