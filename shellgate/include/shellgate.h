@@ -1974,6 +1974,10 @@ typedef struct {
    * --name=VALUE selects an opaque named source. An explicitly empty value
    * stays unproved. Short cluster members retain their declared grammar. */
   bool setting_opaque_long_attached_optional;
+  /* In an admitted short cluster a declared opaque option may take its
+   * optional source only from the remaining bytes. At the end of the
+   * cluster it selects an opaque default, not the next argv field. */
+  bool setting_opaque_short_attached_optional;
   /* Instead of last-wins between the explicit and opaque layers, declare
    * that any valid explicit value outranks opaque configuration regardless
    * of argv order. A selected opaque source still blocks environment

@@ -36541,6 +36541,25 @@ static void test_opaque_config_short_clusters(void) {
                  .environment_precedence_length = sizeof("PROFILE") - 1u},
   };
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  model.setting_opaque_short_attached_optional = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "transport -C -pstrict", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport -C -- -pstrict", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "transport -vC -pstrict", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport -vCpstrict", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "PROFILE=strict transport -vC -- -pstrict", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "transport --config -pstrict", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  model.setting_opaque_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("8:--config,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  model.setting_opaque_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("2:-C,8:--config,");
+  model.setting_opaque_short_attached_optional = false;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "PROFILE=strict transport -vCpold", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, rule.id);
   check(gate, "PROFILE=strict transport -vC --strict", SG_EFFECT_UNKNOWN,
