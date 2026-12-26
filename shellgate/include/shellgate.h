@@ -738,9 +738,10 @@ typedef enum {
    * return, or cleanup obligation. Include both
    * captured input and output pathname setups in the same lexical scope,
    * counting a read-write redirect once. Configure an exact path, tree,
-   * outside-tree scope or no path. Optional declared file operands
-   * join by JOIN_FILE, as for the directional budgets. Retained graphs
-   * need both input and output capture.
+   * absolute root union, their tree complements, or no path. Optional
+   * declared operands join by JOIN_FILE as for directional budgets; a
+   * total counts one qualifying occurrence across alternative CWDs.
+   * Retained graphs need the directions selected by path_open_modes.
    * A final stdin/output file-in-tree role may also join by JOIN_FILE.
    * Each matching launch binding counts at invocation as a separate
    * attempt, regardless of which open supplied it. Mode filters still

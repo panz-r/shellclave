@@ -1817,8 +1817,10 @@ static SHELL_NONNULL(1) bool valid_file_scope(const sg_effect_clause_t *c) {
                     : !c->path_length);
   sg_effect_path_match_t match = scope_path_match(c);
   if (lexical_tree_union_mode(match))
-    return direct_open_scope_kind(c->kind) && !c->setup_path_at_open_cwd &&
-           c->path && valid_path_root_frames(c->path, c->path_length);
+    return (direct_open_scope_kind(c->kind) ||
+            c->kind == SG_EFFECT_PATHNAME_OPEN_BUDGET) &&
+           !c->setup_path_at_open_cwd && c->path &&
+           valid_path_root_frames(c->path, c->path_length);
   if (match > SG_EFFECT_PATH_OUTSIDE_TREE)
     return false;
   if (c->setup_path_at_open_cwd && direct_open_scope_kind(c->kind))
@@ -18177,16 +18179,17 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
           }
           doc = &field;
         }
-        bool covered_cwd_total = flow && aggregate && cwd_scope && !binding &&
-                                 !distinct_invocation_paths &&
-                                 node->cmd.cwd_alternate;
+        bool covered_cwd_total =
+            flow && aggregate && (cwd_scope || clause->path) && !binding &&
+            !distinct_invocation_paths && node->cmd.cwd_alternate;
         fact_truth_t covered_path = FACT_UNKNOWN;
         if (covered_cwd_total) {
           if (match == FACT_YES) {
             shell_dep_doc_t projected = *doc;
             projected.cwd_offset = node->cmd.cwd_offset;
             projected.cwd_alternate = node->cmd.cwd_alternate;
-            covered_path = test_file_cwd_cover(graph, &projected, clause, true);
+            covered_path =
+                test_file_cwd_cover(graph, &projected, clause, cwd_scope);
           }
         } else if (!binding && !occurrence_only) {
           scratch.length = FILE_KEY_UNREAD;

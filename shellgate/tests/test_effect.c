@@ -22951,6 +22951,46 @@ static void test_pathname_budget_uses_each_occurrence_workspace(void) {
   rule.first.path = "../log";
   rule.first.path_length = sizeof("../log") - 1u;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  const char roots[] = "13:/project/left,14:/project/right,";
+  rule.first = (sg_effect_clause_t){
+      .kind = SG_EFFECT_PATHNAME_OPEN_BUDGET,
+      .path = roots,
+      .path_length = sizeof roots - 1u,
+      .file_path_match = SG_EFFECT_PATH_IN_TREES,
+      .path_open_modes = 1u << SHELL_DEP_PATH_OPEN_APPEND,
+  };
+  rule.action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char in_both[] = "cd /project/left || cd /project/right || exit 1; "
+                         "worker_fixture >>/project/left/a; publish_fixture b";
+  const char in_one[] = "cd /project/left || cd /project/rightish || exit 1; "
+                        "worker_fixture >>/project/left/a; publish_fixture b";
+  check_with_limits(gate, in_both, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    rule.id);
+  check_with_limits(gate, in_one, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "publish_fixture b",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, in_one, &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+                    rule.id);
+  check_with_limits(gate,
+                    "cd /project/leftish || cd /project/rightish || exit 1; "
+                    "worker_fixture >>/project/left/a; publish_fixture b",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.file_path_match = SG_EFFECT_PATH_OUTSIDE_TREES;
+  rule.action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "cd /project/leftish || cd /project/rightish || exit 1; "
+                    "worker_fixture >>/outside/a; publish_fixture b",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "cd /project/left || cd /project/rightish || exit 1; "
+                    "worker_fixture >>/outside/a; publish_fixture b",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(writer);
