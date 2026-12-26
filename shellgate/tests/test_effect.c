@@ -2967,6 +2967,7 @@ static void test_staged_manifest_publication(void) {
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *commands = command_policy("assemble_manifest *");
   add_command_pattern(commands, "replace_manifest * *");
+  add_command_pattern(commands, "cd *");
   add_command_pattern(commands, "false");
   add_command_pattern(commands, ":");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
@@ -3098,6 +3099,13 @@ static void test_staged_manifest_publication(void) {
         SG_VERDICT_DENY, 4857);
   check(gate, "replace_manifest \"$staged\" live", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 4857);
+  check(gate, "cd ./tenant; replace_manifest stage/next stage/live",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "cd ./tenant; replace_manifest stage/live ./stage/live",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, siblings.id);
+  CHECK(graph.nodes[result.effect.first_owner].cmd.cwd_alternate != 0);
+  check(gate, "cd ./tenant; replace_manifest stage/next /project/stage/live",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, siblings.id);
   sg_gate_free(gate);
   st_policy_free(replace);
   st_policy_free(assemble);
@@ -3109,6 +3117,7 @@ static void test_declared_job_workspace(void) {
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *commands = command_policy("write_job * *");
+  add_command_pattern(commands, "cd *");
   add_command_pattern(commands, "false");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   st_policy_t *owner = command_policy("write_job * *");
@@ -3158,6 +3167,12 @@ static void test_declared_job_workspace(void) {
         SG_VERDICT_DENY, 4857);
   check(gate, "write_job jobs/alpha \"$target\"", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 4857);
+  check(gate, "cd ./tenant; write_job jobs/alpha jobs/alpha/log",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "cd ./tenant; write_job jobs/alpha jobs/beta/log",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "cd ./tenant; write_job jobs/alpha /project/jobs/alpha/log",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "false && write_job jobs/beta jobs/alpha/out", SG_EFFECT_NO_MATCH,
         0, 0);
 

@@ -13106,6 +13106,52 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
   return SG_OK;
 }
 
+/* A selected pair obtains both paths from the same exact invocation.
+ * Substitute its directory lane before normalizing either relative path. */
+static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
+    file_operand_relation_lane(const shell_dep_graph_t *graph,
+                               const sg_effect_rule_t *rule,
+                               const shell_dep_doc_t *first,
+                               const shell_dep_doc_t *second, uint32_t cwd) {
+  shell_dep_doc_t left = *first, right = *second;
+  if (cwd != UINT32_MAX) {
+    left.cwd_offset = right.cwd_offset = cwd;
+    left.cwd_known = right.cwd_known = true;
+    left.cwd_absolute = right.cwd_absolute = true;
+  }
+  effect_file_key_t a, b;
+  a.length = b.length = FILE_KEY_UNREAD;
+  resolve_file_key(graph, &left, &a);
+  resolve_file_key(graph, &right, &b);
+  if (a.length == FILE_KEY_UNKNOWN || b.length == FILE_KEY_UNKNOWN ||
+      a.has_parent_component || b.has_parent_component)
+    return FACT_UNKNOWN;
+  if (rule->action == SG_EFFECT_REQUIRE_MATCHING_RELATIVE_FILE_OPERANDS) {
+    sg_effect_operand_bytes_t from = file_operand_subpath(
+        (document_key_view_t){a.bytes, a.length, false}, &rule->first);
+    sg_effect_operand_bytes_t to = file_operand_subpath(
+        (document_key_view_t){b.bytes, b.length, false}, &rule->second);
+    return from.length && equal_operand_bytes(from, to) ? FACT_YES : FACT_NO;
+  }
+  if (operand_root_relation(rule->action))
+    return a.length > b.length &&
+                   path_in_lexical_tree(a.bytes, a.length, b.bytes, b.length) &&
+                   relative_target_depth_allowed(a.bytes, a.length, b.length,
+                                                 rule->maximum_operand_depth)
+               ? FACT_YES
+               : FACT_NO;
+  if (equal_operand_bytes((sg_effect_operand_bytes_t){a.bytes, a.length},
+                          (sg_effect_operand_bytes_t){b.bytes, b.length}))
+    return FACT_NO;
+  if (rule->action != SG_EFFECT_REQUIRE_SIBLING_FILE_OPERANDS)
+    return FACT_YES;
+  size_t parent = lexical_parent_span(a.bytes, a.length);
+  return parent && parent == lexical_parent_span(b.bytes, b.length) &&
+                 !memcmp(a.bytes, b.bytes, parent)
+             ? FACT_YES
+             : FACT_NO;
+}
+
 /* A positive requirement must not confuse an unknown field with a
  * proved different one. Both models have one command subject, but their
  * independently declared shapes still have to supply the two fields. */
@@ -13124,38 +13170,15 @@ static SHELL_NONNULL(1, 2, 3, 5, 6) fact_truth_t
                   ? FACT_UNKNOWN
                   : FACT_NO;
     } else {
-      effect_file_key_t a, b;
-      a.length = b.length = FILE_KEY_UNREAD;
-      resolve_file_key(graph, first->document, &a);
-      resolve_file_key(graph, second->document, &b);
-      if (a.length != FILE_KEY_UNKNOWN && b.length != FILE_KEY_UNKNOWN &&
-          !a.has_parent_component && !b.has_parent_component) {
-        bool acceptable;
-        if (rule->action == SG_EFFECT_REQUIRE_MATCHING_RELATIVE_FILE_OPERANDS) {
-          sg_effect_operand_bytes_t left = file_operand_subpath(
-              (document_key_view_t){a.bytes, a.length, false}, &rule->first);
-          sg_effect_operand_bytes_t right = file_operand_subpath(
-              (document_key_view_t){b.bytes, b.length, false}, &rule->second);
-          acceptable = left.length && equal_operand_bytes(left, right);
-        } else if (operand_root_relation(rule->action))
-          acceptable =
-              a.length > b.length &&
-              path_in_lexical_tree(a.bytes, a.length, b.bytes, b.length) &&
-              relative_target_depth_allowed(a.bytes, a.length, b.length,
-                                            rule->maximum_operand_depth);
-        else
-          acceptable = !equal_operand_bytes(
-              (sg_effect_operand_bytes_t){a.bytes, a.length},
-              (sg_effect_operand_bytes_t){b.bytes, b.length});
-        if (acceptable &&
-            rule->action == SG_EFFECT_REQUIRE_SIBLING_FILE_OPERANDS) {
-          size_t parent = lexical_parent_span(a.bytes, a.length);
-          acceptable = parent &&
-                       parent == lexical_parent_span(b.bytes, b.length) &&
-                       !memcmp(a.bytes, b.bytes, parent);
-        }
-        proof = acceptable ? FACT_YES : FACT_NO;
-      }
+      const shell_dep_cmd_t *cmd = &graph->nodes[first->owner].cmd;
+      uint16_t alternate = cmd->cwd_alternate;
+      proof = file_operand_relation_lane(
+          graph, rule, first->document, second->document,
+          alternate ? cmd->cwd_offset : UINT32_MAX);
+      if (alternate && proof != FACT_UNKNOWN &&
+          file_operand_relation_lane(graph, rule, first->document,
+                                     second->document, alternate - 1u) != proof)
+        proof = FACT_UNKNOWN;
     }
   }
   if (proof == FACT_YES)
