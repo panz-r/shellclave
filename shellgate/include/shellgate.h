@@ -2679,6 +2679,12 @@ typedef enum {
    * established on the modeled completions of the first's failure. */
   SG_EFFECT_DENY_IF_PIPE_MEMBER_FAILURE_MASKED,
 
+  /* Proof-only budget for distinct exact COMMAND_KEY or COMMAND_HELPER_KEY
+   * values on one modeled route. max_attempts is 1 through 3. Repeated
+   * values count once; unresolved keys contribute nothing to this lower
+   * bound. Supports wrapper return phases and selected completion classes. */
+  SG_EFFECT_DENY_IF_DISTINCT_COMMAND_KEYS_EXCEED,
+
   /* The same route budget accepts COMMAND_KEY or path-free
    * COMMAND_FILE_OPERAND. No second clause, join or invalidator.
    * For COMMAND_KEY, count distinct exact logical argument keys among

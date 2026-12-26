@@ -722,6 +722,16 @@ static bool proved_path_budget_action(sg_effect_action_t action) {
          action == SG_EFFECT_DENY_IF_DISTINCT_PATH_TARGETS_EXCEED;
 }
 
+static bool proved_command_key_budget_action(sg_effect_action_t action) {
+  return action == SG_EFFECT_DENY_IF_COMMAND_KEY_ATTEMPTS_EXCEED ||
+         action == SG_EFFECT_DENY_IF_DISTINCT_COMMAND_KEYS_EXCEED;
+}
+
+static bool explicit_distinct_key_cap(sg_effect_action_t action) {
+  return action == SG_EFFECT_DENY_IF_DISTINCT_PATH_TARGETS_EXCEED ||
+         action == SG_EFFECT_DENY_IF_DISTINCT_COMMAND_KEYS_EXCEED;
+}
+
 static bool total_budget_action(sg_effect_action_t action) {
   return action == SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS ||
          action == SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED ||
@@ -737,7 +747,7 @@ static bool attempt_budget_action(sg_effect_action_t action) {
 
 static bool open_budget_action(sg_effect_action_t action) {
   return attempt_budget_action(action) || distinct_target_cap(action) ||
-         action == SG_EFFECT_DENY_IF_DISTINCT_PATH_TARGETS_EXCEED;
+         explicit_distinct_key_cap(action);
 }
 
 static bool pathname_budget_kind(sg_effect_kind_t kind) {
@@ -2839,7 +2849,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     if (!r->max_attempts || r->max_attempts > cap)
       return false;
   }
-  if (r->action == SG_EFFECT_DENY_IF_DISTINCT_PATH_TARGETS_EXCEED &&
+  if (explicit_distinct_key_cap(r->action) &&
       (!r->max_attempts || r->max_attempts > 3u))
     return false;
   if (r->background_conflict_proof_only && !background_output_action(r->action))
@@ -2862,8 +2872,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     if ((r->command_budget_phase != SG_EFFECT_COMMAND_BUDGET_RAW_SUCCESS &&
          r->command_budget_phase != SG_EFFECT_COMMAND_BUDGET_RAW_FAILURE) ||
         !(total_command_budget_action(r->action) ||
-          r->action == SG_EFFECT_DENY_IF_COMMAND_KEY_ATTEMPTS_EXCEED ||
-          declared_paths || bounded_commands))
+          proved_command_key_budget_action(r->action) || declared_paths ||
+          bounded_commands))
       return false;
   }
   if (r->distinct_invocation_paths &&
@@ -3021,7 +3031,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
              route_binding_kind(r->first.kind))) &&
            unary_effect_rule(r);
   }
-  if (r->action == SG_EFFECT_DENY_IF_COMMAND_KEY_ATTEMPTS_EXCEED)
+  if (proved_command_key_budget_action(r->action))
     return command_byte_key_kind(r->first.kind) && unary_effect_rule(r) &&
            !r->invalidator;
   if (total_command_budget_action(r->action))
@@ -3704,7 +3714,7 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   bool input_open = rule->first.kind == SG_EFFECT_INPUT_OPEN;
   if (total_command_budget_action(rule->action) ||
       proved_path_budget_action(rule->action) ||
-      rule->action == SG_EFFECT_DENY_IF_COMMAND_KEY_ATTEMPTS_EXCEED ||
+      proved_command_key_budget_action(rule->action) ||
       (rule->first.kind == SG_EFFECT_COMMAND_HELPER_KEY &&
        rule->action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS) ||
       ((rule->action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS ||
@@ -16628,7 +16638,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
   bool proof_only =
       step->rule.action == SG_EFFECT_DENY_IF_TOTAL_COMMAND_ATTEMPTS_EXCEED ||
       proved_path_budget_action(step->rule.action) ||
-      step->rule.action == SG_EFFECT_DENY_IF_COMMAND_KEY_ATTEMPTS_EXCEED;
+      proved_command_key_budget_action(step->rule.action);
   if (proof_only && !flow)
     return SG_OK;
   uint8_t captures = open_budget_captures(&step->rule.first);
@@ -16677,10 +16687,9 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
   uint16_t edge = memo->stream.unproved;
   bool any = flow && memo->stream.count != 0;
   if (edge == UINT16_MAX && any) {
-    uint8_t cap =
-        step->rule.action == SG_EFFECT_DENY_IF_DISTINCT_PATH_TARGETS_EXCEED
-            ? (uint8_t)step->rule.max_attempts
-            : distinct_target_cap(step->rule.action);
+    uint8_t cap = explicit_distinct_key_cap(step->rule.action)
+                      ? (uint8_t)step->rule.max_attempts
+                      : distinct_target_cap(step->rule.action);
     if (cap)
       edge = cached_sparse_distinct_edge(flow, reached, schedule, memo, cap);
     else
