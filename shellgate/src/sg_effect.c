@@ -597,6 +597,12 @@ static bool executable_path_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IN_TREES;
 }
 
+static bool executable_tree_depth_kind(sg_effect_kind_t kind) {
+  return (executable_path_kind(kind) &&
+          kind != SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IS) ||
+         kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE;
+}
+
 static bool launch_cwd_file_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_CWD_TREE ||
          kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_CWD_TREE;
@@ -2717,7 +2723,9 @@ static bool valid_clause(const sg_effect_clause_t *c) {
         !helper_workspace_tail_kind(c->kind) &&
         !helper_file_tail_kind(c->kind) &&
         !single_declared_tree_kind(c->kind) &&
-        !(helper_root_target_kind(c->kind) && !c->path_tail_strict))))
+        !((helper_root_target_kind(c->kind) ||
+           executable_tree_depth_kind(c->kind)) &&
+          !c->path_tail_strict))))
     return false;
   if (c->marked_field_from_end &&
       c->kind != SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL &&
@@ -6806,17 +6814,17 @@ static SHELL_NONNULL(1, 3) fact_truth_t
                    !memcmp(path, clause->path, path_length)
                ? FACT_YES
                : FACT_NO;
-  if (clause->kind == SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IN_TREES ||
+  bool framed =
+      clause->kind == SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IN_TREES ||
       (clause->kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE &&
-       clause->launch_root_union))
-    return path_in_framed_trees(path, path_length, clause->path,
-                                clause->path_length, true)
-               ? FACT_YES
-               : FACT_NO;
-  if (path_length <= clause->path_length)
-    return FACT_NO;
-  return path_in_lexical_tree(path, path_length, clause->path,
-                              clause->path_length)
+       clause->launch_root_union);
+  sg_effect_operand_bytes_t roots[EFFECT_PATH_ROOT_LIMIT] = {
+      {clause->path, clause->path_length}};
+  size_t count =
+      framed ? read_framed_path_roots(clause->path, clause->path_length, roots)
+             : 1;
+  return path_in_root_union(path, path_length, roots, count, true,
+                            clause->maximum_path_tail_depth)
              ? FACT_YES
              : FACT_NO;
 }

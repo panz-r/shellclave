@@ -2188,9 +2188,10 @@ typedef struct {
     bool source_require_occurrence;
     bool helper_require_source_occurrence;
   };
-  /* On the same selectors as path_tail_strict, an optional inclusive
-   * lexical depth measured from a root that actually contains the target.
-   * Zero is unbounded, a root itself has depth zero, and an immediate
+  /* On the same selectors as path_tail_strict and executable tree requests
+   * (fixed roots, direct or admitted helper), an optional
+   * inclusive lexical depth measured from a root that actually contains the
+   * target. Zero is unbounded, a root itself has depth zero, and an immediate
    * child has depth one. This does not constrain on-disk traversal. */
   uint16_t maximum_path_tail_depth;
   union {

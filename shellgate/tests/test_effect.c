@@ -31384,6 +31384,7 @@ static void test_helper_declared_executable_scope(void) {
   add_command_pattern(helper, "/opt//tools/./release publish");
   add_command_pattern(helper, "/opt/tools/release/ publish");
   add_command_pattern(helper, "/opt/tools publish");
+  add_command_pattern(helper, "/opt/tools/bin/release publish");
   add_command_pattern(helper, "/opt/tools/release/. publish");
   add_command_pattern(helper, "/opt/tools-old/release publish");
   add_command_pattern(helper, "/opt/tools/../release publish");
@@ -31455,6 +31456,18 @@ static void test_helper_declared_executable_scope(void) {
   CHECK(sg_gate_set_effect_rules(gate, &roots, 1) == SG_OK);
   check(gate, "delegate_fixture -- /opt/tools publish", SG_EFFECT_NO_MATCH, 0,
         0);
+  roots.first.maximum_path_tail_depth = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &roots, 1) == SG_OK);
+  check(gate, "delegate_fixture -- /opt/tools/release publish",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "delegate_fixture -- /opt/tools/bin/release publish",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, roots.id);
+  roots.first.path = "10:/opt/tools,14:/opt/tools/bin,";
+  roots.first.path_length = strlen(roots.first.path);
+  CHECK(sg_gate_set_effect_rules(gate, &roots, 1) == SG_OK);
+  check(gate, "delegate_fixture -- /opt/tools/bin/release publish",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  roots.first.maximum_path_tail_depth = 0;
   roots.first.path = "4:tool,";
   roots.first.path_length = strlen(roots.first.path);
   CHECK(sg_gate_set_effect_rules(gate, &roots, 1) == SG_ERR_INVALID);
@@ -39353,6 +39366,7 @@ static void test_approved_executable_tree_union(void) {
   st_policy_t *setup = command_policy("cd *");
   st_policy_t *owner = command_policy("/project/bin/worker");
   add_command_pattern(owner, "./bin/worker");
+  add_command_pattern(owner, "./nested/worker");
   add_command_pattern(owner, "./worker");
   add_command_pattern(owner, "command -- /opt/shared/worker");
   add_command_pattern(owner, "/opt/shared/worker");
@@ -39386,6 +39400,12 @@ static void test_approved_executable_tree_union(void) {
   check(gate, "cd /opt/shared; /project/bin/worker", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "cd /elsewhere && { cd /opt/shared-other; ./worker; }",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, 60632);
+  check(gate, "cd /project/bin && ./nested/worker", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.maximum_path_tail_depth = 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "cd /project/bin && ./nested/worker", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "./bin/worker", SG_EFFECT_NO_MATCH, 0, 0);
   rule.action = SG_EFFECT_DENY_IF;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "cd /opt/shared; ./worker", SG_EFFECT_NO_MATCH, 0, 0);
