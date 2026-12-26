@@ -2090,8 +2090,9 @@ typedef struct {
   /* Marked direct and helper source-word guards: reserve this many final
    * logical fields outside the data window. A selected contribution must
    * fit wholly before this footer, without splitting any expansion.
-   * For COMMAND_FILE_TAIL, exclude those logical fields from the path
-   * role; the declared command shape still matches the complete argv. */
+   * For COMMAND_FILE_TAIL or a helper file-tail selector, exclude those
+   * logical fields from the path role; the admitted shape still matches
+   * the complete command or helper argv. */
   union {
     uint8_t source_footer_fields;
     uint8_t helper_glob_footer_fields;

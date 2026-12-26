@@ -2529,7 +2529,8 @@ static bool valid_clause(const sg_effect_clause_t *c) {
        !c->operand_model || c->operand_model->literal_fallback.length))
     return false;
   if ((c->source_footer_fields && c->kind != SG_EFFECT_COMMAND_FILE_TAIL &&
-       !helper_glob_kind(c->kind) &&
+       !helper_file_tail_kind(c->kind) &&
+       !helper_workspace_tail_kind(c->kind) && !helper_glob_kind(c->kind) &&
        (!source_field_bounds(c->kind) || !c->operand_model ||
         !c->operand_model->data_window_marker.length)) ||
       c->source_footer_fields >= SHELL_DEP_MAX_TOKENS ||
@@ -10557,10 +10558,11 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
   if (pair && !framed_operand_view((const char *)head->record, tail_length,
                                    clause->helper_path_argument, &field, NULL))
     return FACT_UNKNOWN;
+  size_t path_index = 0;
   fact_truth_t located = locate_helper_field(
       model, head, tail_length,
       pair ? clause->helper_second_path_argument : clause->helper_path_argument,
-      pair ? &other : &field, NULL, false);
+      pair ? &other : &field, &path_index, false);
   if (located != FACT_YES)
     return proved_helper_only ? FACT_UNKNOWN : located;
   if (pair) {
@@ -10606,6 +10608,10 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
         clause->minimum_decimal, clause->maximum_decimal, model->decimal_units,
         model->maximum_fraction_digits, model->decimal_unbounded_values);
   }
+  size_t remaining = declared_path_tail_count(
+      argv_fields, head_index + path_index, clause->path_footer_fields);
+  if (!remaining)
+    return FACT_UNKNOWN;
   shell_netstring_iter_t iter;
   shell_netstring_iter_init(
       &iter, field.record + field.record_length,
@@ -10645,7 +10651,8 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
     if (clause->kind == SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE ||
         (proof[0] == FACT_NO && (lanes == 1 || proof[1] == FACT_NO)))
       break;
-  } while (shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK);
+  } while (--remaining &&
+           shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK);
   return lanes == 1 || proof[0] == proof[1] ? proof[0] : FACT_UNKNOWN;
 }
 
@@ -10948,6 +10955,7 @@ static SHELL_NONNULL(1,
              a->count_only_pathname_matches == b->count_only_pathname_matches));
   if (helper_path_kind(a->kind) || helper_executable_kind(a->kind))
     return a->peer_policy == b->peer_policy &&
+           a->path_footer_fields == b->path_footer_fields &&
            a->path_tail_strict == b->path_tail_strict &&
            a->maximum_path_tail_depth == b->maximum_path_tail_depth &&
            a->helper_path_argument == b->helper_path_argument &&
@@ -16916,11 +16924,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
   bool background_helper = helper_file_tail_kind(selector->kind);
   if (helper_workspace_selector_kind(selector->kind) || background_helper) {
     shell_netstring_view_t head;
-    bool known =
-        model->helper_window_marker.length
-            ? option_window_tail(model, argv, &cursor, &head,
-                                 model->helper_window_marker, NULL) == FACT_YES
-            : framed_modeled_tail(model, argv, &cursor, &head, NULL);
+    size_t index = operand_slot_for_width(model, cursor.fields);
+    bool known = model->helper_window_marker.length
+                     ? option_window_tail(model, argv, &cursor, &head,
+                                          model->helper_window_marker,
+                                          &index) == FACT_YES
+                     : framed_modeled_tail(model, argv, &cursor, &head, NULL);
     if (!known || !head.payload_length)
       return FACT_UNKNOWN;
     size_t length = cursor.used - (size_t)(head.record - argv);
@@ -16934,11 +16943,17 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
       path_tail_init(tail, &head, head.record_length);
       return FACT_YES;
     }
+    size_t position = 0;
     if (locate_helper_field(model, &head, length,
-                            selector->helper_path_argument, &field, NULL,
+                            selector->helper_path_argument, &field, &position,
                             false) != FACT_YES)
       return FACT_UNKNOWN;
+    size_t fields = declared_path_tail_count(cursor.fields, index + position,
+                                             selector->path_footer_fields);
+    if (!fields)
+      return FACT_UNKNOWN;
     path_tail_init(tail, &field, cursor.used - (size_t)(field.record - argv));
+    tail->remaining = fields;
     tail->prefix = model->helper_path_prefix;
     tail->absolute_only = !model->helper_file_relative_to_invocation;
     return FACT_YES;

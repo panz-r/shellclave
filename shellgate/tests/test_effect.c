@@ -27222,6 +27222,28 @@ static void test_background_helper_path_batches(void) {
         "submit -- save_fixture --files out/a cache/b & "
         "submit -- load_fixture --files out/sub/../a &",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.path_footer_fields = 1u;
+  rule.second.path_footer_fields = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "submit -- save_fixture --label --files --files out/a cache/b & "
+        "submit -- load_fixture --files out/c cache/b &",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "submit -- save_fixture --files cache/b out/a & "
+        "submit -- load_fixture --files cache/b out/c &",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  sg_effect_rule_t restricted = rule;
+  restricted.action = SG_EFFECT_REQUIRE;
+  restricted.second = (sg_effect_clause_t){0};
+  restricted.join = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &restricted, 1) == SG_OK);
+  check(gate, "submit -- save_fixture --files out/a foreign/receipt",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "submit -- save_fixture --files foreign/a out/receipt",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.path_footer_fields = 0;
+  rule.second.path_footer_fields = 0;
   rule.second.kind = SG_EFFECT_COMMAND_HELPER_FILE_TAIL_OUTSIDE_TREES;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate,
@@ -37931,6 +37953,17 @@ static void test_helper_file_tail_under_effective_workspace(void) {
                     "JOB_ROOTS=/project wrap_fixture -- worker_fixture "
                     "-- out=a out=b",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.path_footer_fields = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "JOB_ROOTS=/one:/two wrap_fixture -- worker_fixture "
+                    "-- out=/one/a receipt",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "JOB_ROOTS=/one:/two wrap_fixture -- worker_fixture "
+                    "-- out=/outside/a out=/one/receipt",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.path_footer_fields = 0;
   rule.first.path_tail_strict = true;
   rule.first.maximum_path_tail_depth = 1;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
