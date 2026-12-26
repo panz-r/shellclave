@@ -679,9 +679,13 @@ static SHELL_NONNULL(1) uint8_t
     return SG_CAPTURE_INPUT_OPENS | SG_CAPTURE_OUTPUT_OPENS;
   if (kind == SG_EFFECT_COMMAND_STDOUT_STDERR_FILES_DISTINCT)
     return SG_CAPTURE_OUTPUT_OPENS;
-  if (kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_CWD_TREE)
+  if (kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_CWD_TREE ||
+      (kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE &&
+       clause->scope_path_at_command_cwd))
     return SG_CAPTURE_INPUT_OPENS;
   if (kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_CWD_TREE ||
+      (kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE &&
+       clause->scope_path_at_command_cwd) ||
       (launch_output_mode_tree_kind(kind) && !clause->path))
     return SG_CAPTURE_OUTPUT_OPENS;
   if (kind == SG_EFFECT_COMMAND_AUX_FILE_IN_TREE &&
@@ -2533,6 +2537,7 @@ static bool valid_clause(const sg_effect_clause_t *c) {
       c->kind != SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE &&
       c->kind != SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE &&
       !auxiliary_route_binding_kind(c->kind) &&
+      !(fixed_launch_tree_kind(c->kind) && c->launch_root_union) &&
       !stdio_file_disjoint_kind(c->kind))
     return false;
   if (c->workspace_root_precedence && !env_workspace_kind(c->kind))
@@ -2698,7 +2703,8 @@ static bool valid_clause(const sg_effect_clause_t *c) {
             c->output_descriptor == 1 || c->output_descriptor == 2);
   if (fixed_launch_tree_kind(c->kind) && c->launch_root_union)
     return c->owner_policy && c->path &&
-           valid_path_root_frames(c->path, c->path_length) &&
+           valid_anchored_path_root_frames(c->path, c->path_length,
+                                           c->scope_path_at_command_cwd) &&
            (c->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE ||
             c->output_descriptor == 1 || c->output_descriptor == 2);
   if (c->kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE)
@@ -6320,6 +6326,81 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
              : FACT_UNKNOWN;
 }
 
+/* Compare only the part under the anchored CWD, without materializing
+ * a second set of absolute roots. The original open or request supplies
+ * the absolute, parent-free file identity. */
+static SHELL_NONNULL(3) fact_truth_t
+    relative_root_union_test(document_key_view_t file,
+                             sg_effect_operand_bytes_t cwd,
+                             const sg_effect_operand_bytes_t *roots,
+                             size_t count, bool outside) {
+  if (!cwd.data || file.parent || file.length == FILE_KEY_UNKNOWN)
+    return FACT_UNKNOWN;
+  bool member = false;
+  if (path_in_lexical_tree(file.path, file.length, cwd.data, cwd.length)) {
+    size_t skip = cwd.length + (cwd.length > 1u && file.length > cwd.length);
+    for (size_t j = 0; j < count; ++j) {
+      sg_effect_operand_bytes_t root = roots[j];
+      if ((root.length == 1u && root.data[0] == '.') ||
+          path_in_lexical_tree(file.path + skip, file.length - skip, root.data,
+                               root.length)) {
+        member = true;
+        break;
+      }
+    }
+  }
+  return member != outside ? FACT_YES : FACT_NO;
+}
+
+/* Two covered directories and two original open paths need not vary
+ * together. Align their lanes only with that invocation's setup proof. */
+static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
+    relative_launch_root_union(const shell_dep_graph_t *graph,
+                               const shell_dep_cmd_t *cmd,
+                               const sg_effect_clause_t *selector,
+                               uint32_t document,
+                               document_key_context_t *keys) {
+  uint16_t alternate = cmd->cwd_alternate;
+  if (!alternate && (!cmd->cwd_known || !cmd->cwd_absolute))
+    return FACT_UNKNOWN;
+  sg_effect_operand_bytes_t cwd[2], roots[EFFECT_PATH_ROOT_LIMIT];
+  unsigned lanes = 1u + !!alternate;
+  for (unsigned lane = 0; lane < lanes; ++lane) {
+    const char *path =
+        graph->cwd_buf.data + (lane ? alternate - 1u : cmd->cwd_offset);
+    size_t length = strlen(path);
+    if (!valid_path_components(path, length, true))
+      return FACT_UNKNOWN;
+    cwd[lane] = (sg_effect_operand_bytes_t){path, length};
+  }
+  size_t count =
+      read_framed_path_roots(selector->path, selector->path_length, roots);
+  effect_file_key_t scratch[2];
+  original_file_cover_t cover =
+      original_file_cover(graph, document, keys, scratch);
+  uint8_t opener = keys->setup_owners ? keys->setup_owners[document] : 0u;
+  bool correlated = alternate && opener && opener != UINT8_MAX &&
+                    &graph->nodes[opener - 1u].cmd == cmd &&
+                    original_cover_matches_launch(
+                        &cover, cmd, keys->setup_owners, document, opener - 1u);
+  unsigned grades = 0;
+  for (unsigned j = 0; j < cover.count; ++j) {
+    for (unsigned lane = 0; lane < lanes; ++lane) {
+      if (correlated &&
+          cover.cwd[j] != (lane ? alternate - 1u : cmd->cwd_offset))
+        continue;
+      fact_truth_t grade = relative_root_union_test(cover.file[j], cwd[lane],
+                                                    roots, count, false);
+      if (grade == FACT_UNKNOWN)
+        return FACT_UNKNOWN;
+      grades |= 1u << grade;
+    }
+  }
+  return grades == (1u << FACT_YES)  ? FACT_YES
+         : grades == (1u << FACT_NO) ? FACT_NO
+                                     : FACT_UNKNOWN;
+}
+
 /* A descriptor's original open and a later launch's directory need not
  * share a route. Evaluate every possible launch root against the original
  * path cover without turning scope agreement into a file identity. */
@@ -6331,6 +6412,8 @@ static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
                                document_key_context_t *keys) {
   if (!selector->scope_path_at_command_cwd)
     return retained_path_test(graph, selector, document, keys);
+  if (fixed_launch_tree_kind(selector->kind) && selector->launch_root_union)
+    return relative_launch_root_union(graph, cmd, selector, document, keys);
   effect_file_key_t scratch;
   document_key_view_t view =
       retained_document_key(graph, document, keys, &scratch);
@@ -7821,32 +7904,6 @@ static SHELL_NONNULL(2, 3, 4) bool relative_open_selector(
   absolute->path = root;
   absolute->path_length = length;
   return true;
-}
-
-/* Compare only the part under the anchored CWD, without materializing
- * a second set of absolute roots. The original open or request supplies
- * the absolute, parent-free file identity. */
-static SHELL_NONNULL(3) fact_truth_t
-    relative_root_union_test(document_key_view_t file,
-                             sg_effect_operand_bytes_t cwd,
-                             const sg_effect_operand_bytes_t *roots,
-                             size_t count, bool outside) {
-  if (!cwd.data || file.parent || file.length == FILE_KEY_UNKNOWN)
-    return FACT_UNKNOWN;
-  bool member = false;
-  if (path_in_lexical_tree(file.path, file.length, cwd.data, cwd.length)) {
-    size_t skip = cwd.length + (cwd.length > 1u && file.length > cwd.length);
-    for (size_t j = 0; j < count; ++j) {
-      sg_effect_operand_bytes_t root = roots[j];
-      if ((root.length == 1u && root.data[0] == '.') ||
-          path_in_lexical_tree(file.path + skip, file.length - skip, root.data,
-                               root.length)) {
-        member = true;
-        break;
-      }
-    }
-  }
-  return member != outside ? FACT_YES : FACT_NO;
 }
 
 /* The document owns the original open's CWD. Do not rebase a shell

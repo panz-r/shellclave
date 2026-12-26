@@ -35154,6 +35154,36 @@ static void test_surviving_launch_file_tree_union(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "inspect row </else/b", &limits, SG_EFFECT_MATCH,
                     SG_VERDICT_DENY, 60637);
+  rule.first.scope_path_at_command_cwd = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.path = "3:log,5:cache,";
+  rule.first.path_length = sizeof("3:log,5:cache,") - 1u;
+  rule.action = SG_EFFECT_REQUIRE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "cd /project/sub && inspect row <cache/a", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "cd /project/sub && inspect row </project/log/a",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.kind = SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE;
+  rule.first.output_descriptor = 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  limits.capture_input_opens = true;
+  limits.capture_output_opens = true;
+  check_with_limits(gate,
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "emit row >log/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "emit row >/project/right/log/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "exec 3>/project/right/log/a && { "
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "emit row >&3; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "cd /project/sub && emit row >cache-old/a", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(owner);
 }
