@@ -14227,6 +14227,9 @@ static SHELL_NONNULL(1) bool dep_registry_report(
 static SHELL_NONNULL(1) uint8_t
     dep_wait_return(const dep_token_list_t *tokens, uint32_t command);
 
+static SHELL_NONNULL(1) bool dep_getopts_usage_failure(
+    const dep_token_list_t *tokens, uint32_t command);
+
 static SHELL_NONNULL(1, 2, 4) uint8_t dep_static_builtin_argv_return(
     const dep_token_t *target, const dep_token_list_t *tokens, uint32_t command,
     bool *export_listing, uint32_t *umask_transfer, uint8_t *editor_transfer) {
@@ -14325,6 +14328,9 @@ static SHELL_NONNULL(1, 2, 4) uint8_t dep_static_builtin_argv_return(
     return SHELL_DEP_RETURN_EITHER;
   if (dep_token_static_equals(target, "set"))
     return dep_set_literal_return(tokens, command);
+  if (dep_token_static_equals(target, "getopts") &&
+      dep_getopts_usage_failure(tokens, command))
+    return SHELL_DEP_RETURN_FAILURE;
   if (dep_token_static_equals(target, "shift"))
     return dep_exact_builtin_return(
         dep_shift_decimal_status(tokens, command, true));
@@ -14523,6 +14529,15 @@ static SHELL_NONNULL(1) bool dep_getopts_missing_operand(
       return false;
   }
   return true;
+}
+
+/* These usage failures occur before the option scanner can update OPTIND,
+ * OPTARG or the caller's destination. Invalid destinations are handled
+ * separately: their failure does not certify absence of scanner effects. */
+static SHELL_NONNULL(1) bool dep_getopts_usage_failure(
+    const dep_token_list_t *tokens, uint32_t command) {
+  return dep_getopts_missing_operand(tokens, command) ||
+         dep_bad_short_options(tokens, command, "", false, NULL);
 }
 
 typedef struct {
@@ -38737,9 +38752,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         outcomes = DEP_STATUS_MAY_SUCCEED;
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "getopts") &&
-          (dep_getopts_missing_operand(tokens, effective_command) ||
-           dep_getopts_bad_destination(tokens, effective_command) ||
-           dep_bad_short_options(tokens, effective_command, "", false, NULL)))
+          !command_resume->builtin_return &&
+          dep_getopts_bad_destination(tokens, effective_command))
         outcomes = DEP_STATUS_MAY_FAIL;
       if (command < tokens->count &&
           dep_token_static_equals(&tokens->tokens[command], "command") &&
@@ -47817,6 +47831,7 @@ static SHELL_NONNULL(1, 2) bool dep_validation_builtin_return(
       dep_token_static_equals(&target, "history") ||
       dep_token_static_equals(&target, "hash") ||
       dep_token_static_equals(&target, "export") ||
+      dep_token_static_equals(&target, "getopts") ||
       dep_token_static_equals(&target, "shift") ||
       dep_token_static_equals(&target, "wait") ||
       dep_token_static_equals(&target, "unset") ||

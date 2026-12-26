@@ -6417,6 +6417,20 @@ static void unproved_builtin_report(const char *source) {
   CHECK(commands == 1u);
 }
 
+static void getopts_usage_routes(void) {
+  literal_builtin_route("getopts", "getopts && no_launch",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("getopts", "( builtin getopts -- a; exit )",
+                        SHELL_DEP_RETURN_FAILURE, 2, 0, false, true);
+  literal_builtin_route("getopts", "[[ -n ready ]] | command getopts -Z a dest",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("getopts", "! getopts -- a >report",
+                        SHELL_DEP_RETURN_FAILURE, 1, 1, true, false);
+  unproved_builtin_report("getopts -- a dest -a");
+  unproved_builtin_report("getopts a bad/name -a");
+  unproved_builtin_report("getopts \"$spec\" dest");
+}
+
 static void numeric_shift_routes(void) {
   literal_builtin_route("shift", "shift 0 || fallback",
                         SHELL_DEP_RETURN_SUCCESS, 1, 0, true, false);
@@ -14577,6 +14591,7 @@ int main(void) {
   component_capacity();
   occurrence_planes();
   fixed_builtin_points();
+  getopts_usage_routes();
   numeric_shift_routes();
   printed_option_routes();
   quiet_option_routes();
