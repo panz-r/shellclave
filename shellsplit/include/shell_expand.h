@@ -71,6 +71,16 @@ extern "C" {
 typedef enum {
   SHELL_EXPAND_UNRESOLVED = 0,
   SHELL_EXPAND_RESOLVED = 1,
+  /* Optional pathname evidence for an ARGUMENT with active source glob
+   * syntax. The application certifies this exact expansion at every reaching
+   * state, under the effective pathname-expansion options. MATCHES requires
+   * only nonempty NUL-free matched paths and at least one result. UNMATCHED
+   * requires one retained nonempty NUL-free fallback field and no matches.
+   * For zero fields, mixed contributions, or unproved provenance, use
+   * ordinary RESOLVED or UNRESOLVED. This never establishes file identity,
+   * containment, or safety of the matched paths. */
+  SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES = 2,
+  SHELL_EXPAND_RESOLVED_PATHNAME_UNMATCHED = 3,
   SHELL_EXPAND_FAILED = -1,
 } shell_expand_status_t;
 

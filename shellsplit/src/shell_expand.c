@@ -101,6 +101,8 @@ static SHELL_NONNULL(1) bool shell_expand_validate(
   shell_netstring_status_t status;
   while ((status = shell_netstring_iter_next(&iter, &view)) ==
          SHELL_NETSTRING_OK) {
+    if (value->pathname_evidence && !view.payload_length)
+      return false;
     if (path && !measure_display &&
         memchr(view.payload, 0, view.payload_length))
       return false;
@@ -210,8 +212,18 @@ shell_expand_resolve(const shell_dep_expand_request_t *request, void *context) {
     entry->value.length = 0;
     return &entry->value;
   }
-  if (status != SHELL_EXPAND_RESOLVED)
+  if (status == SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES ||
+      status == SHELL_EXPAND_RESOLVED_PATHNAME_UNMATCHED) {
+    if (request->purpose != SHELL_EXPAND_WORD_ARGUMENT ||
+        !shell_source_word_has_glob(request->word, request->word_length))
+      goto rejected;
+    entry->value.pathname_evidence =
+        status == SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES
+            ? SHELL_WORD_PATHNAME_MATCHED
+            : SHELL_WORD_PATHNAME_UNMATCHED;
+  } else if (status != SHELL_EXPAND_RESOLVED) {
     goto rejected;
+  }
   /* Bound aggregate external input before inspecting the callback's bytes. */
   size_t limit =
       cache->length >= SIZE_MAX / 64 ? SIZE_MAX : (cache->length + 1) * 64;
@@ -226,10 +238,15 @@ shell_expand_resolve(const shell_dep_expand_request_t *request, void *context) {
     goto refused;
   }
   if (!shell_expand_validate(&entry->value,
-                             request->purpose != SHELL_EXPAND_WORD_ARGUMENT,
-                             cache->measure_display)) {
+                             request->purpose != SHELL_EXPAND_WORD_ARGUMENT ||
+                                 entry->value.pathname_evidence,
+                             cache->measure_display))
     goto rejected;
-  }
+  if (entry->value.pathname_evidence &&
+      (!entry->value.count ||
+       (entry->value.pathname_evidence == SHELL_WORD_PATHNAME_UNMATCHED &&
+        entry->value.count != 1)))
+    goto rejected;
   if (shell_expand_purpose_is_scalar(request->purpose) &&
       entry->value.count != 1) {
     goto rejected;

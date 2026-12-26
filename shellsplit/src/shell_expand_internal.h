@@ -47,6 +47,12 @@ typedef struct {
   bool eligible;
 } shell_dep_expand_request_t;
 
+enum {
+  SHELL_WORD_PATHNAME_UNCLASSIFIED,
+  SHELL_WORD_PATHNAME_MATCHED,
+  SHELL_WORD_PATHNAME_UNMATCHED,
+};
+
 typedef struct {
   const char *netargv;
   size_t length, count, display_length;
@@ -62,6 +68,8 @@ typedef struct {
   /* Owned scalar snapshot with reserved, not yet published argv framing.
    * The payload is immutable; only the unused frame bytes may be written. */
   bool loop_frame_reserved : 1;
+  /* A certificate from the resolver of this exact word occurrence. */
+  unsigned char pathname_evidence : 2;
   /* Exact composition fragment bits; not a property of the payload.
    * Raw payload aliases must not copy this occurrence-local certificate. */
   uint16_t retained_fragments;

@@ -23126,6 +23126,7 @@ typedef struct {
   bool unresolved;
   bool use_later;
   const char *later_fields;
+  shell_expand_status_t pathname_evidence;
 } glob_fields_fixture_t;
 
 static shell_expand_status_t
@@ -23143,7 +23144,8 @@ resolve_fixture_glob(const shell_expand_word_request_t *request,
   *argv = fixture->use_later && request->owner_offset ? fixture->later_fields
                                                       : fixture->fields;
   *len = *argv ? strlen(*argv) : 0;
-  return SHELL_EXPAND_RESOLVED;
+  return fixture->pathname_evidence ? fixture->pathname_evidence
+                                    : SHELL_EXPAND_RESOLVED;
 }
 
 static void check_source_fields(sg_gate_t *gate, const char *source,
@@ -33232,6 +33234,16 @@ static void test_glob_fields_bound_to_declared_data_tail(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_source_fields(gate, "catalog_fixture -xL -- -- ./*.fixture ./*.fixture",
                       buffer, size, SG_EFFECT_NO_MATCH, 0);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+  CHECK(sg_gate_evaluate(gate, closed, strlen(closed), buffer, size, &result) ==
+        SG_ERR_EXPAND);
+  fields.fields = "0:,";
+  CHECK(sg_gate_evaluate(gate, closed, strlen(closed), buffer, size, &result) ==
+        SG_ERR_EXPAND);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_UNMATCHED;
+  fields.fields = "11:./a.fixture,11:./b.fixture,";
+  CHECK(sg_gate_evaluate(gate, closed, strlen(closed), buffer, size, &result) ==
+        SG_ERR_EXPAND);
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(shape);
