@@ -142,6 +142,33 @@ static shell_dep_error_t expand_resource_error(void) {
   return shell_source_structural_exhausted() ? SHELL_DEP_ETRUNC : SHELL_DEP_OK;
 }
 
+/* Quoted fragments may be joined with inert literal bytes without
+ * introducing a pathname pattern. Do not look through an unquoted
+ * expansion, brace, tilde or metacharacter. The shared quote walker
+ * owns substitutions and escapes inside each protected fragment. */
+static SHELL_NONNULL(1) bool expand_pathname_quotes_cover_word(const char *word,
+                                                               size_t length) {
+  bool protected = false;
+  size_t position = 0;
+  while (position < length) {
+    unsigned char byte = (unsigned char)word[position];
+    if (byte == '\"' || byte == '\'') {
+      size_t after;
+      if (!shell_source_skip_complete_quoted_text(word, length, position,
+                                                  (char)byte, &after))
+        return false;
+      protected |= byte == '\"';
+      position = after;
+    } else {
+      if (!(shell_ascii_alnum(byte) || (byte && strchr("_./:-+@%", byte))) ||
+          !shell_source_work_charge(1))
+        return false;
+      ++position;
+    }
+  }
+  return protected;
+}
+
 /* request supplies unchanged parser spans within context's original source.
  * context is the initialized evaluation cache; both are required storage. */
 const shell_dep_word_value_t *
@@ -312,17 +339,12 @@ shell_expand_resolve(const shell_dep_expand_request_t *request, void *context) {
       goto rejected;
     }
   }
-  /* The callback provides bytes, not quote provenance. Certify the
-   * enclosing quote only when it consumes the entire source word; a
-   * following unquoted expansion could still introduce a pathname pattern. */
+  /* The callback provides bytes, not quote provenance. Quote protection
+   * belongs to this original source occurrence, not to the result bytes. */
   if (status == SHELL_EXPAND_RESOLVED &&
-      request->purpose == SHELL_EXPAND_WORD_ARGUMENT &&
-      request->word_length > 1u && request->word[0] == '"') {
-    size_t after;
+      request->purpose == SHELL_EXPAND_WORD_ARGUMENT) {
     entry->value.pathname_quote_protected =
-        shell_source_skip_complete_quoted_text(
-            request->word, request->word_length, 0, '"', &after) &&
-        after == request->word_length;
+        expand_pathname_quotes_cover_word(request->word, request->word_length);
     resource = expand_resource_error();
     if (resource != SHELL_DEP_OK) {
       cache->error = resource;

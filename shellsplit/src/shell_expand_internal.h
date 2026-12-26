@@ -70,8 +70,9 @@ typedef struct {
   /* Owned scalar snapshot with reserved, not yet published argv framing.
    * The payload is immutable; only the unused frame bytes may be written. */
   bool loop_frame_reserved : 1;
-  /* The source word is wholly double quoted in argument position. Its
-   * resolved fields cannot be results of outer pathname expansion. */
+  /* All source expansion fragments are protected by quotes, and the
+   * remaining source bytes are inert in argument position. Its resolved
+   * fields cannot be results of outer pathname expansion. */
   bool pathname_quote_protected : 1;
   /* A certificate from the resolver of this exact word occurrence. */
   unsigned char pathname_evidence : 3;

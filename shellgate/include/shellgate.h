@@ -2105,7 +2105,7 @@ typedef struct {
   uint16_t inherited_output_destinations;
   /* For source-word field bounds, count only fields certified as actual
    * pathname matches. Unknown expansion provenance contributes a range;
-   * static or wholly double-quoted source words, confirmed erasure, and
+   * static or quote-protected source words, confirmed erasure, and
    * all-unmatched fallback contribute zero. Use instead of a
    * literal_fallback list. This does not certify the matched paths. */
   bool count_only_pathname_matches;

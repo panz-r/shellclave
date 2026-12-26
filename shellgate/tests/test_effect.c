@@ -40084,7 +40084,8 @@ static void test_glob_evidence_from_unquoted_parameter(void) {
   /* The same callback bytes can be literal in one occurrence and of
    * unknown provenance in another. A quoted prefix alone is not proof. */
   model.source_spelling = (sg_effect_operand_bytes_t)OPERAND_TEXT(
-      "10:\"$PATTERN\",8:$PATTERN,16:\"prefix\"$PATTERN,");
+      "10:\"$PATTERN\",8:$PATTERN,16:\"prefix\"$PATTERN,17:\"$PATTERN\".suffix,"
+      "18:pre\"$PATTERN\"'end',");
   rule.first.kind = SG_EFFECT_COMMAND_SOURCE_TAIL_FIELDS;
   rule.first.source_require_pathname_evidence = false;
   rule.first.count_only_pathname_matches = true;
@@ -40100,6 +40101,14 @@ static void test_glob_evidence_from_unquoted_parameter(void) {
   fields.fields = "17:prefix./*.fixture,";
   check_source_fields(gate, "collect_fixture -- \"prefix\"$PATTERN", buffer,
                       bytes, SG_EFFECT_UNKNOWN, rule.id);
+  fields.spelling = "\"$PATTERN\".suffix";
+  fields.fields = "18:./*.fixture.suffix,";
+  check_source_fields(gate, "collect_fixture -- \"$PATTERN\".suffix", buffer,
+                      bytes, SG_EFFECT_NO_MATCH, 0);
+  fields.spelling = "pre\"$PATTERN\"'end'";
+  fields.fields = "17:pre./*.fixtureend,";
+  check_source_fields(gate, "collect_fixture -- pre\"$PATTERN\"'end'", buffer,
+                      bytes, SG_EFFECT_NO_MATCH, 0);
   rule.first.kind = SG_EFFECT_COMMAND_SOURCE_TAIL_NO_GLOB_FALLBACK;
   rule.first.count_only_pathname_matches = false;
   rule.first.source_require_pathname_evidence = true;
