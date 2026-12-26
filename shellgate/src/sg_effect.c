@@ -19766,10 +19766,8 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t
                              uint32_t *visits, sg_effect_result_t *best,
                              int *rank) {
   const sg_effect_clause_t *clause = &step->rule.first;
-  unsigned wanted = clause->editor_option_required;
-  unsigned opposite =
-      ((wanted & SHELL_EDITOR_OPTION_ALL) << SHELL_EDITOR_DISABLE_SHIFT) |
-      (wanted >> SHELL_EDITOR_DISABLE_SHIFT);
+  unsigned passing =
+      shell_editor_matching_configurations(clause->editor_option_required);
   bool proof_only = step->rule.action == SG_EFFECT_DENY_IF;
   uint32_t next = 0;
   for (;;) {
@@ -19788,10 +19786,10 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t
      * empty cover excludes this launch; an unavailable CFG does not. */
     if (state && !cover)
       continue;
-    fact_truth_t met = !cover                       ? FACT_UNKNOWN
-                       : (cover & wanted) != wanted ? FACT_NO
-                       : (cover & opposite)         ? FACT_UNKNOWN
-                                                    : FACT_YES;
+    fact_truth_t met = !state               ? FACT_UNKNOWN
+                       : !(cover & passing) ? FACT_NO
+                       : cover & ~passing   ? FACT_UNKNOWN
+                                            : FACT_YES;
     if (met == FACT_YES || (proof_only && met != FACT_NO))
       continue;
     sg_error_t error = SG_OK;

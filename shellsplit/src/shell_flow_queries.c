@@ -1814,11 +1814,6 @@ static inline SHELL_NONNULL(1) void flow_scope_requeue(
     flow_scheduled_queue(work, at + SHELL_FLOW_SCOPE_FAILURE_OFFSET);
 }
 
-enum {
-  FLOW_EDITOR_UNKNOWN = SHELL_EDITOR_OPTION_ALL |
-                        (SHELL_EDITOR_OPTION_ALL << SHELL_EDITOR_DISABLE_SHIFT),
-};
-
 static SHELL_NONNULL(1, 2) uint8_t
     flow_editor_after(const shell_dep_graph_t *dep,
                       const shell_flow_point_t *point, uint8_t before) {
@@ -1830,19 +1825,24 @@ static SHELL_NONNULL(1, 2) uint8_t
   if (cmd->status_pipeline)
     return before;
   if (point->kind == SHELL_FLOW_INVOKE)
-    return cmd->status_builtin_return ? before : FLOW_EDITOR_UNKNOWN;
+    return cmd->status_builtin_return ? before : SHELL_EDITOR_CONFIG_ALL;
   unsigned editor = cmd->status_editor_options;
   unsigned query = editor >> SHELL_EDITOR_QUERY_SHIFT;
   if (query) {
-    unsigned off = query << SHELL_EDITOR_DISABLE_SHIFT;
-    bool success = point->kind == SHELL_FLOW_RETURN_SUCCESS;
-    return before & (success ? query : off) ? before & ~(success ? off : query)
-                                            : 0;
+    unsigned passing = shell_editor_matching_configurations(query);
+    return before &
+           (point->kind == SHELL_FLOW_RETURN_SUCCESS ? passing : ~passing);
   }
-  unsigned changed = (editor | (editor >> SHELL_EDITOR_DISABLE_SHIFT)) &
-                     SHELL_EDITOR_OPTION_ALL;
-  unsigned lanes = changed | (changed << SHELL_EDITOR_DISABLE_SHIFT);
-  return (before & ~lanes) | editor;
+  if (!editor)
+    return before;
+  unsigned on = editor & SHELL_EDITOR_OPTION_ALL;
+  unsigned off = editor >> SHELL_EDITOR_DISABLE_SHIFT;
+  unsigned after = 0;
+  for (unsigned pending = before; pending; pending &= pending - 1u) {
+    unsigned config = shell_ctz32(pending);
+    after |= 1u << ((config | on) & ~off);
+  }
+  return after;
 }
 
 static SHELL_NONNULL(1, 2,
@@ -1875,7 +1875,7 @@ void shell_flow_editor_state_index_build(
     const shell_flow_schedule_t *schedule,
     shell_flow_editor_state_index_t *out) {
   uint8_t incoming[SHELL_FLOW_MAX_POINTS] = {0};
-  incoming[SHELL_FLOW_ENTRY_ID] = FLOW_EDITOR_UNKNOWN;
+  incoming[SHELL_FLOW_ENTRY_ID] = SHELL_EDITOR_CONFIG_ALL;
   if (schedule && schedule->acyclic) {
     const shell_flow_order_t *order = &schedule->order;
     for (uint16_t i = 0; i < order->count; ++i)

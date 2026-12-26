@@ -20,6 +20,19 @@ enum {
       SHELL_EDITOR_OPTION_ALL |
       (SHELL_EDITOR_OPTION_ALL << SHELL_EDITOR_DISABLE_SHIFT),
   SHELL_EDITOR_QUERY_SHIFT = 4,
+  SHELL_EDITOR_CONFIG_ALL = (1u << (SHELL_EDITOR_OPTION_ALL + 1u)) - 1u,
 };
+
+/* A configuration index is its exact enable mask. Return the bitset of
+ * configurations satisfying the requested enable/disable lanes. */
+static inline unsigned shell_editor_matching_configurations(unsigned request) {
+  unsigned on = request & SHELL_EDITOR_OPTION_ALL;
+  unsigned off = request >> SHELL_EDITOR_DISABLE_SHIFT;
+  unsigned configurations = 0;
+  for (unsigned config = 0; config <= SHELL_EDITOR_OPTION_ALL; ++config)
+    if ((config & on) == on && !(config & off))
+      configurations |= 1u << config;
+  return configurations;
+}
 
 #endif

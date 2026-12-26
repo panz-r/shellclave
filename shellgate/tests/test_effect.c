@@ -10494,6 +10494,16 @@ static void test_editor_option_state_at_selected_launch(void) {
   check(gate,
         "shopt -u histverify; shopt -s histverify | [[ x == x ]]; publish",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.editor_option_required = SHELL_EDITOR_OPTION_ALL;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "if probe; then shopt -s histverify; shopt -u histreedit; else "
+        "shopt -u histverify; shopt -s histreedit; fi; publish",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "if probe; then shopt -s histverify histreedit; else "
+        "shopt -u histverify histreedit; fi; publish",
+        SG_EFFECT_NO_MATCH, 0, 0);
   rule.first.editor_option_required |= SHELL_EDITOR_HISTORY_VERIFY
                                        << SHELL_EDITOR_DISABLE_SHIFT;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);

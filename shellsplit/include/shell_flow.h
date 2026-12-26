@@ -945,9 +945,9 @@ void shell_flow_umask_index_build(const shell_dep_graph_t *dep,
     SHELL_NONNULL(1, 2, 3, 5);
 
 typedef struct {
-  /* Possibility mask in the SHELL_EDITOR_* lanes. Both bits for a given
-   * option mean either value is possible. Zero excludes the invocation
-   * in this projection. Only structurally reached owners are written. */
+  /* Bitset of exact option configurations: bit n denotes enable mask n.
+   * Zero excludes the invocation in this projection. Only structurally
+   * reached owners are written. */
   uint8_t launch[SHELL_DEP_MAX_NODES];
 } shell_flow_editor_state_index_t;
 

@@ -6292,9 +6292,11 @@ static void editor_write_phases_are_separate_from_setup(void) {
 
 static void editor_option_flow_joins_and_restores(void) {
   enum {
-    ON = SHELL_EDITOR_HISTORY_VERIFY,
-    OFF = ON << SHELL_EDITOR_DISABLE_SHIFT,
-    BOTH = ON | OFF,
+    ON = (1u << SHELL_EDITOR_HISTORY_VERIFY) | (1u << SHELL_EDITOR_OPTION_ALL),
+    OFF = (1u << 0) | (1u << SHELL_EDITOR_HISTORY_REEDIT),
+    BOTH = SHELL_EDITOR_CONFIG_ALL,
+    EXCLUSIVE = (1u << SHELL_EDITOR_HISTORY_VERIFY) |
+                (1u << SHELL_EDITOR_HISTORY_REEDIT),
   };
   static const struct {
     const char *source;
@@ -6311,6 +6313,9 @@ static void editor_option_flow_joins_and_restores(void) {
        "after",
        0, BOTH},
       {"shopt -s histverify; outside; : after", 0, BOTH},
+      {"if probe; then shopt -s histverify; shopt -u histreedit; else "
+       "shopt -u histverify; shopt -s histreedit; fi; : after",
+       0, EXCLUSIVE},
   };
   static shell_dep_graph_t dep;
   for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
@@ -6339,9 +6344,9 @@ static void editor_option_flow_joins_and_restores(void) {
           cmd->tokens[0][0] != ':' || cmd->token_lens[1] != 5)
         continue;
       if (!memcmp(cmd->tokens[1], "after", 5))
-        outer = cold.launch[owner] & BOTH;
+        outer = cold.launch[owner];
       else if (!memcmp(cmd->tokens[1], "inner", 5))
-        inner = cold.launch[owner] & BOTH;
+        inner = cold.launch[owner];
     }
     CHECK(outer == cases[i].outer && inner == cases[i].inner);
   }
