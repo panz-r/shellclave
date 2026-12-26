@@ -27623,6 +27623,30 @@ static void test_background_roles_with_surviving_file_bindings(void) {
   check_with_limits(gate,
                     "write_fixture 2>work/../maybe & read_fixture <work/a &",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60242);
+  check_with_limits(gate,
+                    "if probe; then exec 2>work/a || exit 1; "
+                    "else exec 2>&- || exit 1; fi; "
+                    "write_fixture 1>&- & read_fixture <work/b &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then exec 2>work/a || exit 1; "
+                    "else exec 2>&- || exit 1; fi; "
+                    "write_fixture 1>&- & read_fixture <work/a &",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "if probe; then exec 2>work/a || exit 1; fi; "
+                    "write_fixture 1>&- & read_fixture <work/b &",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "if probe; then exec <work/a || exit 1; "
+                    "else exec 0<&- || exit 1; fi; "
+                    "read_fixture 0<&0 & write_fixture 2>work/b &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then exec <work/a || exit 1; "
+                    "else exec 0<&- || exit 1; fi; "
+                    "read_fixture 0<&0 & write_fixture 2>work/a &",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   rule.action = SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_WRITES;
   rule.first =
       (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND, .owner_policy = writer};

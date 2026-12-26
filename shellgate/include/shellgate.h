@@ -2744,7 +2744,9 @@ typedef enum {
    * a final output-file binding; reads can use a final stdin-file binding.
    * In those forms the binding's lexical scope applies and surviving
    * file capture is needed on retained graphs. Finite file binding sets
-   * prove independence only when no in-scope candidate collides.
+   * prove independence only when no in-scope candidate collides. Known
+   * local nonfile alternatives do not contribute a lexical path; inherited
+   * or unresolved bindings are not such exclusions.
    * A possible overlap need not occur. A supported standalone
    * asynchronous launch may also select an auxiliary binding, with explicit
    * read or write modes appropriate to the declared role. Mixed selectors work

@@ -17293,6 +17293,32 @@ static SHELL_NONNULL(1, 2, 4, 5, 7, 8, 9, 10) fact_truth_t
   return selected;
 }
 
+/* A known local nonfile route contributes no lexical key. Inherited
+ * and opaque bindings are different: they may conceal an overlap. */
+static SHELL_NONNULL(1, 2) uint16_t
+    background_optional_binding_documents(const shell_dep_cmd_t *cmd,
+                                          const sg_effect_clause_t *selector,
+                                          bool read) {
+  if (read && launch_input_binding_kind(selector->kind)) {
+    uint8_t routes = cmd->launch_stdin_routes;
+    return (routes & ~SHELL_DEP_LAUNCH_STDIN_FILE) &&
+                   !(routes & (SHELL_DEP_LAUNCH_STDIN_INHERITED |
+                               SHELL_DEP_LAUNCH_STDIN_UNKNOWN))
+               ? cmd->launch_stdin_alternatives
+               : 0;
+  }
+  if (!read && launch_output_binding_kind(selector->kind)) {
+    unsigned lane = selector->output_descriptor - 1u;
+    uint8_t routes = cmd->launch_output_modes[lane];
+    return (routes & ~SHELL_DEP_LAUNCH_WRITE_FILE) &&
+                   !(routes & (SHELL_DEP_LAUNCH_WRITE_INHERITED |
+                               SHELL_DEP_LAUNCH_WRITE_UNKNOWN))
+               ? cmd->launch_output_alternatives[lane]
+               : 0;
+  }
+  return 0;
+}
+
 /* Projection is identical for the two declared roles. Only the writer
  * inserts keys; the reader consults the writer arena without growing it. */
 static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 9, 10) fact_truth_t
@@ -17315,6 +17341,12 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 9, 10) fact_truth_t
   if (choices != UINT16_MAX && choices >> 8)
     return background_binding_choices(graph, selector, owner, subjects, visits,
                                       paths, memo, choices, read, unresolved,
+                                      error);
+  uint16_t optional =
+      background_optional_binding_documents(&node->cmd, selector, read);
+  if (optional && optional != UINT16_MAX)
+    return background_binding_choices(graph, selector, owner, subjects, visits,
+                                      paths, memo, optional, read, unresolved,
                                       error);
   if (route_binding_kind(selector->kind)) {
     effect_file_key_t scratch;
