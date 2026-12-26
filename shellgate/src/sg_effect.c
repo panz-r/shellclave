@@ -5549,23 +5549,6 @@ static SHELL_NONNULL(1, 2) sg_effect_operand_bytes_t
   return (sg_effect_operand_bytes_t){path, strlen(path)};
 }
 
-/* A finite set covers alternatives, not multiple writes on one route.
- * Compare every member to the selector and keep split verdicts unknown. */
-static SHELL_NONNULL(1, 2, 4) fact_truth_t
-    retained_path_alternatives(const shell_dep_graph_t *graph,
-                               const sg_effect_clause_t *clause, uint16_t pair,
-                               document_key_context_t *keys) {
-  if (!pair || pair == UINT16_MAX)
-    return FACT_UNKNOWN;
-  fact_truth_t first =
-      retained_path_test(graph, clause, (uint8_t)pair - 1u, keys);
-  uint8_t second = (uint8_t)(pair >> 8);
-  if (!second || first == FACT_UNKNOWN)
-    return first;
-  fact_truth_t other = retained_path_test(graph, clause, second - 1u, keys);
-  return first == other ? first : FACT_UNKNOWN;
-}
-
 /* Project the invocation's proved lexical CWD into a fixed-tree
  * selector. Do not resolve runtime aliases or rebase a retained open. */
 static SHELL_NONNULL(1, 2,
@@ -5643,6 +5626,27 @@ static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
   return first;
 }
 
+/* A finite set covers alternatives, not multiple writes on one route.
+ * Compare every member to each authorized root. Agreement on scope is not
+ * equality of the surviving bindings or of the launching directories. */
+static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
+    retained_launch_path_alternatives(const shell_dep_graph_t *graph,
+                                      const shell_dep_cmd_t *cmd,
+                                      const sg_effect_clause_t *clause,
+                                      uint16_t pair,
+                                      document_key_context_t *keys) {
+  if (!pair || pair == UINT16_MAX)
+    return FACT_UNKNOWN;
+  fact_truth_t first =
+      retained_launch_path_scope(graph, cmd, clause, (uint8_t)pair - 1u, keys);
+  uint8_t second = (uint8_t)(pair >> 8);
+  if (!second || first == FACT_UNKNOWN)
+    return first;
+  fact_truth_t other =
+      retained_launch_path_scope(graph, cmd, clause, second - 1u, keys);
+  return first == other ? first : FACT_UNKNOWN;
+}
+
 /* A selected auxiliary role exposes one document, not a byte use or
  * an inherited descriptor outside the graph's tracking contract. */
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t
@@ -5687,12 +5691,14 @@ static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
   unsigned fd = input ? 0u : clause->output_descriptor - 1u;
   bool cwd_root = launch_cwd_file_kind(clause->kind) ||
                   (launch_output_mode_tree_kind(clause->kind) && !clause->path);
-  sg_effect_clause_t lexical;
-  if (cwd_root) {
-    if (!launch_cwd_tree(graph, cmd, &lexical))
-      return FACT_UNKNOWN;
+  sg_effect_clause_t lexical = {
+      .kind = SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE,
+      .scope_path_at_command_cwd = true,
+      .path = ".",
+      .path_length = 1u,
+  };
+  if (cwd_root)
     clause = &lexical;
-  }
   uint16_t docs =
       input ? launch_binding_documents(common_launch_input_document(cmd),
                                        cmd->launch_stdin_alternatives)
@@ -5700,7 +5706,7 @@ static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
                                        cmd->launch_output_alternatives[fd]);
   if (!docs)
     return allow_nonfile ? FACT_YES : FACT_NO;
-  return retained_path_alternatives(graph, clause, docs, keys);
+  return retained_launch_path_alternatives(graph, cmd, clause, docs, keys);
 }
 
 static unsigned route_class_grades(uint8_t present, uint8_t allowed) {
