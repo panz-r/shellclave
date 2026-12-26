@@ -797,7 +797,8 @@ static SHELL_NONNULL(1) uint8_t
     return SG_CAPTURE_OUTPUT_OPENS;
   if (!pathname_budget_kind(clause->kind) &&
       !(pipeline_open_stage_kind(clause->kind) &&
-        (clause->path || clause->path_open_modes)))
+        (clause->path || clause->path_open_modes ||
+         clause->pipeline_open_descriptor_plus_one)))
     return 0;
   uint16_t modes =
       clause->path_open_modes ? clause->path_open_modes : OPEN_BUDGET_MODES;
@@ -2303,7 +2304,10 @@ static bool valid_clause(const sg_effect_clause_t *c) {
   if (pipeline_open_stage_kind(c->kind)) {
     sg_effect_path_match_t mode = scope_path_match(c);
     bool redirect_only = c->kind == SG_EFFECT_PIPE_REDIRECT_STAGE;
-    return (redirect_only ? !c->owner_policy : c->path || c->path_open_modes) &&
+    return (redirect_only ? !c->owner_policy
+                          : c->path || c->path_open_modes ||
+                                c->pipeline_open_descriptor_plus_one) &&
+           c->pipeline_open_descriptor_plus_one <= SHELL_DEP_FD_MAX + 1u &&
            !c->peer_policy && !c->operand_model && !c->cpu_soft_equals_hard &&
            !c->resource_hard_limit &&
            !(c->path_open_modes & ~OPEN_BUDGET_MODES) &&
@@ -4017,6 +4021,8 @@ static SHELL_NONNULL(1, 2) bool same_pipeline_selector(
   return a->kind == b->kind && a->owner_policy == b->owner_policy &&
          (!pipeline_open_stage_kind(a->kind) ||
           (a->path_open_modes == b->path_open_modes &&
+           a->pipeline_open_descriptor_plus_one ==
+               b->pipeline_open_descriptor_plus_one &&
            scope_path_match(a) == scope_path_match(b) &&
            a->setup_path_at_open_cwd == b->setup_path_at_open_cwd &&
            a->path_length == b->path_length &&
@@ -19681,6 +19687,15 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) sg_error_t
         continue;
       fact_truth_t grade = original_open_mode_grade(
           graph->nodes[doc].doc.path_open_mode, clause->path_open_modes);
+      if (clause->pipeline_open_descriptor_plus_one) {
+        uint32_t fd = input ? edge->target_fd : edge->source_fd;
+        fact_truth_t descriptor =
+            fd > SHELL_DEP_FD_MAX ? FACT_UNKNOWN
+            : fd + 1u == clause->pipeline_open_descriptor_plus_one ? FACT_YES
+                                                                   : FACT_NO;
+        if (descriptor < grade)
+          grade = descriptor;
+      }
       if (grade == FACT_NO)
         continue;
       fact_truth_t path = cached_open_document(graph, opens, clause, doc, NULL);

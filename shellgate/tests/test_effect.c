@@ -37446,6 +37446,52 @@ static void test_pipeline_policy_admits_owner_and_captured_open_together(void) {
   st_policy_free(commands);
 }
 
+static void test_pipeline_stage_scope_uses_original_open_descriptor(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  CHECK(sg_gate_set_reject_mask(
+            gate, SG_REJECT_MASK_DEFAULT &
+                      ~(SHELL_FEAT_CONDITIONALS | SHELL_FEAT_ARITH)) == SG_OK);
+  sg_effect_rule_t rule = {
+      .id = 61236,
+      .action = SG_EFFECT_REQUIRE_PIPE_MEMBER_FAILURE_STATUS,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_PIPE_ARITHMETIC_BODY},
+      .second = {.kind = SG_EFFECT_PIPE_REDIRECT_STAGE,
+                 .path = "/project/receipt",
+                 .path_length = sizeof("/project/receipt") - 1u,
+                 .path_open_modes = 1u << SHELL_DEP_PATH_OPEN_TRUNCATE,
+                 .pipeline_open_descriptor_plus_one = 4},
+      .pipeline_peer_phases = SG_EFFECT_PIPE_PEER_REDIRECT_SUCCESS,
+      .pipeline_pair_outcomes = SHELL_STATUS_SUCCESS,
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_output_opens = true;
+  limits.capture_input_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char original[] = "(( 0 )) | 3>receipt 3>replacement";
+  check_with_limits(gate, original, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    rule.id);
+  check_with_limits(gate, "(( 0 )) | 2>receipt 3>replacement", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t cohort[2] = {rule, rule};
+  cohort[0].id = rule.id - 1u;
+  cohort[0].second.pipeline_open_descriptor_plus_one = 3;
+  CHECK(sg_gate_set_effect_rules(gate, cohort, 2) == SG_OK);
+  check_with_limits(gate, original, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    rule.id);
+  rule.second.path_open_modes = 1u << SHELL_DEP_PATH_OPEN_READ;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "(( 0 )) | 3<receipt", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "(( 0 )) | 4<receipt", &limits, SG_EFFECT_NO_MATCH, 0,
+                    0);
+  rule.second.pipeline_open_descriptor_plus_one = SHELL_DEP_FD_NONE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+}
+
 static void test_pipeline_member_compiled_cohorts(void) {
   st_policy_t *commands;
   sg_gate_t *gate = pipeline_failure_gate(&commands);
@@ -39468,6 +39514,7 @@ int main(void) {
   test_pipeline_member_requires_peer_witness();
   test_redirect_stage_conditions_pipeline_normal_result();
   test_pipeline_policy_admits_owner_and_captured_open_together();
+  test_pipeline_stage_scope_uses_original_open_descriptor();
   test_pipeline_member_compiled_cohorts();
   test_passive_pipeline_body_policy();
   test_passive_body_normal_completion();

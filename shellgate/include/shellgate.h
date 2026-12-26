@@ -1956,8 +1956,14 @@ typedef struct {
    * Zero is unbounded, a root itself has depth zero, and an immediate
    * child has depth one. This does not constrain on-disk traversal. */
   uint16_t maximum_path_tail_depth;
-  /* Receiving fd (3 through SHELL_DEP_FD_MAX) for PIPE_OUTPUT_TO_AUXILIARY. */
-  uint32_t pipe_receiver_descriptor;
+  union {
+    /* Receiving fd (3 through SHELL_DEP_FD_MAX) for PIPE_OUTPUT_TO_AUXILIARY.
+     */
+    uint32_t pipe_receiver_descriptor;
+    /* Pipeline original-open scope: numeric open descriptor plus one
+     * (zero is unrestricted). Later descriptor copies do not change it. */
+    uint32_t pipeline_open_descriptor_plus_one;
+  };
   /* Absolute lexical identity without terminating NUL. Optional for file
    * effects and required for the CWD and FD predicates.
    * Neither comparison nor normalization consults the filesystem.
