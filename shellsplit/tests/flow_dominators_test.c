@@ -11375,11 +11375,14 @@ static void redirect_only_setup(void) {
     CHECK(shell_flow_graph_build(&graph, &flow));
     shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
     shell_flow_command_index_build(&flow, &reached, &phases);
-    CHECK(flow.point_count == 4 && phases.setup_count == 1);
+    CHECK(flow.point_count == 5 && phases.setup_count == 1);
     CHECK(phases.invocation_count == 0 && phases.success_count == 0);
     const shell_flow_point_t *at = &flow.points[phases.setup[0]];
     CHECK(at->kind == SHELL_FLOW_FILE_SETUP && at->successor_count == 2);
-    CHECK(at->successor[0] ==
+    const shell_flow_point_t *completed = &flow.points[at->successor[0]];
+    CHECK(completed->kind == SHELL_FLOW_SETUP_COMPLETE &&
+          completed->owner == at->owner && completed->successor_count == 1u);
+    CHECK(completed->successor[0] ==
           (t == 1 ? SHELL_FLOW_EXIT_FAILURE_ID : SHELL_FLOW_EXIT_SUCCESS_ID));
     CHECK(at->successor[1] ==
           (t == 1 ? SHELL_FLOW_EXIT_SUCCESS_ID : SHELL_FLOW_EXIT_FAILURE_ID));

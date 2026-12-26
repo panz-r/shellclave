@@ -362,8 +362,9 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
       if (recipe.kind == CONTROL_REDIRECT_ONLY) {
         /* Bash gives a redirect-only simple command the setup status.
          * Unlike a predicate's setup, it is inverted by a leading !. */
-        control_link(out, stage, success);
+        control_link(out, stage, stage + 1u);
         control_link(out, stage, failure);
+        control_link(out, stage + 1u, success);
         continue;
       }
       if (recipe.kind == CONTROL_PIPELINE) {
@@ -670,8 +671,11 @@ bool shell_flow_program_emit(const control_shape_t *shape,
     if (setup && recipe.kind < CONTROL_LIST && recipe.kind != CONTROL_PIPELINE)
       out->points[used++] = (shell_flow_point_t){.owner = (uint8_t)i,
                                                  .kind = SHELL_FLOW_FILE_SETUP};
-    if (recipe.kind == CONTROL_REDIRECT_ONLY)
+    if (recipe.kind == CONTROL_REDIRECT_ONLY) {
+      out->points[used++] = (shell_flow_point_t){
+          .owner = (uint8_t)i, .kind = SHELL_FLOW_SETUP_COMPLETE};
       continue;
+    }
     if (recipe.kind == CONTROL_PIPELINE) {
       used = control_pipeline_points(out, used, recipe, (uint8_t)i,
                                      shape->pipeline_phase_owner[i]);
