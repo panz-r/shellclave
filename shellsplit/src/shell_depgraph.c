@@ -15138,6 +15138,18 @@ static SHELL_NONNULL(1) uint8_t
   return outcomes;
 }
 
+/* The launch's parsed exit result is shared by the help return, setup,
+ * and termination lanes. Help stops parsing options immediately, but
+ * its return certificate still requires the remaining argv to be literal. */
+static SHELL_NONNULL(1) uint8_t
+    dep_literal_exit_return(const dep_token_list_t *tokens, uint32_t command,
+                            uint8_t outcomes) {
+  return outcomes == DEP_STATUS_MAY_FAIL &&
+                 dep_static_argv_tail(tokens, command)
+             ? SHELL_DEP_RETURN_FAILURE
+             : SHELL_DEP_RETURN_UNPROVED;
+}
+
 /* Certify only a pure terminating body. The absence of a status operand
  * uses the incoming lane; expansion and returning failures stay outside. */
 static uint8_t dep_child_exit_class(uint8_t outcomes) {
@@ -15436,13 +15448,14 @@ static uint8_t dep_shell_exit_class(uint8_t outcomes) {
 
 /* A lookup-only wrapper can still terminate the current shell. Only a
  * definite terminal invocation is certified through wrappers here; leave
- * their usage failures, expansion, and redirect handling outside this fact. */
+ * their usage and expansion failures outside this fact. Physical setup is
+ * certified separately and can return before the builtin is entered. */
 static SHELL_NONNULL(1) uint8_t
     dep_parent_exit_class(const shell_dep_cmd_t *cmd, uint8_t outcomes) {
   uint8_t status = dep_shell_exit_class(outcomes);
   return cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT ||
                  (status == SHELL_DEP_SHELL_EXIT_MUST &&
-                  !cmd->has_redirections &&
+                  dep_pipeline_supported_setup(cmd) &&
                   dep_builtin_return_wrapper(cmd->effective_command_wrapper))
              ? status
              : SHELL_DEP_SHELL_EXIT_NONE;
@@ -35544,7 +35557,7 @@ typedef struct {
   uint32_t word, token, document_cursor;
   dep_cwd_state_t cd_next_cwd;
   uint32_t umask_transfer;
-  uint8_t argv_presence, builtin_return, editor_transfer;
+  uint8_t argv_presence, builtin_return, editor_transfer, exit_outcomes;
   int8_t builtin_file_test_polarity;
   uint64_t builtin_metadata_lanes;
   bool search_external, builtin_export_listing;
@@ -37085,13 +37098,19 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
                                            &current_redirects, NULL);
     bool is_cd =
         effective_builtin && dep_token_static_equals(effective_builtin, "cd");
+    bool is_exit =
+        effective_builtin && dep_token_static_equals(effective_builtin, "exit");
+    uint8_t exit_outcomes =
+        is_exit ? dep_analyze_exit(tokens, effective_command) : 0;
     locals->command_resume.builtin_export_listing = false;
     locals->command_resume.umask_transfer = 0;
     locals->command_resume.editor_transfer = 0;
     locals->command_resume.builtin_file_test_polarity = 0;
     locals->command_resume.builtin_metadata_lanes = 0;
     locals->command_resume.builtin_return =
-        effective_builtin && !is_cd
+        is_exit
+            ? dep_literal_exit_return(tokens, effective_command, exit_outcomes)
+        : effective_builtin && !is_cd
             ? dep_static_builtin_argv_return(
                   effective_builtin, tokens, effective_command,
                   &locals->command_resume.builtin_export_listing,
@@ -37295,13 +37314,18 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         execution->pipeline.range_successor[si] == SHELL_TYPE_PIPELINE;
     /* As with fixed-return builtins, a resolved external search has
      * only local setup. The status certificate also requires literal argv. */
+    bool wrapped_exit_setup =
+        !cwd_isolated && !setup_in_pipeline &&
+        dep_builtin_return_wrapper(effective_wrapper) &&
+        dep_shell_exit_class(exit_outcomes) == SHELL_DEP_SHELL_EXIT_MUST;
     bool local_setup_owner =
         compound_command ||
         (effective_builtin && exec_analysis.kind == DEP_EXEC_NONE &&
          (effective_wrapper == SHELL_DEP_COMMAND_DIRECT ||
-          (command == 0 && (locals->command_resume.search_external ||
-                            (locals->command_resume.builtin_return &&
-                             dep_builtin_return_wrapper(effective_wrapper))))));
+          (command == 0 &&
+           (locals->command_resume.search_external || wrapped_exit_setup ||
+            (locals->command_resume.builtin_return &&
+             dep_builtin_return_wrapper(effective_wrapper))))));
     /* Inline input and ordinary redirects use one lexical proof. The
      * fast ordinary-only case still works directly off the token stream. */
     uint32_t first_inline = si;
@@ -37804,6 +37828,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         .word = command,
         .cd_next_cwd = cd_next_cwd,
         .argv_presence = argv_presence,
+        .exit_outcomes = exit_outcomes,
         .builtin_return = command_resume->builtin_return,
         .builtin_file_test_polarity =
             command_resume->builtin_file_test_polarity,
@@ -39030,9 +39055,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
            * its new program's status is never an ordinary shell return. */
           node->cmd.status_shell_exit = SHELL_DEP_SHELL_EXIT_MAY;
         }
-      } else if (effective_builtin &&
-                 dep_token_static_equals(effective_builtin, "exit")) {
-        outcomes = dep_analyze_exit(tokens, effective_command);
+      } else if (command_resume->exit_outcomes) {
+        outcomes = command_resume->exit_outcomes;
         if (!depth && !cwd_isolated && dep_foreground_transfer(&node->cmd) &&
             (node->cmd.effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT ||
              (!command && !in_pipeline && !expansion_outcomes &&
@@ -47969,6 +47993,12 @@ static SHELL_NONNULL(1, 2) bool dep_validation_builtin_return(
   }
   if (cmd->status_file_test_polarity)
     return false;
+  if (dep_token_static_equals(&target, "exit")) {
+    dep_token_list_t argv;
+    return dep_validation_borrow_argv(cmd, cmd->token_count, &argv) &&
+           cmd->status_builtin_return ==
+               dep_literal_exit_return(&argv, i, dep_analyze_exit(&argv, i));
+  }
   if (dep_token_static_equals(&target, "cd") ||
       dep_token_static_equals(&target, "shopt") ||
       dep_token_static_equals(&target, "set") ||

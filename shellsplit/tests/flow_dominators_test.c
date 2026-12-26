@@ -1520,6 +1520,10 @@ static void explicit_exit_routes(void) {
       {"exit 1 2; later", SHELL_DEP_SHELL_EXIT_MAY, true, true},
       {"exit 1 2 && later", SHELL_DEP_SHELL_EXIT_MAY, false, true},
       {"exit <config || later", SHELL_DEP_SHELL_EXIT_MUST, true, true},
+      {"builtin exit 1 <config || later", SHELL_DEP_SHELL_EXIT_MUST, true,
+       true},
+      {"command -- exit 7 3<config 0<&3- || later", SHELL_DEP_SHELL_EXIT_MUST,
+       true, true},
       {"{ exit; } && later", SHELL_DEP_SHELL_EXIT_MUST, false, false},
       {"if probe; then exit; fi; later", SHELL_DEP_SHELL_EXIT_MUST, true, true},
   };
@@ -5562,7 +5566,6 @@ static void uncertified_compounds(void) {
       "( exit 0 1 )",
       "( exit \"$code\" )",
       "( exit invalid )",
-      "( exit --help )",
       "( exit 0 <\"$path\" )",
       "( exit 0 10>fixture )",
       "( TRACK=demo builtin exit 0 )",
@@ -9795,6 +9798,15 @@ static void read_only_named_declaration_routes(void) {
 }
 
 static void read_only_registry_routes(void) {
+  literal_builtin_route("exit", "builtin exit --help && unreachable",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("exit", "( command exit '--help' >report )",
+                        SHELL_DEP_RETURN_FAILURE, 1, 1, false, true);
+  literal_builtin_route("exit", "[[ x == x ]] | command -- exit --help",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("exit", "exit --help 2>audit | [[ x == x ]]",
+                        SHELL_DEP_RETURN_FAILURE, 1, 1, true, false);
+
   literal_builtin_route("alias", "( builtin alias -p >report )",
                         SHELL_DEP_RETURN_EITHER, 1, 1, true, true);
   literal_builtin_route("alias", "( alias -- known missing )",

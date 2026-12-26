@@ -1621,6 +1621,8 @@ static void test_cleanup_attempt(void) {
       "make_token scratch && { ( exit 0 ); clear_token scratch; }",
       "make_token scratch && { clear_token scratch; exit 0; }",
       "make_token scratch && { clear_token scratch; builtin exit 0; }",
+      "make_token scratch && { clear_token scratch; "
+      "builtin exit 0 <config || true; }",
       "command exit 0; make_token scratch",
       "make_token scratch && ! clear_token scratch",
       "exit 0; make_token scratch",
@@ -1640,6 +1642,8 @@ static void test_cleanup_attempt(void) {
       "clear_token scratch; make_token scratch",
       "make_token scratch && { if probe; then clear_token scratch; fi; }",
       "make_token scratch && clear_token scratch <config",
+      "make_token scratch && { builtin exit 0 <config || "
+      "clear_token scratch; }",
       ("make_token scratch && { if probe; then exit 0; "
        "else clear_token scratch; fi; }"),
       "make_token scratch && ( exit 0; clear_token scratch )",
@@ -40961,6 +40965,28 @@ static void test_exec_usage_pipeline_status(void) {
   st_policy_free(usage);
 }
 
+static void test_exit_help_returns_without_terminating_pipeline(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  st_policy_t *report = command_policy("exit --help");
+  CHECK(sg_gate_add_policy_borrowed(gate, report, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t rule = pipeline_failure_rule(report, SG_VERDICT_DENY, 60448);
+  rule.action = SG_EFFECT_DENY_IF_PIPELINE_NORMAL_FAILURE;
+  rule.pipeline_completion_phase = SG_EFFECT_PIPELINE_AFTER_RAW_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "[[ -n ready ]] | exit --help 2>audit", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "exit --help 2>audit | [[ -n ready ]]", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.pipeline_completion_phase = SG_EFFECT_PIPELINE_AFTER_SETUP_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "[[ -n ready ]] | exit --help", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "[[ -n ready ]] | exit --help 2>audit", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(report);
+}
+
 static void test_pipeline_either_raw_return(void) {
   st_policy_t *commands;
   sg_gate_t *gate = pipeline_failure_gate(&commands);
@@ -43973,6 +43999,7 @@ int main(void) {
   test_prior_passive_tail_result();
   test_getopts_usage_pipeline_status();
   test_exec_usage_pipeline_status();
+  test_exit_help_returns_without_terminating_pipeline();
   test_pipeline_either_raw_return();
   test_pipeline_normal_completion_policy();
   test_require_prior_pipeline_completion();
