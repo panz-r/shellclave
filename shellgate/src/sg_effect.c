@@ -21997,6 +21997,37 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) uint16_t
   return key == ROUTE_KEY_UNRESOLVED ? UINT16_MAX : key;
 }
 
+/* One role projection for the compact summary and the sparse solver.
+ * Finite may-overlap is never a proof-only violation. */
+static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint16_t
+    exclusion_lexical_labels(const shell_dep_graph_t *graph, uint8_t owner,
+                             const sg_effect_clause_t *selector,
+                             route_keys_t *keys, operand_storage_t *storage,
+                             command_subject_index_t *subjects,
+                             sg_error_t *error, bool proof_only) {
+  const shell_dep_node_t *node = &graph->nodes[owner];
+  if (route_binding_kind(selector->kind) ||
+      helper_wrapper_file_operand_kind(selector->kind))
+    return exclusion_binding_keys(graph, owner, selector, keys, subjects, error,
+                                  proof_only);
+  if (!proof_only && command_byte_key_kind(selector->kind) &&
+      selector->operand_model->route_key_relative_to_invocation)
+    return possible_command_cover_keys(graph, node, selector, keys, storage,
+                                       error, subjects, true);
+  if (!proof_only && selector->kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
+      !selector->path && node->type == SHELL_NODE_CMD &&
+      node->cmd.cwd_alternate)
+    return possible_scalar_path_keys(graph, owner, selector, keys, storage,
+                                     subjects, error, true);
+  uint8_t key =
+      selector->kind == SG_EFFECT_COMMAND_FILE_OPERAND
+          ? classified_operand_route_key(graph, owner, selector, keys, storage,
+                                         error, subjects, true, true)
+          : classified_route_key(graph, owner, selector, keys, storage, error,
+                                 subjects, true);
+  return key == ROUTE_KEY_UNRESOLVED ? UINT16_MAX : key;
+}
+
 /* Both roles share one lexical key arena, even without phase ordering.
  * Use finite binding sets to exclude equality without a traversal.
  * Preserve the sparse solver for an order-sensitive intersection. */
@@ -22022,31 +22053,13 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t
       continue;
     uint8_t owner = flow ? flow->points[at].owner : (uint8_t)j;
     for (unsigned r = 0; r < 2; ++r) {
-      uint16_t possible;
-      if (!by_command && (route_binding_kind(role[r]->kind) ||
-                          helper_wrapper_file_operand_kind(role[r]->kind))) {
-        possible = exclusion_binding_keys(graph, owner, role[r], keys, subjects,
-                                          &error, proof_only);
-      } else if (!proof_only && command_byte_key_kind(role[r]->kind) &&
-                 role[r]->operand_model->route_key_relative_to_invocation) {
-        possible =
-            possible_command_cover_keys(graph, &graph->nodes[owner], role[r],
-                                        keys, &storage, &error, subjects, true);
-      } else {
-        /* A command class has no per-operand key. One label represents any
-         * possible member and uses the existing singleton cut fast path. */
-        uint8_t key =
-            by_command ? route_occurrence(graph, owner, role[r], &storage,
-                                          &error, subjects) >=
-                             (proof_only ? FACT_YES : FACT_UNKNOWN)
-            : role[r]->kind == SG_EFFECT_COMMAND_FILE_OPERAND
-                ? classified_operand_route_key(graph, owner, role[r], keys,
-                                               &storage, &error, subjects, true,
-                                               true)
-                : classified_route_key(graph, owner, role[r], keys, &storage,
-                                       &error, subjects, true);
-        possible = key == ROUTE_KEY_UNRESOLVED ? UINT16_MAX : key;
-      }
+      uint16_t possible =
+          by_command
+              ? route_occurrence(graph, owner, role[r], &storage, &error,
+                                 subjects) >=
+                    (proof_only ? FACT_YES : FACT_UNKNOWN)
+              : exclusion_lexical_labels(graph, owner, role[r], keys, &storage,
+                                         subjects, &error, proof_only);
       if (error != SG_OK)
         return error;
       if (!possible || (proof_only && possible > UINT8_MAX))
@@ -22233,32 +22246,26 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_batch_exclusion_role(
         shell_dep_doc_t doc;
         fact_truth_t field;
         while ((field = path_tail_next(&tail, &node->cmd, &doc)) != FACT_NO) {
-          uint8_t key =
-              field == FACT_YES
-                  ? classified_file_target(graph, &doc, keys, true, true)
-                  : ROUTE_KEY_UNRESOLVED;
-          if (proof_only && (!key || key == ROUTE_KEY_UNRESOLVED))
+          uint16_t labels =
+              field != FACT_YES ? ROUTE_KEY_UNRESOLVED
+              : !proof_only && node->cmd.cwd_alternate
+                  ? operand_file_route_labels(
+                        graph, &doc, node->cmd.cwd_alternate, keys, true)
+                  : classified_file_target(graph, &doc, keys, true, true);
+          if (proof_only && (!labels || labels == ROUTE_KEY_UNRESOLVED))
             continue;
-          if (stream->used == sizeof stream->keys)
-            return SG_ERR_TRUNC;
-          batch_role_push(stream, key);
+          if (!labels || labels == UINT16_MAX)
+            labels = ROUTE_KEY_UNRESOLVED;
+          for (; labels; labels >>= 8) {
+            if (stream->used == sizeof stream->keys)
+              return SG_ERR_TRUNC;
+            batch_role_push(stream, (uint8_t)labels);
+          }
         }
       }
     } else {
-      uint16_t labels;
-      if (route_binding_kind(selector->kind) ||
-          helper_wrapper_file_operand_kind(selector->kind))
-        labels = exclusion_binding_keys(graph, owner, selector, keys, subjects,
-                                        &error, proof_only);
-      else if (!proof_only && command_byte_key_kind(selector->kind))
-        labels = possible_command_cover_keys(graph, node, selector, keys,
-                                             &storage, &error, subjects, true);
-      else {
-        uint8_t key =
-            classified_operand_route_key(graph, owner, selector, keys, &storage,
-                                         &error, subjects, true, true);
-        labels = key == ROUTE_KEY_UNRESOLVED ? UINT16_MAX : key;
-      }
+      uint16_t labels = exclusion_lexical_labels(
+          graph, owner, selector, keys, &storage, subjects, &error, proof_only);
       if (error != SG_OK)
         return error;
       if (labels == UINT16_MAX) {

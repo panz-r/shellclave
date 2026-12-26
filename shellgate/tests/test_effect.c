@@ -21199,6 +21199,27 @@ static void test_batch_route_exclusion(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate, "assemble_fixture a b; submit_fixture --label -- a",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60234);
+  rule.first.kind = rule.second.kind = SG_EFFECT_COMMAND_FILE_TAIL;
+  rule.first.operand_model = &consume;
+  rule.action = SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char disjoint[] = "assemble_fixture /project/a /project/b; "
+                          "cd /project/left || cd /project/right || exit 1; "
+                          "submit_fixture a b";
+  const char possibly_shared[] = "assemble_fixture /project/a /project/b; "
+                                 "cd /project || cd /project/right || exit 1; "
+                                 "submit_fixture a b";
+  check_with_limits(gate, disjoint, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, possibly_shared, &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, rule.id);
+  rule.first.kind = rule.second.kind = SG_EFFECT_COMMAND_FILE_OPERAND;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, disjoint, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, possibly_shared, &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_DENY_IF_SHARED_KEY_ROUTE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, possibly_shared, &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(producer);
