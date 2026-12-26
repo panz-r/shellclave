@@ -2884,9 +2884,12 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if ((r->pipeline_peer_raw_return || r->pipeline_peer_phases ||
        r->pipeline_trigger_phases || r->pipeline_pair_outcomes ||
        r->pipeline_peer_order ||
-       r->first.kind == SG_EFFECT_PIPE_REDIRECT_STAGE ||
        r->second.kind == SG_EFFECT_PIPE_REDIRECT_STAGE) &&
       !pipeline_member_pair_action(r->action))
+    return false;
+  if (r->first.kind == SG_EFFECT_PIPE_REDIRECT_STAGE &&
+      !pipeline_member_pair_action(r->action) &&
+      !pipeline_completion_action(r->action))
     return false;
   if (((r->pipeline_peer_phases | r->pipeline_trigger_phases) &
        ~SG_EFFECT_PIPE_PEER_ALL) ||
@@ -3514,6 +3517,13 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       launch_output_file_kind(r->first.kind) ||
       executable_path_kind(r->first.kind) || argv_property_kind(r->first.kind))
     return r->action == SG_EFFECT_REQUIRE && unary_effect_rule(r);
+  if (r->first.kind == SG_EFFECT_PIPE_REDIRECT_STAGE)
+    return pipeline_completion_action(r->action) && unary_effect_rule(r) &&
+           (!r->pipeline_completion_phase ||
+            r->pipeline_completion_phase ==
+                SG_EFFECT_PIPELINE_AFTER_SETUP_SUCCESS ||
+            r->pipeline_completion_phase ==
+                SG_EFFECT_PIPELINE_AFTER_SETUP_FAILURE);
   if (passive_pipeline_body_kind(r->first.kind)) {
     if (pipeline_completion_action(r->action))
       return r->pipeline_completion_phase <=
@@ -19552,61 +19562,6 @@ static SHELL_NONNULL(1, 4) void build_passive_body_witnesses(
   }
 }
 
-/* Observe aggregate normal completion of the selected stage's pipeline.
- * Neither the stage's own status nor subsequent list recovery decides this.
- * A missing status index or unrepresented pipeline cannot prove failure. */
-static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t
-    eval_pipeline_normal(const sg_effect_step_t *step,
-                         const shell_dep_graph_t *graph,
-                         const shell_flow_pipeline_status_index_t *status,
-                         const shell_flow_pipeline_phase_status_t *phase_status,
-                         command_subject_index_t *subjects, uint32_t *visits,
-                         sg_effect_result_t *best, int *rank) {
-  bool proof_only = step->pipeline_query & SG_PIPE_PROVED;
-  bool passive = passive_pipeline_body_kind(step->rule.first.kind);
-  shell_command_kind_t passive_kind =
-      step->rule.first.kind == SG_EFFECT_PIPE_ARITHMETIC_BODY
-          ? SHELL_COMMAND_ARITHMETIC
-          : SHELL_COMMAND_CONDITIONAL;
-  uint8_t forbidden = step->pipeline_query & SG_PIPE_FORBID_SUCCESS
-                          ? SHELL_STATUS_SUCCESS
-                          : SHELL_STATUS_FAILURE;
-  for (uint32_t i = 0; i < graph->node_count; ++i) {
-    if (++*visits > SG_EFFECT_MAX_VISITS)
-      return SG_ERR_TRUNC;
-    const shell_dep_node_t *node = &graph->nodes[i];
-    if (node->type != SHELL_NODE_CMD || node->cmd.status_redirect_only ||
-        node->cmd.status_pipeline == SHELL_DEP_PIPE_STATUS_NONE ||
-        (passive ? node->cmd.kind != passive_kind
-                 : node->cmd.kind != SHELL_COMMAND_SIMPLE ||
-                       !node->cmd.token_count))
-      continue;
-    uint8_t head = status ? status->head[i] : SHELL_FLOW_NO_OWNER;
-    uint8_t outcome = head == SHELL_FLOW_NO_OWNER ? SHELL_STATUS_EITHER
-                      : phase_status ? phase_status->normal_return[i]
-                                     : status->normal_return[head];
-    if (proof_only ? outcome != forbidden : !(outcome & forbidden))
-      continue;
-    sg_error_t error = SG_OK;
-    fact_truth_t subject =
-        passive ? FACT_YES
-                : memoized_command_test(subjects, node,
-                                        step->rule.first.owner_policy, &error);
-    if (error != SG_OK)
-      return error;
-    if (subject == FACT_NO || (proof_only && subject != FACT_YES))
-      continue;
-    fact_truth_t violation =
-        subject == FACT_YES && outcome == forbidden ? FACT_YES : FACT_UNKNOWN;
-    consider(best, rank, step, violation, UINT32_MAX, UINT32_MAX, i,
-             head == SHELL_FLOW_NO_OWNER ? UINT32_MAX : head);
-    /* Keep a possible violation, but prefer a proved one for this rule. */
-    if (violation == FACT_YES)
-      break;
-  }
-  return SG_OK;
-}
-
 /* One existential owner grade per selector, from the shared original
  * open census. Input/output aliases cannot create extra stage witnesses. */
 static SHELL_NONNULL(1, 2, 4, 5, 6) sg_error_t
@@ -19660,6 +19615,88 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) sg_error_t
   return SG_OK;
 }
 
+static SHELL_NONNULL(1) fact_truth_t
+    pipeline_redirect_subject(const shell_dep_cmd_t *cmd, fact_truth_t scope) {
+  if (cmd->kind != SHELL_COMMAND_SIMPLE || cmd->token_count ||
+      !cmd->has_redirections)
+    return FACT_NO;
+  return cmd->status_redirect_only || scope == FACT_NO ? scope : FACT_UNKNOWN;
+}
+
+/* Observe aggregate normal completion of the selected stage's pipeline.
+ * Neither the stage's own status nor subsequent list recovery decides this.
+ * A missing status index or unrepresented pipeline cannot prove failure. */
+static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 10) sg_error_t
+    eval_pipeline_normal(const sg_effect_step_t *step,
+                         const shell_dep_graph_t *graph,
+                         const shell_flow_pipeline_status_index_t *status,
+                         const shell_flow_pipeline_phase_status_t *phase_status,
+                         command_subject_index_t *subjects, uint32_t *visits,
+                         sg_effect_result_t *best, int *rank,
+                         const shell_flow_command_index_t *commands,
+                         setup_open_index_t *opens) {
+  bool redirect = step->rule.first.kind == SG_EFFECT_PIPE_REDIRECT_STAGE;
+  bool scoped = redirect && open_budget_captures(&step->rule.first);
+  uint8_t scope[SHELL_DEP_MAX_NODES];
+  if (scoped) {
+    sg_error_t error = pipeline_redirect_scope(graph, &step->rule.first,
+                                               commands, opens, visits, scope);
+    if (error != SG_OK)
+      return error;
+  }
+  bool proof_only = step->pipeline_query & SG_PIPE_PROVED;
+  bool passive = passive_pipeline_body_kind(step->rule.first.kind);
+  shell_command_kind_t passive_kind =
+      step->rule.first.kind == SG_EFFECT_PIPE_ARITHMETIC_BODY
+          ? SHELL_COMMAND_ARITHMETIC
+          : SHELL_COMMAND_CONDITIONAL;
+  uint8_t forbidden = step->pipeline_query & SG_PIPE_FORBID_SUCCESS
+                          ? SHELL_STATUS_SUCCESS
+                          : SHELL_STATUS_FAILURE;
+  for (uint32_t i = 0; i < graph->node_count; ++i) {
+    if (++*visits > SG_EFFECT_MAX_VISITS)
+      return SG_ERR_TRUNC;
+    const shell_dep_node_t *node = &graph->nodes[i];
+    if (node->type != SHELL_NODE_CMD ||
+        node->cmd.status_pipeline == SHELL_DEP_PIPE_STATUS_NONE)
+      continue;
+    fact_truth_t redirect_grade =
+        redirect ? pipeline_redirect_subject(&node->cmd,
+                                             scoped ? scope[i] : FACT_YES)
+                 : FACT_NO;
+    if (redirect ? redirect_grade == FACT_NO
+                 : node->cmd.status_redirect_only ||
+                       (passive ? node->cmd.kind != passive_kind
+                                : node->cmd.kind != SHELL_COMMAND_SIMPLE ||
+                                      !node->cmd.token_count))
+      continue;
+    uint8_t head = status ? status->head[i] : SHELL_FLOW_NO_OWNER;
+    uint8_t outcome = head == SHELL_FLOW_NO_OWNER ? SHELL_STATUS_EITHER
+                      : phase_status ? phase_status->normal_return[i]
+                                     : status->normal_return[head];
+    if (proof_only ? outcome != forbidden : !(outcome & forbidden))
+      continue;
+    sg_error_t error = SG_OK;
+    fact_truth_t subject =
+        redirect  ? redirect_grade
+        : passive ? FACT_YES
+                  : memoized_command_test(
+                        subjects, node, step->rule.first.owner_policy, &error);
+    if (error != SG_OK)
+      return error;
+    if (subject == FACT_NO || (proof_only && subject != FACT_YES))
+      continue;
+    fact_truth_t violation =
+        subject == FACT_YES && outcome == forbidden ? FACT_YES : FACT_UNKNOWN;
+    consider(best, rank, step, violation, UINT32_MAX, UINT32_MAX, i,
+             head == SHELL_FLOW_NO_OWNER ? UINT32_MAX : head);
+    /* Keep a possible violation, but prefer a proved one for this rule. */
+    if (violation == FACT_YES)
+      break;
+  }
+  return SG_OK;
+}
+
 static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
     pipeline_member_subject(const shell_dep_node_t *node,
                             const sg_effect_clause_t *clause,
@@ -19670,11 +19707,7 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
   if (clause->kind == SG_EFFECT_PIPE_ARITHMETIC_BODY)
     return node->cmd.kind == SHELL_COMMAND_ARITHMETIC ? FACT_YES : FACT_NO;
   if (clause->kind == SG_EFFECT_PIPE_REDIRECT_STAGE)
-    return node->cmd.status_redirect_only ? redirect_scope
-           : node->cmd.kind == SHELL_COMMAND_SIMPLE && !node->cmd.token_count &&
-                   node->cmd.has_redirections
-               ? FACT_UNKNOWN
-               : FACT_NO;
+    return pipeline_redirect_subject(&node->cmd, redirect_scope);
   return node->cmd.kind == SHELL_COMMAND_SIMPLE && node->cmd.token_count &&
                  !node->cmd.status_redirect_only
              ? memoized_command_test(subjects, node, clause->owner_policy,
@@ -20399,7 +20432,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
         }
         error = eval_pipeline_normal(
             step, graph, modeled ? &pipeline_status : NULL, selected_phase,
-            &subjects, &visits, &best, &rank);
+            &subjects, &visits, &best, &rank, modeled ? &commands : NULL,
+            &setup_opens);
         if (error != SG_OK)
           return error;
         continue;

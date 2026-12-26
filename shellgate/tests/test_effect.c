@@ -37177,6 +37177,42 @@ static void test_pipeline_member_requires_peer_witness(void) {
   st_policy_free(commands);
 }
 
+static void test_redirect_stage_conditions_pipeline_normal_result(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  sg_effect_rule_t rule = {
+      .id = 61234,
+      .action = SG_EFFECT_REQUIRE_PIPELINE_NORMAL_FAILURE,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_PIPE_REDIRECT_STAGE,
+                .path = "/project/receipt",
+                .path_length = sizeof("/project/receipt") - 1u,
+                .path_open_modes = 1u << SHELL_DEP_PATH_OPEN_TRUNCATE},
+      .pipeline_completion_phase = SG_EFFECT_PIPELINE_AFTER_SETUP_FAILURE,
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_output_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, ">receipt | [[ x == x ]]", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "[[ x == x ]] | >receipt", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "! [[ x == x ]] | >receipt", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, ">unrelated | [[ x == x ]]", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  rule.pipeline_completion_phase = SG_EFFECT_PIPELINE_AFTER_SETUP_SUCCESS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "[[ x == x ]] | >receipt", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "! [[ x == x ]] | >receipt", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  rule.pipeline_completion_phase = SG_EFFECT_PIPELINE_AFTER_RAW_SUCCESS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+}
+
 static void test_pipeline_member_compiled_cohorts(void) {
   st_policy_t *commands;
   sg_gate_t *gate = pipeline_failure_gate(&commands);
@@ -39197,6 +39233,7 @@ int main(void) {
   test_pipeline_pair_redirect_path_uses_original_open();
   test_pipeline_pair_resolves_scope_at_redirect_setup();
   test_pipeline_member_requires_peer_witness();
+  test_redirect_stage_conditions_pipeline_normal_result();
   test_pipeline_member_compiled_cohorts();
   test_passive_pipeline_body_policy();
   test_passive_body_normal_completion();

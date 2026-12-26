@@ -1505,7 +1505,8 @@ typedef enum {
    * literal fallback fields; ambiguous fallback bytes yield a count range.
    * Neither wrapper operands nor unrelated helper data satisfy the bounds. */
   SG_EFFECT_COMMAND_HELPER_SOURCE_TAIL_FIELDS,
-  /* Pipeline member pair actions only: a redirect-only stage. Optional
+  /* Pipeline member pair and normal-completion actions: a redirect-only
+   * stage. Raw invocation phases do not apply. Optional
    * path and path_open_modes select an original captured pathname before
    * any replacement. Select an exact path, a lexical tree, or its outside.
    * setup_path_at_open_cwd anchors a relative selector at the open's CWD.
