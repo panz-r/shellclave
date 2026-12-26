@@ -9836,6 +9836,12 @@ static void read_only_registry_routes(void) {
                         2, 0, true, false);
   literal_builtin_route("exec", "builtin exec -x | [[ x == x ]]",
                         SHELL_DEP_RETURN_FAILURE, 1, 0, true, false);
+  literal_builtin_route("exec", "[[ x == x ]] | exec -x 2>audit",
+                        SHELL_DEP_RETURN_FAILURE, 1, 1, false, true);
+  literal_builtin_route("exec", "[[ x == x ]] | exec -- 3>>audit 2>&3-",
+                        SHELL_DEP_RETURN_SUCCESS, 1, 1, true, true);
+  literal_builtin_route("exec", "exec -x 2>audit | [[ x == x ]]",
+                        SHELL_DEP_RETURN_FAILURE, 1, 1, true, false);
   literal_builtin_route("exec", "exec -x 3>>audit 2>&3- || true",
                         SHELL_DEP_RETURN_FAILURE, 2, 1, true, false);
   unproved_builtin_report("exec -x \"$operand\"");

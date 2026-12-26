@@ -15196,9 +15196,7 @@ static SHELL_NONNULL(1) bool dep_descriptor_exec_return_shape(
   unsigned i = cmd->effective_command_token;
   return dep_foreground_observation(cmd) &&
          dep_builtin_return_wrapper(cmd->effective_command_wrapper) &&
-         i < cmd->token_count &&
-         (!cmd->has_redirections ||
-          (!cmd->status_pipeline && cmd->status_file_redirections)) &&
+         i < cmd->token_count && dep_pipeline_supported_setup(cmd) &&
          cmd->pipeline_time_mode == SHELL_PIPE_TIME_NONE && cmd->tokens[i] &&
          dep_token_static_equals(
              &(dep_token_t){cmd->tokens[i], cmd->token_lens[i]}, "exec");
@@ -38732,16 +38730,20 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           !dep_pipeline_literal_arguments(&node->cmd))
         exec_certificate = SHELL_DEP_RETURN_UNPROVED;
       if (effective_builtin) {
-        /* Without setup, use the normal builtin publication route. The
-         * remaining setup-bearing cases retain a separate setup failure. */
-        bool pure_exec = !node->cmd.has_redirections && exec_certificate;
+        /* A covered pipeline keeps the descriptor table inside its stage,
+         * so its ordered local setup and raw exec return are separate
+         * observations. Standalone setups retain their own publication. */
+        bool publish_exec =
+            exec_certificate &&
+            (!node->cmd.has_redirections ||
+             (in_pipeline && dep_pipeline_supported_setup(&node->cmd)));
         uint8_t certificate =
-            pure_exec ? exec_certificate : command_resume->builtin_return;
+            publish_exec ? exec_certificate : command_resume->builtin_return;
         outcomes = dep_builtin_outcomes(certificate);
         if (certificate && !depth && !expansion_outcomes &&
             node->cmd.pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
             dep_foreground_observation(&node->cmd) &&
-            (exec_analysis.kind == DEP_EXEC_NONE || pure_exec)) {
+            (exec_analysis.kind == DEP_EXEC_NONE || publish_exec)) {
           bool bounded_return =
               in_pipeline || isolated_list
                   ? command == 0 &&

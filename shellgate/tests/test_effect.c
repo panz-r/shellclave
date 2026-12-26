@@ -40851,6 +40851,14 @@ static void test_exec_usage_pipeline_status(void) {
         rule.id);
   check(gate, "exec -x | [[ -n ready ]]", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "exec -x", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "[[ -n ready ]] | exec -x 2>audit", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "exec -x 2>audit | [[ -n ready ]]", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.pipeline_completion_phase = SG_EFFECT_PIPELINE_AFTER_SETUP_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "[[ -n ready ]] | exec -x 2>audit", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "[[ -n ready ]] | exec -x", SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(usage);
