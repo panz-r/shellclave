@@ -657,6 +657,17 @@ static bool stdio_file_disjoint_kind(sg_effect_kind_t kind) {
 static SHELL_NONNULL(1) uint8_t
     launch_scope_open_captures(const sg_effect_clause_t *clause) {
   sg_effect_kind_t kind = clause->kind;
+  if (kind == SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND)
+    return SG_CAPTURE_INPUT_OPENS;
+  if (kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IS_OPERAND)
+    return SG_CAPTURE_OUTPUT_OPENS;
+  if (kind == SG_EFFECT_AUX_FD_FILE_IS_OPERAND)
+    return SG_CAPTURE_INPUT_OPENS | SG_CAPTURE_OUTPUT_OPENS;
+  if (kind == SG_EFFECT_COMMAND_DESCRIPTOR_FILE_IN_OPERAND_TREE)
+    return clause->workspace_descriptor >= SHELL_DEP_LAUNCH_FD_FIRST
+               ? SG_CAPTURE_INPUT_OPENS | SG_CAPTURE_OUTPUT_OPENS
+           : clause->workspace_descriptor ? SG_CAPTURE_OUTPUT_OPENS
+                                          : SG_CAPTURE_INPUT_OPENS;
   if (kind == SG_EFFECT_COMMAND_STDIN_OUTPUT_FILES_DISTINCT)
     return SG_CAPTURE_INPUT_OPENS | SG_CAPTURE_OUTPUT_OPENS;
   if (kind == SG_EFFECT_COMMAND_STDOUT_STDERR_FILES_DISTINCT)
@@ -670,6 +681,18 @@ static SHELL_NONNULL(1) uint8_t
       clause->scope_path_at_command_cwd)
     return SG_CAPTURE_INPUT_OPENS | SG_CAPTURE_OUTPUT_OPENS;
   return 0;
+}
+
+static SHELL_NONNULL(1) uint8_t
+    rule_launch_scope_open_captures(const sg_effect_rule_t *rule) {
+  if (rule->action == SG_EFFECT_REQUIRE_MATCHING_RELATIVE_FILE_OPERANDS) {
+    if (launch_input_binding_kind(rule->second.kind))
+      return SG_CAPTURE_INPUT_OPENS;
+    if (launch_output_binding_kind(rule->second.kind))
+      return SG_CAPTURE_OUTPUT_OPENS;
+  }
+  return launch_scope_open_captures(&rule->first) |
+         launch_scope_open_captures(&rule->second);
 }
 
 static bool launch_disjoint_kind(sg_effect_kind_t kind) {
@@ -4345,8 +4368,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
                                : fd ? SG_CAPTURE_LAUNCH_OUTPUT_FILES
                                     : SG_CAPTURE_LAUNCH_STDIN;
     }
-    plan->launch_captures |= launch_scope_open_captures(&step->rule.first) |
-                             launch_scope_open_captures(&step->rule.second);
+    plan->launch_captures |= rule_launch_scope_open_captures(&step->rule);
     if (stdin_requirement_kind(step->rule.first.kind) ||
         launch_input_binding_kind(step->rule.second.kind) ||
         step->rule.second.kind == SG_EFFECT_COMMAND_STDIN_ROUTES ||
@@ -6801,114 +6823,133 @@ static SHELL_NONNULL(2) sg_effect_operand_bytes_t
   return (sg_effect_operand_bytes_t){file.path + skip, file.length - skip};
 }
 
-/* Both lexical identities use the CWD of their own occurrence. In
- * particular, an earlier redirected descriptor does not move when a
- * later invocation changes working directory. */
-static SHELL_NONNULL(1, 3, 4) fact_truth_t
-    launch_file_matches_operand(const shell_dep_graph_t *graph, uint16_t files,
-                                const file_projection_t *operand,
-                                document_key_context_t *keys,
-                                const sg_effect_clause_t *operand_root,
-                                const sg_effect_clause_t *binding_root) {
+static SHELL_NONNULL(1, 2, 4) document_key_view_t
+    file_projection_in_cwd(const shell_dep_graph_t *graph,
+                           const file_projection_t *projected, uint32_t offset,
+                           effect_file_key_t *key);
+
+/* A selected path and its surviving descriptor may share the invocation
+ * CWD only when the reached open census proves ownership. Otherwise the
+ * invocation and original open directory covers remain independent. */
+static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t launch_file_matches_operand(
+    const shell_dep_graph_t *graph, const shell_dep_cmd_t *cmd, uint16_t files,
+    const file_projection_t *operand, document_key_context_t *keys,
+    const sg_effect_clause_t *operand_root,
+    const sg_effect_clause_t *binding_root, bool tree) {
+  if (tree && (operand->parent || (operand->length == FILE_KEY_UNKNOWN &&
+                                   !operand->cwd_relative.length)))
+    return FACT_UNKNOWN;
   if (!files)
     return FACT_NO;
-  if (files == UINT16_MAX || operand->length == FILE_KEY_UNKNOWN ||
-      operand->parent)
+  if (files == UINT16_MAX || operand->parent ||
+      (operand->length == FILE_KEY_UNKNOWN && !operand->cwd_relative.length))
     return FACT_UNKNOWN;
-  sg_effect_operand_bytes_t wanted = {operand->path, operand->length};
-  if (operand_root) {
-    wanted = file_operand_subpath(
-        (document_key_view_t){operand->path, operand->length, false},
-        operand_root);
-    if (!wanted.length)
-      return FACT_NO;
-  }
+  effect_file_key_t requested_scratch[2];
+  document_key_view_t requested[2] = {file_projection_in_cwd(
+      graph, operand, cmd->cwd_offset, &requested_scratch[0])};
+  unsigned lanes = operand->cwd_relative.length && cmd->cwd_alternate ? 2 : 1;
+  if (lanes == 2)
+    requested[1] = file_projection_in_cwd(
+        graph, operand, cmd->cwd_alternate - 1u, &requested_scratch[1]);
   unsigned grades = 0;
   do {
-    effect_file_key_t scratch;
-    document_key_view_t binding =
-        retained_document_key(graph, (uint8_t)files - 1u, keys, &scratch);
-    if (binding.length == FILE_KEY_UNKNOWN || binding.parent)
-      return FACT_UNKNOWN;
-    sg_effect_operand_bytes_t candidate =
-        binding_root
-            ? file_operand_subpath(binding, binding_root)
-            : (sg_effect_operand_bytes_t){binding.path, binding.length};
-    fact_truth_t truth =
-        candidate.length && equal_operand_bytes(candidate, wanted) ? FACT_YES
-                                                                   : FACT_NO;
-    grades |= 1u << truth;
+    uint32_t document = (uint8_t)files - 1u;
+    effect_file_key_t scratch[2];
+    original_file_cover_t cover =
+        original_file_cover(graph, document, keys, scratch);
+    uint8_t opener = keys->setup_owners ? keys->setup_owners[document] : 0u;
+    bool same_phase =
+        lanes == 2 && opener && opener != UINT8_MAX &&
+        &graph->nodes[opener - 1u].cmd == cmd &&
+        original_cover_matches_launch(&cover, cmd, keys->setup_owners, document,
+                                      opener - 1u);
+    for (unsigned i = 0; i < lanes; ++i) {
+      document_key_view_t wanted = requested[i];
+      if (wanted.length == FILE_KEY_UNKNOWN || wanted.parent)
+        return FACT_UNKNOWN;
+      uint32_t cwd = i ? cmd->cwd_alternate - 1u : cmd->cwd_offset;
+      sg_effect_operand_bytes_t subpath =
+          operand_root
+              ? file_operand_subpath(wanted, operand_root)
+              : (sg_effect_operand_bytes_t){wanted.path, wanted.length};
+      for (unsigned j = 0; j < cover.count; ++j) {
+        if (same_phase && cover.cwd[j] != cwd)
+          continue;
+        document_key_view_t binding = cover.file[j];
+        fact_truth_t truth;
+        if (!tree && !subpath.length) {
+          truth = FACT_NO;
+        } else if (binding.length == FILE_KEY_UNKNOWN || binding.parent) {
+          return FACT_UNKNOWN;
+        } else if (tree) {
+          if (!valid_path_components(wanted.path, wanted.length, true))
+            return FACT_UNKNOWN;
+          truth = file_tree_membership(binding.path, binding.length, false,
+                                       wanted.path, wanted.length, false);
+        } else {
+          sg_effect_operand_bytes_t candidate =
+              binding_root
+                  ? file_operand_subpath(binding, binding_root)
+                  : (sg_effect_operand_bytes_t){binding.path, binding.length};
+          truth = subpath.length && candidate.length &&
+                          equal_operand_bytes(candidate, subpath)
+                      ? FACT_YES
+                      : FACT_NO;
+        }
+        grades |= 1u << truth;
+        if (grades & (grades - 1u))
+          return FACT_UNKNOWN;
+      }
+    }
     files >>= 8;
   } while (files);
-  return grades == (1u << FACT_YES)  ? FACT_YES
-         : grades == (1u << FACT_NO) ? FACT_NO
-                                     : FACT_UNKNOWN;
+  return resolve_route_grades(grades);
 }
 
 /* One projection of requested path, original descriptor and open mode
  * serves both ordinary requirements and positive provenance role selection. */
-static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
+static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
     file_binding_operand_test(const shell_dep_graph_t *g,
                               const shell_dep_cmd_t *cmd,
                               const sg_effect_clause_t *c,
                               const file_projection_t *projected,
                               document_key_context_t *keys) {
-  fact_truth_t path;
-  if (c->kind == SG_EFFECT_COMMAND_DESCRIPTOR_FILE_IN_OPERAND_TREE) {
-    if (projected->length == FILE_KEY_UNKNOWN || projected->parent ||
-        !valid_path_components(projected->path, projected->length, true))
-      return FACT_UNKNOWN;
-    unsigned fd = c->workspace_descriptor;
-    sg_effect_clause_t tree = {.path = projected->path,
-                               .path_length = projected->length};
-    if (fd >= SHELL_DEP_LAUNCH_FD_FIRST) {
-      tree.kind = SG_EFFECT_COMMAND_AUX_FILE_IN_TREE;
-      tree.auxiliary_descriptor = (uint8_t)fd;
-      tree.auxiliary_open_modes = (uint8_t)c->workspace_auxiliary_open_modes;
-    } else {
-      tree.kind = fd ? SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE
-                     : SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE;
-      tree.output_descriptor = (uint16_t)fd;
-    }
-    path = launch_binding_tree_test(g, cmd, &tree, false, keys);
-    if (path != FACT_NO && fd && fd < SHELL_DEP_LAUNCH_FD_FIRST &&
-        c->required_output_file_modes) {
-      fact_truth_t mode =
-          launch_routes_allowed(cmd->launch_output_modes[fd - 1u],
-                                (uint8_t)c->required_output_file_modes,
-                                SHELL_DEP_LAUNCH_WRITE_UNKNOWN);
-      if (mode < path)
-        path = mode;
-    }
-    return path;
-  }
-  if (c->kind == SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND) {
-    uint16_t docs = launch_binding_documents(common_launch_input_document(cmd),
-                                             cmd->launch_stdin_alternatives);
-    path = launch_file_matches_operand(g, docs, projected, keys, NULL, NULL);
-  } else if (c->kind == SG_EFFECT_AUX_FD_FILE_IS_OPERAND) {
-    unsigned slot = c->auxiliary_descriptor - SHELL_DEP_LAUNCH_FD_FIRST;
+  bool tree = c->kind == SG_EFFECT_COMMAND_DESCRIPTOR_FILE_IN_OPERAND_TREE;
+  unsigned fd = tree ? c->workspace_descriptor
+                : c->kind == SG_EFFECT_AUX_FD_FILE_IS_OPERAND
+                    ? c->auxiliary_descriptor
+                : c->kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IS_OPERAND
+                    ? c->output_descriptor
+                    : 0u;
+  uint16_t docs;
+  if (!fd) {
+    docs = launch_binding_documents(common_launch_input_document(cmd),
+                                    cmd->launch_stdin_alternatives);
+  } else if (fd >= SHELL_DEP_LAUNCH_FD_FIRST) {
+    const unsigned slot = fd - SHELL_DEP_LAUNCH_FD_FIRST;
     uint16_t file = cmd->launch_files[slot];
-    fact_truth_t selected = select_auxiliary_file(g, file, c, slot);
-    path = selected;
-    if (selected == FACT_YES) {
-      uint16_t docs = launch_binding_documents(file, 0);
-      path = launch_file_matches_operand(g, docs, projected, keys, NULL, NULL);
-    }
-  } else if (c->kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IS_OPERAND) {
-    unsigned fd = c->output_descriptor - 1u;
-    uint16_t docs = launch_binding_documents(
-        cmd->launch_output_files[fd], cmd->launch_output_alternatives[fd]);
-    path = launch_file_matches_operand(g, docs, projected, keys, NULL, NULL);
-    if (path != FACT_NO && c->required_output_file_modes) {
-      fact_truth_t mode = launch_routes_allowed(
-          cmd->launch_output_modes[fd], (uint8_t)c->required_output_file_modes,
-          SHELL_DEP_LAUNCH_WRITE_UNKNOWN);
-      if (mode < path)
-        path = mode;
-    }
+    sg_effect_clause_t auxiliary = {
+        .auxiliary_open_modes = tree
+                                    ? (uint8_t)c->workspace_auxiliary_open_modes
+                                    : c->auxiliary_open_modes,
+    };
+    fact_truth_t selected = select_auxiliary_file(g, file, &auxiliary, slot);
+    if (selected != FACT_YES)
+      return selected;
+    docs = launch_binding_documents(file, 0);
   } else {
-    return FACT_UNKNOWN;
+    docs = launch_binding_documents(cmd->launch_output_files[fd - 1u],
+                                    cmd->launch_output_alternatives[fd - 1u]);
+  }
+  fact_truth_t path = launch_file_matches_operand(g, cmd, docs, projected, keys,
+                                                  NULL, NULL, tree);
+  if (path != FACT_NO && fd && fd < SHELL_DEP_LAUNCH_FD_FIRST &&
+      c->required_output_file_modes) {
+    fact_truth_t mode = launch_routes_allowed(
+        cmd->launch_output_modes[fd - 1u],
+        (uint8_t)c->required_output_file_modes, SHELL_DEP_LAUNCH_WRITE_UNKNOWN);
+    if (mode < path)
+      path = mode;
   }
   return path;
 }
@@ -13483,9 +13524,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) fact_truth_t
     docs = launch_binding_documents(cmd->launch_output_files[lane],
                                     cmd->launch_output_alternatives[lane]);
   }
-  fact_truth_t proof = launch_file_matches_operand(graph, docs, &projected,
-                                                   subjects->document_keys,
-                                                   &rule->first, &rule->second);
+  fact_truth_t proof = launch_file_matches_operand(
+      graph, cmd, docs, &projected, subjects->document_keys, &rule->first,
+      &rule->second, false);
   if (proof == FACT_YES)
     return FACT_NO;
   if (*error != SG_OK || !direct_operand_owner(cmd))
@@ -21455,6 +21496,38 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
         break;
       continue;
     }
+    uint8_t scope_opens = rule_launch_scope_open_captures(&step->rule);
+    bool output =
+        graph->output_opens_captured && (scope_opens & SG_CAPTURE_OUTPUT_OPENS);
+    bool input =
+        graph->input_opens_captured && (scope_opens & SG_CAPTURE_INPUT_OPENS);
+    if (modeled && (input || output)) {
+      if (!launch_cover_checked) {
+        launch_cover_checked = true;
+        if (commands.invocation_count > SG_EFFECT_MAX_VISITS - visits)
+          return SG_ERR_TRUNC;
+        visits += commands.invocation_count;
+        for (uint16_t j = 0; j < commands.invocation_count; j++) {
+          uint8_t owner = flow.points[commands.invocation[j]].owner;
+          if (graph->nodes[owner].cmd.cwd_alternate) {
+            launch_has_cover = true;
+            break;
+          }
+        }
+      }
+      if (launch_has_cover) {
+        unsigned scans = input ? (!setup_opens.ready + !setup_opens.input_ready)
+                               : !setup_opens.ready;
+        if (scans * graph->edge_count > SG_EFFECT_MAX_VISITS - visits)
+          return SG_ERR_TRUNC;
+        visits += scans * graph->edge_count;
+        if (input)
+          index_input_opens(graph, &commands, &setup_opens);
+        else
+          index_setup_opens(graph, &commands, &setup_opens);
+        document_keys->setup_owners = setup_opens.original_owner;
+      }
+    }
     if ((step->rule.join & SG_EFFECT_JOIN_OPERANDS) ||
         step->rule.action ==
             SG_EFFECT_REQUIRE_MATCHING_RELATIVE_FILE_OPERANDS) {
@@ -21470,40 +21543,6 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
     }
     if (queries & (SG_FLOW_UNARY_COMMAND | SG_FLOW_SETUP_LIMIT)) {
       const shell_flow_soft_limit_index_t *limit_index = NULL;
-      uint8_t scope_opens = launch_scope_open_captures(&step->rule.first) |
-                            launch_scope_open_captures(&step->rule.second);
-      bool output = graph->output_opens_captured &&
-                    (scope_opens & SG_CAPTURE_OUTPUT_OPENS);
-      bool input =
-          graph->input_opens_captured && (scope_opens & SG_CAPTURE_INPUT_OPENS);
-      if (modeled && (input || output)) {
-        if (!launch_cover_checked) {
-          launch_cover_checked = true;
-          if (commands.invocation_count > SG_EFFECT_MAX_VISITS - visits)
-            return SG_ERR_TRUNC;
-          visits += commands.invocation_count;
-          for (uint16_t j = 0; j < commands.invocation_count; j++) {
-            uint8_t owner = flow.points[commands.invocation[j]].owner;
-            if (graph->nodes[owner].cmd.cwd_alternate) {
-              launch_has_cover = true;
-              break;
-            }
-          }
-        }
-        if (launch_has_cover) {
-          unsigned scans = input
-                               ? (!setup_opens.ready + !setup_opens.input_ready)
-                               : !setup_opens.ready;
-          if (scans * graph->edge_count > SG_EFFECT_MAX_VISITS - visits)
-            return SG_ERR_TRUNC;
-          visits += scans * graph->edge_count;
-          if (input)
-            index_input_opens(graph, &commands, &setup_opens);
-          else
-            index_setup_opens(graph, &commands, &setup_opens);
-          document_keys->setup_owners = setup_opens.original_owner;
-        }
-      }
       bool setup_limit = queries & SG_FLOW_SETUP_LIMIT;
       shell_flow_soft_limit_resource_t resource =
           setup_limit ? setup_limit_resource(step->rule.first.kind)

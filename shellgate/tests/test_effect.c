@@ -29977,6 +29977,36 @@ static void test_relative_operand_matches_surviving_launch_binding(void) {
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60187);
   check_with_limits(gate, "publish_fixture stage/a </dev/null", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 60187);
+  rule.first.path = rule.second.path = "/project";
+  rule.first.path_length = rule.second.path_length = sizeof("/project") - 1u;
+  limits.capture_input_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "cd ./tenant; publish_fixture stage/a <stage/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd ./tenant; publish_fixture stage/a </project/stage/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.join = 0;
+  rule.action = SG_EFFECT_REQUIRE;
+  rule.first.path = NULL;
+  rule.first.path_length = 0u;
+  rule.first.kind = SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND;
+  rule.second = (sg_effect_clause_t){0};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  limits.capture_input_opens = true;
+  check_with_limits(gate, "cd ./tenant; publish_fixture stage/a <stage/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "cd ./tenant; publish_fixture stage/a <stage/b",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "cd ./tenant; publish_fixture stage/a </project/stage/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.kind = SG_EFFECT_COMMAND_DESCRIPTOR_FILE_IN_OPERAND_TREE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "cd ./tenant; publish_fixture stage <stage/sub/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "cd ./tenant; publish_fixture stage <stage-other/a",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(owner);
