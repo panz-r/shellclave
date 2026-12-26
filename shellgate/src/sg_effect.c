@@ -3543,8 +3543,9 @@ static bool valid_rule(const sg_effect_rule_t *r) {
                   setup_path_selector_kind(r->first.kind)) ||
                  batch_invocation_verification(r));
     bool helper_reset =
-        ((prior_return_action(r->action) &&
-          setup_path_selector_kind(r->first.kind) &&
+        ((prior_return_action(r->action) && r->join == SG_EFFECT_JOIN_FILE &&
+          (setup_path_selector_kind(r->first.kind) ||
+           open_verifier_role(&r->first)) &&
           open_verifier_role(&r->second)) ||
          (r->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED &&
           (setup_path_selector_kind(r->first.kind) ||
@@ -21875,7 +21876,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
       }
       for (uint16_t j = 0; j < resets.count; ++j) {
         uint8_t owner = flow->points[resets.points[j]].owner;
-        if (route_binding_kind(invalidator->kind)) {
+        if (route_binding_kind(invalidator->kind) ||
+            helper_wrapper_file_operand_kind(invalidator->kind)) {
           changed[j] = possible_binding_keys(graph, owner, invalidator, &keys,
                                              subjects, &error, false);
         } else if (command_byte_key_kind(invalidator->kind)) {

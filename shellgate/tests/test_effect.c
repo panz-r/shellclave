@@ -21837,6 +21837,34 @@ static void test_prior_success_uses_verifiers_final_binding(void) {
                     "cd /project/left || cd /project/right || exit 1; "
                     "relay_fixture -- use_fixture result 2>>result",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  const sg_effect_clause_t helper_reset = rule.first;
+  rule.first = rule.second;
+  rule.first.owner_policy = inspect;
+  rule.invalidator = &helper_reset;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate,
+      "verify_fixture <private/a && "
+      "relay_fixture -- use_fixture /project/private/a 2>>private/a && "
+      "inspect_fixture <private/a",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate,
+      "verify_fixture <private/a && "
+      "relay_fixture -- use_fixture /project/private/b 2>>private/b && "
+      "inspect_fixture <private/a",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "verify_fixture <private/a && "
+      "relay_fixture -- check_fixture /project/private/a 2>>private/a && "
+      "inspect_fixture <private/a",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "relay_fixture -- use_fixture /project/private/a 2>>private/a; "
+      "verify_fixture <private/a && inspect_fixture <private/a",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(use);
   st_policy_free(wrapper);
