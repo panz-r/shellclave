@@ -32390,6 +32390,42 @@ static void test_helper_path_matches_surviving_wrapper_stdio(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   rule.pipeline_completion_phase = SG_EFFECT_PIPELINE_ANY_NORMAL_COMPLETION;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_effect_rule_t member = {
+      .id = rule.id + 100,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE_PIPE_MEMBER_PHASE_WITNESS,
+      .first = rule.first,
+      .second = {.kind = SG_EFFECT_PIPE_CONDITIONAL_BODY},
+      .pipeline_trigger_phases = SG_EFFECT_PIPE_PEER_RAW_FAILURE,
+      .pipeline_peer_order = SG_EFFECT_PIPE_PEER_NEXT,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &member, 1) == SG_OK);
+  check_with_limits(gate,
+                    "delegate_fixture -- publish_fixture /project/log/a "
+                    "2>>log/a | [[ a == a ]]",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "delegate_fixture -- publish_fixture /project/log/a "
+                    "2>>log/a | [[ a != a ]]",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, member.id);
+  check_with_limits(gate,
+                    "delegate_fixture -- publish_fixture /project/log/a "
+                    "2>>log/other | [[ a != a ]]",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  member.pipeline_trigger_phases = SG_EFFECT_PIPE_PEER_SETUP_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, &member, 1) == SG_ERR_INVALID);
+  member.first = member.second;
+  member.second = rule.first;
+  member.pipeline_trigger_phases = SG_EFFECT_PIPE_PEER_RAW_SUCCESS;
+  member.pipeline_peer_phases = SG_EFFECT_PIPE_PEER_SETUP_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, &member, 1) == SG_ERR_INVALID);
+  member.pipeline_peer_phases =
+      SG_EFFECT_PIPE_PEER_RAW_SUCCESS | SG_EFFECT_PIPE_PEER_RAW_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, &member, 1) == SG_OK);
+  check_with_limits(gate,
+                    "[[ a == a ]] | delegate_fixture -- publish_fixture "
+                    "/project/log/a 2>>log/other",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, member.id);
   rule.action = SG_EFFECT_DENY_IF;
   rule.first.helper_binding_descriptor = 3;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);

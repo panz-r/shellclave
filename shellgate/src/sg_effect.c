@@ -797,6 +797,7 @@ static SHELL_NONNULL(1) bool pipeline_member_selector(
     const sg_effect_clause_t *clause) {
   return passive_pipeline_body_kind(clause->kind) ||
          pipeline_open_stage_kind(clause->kind) ||
+         helper_wrapper_file_operand_kind(clause->kind) ||
          ((clause->kind == SG_EFFECT_COMMAND ||
            clause->kind == SG_EFFECT_COMMAND_ARGV_TAIL) &&
           clause->owner_policy);
@@ -820,6 +821,20 @@ static bool pipeline_raw_phase(sg_effect_pipeline_completion_phase_t phase) {
   return phase == SG_EFFECT_PIPELINE_AFTER_RAW_SUCCESS ||
          phase == SG_EFFECT_PIPELINE_AFTER_RAW_FAILURE ||
          phase == SG_EFFECT_PIPELINE_AFTER_RAW_RETURN;
+}
+
+/* A launch binding can anchor a member role only after the wrapper's
+ * setup. Defaults are raw unless the trigger explicitly selects setup. */
+static SHELL_NONNULL(1) bool pipeline_member_binding_phases(
+    const sg_effect_rule_t *r) {
+  const uint8_t setup =
+      SG_EFFECT_PIPE_PEER_SETUP_FAILURE | SG_EFFECT_PIPE_PEER_REDIRECT_SUCCESS;
+  return (!helper_wrapper_file_operand_kind(r->first.kind) ||
+          (!(r->pipeline_trigger_phases & setup) &&
+           r->pipeline_completion_phase !=
+               SG_EFFECT_PIPELINE_AFTER_SETUP_FAILURE)) &&
+         (!helper_wrapper_file_operand_kind(r->second.kind) ||
+          !(r->pipeline_peer_phases & setup));
 }
 
 static bool pipeline_setup_masking_action(sg_effect_action_t action) {
@@ -3556,7 +3571,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
             r->first.kind == SG_EFFECT_PATHNAME_OPEN_BUDGET_IN_CWD_TREE) &&
            !r->first.owner_policy && unary_effect_rule(r);
   if (pipeline_member_pair_action(r->action))
-    return !r->join && !r->invalidator &&
+    return !r->join && !r->invalidator && pipeline_member_binding_phases(r) &&
            (r->action != SG_EFFECT_REQUIRE_PIPE_MEMBER_PHASE_WITNESS ||
             r->pipeline_trigger_phases) &&
            (r->pipeline_completion_phase ==
@@ -4557,7 +4572,8 @@ static SHELL_NONNULL(1, 2) bool same_pipeline_selector(
   return a->kind == b->kind && a->owner_policy == b->owner_policy &&
          (!pipeline_open_stage_kind(a->kind) ||
           same_pipeline_open_scope(a, b)) &&
-         ((!pipeline_helper_selector(a) && !pipeline_helper_selector(b)) ||
+         ((!pipeline_helper_selector(a) && !pipeline_helper_selector(b) &&
+           !helper_wrapper_file_operand_kind(a->kind)) ||
           same_argv_property(a, b));
 }
 
