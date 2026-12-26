@@ -21324,6 +21324,29 @@ static void test_combined_open_and_live_binding_budget(void) {
                     "if probe; then exec <other/a || exit 1; fi; "
                     "inspect_fixture <in/seed; worker_fixture",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  const char both_bindings[] = "if probe; then exec <in/a || exit 1; "
+                               "else exec <in/b || exit 1; fi; "
+                               "inspect_fixture <in/seed; worker_fixture";
+  rule.action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, both_bindings, &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "if probe; then exec <in/a || exit 1; "
+                    "else exec 0<&- || exit 1; fi; "
+                    "inspect_fixture <in/seed; worker_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then exec <in/a || exit 1; "
+                    "else exec <out/b || exit 1; fi; "
+                    "inspect_fixture <in/seed; worker_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.command_budget_phase = SG_EFFECT_COMMAND_BUDGET_RAW_SUCCESS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, both_bindings, &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, rule.id);
+  rule.command_budget_phase = SG_EFFECT_COMMAND_BUDGET_INVOCATION;
+  rule.action = SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS;
   rule.first = rule.second;
   rule.first.kind = SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE;
   rule.first.output_descriptor = 2;

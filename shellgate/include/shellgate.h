@@ -2871,7 +2871,10 @@ typedef enum {
    * An unscoped total needs no identity for a proved pathname argument or
    * completed open. Scope membership and optional invocation deduplication
    * still require their lexical evidence. A path-free declared operand or
-   * suffix can share the captured scope and budget. */
+   * suffix can share the captured scope and budget. A selected retained
+   * binding can also share the total at invocation or raw completion,
+   * only when every admitted alternative binds a file in scope. This
+   * is not a claim that the program accessed any bytes. */
   SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED,
 
   /* Act on a modeled walk exceeding the cap for one proved lexical key.

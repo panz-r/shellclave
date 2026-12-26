@@ -3331,6 +3331,9 @@ static bool valid_rule(const sg_effect_rule_t *r) {
          r->action == SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED ||
          proved_path_budget_action(r->action) ||
          distinct_target_cap(r->action));
+    bool proved_launch_binding =
+        r->action == SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED &&
+        route_binding_kind(path_kind);
     bool bounded_commands = r->action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS &&
                             (r->first.kind == SG_EFFECT_COMMAND ||
                              r->first.kind == SG_EFFECT_COMMAND_KEY ||
@@ -3339,7 +3342,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
          r->command_budget_phase != SG_EFFECT_COMMAND_BUDGET_RAW_FAILURE) ||
         !(total_command_budget_action(r->action) ||
           proved_command_key_budget_action(r->action) || declared_paths ||
-          helper_path_total_rule(r) || bounded_commands))
+          helper_path_total_rule(r) || proved_launch_binding ||
+          bounded_commands))
       return false;
   }
   if (r->distinct_invocation_paths &&
@@ -3513,12 +3517,17 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (proved_path_budget_action(r->action)) {
     if (r->invalidator)
       return false;
-    if (combined_open_budget(r))
+    if (combined_open_budget(r)) {
+      bool pathname = (r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
+                       r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL) &&
+                      !r->second.path;
+      bool binding =
+          r->action == SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED &&
+          route_binding_kind(r->second.kind);
       return unary_effect_rule(r) ||
-             ((r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
-               r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL) &&
-              !r->second.path && r->join == SG_EFFECT_JOIN_FILE &&
+             ((pathname || binding) && r->join == SG_EFFECT_JOIN_FILE &&
               valid_clause(&r->second));
+    }
     return (r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
             r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
             (r->action == SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED &&
