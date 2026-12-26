@@ -21301,7 +21301,31 @@ static void test_combined_open_and_live_binding_budget(void) {
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60158);
   check_with_limits(gate, "worker_fixture <in/a >in/b", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
+  st_policy_t *setup = command_policy("inspect_fixture");
+  rule.action = SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS;
+  rule.first.owner_policy = setup;
+  rule.second.kind = SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE;
+  rule.second.output_descriptor = 0;
+  rule.second.path = "/project";
+  rule.second.path_length = sizeof("/project") - 1u;
+  limits.capture_launch_stdin = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "if probe; then exec <other/a || exit 1; "
+                    "else exec 0<&- || exit 1; fi; "
+                    "inspect_fixture <in/seed; worker_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then exec <in/a || exit 1; "
+                    "else exec 0<&- || exit 1; fi; "
+                    "inspect_fixture <in/seed; worker_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "if probe; then exec <other/a || exit 1; fi; "
+                    "inspect_fixture <in/seed; worker_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
+  st_policy_free(setup);
   st_policy_free(commands);
 }
 

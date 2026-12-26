@@ -17438,10 +17438,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 7, 8, 9, 10) fact_truth_t
 /* A known local nonfile route contributes no lexical key. Inherited
  * and opaque bindings are different: they may conceal an overlap. */
 static SHELL_NONNULL(1, 2) uint16_t
-    background_optional_binding_documents(const shell_dep_cmd_t *cmd,
-                                          const sg_effect_clause_t *selector,
-                                          bool read) {
-  if (read && launch_input_binding_kind(selector->kind)) {
+    optional_launch_binding_documents(const shell_dep_cmd_t *cmd,
+                                      const sg_effect_clause_t *selector) {
+  if (launch_input_binding_kind(selector->kind)) {
     uint8_t routes = cmd->launch_stdin_routes;
     return (routes & ~SHELL_DEP_LAUNCH_STDIN_FILE) &&
                    !(routes & (SHELL_DEP_LAUNCH_STDIN_INHERITED |
@@ -17449,7 +17448,7 @@ static SHELL_NONNULL(1, 2) uint16_t
                ? cmd->launch_stdin_alternatives
                : 0;
   }
-  if (!read && launch_output_binding_kind(selector->kind)) {
+  if (launch_output_binding_kind(selector->kind)) {
     unsigned lane = selector->output_descriptor - 1u;
     uint8_t routes = cmd->launch_output_modes[lane];
     return (routes & ~SHELL_DEP_LAUNCH_WRITE_FILE) &&
@@ -17495,8 +17494,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 9, 10) fact_truth_t
     return background_binding_choices(graph, selector, owner, subjects, visits,
                                       paths, memo, choices, read, unresolved,
                                       error);
-  uint16_t optional =
-      background_optional_binding_documents(&node->cmd, selector, read);
+  uint16_t optional = optional_launch_binding_documents(&node->cmd, selector);
   if (optional && optional != UINT16_MAX)
     return background_binding_choices(graph, selector, owner, subjects, visits,
                                       paths, memo, optional, read, unresolved,
@@ -17982,13 +17980,11 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) uint16_t
 static SHELL_NONNULL(1, 2) bool has_retained_binding_choices(
     const shell_dep_node_t *node, const sg_effect_clause_t *selector);
 
-static SHELL_NONNULL(1, 2, 3, 5, 6, 7) uint16_t
-    finite_binding_keys(const shell_dep_graph_t *graph,
-                        const shell_dep_node_t *node,
-                        const sg_effect_clause_t *selector,
-                        const sg_effect_clause_t *extra_scope,
-                        route_keys_t *keys, command_subject_index_t *subjects,
-                        sg_error_t *error, bool create, bool prove_all);
+static SHELL_NONNULL(1, 2, 3, 5, 6, 7) uint16_t finite_binding_keys(
+    const shell_dep_graph_t *graph, const shell_dep_node_t *node,
+    const sg_effect_clause_t *selector, const sg_effect_clause_t *extra_scope,
+    route_keys_t *keys, command_subject_index_t *subjects, sg_error_t *error,
+    bool create, bool prove_all, uint16_t optional_documents);
 
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) uint8_t
     classified_command_key(const shell_dep_graph_t *graph,
@@ -18371,9 +18367,14 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
                                   relative_root, &budget_cwd)
                     ? &budget_cwd
                     : NULL;
+      uint16_t optional_documents =
+          binding && aggregate && !proof_only
+              ? optional_launch_binding_documents(&node->cmd, operand)
+              : 0;
       const sg_effect_clause_t *budget_scope =
           binding && flow && !verify_bindings &&
-                  has_retained_binding_choices(node, operand)
+                  (has_retained_binding_choices(node, operand) ||
+                   (optional_documents && optional_documents != UINT16_MAX))
               ? scope
               : NULL;
       if (verify_bindings || budget_scope) {
@@ -18385,7 +18386,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
                                         subjects, &error, true)
                 : finite_binding_keys(graph, node, operand, budget_scope,
                                       &stream->keys, subjects, &error, true,
-                                      proof_only);
+                                      proof_only, optional_documents);
         if (error != SG_OK)
           return error;
         if (!labels || (proof_only && labels == UINT16_MAX))
@@ -19840,23 +19841,27 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) uint16_t
   if (*error != SG_OK || key != ROUTE_KEY_UNRESOLVED)
     return key == ROUTE_KEY_UNRESOLVED ? UINT16_MAX : key;
   return finite_binding_keys(graph, &graph->nodes[owner], selector, NULL, keys,
-                             subjects, error, create, false);
+                             subjects, error, create, false, 0);
 }
 
 /* In aggregate proof mode, no pathname labels need interning: prove that
- * every retained alternative contributes the same one invocation count. */
-static SHELL_NONNULL(1, 2, 3, 5, 6, 7) uint16_t
-    finite_binding_keys(const shell_dep_graph_t *graph,
-                        const shell_dep_node_t *node,
-                        const sg_effect_clause_t *selector,
-                        const sg_effect_clause_t *extra_scope,
-                        route_keys_t *keys, command_subject_index_t *subjects,
-                        sg_error_t *error, bool create, bool prove_all) {
+ * every retained alternative contributes the same one invocation count.
+ * For a scoped upper bound the caller may instead supply the complete
+ * FILE subset alongside explicit nonfile alternatives. */
+static SHELL_NONNULL(1, 2, 3, 5, 6, 7) uint16_t finite_binding_keys(
+    const shell_dep_graph_t *graph, const shell_dep_node_t *node,
+    const sg_effect_clause_t *selector, const sg_effect_clause_t *extra_scope,
+    route_keys_t *keys, command_subject_index_t *subjects, sg_error_t *error,
+    bool create, bool prove_all, uint16_t optional_documents) {
   const shell_dep_cmd_t *cmd = &node->cmd;
   uint16_t pack = retained_binding_alternatives(cmd, selector);
-  if (!pack || pack == UINT16_MAX ||
-      memoized_command_test(subjects, node, selector->owner_policy, error) !=
-          FACT_YES)
+  if (!prove_all && (!pack || pack == UINT16_MAX))
+    pack = optional_documents;
+  fact_truth_t subject =
+      memoized_command_test(subjects, node, selector->owner_policy, error);
+  if (subject == FACT_NO)
+    return 0;
+  if (!pack || pack == UINT16_MAX || subject != FACT_YES)
     return UINT16_MAX;
 
   uint16_t labels = 0;
