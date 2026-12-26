@@ -775,7 +775,9 @@ static SHELL_NONNULL(1) bool pipeline_member_selector(
     const sg_effect_clause_t *clause) {
   return passive_pipeline_body_kind(clause->kind) ||
          pipeline_open_stage_kind(clause->kind) ||
-         (clause->kind == SG_EFFECT_COMMAND && clause->owner_policy);
+         ((clause->kind == SG_EFFECT_COMMAND ||
+           clause->kind == SG_EFFECT_COMMAND_ARGV_TAIL) &&
+          clause->owner_policy);
 }
 
 static bool pipeline_completion_action(sg_effect_action_t action) {

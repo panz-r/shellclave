@@ -40268,6 +40268,32 @@ static void test_pipeline_outcomes_scoped_to_admitted_helpers(void) {
   CHECK(sg_gate_set_effect_rules(gate, raw, 2) == SG_OK);
   check(gate, "relay_fixture -- worker_fixture | [[ x == x ]]", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, raw[1].id);
+  rule.action = SG_EFFECT_REQUIRE_PIPE_MEMBER_PHASE_WITNESS;
+  rule.pipeline_trigger_phases = SG_EFFECT_PIPE_PEER_RAW_SUCCESS;
+  rule.second.kind = SG_EFFECT_PIPE_CONDITIONAL_BODY;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "relay_fixture -- worker_fixture | [[ x == x ]]",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "relay_fixture -- worker_fixture | [[ x != x ]]", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  sg_effect_rule_t alternate[] = {rule, rule};
+  alternate[0].first.peer_policy = reporter;
+  alternate[1].id++;
+  CHECK(sg_gate_set_effect_rules(gate, alternate, 2) == SG_OK);
+  check(gate, "relay_fixture -- worker_fixture | [[ x != x ]]", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, alternate[1].id);
+  rule.second = rule.first;
+  rule.first = (sg_effect_clause_t){.kind = SG_EFFECT_PIPE_CONDITIONAL_BODY};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "[[ x == x ]] | relay_fixture -- report_fixture", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  rule.pipeline_peer_phases =
+      SG_EFFECT_PIPE_PEER_RAW_SUCCESS | SG_EFFECT_PIPE_PEER_RAW_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "[[ x == x ]] | relay_fixture -- worker_fixture",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.second.peer_policy = NULL;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(reporter);
   st_policy_free(worker);

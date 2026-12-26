@@ -2885,16 +2885,16 @@ typedef enum {
   /* For distinct selected members of the same certified synchronous run,
    * a raw failure of the first must not coexist with a raw success of
    * the second. "First" and "second" are source order, not scheduling.
-   * Each clause is COMMAND (with its own owner policy) or a passive
-   * conditional/arithmetic body selector. Default or AFTER_RAW_FAILURE
-   * conditions on the first member's raw failure; AFTER_SETUP_FAILURE
-   * instead requires failed setup before that body or command. The
-   * second member selects raw success unless pipeline_peer_raw_return
-   * or a pipeline_peer_phases mask explicitly selects other phases.
-   * Match only joint outcomes compatible
-   * with normal pipeline completion, not a later recovery or a
-   * different pipeline. A possible-only pair or uncertified membership
-   * is UNKNOWN. */
+   * Each clause is COMMAND or COMMAND_ARGV_TAIL with its own owner policy,
+   * or a passive conditional/arithmetic body selector. A helper selector
+   * observes the selected wrapper's phase, not execution of its helper. Default
+   * or AFTER_RAW_FAILURE conditions on the first member's raw failure;
+   * AFTER_SETUP_FAILURE instead requires failed setup before that body or
+   * command. The second member selects raw success unless
+   * pipeline_peer_raw_return or a pipeline_peer_phases mask explicitly selects
+   * other phases. Match only joint outcomes compatible with normal pipeline
+   * completion, not a later recovery or a different pipeline. A possible-only
+   * pair or uncertified membership is UNKNOWN. */
   SG_EFFECT_REQUIRE_PIPE_MEMBER_FAILURE_STATUS,
   /* Restrict only when the selected result of the second member is
    * established on the modeled completions of the first's failure. */
