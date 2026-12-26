@@ -213,14 +213,17 @@ shell_expand_resolve(const shell_dep_expand_request_t *request, void *context) {
     return &entry->value;
   }
   if (status == SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES ||
-      status == SHELL_EXPAND_RESOLVED_PATHNAME_UNMATCHED) {
+      status == SHELL_EXPAND_RESOLVED_PATHNAME_UNMATCHED ||
+      status == SHELL_EXPAND_RESOLVED_PATHNAME_MIXED) {
     if (request->purpose != SHELL_EXPAND_WORD_ARGUMENT ||
         !shell_source_word_has_glob(request->word, request->word_length))
       goto rejected;
     entry->value.pathname_evidence =
         status == SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES
             ? SHELL_WORD_PATHNAME_MATCHED
-            : SHELL_WORD_PATHNAME_UNMATCHED;
+        : status == SHELL_EXPAND_RESOLVED_PATHNAME_UNMATCHED
+            ? SHELL_WORD_PATHNAME_UNMATCHED
+            : SHELL_WORD_PATHNAME_MIXED;
   } else if (status != SHELL_EXPAND_RESOLVED) {
     goto rejected;
   }
@@ -245,7 +248,9 @@ shell_expand_resolve(const shell_dep_expand_request_t *request, void *context) {
   if (entry->value.pathname_evidence &&
       (!entry->value.count ||
        (entry->value.pathname_evidence == SHELL_WORD_PATHNAME_UNMATCHED &&
-        entry->value.count != 1)))
+        entry->value.count != 1) ||
+       (entry->value.pathname_evidence == SHELL_WORD_PATHNAME_MIXED &&
+        entry->value.count < 2)))
     goto rejected;
   if (shell_expand_purpose_is_scalar(request->purpose) &&
       entry->value.count != 1) {

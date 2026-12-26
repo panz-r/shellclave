@@ -7681,6 +7681,8 @@ static SHELL_NONNULL(1, 4) source_field_count_t
   size_t unlisted = count - listed;
   if (evidence == SHELL_WORD_PATHNAME_UNMATCHED)
     return (source_field_count_t){unlisted, unlisted};
+  if (evidence == SHELL_WORD_PATHNAME_MIXED)
+    return (source_field_count_t){unlisted ? unlisted : 1u, count - !unlisted};
   return (source_field_count_t){unlisted, count};
 }
 
@@ -7704,7 +7706,8 @@ static SHELL_NONNULL(1, 4) fact_truth_t
                               setting_test_t fallback,
                               operand_storage_t *storage,
                               const shell_dep_word_value_t *value) {
-  if (value && value->pathname_evidence == SHELL_WORD_PATHNAME_UNMATCHED)
+  if (value && (value->pathname_evidence == SHELL_WORD_PATHNAME_UNMATCHED ||
+                value->pathname_evidence == SHELL_WORD_PATHNAME_MIXED))
     return FACT_NO;
   size_t count = shell_command_certified_field_count(value);
   if (!count ||

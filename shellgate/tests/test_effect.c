@@ -23199,6 +23199,7 @@ typedef struct {
   const char *later_fields;
   size_t distinct_word_offset;
   const char *distinct_word_fields;
+  const char *spelling;
   shell_expand_status_t pathname_evidence;
 } glob_fields_fixture_t;
 
@@ -23206,10 +23207,11 @@ static shell_expand_status_t
 resolve_fixture_glob(const shell_expand_word_request_t *request,
                      const char **argv, size_t *len, void *user) {
   glob_fields_fixture_t *fixture = user;
+  const char *spelling = fixture->spelling ? fixture->spelling : "./*.fixture";
+  size_t width = strlen(spelling);
   if (request->purpose != SHELL_EXPAND_WORD_ARGUMENT ||
-      request->word_length != sizeof("./*.fixture") - 1u ||
-      memcmp(request->source + request->word_offset, "./*.fixture",
-             sizeof("./*.fixture") - 1u))
+      request->word_length != width ||
+      memcmp(request->source + request->word_offset, spelling, width))
     return SHELL_EXPAND_UNRESOLVED;
   ++fixture->calls;
   if (fixture->unresolved)
@@ -33701,6 +33703,90 @@ static void test_glob_fields_bound_to_declared_data_tail(void) {
   st_policy_free(shape);
 }
 
+static void test_mixed_glob_expansion_evidence(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_GLOBS) == SG_OK);
+  st_policy_t *shape = command_policy("collect_fixture -- * *");
+  add_command_pattern(shape, "collect_fixture -- *");
+  CHECK(sg_gate_add_policy_borrowed(gate, shape, SG_VERDICT_ALLOW) == SG_OK);
+  static const char source[] = "collect_fixture -- ./{a,missing}*.fixture";
+  sg_effect_operand_model_t model = {
+      .shape_policy = shape,
+      .command = OPERAND_TEXT("collect_fixture"),
+      .argument = 2,
+      .source_spelling = OPERAND_TEXT("22:./{a,missing}*.fixture,"),
+      .literal_fallback = OPERAND_TEXT("18:./missing*.fixture,"),
+  };
+  sg_effect_rule_t rule = {
+      .id = 61175,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_SOURCE_TAIL_NO_GLOB_FALLBACK,
+                .owner_policy = shape,
+                .operand_model = &model},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  size_t size = sg_gate_evaluate_size_hint(sizeof source);
+  char *buffer = malloc(size);
+  CHECK(buffer);
+  glob_fields_fixture_t fields = {
+      .fields = "11:./a.fixture,18:./missing*.fixture,",
+      .spelling = "./{a,missing}*.fixture",
+  };
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_fixture_glob, &fields) ==
+        SG_OK);
+  check_source_fields(gate, source, buffer, size, SG_EFFECT_UNKNOWN, rule.id);
+  rule.first.kind = SG_EFFECT_COMMAND_EACH_SOURCE_WORD_FIELDS;
+  rule.first.minimum_fields = rule.first.maximum_fields = 2u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, source, buffer, size, SG_EFFECT_UNKNOWN, rule.id);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, source, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  rule.action = SG_EFFECT_REQUIRE;
+  rule.first.minimum_fields = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, source, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+  rule.first.minimum_fields = 2u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, source, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  rule.first.kind = SG_EFFECT_COMMAND_SOURCE_TAIL_NO_GLOB_FALLBACK;
+  rule.first.minimum_fields = rule.first.maximum_fields = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MIXED;
+  check_source_fields(gate, source, buffer, size, SG_EFFECT_MATCH, rule.id);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, source, buffer, size, SG_EFFECT_MATCH, rule.id);
+  rule.action = SG_EFFECT_REQUIRE;
+  rule.first.kind = SG_EFFECT_COMMAND_EACH_SOURCE_WORD_FIELDS;
+  rule.first.minimum_fields = rule.first.maximum_fields = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  /* The bytes identify possible fallbacks, not the actual occurrence.
+   * With only one listed field and no position evidence, either counts. */
+  check_source_fields(gate, source, buffer, size, SG_EFFECT_UNKNOWN, rule.id);
+  model.literal_fallback = (sg_effect_operand_bytes_t)OPERAND_TEXT(
+      "11:./a.fixture,18:./missing*.fixture,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, source, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  model.literal_fallback = (sg_effect_operand_bytes_t){0};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, source, buffer, size, SG_EFFECT_MATCH, rule.id);
+  fields.fields = "11:./a.fixture,";
+  CHECK(sg_gate_evaluate(gate, source, sizeof source - 1u, buffer, size,
+                         &result) == SG_ERR_EXPAND);
+  fields.fields = "11:./a.fixture,0:,";
+  CHECK(sg_gate_evaluate(gate, source, sizeof source - 1u, buffer, size,
+                         &result) == SG_ERR_EXPAND);
+  free(buffer);
+  sg_gate_free(gate);
+  st_policy_free(shape);
+}
+
 static void test_helper_glob_fallback_respects_both_option_windows(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -36386,6 +36472,7 @@ int main(void) {
   test_declared_source_fields();
   test_declared_source_tail_fields();
   test_glob_fields_bound_to_declared_data_tail();
+  test_mixed_glob_expansion_evidence();
   test_helper_glob_fallback_respects_both_option_windows();
   test_declared_guarded_glob_targets();
   test_declared_code_literal_origin();

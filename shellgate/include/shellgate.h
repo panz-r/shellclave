@@ -246,7 +246,9 @@ typedef enum {
    * DENY_IF matches only a proved out-of-range count. With literal_fallback,
    * listed fields retain their argv positions; without pathname evidence
    * they contribute anywhere from zero to their full count. Certified matches
-   * count and a certified miss contributes zero. Optional data_window_marker
+   * count and mixed results tighten the bounds without identifying
+   * individual positions.
+   * Optional data_window_marker
    * adds a placement obligation: all contributions from the selected word
    * must start in the admitted data window. Scan from argv[1] with the
    * independent value-option declarations, not from the source word index.
@@ -903,11 +905,10 @@ typedef enum {
    * erased suffix contributes zero. Optional source_spelling is a netstring set
    * of raw source word spellings within the suffix. Count only their
    * contributed fields, so a separate literal or another word cannot satisfy
-   * the selected pattern's minimum. With data_window_marker,
-   * every selected word's contribution or zero-width insertion point must
-   * be in the admitted data window. Unselected words still take their argv
-   * positions but cannot satisfy the field count. This does not evaluate
-   * patterns. */
+   * the selected pattern's minimum. With data_window_marker, every selected
+   * word's contribution or zero-width insertion point must be in the admitted
+   * data window. Unselected words still take their argv positions but cannot
+   * satisfy the field count. This does not evaluate patterns. */
   SG_EFFECT_COMMAND_SOURCE_TAIL_FIELDS,
   /* Unary REQUIRE or DENY_IF: a surviving append-only output binding on
    * output_descriptor (1 or 2), with every represented pathname in path.
@@ -1443,8 +1444,10 @@ typedef enum {
    * source spelling set and the literal fallback set. Ordinary results
    * containing a listed fallback are unknown even alongside other fields;
    * match evidence distinguishes a real pathname with the same spelling.
-   * Resolved names not listed in the declared fallback set are not tested as
-   * patterns. Optional data-window placement remains part of the proof. */
+   * Certified mixed results prove a retained fallback even without its
+   * exact position. Resolved names not listed in the declared fallback set are
+   * not tested as patterns. Optional data-window placement remains part of the
+   * proof. */
   SG_EFFECT_COMMAND_SOURCE_TAIL_NO_GLOB_FALLBACK,
   /* REQUIRE or proof-only DENY_IF: apply the declared no-glob-fallback
    * test to selected helper source words after separately admitting the
