@@ -21581,6 +21581,47 @@ static void test_live_file_binding_route_budgets(void) {
                     "exec <logs/a || exit 1; audit_fixture <logs/a; "
                     "relay_fixture -- log_fixture outside <outside",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "audit_fixture <logs/a; "
+                    "relay_fixture -- log_fixture logs/b <logs/b",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "audit_fixture <logs/a; "
+                    "relay_fixture -- log_fixture outside <outside",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "audit_fixture <logs/a; "
+                    "relay_fixture -- log_fixture \"$target\" <logs/b",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first = rule.second;
+  rule.second = (sg_effect_clause_t){0};
+  rule.join = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "relay_fixture -- log_fixture a <a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then relay_fixture -- log_fixture a <a; "
+                    "else relay_fixture -- log_fixture b <b; fi",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "relay_fixture -- log_fixture a <a; "
+                    "relay_fixture -- log_fixture b <b",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.command_budget_phase = SG_EFFECT_COMMAND_BUDGET_RAW_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate,
+      "exec <a || exit 1; relay_fixture -- log_fixture a || exit 1; "
+      "relay_fixture -- log_fixture a",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "exec <a || exit 1; relay_fixture -- log_fixture a; "
+                    "relay_fixture -- log_fixture a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(wrapper);
   st_policy_free(helper);

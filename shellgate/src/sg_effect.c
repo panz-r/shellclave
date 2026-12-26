@@ -3287,6 +3287,16 @@ static SHELL_NONNULL(1) bool helper_path_total_rule(const sg_effect_rule_t *r) {
            helper_attempt_path_kind(r->second.kind)));
 }
 
+/* One admitted wrapper binding can contribute at most one pathname use.
+ * The upper bound measures the wrapper phase, even when its key is opaque. */
+static SHELL_NONNULL(1) bool helper_binding_total_rule(
+    const sg_effect_rule_t *r) {
+  return r->action == SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS &&
+         (helper_wrapper_file_operand_kind(r->first.kind) ||
+          (combined_open_budget(r) &&
+           helper_wrapper_file_operand_kind(r->second.kind)));
+}
+
 static SHELL_NONNULL(1) bool prior_pipeline_rule(const sg_effect_rule_t *r) {
   return prior_pipeline_role_kind(r->second.kind) ||
          (prior_return_action(r->action) && !r->join &&
@@ -3480,8 +3490,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
          r->command_budget_phase != SG_EFFECT_COMMAND_BUDGET_RAW_FAILURE) ||
         !(total_command_budget_action(r->action) ||
           proved_command_key_budget_action(r->action) || declared_paths ||
-          helper_path_total_rule(r) || proved_launch_binding ||
-          bounded_commands))
+          helper_path_total_rule(r) || helper_binding_total_rule(r) ||
+          proved_launch_binding || bounded_commands))
       return false;
   }
   if (r->distinct_invocation_paths &&
@@ -3497,7 +3507,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       r->first.kind != SG_EFFECT_COMMAND_FILE_TAIL &&
       r->first.kind != SG_EFFECT_COMMAND_FILE_OPERAND &&
       r->first.kind != SG_EFFECT_AUX_FD_FILE_SLOT &&
-      !helper_path_total_rule(r) && !route_binding_kind(r->first.kind))
+      !helper_path_total_rule(r) && !helper_binding_total_rule(r) &&
+      !route_binding_kind(r->first.kind))
     return false;
   if (r->invalidator_requires_success &&
       (!r->invalidator ||
@@ -3623,6 +3634,11 @@ static bool valid_rule(const sg_effect_rule_t *r) {
         r->second.kind != SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE &&
         r->second.kind != SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE)))
     return false;
+  if (helper_binding_total_rule(r))
+    return !r->invalidator &&
+           (helper_wrapper_file_operand_kind(r->first.kind)
+                ? unary_effect_rule(r)
+                : r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second));
   if (r->first.kind == SG_EFFECT_AUX_FD_FILE_SLOT)
     return (r->action == SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS ||
             r->action == SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED) &&
@@ -4489,7 +4505,7 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   if (batch_invocation_verification(rule))
     return SG_FLOW_OPEN_KEY_PRIOR;
   bool input_open = rule->first.kind == SG_EFFECT_INPUT_OPEN;
-  if (helper_path_total_rule(rule) ||
+  if (helper_path_total_rule(rule) || helper_binding_total_rule(rule) ||
       total_command_budget_action(rule->action) ||
       proved_path_budget_action(rule->action) ||
       proved_command_key_budget_action(rule->action) ||
