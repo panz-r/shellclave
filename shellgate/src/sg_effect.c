@@ -96,7 +96,8 @@ static bool helper_workspace_tail_kind(sg_effect_kind_t kind) {
 }
 
 static bool helper_workspace_executable_kind(sg_effect_kind_t kind) {
-  return kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_ENV_PATH_LIST;
+  return kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_ENV_PATH_LIST ||
+         kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IS_ENV_PATH;
 }
 
 static bool helper_workspace_selector_kind(sg_effect_kind_t kind) {
@@ -11651,7 +11652,9 @@ enum workspace_tail_relation {
 
 static enum workspace_tail_relation
 workspace_tail_relation(sg_effect_kind_t kind) {
-  return kind == SG_EFFECT_COMMAND_FILE_TAIL_IS_ENV_PATH ? WORKSPACE_TAIL_EXACT
+  return (kind == SG_EFFECT_COMMAND_FILE_TAIL_IS_ENV_PATH ||
+          kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IS_ENV_PATH)
+             ? WORKSPACE_TAIL_EXACT
          : (kind == SG_EFFECT_COMMAND_FILE_TAIL_OUTSIDE_ENV_PATH_LIST ||
             kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_OUTSIDE_ENV_PATH_LIST)
              ? WORKSPACE_TAIL_OUTSIDE
@@ -11659,7 +11662,8 @@ workspace_tail_relation(sg_effect_kind_t kind) {
 }
 
 static bool workspace_tail_root_list(sg_effect_kind_t kind) {
-  return helper_workspace_selector_kind(kind) ||
+  return helper_workspace_tail_kind(kind) ||
+         kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_ENV_PATH_LIST ||
          kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST ||
          kind == SG_EFFECT_COMMAND_FILE_TAIL_OUTSIDE_ENV_PATH_LIST;
 }

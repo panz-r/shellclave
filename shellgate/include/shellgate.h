@@ -1543,6 +1543,10 @@ typedef enum {
    * opt into helper_file_relative_to_invocation. A bare name is unproved.
    * Neither PATH lookup nor the executable actually run is inferred. */
   SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_ENV_PATH_LIST,
+  /* Like the preceding helper executable selector, but the effective
+   * value names one exact executable request, not a root or a list.
+   * Another executable in the same directory does not qualify. */
+  SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IS_ENV_PATH,
 } sg_effect_kind_t;
 
 typedef struct {
