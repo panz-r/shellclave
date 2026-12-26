@@ -22979,6 +22979,24 @@ static void test_batch_freshness_of_invocation_input_keys(void) {
   check_with_limits(gate,
                     "assemble_fixture a b 3>made && submit_fixture made b",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60193);
+  check_with_limits(
+      gate,
+      "assemble_fixture a b 3>/project/made && { "
+      "cd /project/left || cd /project/right || exit 1; "
+      "assemble_fixture a b 3>made; submit_fixture /project/made; }",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "assemble_fixture a b 3>/project/made && { "
+      "cd /project || cd /project/right || exit 1; "
+      "assemble_fixture a b 3>made; submit_fixture /project/made; }",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate,
+      "assemble_fixture a b 3>/project/made && { "
+      "cd /project/left || cd /project/right || exit 1; "
+      "assemble_fixture a b 3>\"$UNKNOWN\"; submit_fixture /project/made; }",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   st_policy_t *wrapper = command_policy("relay_fixture -- * *");
   st_policy_t *editor = command_policy("edit_fixture *");
   CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);

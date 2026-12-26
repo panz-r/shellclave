@@ -20641,7 +20641,14 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) uint16_t finite_binding_keys(
   uint16_t pack = retained_binding_alternatives(cmd, selector);
   if (!prove_all && (!pack || pack == UINT16_MAX))
     pack = optional_documents;
-  if (!pack && !auxiliary_route_binding_kind(selector->kind)) {
+  if (!pack && auxiliary_route_binding_kind(selector->kind)) {
+    unsigned slot = selector->auxiliary_descriptor - SHELL_DEP_LAUNCH_FD_FIRST;
+    uint16_t file = cmd->launch_files[slot];
+    /* The descriptor has no modeled file-ID union. One captured file can
+     * still carry the bounded alternatives of its original opening CWD. */
+    if (select_auxiliary_file(graph, file, selector, slot) == FACT_YES)
+      pack = launch_binding_documents(file, 0);
+  } else if (!pack) {
     uint16_t file =
         launch_input_binding_kind(selector->kind)
             ? common_launch_input_document(cmd)
