@@ -12833,6 +12833,58 @@ static void pipeline_phase_completions(void) {
   }
 }
 
+static void pipeline_member_terminal_status(void) {
+  const struct {
+    const char *source;
+    shell_flow_pipeline_member_status_t phase[2];
+  } cases[] = {
+      {"(( 0 )) | true <input",
+       {{0, SHELL_STATUS_EITHER, 0},
+        {SHELL_STATUS_SUCCESS, 0, SHELL_STATUS_FAILURE}}},
+      {"! (( 0 )) | [[ a == a ]] <input",
+       {{0, SHELL_STATUS_EITHER, 0},
+        {SHELL_STATUS_FAILURE, 0, SHELL_STATUS_SUCCESS}}},
+      {"false | [[ -e probe ]]",
+       {{0, SHELL_STATUS_EITHER, 0},
+        {SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE, 0}}},
+      {"! [[ a == a ]] | >receipt",
+       {{SHELL_STATUS_EITHER, 0, 0}, {0, 0, SHELL_STATUS_SUCCESS}}},
+      {"false && (( 0 )) | (( 1 )); true", {{0}, {0}}},
+  };
+  static shell_dep_graph_t dep;
+  for (unsigned j = 0; j < sizeof cases / sizeof *cases; ++j) {
+    const char *source = cases[j].source;
+    CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    shell_flow_graph_t graph;
+    CHECK(shell_flow_graph_build(&dep, &graph));
+    shell_flow_point_set_t reached;
+    shell_flow_command_index_t commands;
+    shell_flow_pipeline_status_index_t status;
+    shell_flow_pipeline_member_index_t phases;
+    shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_command_index_build(&graph, &reached, &commands);
+    shell_flow_pipeline_status_index_build(&dep, &graph, &reached, &status);
+    memset(&phases, 0xff, sizeof phases);
+    shell_flow_pipeline_member_index_build(&dep, &graph, &commands, &status,
+                                           &phases);
+    unsigned seen = 0;
+    for (uint8_t owner = 0; owner < dep.node_count; ++owner) {
+      shell_flow_pipeline_member_status_t got = phases.member[owner];
+      if (status.head[owner] == SHELL_FLOW_NO_OWNER) {
+        CHECK(!got.raw_success && !got.raw_failure && !got.setup_failure);
+        continue;
+      }
+      CHECK(seen < 2);
+      shell_flow_pipeline_member_status_t expected = cases[j].phase[seen++];
+      CHECK(got.raw_success == expected.raw_success);
+      CHECK(got.raw_failure == expected.raw_failure);
+      CHECK(got.setup_failure == expected.setup_failure);
+    }
+    CHECK(seen == 2);
+  }
+}
+
 static void pipeline_status_continuation_roots(void) {
   const char *const source[] = {
       "if (( 1 )) | worker <input; then only_yes; else only_no; fi; later",
@@ -14168,6 +14220,7 @@ int main(void) {
   pipeline_phase_continuation_cuts();
   pipeline_any_raw_return_cuts();
   pipeline_phase_completions();
+  pipeline_member_terminal_status();
   pipeline_setup_conditional_owner();
   pipeline_setup_skips_noninvocations();
   pipeline_setup_masked_upstream();

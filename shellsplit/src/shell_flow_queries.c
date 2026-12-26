@@ -1014,6 +1014,61 @@ void shell_flow_pipeline_passive_body_status_build(
   }
 }
 
+static SHELL_NONNULL(1, 3) void flow_pipeline_member_bodies(
+    const shell_dep_cmd_t *cmd, uint8_t normal,
+    shell_flow_pipeline_member_status_t *member) {
+  member->raw_success =
+      flow_pipeline_passive_body_status(cmd, normal, SHELL_STATUS_SUCCESS);
+  member->raw_failure =
+      flow_pipeline_passive_body_status(cmd, normal, SHELL_STATUS_FAILURE);
+}
+
+void shell_flow_pipeline_member_index_build(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_pipeline_status_index_t *status,
+    shell_flow_pipeline_member_index_t *out) {
+  memset(out->member, 0, sizeof out->member);
+  for (uint16_t j = 0; j < commands->success_count; ++j) {
+    const shell_flow_point_t *point = &graph->points[commands->success[j]];
+    out->member[point->owner].raw_success = flow_pipeline_phase_result(
+        dep, graph, point, SHELL_FLOW_PIPELINE_PHASE_RAW_SUCCESS,
+        PIPE_MEMBER_INVOKED);
+  }
+  for (uint16_t j = 0; j < commands->failure_count; ++j) {
+    const shell_flow_point_t *point = &graph->points[commands->failure[j]];
+    out->member[point->owner].raw_failure = flow_pipeline_phase_result(
+        dep, graph, point, SHELL_FLOW_PIPELINE_PHASE_RAW_FAILURE,
+        PIPE_MEMBER_INVOKED);
+  }
+  for (uint16_t j = 0; j < commands->setup_count; ++j) {
+    const shell_flow_point_t *point = &graph->points[commands->setup[j]];
+    uint8_t owner = point->owner;
+    if (status->head[owner] == SHELL_FLOW_NO_OWNER)
+      continue;
+    const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
+    shell_flow_pipeline_member_status_t *member = &out->member[owner];
+    member->setup_failure = flow_pipeline_phase_result(
+        dep, graph, point, SHELL_FLOW_PIPELINE_PHASE_SETUP_FAILURE,
+        PIPE_MEMBER_ANY);
+    if (!shell_dep_pipeline_invocation(cmd)) {
+      uint8_t setup_success = flow_pipeline_phase_result(
+          dep, graph, point, SHELL_FLOW_PIPELINE_PHASE_SETUP_SUCCESS,
+          PIPE_MEMBER_PASSIVE);
+      flow_pipeline_member_bodies(cmd, setup_success, member);
+    }
+  }
+  for (uint8_t owner = 0; owner < dep->node_count; ++owner) {
+    uint8_t head = status->head[owner];
+    if (head == SHELL_FLOW_NO_OWNER)
+      continue;
+    const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
+    if (!cmd->status_file_redirections && !shell_dep_pipeline_invocation(cmd))
+      flow_pipeline_member_bodies(cmd, status->normal_return[head],
+                                  &out->member[owner]);
+  }
+}
+
 static inline SHELL_NONNULL(1, 3) bool flow_pipeline_add_continuation(
     const shell_flow_point_t *point, uint8_t return_mask,
     shell_flow_point_set_t *out) {

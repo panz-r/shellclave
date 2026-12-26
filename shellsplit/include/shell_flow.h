@@ -769,6 +769,28 @@ void shell_flow_pipeline_status_index_build(
     const shell_flow_point_set_t *reached,
     shell_flow_pipeline_status_index_t *out) SHELL_NONNULL(1, 2, 3, 4);
 
+typedef struct {
+  uint8_t raw_success, raw_failure, setup_failure;
+} shell_flow_pipeline_member_status_t;
+
+typedef struct {
+  shell_flow_pipeline_member_status_t member[SHELL_DEP_MAX_NODES];
+} shell_flow_pipeline_member_index_t;
+
+/* Per-member completion masks for reached certified synchronous runs.
+ * Raw means a command return or passive predicate body result before
+ * pipeline inversion. Setup failure is independent of either raw result;
+ * a redirect-only member has no raw result. The values describe possible
+ * normal outcomes, not a runtime order or proof a member completes.
+ * dep, graph, commands and status are the same unchanged reached pipeline
+ * analysis. Build in O(owners + phase points), with disjoint output and
+ * no new reachability walk or per-pair storage. */
+void shell_flow_pipeline_member_index_build(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_pipeline_status_index_t *status,
+    shell_flow_pipeline_member_index_t *out) SHELL_NONNULL(1, 2, 3, 4, 5);
+
 /* Index both metadata kinds of certified passive pipeline tails by
  * original owner. Each edge row is a retained FILE_TEST/FILE_COMPARE
  * relation or UINT16_MAX. Borrow the common ordered comparison operands
