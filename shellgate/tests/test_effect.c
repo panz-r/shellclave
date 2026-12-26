@@ -1511,7 +1511,15 @@ static void test_explicit_destination(void) {
         SG_EFFECT_MATCH, SG_VERDICT_DENY, 141);
 
   rule.action = SG_EFFECT_DENY_IF;
-  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  expected[8] = 'i';
+  prefix[2] = 'r';
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, mismatch, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, accepted, SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "pkgtool publish --config default", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "pkgtool publish --registry=\"$registry\"", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "pkgtool publish --registry=", SG_EFFECT_NO_MATCH, 0, 0);
   rule.action = SG_EFFECT_REQUIRE;
   rule.first.owner_policy = NULL;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);

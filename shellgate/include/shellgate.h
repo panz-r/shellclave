@@ -188,12 +188,13 @@ typedef enum {
    * evidence. It does not prove that the name is absent from another
    * launch, nor does it test any value or inherited environment. */
   SG_EFFECT_COMMAND_ENV_PREFIX,
-  /* REQUIRE only. For a command selected by owner_policy and the operand
+  /* REQUIRE or DENY_IF. For a command selected by owner_policy and the operand
    * model's command, require this exact explicit destination operand.
    * Choose owner_policy to cover all relevant invocation forms, even forms
    * outside the (usually narrower) shape policy that can prove the operand.
    * Candidates that may invoke the modeled command but have no proven
-   * destination remain unknown. No URI parsing, network or config lookup,
+   * destination remain unknown. DENY_IF only matches a witnessed differing
+   * value in the admitted operand. No URI parsing, network or config lookup,
    * redirects, runtime endpoint, or executable identity is inferred.
    * Shellsplit's certified flow prunes unreachable invocations when
    * available; otherwise retained command occurrences are considered. */

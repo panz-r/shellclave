@@ -3162,8 +3162,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       r->second.kind == SG_EFFECT_COMMAND_STDIN_OUTPUT_FILES_DISTINCT ||
       r->second.kind == SG_EFFECT_COMMAND_STDOUT_STDERR_FILES_DISTINCT ||
       auxiliary_disjoint_kind(r->second.kind) ||
-      ((destination_kind(r->first.kind) ||
-        r->first.kind == SG_EFFECT_COMMAND_FILE_IS) &&
+      (r->first.kind == SG_EFFECT_COMMAND_FILE_IS &&
        r->action != SG_EFFECT_REQUIRE))
     return false;
   if (r->first.kind == SG_EFFECT_EDITOR_OPTION_WRITE ||
@@ -3595,7 +3594,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            r->join == SG_EFFECT_JOIN_OWNER &&
            r->first.owner_policy == r->second.owner_policy &&
            valid_clause(&r->second);
-  if (helper_proof_only_kind(r->first.kind))
+  if (destination_kind(r->first.kind) || helper_proof_only_kind(r->first.kind))
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            unary_effect_rule(r);
   if (protected_parameter_kind(r->first.kind) ||
@@ -3991,7 +3990,8 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
       soft_limit_kind(rule->first.kind) ||
       protected_parameter_kind(rule->first.kind) ||
       literal_source_kind(rule->first.kind) ||
-      helper_proof_only_kind(rule->first.kind))
+      helper_proof_only_kind(rule->first.kind) ||
+      destination_kind(rule->first.kind))
     return SG_FLOW_UNARY_COMMAND;
   switch (rule->action) {
   case SG_EFFECT_REQUIRE_PRIOR_RETURN:
