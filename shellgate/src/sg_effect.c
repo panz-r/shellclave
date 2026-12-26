@@ -7302,22 +7302,76 @@ static SHELL_NONNULL(1, 2) size_t
              : 0;
 }
 
+typedef struct {
+  size_t lower, upper;
+} source_field_count_t;
+
+static SHELL_NONNULL(1) fact_truth_t
+    source_field_count_grade(const sg_effect_clause_t *clause,
+                             source_field_count_t count) {
+  return count.lower >= clause->minimum_fields &&
+                 count.upper <= clause->maximum_fields
+             ? FACT_YES
+         : count.upper < clause->minimum_fields ||
+                 count.lower > clause->maximum_fields
+             ? FACT_NO
+             : FACT_UNKNOWN;
+}
+
+/* Count exact fields whose bytes are listed by the installed policy. The
+ * caller owns shape and provenance; this only compares present argv bytes. */
+static SHELL_NONNULL(1) size_t
+    source_listed_fields(const shell_dep_word_value_t *value,
+                         setting_test_t fallback) {
+  shell_netstring_iter_t iter;
+  shell_netstring_iter_init(&iter, value->netargv, value->length);
+  shell_netstring_view_t field;
+  size_t listed = 0;
+  while (shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK) {
+    sg_effect_operand_bytes_t bytes = {(const char *)field.payload,
+                                       field.payload_length};
+    listed += compare_setting_value(bytes, fallback) == FACT_YES;
+  }
+  return listed;
+}
+
+/* Cardinality and data placement use the same validated argv contribution.
+ * An ordinary fallback-looking field can be an actual matched name. */
+static SHELL_NONNULL(1, 4) source_field_count_t
+    source_word_cardinality(const shell_dep_cmd_t *cmd, uint32_t token,
+                            setting_test_t fallback, operand_storage_t *storage,
+                            const shell_dep_word_value_t *value) {
+  size_t count = shell_command_certified_field_count(value);
+  unsigned evidence = value ? value->pathname_evidence : 0;
+  if (!count || !fallback.bytes.length ||
+      evidence == SHELL_WORD_PATHNAME_MATCHED)
+    return (source_field_count_t){count, count};
+  size_t listed;
+  if (count == 1) {
+    sg_effect_operand_bytes_t field =
+        source_single_field(cmd, token, value, storage);
+    if (!field.data)
+      return (source_field_count_t){0, 1};
+    listed = compare_setting_value(field, fallback) == FACT_YES;
+  } else {
+    listed = source_listed_fields(value, fallback);
+  }
+  size_t unlisted = count - listed;
+  if (evidence == SHELL_WORD_PATHNAME_UNMATCHED)
+    return (source_field_count_t){unlisted, unlisted};
+  return (source_field_count_t){unlisted, count};
+}
+
 static SHELL_NONNULL(1, 2, 4) fact_truth_t
     source_word_field_count(const shell_dep_cmd_t *cmd,
                             const sg_effect_clause_t *clause, size_t token,
                             operand_storage_t *storage,
                             const shell_dep_word_value_t *value) {
-  size_t count = shell_command_certified_field_count(value);
-  if (count < clause->minimum_fields || count > clause->maximum_fields)
-    return FACT_NO;
-  sg_effect_operand_bytes_t fallback = clause->operand_model->literal_fallback;
-  if (count == 1u && fallback.length) {
-    sg_effect_operand_bytes_t field =
-        source_single_field(cmd, (uint32_t)token, value, storage);
-    if (!field.data || equal_operand_bytes(field, fallback))
-      return FACT_UNKNOWN;
-  }
-  return FACT_YES;
+  setting_test_t fallback = {.kind = SETTING_LITERAL,
+                             .bytes = clause->operand_model->literal_fallback};
+  return source_field_count_grade(
+      clause,
+      source_word_cardinality(cmd, (uint32_t)token, fallback, storage, value));
 }
 
 /* Exact command shape bounds all constituent cardinalities. Count only
@@ -7330,7 +7384,7 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
                             command_subject_index_t *subjects, size_t first,
                             size_t data_index) {
   const sg_effect_operand_model_t *model = clause->operand_model;
-  size_t lower = 0, upper = 0;
+  source_field_count_t total = {0};
   setting_test_t fallback = {.kind = SETTING_SET,
                              .bytes = model->literal_fallback};
   setting_test_t selected = {.kind = SETTING_SET,
@@ -7348,23 +7402,14 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
     if (included) {
       if (first < data_index)
         return FACT_NO;
-      upper += count;
-      if (count != 1 || !fallback.bytes.length) {
-        lower += count;
-      } else {
-        sg_effect_operand_bytes_t field =
-            source_single_field(&node->cmd, (uint32_t)t, value, storage);
-        if (field.data && compare_setting_value(field, fallback) != FACT_YES)
-          lower += count;
-      }
+      source_field_count_t contribution = source_word_cardinality(
+          &node->cmd, (uint32_t)t, fallback, storage, value);
+      total.lower += contribution.lower;
+      total.upper += contribution.upper;
     }
     first += count;
   }
-  return lower >= clause->minimum_fields && upper <= clause->maximum_fields
-             ? FACT_YES
-         : upper < clause->minimum_fields || lower > clause->maximum_fields
-             ? FACT_NO
-             : FACT_UNKNOWN;
+  return source_field_count_grade(clause, total);
 }
 
 static fact_truth_t

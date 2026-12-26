@@ -243,8 +243,10 @@ typedef enum {
    * by one parser command word. The model's argument/from_end identifies
    * that SOURCE word, not a flattened argv index. The shape and owner
    * policies still see the final argv, including when that word disappears.
-   * DENY_IF matches only a proved out-of-range count. An ambiguous literal
-   * fallback is not proof of a missed glob. Optional data_window_marker
+   * DENY_IF matches only a proved out-of-range count. With literal_fallback,
+   * listed fields retain their argv positions; without pathname evidence
+   * they contribute anywhere from zero to their full count. Certified matches
+   * count and a certified miss contributes zero. Optional data_window_marker
    * adds a placement obligation: all contributions from the selected word
    * must start in the admitted data window. Scan from argv[1] with the
    * independent value-option declarations, not from the source word index.
@@ -894,13 +896,14 @@ typedef enum {
    * Useful for two optional patterns whose combined suffix must not be empty.
    * The command shape sees final argv. By default this counts even retained
    * literal glob spellings. Optional literal_fallback is a netstring set
-   * of nonempty possible fallback fields. A single-field word with equal
-   * bytes contributes [0,1] rather than one definite match. REQUIRE needs
-   * containment of the resulting range; DENY_IF needs disjointness.
-   * An erased suffix contributes zero. Optional source_spelling is a
-   * netstring set of raw source word spellings within the suffix. Count
-   * only their contributed fields, so a separate literal or another word
-   * cannot satisfy the selected pattern's minimum. With data_window_marker,
+   * of nonempty possible fallback fields. Count unlisted fields exactly,
+   * and use a range for listed fields unless pathname evidence certifies
+   * their eligibility or bounds it more tightly. REQUIRE needs containment
+   * of the resulting range; DENY_IF needs disjointness. An
+   * erased suffix contributes zero. Optional source_spelling is a netstring set
+   * of raw source word spellings within the suffix. Count only their
+   * contributed fields, so a separate literal or another word cannot satisfy
+   * the selected pattern's minimum. With data_window_marker,
    * every selected word's contribution or zero-width insertion point must
    * be in the admitted data window. Unselected words still take their argv
    * positions but cannot satisfy the field count. This does not evaluate

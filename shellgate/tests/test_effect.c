@@ -33195,6 +33195,19 @@ static void test_glob_fields_bound_to_declared_data_tail(void) {
                       SG_EFFECT_MATCH, rule.id);
   fields.fields = "11:./*.fixture,";
   check_source_fields(gate, closed, buffer, size, SG_EFFECT_UNKNOWN, rule.id);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+  check_source_fields(gate, closed, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_UNMATCHED;
+  check_source_fields(gate, closed, buffer, size, SG_EFFECT_MATCH, rule.id);
+  rule.first.minimum_fields = 0;
+  rule.first.maximum_fields = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, closed, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  fields.pathname_evidence = 0;
+  check_source_fields(gate, closed, buffer, size, SG_EFFECT_UNKNOWN, rule.id);
+  rule.first.minimum_fields = 1;
+  rule.first.maximum_fields = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   fields.fields = NULL;
   check_source_fields(gate, closed, buffer, size, SG_EFFECT_MATCH, rule.id);
   rule.first.minimum_fields = 0;
@@ -33229,6 +33242,13 @@ static void test_glob_fields_bound_to_declared_data_tail(void) {
   fields.fields = "11:./*.fixture,";
   check_source_fields(gate, "catalog_fixture -xL -- -- ./*.fixture ./*.fixture",
                       buffer, size, SG_EFFECT_UNKNOWN, rule.id);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+  check_source_fields(gate, "catalog_fixture -xL -- -- ./*.fixture ./*.fixture",
+                      buffer, size, SG_EFFECT_NO_MATCH, 0);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_UNMATCHED;
+  check_source_fields(gate, "catalog_fixture -xL -- -- ./*.fixture ./*.fixture",
+                      buffer, size, SG_EFFECT_MATCH, rule.id);
+  fields.pathname_evidence = 0;
   fields.fields = NULL;
   rule.first.minimum_fields = 0;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);

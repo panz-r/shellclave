@@ -40,4 +40,12 @@ file(REMOVE "${fixture}/*.fixture")
 file(WRITE "${fixture}/a.fixture" "")
 file(WRITE "${fixture}/b.fixture" "")
 check_glob(0 "2:./a.fixture ./b.fixture" [=[set -- ./*.fixture; printf '%s:%s' "$#" "$*"]=])
+# One brace-expanded source word can keep a fallback and a real match
+# side by side. Repeating with a same-spelling filename gives the same
+# argv, but failglob now succeeds, proving that both names really match.
+check_glob(0 "2:./missing*.fixture ./absent*.fixture" [=[set -- ./{missing,absent}*.fixture; printf '%s:%s' "$#" "$*"]=])
+check_glob(0 "2:./a.fixture ./missing*.fixture" [=[set -- ./{a,missing}*.fixture; printf '%s:%s' "$#" "$*"]=])
+check_glob(1 "" [=[shopt -s failglob; set -- ./{a,missing}*.fixture; printf '%s:%s' "$#" "$*"]=])
+file(WRITE "${fixture}/missing*.fixture" "")
+check_glob(0 "2:./a.fixture ./missing*.fixture" [=[shopt -s failglob; set -- ./{a,missing}*.fixture; printf '%s:%s' "$#" "$*"]=])
 file(REMOVE_RECURSE "${fixture}")
