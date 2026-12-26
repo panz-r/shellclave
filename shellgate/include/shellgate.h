@@ -246,8 +246,8 @@ typedef enum {
    * DENY_IF matches only a proved out-of-range count. With literal_fallback,
    * listed fields retain their argv positions; without pathname evidence
    * they contribute anywhere from zero to their full count. Certified matches
-   * count and mixed results tighten the bounds without identifying
-   * individual positions.
+   * count, all-retained results discount listed fields exactly, and mixed
+   * results tighten the bounds without identifying individual positions.
    * Optional data_window_marker
    * adds a placement obligation: all contributions from the selected word
    * must start in the admitted data window. Scan from argv[1] with the

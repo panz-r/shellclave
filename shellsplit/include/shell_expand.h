@@ -85,6 +85,11 @@ typedef enum {
   SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES = 2,
   SHELL_EXPAND_RESOLVED_PATHNAME_UNMATCHED = 3,
   SHELL_EXPAND_RESOLVED_PATHNAME_MIXED = 4,
+  /* All returned fields are retained unmatched patterns from this
+   * occurrence, with at least one nonempty, NUL-free field and no real
+   * matches. Unlike the singleton UNMATCHED status, this also covers
+   * multiple patterns introduced by brace expansion or field splitting. */
+  SHELL_EXPAND_RESOLVED_PATHNAME_ALL_UNMATCHED = 5,
   SHELL_EXPAND_FAILED = -1,
 } shell_expand_status_t;
 
