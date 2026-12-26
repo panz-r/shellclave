@@ -2200,11 +2200,13 @@ typedef enum {
    * Finite binding sets can exclude any shared lexical key before checking
    * route order; overlap does not by itself prove co-execution. */
   SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE,
-  /* Two COMMAND_KEY clauses, no join: consumer first, producer second.
+  /* Two COMMAND_KEY or COMMAND_HELPER_KEY clauses (including a mix), no
+   * join: consumer first, producer second. Helper roles select the containing
+   * wrapper; use its status and declare its possible writes explicitly.
    * Each modeled route to a selected consumer must have a successful
    * same-key producer after the last possible change of that key.
    * A producer attempt may change the key even when it fails; only a raw
-   * successful return restores proof. An optional COMMAND_KEY invalidator
+   * successful return restores proof. An optional byte-key invalidator
    * can declare additional changes. Unresolved change keys may affect any
    * key. File opens and undeclared commands do not change this declared
    * byte-key state. Missing proof gives the configured UNKNOWN outcome.

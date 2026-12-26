@@ -6499,6 +6499,87 @@ static void test_helper_key_invalidates_prior_verification(void) {
   st_policy_free(wrapper);
 }
 
+static void test_fresh_output_from_declared_helper_key(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  st_policy_t *wrapper = command_policy("submit -- * *");
+  st_policy_t *build = command_policy("build *");
+  st_policy_t *consume = command_policy("publish *");
+  st_policy_t *erase = command_policy("erase *");
+  CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, consume, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t direct = {
+      .shape_policy = consume,
+      .command = OPERAND_TEXT("publish"),
+      .argument = 1,
+  };
+  const sg_effect_operand_model_t wrapped = {
+      .shape_policy = wrapper,
+      .command = OPERAND_TEXT("submit"),
+      .argument = 2,
+      .helper_key_prefix = OPERAND_TEXT("artifact="),
+  };
+  sg_effect_clause_t invalidator = {
+      .kind = SG_EFFECT_COMMAND_HELPER_KEY,
+      .owner_policy = wrapper,
+      .peer_policy = erase,
+      .helper_key_argument = 1,
+      .operand_model = &wrapped,
+  };
+  sg_effect_rule_t rule = {
+      .id = 61202,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE_FRESH_KEY,
+      .first = {.kind = SG_EFFECT_COMMAND_KEY,
+                .owner_policy = consume,
+                .operand_model = &direct},
+      .second = {.kind = SG_EFFECT_COMMAND_HELPER_KEY,
+                 .owner_policy = wrapper,
+                 .peer_policy = build,
+                 .helper_key_argument = 1,
+                 .operand_model = &wrapped},
+      .invalidator = &invalidator,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "submit -- build artifact=A && publish A", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate,
+        "submit -- build artifact=A && { submit -- build artifact=A || publish "
+        "A; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "submit -- build artifact=A && { submit -- build artifact=B || publish "
+        "A; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "submit -- build artifact=A && { submit -- build unknown; publish A; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "submit -- build artifact=A && { submit -- erase artifact=A; publish "
+        "A; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "submit -- build artifact=A && { submit -- erase artifact=B; publish "
+        "A; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "submit -- build artifact=A && { submit -- erase artifact=A; "
+        "submit -- build artifact=A && publish A; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first = rule.second;
+  rule.first.peer_policy = consume;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "submit -- build artifact=A && submit -- publish artifact=A",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "submit -- build artifact=B && submit -- publish artifact=A",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(erase);
+  st_policy_free(consume);
+  st_policy_free(build);
+  st_policy_free(wrapper);
+}
+
 static void test_prior_command_key(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -37834,6 +37915,7 @@ int main(void) {
   test_prior_command_key();
   test_prior_return_for_admitted_helper_key();
   test_helper_key_invalidates_prior_verification();
+  test_fresh_output_from_declared_helper_key();
   test_shared_key_route();
   test_shared_route_keys_from_admitted_helpers();
   test_declared_key_cleanup();

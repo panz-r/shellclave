@@ -2876,14 +2876,11 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            (setup_path_selector_kind(r->first.kind) &&
             open_verifier_role(&r->second)) ||
            (lexical_route_role(&r->first) && lexical_route_role(&r->second)))));
-    bool key = (prior_return_action(r->action) &&
-                command_byte_key_kind(r->first.kind) &&
-                command_byte_key_kind(r->second.kind) &&
-                command_byte_key_kind(c->kind)) ||
-               (r->action == SG_EFFECT_REQUIRE_FRESH_KEY &&
-                r->first.kind == SG_EFFECT_COMMAND_KEY &&
-                r->second.kind == SG_EFFECT_COMMAND_KEY &&
-                c->kind == SG_EFFECT_COMMAND_KEY);
+    bool key = (prior_return_action(r->action) ||
+                r->action == SG_EFFECT_REQUIRE_FRESH_KEY) &&
+               command_byte_key_kind(r->first.kind) &&
+               command_byte_key_kind(r->second.kind) &&
+               command_byte_key_kind(c->kind);
     bool auxiliary_writer =
         auxiliary_route_binding_kind(c->kind) && c->auxiliary_open_modes &&
         !(c->auxiliary_open_modes & ~(OPEN_BUDGET_WRITE | OPEN_BUDGET_RDWR));
@@ -3230,11 +3227,13 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (prior_return_action(r->action) && command_byte_key_kind(r->first.kind))
     return command_byte_key_kind(r->second.kind) && !r->join &&
            valid_clause(&r->second);
-  if (r->action == SG_EFFECT_REQUIRE_FRESH_KEY ||
-      (r->first.kind == SG_EFFECT_COMMAND_KEY &&
-       creator_cleanup_action(r->action)))
-    return r->first.kind == SG_EFFECT_COMMAND_KEY &&
-           r->second.kind == SG_EFFECT_COMMAND_KEY && !r->join &&
+  if (r->action == SG_EFFECT_REQUIRE_FRESH_KEY)
+    return command_byte_key_kind(r->first.kind) &&
+           command_byte_key_kind(r->second.kind) && !r->join &&
+           valid_clause(&r->second);
+  if (r->first.kind == SG_EFFECT_COMMAND_KEY &&
+      creator_cleanup_action(r->action))
+    return r->second.kind == SG_EFFECT_COMMAND_KEY && !r->join &&
            valid_clause(&r->second);
   if (r->first.kind == SG_EFFECT_COMMAND_HELPER_KEY)
     return r->action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS &&
