@@ -1391,8 +1391,10 @@ typedef enum {
   SG_EFFECT_FILE_COMPARISON_RESULT,
   /* As for HELPER_ARG_SOURCE_LITERAL, but require every contributing
    * word from the selected exact helper field through the end of argv
-   * to have literal source provenance. Earlier helper options are not in
-   * scope. Does not certify safe contents, execution, or helper semantics. */
+   * to have literal source provenance. A unary DENY_IF for either form
+   * requires an admitted helper and a selected field with a proved scalar
+   * expansion. Earlier wrapper and helper options are not in scope.
+   * Does not certify safe contents, execution, or helper semantics. */
   SG_EFFECT_COMMAND_HELPER_ARG_TAIL_SOURCE_LITERAL,
   /* REQUIRE or DENY_IF: after borrowing an exact helper argv policy, require
    * all selected logical fields after helper_data_marker to lack the declared

@@ -367,7 +367,7 @@ static bool helper_glob_kind(sg_effect_kind_t kind) {
 
 static bool helper_proof_only_kind(sg_effect_kind_t kind) {
   return helper_file_tree_kind(kind) || helper_protected_origin_kind(kind) ||
-         helper_glob_kind(kind) ||
+         helper_literal_origin_kind(kind) || helper_glob_kind(kind) ||
          kind == SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PREFIX ||
          kind == SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL;
 }
@@ -3531,11 +3531,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            r->join == SG_EFFECT_JOIN_OWNER &&
            r->first.owner_policy == r->second.owner_policy &&
            valid_clause(&r->second);
-  if (helper_proof_only_kind(r->first.kind) ||
-      helper_literal_origin_kind(r->first.kind))
-    return (r->action == SG_EFFECT_REQUIRE ||
-            (r->action == SG_EFFECT_DENY_IF &&
-             helper_proof_only_kind(r->first.kind))) &&
+  if (helper_proof_only_kind(r->first.kind))
+    return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            unary_effect_rule(r);
   if (protected_parameter_kind(r->first.kind) ||
       literal_source_kind(r->first.kind) ||
@@ -9787,11 +9784,13 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
     select_certified_operand(node, &location, subjects->arguments,
                              storage->data, sizeof storage->data, &selected,
                              (sg_effect_operand_bytes_t){0}, true, 0);
+    bool prove_nonliteral =
+        proved_helper_only && helper_literal_origin_kind(clause->kind);
     if (clause->helper_value_argument && !helper_tail_origin_kind(clause->kind))
       return origin_word_proof(node, selected.source_token, clause, subjects,
-                               error, false);
+                               error, prove_nonliteral);
     return origin_tail_proof(node, selected.source_token, clause, subjects,
-                             error, false);
+                             error, prove_nonliteral);
   }
   if (helper_executable_kind(clause->kind)) {
     const char *path = (const char *)head->payload;

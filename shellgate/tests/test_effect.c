@@ -28162,6 +28162,31 @@ static void test_helper_origin_offset_after_inner_marker(void) {
       buffer, bytes, SG_EFFECT_UNKNOWN, 60353);
   check(gate, "delegate_fixture -- interpret_fixture --data --data literal",
         SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(
+      gate,
+      "for item in one; do CODE=literal; "
+      "delegate_fixture -- interpret_fixture --note --data --data "
+      "literal \"$CODE\"; done",
+      buffer, bytes, SG_EFFECT_MATCH, rule.id);
+  check_source_fields(
+      gate,
+      "for item in one; do CODE=literal; "
+      "delegate_fixture -- interpret_fixture --data \"$CODE\" literal; done",
+      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(
+      gate,
+      "for item in one; do CODE=literal; "
+      "delegate_fixture -- other_fixture --data literal \"$CODE\"; done",
+      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(
+      gate,
+      "for item in one; do CODE=literal; "
+      "delegate_fixture -- interpret_fixture --note --data literal \"$CODE\"; "
+      "done",
+      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  rule.action = SG_EFFECT_REQUIRE;
   model.helper_data_window_offset = 2;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "delegate_fixture -- interpret_fixture --data file literal",
@@ -28232,6 +28257,21 @@ static void test_helper_literal_code_tail(void) {
       "delegate_fixture -- compile_fixture --note --units --units "
       "literal \"$CODE\"; done",
       buffer, bytes, SG_EFFECT_UNKNOWN, 60354);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(
+      gate,
+      "for item in one; do CODE=literal; "
+      "delegate_fixture -- compile_fixture --note --units --units "
+      "literal \"$CODE\"; done",
+      buffer, bytes, SG_EFFECT_MATCH, rule.id);
+  check_source_fields(
+      gate,
+      "for item in one; do CODE=literal; "
+      "delegate_fixture -- compile_fixture --note \"$CODE\" --units "
+      "literal 'literal two'; done",
+      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  rule.action = SG_EFFECT_REQUIRE;
   rule.first.kind = SG_EFFECT_COMMAND_HELPER_ARG_SOURCE_LITERAL;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_source_fields(
