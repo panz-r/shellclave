@@ -1797,7 +1797,8 @@ static SHELL_NONNULL(1) bool valid_file_scope(const sg_effect_clause_t *c) {
   if (!file_kind(c->kind))
     return false;
   if (nonpipe_file_route_kind(c->kind))
-    return valid_open_path_scope(c, true);
+    return !(c->path_open_modes & ~(OPEN_BUDGET_WRITE | OPEN_BUDGET_RDWR)) &&
+           valid_open_path_scope(c, true);
   if (direct_open_scope_kind(c->kind)) {
     uint16_t modes = c->kind == SG_EFFECT_INPUT_OPEN
                          ? OPEN_BUDGET_READ | OPEN_BUDGET_RDWR
@@ -2640,7 +2641,8 @@ static bool valid_clause(const sg_effect_clause_t *c) {
   if (pipe_kind(c->kind))
     return !c->path && !c->path_length;
   if (output_lane != NONPIPE_OUTPUT_ABSENT && (output_lane & 1u))
-    return !c->path && !c->path_length && !c->peer_policy;
+    return !c->path && !c->path_length && !c->peer_policy &&
+           !c->path_open_modes;
   if (c->kind == SG_EFFECT_COMMAND_STDIN_PIPE_FROM)
     return c->owner_policy && c->peer_policy && !c->path && !c->path_length &&
            !c->required_umask && c->pipe_producer_descriptor <= 2;
@@ -5182,23 +5184,44 @@ static SHELL_NONNULL(1, 4) fact_truth_t
              : test_file_identity(file.path, file.length, file.parent, clause);
 }
 
+/* A requested original mode can be proved absent, present, or unavailable
+ * in the retained document. Zero imposes no mode constraint. */
+static fact_truth_t original_open_mode_grade(uint8_t mode, uint16_t selected) {
+  return !selected                          ? FACT_YES
+         : mode == SHELL_DEP_PATH_OPEN_NONE ? FACT_UNKNOWN
+         : (selected & (1u << mode))        ? FACT_YES
+                                            : FACT_NO;
+}
+
+static SHELL_NONNULL(2) fact_truth_t
+    diagnostic_route_mode(const shell_dep_doc_t *doc,
+                          const sg_effect_clause_t *clause) {
+  return nonpipe_file_route_kind(clause->kind)
+             ? original_open_mode_grade(doc ? doc->path_open_mode
+                                            : SHELL_DEP_PATH_OPEN_NONE,
+                                        clause->path_open_modes)
+             : FACT_YES;
+}
+
 /* key is optional; when present it is initialized for this same document. */
 static fact_truth_t cached_path_test(const shell_dep_graph_t *g,
                                      const shell_dep_doc_t *doc,
                                      const sg_effect_clause_t *c,
                                      effect_file_key_t *key) {
-  if (!c->path)
-    return FACT_YES;
+  fact_truth_t mode = diagnostic_route_mode(doc, c);
+  if (!c->path || mode == FACT_NO)
+    return mode;
   effect_file_key_t local;
   if (!key) {
     local.length = FILE_KEY_UNREAD;
     key = &local;
   }
   resolve_file_key(g, doc, key);
-  return lexical_document_scope(
+  fact_truth_t scope = lexical_document_scope(
       g, doc,
       (document_key_view_t){key->bytes, key->length, key->has_parent_component},
       c);
+  return scope < mode ? scope : mode;
 }
 
 static fact_truth_t path_test(const shell_dep_graph_t *g,
@@ -5211,13 +5234,15 @@ static SHELL_NONNULL(1, 2, 4) fact_truth_t
     retained_path_test(const shell_dep_graph_t *graph,
                        const sg_effect_clause_t *clause, uint32_t document,
                        document_key_context_t *keys) {
-  if (!clause->path)
-    return FACT_YES;
   const shell_dep_doc_t *doc = &graph->nodes[document].doc;
+  fact_truth_t mode = diagnostic_route_mode(doc, clause);
+  if (!clause->path || mode == FACT_NO)
+    return mode;
   effect_file_key_t scratch;
   document_key_view_t view =
       retained_document_key(graph, document, keys, &scratch);
-  return lexical_document_scope(graph, doc, view, clause);
+  fact_truth_t scope = lexical_document_scope(graph, doc, view, clause);
+  return scope < mode ? scope : mode;
 }
 
 static fact_truth_t join_test(const shell_dep_graph_t *g, uint32_t join,
@@ -8286,15 +8311,6 @@ static SHELL_NONNULL(1, 3) void index_input_opens(
     }
   }
   index->input_ready = true;
-}
-
-/* A requested original mode can be proved absent, present, or unavailable
- * in the retained document. Zero imposes no mode constraint. */
-static fact_truth_t original_open_mode_grade(uint8_t mode, uint16_t selected) {
-  return !selected                          ? FACT_YES
-         : mode == SHELL_DEP_PATH_OPEN_NONE ? FACT_UNKNOWN
-         : (selected & (1u << mode))        ? FACT_YES
-                                            : FACT_NO;
 }
 
 /* Use the same reached setup census and lexical document projection

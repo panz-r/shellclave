@@ -35265,6 +35265,36 @@ static void test_protected_diagnostic_origin(void) {
   scoped_file.second.path = "8:../audit,";
   scoped_file.second.path_length = strlen(scoped_file.second.path);
   CHECK(sg_gate_set_effect_rules(gate, &scoped_file, 1) == SG_ERR_INVALID);
+  scoped_file = file;
+  scoped_file.second.path_open_modes = 1u << SHELL_DEP_PATH_OPEN_TRUNCATE;
+  CHECK(sg_gate_set_effect_rules(gate, &scoped_file, 1) == SG_OK);
+  check_source_fields(gate,
+                      "diagnose_fixture --message \"$PRIVATE_LABEL\" 2>>log",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(
+      gate, "diagnose_fixture --message \"$PRIVATE_LABEL\" 3>log 2>&3", buffer,
+      bytes, SG_EFFECT_MATCH, 4915);
+  check_source_fields(gate,
+                      "if probe; then exec 2>>log || exit 1; "
+                      "else exec 2>other || exit 1; fi; diagnose_fixture "
+                      "--message \"$PRIVATE_LABEL\"",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate,
+                      "if probe; then exec 2>log || exit 1; "
+                      "else exec 2>>other || exit 1; fi; diagnose_fixture "
+                      "--message \"$PRIVATE_LABEL\"",
+                      buffer, bytes, SG_EFFECT_MATCH, 4915);
+  scoped_file.second.path = NULL;
+  scoped_file.second.path_length = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &scoped_file, 1) == SG_OK);
+  check_source_fields(
+      gate, "diagnose_fixture --message \"$PRIVATE_LABEL\" 2>elsewhere", buffer,
+      bytes, SG_EFFECT_MATCH, 4915);
+  scoped_file.second.path_open_modes = 1u << SHELL_DEP_PATH_OPEN_READ;
+  CHECK(sg_gate_set_effect_rules(gate, &scoped_file, 1) == SG_ERR_INVALID);
+  scoped_file.second.kind = SG_EFFECT_STDERR_INHERITED_ROUTE;
+  scoped_file.second.path_open_modes = 1u << SHELL_DEP_PATH_OPEN_TRUNCATE;
+  CHECK(sg_gate_set_effect_rules(gate, &scoped_file, 1) == SG_ERR_INVALID);
   sg_effect_rule_t launch = tail;
   launch.id = 60235;
   launch.second = (sg_effect_clause_t){

@@ -629,6 +629,8 @@ typedef enum {
    * Scope by exact lexical path, tree or bounded root union, including
    * the complementary tree scopes. setup_path_at_open_cwd uses the
    * represented file's original directory, not the later emitting command.
+   * path_open_modes may select original write-open modes on that same
+   * route; it does not behave as an independent test of the launch fd.
    * In a protected-parameter REQUIRE with JOIN_OWNER, select diagnostic
    * routes of the same owner without assuming any bytes are emitted.
    * A setup failure can retain a diagnostic byte route to an earlier
