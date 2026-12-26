@@ -8028,8 +8028,11 @@ static SHELL_NONNULL(1, 4) source_field_count_t
     if (admitted_static_source_word(value) ||
         evidence == SHELL_WORD_PATHNAME_UNMATCHED)
       return (source_field_count_t){0, 0};
-    if (evidence == SHELL_WORD_PATHNAME_MIXED)
-      return (source_field_count_t){1, count - 1u};
+    if (evidence == SHELL_WORD_PATHNAME_MIXED) {
+      size_t exact = value->pathname_match_count;
+      return exact ? (source_field_count_t){exact, exact}
+                   : (source_field_count_t){1, count - 1u};
+    }
     return (source_field_count_t){0, count};
   }
   if (!fallback.bytes.length)

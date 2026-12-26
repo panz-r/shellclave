@@ -36734,6 +36734,16 @@ static void test_exact_mixed_expansion_match_count(void) {
   size_t size = sg_gate_evaluate_size_hint(sizeof source);
   char *buffer = malloc(size);
   CHECK(buffer);
+  check_source_fields(gate, source, buffer, size, SG_EFFECT_UNKNOWN, rule.id);
+  fields.pathname_match_count = 2;
+  check_source_fields(gate, source, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  fields.pathname_match_count = 1;
+  check_source_fields(gate, source, buffer, size, SG_EFFECT_MATCH, rule.id);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, source, buffer, size, SG_EFFECT_MATCH, rule.id);
+  fields.pathname_match_count = 0;
+  check_source_fields(gate, source, buffer, size, SG_EFFECT_NO_MATCH, 0);
   fields.pathname_match_count = 3;
   CHECK(sg_gate_evaluate(gate, source, sizeof source - 1u, buffer, size,
                          &result) == SG_ERR_EXPAND);
