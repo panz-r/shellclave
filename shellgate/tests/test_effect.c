@@ -29167,6 +29167,47 @@ static void test_helper_setting_environment_fallback(void) {
         SG_EFFECT_MATCH, SG_VERDICT_DENY, 60293);
   check(gate, "REGISTRY=internal launcher_fixture -- publish_fixture",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, 60293);
+  sg_effect_operand_model_t config = model;
+  config.setting_opaque_markers =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("13:--load-config,");
+  config.helper_data_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("7:--label,");
+  rule.first.operand_model = &config;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "REGISTRY=internal launcher_fixture -- inspect_fixture "
+        "--load-config",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60293);
+  check(gate,
+        "REGISTRY=external launcher_fixture -- inspect_fixture "
+        "--load-config --registry=internal",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "REGISTRY=internal launcher_fixture -- inspect_fixture "
+        "--registry=internal --load-config",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60293);
+  check(gate,
+        "REGISTRY=internal launcher_fixture --load-config -- "
+        "inspect_fixture",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "REGISTRY=internal launcher_fixture -- inspect_fixture "
+        "--label --load-config",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "REGISTRY=internal launcher_fixture -- inspect_fixture "
+        "-- --load-config",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "REGISTRY=external launcher_fixture -- inspect_fixture "
+        "--load-config",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  config.setting_opaque_markers =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("7:--label,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.operand_model = &model;
   rule.action = SG_EFFECT_DENY_IF;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "REGISTRY=external launcher_fixture -- inspect_fixture",

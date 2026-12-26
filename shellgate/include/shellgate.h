@@ -1692,7 +1692,9 @@ typedef struct {
    * For example, an admitted --load-profile flag may activate settings
    * outside the shell analysis. It participates in last-wins order: a
    * later modeled setting may replace it, but it does not establish
-   * absence, select an environment fallback, or prove a mismatch. */
+   * absence, select an environment fallback, or prove a mismatch.
+   * For a helper setting, only the separately admitted helper's option
+   * window participates; wrapper options and helper operands do not. */
   sg_effect_operand_bytes_t setting_opaque_markers;
 } sg_effect_operand_model_t;
 
