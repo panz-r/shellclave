@@ -10770,7 +10770,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 7, 8) fact_truth_t
                         const shell_dep_cmd_t *cmd, path_tail_t *tail,
                         batch_workspace_root_t *declared, uint8_t count,
                         bool absent, uint32_t *visits, sg_error_t *error,
-                        enum workspace_tail_relation relation) {
+                        enum workspace_tail_relation relation,
+                        uint32_t anchored_cwd) {
   uint8_t active = 0;
   for (uint8_t j = 0; j < count; ++j)
     active += declared[j].validity == FACT_YES;
@@ -10780,6 +10781,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 7, 8) fact_truth_t
     if (++*visits > SG_EFFECT_MAX_VISITS) {
       *error = SG_ERR_TRUNC;
       return FACT_UNKNOWN;
+    }
+    if (field == FACT_YES && anchored_cwd != UINT32_MAX) {
+      doc.cwd_offset = anchored_cwd;
+      doc.cwd_known = doc.cwd_absolute = true;
     }
     effect_file_key_t key;
     key.length = FILE_KEY_UNREAD;
@@ -10822,29 +10827,6 @@ static SHELL_NONNULL(1) void prepare_batch_workspace_root(
   entry->result = entry->validity;
 }
 
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t workspace_tail_predicate(
-    const shell_dep_graph_t *graph, const shell_dep_cmd_t *cmd,
-    const shell_flow_env_alternatives_t *roots, path_tail_t *tail,
-    uint32_t *visits, sg_error_t *error, const sg_effect_clause_t *clause) {
-  if (roots->opaque_value)
-    return FACT_UNKNOWN;
-  batch_workspace_root_t declared[SHELL_FLOW_ENV_ALTERNATIVE_COUNT];
-  bool relative_enabled = clause->relative_environment_root;
-  bool lists = workspace_tail_root_list(clause->kind);
-  sg_effect_operand_bytes_t cwd = relative_enabled
-                                      ? canonical_command_cwd(graph, cmd)
-                                      : (sg_effect_operand_bytes_t){0};
-  for (uint8_t j = 0; j < roots->count; ++j) {
-    shell_flow_env_literal_t root = roots->literals[j];
-    prepare_batch_workspace_root(
-        &declared[j], (sg_effect_operand_bytes_t){root.data, root.length}, cwd,
-        relative_enabled, lists);
-  }
-  return scan_workspace_tail(graph, cmd, tail, declared, roots->count,
-                             roots->may_be_absent, visits, error,
-                             workspace_tail_relation(clause->kind));
-}
-
 enum {
   WORKSPACE_WINNER_CAP = ENV_PREFIX_WIDTH * SHELL_FLOW_ENV_ALTERNATIVE_COUNT
 };
@@ -10852,16 +10834,67 @@ _Static_assert(WORKSPACE_WINNER_CAP <= UINT8_MAX, "workspace winner count");
 _Static_assert(SHELL_FLOW_ENV_LITERAL_BYTES <= SG_EFFECT_MAX_OPERAND_TEXT,
                "workspace snapshots fit both sources of literal bytes");
 
+/* A winner's spans belong to this operation and are not paired by their
+ * index with lexical working directories. For each directory, use the same
+ * full set of possible values and resolve each field once in that directory. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 8, 9) fact_truth_t
+    workspace_tail_values(const shell_dep_graph_t *graph,
+                          const shell_dep_cmd_t *cmd,
+                          const sg_effect_clause_t *clause,
+                          const sg_effect_operand_bytes_t *roots,
+                          const path_tail_t *tail, uint8_t count, bool absent,
+                          uint32_t *visits, sg_error_t *error) {
+  batch_workspace_root_t declared[WORKSPACE_WINNER_CAP];
+  bool relative = clause->relative_environment_root;
+  bool lists = workspace_tail_root_list(clause->kind);
+  fact_truth_t first = FACT_UNKNOWN;
+  for (unsigned lane = 0; lane < 1u + !!cmd->cwd_alternate; lane++) {
+    uint32_t offset = cmd->cwd_alternate
+                          ? lane ? cmd->cwd_alternate - 1u : cmd->cwd_offset
+                          : UINT32_MAX;
+    sg_effect_operand_bytes_t cwd = {0};
+    if (relative)
+      cwd = offset == UINT32_MAX ? canonical_command_cwd(graph, cmd)
+                                 : workspace_lane_cwd(graph, clause, offset);
+    for (uint8_t j = 0; j < count; ++j)
+      prepare_batch_workspace_root(&declared[j], roots[j], cwd, relative,
+                                   lists);
+    path_tail_t cursor = *tail;
+    fact_truth_t proof = scan_workspace_tail(
+        graph, cmd, &cursor, declared, count, absent, visits, error,
+        workspace_tail_relation(clause->kind), offset);
+    if (proof == FACT_UNKNOWN || !cmd->cwd_alternate)
+      return proof;
+    if (lane)
+      return first == proof ? proof : FACT_UNKNOWN;
+    first = proof;
+  }
+  return first;
+}
+
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t workspace_tail_predicate(
+    const shell_dep_graph_t *graph, const shell_dep_cmd_t *cmd,
+    const shell_flow_env_alternatives_t *roots, const path_tail_t *tail,
+    uint32_t *visits, sg_error_t *error, const sg_effect_clause_t *clause) {
+  if (roots->opaque_value)
+    return FACT_UNKNOWN;
+  sg_effect_operand_bytes_t values[SHELL_FLOW_ENV_ALTERNATIVE_COUNT];
+  for (uint8_t j = 0; j < roots->count; ++j) {
+    shell_flow_env_literal_t root = roots->literals[j];
+    values[j] = (sg_effect_operand_bytes_t){root.data, root.length};
+  }
+  return workspace_tail_values(graph, cmd, clause, values, tail, roots->count,
+                               roots->may_be_absent, visits, error);
+}
+
 typedef struct {
   uint8_t count;
   char bytes[WORKSPACE_WINNER_CAP][SG_EFFECT_MAX_OPERAND_TEXT];
-  batch_workspace_root_t declared[WORKSPACE_WINNER_CAP];
+  sg_effect_operand_bytes_t values[WORKSPACE_WINNER_CAP];
 } workspace_tail_winners_t;
 
 typedef struct {
   workspace_tail_winners_t *winners;
-  sg_effect_operand_bytes_t cwd;
-  bool relative_enabled, lists;
 } collect_workspace_roots_t;
 
 static SHELL_NONNULL(2) fact_truth_t
@@ -10870,15 +10903,13 @@ static SHELL_NONNULL(2) fact_truth_t
   const collect_workspace_roots_t *options = data;
   workspace_tail_winners_t *winners = options->winners;
   uint8_t at = winners->count++;
-  /* The bounded walk calls at most once for each candidate in each row.
-   * Snapshot bytes here: a local assignment borrows the walk's scratch. */
+  /* The bounded walk calls at most once per candidate in each row. Local
+   * assignment bytes must be copied before that row reuses its scratch. */
   if (bytes.length)
     memcpy(winners->bytes[at], bytes.data, bytes.length);
-  prepare_batch_workspace_root(
-      &winners->declared[at],
-      (sg_effect_operand_bytes_t){winners->bytes[at], bytes.length},
-      options->cwd, options->relative_enabled, options->lists);
-  return FACT_YES; /* A visit, not the verdict for a path. */
+  winners->values[at] =
+      (sg_effect_operand_bytes_t){winners->bytes[at], bytes.length};
+  return FACT_YES;
 }
 
 static SHELL_NONNULL(1, 2, 3, 4, 5, 7, 8) fact_truth_t
@@ -10886,25 +10917,18 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 7, 8) fact_truth_t
                               env_prefix_index_t *index,
                               const shell_dep_cmd_t *cmd,
                               const sg_effect_clause_t *clause,
-                              path_tail_t *tail, uint8_t owner,
+                              const path_tail_t *tail, uint8_t owner,
                               uint32_t *visits, sg_error_t *error) {
   workspace_tail_winners_t winners;
   winners.count = 0;
   bool absent = false;
-  collect_workspace_roots_t options = {
-      &winners,
-      clause->relative_environment_root ? canonical_command_cwd(ctx->graph, cmd)
-                                        : (sg_effect_operand_bytes_t){0},
-      clause->relative_environment_root,
-      workspace_tail_root_list(clause->kind),
-  };
+  collect_workspace_roots_t options = {&winners};
   if (effective_env_winners_test(ctx, index, owner, visits, error,
                                  collect_workspace_winner, &options, true,
                                  FACT_YES, &absent) != FACT_YES)
     return FACT_UNKNOWN;
-  return scan_workspace_tail(ctx->graph, cmd, tail, winners.declared,
-                             winners.count, absent, visits, error,
-                             workspace_tail_relation(clause->kind));
+  return workspace_tail_values(ctx->graph, cmd, clause, winners.values, tail,
+                               winners.count, absent, visits, error);
 }
 
 /* A suffix needs its own framing scratch only when this policy selects it.

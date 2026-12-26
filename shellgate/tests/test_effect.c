@@ -32370,6 +32370,7 @@ static void test_declared_file_tail_under_effective_workspace(void) {
   st_policy_t *owner = command_policy("clean_paths -- * *");
   st_policy_t *commands = command_policy("clean_paths -- * *");
   add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "cd *");
   add_command_pattern(commands, "unset * *");
   add_command_pattern(commands, "export *");
   add_command_pattern(commands, "exit 1");
@@ -32403,6 +32404,29 @@ static void test_declared_file_tail_under_effective_workspace(void) {
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60144);
   check_with_limits(gate, "JOB_ROOT=/project/job clean_paths -- job/a job/../x",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60144);
+  check_with_limits(
+      gate, "cd ./stage; JOB_ROOT=/project clean_paths -- job/a job/sub/b",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "cd ./stage; JOB_ROOT=/project/stage clean_paths -- job/a job/sub/b",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60144);
+  sg_effect_rule_t layered = rule;
+  layered.first.relative_environment_root = true;
+  layered.first.workspace_root_precedence = true;
+  layered.first.environment_precedence = "JOB_ROOT:DEFAULT_ROOT";
+  layered.first.environment_precedence_length =
+      sizeof("JOB_ROOT:DEFAULT_ROOT") - 1;
+  CHECK(sg_gate_set_effect_rules(gate, &layered, 1) == SG_OK);
+  check_with_limits(gate,
+                    "cd ./stage; JOB_ROOT=./job DEFAULT_ROOT=/away clean_paths "
+                    "-- job/a job/sub/b",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd ./stage; JOB_ROOT=/away DEFAULT_ROOT=./job clean_paths "
+                    "-- job/a job/sub/b",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60144);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   const char *rejected = "if probe; then export JOB_ROOT=/project/a || exit 1; "
                          "else export JOB_ROOT=/project/b || exit 1; fi; "
                          "clean_paths -- a/item b/item";
