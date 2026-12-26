@@ -365,9 +365,16 @@ static bool helper_glob_kind(sg_effect_kind_t kind) {
          helper_field_cardinality(kind);
 }
 
+static bool helper_typed_value_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_HELPER_DECIMAL_IN_RANGE ||
+         kind == SG_EFFECT_COMMAND_HELPER_OCTAL_MODE_MASK ||
+         kind == SG_EFFECT_COMMAND_HELPER_DESTINATION_IS;
+}
+
 static bool helper_proof_only_kind(sg_effect_kind_t kind) {
   return helper_file_tree_kind(kind) || helper_protected_origin_kind(kind) ||
          helper_literal_origin_kind(kind) || helper_glob_kind(kind) ||
+         helper_typed_value_kind(kind) ||
          kind == SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PREFIX ||
          kind == SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL;
 }
@@ -376,12 +383,6 @@ static bool helper_executable_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE ||
          kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IS ||
          helper_workspace_executable_kind(kind);
-}
-
-static bool helper_typed_value_kind(sg_effect_kind_t kind) {
-  return kind == SG_EFFECT_COMMAND_HELPER_DECIMAL_IN_RANGE ||
-         kind == SG_EFFECT_COMMAND_HELPER_OCTAL_MODE_MASK ||
-         kind == SG_EFFECT_COMMAND_HELPER_DESTINATION_IS;
 }
 
 static bool command_byte_key_kind(sg_effect_kind_t kind) {

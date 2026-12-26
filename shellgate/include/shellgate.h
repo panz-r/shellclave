@@ -1068,9 +1068,9 @@ typedef enum {
    * only the declared helper_path_argument. Later helper fields may be
    * non-path data if admitted by peer_policy. */
   SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE,
-  /* Unary REQUIRE: prove the admitted helper's helper_value_argument is
-   * an exact nonempty decimal in [minimum_decimal, maximum_decimal].
-   * Strip helper_value_prefix if present. If helper_data_marker is set,
+  /* Unary REQUIRE or DENY_IF: prove the admitted helper's helper_value_argument
+   * is an exact nonempty decimal in [minimum_decimal, maximum_decimal]. Strip
+   * helper_value_prefix if present. If helper_data_marker is set,
    * helper_value_argument starts the helper option scan and the field
    * after the marker is the decimal request. This constrains a request,
    * not runtime enforcement. */
@@ -1208,13 +1208,15 @@ typedef enum {
    * Set minimum_setup_open_descriptors and maximum_open_descriptors.
    * Captures reads and writes according to setup_path_open_modes. */
   SG_EFFECT_FILE_SETUP_NOFILE_SOFT_LIMIT,
-  /* Unary REQUIRE: check required_mode_bits and allowed_mode_bits on one
-   * declared octal mode request in an independently admitted helper.
+  /* Unary REQUIRE or DENY_IF: check required_mode_bits and allowed_mode_bits
+   * on one declared octal mode in an independently admitted helper.
+   * DENY_IF needs a decoded mode outside the policy mask.
    * Select helper_value_argument, optionally inside helper_data_marker.
    * Does not infer actual permissions or a utility's mode grammar. */
   SG_EFFECT_COMMAND_HELPER_OCTAL_MODE_MASK,
-  /* Unary REQUIRE: the independently admitted helper's declared
+  /* Unary REQUIRE or DENY_IF: the independently admitted helper's declared
    * destination field must equal the policy-owned destination bytes.
+   * DENY_IF needs a decoded differing value in that admitted field.
    * Select helper_value_argument and optional helper_value_prefix, with
    * optional helper_data_marker. Does not resolve network destinations. */
   SG_EFFECT_COMMAND_HELPER_DESTINATION_IS,

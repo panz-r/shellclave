@@ -27579,6 +27579,16 @@ static void test_helper_declared_decimal_interval(void) {
         "schedule_fixture -- time_limit_fixture --label --limit "
         "--other seconds=60",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60267);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "schedule_fixture -- time_limit_fixture --label seconds=60 "
+        "context seconds=61",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "schedule_fixture -- time_limit_fixture --label --limit "
+        "context seconds=unknown",
+        SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(owner);
   st_policy_free(helper);
@@ -27631,6 +27641,16 @@ static void test_helper_declared_octal_mode(void) {
         "delegate_fixture -- mode_fixture --label --apply --apply --mode=0040 "
         "scratch",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, 60265);
+  rules[0].action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check(gate,
+        "delegate_fixture -- mode_fixture --label --apply --apply --mode=0040 "
+        "scratch",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60265);
+  check(gate,
+        "delegate_fixture -- mode_fixture --label --apply --apply --mode=u+r "
+        "scratch",
+        SG_EFFECT_NO_MATCH, 0, 0);
   rules[0].first.allowed_mode_bits = 0040;
   CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
@@ -27693,6 +27713,24 @@ static void test_helper_declared_destination(void) {
         "guard_fixture -- publish_fixture --label --publish --publish "
         "--registry=https://other.invalid/team",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, 60266);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "guard_fixture -- publish_fixture --label --publish --publish "
+        "--registry=https://other.invalid/team",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "guard_fixture -- wrong_fixture --label --publish --publish "
+        "--registry=https://other.invalid/team",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "guard_fixture -- publish_fixture --label --publish "
+        "--other --registry=https://other.invalid/team",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "guard_fixture -- publish_fixture --label --publish --publish "
+        "--registry=\"$registry\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(owner);
   st_policy_free(helper);
