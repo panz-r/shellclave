@@ -3439,11 +3439,12 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return true;
   if (r->second.kind == SG_EFFECT_AUX_FD_FILE_SLOT)
     return false;
-  /* A relative union counts scoped occurrences, not joined resource
-   * identities. Surviving binding comparisons have a separate contract. */
+  /* A relative union counts scoped occurrences, allowing aliases within
+   * one admitted invocation. Surviving binding comparisons have a
+   * separate directory contract. */
   if (r->first.kind == SG_EFFECT_PATHNAME_OPEN_BUDGET_IN_CWD_TREE &&
       lexical_tree_union_mode(scope_path_match(&r->first)) &&
-      (!total_budget_action(r->action) || r->distinct_invocation_paths ||
+      (!total_budget_action(r->action) ||
        (r->second.kind != SG_EFFECT_NONE &&
         r->second.kind != SG_EFFECT_COMMAND_FILE_OPERAND &&
         r->second.kind != SG_EFFECT_COMMAND_FILE_TAIL)))
@@ -18015,7 +18016,8 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 9) sg_error_t covered_distinct_path_tail(
     const sg_effect_clause_t *scope, path_tail_t tail, route_keys_t *keys,
     uint32_t *visits, unsigned field_limit, bool proof_only,
     distinct_lane_tally_t *summary) {
-  for (unsigned lane = 0; lane < 2; ++lane) {
+  unsigned lanes = 1u + !!cmd->cwd_alternate;
+  for (unsigned lane = 0; lane < lanes; ++lane) {
     path_tail_t remaining = tail;
     route_keys_init(keys);
     distinct_lane_tally_t tally = {.complete = true};
@@ -18033,8 +18035,10 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 9) sg_error_t covered_distinct_path_tail(
       effect_file_key_t key;
       document_key_view_t view = {.length = FILE_KEY_UNKNOWN};
       if (field == FACT_YES) {
-        doc.cwd_known = doc.cwd_absolute = true;
-        doc.cwd_offset = lane ? cmd->cwd_alternate - 1u : cmd->cwd_offset;
+        if (cmd->cwd_alternate) {
+          doc.cwd_known = doc.cwd_absolute = true;
+          doc.cwd_offset = lane ? cmd->cwd_alternate - 1u : cmd->cwd_offset;
+        }
         key.length = FILE_KEY_UNREAD;
         resolve_file_key(graph, &doc, &key);
         view = (document_key_view_t){key.bytes, key.length,
@@ -18372,7 +18376,8 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
         stream->unproved = OPEN_STREAM_INVOKE | owner;
         return SG_OK; /* An unresolved suffix can contain several attempts. */
       }
-      if (flow && distinct_invocation_paths && node->cmd.cwd_alternate) {
+      if (flow && distinct_invocation_paths &&
+          (node->cmd.cwd_alternate || cwd_union)) {
         distinct_lane_tally_t tally;
         error = covered_distinct_path_tail(
             graph, &node->cmd, clause, tail, &stream->keys, field_visits,

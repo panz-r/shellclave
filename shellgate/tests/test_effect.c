@@ -22968,9 +22968,11 @@ static void test_pathname_budget_uses_each_occurrence_workspace(void) {
   st_policy_t *commands = command_policy("worker_fixture");
   add_command_pattern(commands, "cd *");
   add_command_pattern(commands, "publish_fixture *");
+  add_command_pattern(commands, "publish_fixture * *");
   add_command_pattern(commands, ":");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   st_policy_t *writer = command_policy("publish_fixture *");
+  add_command_pattern(writer, "publish_fixture * *");
   const sg_effect_operand_model_t model = {
       .shape_policy = writer,
       .command = OPERAND_TEXT("publish_fixture"),
@@ -23161,6 +23163,31 @@ static void test_pathname_budget_uses_each_occurrence_workspace(void) {
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   rule.distinct_invocation_paths = true;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.second.kind = SG_EFFECT_COMMAND_FILE_TAIL;
+  const char overlapping_roots[] = "3:app,7:app/sub,7:var/log,";
+  rule.first.path = overlapping_roots;
+  rule.first.path_length = sizeof overlapping_roots - 1u;
+  rule.first.file_path_match = SG_EFFECT_PATH_IN_TREES;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "publish_fixture app/sub/a ./app/sub/a", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "publish_fixture app/sub/a var/log/b", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  const char scoped_lanes[] =
+      "cd /project/left || cd /project/right || exit 1; "
+      "publish_fixture var/log/a /project/right/app/sub/b";
+  check_with_limits(gate, scoped_lanes, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, scoped_lanes, &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, rule.id);
+  rule.first.file_path_match = SG_EFFECT_PATH_OUTSIDE_TREES;
+  rule.action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "publish_fixture apps/a ./apps/a", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "publish_fixture apps/a var/logs/b", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   rule.distinct_invocation_paths = false;
   rule.first.path = "4:/app,";
   rule.first.path_length = sizeof("4:/app,") - 1u;
