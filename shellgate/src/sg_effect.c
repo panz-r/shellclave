@@ -62,10 +62,10 @@ struct sg_effect_plan {
   size_t count;
   uint32_t soft_launch_limits, hard_launch_limits;
   uint8_t launch_captures, pipeline_proof_phases, env_cache_width;
-  uint32_t setup_limit_resources;
+  uint32_t setup_limit_resources, launch_limit_relations;
   bool setup_umask, umask_cover_violations, file_projection_reuse;
   bool exact_environment, source_origins;
-  bool scalar_origins, cpu_limit_relation;
+  bool scalar_origins;
   sg_effect_step_t steps[];
 };
 
@@ -2709,12 +2709,14 @@ static bool valid_clause(const sg_effect_clause_t *c) {
                           : c->path || c->path_open_modes ||
                                 c->pipeline_open_descriptor_plus_one) &&
            c->pipeline_open_descriptor_plus_one <= SHELL_DEP_FD_MAX + 1u &&
-           !c->peer_policy && !c->operand_model && !c->cpu_soft_equals_hard &&
-           !c->resource_hard_limit &&
+           !c->peer_policy && !c->operand_model &&
+           !c->resource_soft_equals_hard && !c->resource_hard_limit &&
            !(c->path_open_modes & ~OPEN_BUDGET_MODES) &&
            valid_open_path_scope(c, false);
   }
-  if (c->cpu_soft_equals_hard && c->kind != SG_EFFECT_COMMAND_CPU_SOFT_LIMIT)
+  if (c->resource_soft_equals_hard &&
+      (!soft_limit_kind(c->kind) ||
+       !shell_dep_resource_ordered_counts(soft_limit_resource(c->kind))))
     return false;
   if (c->kind == SG_EFFECT_COMMAND_EDITOR_OPTION_STATE) {
     return c->owner_policy && c->editor_option_required &&
@@ -4996,7 +4998,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     return SG_ERR_MEMORY;
   plan->count = count;
   plan->soft_launch_limits = plan->hard_launch_limits = 0;
-  plan->cpu_limit_relation = false;
+  plan->launch_limit_relations = 0;
   plan->launch_captures = 0;
   plan->pipeline_proof_phases = 0;
   plan->setup_umask = plan->umask_cover_violations = false;
@@ -5035,7 +5037,8 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
       resource = soft_limit_resource(step->rule.first.kind);
       if (resource != SHELL_FLOW_SOFT_LIMIT_COUNT) {
         uint32_t bit = UINT32_C(1) << resource;
-        plan->cpu_limit_relation |= step->rule.first.cpu_soft_equals_hard;
+        if (step->rule.first.resource_soft_equals_hard)
+          plan->launch_limit_relations |= bit;
         if (step->rule.first.resource_hard_limit)
           plan->hard_launch_limits |= bit;
         else
@@ -12161,7 +12164,7 @@ static SHELL_NONNULL(1) fact_truth_t
   fact_truth_t interval =
       soft_limit_interval(index->launch[owner], clause->minimum_soft_limit,
                           clause->maximum_soft_limit);
-  if (!clause->cpu_soft_equals_hard || interval == FACT_NO)
+  if (!clause->resource_soft_equals_hard || interval == FACT_NO)
     return interval;
   uint8_t options = relation[owner];
   return options == SHELL_FLOW_RESOURCE_BELOW_HARD ? FACT_NO
@@ -23894,7 +23897,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
   shell_flow_editor_write_index_t editor_writes;
   bool editor_state_ready = false;
   shell_flow_editor_state_index_t editor_state;
-  uint8_t cpu_limit_relation[SHELL_DEP_MAX_NODES];
+  uint8_t launch_limit_relations[2][SHELL_DEP_MAX_NODES];
   uint8_t pipe_failures_indexed = 0;
   uint8_t first_pipe_failure[SG_PIPE_QUERY_COUNT];
   shell_flow_pipeline_masking_t
@@ -24530,6 +24533,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
           setup_limit ? setup_limit_resource(step->rule.first.kind)
                       : soft_limit_resource(step->rule.first.kind);
       shell_flow_soft_limit_setup_index_t *setup_row = NULL;
+      uint8_t *relation_row = NULL;
       if (modeled && resource != SHELL_FLOW_SOFT_LIMIT_COUNT) {
         uint32_t bit = UINT32_C(1) << resource;
         if (!limit_seeds_checked) {
@@ -24543,6 +24547,9 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
         if (limit_seeds & bit) {
           if (plan->setup_limit_resources & bit)
             setup_row = &setup_limits[resource == SHELL_FLOW_SOFT_LIMIT_NOFILE];
+          if (plan->launch_limit_relations & bit)
+            relation_row = launch_limit_relations[resource ==
+                                                  SHELL_FLOW_SOFT_LIMIT_NOFILE];
           uint32_t eligible = (limit_seeds & plan->soft_launch_limits) |
                               ((limit_seeds & plan->hard_launch_limits)
                                << SHELL_FLOW_SOFT_LIMIT_COUNT);
@@ -24563,12 +24570,12 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
               return SG_ERR_TRUNC;
             visits += flow.point_count;
             ensure_flow_schedule(&flow, &reached, &schedule);
-            if (resource == SHELL_FLOW_SOFT_LIMIT_CPU &&
-                plan->cpu_limit_relation)
+            if (relation_row)
               shell_flow_resource_limit_index_build_relational(
                   graph, &flow, &commands, &schedule.value, limit_seeds,
                   resource, soft ? soft->launch : NULL,
-                  hard ? hard->launch : NULL, NULL, cpu_limit_relation);
+                  hard ? hard->launch : NULL,
+                  setup_row ? setup_row->setup : NULL, relation_row);
             else
               shell_flow_resource_limit_index_build(
                   graph, &flow, &commands, &schedule.value, limit_seeds,
@@ -24590,7 +24597,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
             step, graph, modeled ? &commands : NULL, &visits, &best, &rank,
             &decided, &subjects, &data_form, &pipes,
             plan->file_projection_reuse ? &file_cache : NULL, limit_index,
-            step->rule.first.cpu_soft_equals_hard ? cpu_limit_relation : NULL);
+            step->rule.first.resource_soft_equals_hard ? relation_row : NULL);
       if (error != SG_OK)
         return error;
       if (decided)

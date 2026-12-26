@@ -13153,6 +13153,59 @@ static void test_launch_descriptor_ordered_limit_writes(void) {
   st_policy_free(commands);
 }
 
+static void test_launch_descriptor_limit_relation_with_setup(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  st_policy_t *commands = command_policy("ulimit *");
+  add_command_pattern(commands, "ulimit * *");
+  add_command_pattern(commands, "worker");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *worker = command_policy("worker");
+  sg_effect_rule_t rules[] = {
+      {.id = 60684,
+       .action = SG_EFFECT_REQUIRE,
+       .outcome = SG_VERDICT_DENY,
+       .first = {.kind = SG_EFFECT_COMMAND_NOFILE_SOFT_LIMIT,
+                 .resource_soft_equals_hard = true,
+                 .maximum_soft_limit = 32,
+                 .owner_policy = worker}},
+      {.id = 60685,
+       .action = SG_EFFECT_REQUIRE,
+       .outcome = SG_VERDICT_DENY,
+       .first = {.kind = SG_EFFECT_FILE_SETUP_NOFILE_SOFT_LIMIT,
+                 .maximum_soft_limit = 28}},
+      {.id = 60686,
+       .action = SG_EFFECT_REQUIRE,
+       .outcome = SG_VERDICT_DENY,
+       .first = {.kind = SG_EFFECT_COMMAND_CPU_SOFT_LIMIT,
+                 .resource_soft_equals_hard = true,
+                 .maximum_soft_limit = 8,
+                 .owner_policy = worker}},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, rules, 3) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_input_opens = true;
+  limits.capture_output_opens = true;
+  check_with_limits(gate, "ulimit -t7 && ulimit -n32 && ulimit -Sn24 && worker",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60684);
+  check_with_limits(
+      gate,
+      "ulimit -t7 && ulimit -n32 && ulimit -Sn24 && ulimit -Hn soft "
+      "&& worker >fixture",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "ulimit -t7 && ulimit -n32 && ulimit -Sn24 && ulimit -Sn hard "
+      "&& worker >fixture",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60685);
+  check_with_limits(
+      gate, "ulimit -t7 && ulimit -St6 && ulimit -n28 && worker >fixture",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60686);
+  sg_gate_free(gate);
+  st_policy_free(worker);
+  st_policy_free(commands);
+}
+
 static void test_caller_entry_resource_floor(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -47151,6 +47204,7 @@ int main(void) {
   test_soft_only_resource_queue_keeps_hard_ceiling();
   test_launch_descriptor_hard_limit();
   test_launch_descriptor_ordered_limit_writes();
+  test_launch_descriptor_limit_relation_with_setup();
   test_caller_entry_resource_floor();
   test_unknown_hard_setting_keeps_soft_floor();
   test_inherited_as_soft_limit();

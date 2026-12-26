@@ -2294,7 +2294,7 @@ flow_limit_apply(flow_resource_bounds_t before,
     if (before.hard.lower < before.soft.lower)
       before.hard.lower = before.soft.lower;
     if (effect.hard_from_soft ||
-        (effect.raises_soft && resource == SHELL_FLOW_SOFT_LIMIT_CPU))
+        (effect.raises_soft && shell_dep_resource_ordered_counts(resource)))
       before.relation = SHELL_FLOW_RESOURCE_AT_HARD;
     else
       before.relation = flow_resource_ranges(before.soft, before.hard).relation;
