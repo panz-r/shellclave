@@ -2907,10 +2907,12 @@ static SHELL_NONNULL(1) bool relative_helper_key(
 static bool valid_rule(const sg_effect_rule_t *r) {
   bool relative_writer = relative_helper_key(&r->first);
   bool relative_reader = relative_helper_key(&r->second);
-  if ((relative_writer &&
+  bool relative_pair =
+      r->command_keys_at_invocation_cwd && key_operand_relation(r->action);
+  if ((relative_writer && !relative_pair &&
        r->action != SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS &&
        r->action != SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_READS) ||
-      (relative_reader &&
+      (relative_reader && !relative_pair &&
        r->action != SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS &&
        r->action != SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_WRITES) ||
       (r->invalidator && relative_helper_key(r->invalidator)))
@@ -2940,6 +2942,15 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return false;
 
   if (r->command_keys_are_absolute_paths && !key_operand_relation(r->action))
+    return false;
+  if (r->command_keys_at_invocation_cwd &&
+      (!r->command_keys_are_absolute_paths ||
+       (r->first.kind == SG_EFFECT_COMMAND_HELPER_KEY &&
+        (!r->first.operand_model ||
+         !r->first.operand_model->helper_file_relative_to_invocation)) ||
+       (r->second.kind == SG_EFFECT_COMMAND_HELPER_KEY &&
+        (!r->second.operand_model ||
+         !r->second.operand_model->helper_file_relative_to_invocation))))
     return false;
   if (r->metadata_reset_on_output &&
       (!file_observation_kind(r->second.kind) ||
@@ -13337,9 +13348,41 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t
   return FACT_YES;
 }
 
-/* Both command models select their own logical field. Normalize only
- * after independent invocation/shape proof and stripping declared affixes;
- * in particular do not assume the wrapper and helper share a runtime CWD. */
+/* Renormalize both relative paths against the same directory lane; a
+ * possible equality in only one lane does not prove agreement. */
+static SHELL_NONNULL(1, 2) fact_truth_t
+    key_path_lane_violation(const shell_dep_graph_t *graph,
+                            const shell_dep_cmd_t *cmd,
+                            sg_effect_operand_bytes_t a,
+                            sg_effect_operand_bytes_t b, bool relative,
+                            uint32_t cwd, bool absolute) {
+  sg_effect_operand_bytes_t paths[] = {a, b};
+  effect_file_key_t keys[2];
+  for (unsigned j = 0; j < 2; ++j) {
+    sg_effect_operand_bytes_t path = paths[j];
+    if (!relative || path.data[0] == '/') {
+      if (!absolute_lexical_operand_key(graph, cmd, path, &keys[j]))
+        return FACT_UNKNOWN;
+    } else {
+      if (!absolute || path.length > SG_EFFECT_MAX_PATH ||
+          memchr(path.data, 0, path.length))
+        return FACT_UNKNOWN;
+      shell_dep_doc_t doc = operand_file_document_at(
+          path.data, (uint32_t)path.length, cwd, true, true);
+      keys[j].length = FILE_KEY_UNREAD;
+      resolve_file_key(graph, &doc, &keys[j]);
+      if (keys[j].length == FILE_KEY_UNKNOWN || keys[j].has_parent_component)
+        return FACT_UNKNOWN;
+    }
+  }
+  return keys[0].length == keys[1].length &&
+                 !memcmp(keys[0].bytes, keys[1].bytes, keys[0].length)
+             ? FACT_NO
+             : FACT_YES;
+}
+
+/* Both keys require independent declared argv membership. The extra CWD
+ * contract does not try to discover a helper's directory at runtime. */
 static SHELL_NONNULL(1, 2, 3) fact_truth_t
     key_value_violation(const shell_dep_graph_t *graph,
                         const sg_effect_rule_t *rule,
@@ -13347,16 +13390,19 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
                         sg_effect_operand_bytes_t b) {
   if (!rule->command_keys_are_absolute_paths)
     return equal_operand_bytes(a, b) ? FACT_NO : FACT_YES;
-  sg_effect_operand_bytes_t paths[] = {a, b};
-  effect_file_key_t keys[2];
-  for (unsigned j = 0; j < 2; ++j) {
-    if (!absolute_lexical_operand_key(graph, cmd, paths[j], &keys[j]))
-      return FACT_UNKNOWN;
-  }
-  return keys[0].length == keys[1].length &&
-                 !memcmp(keys[0].bytes, keys[1].bytes, keys[0].length)
-             ? FACT_NO
-             : FACT_YES;
+  bool relative = rule->command_keys_at_invocation_cwd;
+  uint16_t alternate = relative && (a.data[0] != '/' || b.data[0] != '/')
+                           ? cmd->cwd_alternate
+                           : 0u;
+  fact_truth_t first = key_path_lane_violation(
+      graph, cmd, a, b, relative, cmd->cwd_offset,
+      (cmd->cwd_known && cmd->cwd_absolute) || alternate);
+  if (!alternate || first == FACT_UNKNOWN)
+    return first;
+  return key_path_lane_violation(graph, cmd, a, b, relative, alternate - 1u,
+                                 true) == first
+             ? first
+             : FACT_UNKNOWN;
 }
 
 /* Select the key field only within the independently admitted helper frame.

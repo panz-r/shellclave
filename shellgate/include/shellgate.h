@@ -3066,9 +3066,16 @@ typedef struct {
   bool metadata_reset_on_output;
   /* Equal/different same-invocation command keys only. Interpret each
    * selected key as an absolute lexical pathname after stripping authored
-   * prefixes/suffixes. Relative keys, parent components and unavailable
-   * keys are unknown. No wrapper CWD or runtime file identity is inferred. */
+   * prefixes/suffixes. Relative keys are unknown by default. Parent
+   * components and unavailable keys remain unknown. No runtime file
+   * identity is inferred. */
   bool command_keys_are_absolute_paths;
+  /* In lexical path mode, also interpret relative keys in each modeled
+   * directory of the selected invocation. Any helper key model must
+   * separately declare helper_file_relative_to_invocation. A split verdict
+   * across directory alternatives is unknown. This does not claim lock
+   * acquisition or a wrapper's effective runtime CWD. */
+  bool command_keys_at_invocation_cwd;
 } sg_effect_rule_t;
 
 #define SG_EFFECT_MAX_ATTEMPTS 8u

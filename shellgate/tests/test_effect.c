@@ -30267,6 +30267,7 @@ static void test_declared_lock_update_key(void) {
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *commands = command_policy("guard_fixture * * *");
+  add_command_pattern(commands, "cd *");
   add_command_pattern(commands, "false");
   add_command_pattern(commands, "guard_fixture * * * * * *");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
@@ -30390,6 +30391,41 @@ static void test_declared_lock_update_key(void) {
   check(gate, "guard_fixture --lock=/data/a/../b update_fixture --key=/data/b",
         SG_EFFECT_NO_MATCH, 0, 0);
 
+  absolute.command_keys_at_invocation_cwd = true;
+  CHECK(sg_gate_set_effect_rules(gate, &absolute, 1) == SG_OK);
+  check(gate,
+        "cd ./tenant; guard_fixture --lock=job/./task update_fixture "
+        "--key=job/task",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "cd ./tenant; guard_fixture --lock=job/task update_fixture "
+        "--key=/project/job/task",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, absolute.id);
+  absolute_helper.command_keys_at_invocation_cwd = true;
+  CHECK(sg_gate_set_effect_rules(gate, &absolute_helper, 1) == SG_ERR_INVALID);
+  helper_key.helper_file_relative_to_invocation = true;
+  CHECK(sg_gate_set_effect_rules(gate, &absolute_helper, 1) == SG_OK);
+  check(gate,
+        "cd ./tenant; guard_fixture --lock=job/task update_fixture "
+        "--key=./job/task",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "cd ./tenant; guard_fixture --lock=job/task update_fixture "
+        "--key=job/other",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, absolute_helper.id);
+  CHECK(sg_result_deciding_policy(&result).effect_rule_id ==
+        absolute_helper.id);
+  check(gate,
+        "cd ./tenant; guard_fixture --lock=job/task update_fixture "
+        "--key=/project/job/task",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "guard_fixture --lock=../job/task update_fixture --key=job/other",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "guard_fixture --lock=job/task inspect_fixture --key=job/other",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  helper_key.helper_file_relative_to_invocation = false;
+  absolute.command_keys_are_absolute_paths = false;
+  CHECK(sg_gate_set_effect_rules(gate, &absolute, 1) == SG_ERR_INVALID);
   sg_effect_operand_model_t false_lock = lock;
   false_lock.operand_prefix = helper_key.helper_key_prefix;
   false_lock.argument = 3;
