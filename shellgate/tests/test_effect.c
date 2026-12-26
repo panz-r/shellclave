@@ -21861,6 +21861,16 @@ static void test_freshness_uses_the_producers_final_output_binding(void) {
                     "cd /project/left || cd /project/right || exit 1; "
                     "inspect_fixture <a; }",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "emit_fixture 2>/project/left/a && { "
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "emit_fixture 2>b; inspect_fixture </project/left/a; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "emit_fixture 2>/project/left/a && { "
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "emit_fixture 2>a; inspect_fixture </project/left/a; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   st_policy_t *wrapper = command_policy("relay_fixture -- * *");
   st_policy_t *helper = command_policy("build_fixture *");
   CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);

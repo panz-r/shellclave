@@ -21555,6 +21555,27 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
   if (!keys.count)
     return SG_OK;
 
+  for (uint16_t j = 0; j < commands->invocation_count; ++j) {
+    uint8_t owner = flow->points[commands->invocation[j]].owner;
+    producer[owner] =
+        classified_route_key(graph, owner, &step->rule.second, &keys, &storage,
+                             &error, subjects, false);
+    if (error != SG_OK)
+      return error;
+    if (producer[owner] == ROUTE_KEY_UNRESOLVED &&
+        step->rule.action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED &&
+        retained_binding_path_cover_available(graph, &graph->nodes[owner],
+                                              &step->rule.second))
+      return verify_binding_choices(step, graph, flow, commands, reached, opens,
+                                    open_memo, schedule, visits, subjects,
+                                    owner_out);
+    if (distinct_writer) {
+      invalidator[owner] = classified_route_key(
+          graph, owner, writer, &keys, &storage, &error, subjects, false);
+      if (error != SG_OK)
+        return error;
+    }
+  }
   if (graph->edge_count > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
   *visits += graph->edge_count;
@@ -21565,20 +21586,6 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
     goto done;
   }
 
-  for (uint16_t j = 0; j < commands->invocation_count; ++j) {
-    uint8_t owner = flow->points[commands->invocation[j]].owner;
-    producer[owner] =
-        classified_route_key(graph, owner, &step->rule.second, &keys, &storage,
-                             &error, subjects, false);
-    if (error != SG_OK)
-      return error;
-    if (distinct_writer) {
-      invalidator[owner] = classified_route_key(
-          graph, owner, writer, &keys, &storage, &error, subjects, false);
-      if (error != SG_OK)
-        return error;
-    }
-  }
   uint16_t missing = route_missing_barrier(flow, commands, observe, producer,
                                            barrier, PRIOR_RAW_SUCCESS);
   if (missing != SHELL_FLOW_NO_POINT) {
