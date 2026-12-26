@@ -2787,8 +2787,7 @@ static bool origin_scope_action(const sg_effect_rule_t *rule) {
   sg_effect_kind_t origin = rule->first.kind;
   return (protected_parameter_kind(origin) || literal_source_kind(origin)) &&
          (rule->action == SG_EFFECT_REQUIRE ||
-          (rule->action == SG_EFFECT_DENY_IF &&
-           protected_parameter_kind(origin)));
+          rule->action == SG_EFFECT_DENY_IF);
 }
 
 static bool origin_file_operand_scope_kind(sg_effect_kind_t kind) {

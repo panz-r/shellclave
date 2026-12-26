@@ -24898,6 +24898,10 @@ static void test_declared_code_literal_origin(void) {
   st_policy_free(commands);
 }
 
+static shell_expand_status_t
+resolve_origin_fixture(const shell_expand_word_request_t *request,
+                       const char **argv, size_t *length, void *context);
+
 static void test_literal_origin_on_selected_input_pipe(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -24940,7 +24944,29 @@ static void test_literal_origin_on_selected_input_pipe(void) {
   check(gate, "feed_fixture | interpret_fixture --code \"$program\" <local",
         SG_EFFECT_NO_MATCH, 0, 0);
   rule.action = SG_EFFECT_DENY_IF;
-  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "feed_fixture | interpret_fixture --code \"$program\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_origin_fixture, NULL) ==
+        SG_OK);
+  size_t bytes = sg_gate_evaluate_size_hint(224);
+  char *buffer = malloc(bytes);
+  CHECK(buffer);
+  check_source_fields(gate,
+                      "feed_fixture | interpret_fixture --code \"$program\"",
+                      buffer, bytes, SG_EFFECT_MATCH, 60346);
+  CHECK(result.effect.first_edge != UINT32_MAX);
+  CHECK(result.effect.first_owner != result.effect.second_owner);
+  check_source_fields(gate,
+                      "other_fixture | interpret_fixture --code \"$program\"",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(
+      gate, "feed_fixture | interpret_fixture --code \"$program\" <local",
+      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(
+      gate, "feed_fixture | interpret_fixture --code 'literal program'", buffer,
+      bytes, SG_EFFECT_NO_MATCH, 0);
+  free(buffer);
   sg_gate_free(gate);
   st_policy_free(interpreter);
   st_policy_free(upstream);
@@ -28636,7 +28662,27 @@ static void test_helper_origin_with_surviving_output_scope(void) {
                     "2>release/file >scratch",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60348);
   rule.action = SG_EFFECT_DENY_IF;
-  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_origin_fixture, NULL) ==
+        SG_OK);
+  size_t bytes = sg_gate_evaluate_size_hint(224);
+  char *buffer = malloc(bytes);
+  CHECK(buffer);
+  check_source_fields(
+      gate,
+      "delegate_fixture -- render_fixture --spec \"$SPEC\" 2>release/file",
+      buffer, bytes, SG_EFFECT_MATCH, 60348);
+  check_source_fields(
+      gate, "delegate_fixture -- render_fixture --spec literal 2>release/file",
+      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(
+      gate, "delegate_fixture -- other_fixture --spec \"$SPEC\" 2>release/file",
+      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate,
+                      "delegate_fixture -- render_fixture --spec \"$SPEC\" "
+                      "2>release/file 2>scratch",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  free(buffer);
   sg_gate_free(gate);
   st_policy_free(owner);
   st_policy_free(helper);

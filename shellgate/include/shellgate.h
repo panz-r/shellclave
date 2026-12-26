@@ -388,8 +388,9 @@ typedef enum {
    * content separately; this does not establish that its contents are safe.
    * Unary DENY_IF instead matches a proved scalar expansion in the
    * selected exact field. Unadmitted and opaque words are not findings. */
-  /* With JOIN_OWNER, REQUIRE can limit the literal operand or literal
-   * suffix requirement to an observed pipe or stderr sink. A
+  /* With JOIN_OWNER, REQUIRE and DENY_IF can scope the literal operand
+   * or suffix check to an observed pipe or output sink. DENY_IF needs
+   * both a proved scope match and a proved nonliteral field. A
    * COMMAND_STDIN_PIPE_FROM second clause selects the same invocation
    * and a producer policy; the pipe does not establish argv provenance.
    * COMMAND_STDIN_FILE_IN_TREE, COMMAND_OUTPUT_FILE_IN_TREE, their
@@ -1391,7 +1392,7 @@ typedef enum {
   SG_EFFECT_FILE_COMPARISON_RESULT,
   /* As for HELPER_ARG_SOURCE_LITERAL, but require every contributing
    * word from the selected exact helper field through the end of argv
-   * to have literal source provenance. A unary DENY_IF for either form
+   * to have literal source provenance. DENY_IF for either form
    * requires an admitted helper and a selected field with a proved scalar
    * expansion. Earlier wrapper and helper options are not in scope.
    * Does not certify safe contents, execution, or helper semantics. */
