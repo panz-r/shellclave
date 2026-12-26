@@ -7773,6 +7773,75 @@ static void fixed_builtin_skips(void) {
   }
 }
 
+/* Validate the distinct-owner query against simple all-pairs closures.
+ * The entry forks across owners 2 and 3. One arm can repeat owner 2;
+ * they join at owner 4, then can traverse owner 5 or a common exit.
+ * Disconnected owner 6 must never establish a witness. */
+static void parent_distinct_owner_routes(void) {
+  const shell_flow_graph_t graph = {
+      .point_count = 8,
+      .points = {
+          {.kind = SHELL_FLOW_ENTRY, .successor_count = 2, .successor = {1, 2}},
+          {.kind = SHELL_FLOW_ASYNC_LAUNCH,
+           .owner = 2,
+           .successor_count = 2,
+           .successor = {1, 3}},
+          {.kind = SHELL_FLOW_ASYNC_LAUNCH,
+           .owner = 3,
+           .successor_count = 1,
+           .successor = {3}},
+          {.kind = SHELL_FLOW_ASYNC_LAUNCH,
+           .owner = 4,
+           .successor_count = 2,
+           .successor = {4, 5}},
+          {.kind = SHELL_FLOW_ASYNC_LAUNCH,
+           .owner = 5,
+           .successor_count = 1,
+           .successor = {3}},
+          {.kind = SHELL_FLOW_EXIT_SUCCESS},
+          {.kind = SHELL_FLOW_ASYNC_LAUNCH,
+           .owner = 6,
+           .successor_count = 1,
+           .successor = {3}},
+          {.kind = SHELL_FLOW_EXIT_FAILURE},
+      }};
+  static const uint16_t point_of[] = {1, 2, 3, 4, 6};
+  bool reach[5][SHELL_FLOW_MAX_POINTS];
+  shell_flow_point_set_t entry;
+  shell_flow_forward_index(&graph, 0, &entry);
+  for (unsigned a = 0; a < 5; ++a)
+    closure(&graph, point_of[a], SHELL_FLOW_NO_POINT, reach[a]);
+  for (unsigned a = 0; a < 32; ++a) {
+    for (unsigned b = 0; b < 32; ++b) {
+      shell_flow_owner_set_t first = {0}, second = {0};
+      bool expected = false;
+      for (unsigned x = 0; x < 5; ++x) {
+        if (a & (1u << x))
+          shell_flow_owner_insert(&first, (uint8_t)(x + 2u));
+        if (b & (1u << x))
+          shell_flow_owner_insert(&second, (uint8_t)(x + 2u));
+        for (unsigned y = 0; x < 4 && y < 4; ++y)
+          if (x != y && (a & (1u << x)) && (b & (1u << y)))
+            expected |= reach[x][point_of[y]] || reach[y][point_of[x]];
+      }
+      uint8_t witness[2] = {135, 136};
+      bool got = shell_flow_parent_distinct_route_witness(
+          &graph, &entry, &first, a == b ? &first : &second, witness);
+      CHECK(got == expected);
+      if (!got) {
+        CHECK(witness[0] == 135 && witness[1] == 136);
+        continue;
+      }
+      CHECK(witness[0] >= 2 && witness[0] <= 5 && witness[1] >= 2 &&
+            witness[1] <= 5 && witness[0] != witness[1]);
+      unsigned x = witness[0] - 2u, y = witness[1] - 2u;
+      CHECK(reach[x][point_of[y]]);
+      CHECK(((a & (1u << x)) && (b & (1u << y))) ||
+            ((b & (1u << x)) && (a & (1u << y))));
+    }
+  }
+}
+
 static void parent_async_launch_continuation(void) {
   static shell_dep_graph_t dep;
   shell_flow_graph_t graph;
@@ -15074,6 +15143,7 @@ int main(void) {
   fixed_builtin_skips();
   fixed_return_omissions();
   parent_async_launch_continuation();
+  parent_distinct_owner_routes();
   fixed_return_boundary();
   fixed_return_preserves_setup();
   many_standalone_descriptor_setups();

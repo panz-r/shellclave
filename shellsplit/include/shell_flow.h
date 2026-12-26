@@ -598,6 +598,17 @@ bool shell_flow_parent_access_witness(const shell_flow_graph_t *graph,
                                       uint8_t witness[2])
     SHELL_NONNULL(1, 2, 3, 4, 5);
 
+/* Cross-role route witness with two distinct dependency owners, even
+ * on a cycle. The reached set is the complete entry closure, both roles
+ * are initialized owner sets for unchanged graph and may alias, and
+ * witness is disjoint storage for two owners in route order. A false result
+ * leaves witness unchanged. Each direction propagates at most two distinct
+ * sources per point, using linear time and scratch space without a heap. */
+bool shell_flow_parent_distinct_route_witness(
+    const shell_flow_graph_t *graph, const shell_flow_point_set_t *reached,
+    const shell_flow_owner_set_t *first, const shell_flow_owner_set_t *second,
+    uint8_t witness[2]) SHELL_NONNULL(1, 2, 3, 4, 5);
+
 static inline SHELL_NONNULL(1) void shell_flow_owner_insert(
     shell_flow_owner_set_t *set, uint8_t owner) {
   set->bits[owner / 8u] |= (uint8_t)(1u << (owner % 8u));

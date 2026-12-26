@@ -1476,6 +1476,69 @@ bool shell_flow_parent_may_share_access_route(
   return flow_parent_may_pair(graph, reached, writers, readers, NULL);
 }
 
+/* Two real sources suffice: a target can exclude only its own owner.
+ * An omitted third source cannot change whether a distinct witness exists,
+ * and successors receive both retained sources. No reachability matrix. */
+typedef struct {
+  uint16_t pending[2u * SHELL_FLOW_MAX_POINTS], count;
+  uint8_t origins[SHELL_FLOW_MAX_POINTS][2];
+} parent_distinct_walk_t;
+
+_Static_assert(2u * SHELL_FLOW_MAX_POINTS < UINT16_MAX,
+               "two route origins per point fit the walk IDs");
+
+static SHELL_NONNULL(1) void parent_enqueue_origin(parent_distinct_walk_t *walk,
+                                                   uint16_t at,
+                                                   uint8_t origin) {
+  uint8_t *pair = walk->origins[at];
+  if (pair[0] == origin || pair[1] != SHELL_FLOW_NO_OWNER)
+    return;
+  unsigned slot = pair[0] != SHELL_FLOW_NO_OWNER;
+  pair[slot] = origin;
+  walk->pending[walk->count++] = (uint16_t)(2u * at + slot);
+}
+
+static SHELL_NONNULL(1, 2, 3, 4, 5) bool parent_distinct_in_order(
+    const shell_flow_graph_t *graph, const shell_flow_point_set_t *reached,
+    const shell_flow_owner_set_t *starts, const shell_flow_owner_set_t *targets,
+    uint8_t witness[2]) {
+  parent_distinct_walk_t walk;
+  walk.count = 0;
+  memset(walk.origins, SHELL_FLOW_NO_OWNER,
+         graph->point_count * sizeof walk.origins[0]);
+  for (uint16_t at = 0; at < graph->point_count; ++at) {
+    const shell_flow_point_t *point = &graph->points[at];
+    if (point->kind == SHELL_FLOW_ASYNC_LAUNCH &&
+        shell_flow_point_contains(reached, at) &&
+        shell_flow_owner_contains(starts, point->owner))
+      parent_enqueue_origin(&walk, at, point->owner);
+  }
+  while (walk.count) {
+    uint16_t slot = walk.pending[--walk.count];
+    uint16_t at = slot / 2u;
+    uint8_t origin = walk.origins[at][slot % 2u];
+    const shell_flow_point_t *point = &graph->points[at];
+    if (point->kind == SHELL_FLOW_ASYNC_LAUNCH && origin != point->owner &&
+        shell_flow_owner_contains(targets, point->owner)) {
+      witness[0] = origin;
+      witness[1] = point->owner;
+      return true;
+    }
+    for (unsigned j = 0; j < point->successor_count; ++j)
+      parent_enqueue_origin(&walk, point->successor[j], origin);
+  }
+  return false;
+}
+
+bool shell_flow_parent_distinct_route_witness(
+    const shell_flow_graph_t *graph, const shell_flow_point_set_t *reached,
+    const shell_flow_owner_set_t *first, const shell_flow_owner_set_t *second,
+    uint8_t witness[2]) {
+  return parent_distinct_in_order(graph, reached, first, second, witness) ||
+         (first != second &&
+          parent_distinct_in_order(graph, reached, second, first, witness));
+}
+
 bool shell_flow_parent_access_witness(const shell_flow_graph_t *graph,
                                       const shell_flow_point_set_t *reached,
                                       const shell_flow_owner_set_t *writers,
