@@ -3872,6 +3872,15 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            unary_effect_rule(r);
   if (r->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED &&
+      helper_wrapper_file_operand_kind(r->second.kind))
+    return r->join == SG_EFFECT_JOIN_FILE &&
+           (launch_input_binding_kind(r->first.kind) ||
+            auxiliary_access_role(&r->first, true) ||
+            (r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
+             !r->first.path)) &&
+           directional_helper_binding_role(&r->second, false) &&
+           valid_clause(&r->second);
+  if (r->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED &&
       (launch_output_binding_kind(r->second.kind) ||
        auxiliary_route_binding_kind(r->first.kind) ||
        auxiliary_route_binding_kind(r->second.kind)))
@@ -21294,7 +21303,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
   uint8_t invalidator[SHELL_DEP_MAX_NODES] = {0};
   const sg_effect_clause_t *writer = step->rule.invalidator;
   bool distinct_writer =
-      writer && !same_file_flow_role(writer, &step->rule.second);
+      writer && !equal_route_selector(writer, &step->rule.second);
   for (uint16_t j = 0; j < commands->invocation_count; ++j) {
     uint16_t at = commands->invocation[j];
     uint8_t owner = flow->points[at].owner;

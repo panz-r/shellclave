@@ -1672,7 +1672,9 @@ typedef enum {
    * return; a cleanup attempt does not prove removal. A prior-return
    * requirement with JOIN_FILE can independently select each helper-bound
    * role. The prerequisite is the verifier's raw return for the
-   * consumer's own retained lexical file. */
+   * consumer's own retained lexical file. A captured freshness rule
+   * can use the authorized helper's matched output as the producer;
+   * its raw success and later original writes are checked separately. */
   SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_IS_FILE,
   /* As for the helper's standard binding, compare the selected lexical
    * pathname request to the wrapper's retained auxiliary FILE capability.
