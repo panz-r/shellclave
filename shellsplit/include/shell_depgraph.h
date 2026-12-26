@@ -518,6 +518,9 @@ typedef struct {
   /* Optional immutable entry limits, borrowed by the successful graph.
    * Keep the object alive and unchanged through every graph use. */
   const shell_dep_entry_resource_limits_t *entry_resource_limits;
+  /* Enforced exact entry umask plus one (0000..0777), or zero if unknown.
+   * The executor, not the parser, is responsible for setting this mask. */
+  uint16_t entry_umask;
 } shell_dep_limits_t;
 
 static const shell_dep_limits_t SHELL_DEP_LIMITS_DEFAULT = {
@@ -534,7 +537,8 @@ static const shell_dep_limits_t SHELL_DEP_LIMITS_DEFAULT = {
     false,
     false,
     false,
-    NULL};
+    NULL,
+    0};
 
 /**
  * Get human-readable error string for depgraph error code.
@@ -1621,6 +1625,8 @@ typedef struct {
   bool output_opens_captured;
   /* Successful source graph also retained input setup independently. */
   bool input_opens_captured;
+  /* The caller's encoded entry umask copied from parse limits. */
+  uint16_t entry_umask;
 } shell_dep_graph_t;
 
 /**

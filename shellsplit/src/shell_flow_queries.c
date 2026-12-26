@@ -1761,36 +1761,43 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_umask_index_build(
     const shell_flow_command_index_t *commands, const shell_flow_order_t *order,
     const shell_flow_components_t *components, shell_flow_umask_index_t *out,
     shell_flow_umask_setup_index_t *setup) {
-  /* Unknown entry cannot gain bits through an unchanged or opaque
-   * transition, a certified identity, or a copy without any constants. */
-  uint16_t j = 0;
-  for (; j < commands->invocation_count; ++j) {
-    uint8_t owner = graph->points[commands->invocation[j]].owner;
-    uint32_t transfer = dep->nodes[owner].cmd.status_umask &
-                        ~((uint32_t)SHELL_DEP_UMASK_REPORT);
-    /* In a copy selector, only FORCE_SET/CLEAR have the third bit set.
-     * The leading format bit is outside this nine-selector mask. */
-    if (transfer & SHELL_DEP_UMASK_COPY) {
-      if (transfer & UINT32_C(0444444444))
+  if (!dep->entry_umask) {
+    /* Unknown entry cannot gain bits through an unchanged or opaque
+     * transition, a certified identity, or a copy without any constants. */
+    uint16_t j = 0;
+    for (; j < commands->invocation_count; ++j) {
+      uint8_t owner = graph->points[commands->invocation[j]].owner;
+      uint32_t transfer = dep->nodes[owner].cmd.status_umask &
+                          ~((uint32_t)SHELL_DEP_UMASK_REPORT);
+      /* In a copy selector, only FORCE_SET/CLEAR have the third bit set.
+       * The leading format bit is outside this nine-selector mask. */
+      if (transfer & SHELL_DEP_UMASK_COPY) {
+        if (transfer & UINT32_C(0444444444))
+          break;
+      } else if (transfer > SHELL_DEP_UMASK_TRANSFER) {
         break;
-    } else if (transfer > SHELL_DEP_UMASK_TRANSFER) {
-      break;
+      }
     }
-  }
-  if (j == commands->invocation_count) {
-    flow_umask_project(graph, commands->invocation, commands->invocation_count,
-                       NULL, out->launch);
-    if (setup)
-      flow_umask_project(graph, commands->setup, commands->setup_count, NULL,
-                         setup->setup);
-    return;
+    if (j == commands->invocation_count) {
+      flow_umask_project(graph, commands->invocation,
+                         commands->invocation_count, NULL, out->launch);
+      if (setup)
+        flow_umask_project(graph, commands->setup, commands->setup_count, NULL,
+                           setup->setup);
+      return;
+    }
   }
 
   uint32_t incoming[SHELL_FLOW_MAX_POINTS];
   /* All ones represents no incoming route, not a possible actual mask.
    * After first arrival, each packed guarantee can only be removed. */
   memset(incoming, 0xff, graph->point_count * sizeof(*incoming));
-  incoming[SHELL_FLOW_ENTRY_ID] = 0;
+  uint32_t clear_mask = SHELL_DEP_UMASK_BITS;
+  uint32_t entry = dep->entry_umask ? dep->entry_umask - 1u : 0u;
+  incoming[SHELL_FLOW_ENTRY_ID] =
+      dep->entry_umask
+          ? entry | ((clear_mask ^ entry) << SHELL_DEP_UMASK_CLEAR_SHIFT)
+          : 0u;
   if (order) {
     for (uint16_t i = 0; i < order->count; ++i)
       flow_umask_step(dep, graph, order->points[i], incoming, NULL);

@@ -882,7 +882,8 @@ typedef struct {
 } shell_flow_umask_setup_index_t;
 
 /* The graph must be the unchanged CFG of dep, and commands its reached
- * command phases from entry. Start with unknown umask. A known setter
+ * command phases from entry. Start with the graph's enforced entry umask,
+ * or unknown when not supplied. A known setter
  * transfers on raw success, never at setup. An opaque possible mutation
  * forgets facts at invocation. A scoped return restores the guarantees
  * saved before its child's body. Intersect guarantees at joins, without
