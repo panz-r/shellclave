@@ -856,6 +856,13 @@ static uint8_t distinct_target_cap(sg_effect_action_t action) {
   }
 }
 
+static bool binding_key_cap_action(sg_effect_action_t action) {
+  return distinct_target_cap(action) ||
+         action == SG_EFFECT_REQUIRE_NO_FILE_RETRY ||
+         action == SG_EFFECT_REQUIRE_AT_MOST_TWO_ATTEMPTS ||
+         action == SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS;
+}
+
 static bool total_command_budget_action(sg_effect_action_t action) {
   return action == SG_EFFECT_REQUIRE_TOTAL_COMMAND_ATTEMPTS ||
          action == SG_EFFECT_DENY_IF_TOTAL_COMMAND_ATTEMPTS_EXCEED;
@@ -4091,6 +4098,9 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       pipeline_completion_action(r->action))
     return pipeline_raw_phase(r->pipeline_completion_phase) &&
            unary_effect_rule(r);
+  if (helper_wrapper_file_operand_kind(r->first.kind) &&
+      binding_key_cap_action(r->action))
+    return unary_effect_rule(r);
   if (destination_kind(r->first.kind) || helper_proof_only_kind(r->first.kind))
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            unary_effect_rule(r);
@@ -4446,6 +4456,9 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   if (prior_helper_file_rule(rule))
     return setup_path_selector_kind(rule->first.kind) ? SG_FLOW_OPEN_KEY_PRIOR
                                                       : SG_FLOW_KEYED_PAIR;
+  if (helper_wrapper_file_operand_kind(rule->first.kind) &&
+      binding_key_cap_action(rule->action))
+    return SG_FLOW_ROUTE;
   if (command_route_exclusion(rule->action) ||
       (lexical_key_route_exclusion(rule->action) &&
        (helper_wrapper_file_operand_kind(rule->first.kind) ||
@@ -20609,9 +20622,10 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) sg_error_t
   sg_error_t error = SG_OK;
   operand_storage_t storage;
   route_keys_t keys;
-  bool binding = route_binding_kind(selector->kind);
-  bool one_key = selector->kind == SG_EFFECT_COMMAND ||
-                 (selector->path && !route_binding_kind(selector->kind));
+  bool binding = route_binding_kind(selector->kind) ||
+                 helper_wrapper_file_operand_kind(selector->kind);
+  bool one_key =
+      selector->kind == SG_EFFECT_COMMAND || (selector->path && !binding);
   if ((flow && !one_key) || binding)
     route_keys_init(&keys);
   else

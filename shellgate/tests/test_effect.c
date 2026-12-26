@@ -21322,7 +21322,59 @@ static void test_live_file_binding_route_budgets(void) {
                     ": >logs/c; if probe; then exec <outside/a || exit 1; "
                     "else exec <logs/b || exit 1; fi; audit_fixture",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60152);
+  st_policy_t *wrapper = command_policy("relay_fixture -- * *");
+  limits.capture_input_opens = true;
+  st_policy_t *helper = command_policy("log_fixture *");
+  CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t file_model = {
+      .shape_policy = wrapper,
+      .command = OPERAND_TEXT("relay_fixture"),
+      .argument = 1,
+      .helper_window_marker = OPERAND_TEXT("--"),
+      .helper_file_relative_to_invocation = true,
+  };
+  rule.first = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_IS_FILE,
+      .owner_policy = wrapper,
+      .peer_policy = helper,
+      .operand_model = &file_model,
+      .helper_path_argument = 1,
+  };
+  rule.second = (sg_effect_clause_t){0};
+  rule.join = 0;
+  rule.action = SG_EFFECT_REQUIRE_NO_FILE_RETRY;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "relay_fixture -- log_fixture logs/a <logs/a; "
+                    "relay_fixture -- log_fixture logs/a <logs/./a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "relay_fixture -- log_fixture logs/a <logs/a; "
+                    "relay_fixture -- log_fixture logs/b <logs/b",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "relay_fixture -- log_fixture logs/a <logs/a; "
+                    "relay_fixture -- log_fixture logs/a <logs/a <logs/b",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "relay_fixture -- log_fixture a <a; "
+                    "relay_fixture -- log_fixture b <b",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "relay_fixture -- log_fixture a <a; "
+                    "relay_fixture -- log_fixture a <a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "relay_fixture -- log_fixture a <a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
+  st_policy_free(wrapper);
+  st_policy_free(helper);
   st_policy_free(commands);
   st_policy_free(owner);
 }
