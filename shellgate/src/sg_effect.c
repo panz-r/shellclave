@@ -3020,7 +3020,7 @@ static SHELL_NONNULL(1) bool helper_launch_umask_scope_rule(
 
 static SHELL_NONNULL(1) bool helper_open_scope_rule(
     const sg_effect_rule_t *rule) {
-  return setup_limit_kind(rule->first.kind) &&
+  return setup_attribute_kind(rule->first.kind) &&
          rule->second.kind == SG_EFFECT_COMMAND_ARGV_TAIL;
 }
 
@@ -8419,62 +8419,6 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
              : path;
 }
 
-static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t
-    eval_required_setup_umask(const sg_effect_step_t *step,
-                              const shell_dep_graph_t *graph,
-                              const shell_flow_command_index_t *phases,
-                              const shell_flow_umask_setup_index_t *umask,
-                              const shell_flow_umask_cover_t *covers,
-                              setup_open_index_t *opens,
-                              command_subject_index_t *subjects,
-                              uint32_t *visits, sg_effect_result_t *best,
-                              int *rank, bool *decided) {
-  const sg_effect_clause_t *clause = &step->rule.first;
-  bool proof_only = step->rule.action == SG_EFFECT_DENY_IF;
-  sg_error_t error = SG_OK;
-  if (graph->edge_count > SG_EFFECT_MAX_VISITS - *visits)
-    return SG_ERR_TRUNC;
-  *visits += graph->edge_count;
-  index_setup_opens(graph, phases, opens);
-  if (clause->path)
-    prepare_open_scope(opens, clause);
-  for (uint16_t j = 0; j < opens->count; ++j) {
-    uint16_t i = opens->edges[j];
-    const shell_dep_edge_t *edge = &graph->edges[i];
-
-    shell_flow_umask_bits_t bits = opens->phase_truth[j] == FACT_YES
-                                       ? umask->setup[edge->from]
-                                       : (shell_flow_umask_bits_t){0};
-    shell_flow_umask_cover_t cover = covers && opens->phase_truth[j] == FACT_YES
-                                         ? covers[edge->from]
-                                         : (shell_flow_umask_cover_t){0};
-    if (!umask_can_contribute(bits, clause, cover, proof_only))
-      continue;
-    fact_truth_t target = setup_attribute_scope(graph, opens, clause, j);
-    if (target == FACT_NO)
-      continue;
-    fact_truth_t subject =
-        !clause->owner_policy
-            ? FACT_YES
-            : memoized_command_test(subjects, &graph->nodes[edge->from],
-                                    clause->owner_policy, &error);
-    if (error != SG_OK)
-      return error;
-    if (subject == FACT_NO)
-      continue;
-    if (target < subject)
-      subject = target;
-    fact_truth_t violation = umask_violation(bits, clause, cover, subject);
-    consider(best, rank, step, violation, i, UINT32_MAX, edge->from,
-             UINT32_MAX);
-    if (violation == FACT_YES) {
-      *decided = true;
-      return SG_OK;
-    }
-  }
-  return SG_OK;
-}
-
 static fact_truth_t compare_setting_value(sg_effect_operand_bytes_t value,
                                           setting_test_t expected);
 
@@ -10988,6 +10932,61 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) fact_truth_t
   fact_truth_t helper = memoized_declared_helper_scope(
       memo, &rule->second, node, owner, &storage, error, subjects);
   return subject < helper ? subject : helper;
+}
+
+static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11, 12) sg_error_t
+    eval_required_setup_umask(const sg_effect_step_t *step,
+                              const shell_dep_graph_t *graph,
+                              const shell_flow_command_index_t *phases,
+                              const shell_flow_umask_setup_index_t *umask,
+                              const shell_flow_umask_cover_t *covers,
+                              setup_open_index_t *opens,
+                              command_subject_index_t *subjects,
+                              uint32_t *visits, sg_effect_result_t *best,
+                              int *rank, bool *decided,
+                              argv_property_memo_t *memo) {
+  const sg_effect_clause_t *clause = &step->rule.first;
+  bool proof_only = step->rule.action == SG_EFFECT_DENY_IF;
+  sg_error_t error = SG_OK;
+  if (graph->edge_count > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += graph->edge_count;
+  index_setup_opens(graph, phases, opens);
+  if (clause->path)
+    prepare_open_scope(opens, clause);
+  for (uint16_t j = 0; j < opens->count; ++j) {
+    uint16_t i = opens->edges[j];
+    const shell_dep_edge_t *edge = &graph->edges[i];
+
+    shell_flow_umask_bits_t bits = opens->phase_truth[j] == FACT_YES
+                                       ? umask->setup[edge->from]
+                                       : (shell_flow_umask_bits_t){0};
+    shell_flow_umask_cover_t cover = covers && opens->phase_truth[j] == FACT_YES
+                                         ? covers[edge->from]
+                                         : (shell_flow_umask_cover_t){0};
+    if (!umask_can_contribute(bits, clause, cover, proof_only))
+      continue;
+    fact_truth_t target = setup_attribute_scope(graph, opens, clause, j);
+    if (target == FACT_NO)
+      continue;
+    fact_truth_t subject =
+        setup_open_owner_subject(&step->rule, &graph->nodes[edge->from],
+                                 edge->from, subjects, memo, &error);
+    if (error != SG_OK)
+      return error;
+    if (subject == FACT_NO)
+      continue;
+    if (target < subject)
+      subject = target;
+    fact_truth_t violation = umask_violation(bits, clause, cover, subject);
+    consider(best, rank, step, violation, i, UINT32_MAX, edge->from,
+             UINT32_MAX);
+    if (violation == FACT_YES) {
+      *decided = true;
+      return SG_OK;
+    }
+  }
+  return SG_OK;
 }
 
 /* NULL evidence means a possible subject remains unproved. An entirely
@@ -22332,7 +22331,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
         error = eval_required_setup_umask(
             step, graph, modeled ? &commands : NULL,
             modeled ? &setup_umask : NULL, selected_covers, &setup_opens,
-            &subjects, &visits, &best, &rank, &decided);
+            &subjects, &visits, &best, &rank, &decided, &data_form);
       else
         error = eval_required_umask(step, graph, modeled ? &commands : NULL,
                                     modeled ? &umask : NULL, selected_covers,

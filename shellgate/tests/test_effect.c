@@ -19076,6 +19076,20 @@ static void test_helper_scoped_original_setup_attributes(void) {
   check_with_limits(gate,
                     "ulimit -S -n 32 && relay_fixture -- publish_fixture >out",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first = (sg_effect_clause_t){.kind = SG_EFFECT_FILE_SETUP_UMASK,
+                                    .owner_policy = owner,
+                                    .required_umask = 0077,
+                                    .path = "/project/log",
+                                    .path_length = sizeof("/project/log") - 1u};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "umask 000; relay_fixture -- publish_fixture >log",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "umask 000; relay_fixture -- inspect_fixture >log",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "umask 077; relay_fixture -- publish_fixture >log",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.join = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(inspect);
   st_policy_free(helper);
