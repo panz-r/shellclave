@@ -10743,6 +10743,7 @@ static void cpu_resource_relation_survives_joins_and_restores(void) {
     shell_flow_command_index_t commands;
     shell_flow_schedule_t schedule;
     uint8_t relation[SHELL_DEP_MAX_NODES];
+    shell_flow_soft_limit_index_t ordinary, with_relation;
     CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
                                           NULL, &dep) == SHELL_DEP_OK);
     CHECK(shell_dep_graph_validate(&dep).valid);
@@ -10753,7 +10754,11 @@ static void cpu_resource_relation_survives_joins_and_restores(void) {
     uint32_t seeds = shell_flow_soft_limit_seed_mask(&dep, &graph, &commands);
     shell_flow_resource_limit_index_build_relational(
         &dep, &graph, &commands, &schedule, seeds, SHELL_FLOW_SOFT_LIMIT_CPU,
-        NULL, NULL, NULL, relation);
+        with_relation.launch, NULL, NULL, relation);
+    shell_flow_soft_limit_index_build(&dep, &graph, &commands, &schedule, seeds,
+                                      SHELL_FLOW_SOFT_LIMIT_CPU, &ordinary);
+    CHECK(!memcmp(ordinary.launch, with_relation.launch,
+                  dep.node_count * sizeof ordinary.launch[0]));
     unsigned found = 0;
     for (uint16_t j = 0; j < commands.invocation_count; ++j) {
       uint8_t owner = graph.points[commands.invocation[j]].owner;

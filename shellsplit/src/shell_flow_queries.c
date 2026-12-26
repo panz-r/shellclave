@@ -2147,6 +2147,23 @@ typedef struct {
   uint8_t relation;
 } flow_resource_bounds_t;
 
+/* Owner-facing numerical ranges do not pay for comparison state.
+ * Keep optional two-bit point slots beside, not inside, their lanes. */
+typedef struct {
+  shell_flow_soft_limit_range_t soft, hard;
+} flow_resource_lanes_t;
+
+static inline unsigned flow_resource_relation_at(const uint8_t *packed,
+                                                 uint16_t at) {
+  return packed ? (packed[at / 4u] >> (2u * (at % 4u))) & 3u : 0;
+}
+
+static inline SHELL_NONNULL(1) void flow_resource_store_relation(
+    uint8_t *packed, uint16_t at, unsigned value) {
+  unsigned shift = 2u * (at % 4u);
+  packed[at / 4u] = (packed[at / 4u] & ~(3u << shift)) | (value << shift);
+}
+
 /* No encoded resource value is zero. Keep the join identity internally
  * distinct from public zero-initialized, unreachable owner ranges. */
 static const flow_resource_bounds_t flow_resource_bottom = {
@@ -2302,15 +2319,18 @@ static inline SHELL_NONNULL(1, 2) flow_resource_bounds_t
 
 static inline SHELL_NONNULL(1, 2, 4) void flow_soft_limit_step(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph, uint16_t at,
-    flow_resource_bounds_t *incoming, flow_scheduled_work_t *work,
-    shell_flow_soft_limit_resource_t resource) {
+    flow_resource_lanes_t *incoming, uint8_t *relations,
+    flow_scheduled_work_t *work, shell_flow_soft_limit_resource_t resource) {
   const shell_flow_point_t *point = &graph->points[at];
   if (!incoming[at].soft.upper)
     return;
+  bool restore = point->kind == SHELL_FLOW_SCOPE_RESTORE;
+  uint16_t from =
+      restore ? shell_flow_scope_entry_id(at, point->returning_status) : at;
+  flow_resource_bounds_t state = {incoming[from].soft, incoming[from].hard,
+                                  flow_resource_relation_at(relations, from)};
   flow_resource_bounds_t after =
-      point->kind == SHELL_FLOW_SCOPE_RESTORE
-          ? incoming[shell_flow_scope_entry_id(at, point->returning_status)]
-          : flow_soft_limit_after(dep, point, incoming[at], resource);
+      restore ? state : flow_soft_limit_after(dep, point, state, resource);
   if (work && point->kind == SHELL_FLOW_SCOPE_ENTRY)
     flow_scope_requeue(
         work, at,
@@ -2319,15 +2339,22 @@ static inline SHELL_NONNULL(1, 2, 4) void flow_soft_limit_step(
   shell_flow_adjacency_t next = shell_flow_outgoing(graph, at);
   for (uint16_t e = 0; e < next.count; ++e) {
     uint16_t to = next.points[e];
-    flow_resource_bounds_t prior = incoming[to];
-    flow_resource_bounds_t joined = {flow_limit_join(after.soft, prior.soft),
-                                     flow_limit_join(after.hard, prior.hard),
-                                     after.relation | prior.relation};
-    if (joined.soft.lower != prior.soft.lower ||
-        joined.soft.upper != prior.soft.upper ||
-        joined.hard.lower != prior.hard.lower ||
-        joined.hard.upper != prior.hard.upper ||
-        joined.relation != prior.relation) {
+    flow_resource_lanes_t prior = incoming[to];
+    flow_resource_lanes_t joined = {flow_limit_join(after.soft, prior.soft),
+                                    flow_limit_join(after.hard, prior.hard)};
+    bool changed = joined.soft.lower != prior.soft.lower ||
+                   joined.soft.upper != prior.soft.upper ||
+                   joined.hard.lower != prior.hard.lower ||
+                   joined.hard.upper != prior.hard.upper;
+    if (relations) {
+      unsigned previous = flow_resource_relation_at(relations, to);
+      unsigned merged = previous | after.relation;
+      if (merged != previous) {
+        flow_resource_store_relation(relations, to, merged);
+        changed = true;
+      }
+    }
+    if (changed) {
       incoming[to] = joined;
       if (work)
         flow_scheduled_queue(work, to);
@@ -2394,7 +2421,8 @@ static SHELL_NONNULL(1, 2, 3, 4) void flow_resource_limit_project(
     shell_flow_soft_limit_resource_t resource,
     shell_flow_resource_limit_range_t *soft_launch,
     shell_flow_resource_limit_range_t *hard_launch,
-    shell_flow_resource_limit_range_t *soft_setup, uint8_t *relation_launch) {
+    shell_flow_resource_limit_range_t *soft_setup, uint8_t *relation_launch,
+    uint8_t *relations) {
   size_t bytes = dep->node_count * sizeof(shell_flow_resource_limit_range_t);
   if (relation_launch)
     memset(relation_launch, 0, dep->node_count);
@@ -2421,22 +2449,31 @@ static SHELL_NONNULL(1, 2, 3, 4) void flow_resource_limit_project(
         soft_setup[graph->points[commands->setup[j]].owner] = unknown;
     return;
   }
-  flow_resource_bounds_t incoming[SHELL_FLOW_MAX_POINTS];
+  flow_resource_lanes_t incoming[SHELL_FLOW_MAX_POINTS];
   for (uint16_t j = 0; j < graph->point_count; ++j)
-    incoming[j] = flow_resource_bottom;
-  incoming[SHELL_FLOW_ENTRY_ID] =
+    incoming[j] = (flow_resource_lanes_t){flow_resource_bottom.soft,
+                                          flow_resource_bottom.hard};
+  flow_resource_bounds_t entry =
       flow_limit_entry(dep->entry_resource_limits, resource);
+  incoming[SHELL_FLOW_ENTRY_ID] =
+      (flow_resource_lanes_t){entry.soft, entry.hard};
+  if (relations) {
+    memset(relations, 0, (graph->point_count + 3u) / 4u);
+    flow_resource_store_relation(relations, SHELL_FLOW_ENTRY_ID,
+                                 entry.relation);
+  }
   if (schedule->acyclic) {
     for (uint16_t j = 0; j < schedule->order.count; ++j)
       flow_soft_limit_step(dep, graph, schedule->order.points[j], incoming,
-                           NULL, resource);
+                           relations, NULL, resource);
   } else {
     flow_scheduled_work_t work;
     flow_scheduled_work_start(&work, SHELL_FLOW_MAX_POINTS, SHELL_FLOW_ENTRY_ID,
                               &schedule->components);
     uint16_t at;
     while ((at = flow_scheduled_next(&work)) != SHELL_FLOW_NO_POINT)
-      flow_soft_limit_step(dep, graph, at, incoming, &work, resource);
+      flow_soft_limit_step(dep, graph, at, incoming, relations, &work,
+                           resource);
   }
   for (uint16_t j = 0; j < commands->invocation_count; ++j) {
     uint16_t id = commands->invocation[j];
@@ -2449,7 +2486,7 @@ static SHELL_NONNULL(1, 2, 3, 4) void flow_resource_limit_project(
       hard_launch[owner] = incoming[id].hard;
     if (relation_launch)
       relation_launch[owner] = shell_dep_resource_tracks_hard(resource)
-                                   ? incoming[id].relation
+                                   ? flow_resource_relation_at(relations, id)
                                    : SHELL_FLOW_RESOURCE_RELATION_EITHER;
   }
   if (soft_setup)
@@ -2469,7 +2506,7 @@ void shell_flow_resource_limit_index_build(
     shell_flow_resource_limit_range_t *hard_launch,
     shell_flow_resource_limit_range_t *soft_setup) {
   flow_resource_limit_project(dep, graph, commands, schedule, seeds, resource,
-                              soft_launch, hard_launch, soft_setup, NULL);
+                              soft_launch, hard_launch, soft_setup, NULL, NULL);
 }
 
 void shell_flow_resource_limit_index_build_relational(
@@ -2480,9 +2517,10 @@ void shell_flow_resource_limit_index_build_relational(
     shell_flow_resource_limit_range_t *soft_launch,
     shell_flow_resource_limit_range_t *hard_launch,
     shell_flow_resource_limit_range_t *soft_setup, uint8_t *relation_launch) {
+  uint8_t relations[(SHELL_FLOW_MAX_POINTS + 3u) / 4u];
   flow_resource_limit_project(dep, graph, commands, schedule, seeds, resource,
                               soft_launch, hard_launch, soft_setup,
-                              relation_launch);
+                              relation_launch, relations);
 }
 
 void shell_flow_soft_limit_index_build_phases(
