@@ -3434,6 +3434,10 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
       (c->kind != SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREES ||
        !c->path_tail_common_root))
     return false;
+  if (c->path_tail_workspace_binding_origin &&
+      (c->path_tail_workspace_binding_origin > SG_EFFECT_AUX_OPEN_ELSEWHERE ||
+       !(c->path_tail_include_auxiliary_files || c->path_tail_workspace_stdio)))
+    return false;
   if ((c->path_tail_include_auxiliary_files || c->path_tail_workspace_stdio ||
        c->path_tail_workspace_setup_modes) &&
       (!c->path_tail_common_root ||
@@ -14394,6 +14398,8 @@ static SHELL_NONNULL(1, 2) bool same_pathname_window_contract(
              b->path_tail_include_auxiliary_files &&
          a->path_tail_workspace_setup_modes ==
              b->path_tail_workspace_setup_modes &&
+         a->path_tail_workspace_binding_origin ==
+             b->path_tail_workspace_binding_origin &&
          a->path_tail_workspace_stdio == b->path_tail_workspace_stdio &&
          a->path_tail_workspace_directories ==
              b->path_tail_workspace_directories &&
@@ -17036,6 +17042,7 @@ typedef struct {
   workspace_tail_binding_t binding[3u + SHELL_DEP_LAUNCH_FD_COUNT];
   uint8_t owner, count;
   bool definite;
+  fact_truth_t binding_origin;
 } workspace_tail_bindings_t;
 
 static SHELL_NONNULL(1) workspace_tail_binding_t
@@ -17059,31 +17066,47 @@ static SHELL_NONNULL(1) workspace_tail_binding_t
                                                                 : FACT_UNKNOWN};
 }
 
+static SHELL_NONNULL(1, 2) void add_workspace_live_binding(
+    workspace_tail_bindings_t *result, const shell_dep_cmd_t *cmd, unsigned fd,
+    workspace_tail_binding_t binding, unsigned want_origin) {
+  if (binding.selected == FACT_NO)
+    return;
+  result->binding[result->count++] = binding;
+  result->definite |= binding.selected == FACT_YES;
+  if (!want_origin)
+    return;
+  fact_truth_t origin = binding_file_open_origin(cmd, fd, want_origin);
+  if (origin == FACT_NO && binding.selected != FACT_YES)
+    origin = FACT_UNKNOWN;
+  if (origin < result->binding_origin)
+    result->binding_origin = origin;
+}
+
 static SHELL_NONNULL(1, 2, 3, 4) workspace_tail_bindings_t
     collect_workspace_tail_bindings(const shell_dep_graph_t *graph,
                                     const shell_dep_cmd_t *cmd,
                                     const sg_effect_clause_t *clause,
                                     document_key_context_t *keys,
                                     uint8_t owner) {
-  workspace_tail_bindings_t result = {.keys = keys, .owner = owner};
+  workspace_tail_bindings_t result = {
+      .keys = keys, .owner = owner, .binding_origin = FACT_YES};
   for (unsigned fd = 0; fd < 3u; ++fd) {
     if (!(clause->path_tail_workspace_stdio & (1u << fd)))
       continue;
     workspace_tail_binding_t binding =
         select_workspace_standard_binding(cmd, fd);
-    if (binding.selected != FACT_NO)
-      result.binding[result.count++] = binding;
-    result.definite |= binding.selected == FACT_YES;
+    add_workspace_live_binding(&result, cmd, fd, binding,
+                               clause->path_tail_workspace_binding_origin);
   }
   for (unsigned slot = 0; clause->path_tail_include_auxiliary_files &&
                           slot < SHELL_DEP_LAUNCH_FD_COUNT;
        ++slot) {
     uint16_t file = cmd->launch_files[slot];
     fact_truth_t selected = select_auxiliary_file(graph, file, clause, slot);
-    if (selected != FACT_NO)
-      result.binding[result.count++] = (workspace_tail_binding_t){
-          launch_binding_documents(file, 0), selected};
-    result.definite |= selected == FACT_YES;
+    add_workspace_live_binding(
+        &result, cmd, SHELL_DEP_LAUNCH_FD_FIRST + slot,
+        (workspace_tail_binding_t){launch_binding_documents(file, 0), selected},
+        clause->path_tail_workspace_binding_origin);
   }
   return result;
 }
@@ -17440,6 +17463,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 7) fact_truth_t
           : FACT_YES;
   if (clause->traversal_root_requires_source_literal)
     origin = combine_path_tail_truth(origin, tail.root_origin);
+  if (bindings)
+    origin = combine_path_tail_truth(origin, bindings->binding_origin);
   if (origin == FACT_NO)
     return FACT_NO;
   fact_truth_t path;

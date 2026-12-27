@@ -48164,6 +48164,38 @@ static void test_one_workspace_for_descriptors_and_declared_paths(void) {
   check_with_limits(
       gate, "ROOTS=/project/a:/project/b clean_paths -- a/out <a/input >b/side",
       &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.path_tail_workspace_setup_modes = 0u;
+  rule.first.path_tail_include_auxiliary_files = true;
+  rule.first.auxiliary_descriptor = 3u;
+  rule.first.path_tail_workspace_binding_origin = SG_EFFECT_AUX_OPEN_ELSEWHERE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "exec 3<a/in && ROOTS=/project/a clean_paths -- a/out",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "ROOTS=/project/a clean_paths -- a/out 3<a/in",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "ROOTS=/project/a clean_paths -- a/out 4<a/in",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "exec 3<a/in && ROOTS=/project/a clean_paths -- a/out 3<a/new",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.path_tail_include_auxiliary_files = false;
+  rule.first.path_tail_workspace_stdio = 4u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate, "exec 3>a/log && ROOTS=/project/a clean_paths -- a/out 2>&3",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "ROOTS=/project/a clean_paths -- a/out 2>a/log",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.path_tail_workspace_binding_origin = SG_EFFECT_AUX_OPEN_AT_COMMAND;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "ROOTS=/project/a clean_paths -- a/out 2>a/log",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "exec 3>a/log && ROOTS=/project/a clean_paths -- a/out 2>&3",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.path_tail_workspace_stdio = 0u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(owner);

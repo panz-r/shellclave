@@ -2361,6 +2361,13 @@ typedef struct {
    * for descriptors selected by bits 0–2. Proved local non-file routes
    * add no pathname. Unknown or ambient bindings do not prove containment. */
   uint8_t path_tail_workspace_stdio;
+  /* Require each selected surviving file capability in the common-root
+   * check to have been opened at this launcher or independently earlier.
+   * Uses SG_EFFECT_AUX_OPEN_*; zero leaves origin unconstrained. This
+   * grades origin, not scope membership, and never qualifies setup-only
+   * attempts or claims actual file use by a helper. */
+  uint8_t path_tail_workspace_binding_origin;
+
   /* Add selected local pathname setup attempts to the common-root proof,
    * even when a later redirection replaces or closes the binding. Mask
    * uses 1u << SHELL_DEP_PATH_OPEN_*; zero adds no attempts. This selects
