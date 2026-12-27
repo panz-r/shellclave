@@ -30244,6 +30244,8 @@ static void test_background_relative_declared_role(void) {
   st_policy_t *writer = command_policy("assemble_fixture *");
   st_policy_t *reader = command_policy("inspect_fixture * *");
   add_command_pattern(reader, "inspect_fixture --label * *");
+  add_command_pattern(commands, "inspect_fixture *");
+  add_command_pattern(reader, "inspect_fixture *");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   const sg_effect_operand_model_t writes = {
       .shape_policy = writer,
@@ -30486,6 +30488,25 @@ static void test_background_relative_declared_role(void) {
         "cd /project/left || cd /project/right || exit 1; "
         "inspect_fixture /project/right/a ignore &",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  reads.path_window_marker = (sg_effect_operand_bytes_t)OPERAND_TEXT("--paths");
+  rule.background_conflict_proof_only = false;
+  reads.window_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("7:--label,");
+  rule.second = single;
+  rule.second.path_tail_allow_empty = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "assemble_fixture work/out & inspect_fixture --paths &",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "assemble_fixture work/out & inspect_fixture --label --paths &",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "assemble_fixture work/out & inspect_fixture --paths work/out &",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  sg_effect_rule_t emptiness[2] = {rule, rule};
+  emptiness[1].second.path_tail_allow_empty = false;
+  emptiness[1].id = rule.id + 1001u;
+  CHECK(sg_gate_set_effect_rules(gate, emptiness, 2) == SG_OK);
+  check(gate, "assemble_fixture work/out & inspect_fixture --paths &",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, emptiness[1].id);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(writer);

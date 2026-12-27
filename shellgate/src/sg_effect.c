@@ -3041,7 +3041,9 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     const sg_effect_operand_model_t *model = c->operand_model;
     bool helper =
         helper_file_tail_kind(c->kind) || helper_workspace_tail_kind(c->kind);
-    bool direct = scoped_path_tail_kind(c->kind) ||
+    bool direct = c->kind == SG_EFFECT_COMMAND_FILE_TAIL ||
+                  c->kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE ||
+                  scoped_path_tail_kind(c->kind) ||
                   (env_workspace_tail_kind(c->kind) &&
                    !helper_workspace_selector_kind(c->kind));
     if (!model || !(helper ? model->helper_data_marker.length
@@ -3822,13 +3824,39 @@ static bool valid_rule(const sg_effect_rule_t *r) {
                       batch_invocation_verification(r)));
   bool empty_second = helper_attempt_path_kind(r->second.kind) &&
                       (directory_reader || directory_budget);
+  bool direct_first = r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL;
+  bool direct_second = r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL;
+  bool direct_budget =
+      r->action == SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS ||
+      r->action == SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
+  empty_first |=
+      ((direct_first ||
+        r->first.kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE) &&
+       (declared_background ||
+        r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_READS)) ||
+      (direct_first && (creator_cleanup_action(r->action) ||
+                        batch_invocation_verification(r) || direct_budget));
+  empty_second |=
+      ((direct_second ||
+        r->second.kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE) &&
+       (declared_background ||
+        r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_WRITES)) ||
+      (direct_second && (creator_cleanup_action(r->action) ||
+                         original_open_verification_scope(r) ||
+                         batch_invocation_verification(r) ||
+                         (direct_budget && combined_open_budget(r))));
+  bool empty_invalidator =
+      helper_invalidator_tail ||
+      (r->invalidator && r->invalidator->kind == SG_EFFECT_COMMAND_FILE_TAIL &&
+       (batch_invocation_verification(r) ||
+        original_open_verification_scope(r)));
   if ((r->first.path_tail_common_root && !unary_path) ||
       (r->first.path_tail_allow_empty && !empty_first) ||
       r->second.path_tail_common_root ||
       (r->second.path_tail_allow_empty && !empty_second) ||
       (r->invalidator &&
        (r->invalidator->path_tail_common_root ||
-        (r->invalidator->path_tail_allow_empty && !helper_invalidator_tail))))
+        (r->invalidator->path_tail_allow_empty && !empty_invalidator))))
     return false;
 
   bool anchored_helper_writer = helper_file_root_union(r->first.kind) &&
@@ -18816,6 +18844,7 @@ static SHELL_NONNULL(1,
   if (helper_launch_subject_kind(a->kind) || helper_attempt_path_kind(a->kind))
     return same_argv_property(a, b);
   return a->kind == b->kind && a->owner_policy == b->owner_policy &&
+         a->path_tail_allow_empty == b->path_tail_allow_empty &&
          a->path_footer_fields == b->path_footer_fields &&
          a->path_length == b->path_length &&
          (!a->path_length || !memcmp(a->path, b->path, a->path_length)) &&
