@@ -3886,6 +3886,18 @@ static bool valid_clause(const sg_effect_clause_t *c) {
   return valid_clause_layout(&grammar, true);
 }
 
+/* A wrapped background launch may be restricted by a second predicate on
+ * that very same parent invocation, not the helper's runtime directory. */
+static SHELL_NONNULL(1) bool background_launch_scope_rule(
+    const sg_effect_rule_t *rule) {
+  return whole_background_action(rule->action) &&
+         rule->join == SG_EFFECT_JOIN_OWNER &&
+         rule->first.kind == SG_EFFECT_COMMAND_ARGV_TAIL &&
+         (cwd_kind(rule->second.kind) ||
+          env_workspace_cwd_kind(rule->second.kind)) &&
+         rule->second.owner_policy == rule->first.owner_policy;
+}
+
 /* A no-join unary rule has no second selector or borrowed model. */
 static SHELL_NONNULL(1) bool unary_effect_rule(const sg_effect_rule_t *r) {
   return !r->join && r->second.kind == SG_EFFECT_NONE && !r->second.path &&
@@ -4510,7 +4522,8 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   if ((r->first.workspace_root_requires_command_assignment &&
        (env_workspace_cwd_kind(r->first.kind) ? !workspace_background
                                               : !unary_path)) ||
-      r->second.workspace_root_requires_command_assignment ||
+      (r->second.workspace_root_requires_command_assignment &&
+       !background_launch_scope_rule(r)) ||
       (r->invalidator &&
        r->invalidator->workspace_root_requires_command_assignment))
     return false;
@@ -4934,7 +4947,8 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       ((joins_background && !completion) ||
        (pending_background &&
         (!r->max_attempts || r->max_attempts > UINT8_MAX)) ||
-       !unary_effect_rule(r) ||
+       (!unary_effect_rule(r) &&
+        !(background_launch_scope_rule(r) && valid_clause(&r->second))) ||
        (r->first.kind != SG_EFFECT_COMMAND && !cwd_kind(r->first.kind) &&
         !env_workspace_cwd_kind(r->first.kind) &&
         r->first.kind != SG_EFFECT_COMMAND_ARGV_TAIL) ||
@@ -5719,8 +5733,10 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   if (helper_last_setting_kind(r->first.kind))
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            unary_effect_rule(r);
+  if (whole_background)
+    return true; /* Whole-launch validation above. */
   if (r->first.kind == SG_EFFECT_COMMAND_ARGV_TAIL &&
-      (whole_background || pipeline_completion_action(r->action) ||
+      (pipeline_completion_action(r->action) ||
        r->action == SG_EFFECT_REQUIRE_PIPE_FAILURE_STATUS ||
        r->action == SG_EFFECT_REQUIRE_PIPE_SETUP_FAILURE_STATUS ||
        r->action == SG_EFFECT_DENY_IF_PIPE_FAILURE_MASKED ||
@@ -5755,8 +5771,6 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
     return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
            unary_effect_rule(r);
 
-  if (whole_background)
-    return true; /* Whole-launch validation above. */
   if (r->action == SG_EFFECT_REQUIRE_PIPE_STDOUT_ONLY)
     return r->first.kind == SG_EFFECT_PIPE_STDOUT_TO_STDIN &&
            r->first.owner_policy && r->first.peer_policy &&
@@ -6969,7 +6983,9 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     bool workspace_scope =
         helper_workspace_launch_scope_rule(&step->rule) ||
         helper_workspace_environment_scope_rule(&step->rule) ||
-        helper_workspace_setting_scope_rule(&step->rule);
+        helper_workspace_setting_scope_rule(&step->rule) ||
+        (background_launch_scope_rule(&step->rule) &&
+         env_workspace_cwd_kind(step->rule.second.kind));
     bool exact_env = layered || workspace_scope ||
                      exact_env_kind(step->rule.first.kind) ||
                      ((background_output_action(step->rule.action) ||
@@ -24187,6 +24203,26 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9) fact_truth_t
   return subject < in_scope ? subject : in_scope;
 }
 
+static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9) fact_truth_t
+    background_rule_launch_subject(const shell_dep_graph_t *graph,
+                                   const sg_effect_rule_t *rule, uint32_t owner,
+                                   bool modeled,
+                                   command_subject_index_t *subjects,
+                                   background_parent_cache_t *parent,
+                                   background_workspace_scope_t *workspace,
+                                   uint32_t *visits, sg_error_t *error) {
+  fact_truth_t subject = background_whole_launch_subject(
+      graph, &rule->first, owner, modeled, subjects, parent, workspace, visits,
+      error);
+  if (!modeled || !background_launch_scope_rule(rule) || subject == FACT_NO ||
+      *error != SG_OK)
+    return subject;
+  fact_truth_t scoped = background_whole_launch_subject(
+      graph, &rule->second, owner, true, subjects, parent, workspace, visits,
+      error);
+  return subject < scoped ? subject : scoped;
+}
+
 /* Test from completion back to each launch using the same parent graph
  * and original raw-return cuts as path disjointness. A wait before a
  * launch cannot clear an obligation created by that later launch. */
@@ -24216,9 +24252,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
     uint16_t launch = modeled ? parent->launch_point[i] : SHELL_FLOW_NO_POINT;
     if (modeled && !shell_flow_point_contains(&parent->reached, launch))
       continue;
-    fact_truth_t subject = background_whole_launch_subject(
-        graph, &rule->first, i, modeled, subjects, parent, &workspace, visits,
-        &error);
+    fact_truth_t subject = background_rule_launch_subject(
+        graph, rule, i, modeled, subjects, parent, &workspace, visits, &error);
     if (error != SG_OK)
       return error;
     if (subject == FACT_NO)
@@ -24415,7 +24450,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
   bool modeled = parent->available && parent->complete_launch_index;
   background_pending_census_t *memo = &parent->reset_schedule->census;
   background_pending_census_t selected = {0};
-  if (modeled && memo->selector &&
+  if (modeled && !step->rule.join && memo->selector &&
       same_pending_launch_selector(memo->selector, selector)) {
     selected = *memo;
   } else {
@@ -24432,9 +24467,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
           (modeled && !shell_flow_point_contains(&parent->reached,
                                                  parent->launch_point[i])))
         continue;
-      fact_truth_t subject =
-          background_whole_launch_subject(graph, selector, i, modeled, subjects,
-                                          parent, &workspace, visits, &error);
+      fact_truth_t subject = background_rule_launch_subject(
+          graph, &step->rule, i, modeled, subjects, parent, &workspace, visits,
+          &error);
       if (error != SG_OK)
         return error;
       if (subject == FACT_NO)
@@ -24450,7 +24485,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
       if (subject == FACT_YES)
         shell_flow_owner_insert(&selected.known, (uint8_t)i);
     }
-    if (modeled && !env_workspace_cwd_kind(selector->kind)) {
+    if (modeled && !step->rule.join &&
+        !env_workspace_cwd_kind(selector->kind)) {
       selected.selector = selector;
       *memo = selected;
     }

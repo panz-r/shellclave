@@ -34390,6 +34390,42 @@ static void test_background_launch_selection_by_admitted_helper(void) {
   check(gate, "relay_fixture -- other & true", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "relay_fixture -- worker_fixture & true", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, rule.id);
+  rule.join = SG_EFFECT_JOIN_OWNER;
+  rule.second =
+      (sg_effect_clause_t){.kind = SG_EFFECT_CWD_IN_TREE,
+                           .owner_policy = wrapper,
+                           .path = "/project/team",
+                           .path_length = sizeof "/project/team" - 1u};
+  add_command_pattern(flow, "cd *");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "relay_fixture -- worker_fixture & true", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "if cd ./team; then relay_fixture -- worker_fixture & true; fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "if cd ./team; then relay_fixture -- other & true; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_REQUIRE_BACKGROUND_PENDING_LIMIT;
+  rule.max_attempts = 1u;
+  rule.second =
+      (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND_CWD_IN_ENV_TREE,
+                           .owner_policy = wrapper,
+                           .environment_name = "TEAM",
+                           .environment_name_length = 4u,
+                           .workspace_root_requires_command_assignment = true};
+  shell_dep_limits_t scope_limits = SHELL_DEP_LIMITS_DEFAULT;
+  scope_limits.capture_launch_env = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "TEAM=/project relay_fixture -- worker_fixture & "
+                    "TEAM=/outside relay_fixture -- worker_fixture &",
+                    &scope_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "TEAM=/project relay_fixture -- worker_fixture & "
+                    "TEAM=/project relay_fixture -- worker_fixture &",
+                    &scope_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.second.owner_policy = job;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.second.owner_policy = wrapper;
   rule.first.peer_policy = NULL;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);

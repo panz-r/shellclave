@@ -3581,7 +3581,8 @@ typedef enum {
    * cleanup_exits selects modeled sinks; zero selects all. File-specific
    * barriers cannot discharge this whole-launch obligation. Unsupported parent
    * coverage remains unknown; this proves neither termination nor the behavior
-   * of descendants.
+   * of descendants. Both whole-launch rules also accept an admitted ARGV_TAIL
+   * with a same-owner CWD or workspace CWD selector as second (JOIN_OWNER).
    */
   SG_EFFECT_REQUIRE_BACKGROUND_JOIN_AT_COMPLETION,
   /* Unary COMMAND, lexical or workspace CWD, or admitted ARGV_TAIL selector:
