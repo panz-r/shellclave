@@ -1259,6 +1259,8 @@ static SHELL_NONNULL(1) bool valid_setup_path_scope(
          valid_open_path_scope(clause, true);
 }
 
+static size_t installed_profile_count(sg_effect_operand_bytes_t spec);
+
 static bool valid_operand_bytes(sg_effect_operand_bytes_t span) {
   return span.length ? span.data && span.length <= SG_EFFECT_MAX_OPERAND_TEXT &&
                            !memchr(span.data, 0, span.length)
@@ -2667,6 +2669,11 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
        (c->setting_value_origin == SG_EFFECT_SETTING_ORIGIN_NAMED_PROFILE &&
         !model->setting_named_profile_values.length)))
     return false;
+  if (c->setting_required_named_row &&
+      (c->setting_value_origin != SG_EFFECT_SETTING_ORIGIN_NAMED_PROFILE ||
+       c->setting_required_named_row >
+           installed_profile_count(model->setting_named_profile_values)))
+    return false;
   if (declared_setting_kind(c->kind) && !valid_setting_stop(c))
     return false;
   if (model->setting_empty_is_value && !setting_set_kind(c->kind) &&
@@ -3594,7 +3601,8 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
   if (c->operand_model)
     return operand_kind(c->kind) &&
            valid_operand_clause(c, c->operand_model, option_key);
-  if (operand_kind(c->kind) || c->setting_value_origin)
+  if (operand_kind(c->kind) || c->setting_value_origin ||
+      c->setting_required_named_row)
     return false;
   if (pipe_kind(c->kind))
     return !c->path && !c->path_length;
@@ -6233,6 +6241,7 @@ static SHELL_NONNULL(1,
          a->helper_setting_require_literal_boundary ==
              b->helper_setting_require_literal_boundary &&
          a->setting_value_origin == b->setting_value_origin &&
+         a->setting_required_named_row == b->setting_required_named_row &&
          a->pipe_key_require_source_literal ==
              b->pipe_key_require_source_literal &&
          a->pipe_producer_descriptor == b->pipe_producer_descriptor &&
@@ -11882,10 +11891,9 @@ static SHELL_NONNULL(3) opaque_option_selection_t
   return (opaque_option_selection_t){0};
 }
 
-static SHELL_NONNULL(1, 4) sg_effect_operand_bytes_t
-    find_named_profile_value(const sg_installed_operand_model_t *installed,
-                             uint8_t slot, sg_effect_operand_bytes_t profile,
-                             uint8_t *flags) {
+static SHELL_NONNULL(1) const sg_installed_profile_t *find_named_profile(
+    const sg_installed_operand_model_t *installed, uint8_t slot,
+    sg_effect_operand_bytes_t profile) {
   const char *base = installed->spec.setting_named_profile_values.data;
   if (installed->profile_aliases && slot < SETTING_PROFILE_FLAG) {
     unsigned shape = slot >= SETTING_PROFILE_EMPTY ? SETTING_PROFILE_EMPTY : 0u;
@@ -11898,13 +11906,10 @@ static SHELL_NONNULL(1, 4) sg_effect_operand_bytes_t
     const sg_installed_profile_t *row = &installed->profiles[j];
     if (row->option == slot && row->profile_length == profile.length &&
         (!profile.length ||
-         !memcmp(base + row->profile_offset, profile.data, profile.length))) {
-      *flags = row->flags;
-      return (sg_effect_operand_bytes_t){base + row->value_offset,
-                                         row->value_length};
-    }
+         !memcmp(base + row->profile_offset, profile.data, profile.length)))
+      return row;
   }
-  return (sg_effect_operand_bytes_t){0};
+  return NULL;
 }
 
 static SHELL_NONNULL(1) bool add_window_short_option(
@@ -11959,6 +11964,7 @@ typedef struct {
   size_t length;
   setting_evidence_t last;
   sg_effect_operand_bytes_t opaque_value;
+  uint8_t named_row;
   bool opaque, opaque_wins;
 } setting_selection_t;
 
@@ -11991,10 +11997,12 @@ static SHELL_NONNULL(1) void apply_setting_marker(
   } else if (action == SETTING_SHORT_RESET_OVERRIDE) {
     *selection = (setting_selection_t){.last = SETTING_ABSENT,
                                        .opaque_value = selection->opaque_value,
+                                       .named_row = selection->named_row,
                                        .opaque = selection->opaque};
   } else if (action == SETTING_SHORT_RESET_OPAQUE) {
     selection->opaque = selection->opaque_wins = false;
     selection->opaque_value = (sg_effect_operand_bytes_t){0};
+    selection->named_row = 0u;
   } else if (!eligible) {
     select_explicit_setting(selection, NULL, 0, SETTING_UNPROVED);
   } else if (action == SETTING_SHORT_ACCEPT || action == SETTING_SHORT_REJECT) {
@@ -12014,11 +12022,16 @@ static SHELL_NONNULL(1) void apply_setting_marker(
 static SHELL_NONNULL(1, 2) bool select_named_profile(
     setting_selection_t *selection, const sg_installed_operand_model_t *model,
     uint8_t slot, sg_effect_operand_bytes_t profile, bool eligible) {
-  uint8_t flags = 0;
-  sg_effect_operand_bytes_t value =
-      find_named_profile_value(model, slot, profile, &flags);
-  if (!eligible)
-    value = (sg_effect_operand_bytes_t){0};
+  const sg_installed_profile_t *row = find_named_profile(model, slot, profile);
+  uint8_t flags = row ? row->flags : 0u;
+  sg_effect_operand_bytes_t value = {0};
+  uint8_t named_row = 0u;
+  if (eligible && row) {
+    value = (sg_effect_operand_bytes_t){
+        model->spec.setting_named_profile_values.data + row->value_offset,
+        row->value_length};
+    named_row = (uint8_t)(row - model->profiles + 1u);
+  }
   if (slot > SETTING_PROFILE_EMPTY && slot < SETTING_PROFILE_FLAG &&
       !value.data)
     return false; /* Preserve malformed empty argv unless explicitly modeled. */
@@ -12034,6 +12047,7 @@ static SHELL_NONNULL(1, 2) bool select_named_profile(
       !absent && (!model->spec.setting_explicit_over_opaque ||
                   (!eligible && (flags & SETTING_ROW_RESET_EXPLICIT)));
   selection->opaque_value = value;
+  selection->named_row = named_row;
   return true;
 }
 
@@ -12198,7 +12212,9 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
             (!selection.value && selection.last == SETTING_ABSENT)))) {
         if (!selection.opaque_value.data)
           return SETTING_UNPROVED;
-        if (clause->setting_value_origin == SG_EFFECT_SETTING_ORIGIN_EXPLICIT)
+        if (clause->setting_value_origin == SG_EFFECT_SETTING_ORIGIN_EXPLICIT ||
+            (clause->setting_required_named_row &&
+             clause->setting_required_named_row != selection.named_row))
           return SETTING_MISMATCH;
         value = selection.opaque_value;
       } else if (clause->setting_value_origin &&
@@ -14477,6 +14493,7 @@ static SHELL_NONNULL(1,
     return true;
   if (a->kind != b->kind || a->owner_policy != b->owner_policy ||
       a->setting_value_origin != b->setting_value_origin ||
+      a->setting_required_named_row != b->setting_required_named_row ||
       a->helper_setting_require_literal_boundary !=
           b->helper_setting_require_literal_boundary ||
       !equal_operand_model(a->operand_model, b->operand_model))
@@ -14879,6 +14896,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) setting_projection_t
        old->owner_policy != clause->owner_policy ||
        old->peer_policy != clause->peer_policy ||
        old->setting_value_origin != clause->setting_value_origin ||
+       old->setting_required_named_row != clause->setting_required_named_row ||
        old->helper_setting_require_literal_boundary !=
            clause->helper_setting_require_literal_boundary ||
        !equal_operand_model(old->operand_model, clause->operand_model) ||

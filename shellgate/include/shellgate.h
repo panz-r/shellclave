@@ -2486,6 +2486,11 @@ typedef struct {
    * the value comparison. A reset or shadowed selection is not evidence.
    * Nonzero origins do not admit an environmental fallback. */
   uint8_t setting_value_origin; /* sg_effect_setting_origin_t. */
+  /* With named-profile origin, optionally require this one-based row of
+   * setting_named_profile_values to supply the winning value. Aliases name
+   * the same canonical row; equal bytes supplied by a different row do not
+   * qualify. Zero accepts any named row. This does not read a config file. */
+  uint8_t setting_required_named_row;
 
   /* Unary helper pathname, file-binding or executable requirements and
    * helper pathname tails in background roles or total attempt budgets: a

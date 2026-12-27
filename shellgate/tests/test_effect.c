@@ -6395,11 +6395,18 @@ static void test_pipe_effective_option_keys(void) {
   origins[1].id++;
   origins[1].first.setting_value_origin =
       SG_EFFECT_SETTING_ORIGIN_NAMED_PROFILE;
+  origins[1].first.setting_required_named_row = 1u;
   CHECK(sg_gate_set_effect_rules(gate, origins, 2) == SG_OK);
   check(gate, "render_fixture --layout=compact | ingest_fixture -Ccompact",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, origins[1].id);
   check(gate, "render_fixture --config=managed | ingest_fixture -Ccompact",
         SG_EFFECT_NO_MATCH, 0, 0);
+  origins[0].first.setting_value_origin =
+      SG_EFFECT_SETTING_ORIGIN_NAMED_PROFILE;
+  origins[0].first.setting_required_named_row = 2u;
+  CHECK(sg_gate_set_effect_rules(gate, origins, 2) == SG_OK);
+  check(gate, "render_fixture --config=backup | ingest_fixture -Ccompact",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, origins[1].id);
   free(repeated);
 
   rule.first.environment_precedence = "OUT_LAYOUT:FORMAT";
@@ -42369,6 +42376,9 @@ static void test_present_empty_named_profile_setting(void) {
   CHECK(sg_gate_set_effect_rules(gate, &command, 1) == SG_OK);
   command.first.setting_value_origin = SG_EFFECT_SETTING_ORIGIN_EXPLICIT;
   CHECK(sg_gate_set_effect_rules(gate, &command, 1) == SG_ERR_INVALID);
+  command.first.setting_value_origin = SG_EFFECT_SETTING_ORIGIN_ANY;
+  command.first.setting_required_named_row = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &command, 1) == SG_ERR_INVALID);
   sg_effect_rule_t with_origin[] = {rule, rule};
   with_origin[0].first.setting_value_origin = SG_EFFECT_SETTING_ORIGIN_ANY;
   with_origin[1].id++;
@@ -42380,6 +42390,31 @@ static void test_present_empty_named_profile_setting(void) {
         SG_VERDICT_DENY, with_origin[1].id);
   check(gate, "transport --config=unknown", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
         rule.id);
+  model.setting_named_profiles_overlay = true;
+  model.setting_named_profile_values = (sg_effect_operand_bytes_t)OPERAND_TEXT(
+      "8:--config,7:managed,6:strict,8:--config,7:adhoc-x,6:strict,"
+      "8:--config,5:clear,0:,");
+  rule.first.setting_required_named_row = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "transport --config=managed", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport --config=adhoc-x", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "transport --config=unknown", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "transport --config=managed --config=adhoc-x", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "transport --config=managed --config=clear", SG_EFFECT_NO_MATCH,
+        0, 0);
+  sg_effect_rule_t rows[] = {rule, rule};
+  rows[1].id++;
+  rows[1].first.setting_required_named_row = 2u;
+  CHECK(sg_gate_set_effect_rules(gate, rows, 2) == SG_OK);
+  check(gate, "transport --config=managed", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rows[1].id);
+  rule.first.setting_required_named_row = 4u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.setting_required_named_row = 0u;
+  model.setting_named_profiles_overlay = false;
   rule.first.setting_value_origin = SG_EFFECT_SETTING_ORIGIN_EXPLICIT;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "transport --profile=strict --config=clear", SG_EFFECT_NO_MATCH,
@@ -43636,6 +43671,15 @@ static void test_helper_setting_environment_fallback(void) {
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate, "launcher_fixture -- inspect_fixture", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, rule.id);
+  declared.setting_named_profile_values =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT(
+          "8:--config,7:managed,8:internal,8:--config,4:team,8:internal,");
+  rule.first.setting_required_named_row = 2u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "launcher_fixture -- inspect_fixture --config=team",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "launcher_fixture -- inspect_fixture --config=managed",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(wrapper);
   st_policy_free(helper);
