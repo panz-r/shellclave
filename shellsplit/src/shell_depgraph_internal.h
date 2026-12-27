@@ -132,6 +132,40 @@ shell_command_certified_field_count(const shell_dep_word_value_t *value) {
   return value && value->resolved ? value->count : 1u;
 }
 
+/* Forward index of the source token that owns a logical argv field. It
+ * borrows the same occurrence's lowered words as the exact argv proof. */
+typedef struct {
+  const shell_dep_word_value_t *value;
+  size_t first, end;
+  uint32_t token;
+} shell_command_field_cursor_t;
+
+static inline shell_command_field_cursor_t shell_command_field_cursor(void) {
+  /* argv[0] is the certified direct command head, not an operand. */
+  const shell_command_field_cursor_t cursor = {NULL, 1u, 1u, 0u};
+  return cursor;
+}
+
+/* The caller supplies an exact command frame with one direct head field.
+ * Query nonzero field positions in nondecreasing order on the same node
+ * and argument view. The optional argument view follows the same contract
+ * as shell_command_argument_value. False means exhausted, not a proved
+ * empty or literal field. On success [first,end) belongs to token. */
+static inline SHELL_NONNULL(1, 4) bool shell_command_seek_certified_field(
+    const shell_dep_node_t *node, const shell_command_arguments_t *arguments,
+    size_t position, shell_command_field_cursor_t *cursor) {
+  while (position >= cursor->end) {
+    if (cursor->token + 1u >= node->cmd.token_count)
+      return false;
+    ++cursor->token;
+    cursor->value =
+        shell_command_argument_value(node, arguments, cursor->token);
+    cursor->first = cursor->end;
+    cursor->end += shell_command_certified_field_count(cursor->value);
+  }
+  return true;
+}
+
 /* Return the first command offset for a candidate loop script, length for other
  * source, including empty input. This dispatch check does not admit syntax. */
 size_t shell_analysis_loop_start(const char *source, size_t length)

@@ -7106,7 +7106,15 @@ static SHELL_NONNULL(1, 2, 4, 6) void select_certified_operand(
     wanted = operand_slot_for_width(model, argv_width);
   }
   if (!wanted)
-    return;                       /* argv[0] is not an operand. */
+    return; /* argv[0] is not an operand. */
+  if (source_only) {
+    shell_command_field_cursor_t cursor = shell_command_field_cursor();
+    if (shell_command_seek_certified_field(node, arguments, wanted, &cursor)) {
+      selection->source_token = cursor.token;
+      selection->source_field = (uint16_t)(wanted - cursor.first);
+    }
+    return;
+  }
   size_t remaining = wanted - 1u; /* Direct command head contributed one. */
   uint32_t prior_token = 0;
   size_t prior_width = 0;
@@ -7123,11 +7131,6 @@ static SHELL_NONNULL(1, 2, 4, 6) void select_certified_operand(
         prior_width = fields;
       }
       continue;
-    }
-    if (source_only) {
-      selection->source_token = i;
-      selection->source_field = (uint16_t)remaining;
-      return;
     }
     shell_netstring_view_t previous = {0};
     bool same_word = marker.length && remaining;
@@ -11055,10 +11058,25 @@ static SHELL_NONNULL(1) fact_truth_t
     source_literal_argv_field(const shell_dep_node_t *node,
                               const shell_command_arguments_t *arguments,
                               size_t position);
-static bool explicit_setting_literal(setting_origin_view_t origin,
-                                     size_t position, bool required) {
-  return !required || source_literal_argv_field(origin.node, origin.arguments,
-                                                position) == FACT_YES;
+/* A scan consumes settings in logical field order. Reuse an occurrence
+ * cursor across short flags, attached options and split values. Do not
+ * rescan the source prefix for each matched token or allocate an argv map. */
+static SHELL_NONNULL(1, 4) fact_truth_t
+    source_literal_at_cursor(const shell_dep_node_t *node,
+                             const shell_command_arguments_t *arguments,
+                             size_t position,
+                             shell_command_field_cursor_t *cursor) {
+  if (!position ||
+      !shell_command_seek_certified_field(node, arguments, position, cursor))
+    return FACT_UNKNOWN;
+  return admitted_static_source_word(cursor->value) ? FACT_YES : FACT_NO;
+}
+
+static SHELL_NONNULL(4) bool setting_source_literal(
+    setting_origin_view_t origin, size_t position, bool required,
+    shell_command_field_cursor_t *cursor) {
+  return !required || source_literal_at_cursor(origin.node, origin.arguments,
+                                               position, cursor) == FACT_YES;
 }
 
 /* The admitted shape declares the option grammar and precedence. Scan
@@ -11070,6 +11088,7 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
                           setting_origin_view_t origin) {
   bool literal_profiles = installed->spec.setting_named_profile_require_literal;
   size_t field_index = origin.first;
+  shell_command_field_cursor_t origin_cursor = shell_command_field_cursor();
   bool pending_literal = false;
   bool pending_explicit_literal = true;
   bool literal_explicit = installed->spec.setting_explicit_require_literal;
@@ -11179,9 +11198,8 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
       if (!field.payload_length)
         return SETTING_UNPROVED;
       bool eligible = pending_literal &&
-                      (!literal_profiles ||
-                       source_literal_argv_field(origin.node, origin.arguments,
-                                                 position) == FACT_YES);
+                      setting_source_literal(origin, position, literal_profiles,
+                                             &origin_cursor);
       select_named_profile(
           &selection, installed, pending_profile,
           (sg_effect_operand_bytes_t){(const char *)field.payload,
@@ -11216,7 +11234,8 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
           apply_setting_marker(
               &selection, action, marker_values, explicit_over_opaque,
               action < SETTING_SHORT_ACCEPT ||
-                  explicit_setting_literal(origin, position, literal_explicit));
+                  setting_source_literal(origin, position, literal_explicit,
+                                         &origin_cursor));
         }
       }
       if (offset) {
@@ -11236,8 +11255,8 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
           if (!selected)
             skip_value = offset == field.payload_length;
           else {
-            bool eligible =
-                explicit_setting_literal(origin, position, literal_explicit);
+            bool eligible = setting_source_literal(
+                origin, position, literal_explicit, &origin_cursor);
             if (offset == field.payload_length) {
               expect_value = true;
               pending_explicit_literal = eligible;
@@ -11279,9 +11298,8 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
       if (option.form == OPAQUE_OPTION_MALFORMED)
         return SETTING_UNPROVED;
       if (option.form != OPAQUE_OPTION_NONE) {
-        bool literal = !literal_profiles ||
-                       source_literal_argv_field(origin.node, origin.arguments,
-                                                 position) == FACT_YES;
+        bool literal = setting_source_literal(origin, position,
+                                              literal_profiles, &origin_cursor);
         if (option.form == OPAQUE_OPTION_EXPECT_VALUE) {
           pending_profile = option.slot;
           pending_literal = literal;
@@ -11304,10 +11322,11 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
                                 setting_group_field(marker_values, 2u * j)))
         ++j;
       if (j != marker_count) {
-        apply_setting_marker(
-            &selection, SETTING_SHORT_EXPLICIT + j, marker_values,
-            explicit_over_opaque,
-            explicit_setting_literal(origin, position, literal_explicit));
+        apply_setting_marker(&selection, SETTING_SHORT_EXPLICIT + j,
+                             marker_values, explicit_over_opaque,
+                             setting_source_literal(origin, position,
+                                                    literal_explicit,
+                                                    &origin_cursor));
         continue;
       }
     }
@@ -11315,9 +11334,9 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
       if (expect_value) {
         if (!field.payload_length && !empty_is_value)
           return SETTING_UNPROVED;
-        bool eligible =
-            pending_explicit_literal &&
-            explicit_setting_literal(origin, position, literal_explicit);
+        bool eligible = pending_explicit_literal &&
+                        setting_source_literal(
+                            origin, position, literal_explicit, &origin_cursor);
         select_explicit_setting(&selection, field.payload, field.payload_length,
                                 eligible ? SETTING_ABSENT : SETTING_UNPROVED);
         expect_value = false;
@@ -11326,18 +11345,19 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
             same_operand_word(field.payload, field.payload_length, prefix))
           return SETTING_UNPROVED;
         expect_value = true;
-        pending_explicit_literal =
-            explicit_setting_literal(origin, position, literal_explicit);
+        pending_explicit_literal = setting_source_literal(
+            origin, position, literal_explicit, &origin_cursor);
       } else if (short_option.length &&
                  field.payload_length > short_option.length &&
                  !memcmp(field.payload, short_option.data,
                          short_option.length)) {
-        select_explicit_setting(
-            &selection, field.payload + short_option.length,
-            field.payload_length - short_option.length,
-            explicit_setting_literal(origin, position, literal_explicit)
-                ? SETTING_ABSENT
-                : SETTING_UNPROVED);
+        select_explicit_setting(&selection, field.payload + short_option.length,
+                                field.payload_length - short_option.length,
+                                setting_source_literal(origin, position,
+                                                       literal_explicit,
+                                                       &origin_cursor)
+                                    ? SETTING_ABSENT
+                                    : SETTING_UNPROVED);
       } else if (hybrid && field.payload_length > prefix.length &&
                  field.payload[prefix.length] == '=' &&
                  !memcmp(field.payload, prefix.data, prefix.length)) {
@@ -11346,7 +11366,8 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
           return SETTING_UNPROVED;
         select_explicit_setting(
             &selection, field.payload + start, field.payload_length - start,
-            explicit_setting_literal(origin, position, literal_explicit)
+            setting_source_literal(origin, position, literal_explicit,
+                                   &origin_cursor)
                 ? SETTING_ABSENT
                 : SETTING_UNPROVED);
       }
@@ -11359,16 +11380,18 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
     }
     if (whole_marker) {
       if (same_operand_word(field.payload, field.payload_length, prefix))
-        apply_setting_marker(
-            &selection, SETTING_SHORT_ACCEPT, marker_values,
-            explicit_over_opaque,
-            explicit_setting_literal(origin, position, literal_explicit));
+        apply_setting_marker(&selection, SETTING_SHORT_ACCEPT, marker_values,
+                             explicit_over_opaque,
+                             setting_source_literal(origin, position,
+                                                    literal_explicit,
+                                                    &origin_cursor));
       else if (same_operand_word(field.payload, field.payload_length,
                                  rejecting))
-        apply_setting_marker(
-            &selection, SETTING_SHORT_REJECT, marker_values,
-            explicit_over_opaque,
-            explicit_setting_literal(origin, position, literal_explicit));
+        apply_setting_marker(&selection, SETTING_SHORT_REJECT, marker_values,
+                             explicit_over_opaque,
+                             setting_source_literal(origin, position,
+                                                    literal_explicit,
+                                                    &origin_cursor));
       continue;
     }
     if (!operand_prefix((const char *)field.payload, field.payload_length,
@@ -11379,7 +11402,8 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
       return SETTING_UNPROVED;
     select_explicit_setting(
         &selection, field.payload + prefix.length, value_length,
-        explicit_setting_literal(origin, position, literal_explicit)
+        setting_source_literal(origin, position, literal_explicit,
+                               &origin_cursor)
             ? SETTING_ABSENT
             : SETTING_UNPROVED);
   }
@@ -11650,17 +11674,8 @@ static SHELL_NONNULL(1) fact_truth_t
     source_literal_argv_field(const shell_dep_node_t *node,
                               const shell_command_arguments_t *arguments,
                               size_t position) {
-  sg_effect_operand_model_t location = {.argument = (uint32_t)position};
-  operand_selection_t selected = {0};
-  char unused;
-  select_certified_operand(node, &location, arguments, &unused, 0, &selected,
-                           (sg_effect_operand_bytes_t){0}, true, 0);
-  if (!selected.source_token)
-    return FACT_UNKNOWN;
-  return admitted_static_source_word(shell_command_argument_value(
-             node, arguments, selected.source_token))
-             ? FACT_YES
-             : FACT_NO;
+  shell_command_field_cursor_t cursor = shell_command_field_cursor();
+  return source_literal_at_cursor(node, arguments, position, &cursor);
 }
 
 /* index follows the marker and, for a helper, the declared inner offset.

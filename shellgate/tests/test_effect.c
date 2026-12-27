@@ -40018,6 +40018,17 @@ static void test_declared_named_setting_profiles(void) {
   check_source_fields(gate, "transport \"$PROFILE_NAME\"", profile_buffer,
                       profile_buffer_bytes, SG_EFFECT_UNKNOWN, rule.id);
   check(gate, "transport -vS", SG_EFFECT_NO_MATCH, 0, 0);
+  profile_source.spelling = "$PROFILE_NAME";
+  profile_source.fields = "3:-vS,16:--profile=strict,";
+  check_source_fields(gate, "transport $PROFILE_NAME", profile_buffer,
+                      profile_buffer_bytes, SG_EFFECT_UNKNOWN, rule.id);
+  check_source_fields(gate, "transport $PROFILE_NAME --profile=strict",
+                      profile_buffer, profile_buffer_bytes, SG_EFFECT_NO_MATCH,
+                      0);
+  profile_source.fields = "9:--profile,6:strict,";
+  check_source_fields(gate, "transport $PROFILE_NAME", profile_buffer,
+                      profile_buffer_bytes, SG_EFFECT_UNKNOWN, rule.id);
+  profile_source.spelling = "\"$PROFILE_NAME\"";
   model.setting_fallback_markers =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("7:--reset,");
   rule.action = SG_EFFECT_REQUIRE_SETTING_WITH_ENV_FALLBACK;
