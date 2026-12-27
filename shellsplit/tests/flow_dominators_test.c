@@ -7809,6 +7809,8 @@ static void parent_distinct_owner_routes(void) {
   bool reach[5][SHELL_FLOW_MAX_POINTS];
   shell_flow_point_set_t entry;
   shell_flow_forward_index(&graph, 0, &entry);
+  shell_flow_reverse_t incoming;
+  shell_flow_reverse_build(&graph, &incoming);
   /* Exhaust combinations of disjoint and overlapping cuts, including
    * an unreachable edge and a cut between entry and a new pair seed. */
   static const struct {
@@ -7833,6 +7835,14 @@ static void parent_distinct_owner_routes(void) {
     }
     for (unsigned a = 0; a < 5; ++a)
       closure(&pruned, point_of[a], SHELL_FLOW_NO_POINT, reach[a]);
+    for (unsigned a = 0; a < 5; ++a) {
+      shell_flow_point_set_t ancestors;
+      shell_flow_reverse_edge_cut_index(&graph, &incoming, &point_of[a], 1,
+                                        &cuts, &ancestors);
+      for (unsigned b = 0; b < 5; ++b)
+        CHECK(shell_flow_point_contains(&ancestors, point_of[b]) ==
+              reach[b][point_of[a]]);
+    }
     for (unsigned a = 0; a < 32; ++a) {
       for (unsigned b = 0; b < 32; ++b) {
         shell_flow_owner_set_t first = {0}, second = {0};

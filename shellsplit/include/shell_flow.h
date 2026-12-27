@@ -1508,6 +1508,18 @@ void shell_flow_forward_edge_cut_index(const shell_flow_graph_t *graph,
                                        shell_flow_point_set_t *out)
     SHELL_NONNULL(1, 2, 3, 4);
 
+/* Reverse reachability with the existing incoming adjacency and cuts
+ * over the original successor lanes. Graph, original reverse index,
+ * roots and disjoint output follow shell_flow_reverse_index. Every
+ * valid root is included; use shell_flow_reverse_cut_index for point cuts. */
+void shell_flow_reverse_edge_cut_index(const shell_flow_graph_t *graph,
+                                       const shell_flow_reverse_t *index,
+                                       const uint16_t *roots,
+                                       uint16_t root_count,
+                                       const shell_flow_edge_cuts_t *cuts,
+                                       shell_flow_point_set_t *out)
+    SHELL_NONNULL(1, 2, 3, 5, 6);
+
 /* Index points from which a root is reachable after removing every point in
  * cuts (including any roots in cuts). out replaces its previous contents.
  * graph, index and roots have the same topology and root preconditions as

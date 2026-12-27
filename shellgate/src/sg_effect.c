@@ -20093,13 +20093,26 @@ static SHELL_NONNULL(1, 5) fact_truth_t
       return FACT_UNKNOWN;
     *visits += cost;
     if (forward) {
-      shell_flow_forward_index(&cache->graph, anchor, set);
+      if (cache->has_completion_cuts) {
+        shell_flow_point_set_t roots = {0};
+        shell_flow_point_insert(&roots, anchor);
+        shell_flow_forward_edge_cut_index(&cache->graph, &roots,
+                                          &cache->completion_cuts, set);
+      } else {
+        shell_flow_forward_index(&cache->graph, anchor, set);
+      }
     } else {
       if (!cache->reverse_indexed) {
         shell_flow_reverse_build(&cache->graph, &cache->reverse);
         cache->reverse_indexed = true;
       }
-      shell_flow_reverse_index(&cache->graph, &cache->reverse, &anchor, 1, set);
+      if (cache->has_completion_cuts)
+        shell_flow_reverse_edge_cut_index(&cache->graph, &cache->reverse,
+                                          &anchor, 1, &cache->completion_cuts,
+                                          set);
+      else
+        shell_flow_reverse_index(&cache->graph, &cache->reverse, &anchor, 1,
+                                 set);
     }
     *ready = true;
     if (cache->cold_walks < BACKGROUND_PARENT_ORDER_PROMOTION)
@@ -20110,8 +20123,8 @@ static SHELL_NONNULL(1, 5) fact_truth_t
 
 /* Once the order is known, different components can only be connected in
  * one direction. Equal reached components establish both directions
- * immediately. Component order alone never establishes a path between
- * different components. */
+ * immediately unless cut edges split them. The uncut component order
+ * is still a valid direction bound for any filtered path. */
 static SHELL_NONNULL(1, 4) fact_truth_t
     background_parent_pair(background_parent_cache_t *cache, uint8_t a,
                            uint8_t b, uint32_t *visits) {
@@ -20123,21 +20136,6 @@ static SHELL_NONNULL(1, 4) fact_truth_t
     return FACT_NO;
   unsigned points = cache->graph.point_count;
   uint32_t limit = background_parent_search_limit();
-  if (cache->has_completion_cuts) {
-    unsigned cost = 4u * points;
-    if (*visits >= limit || cost > limit - *visits)
-      return FACT_UNKNOWN;
-    *visits += cost;
-    shell_flow_owner_set_t from = {0}, to = {0};
-    shell_flow_owner_insert(&from, a);
-    shell_flow_owner_insert(&to, b);
-    uint8_t witness[2];
-    return shell_flow_parent_distinct_route_witness_cut(
-               &cache->graph, &cache->reached, &from, &to,
-               &cache->completion_cuts, witness)
-               ? FACT_YES
-               : FACT_NO;
-  }
   if (!cache->ordered &&
       cache->cold_walks == BACKGROUND_PARENT_ORDER_PROMOTION &&
       *visits < limit && 4u * points <= limit - *visits) {
@@ -20150,10 +20148,11 @@ static SHELL_NONNULL(1, 4) fact_truth_t
   }
   if (cache->ordered) {
     uint16_t c = cache->launch_component[a], other = cache->launch_component[b];
-    if (c == other)
+    if (c != other)
+      return background_parent_direction(cache, first, second, c > other,
+                                         visits, limit);
+    if (!cache->has_completion_cuts)
       return FACT_YES;
-    return background_parent_direction(cache, first, second, c > other, visits,
-                                       limit);
   }
   fact_truth_t fwd =
       background_parent_direction(cache, first, second, true, visits, limit);
@@ -21774,6 +21773,7 @@ static SHELL_NONNULL(1, 2, 3, 4) sg_error_t
     return SG_OK;
   parent->completion_policy = policy;
   parent->has_completion_cuts = false;
+  parent->owner_forward_ready = parent->owner_reverse_ready = false;
   if (!policy || !parent->complete_launch_index)
     return SG_OK;
   if (parent->graph.point_count > SG_EFFECT_MAX_VISITS - *visits)
