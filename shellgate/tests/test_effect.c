@@ -33154,6 +33154,7 @@ static void test_declared_background_completion_boundary(void) {
   add_command_pattern(commands, "read_fixture *");
   add_command_pattern(commands, "read_fixture");
   add_command_pattern(commands, "finish_jobs_fixture");
+  add_command_pattern(commands, "finish_file_fixture * *");
   add_command_pattern(commands, "probe");
   add_command_pattern(commands, "export *");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
@@ -33553,9 +33554,58 @@ static void test_declared_background_completion_boundary(void) {
   invalid = dynamic_cut;
   invalid.background_completion_selector = &helper;
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  st_policy_t *finish_file = command_policy("finish_file_fixture * *");
+  sg_effect_operand_model_t finish_model = {
+      .shape_policy = finish_file,
+      .command = OPERAND_TEXT("finish_file_fixture"),
+      .argument = 1u,
+  };
+  sg_effect_clause_t finish_operand = {
+      .kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+      .owner_policy = finish_file,
+      .operand_model = &finish_model,
+  };
+  sg_effect_rule_t file_operand_cut = dynamic_cut;
+  file_operand_cut.background_completion_selector = &finish_operand;
+  CHECK(sg_gate_set_effect_rules(gate, &file_operand_cut, 1) == SG_OK);
+  const char join_operand[] =
+      "emit_fixture a & if finish_file_fixture ./a b; then read_fixture a & fi";
+  check(gate, join_operand, SG_EFFECT_NO_MATCH, 0, 0);
+  check(
+      gate,
+      "emit_fixture a & if finish_file_fixture b ./a; then read_fixture a & fi",
+      SG_EFFECT_MATCH, SG_VERDICT_DENY, file_operand_cut.id);
+  check(gate,
+        "emit_fixture a & if finish_file_fixture a; then read_fixture a & fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, file_operand_cut.id);
+  check(
+      gate,
+      "emit_fixture /project/a & if probe; then cd ./left || exit 1; "
+      "else cd ./right || exit 1; fi; "
+      "if finish_file_fixture /project/a b; then read_fixture /project/a & fi",
+      SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "emit_fixture /project/left/a & if probe; then cd ./left || exit 1; "
+        "else cd ./right || exit 1; fi; "
+        "if finish_file_fixture a b; then read_fixture /project/left/a & fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, file_operand_cut.id);
+  sg_effect_operand_model_t second_finish_model = finish_model;
+  second_finish_model.argument = 2;
+  sg_effect_clause_t second_finish_operand = finish_operand;
+  second_finish_operand.operand_model = &second_finish_model;
+  both[0] = both[1] = file_operand_cut;
+  both[0].outcome = SG_VERDICT_DENY_ESCALATE;
+  both[1].id++;
+  both[1].background_completion_selector = &second_finish_operand;
+  CHECK(sg_gate_set_effect_rules(gate, both, 2) == SG_OK);
+  check(gate, join_operand, SG_EFFECT_MATCH, SG_VERDICT_DENY, both[1].id);
+  invalid = file_operand_cut;
+  invalid.background_completion_bound_file = false;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
   rule.background_use_parent_routes = false;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
+  st_policy_free(finish_file);
   st_policy_free(file_joiner);
   st_policy_free(observer);
   st_policy_free(joiner);

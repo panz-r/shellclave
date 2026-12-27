@@ -4477,12 +4477,18 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
     return false;
   const sg_effect_clause_t *completion_selector =
       r->background_completion_selector;
+  bool completion_operand =
+      completion_selector &&
+      completion_selector->kind == SG_EFFECT_COMMAND_FILE_OPERAND;
   if (completion_selector &&
       (r->background_completion_policy ||
-       (completion_selector->kind != SG_EFFECT_COMMAND_ARGV_TAIL &&
+       (!completion_operand &&
+        completion_selector->kind != SG_EFFECT_COMMAND_ARGV_TAIL &&
         !helper_wrapper_file_operand_kind(completion_selector->kind)) ||
        !completion_selector->owner_policy ||
        !valid_clause(completion_selector)))
+    return false;
+  if (completion_operand && !r->background_completion_bound_file)
     return false;
   bool completion = r->background_completion_policy || completion_selector;
   sg_effect_operand_bytes_t completion_cwd = r->background_completion_cwd_trees;
@@ -4504,7 +4510,8 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
     return false;
   if (r->background_completion_bound_file &&
       (completion_file.length || !completion_selector ||
-       !helper_wrapper_file_operand_kind(completion_selector->kind) ||
+       (!completion_operand &&
+        !helper_wrapper_file_operand_kind(completion_selector->kind)) ||
        completion_selector->helper_binding_descriptor_argument))
     return false;
   if (r->background_completion_literal_argument &&
@@ -22409,7 +22416,10 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t background_check_launch_pair(
 
 static bool same_background_completion_selector(const sg_effect_clause_t *a,
                                                 const sg_effect_clause_t *b) {
-  return a == b || (a && b && same_pipeline_selector(a, b));
+  return a == b || (a && b &&
+                    (a->kind == SG_EFFECT_COMMAND_FILE_OPERAND
+                         ? equal_route_selector(a, b)
+                         : same_pipeline_selector(a, b)));
 }
 
 /* Background script rules share their parent census and environment
@@ -22500,9 +22510,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
       continue;
     operand_storage_t storage;
     fact_truth_t scope =
-        helper
+        helper && helper->kind != SG_EFFECT_COMMAND_FILE_OPERAND
             ? selected_wrapper_subject(node, helper, &storage, subjects, &error)
-            : memoized_command_test(subjects, node, policy, &error);
+            : memoized_command_test(subjects, node,
+                                    helper ? helper->owner_policy : policy,
+                                    &error);
     if (error != SG_OK)
       return error;
     if (scope != FACT_YES ||
@@ -22773,6 +22785,13 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) uint16_t
                           route_keys_t *keys, command_subject_index_t *subjects,
                           sg_error_t *error, bool create);
 
+static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint16_t
+    possible_scalar_path_keys(const shell_dep_graph_t *graph, uint8_t owner,
+                              const sg_effect_clause_t *selector,
+                              route_keys_t *keys, operand_storage_t *storage,
+                              command_subject_index_t *subjects,
+                              sg_error_t *error, bool create);
+
 /* Collect only the positively admitted barrier phases already found by
  * the parent analysis, using the existing retained-binding projection.
  * Sharing the access interner keeps matching lexical and leaves missing
@@ -22799,9 +22818,15 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
     unsigned label = owners[owner];
     if (label == ROUTE_KEY_UNRESOLVED) {
       sg_error_t error = SG_OK;
-      uint16_t packed = possible_binding_keys(
-          subjects->graph, owner, parent->completion_selector, &paths->keys,
-          subjects, &error, true);
+      const sg_effect_clause_t *selector = parent->completion_selector;
+      operand_storage_t storage;
+      uint16_t packed =
+          selector->kind == SG_EFFECT_COMMAND_FILE_OPERAND
+              ? possible_scalar_path_keys(subjects->graph, owner, selector,
+                                          &paths->keys, &storage, subjects,
+                                          &error, true)
+              : possible_binding_keys(subjects->graph, owner, selector,
+                                      &paths->keys, subjects, &error, true);
       if (error != SG_OK)
         return error;
       label = owners[owner] = packed <= SHELL_DEP_MAX_NODES ? packed : 0;
@@ -23245,13 +23270,6 @@ static SHELL_NONNULL(1, 2, 4) uint16_t
     operand_file_route_labels(const shell_dep_graph_t *graph,
                               const shell_dep_doc_t *doc, uint16_t alternate,
                               route_keys_t *keys, bool create);
-
-static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint16_t
-    possible_scalar_path_keys(const shell_dep_graph_t *graph, uint8_t owner,
-                              const sg_effect_clause_t *selector,
-                              route_keys_t *keys, operand_storage_t *storage,
-                              command_subject_index_t *subjects,
-                              sg_error_t *error, bool create);
 
 static SHELL_NONNULL(1, 3, 4, 5) fact_truth_t
     helper_binding_in_open_scope(const shell_dep_graph_t *graph, uint8_t owner,

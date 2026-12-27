@@ -3609,10 +3609,10 @@ typedef struct {
    * No Bash job-control or external-program behavior is inferred. */
   const st_policy_t *background_completion_policy;
   /* Alternative to background_completion_policy: an independently
-   * admitted SG_EFFECT_COMMAND_ARGV_TAIL or helper wrapper-file selector. Only
-   * the wrapper's selected raw outcomes can certify completion, per
-   * the same authored contract. Selector data is copied at installation;
-   * its referenced command policies are borrowed. */
+   * admitted wrapper/helper selector or, for a bound-file cut, a direct
+   * SG_EFFECT_COMMAND_FILE_OPERAND selector. Only the original command's
+   * selected raw outcomes certify completion per the same authored contract.
+   * Selector data is copied at installation; command policies are borrowed. */
   const sg_effect_clause_t *background_completion_selector;
   /* Explicit union of SG_EFFECT_BACKGROUND_COMPLETION_RAW_* outcomes.
    * Zero retains the success-only contract. A raw failure may count when
@@ -3641,7 +3641,8 @@ typedef struct {
    * The key is copied at installation. No runtime file identity is implied. */
   sg_effect_operand_bytes_t background_completion_file;
   /* Alternative to a fixed file key: join only the single lexical file
-   * selected by the admitted completion helper's retained file binding.
+   * selected by the completion invocation's declared pathname operand
+   * or retained helper file binding.
    * A missing, ambiguous or unknown original pathname certifies no cut. */
   bool background_completion_bound_file;
   /* For the two pipeline normal-completion actions only. Select the
