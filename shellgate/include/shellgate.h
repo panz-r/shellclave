@@ -1712,8 +1712,9 @@ typedef enum {
   /* Like the preceding directory selector, but roots come from the
    * wrapper's effective environment path list or precedence profile.
    * Relative roots (when enabled) and relative declared child directories
-   * are anchored to the same wrapper CWD alternative. May scope a wrapper
-   * launch umask check with JOIN_OWNER; this does not assert child state. */
+   * are anchored to the same wrapper CWD alternative. May scope wrapper
+   * launch umask and resource-limit checks with JOIN_OWNER, without asserting
+   * child state. */
   SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_ENV_PATH_LIST,
   /* REQUIRE or proof-only DENY_IF: an admitted helper names an explicit
    * traversal root and a separate target suffix. The traversal root must

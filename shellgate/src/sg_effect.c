@@ -3616,23 +3616,25 @@ static SHELL_NONNULL(1) bool helper_environment_scope_rule(
           rule->first.kind == SG_EFFECT_COMMAND_AUX_FILE_IS_ENV_PATH);
 }
 
-static SHELL_NONNULL(1) bool helper_launch_limit_scope_rule(
+static SHELL_NONNULL(1) bool helper_workspace_launch_scope_rule(
     const sg_effect_rule_t *rule) {
-  return helper_launch_property_scope_kind(rule->second.kind) &&
-         soft_limit_kind(rule->first.kind);
+  return (rule->first.kind == SG_EFFECT_COMMAND_UMASK ||
+          soft_limit_kind(rule->first.kind)) &&
+         helper_workspace_directory_kind(rule->second.kind);
 }
 
-static SHELL_NONNULL(1) bool helper_workspace_umask_scope_rule(
+static SHELL_NONNULL(1) bool helper_launch_limit_scope_rule(
     const sg_effect_rule_t *rule) {
-  return rule->first.kind == SG_EFFECT_COMMAND_UMASK &&
-         helper_workspace_directory_kind(rule->second.kind);
+  return soft_limit_kind(rule->first.kind) &&
+         (helper_launch_property_scope_kind(rule->second.kind) ||
+          helper_workspace_directory_kind(rule->second.kind));
 }
 
 static SHELL_NONNULL(1) bool helper_launch_umask_scope_rule(
     const sg_effect_rule_t *rule) {
-  return helper_workspace_umask_scope_rule(rule) ||
-         (rule->first.kind == SG_EFFECT_COMMAND_UMASK &&
-          helper_launch_property_scope_kind(rule->second.kind));
+  return rule->first.kind == SG_EFFECT_COMMAND_UMASK &&
+         (helper_launch_property_scope_kind(rule->second.kind) ||
+          helper_workspace_directory_kind(rule->second.kind));
 }
 
 static SHELL_NONNULL(1) bool helper_open_scope_rule(
@@ -5818,7 +5820,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
         plan->launch_captures |= SG_CAPTURE_OUTPUT_OPENS;
     }
     bool layered = layered_setting_rule(&step->rule);
-    bool workspace_scope = helper_workspace_umask_scope_rule(&step->rule);
+    bool workspace_scope = helper_workspace_launch_scope_rule(&step->rule);
     bool exact_env = layered || workspace_scope ||
                      exact_env_kind(step->rule.first.kind) ||
                      ((background_output_action(step->rule.action) ||
@@ -13633,16 +13635,14 @@ static SHELL_NONNULL(1, 2, 3, 5, 6) fact_truth_t
 /* These installed requirements have one command subject and no second
  * clause. The matched owner and logical work must retain depgraph order. */
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
-    eval_required_command(const sg_effect_step_t *step,
-                          const shell_dep_graph_t *graph,
-                          const shell_flow_command_index_t *reachable,
-                          uint32_t *visits, sg_effect_result_t *best, int *rank,
-                          bool *decided, command_subject_index_t *subjects,
-                          argv_property_memo_t *form_memo,
-                          pipe_endpoint_index_t *pipes,
-                          file_projection_cache_t *file_cache,
-                          const shell_flow_soft_limit_index_t *limits,
-                          const uint8_t *limit_relation) {
+    eval_required_command(
+        const sg_effect_step_t *step, const shell_dep_graph_t *graph,
+        const shell_flow_command_index_t *reachable, uint32_t *visits,
+        sg_effect_result_t *best, int *rank, bool *decided,
+        command_subject_index_t *subjects, argv_property_memo_t *form_memo,
+        pipe_endpoint_index_t *pipes, file_projection_cache_t *file_cache,
+        const shell_flow_soft_limit_index_t *limits,
+        const uint8_t *limit_relation, workspace_launch_scope_t *workspace) {
   const sg_effect_clause_t *clause = &step->rule.first;
   if (!reachable && step->rule.action == SG_EFFECT_DENY_IF &&
       helper_root_target_kind(clause->kind))
@@ -13679,10 +13679,21 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
     if (limits && !limits->launch[owner].upper)
       continue;
     fact_truth_t scope = FACT_YES;
+    fact_truth_t limit = FACT_UNKNOWN;
+    if (soft_limit_kind(clause->kind)) {
+      limit = launch_soft_limit_test(clause, limits, limit_relation, owner);
+      if (limit == FACT_YES ||
+          (limit == FACT_UNKNOWN && step->rule.action == SG_EFFECT_DENY_IF))
+        continue;
+    }
     if (helper_limit_scope) {
-      scope =
-          memoized_helper_launch_subject(form_memo, &step->rule.second, node,
-                                         owner, &storage, &error, subjects);
+      scope = workspace
+                  ? workspace_launch_scope_grade(workspace, &step->rule.second,
+                                                 subjects, (uint8_t)owner,
+                                                 visits, &error)
+                  : memoized_helper_launch_subject(
+                        form_memo, &step->rule.second, node, owner, &storage,
+                        &error, subjects);
       if (error != SG_OK)
         return error;
       if (scope == FACT_NO ||
@@ -13746,10 +13757,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
             ? pipe_from_violation(graph, clause, owner, pipes, visits, &error,
                                   subjects, &edge)
         : soft_limit_kind(clause->kind)
-            ? launch_requirement_violation(
-                  graph, clause, owner,
-                  launch_soft_limit_test(clause, limits, limit_relation, owner),
-                  &error, subjects)
+            ? launch_requirement_violation(graph, clause, owner, limit, &error,
+                                           subjects)
         : step->rule.action == SG_EFFECT_DENY_IF &&
                 (launch_cwd_file_kind(clause->kind) ||
                  route_binding_kind(clause->kind))
@@ -26783,7 +26792,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10) sg_error_t
             step, graph, modeled ? &commands : NULL, modeled ? &umask : NULL,
             selected_covers, &subjects, &visits, &best, &rank, &decided,
             &data_form,
-            helper_workspace_umask_scope_rule(&step->rule) ? &scope : NULL);
+            helper_workspace_launch_scope_rule(&step->rule) ? &scope : NULL);
       }
       if (error != SG_OK)
         return error;
@@ -26956,12 +26965,18 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10) sg_error_t
         error = eval_open_setup_limit(
             step, graph, modeled ? &commands : NULL, setup_row, &setup_opens,
             &subjects, &visits, &best, &rank, &decided, &data_form);
-      else
+      else {
+        env_flow_context_t context = {graph, modeled ? &flow : NULL,
+                                      modeled ? &commands : NULL, &reached,
+                                      &schedule};
+        workspace_launch_scope_t scope = {&context, &env_prefix, false};
         error = eval_required_command(
             step, graph, modeled ? &commands : NULL, &visits, &best, &rank,
             &decided, &subjects, &data_form, &pipes,
             plan->file_projection_reuse ? &file_cache : NULL, limit_index,
-            step->rule.first.resource_soft_equals_hard ? relation_row : NULL);
+            step->rule.first.resource_soft_equals_hard ? relation_row : NULL,
+            helper_workspace_launch_scope_rule(&step->rule) ? &scope : NULL);
+      }
       if (error != SG_OK)
         return error;
       if (decided)

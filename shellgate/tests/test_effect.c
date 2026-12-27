@@ -36881,6 +36881,33 @@ static void test_helper_directory_scopes_wrapper_launch_state(void) {
                     "umask 022; FIXTURE_ROOT=$unknown FALLBACK_ROOT=jobs "
                     "sandbox_fixture --directory jobs/a -- inspect_fixture run",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first = (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND_CPU_SOFT_LIMIT,
+                                    .owner_policy = wrapper,
+                                    .maximum_soft_limit = 7};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate,
+      "ulimit -St 8 && unset FIXTURE_ROOT && export FALLBACK_ROOT=jobs && "
+      "sandbox_fixture --directory jobs/a -- inspect_fixture run",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "ulimit -St 8 && FIXTURE_ROOT=away FALLBACK_ROOT=jobs "
+                    "sandbox_fixture --directory jobs/a -- inspect_fixture run",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "ulimit -St 8 && FIXTURE_ROOT=$unknown FALLBACK_ROOT=jobs "
+                    "sandbox_fixture --directory jobs/a -- inspect_fixture run",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_REQUIRE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "ulimit -St 8 && FIXTURE_ROOT=$unknown FALLBACK_ROOT=jobs "
+                    "sandbox_fixture --directory jobs/a -- inspect_fixture run",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "ulimit -St 7 && FIXTURE_ROOT=$unknown FALLBACK_ROOT=jobs "
+                    "sandbox_fixture --directory jobs/a -- inspect_fixture run",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(helper);
   st_policy_free(wrapper);
