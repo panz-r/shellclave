@@ -3063,7 +3063,8 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
   if ((c->maximum_traversal_root_depth || c->traversal_root_strict) &&
       helper_root_target_kind(c->kind) && !c->path)
     return false;
-  if (c->helper_binding_descriptor_argument &&
+  if ((c->helper_binding_descriptor_argument ||
+       c->helper_binding_require_local_open) &&
       c->kind != SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_IS_FILE)
     return false;
   if (c->pipe_key_require_source_literal && !command_byte_key_kind(c->kind))
@@ -4158,9 +4159,13 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   bool unary_path =
       (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
       r->second.kind == SG_EFFECT_NONE;
-  if ((r->first.helper_binding_descriptor_argument && !unary_effect_rule(r)) ||
+  if (((r->first.helper_binding_descriptor_argument ||
+        r->first.helper_binding_require_local_open) &&
+       !unary_effect_rule(r)) ||
       r->second.helper_binding_descriptor_argument ||
-      (r->invalidator && r->invalidator->helper_binding_descriptor_argument))
+      r->second.helper_binding_require_local_open ||
+      (r->invalidator && (r->invalidator->helper_binding_descriptor_argument ||
+                          r->invalidator->helper_binding_require_local_open)))
     return false;
   if ((r->first.traversal_root_requires_source_literal && !unary_path) ||
       r->second.traversal_root_requires_source_literal ||
@@ -12619,7 +12624,16 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t helper_descriptor_matches_path(
     binding.output_descriptor = fd;
     binding.required_output_file_modes = clause->helper_binding_output_modes;
   }
-  return file_binding_operand_test(graph, cmd, &binding, &wanted, keys);
+  fact_truth_t file =
+      file_binding_operand_test(graph, cmd, &binding, &wanted, keys);
+  if (!clause->helper_binding_require_local_open || file == FACT_NO)
+    return file;
+  unsigned slot = 1u << (fd - SHELL_DEP_LAUNCH_FD_FIRST);
+  fact_truth_t origin = (cmd->launch_file_open_local & slot) ? FACT_YES
+                        : (cmd->launch_file_open_elsewhere & slot)
+                            ? FACT_NO
+                            : FACT_UNKNOWN;
+  return combine_path_tail_truth(origin, file);
 }
 
 static SHELL_NONNULL(1) fact_truth_t
@@ -13742,6 +13756,8 @@ static SHELL_NONNULL(1,
            a->helper_binding_descriptor == b->helper_binding_descriptor &&
            a->helper_binding_descriptor_argument ==
                b->helper_binding_descriptor_argument &&
+           a->helper_binding_require_local_open ==
+               b->helper_binding_require_local_open &&
            a->helper_binding_output_modes == b->helper_binding_output_modes &&
            a->helper_binding_open_modes == b->helper_binding_open_modes &&
            a->helper_path_argument == b->helper_path_argument;

@@ -37377,6 +37377,36 @@ static void test_helper_path_matches_surviving_auxiliary_file(void) {
   check_with_limits(
       gate, "delegate_fixture -- publish_fixture key 4 3 4<key 3<other",
       &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, different_args[1].id);
+  rule.first.helper_binding_require_local_open = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "delegate_fixture -- publish_fixture key 5 4 4<key 5<&4",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "( delegate_fixture -- publish_fixture key 5 4 ) 4<key 5<&4",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate,
+      "( delegate_fixture -- publish_fixture key 5 4 4<key 5<&4 ) 4<key 5<&4",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t different_origins[] = {rule, rule};
+  different_origins[0].first.helper_binding_require_local_open = false;
+  different_origins[1].id++;
+  CHECK(sg_gate_set_effect_rules(gate, different_origins, 2) == SG_OK);
+  check_with_limits(
+      gate, "( delegate_fixture -- publish_fixture key 5 4 ) 4<key 5<&4",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, different_origins[1].id);
+  rule.first.helper_binding_descriptor_argument = 0;
+  rule.first.helper_binding_descriptor = 4;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "( delegate_fixture -- publish_fixture key ) 4<key",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.helper_binding_descriptor = 2;
+  rule.first.kind = SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_IS_FILE;
+  rule.first.helper_binding_open_modes = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.kind = SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_IS_FILE;
+  rule.first.helper_binding_descriptor = 0;
   rule.first.helper_binding_descriptor_argument =
       rule.first.helper_path_argument;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);

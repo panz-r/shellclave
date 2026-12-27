@@ -2360,6 +2360,11 @@ typedef struct {
    * wrapper's actual retained capability; it does not infer a helper
    * descriptor read, remapping, or any child behavior. */
   uint8_t helper_binding_descriptor_argument;
+  /* Unary HELPER_WRAPPER_AUX_IS_FILE may also require the selected
+   * retained pathname open to belong to the wrapper itself. An alias
+   * of its own open qualifies; an inherited open does not. This says
+   * nothing about a new inode, child use or the effects of setup. */
+  bool helper_binding_require_local_open;
   /* For a marked helper setting or helper option key, require the
    * outer wrapper delimiter itself to be an independent source-literal
    * field. The helper's setting controls have their own distinct origin
