@@ -21995,7 +21995,66 @@ static void test_lexical_route_exclusion_uses_final_file_bindings(void) {
                     "relay_fixture -- read_fixture input <input; "
                     "use_fixture_path /project/right/input",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  st_policy_t *numbered_wrapper = command_policy("numbered_relay -- * * *");
+  st_policy_t *numbered_read = command_policy("read_helper_fixture * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, numbered_wrapper, SG_VERDICT_ALLOW) ==
+        SG_OK);
+  sg_effect_operand_model_t numbered_model = {
+      .shape_policy = numbered_wrapper,
+      .command = OPERAND_TEXT("numbered_relay"),
+      .argument = 1u,
+      .helper_window_marker = OPERAND_TEXT("--"),
+      .helper_file_relative_to_invocation = true,
+  };
+  rule.first = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_IS_FILE,
+      .owner_policy = numbered_wrapper,
+      .peer_policy = numbered_read,
+      .operand_model = &numbered_model,
+      .helper_binding_descriptor_argument = 1u,
+      .helper_path_argument = 2u,
+      .helper_binding_open_modes = 1u << SHELL_DEP_PATH_OPEN_READ,
+      .helper_binding_open_origin = SG_EFFECT_AUX_OPEN_AT_COMMAND,
+  };
+  rule.second = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+      .owner_policy = use,
+      .operand_model = &file,
+  };
+  rule.action = SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE;
+  rule.budget_exits = 0;
+  limits.capture_launch_fds = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "numbered_relay -- read_helper_fixture 4 private/a "
+                    "4<private/a; use_fixture_path private/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate,
+      "if probe; then numbered_relay -- read_helper_fixture 4 "
+      "private/a 4<private/a; else use_fixture_path private/a; fi",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "numbered_relay -- read_helper_fixture 4 result "
+                    "4<result; use_fixture_path /project/other/result",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  const char partial_numbered[] =
+      "cd /project/left || cd /project/right || exit 1; "
+      "numbered_relay -- read_helper_fixture 4 result "
+      "4<result; use_fixture_path /project/left/result";
+  check_with_limits(gate, partial_numbered, &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_DENY_IF_SHARED_KEY_ROUTE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, partial_numbered, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "numbered_relay -- read_helper_fixture 4 private/a "
+                    "4<private/a; use_fixture_path private/a",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
+  st_policy_free(numbered_wrapper);
+  st_policy_free(numbered_read);
   st_policy_free(wrapper);
   st_policy_free(helper);
   st_policy_free(commands);

@@ -4343,6 +4343,8 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
                       r->join == SG_EFFECT_JOIN_FILE;
   bool temporal_helper = prior_helper_file_rule(r) ||
                          creator_cleanup_action(r->action) || fresh_helper;
+  bool keyed_exclusion =
+      lexical_key_route_exclusion(r->action) && r->join == SG_EFFECT_JOIN_FILE;
   bool background_helper_writer =
       r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS ||
       r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_READS;
@@ -4351,11 +4353,11 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_WRITES;
   if (((r->first.helper_binding_descriptor_argument ||
         helper_binding_open_origin(&r->first)) &&
-       !unary_effect_rule(r) && !temporal_helper &&
+       !unary_effect_rule(r) && !temporal_helper && !keyed_exclusion &&
        !background_helper_writer) ||
       ((r->second.helper_binding_descriptor_argument ||
         helper_binding_open_origin(&r->second)) &&
-       !temporal_helper && !background_helper_reader) ||
+       !temporal_helper && !keyed_exclusion && !background_helper_reader) ||
       (r->invalidator &&
        (r->invalidator->helper_binding_descriptor_argument ||
         helper_binding_open_origin(r->invalidator)) &&
