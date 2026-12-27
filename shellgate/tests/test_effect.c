@@ -39065,6 +39065,40 @@ static void test_helper_path_matches_surviving_wrapper_stdio(void) {
   rule.action = SG_EFFECT_DENY_IF;
   rule.first.helper_binding_descriptor = 3;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  add_command_pattern(owner, "delegate_fixture -- * * *");
+  add_command_pattern(helper, "publish_fixture * *");
+  rule.first.helper_binding_descriptor = 0u;
+  rule.first.helper_binding_descriptor_argument = 2u;
+  rule.first.helper_binding_output_modes = 0u;
+  rule.action = SG_EFFECT_REQUIRE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate, "delegate_fixture -- publish_fixture /project/log/a 0 <log/a",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "delegate_fixture -- publish_fixture /project/log/a 1 <log/a 1>log/b",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate,
+      "delegate_fixture -- publish_fixture /project/log/a 2 >log/b 2>>log/a",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "delegate_fixture -- publish_fixture /project/log/a 3 3>log/a",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.helper_binding_output_modes = SHELL_DEP_LAUNCH_WRITE_APPEND;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate, "delegate_fixture -- publish_fixture /project/log/a 0 <log/a",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate, "delegate_fixture -- publish_fixture /project/log/a 1 >>log/a",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "delegate_fixture -- publish_fixture /project/log/a 1 >log/a",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.helper_binding_descriptor_argument = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(helper);
   st_policy_free(owner);

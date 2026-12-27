@@ -803,8 +803,10 @@ static SHELL_NONNULL(1) uint8_t
     return clause->wrapper_route_descriptor ? SG_CAPTURE_OUTPUT_OPENS
                                             : SG_CAPTURE_INPUT_OPENS;
   if (kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_IS_FILE)
-    return clause->helper_binding_descriptor ? SG_CAPTURE_OUTPUT_OPENS
-                                             : SG_CAPTURE_INPUT_OPENS;
+    return clause->helper_binding_descriptor_argument
+               ? SG_CAPTURE_INPUT_OPENS | SG_CAPTURE_OUTPUT_OPENS
+           : clause->helper_binding_descriptor ? SG_CAPTURE_OUTPUT_OPENS
+                                               : SG_CAPTURE_INPUT_OPENS;
   if (kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_IS_FILE)
     return SG_CAPTURE_INPUT_OPENS | SG_CAPTURE_OUTPUT_OPENS;
   if (kind == SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND)
@@ -2760,30 +2762,31 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
                ? !(c->allowed_wrapper_routes & ~SHELL_DEP_LAUNCH_WRITE_FILE)
                : !c->allowed_wrapper_routes);
     }
-    if (wrapper_stdio_operand)
-      valid_constraint =
-          !c->path && !c->path_length && c->helper_binding_descriptor <= 2u &&
-          c->helper_path_argument < SHELL_DEP_MAX_TOKENS &&
-          (c->helper_binding_descriptor ? !(c->helper_binding_output_modes &
-                                            ~SHELL_DEP_LAUNCH_WRITE_FILE)
-                                        : !c->helper_binding_output_modes);
-    if (wrapper_aux_operand)
+    if (wrapper_stdio_operand || wrapper_aux_operand) {
+      bool numbered = c->helper_binding_descriptor_argument != 0;
+      bool valid_slot =
+          numbered ? !c->helper_binding_descriptor &&
+                         c->helper_binding_descriptor_argument <
+                             SHELL_DEP_MAX_TOKENS &&
+                         c->helper_binding_descriptor_argument !=
+                             c->helper_path_argument &&
+                         !model->helper_data_marker.length &&
+                         !model->helper_data_positional
+          : wrapper_aux_operand
+              ? c->helper_binding_descriptor >= SHELL_DEP_LAUNCH_FD_FIRST &&
+                    c->helper_binding_descriptor <
+                        SHELL_DEP_LAUNCH_FD_FIRST + SHELL_DEP_LAUNCH_FD_COUNT
+              : c->helper_binding_descriptor <= 2u;
       valid_constraint =
           !c->path && !c->path_length &&
-          c->helper_path_argument < SHELL_DEP_MAX_TOKENS &&
-          (c->helper_binding_descriptor_argument
-               ? !c->helper_binding_descriptor &&
-                     c->helper_binding_descriptor_argument <
-                         SHELL_DEP_MAX_TOKENS &&
-                     c->helper_binding_descriptor_argument !=
-                         c->helper_path_argument &&
-                     !model->helper_data_marker.length &&
-                     !model->helper_data_positional
-               : c->helper_binding_descriptor >= SHELL_DEP_LAUNCH_FD_FIRST &&
-                     c->helper_binding_descriptor <
-                         SHELL_DEP_LAUNCH_FD_FIRST +
-                             SHELL_DEP_LAUNCH_FD_COUNT) &&
-          !(c->helper_binding_open_modes & ~OPEN_BUDGET_MODES);
+          c->helper_path_argument < SHELL_DEP_MAX_TOKENS && valid_slot &&
+          (wrapper_aux_operand
+               ? !(c->helper_binding_open_modes & ~OPEN_BUDGET_MODES)
+           : numbered || c->helper_binding_descriptor
+               ? !(c->helper_binding_output_modes &
+                   ~SHELL_DEP_LAUNCH_WRITE_FILE)
+               : !c->helper_binding_output_modes);
+    }
     if (wrapper_aux)
       valid_constraint = c->path &&
                          valid_path_components(c->path, c->path_length, true) &&
@@ -3222,8 +3225,10 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
   if (c->helper_binding_open_origin > SG_EFFECT_AUX_OPEN_ELSEWHERE ||
       (c->helper_binding_open_origin && c->helper_binding_require_local_open))
     return false;
-  if ((c->helper_binding_descriptor_argument ||
-       c->helper_binding_require_local_open) &&
+  if (c->helper_binding_descriptor_argument &&
+      !helper_wrapper_file_operand_kind(c->kind))
+    return false;
+  if (c->helper_binding_require_local_open &&
       c->kind != SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_IS_FILE)
     return false;
   if (c->helper_binding_open_origin &&
@@ -4496,6 +4501,20 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   bool background_helper_reader =
       r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS ||
       r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_WRITES;
+  /* A dynamically selected standard descriptor cannot be assigned a
+   * single read/write role at installation. Keep it unary. */
+  if ((r->first.kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_IS_FILE &&
+       r->first.helper_binding_descriptor_argument && !unary_effect_rule(r)) ||
+      (r->second.kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_IS_FILE &&
+       r->second.helper_binding_descriptor_argument) ||
+      (r->invalidator &&
+       r->invalidator->kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_IS_FILE &&
+       r->invalidator->helper_binding_descriptor_argument) ||
+      (r->background_completion_selector &&
+       r->background_completion_selector->kind ==
+           SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_IS_FILE &&
+       r->background_completion_selector->helper_binding_descriptor_argument))
+    return false;
   if (((r->first.helper_binding_descriptor_argument ||
         helper_binding_open_origin(&r->first)) &&
        !unary_effect_rule(r) && !temporal_helper && !keyed_exclusion &&
@@ -6786,9 +6805,12 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
       if (binding->kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_IS_FILE)
         plan->launch_captures |= SG_CAPTURE_LAUNCH_AUX;
       else if (binding->kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_IS_FILE)
-        plan->launch_captures |= binding->helper_binding_descriptor
-                                     ? SG_CAPTURE_LAUNCH_OUTPUT_FILES
-                                     : SG_CAPTURE_LAUNCH_STDIN;
+        plan->launch_captures |=
+            binding->helper_binding_descriptor_argument
+                ? SG_CAPTURE_LAUNCH_OUTPUT_FILES | SG_CAPTURE_LAUNCH_STDIN
+            : binding->helper_binding_descriptor
+                ? SG_CAPTURE_LAUNCH_OUTPUT_FILES
+                : SG_CAPTURE_LAUNCH_STDIN;
     }
     if (stdin_requirement_kind(step->rule.first.kind) ||
         launch_input_binding_kind(step->rule.second.kind) ||
@@ -14030,12 +14052,17 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t
                                clause->helper_binding_descriptor_argument,
                                &requested, NULL))
         return FACT_UNKNOWN;
+      bool auxiliary =
+          clause->kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_IS_FILE;
+      unsigned first = auxiliary ? SHELL_DEP_LAUNCH_FD_FIRST : 0u;
+      unsigned end = auxiliary ? first + SHELL_DEP_LAUNCH_FD_COUNT : 3u;
       if (requested.payload_length != 1u ||
-          requested.payload[0] < '0' + SHELL_DEP_LAUNCH_FD_FIRST ||
-          requested.payload[0] >=
-              '0' + SHELL_DEP_LAUNCH_FD_FIRST + SHELL_DEP_LAUNCH_FD_COUNT)
+          requested.payload[0] < '0' + first ||
+          requested.payload[0] >= '0' + end)
         return FACT_NO;
       fd = requested.payload[0] - '0';
+      if (!fd && clause->helper_binding_output_modes)
+        return FACT_NO;
     }
     fact_truth_t binding = helper_descriptor_matches_path(
         subjects->graph, &node->cmd, clause, &field, subjects->document_keys,

@@ -2532,6 +2532,10 @@ typedef struct {
    * capability, not a presumed read, remapping or child behavior. Numbered
    * read or write roles can also join distinct background owners when the
    * policy declares compatible original open modes. */
+  /* A unary HELPER_WRAPPER_STDIO_IS_FILE rule may instead select one
+   * decimal standard fd 0–2 using this same field. Capture both input and
+   * output bindings as needed; an output-mode requirement excludes fd 0.
+   * This form does not assign a fixed read/write role for temporal joins. */
   uint8_t helper_binding_descriptor_argument;
   /* HELPER_WRAPPER_AUX_IS_FILE may also require the selected
    * retained pathname open to belong to the wrapper itself. An alias
