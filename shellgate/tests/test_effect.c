@@ -23720,6 +23720,41 @@ static void test_workspace_scoped_open_freshness(void) {
   rule.cleanup_exits = SG_EFFECT_CLEANUP_EXIT_SUCCESS;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate, cleaned, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first = invalidator;
+  rule.first.owner_policy = verify;
+  rule.first.operand_model = &model;
+  rule.first.environment_name = "ARTIFACT_ROOT";
+  rule.first.environment_name_length = sizeof "ARTIFACT_ROOT" - 1u;
+  rule.cleanup_requires_success = false;
+  rule.cleanup_exits = 0;
+  rule.action = SG_EFFECT_REQUIRE_CLEANUP_AFTER_CREATOR_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate,
+      "ARTIFACT_ROOT=/project/artifacts verify_fixture artifacts/item "
+      "|| RESET_SCOPE=/project/artifacts rewrite_fixture artifacts/item",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "ARTIFACT_ROOT=/project/artifacts verify_fixture artifacts/item "
+      "&& RESET_SCOPE=/project/artifacts rewrite_fixture artifacts/item",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "ARTIFACT_ROOT=/elsewhere verify_fixture artifacts/item",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first = (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                                    .owner_policy = verify,
+                                    .operand_model = &model};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate,
+      "verify_fixture artifacts/item "
+      "|| RESET_SCOPE=/project/artifacts rewrite_fixture artifacts/item",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "verify_fixture artifacts/item "
+                    "|| RESET_SCOPE=/elsewhere rewrite_fixture artifacts/item",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(rewrite);
   st_policy_free(inspect);

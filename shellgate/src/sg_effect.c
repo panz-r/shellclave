@@ -3751,19 +3751,21 @@ static SHELL_NONNULL(1) bool open_scoped_cleanup_tail(
           workspace_path_set_role(&rule->second));
 }
 
-static SHELL_NONNULL(1) bool helper_path_creator_cleanup(
+static SHELL_NONNULL(1) bool scoped_path_creator_cleanup(
     const sg_effect_rule_t *rule) {
   return creator_cleanup_action(rule->action) &&
-         helper_attempt_path_kind(rule->first.kind);
+         (helper_attempt_path_kind(rule->first.kind) ||
+          workspace_path_set_role(&rule->first));
 }
 
-static SHELL_NONNULL(1) bool helper_creator_cleanup_tail(
+static SHELL_NONNULL(1) bool creator_scoped_cleanup_tail(
     const sg_effect_rule_t *rule) {
   return creator_cleanup_action(rule->action) &&
          ((rule->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
            !rule->first.path) ||
           rule->first.kind == SG_EFFECT_COMMAND_FILE_TAIL) &&
-         helper_attempt_path_kind(rule->second.kind);
+         (helper_attempt_path_kind(rule->second.kind) ||
+          workspace_path_set_role(&rule->second));
 }
 
 static SHELL_NONNULL(1) bool original_open_verification_scope(
@@ -3832,9 +3834,10 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       (helper_environment_scope_rule(r) || helper_launch_limit_scope_rule(r) ||
        helper_launch_umask_scope_rule(r) || helper_open_scope_rule(r));
   bool helper_cleanup_tail = open_scoped_cleanup_tail(r) ||
-                             helper_creator_cleanup_tail(r) ||
-                             (helper_path_creator_cleanup(r) &&
-                              helper_attempt_path_kind(r->second.kind));
+                             creator_scoped_cleanup_tail(r) ||
+                             (scoped_path_creator_cleanup(r) &&
+                              (helper_attempt_path_kind(r->second.kind) ||
+                               workspace_path_set_role(&r->second)));
   bool helper_verifier_tail = open_scoped_verify_tail(r) ||
                               (batch_invocation_verification(r) &&
                                (helper_attempt_path_kind(r->second.kind) ||
@@ -3843,7 +3846,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       helper_temporal_invalidate_tail(r) || open_workspace_invalidator(r);
   directory_reader |=
       helper_directory_scope || helper_cleanup_tail || helper_verifier_tail;
-  directory_writer |= helper_path_creator_cleanup(r) ||
+  directory_writer |= scoped_path_creator_cleanup(r) ||
                       (batch_invocation_verification(r) &&
                        (helper_attempt_path_kind(r->first.kind) ||
                         workspace_path_set_role(&r->first)));
@@ -3863,7 +3866,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
    * boundary stays unresolved in select_file_tail. */
   bool empty_first =
       unary_path || (helper_attempt_path_kind(r->first.kind) &&
-                     (directory_writer || helper_path_creator_cleanup(r) ||
+                     (directory_writer || scoped_path_creator_cleanup(r) ||
                       batch_invocation_verification(r)));
   bool empty_second = helper_attempt_path_kind(r->second.kind) &&
                       (directory_reader || directory_budget);
@@ -3889,6 +3892,9 @@ static bool valid_rule(const sg_effect_rule_t *r) {
                          batch_invocation_verification(r) ||
                          (direct_budget && combined_open_budget(r))));
   empty_second |= directory_budget && workspace_path_set_role(&r->second);
+  empty_first |=
+      scoped_path_creator_cleanup(r) && workspace_path_set_role(&r->first);
+  empty_second |= helper_cleanup_tail && workspace_path_set_role(&r->second);
   bool empty_invalidator =
       helper_invalidator_tail ||
       (r->invalidator && r->invalidator->kind == SG_EFFECT_COMMAND_FILE_TAIL &&
@@ -4383,12 +4389,13 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_PATH_ACCESS)
     return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
            unary_effect_rule(r);
-  if (helper_path_creator_cleanup(r))
+  if (scoped_path_creator_cleanup(r))
     return r->join == SG_EFFECT_JOIN_FILE &&
            (temporal_path_tail_kind(r->second.kind) ||
-            lexical_route_role(&r->second)) &&
+            lexical_route_role(&r->second) ||
+            workspace_path_set_role(&r->second)) &&
            valid_clause(&r->second);
-  if (helper_creator_cleanup_tail(r))
+  if (creator_scoped_cleanup_tail(r))
     return r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second);
   if (creator_cleanup_action(r->action) &&
       (helper_wrapper_file_operand_kind(r->first.kind) ||
@@ -5187,8 +5194,8 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   if (setup_path_selector_kind(rule->first.kind) &&
       rule->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED)
     return SG_FLOW_OPEN_KEY_PRIOR;
-  if (open_scoped_cleanup_tail(rule) || helper_creator_cleanup_tail(rule) ||
-      helper_path_creator_cleanup(rule))
+  if (open_scoped_cleanup_tail(rule) || creator_scoped_cleanup_tail(rule) ||
+      scoped_path_creator_cleanup(rule))
     return SG_FLOW_CLEANUP;
   if (open_scoped_verify_tail(rule))
     return SG_FLOW_OPEN_KEY_PRIOR;
@@ -5800,6 +5807,8 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
                      ((background_output_action(step->rule.action) ||
                        open_scoped_verify_tail(&step->rule) ||
                        open_scoped_cleanup_tail(&step->rule) ||
+                       creator_scoped_cleanup_tail(&step->rule) ||
+                       scoped_path_creator_cleanup(&step->rule) ||
                        batch_invocation_verification(&step->rule) ||
                        scoped_path_total_rule(&step->rule)) &&
                       workspace_path_set_kind(step->rule.second.kind)) ||
@@ -5807,6 +5816,8 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     if ((background_output_action(step->rule.action) ||
          open_scoped_verify_tail(&step->rule) ||
          open_scoped_cleanup_tail(&step->rule) ||
+         creator_scoped_cleanup_tail(&step->rule) ||
+         scoped_path_creator_cleanup(&step->rule) ||
          batch_invocation_verification(&step->rule) ||
          scoped_path_total_rule(&step->rule)) &&
         workspace_path_set_kind(step->rule.second.kind) &&
@@ -23870,15 +23881,13 @@ static SHELL_NONNULL(1, 3, 4, 5) uint16_t
  * that can reach a selected completion. Never infer creation on setup failure.
  */
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
-    multi_creator_cleanup_witness(const sg_effect_step_t *step,
-                                  const shell_dep_graph_t *graph,
-                                  const shell_flow_graph_t *flow,
-                                  const shell_flow_command_index_t *commands,
-                                  const shell_flow_point_set_t *reached,
-                                  cleanup_flow_index_t *exits,
-                                  flow_schedule_cache_t *schedule,
-                                  uint32_t *visits, uint8_t *owner_out,
-                                  command_subject_index_t *subjects) {
+    multi_creator_cleanup_witness(
+        const sg_effect_step_t *step, const shell_dep_graph_t *graph,
+        const shell_flow_graph_t *flow,
+        const shell_flow_command_index_t *commands,
+        const shell_flow_point_set_t *reached, cleanup_flow_index_t *exits,
+        flow_schedule_cache_t *schedule, uint32_t *visits, uint8_t *owner_out,
+        command_subject_index_t *subjects, env_prefix_index_t *environment) {
   *owner_out = SHELL_FLOW_NO_OWNER;
   sg_error_t error = SG_OK;
   operand_storage_t storage;
@@ -23900,10 +23909,11 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
                                  &error, subjects)
               : select_file_tail(&graph->nodes[owner], &step->rule.first,
                                  &storage, subjects, argv, &tail, &error, NULL,
-                                 PATH_TAIL_REQUIRE_PEER);
+                                 PATH_TAIL_SELECT_PEER);
       if (error != SG_OK)
         return error;
-      if (subject != FACT_NO) {
+      if (subject != FACT_NO && (binding || command_key || scalar ||
+                                 subject != FACT_YES || tail.remaining)) {
         *owner_out = (uint8_t)owner;
         break;
       }
@@ -23914,6 +23924,15 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
   if (charge > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
   *visits += charge;
+  workspace_path_scan_t workspace = {
+      {graph, flow, commands, reached, schedule}, environment, visits};
+  bool workspace_creator = workspace_path_set_kind(creator->kind);
+  if (workspace_creator) {
+    bind_env_flow(environment, flow);
+    error = prepare_workspace_path_names(graph, creator, environment, visits);
+    if (error != SG_OK)
+      return error;
+  }
   const shell_flow_point_set_t *live = cleanup_uncut(flow, exits);
   cleanup_seed_view_t seeds =
       cleanup_seeds(commands, cleanup_creator_returns(step->rule.action));
@@ -23957,9 +23976,14 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
       continue;
     }
     temporal_owner_paths_t paths;
-    error =
-        project_owner_path_set(graph, &graph->nodes[owner], creator, &keys,
-                               subjects, &storage, &fields, true, &paths, NULL);
+    error = workspace_creator
+                ? project_workspace_path_set(
+                      &workspace.context, &graph->nodes[owner], creator,
+                      environment, &keys, subjects, &storage, &fields, true,
+                      &paths, visits)
+                : project_owner_path_set(graph, &graph->nodes[owner], creator,
+                                         &keys, subjects, &storage, &fields,
+                                         true, &paths, NULL);
     if (error != SG_OK)
       return error;
     if (paths.unknown_identity) {
@@ -23996,7 +24020,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
       graph, flow, reached,
       invocation_or_success_span(commands, step->rule.cleanup_requires_success),
       &step->rule.second, exits, schedule, &keys, offsets, observe, subjects,
-      &witness, true, NULL);
+      &witness, true,
+      workspace_path_set_kind(step->rule.second.kind) ? &workspace : NULL);
   if (error == SG_OK && witness != SHELL_FLOW_NO_POINT)
     *owner_out = owners[witness];
   return error;
@@ -24013,12 +24038,13 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
                           const shell_flow_point_set_t *reached,
                           cleanup_flow_index_t *index,
                           flow_schedule_cache_t *schedule, uint32_t *visits,
-                          uint8_t *owner_out,
-                          command_subject_index_t *subjects) {
-  if (temporal_path_tail_kind(step->rule.first.kind))
+                          uint8_t *owner_out, command_subject_index_t *subjects,
+                          env_prefix_index_t *environment) {
+  if (temporal_path_tail_kind(step->rule.first.kind) ||
+      workspace_path_set_kind(step->rule.first.kind))
     return multi_creator_cleanup_witness(step, graph, flow, commands, reached,
                                          index, schedule, visits, owner_out,
-                                         subjects);
+                                         subjects, environment);
   unsigned size = flow ? flow->point_count : graph->node_count;
   if (size > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
@@ -24061,7 +24087,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
              creator->operand_model->route_key_relative_to_invocation))))
         return multi_creator_cleanup_witness(step, graph, flow, commands,
                                              reached, index, schedule, visits,
-                                             owner_out, subjects);
+                                             owner_out, subjects, environment);
       witness = owner;
       goto done;
     }
@@ -24076,14 +24102,18 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
 
   command_phase_span_t stops =
       invocation_or_success_span(commands, step->rule.cleanup_requires_success);
-  if (temporal_path_tail_kind(step->rule.second.kind)) {
+  bool workspace_cleanup = workspace_path_set_kind(step->rule.second.kind);
+  if (workspace_cleanup || temporal_path_tail_kind(step->rule.second.kind)) {
+    workspace_path_scan_t workspace = {
+        {graph, flow, commands, reached, schedule}, environment, visits};
     if (SHELL_DEP_MAX_NODES > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
     *visits += SHELL_DEP_MAX_NODES;
     uint16_t at;
-    error = batch_cleanup_bypass(graph, flow, reached, stops,
-                                 &step->rule.second, index, schedule, &keys,
-                                 NULL, observe, subjects, &at, true, NULL);
+    error =
+        batch_cleanup_bypass(graph, flow, reached, stops, &step->rule.second,
+                             index, schedule, &keys, NULL, observe, subjects,
+                             &at, true, workspace_cleanup ? &workspace : NULL);
     if (error != SG_OK)
       return error;
     if (at != SHELL_FLOW_NO_POINT)
@@ -24193,16 +24223,14 @@ done:
 }
 
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
-    eval_keyed_cleanup(const sg_effect_step_t *step,
-                       const shell_dep_graph_t *graph,
-                       const shell_flow_graph_t *flow,
-                       const shell_flow_command_index_t *commands,
-                       const shell_flow_point_set_t *reached,
-                       cleanup_flow_index_t *index,
-                       flow_schedule_cache_t *schedule,
-                       keyed_cleanup_memo_t *memo, uint32_t *visits,
-                       sg_effect_result_t *best, int *rank,
-                       command_subject_index_t *subjects) {
+    eval_keyed_cleanup(
+        const sg_effect_step_t *step, const shell_dep_graph_t *graph,
+        const shell_flow_graph_t *flow,
+        const shell_flow_command_index_t *commands,
+        const shell_flow_point_set_t *reached, cleanup_flow_index_t *index,
+        flow_schedule_cache_t *schedule, keyed_cleanup_memo_t *memo,
+        uint32_t *visits, sg_effect_result_t *best, int *rank,
+        command_subject_index_t *subjects, env_prefix_index_t *environment) {
   const sg_effect_clause_t *create = &step->rule.first,
                            *clean = &step->rule.second;
   uint8_t witness;
@@ -24218,9 +24246,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
     witness = memo->owner;
   } else {
     uint32_t before = *visits;
-    sg_error_t error =
-        keyed_cleanup_witness(step, graph, flow, commands, reached, index,
-                              schedule, visits, &witness, subjects);
+    sg_error_t error = keyed_cleanup_witness(step, graph, flow, commands,
+                                             reached, index, schedule, visits,
+                                             &witness, subjects, environment);
     if (error != SG_OK)
       return error;
     *memo =
@@ -26646,14 +26674,15 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10) sg_error_t
             &visits, &best, &rank, &subjects, &env_prefix);
       } else if (command_byte_key_kind(step->rule.first.kind) ||
                  temporal_path_tail_kind(step->rule.first.kind) ||
-                 helper_creator_cleanup_tail(&step->rule) ||
+                 scoped_path_creator_cleanup(&step->rule) ||
+                 creator_scoped_cleanup_tail(&step->rule) ||
                  route_binding_kind(step->rule.first.kind) ||
                  helper_wrapper_file_operand_kind(step->rule.first.kind) ||
                  (modeled && !step->rule.first.path))
-        error =
-            eval_keyed_cleanup(step, graph, modeled ? &flow : NULL, &commands,
-                               &reached, &cleanup_index, &schedule,
-                               &cleanup_memo, &visits, &best, &rank, &subjects);
+        error = eval_keyed_cleanup(step, graph, modeled ? &flow : NULL,
+                                   &commands, &reached, &cleanup_index,
+                                   &schedule, &cleanup_memo, &visits, &best,
+                                   &rank, &subjects, &env_prefix);
       else
         error = eval_cleanup(step, graph, modeled ? &flow : NULL, &commands,
                              &cleanup_index, &visits, &best, &rank, &subjects);
