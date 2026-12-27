@@ -45669,6 +45669,73 @@ static void test_inherited_environment_value_alternatives(void) {
   st_policy_free(owner);
 }
 
+static void test_fixed_toolchain_path_list_with_cwd_alternatives(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("worker");
+  st_policy_t *commands = command_policy("worker");
+  add_command_pattern(commands, "cd *");
+  add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "export *");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  const char roots[] = "TOOL_PATH=13:/project/tool,15:/project/vendor,";
+  sg_effect_rule_t rule = {
+      .id = 62899,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREES,
+                .environment_assignment = roots,
+                .environment_assignment_length = sizeof roots - 1u,
+                .owner_policy = owner},
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "TOOL_PATH=tool/bin:/project/vendor worker", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.relative_environment_root = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "TOOL_PATH=tool/bin:/project/vendor worker", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "TOOL_PATH=tooling/bin:/project/vendor worker",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "cd ./tool && TOOL_PATH=.:./bin worker", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "cd ./tool && TOOL_PATH=.:../vendor worker", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "export TOOL_PATH=./bin && cd ./vendor && worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then cd ./tool || exit 1; "
+                    "else cd ./vendor || exit 1; fi; TOOL_PATH=bin worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then cd ./tool || exit 1; "
+                    "else cd ./elsewhere || exit 1; fi; TOOL_PATH=bin worker",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "if probe; then cd ./tool || exit 1; "
+                    "else cd ./elsewhere || exit 1; fi; "
+                    "TOOL_PATH=/project/vendor worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "cd ./tool; TOOL_PATH=bin: worker", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "if probe; then cd ./tool || exit 1; "
+                    "else cd ./elsewhere || exit 1; fi; TOOL_PATH=bin worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then cd ./bad || exit 1; "
+                    "else cd ./elsewhere || exit 1; fi; TOOL_PATH=bin worker",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(owner);
+}
+
 static void test_workspace_relative_path_environment(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -51630,6 +51697,7 @@ int main(void) {
   test_declared_file_tail_depth_under_effective_workspace();
   test_inherited_environment_value_alternatives();
   test_workspace_relative_path_environment();
+  test_fixed_toolchain_path_list_with_cwd_alternatives();
   test_launch_path_environment_tree();
   test_declared_traversal_roots();
   test_declared_target_paths_under_approved_trees();

@@ -254,10 +254,13 @@ static bool cwd_env_path_list_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_ENV_WORKSPACE_PATH_LIST;
 }
 
-static bool env_path_list_kind(sg_effect_kind_t kind) {
+static bool fixed_env_path_list_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREE ||
-         kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREES ||
-         cwd_env_path_list_kind(kind);
+         kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREES;
+}
+
+static bool env_path_list_kind(sg_effect_kind_t kind) {
+  return fixed_env_path_list_kind(kind) || cwd_env_path_list_kind(kind);
 }
 
 static bool exact_env_kind(sg_effect_kind_t kind) {
@@ -3264,7 +3267,7 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
   if (c->workspace_root_precedence && !env_workspace_kind(c->kind))
     return false;
   if (c->relative_environment_root && !env_workspace_kind(c->kind) &&
-      !launch_tree_union_kind(c->kind) &&
+      !fixed_env_path_list_kind(c->kind) && !launch_tree_union_kind(c->kind) &&
       c->kind != SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE &&
       c->kind != SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE &&
       !single_declared_tree_kind(c->kind) && !helper_root_target_kind(c->kind))
@@ -14786,47 +14789,6 @@ static bool canonical_workspace_path_entry(const char *entry, size_t length) {
   return valid_path_suffix(entry, length, prefix, true);
 }
 
-/* Root declarations are already framed and bounded by installation. A
- * path-list entry is checked against the union, with segment boundaries. */
-static SHELL_NONNULL(2) fact_truth_t
-    env_path_list_test(sg_effect_operand_bytes_t value,
-                       const sg_effect_clause_t *clause, const char *root,
-                       size_t root_length) {
-  if (!root)
-    return FACT_UNKNOWN;
-  if (!value.length)
-    return FACT_NO;
-  sg_effect_operand_bytes_t roots[EFFECT_PATH_ROOT_LIMIT];
-  size_t count = 0;
-  if (clause->kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREES)
-    count = read_framed_path_roots(root, root_length, roots);
-  else
-    roots[count++] = (sg_effect_operand_bytes_t){root, root_length};
-  size_t start = 0;
-  for (size_t i = 0; i <= value.length; ++i) {
-    if (i < value.length && value.data[i] != ':')
-      continue;
-    const char *entry = value.data + start;
-    size_t length = i - start;
-    start = i + 1u;
-    if (length && entry[0] != '/' &&
-        clause->kind == SG_EFFECT_COMMAND_ENV_WORKSPACE_PATH_LIST) {
-      if (!canonical_workspace_path_entry(entry, length))
-        return FACT_NO;
-      continue;
-    }
-    if (!valid_path_components(entry, length, true))
-      return FACT_NO;
-    size_t j = 0;
-    while (j < count &&
-           !path_in_lexical_tree(entry, length, roots[j].data, roots[j].length))
-      ++j;
-    if (j == count)
-      return FACT_NO;
-  }
-  return FACT_YES;
-}
-
 typedef struct {
   sg_effect_operand_bytes_t base, relative;
   fact_truth_t valid;
@@ -14851,6 +14813,70 @@ project_environment_root(sg_effect_operand_bytes_t root,
   else if (root.length > 2 && root.data[0] == '.' && root.data[1] == '/')
     tail = (sg_effect_operand_bytes_t){root.data + 2, root.length - 2u};
   return (launch_environment_root_t){cwd, tail, FACT_YES};
+}
+
+/* Both spans were validated as canonical. Compare at the anchor boundary
+ * instead of constructing a concatenated path in every alternative. */
+static bool projected_environment_path_in_tree(launch_environment_root_t path,
+                                               sg_effect_operand_bytes_t root) {
+  if (path_in_lexical_tree(path.base.data, path.base.length, root.data,
+                           root.length))
+    return true;
+  if (!path.relative.length ||
+      !path_in_lexical_tree(root.data, root.length, path.base.data,
+                            path.base.length))
+    return false;
+  size_t offset = path.base.length == 1u ? 1u : path.base.length + 1u;
+  return path_in_lexical_tree(path.relative.data, path.relative.length,
+                              root.data + offset, root.length - offset);
+}
+
+/* Root declarations are already framed and bounded by installation. A
+ * path-list entry is checked against the union, with segment boundaries. */
+static SHELL_NONNULL(2) fact_truth_t
+    env_path_list_test(sg_effect_operand_bytes_t value,
+                       const sg_effect_clause_t *clause, const char *root,
+                       size_t root_length, sg_effect_operand_bytes_t cwd) {
+  if (!root)
+    return FACT_UNKNOWN;
+  if (!value.length)
+    return FACT_NO;
+  sg_effect_operand_bytes_t roots[EFFECT_PATH_ROOT_LIMIT];
+  size_t count = 0;
+  if (clause->kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREES)
+    count = read_framed_path_roots(root, root_length, roots);
+  else
+    roots[count++] = (sg_effect_operand_bytes_t){root, root_length};
+  size_t start = 0;
+  fact_truth_t verdict = FACT_YES;
+  for (size_t i = 0; i <= value.length; ++i) {
+    if (i < value.length && value.data[i] != ':')
+      continue;
+    const char *entry = value.data + start;
+    size_t length = i - start;
+    start = i + 1u;
+    if (length && entry[0] != '/' &&
+        clause->kind == SG_EFFECT_COMMAND_ENV_WORKSPACE_PATH_LIST) {
+      if (!canonical_workspace_path_entry(entry, length))
+        return FACT_NO;
+      continue;
+    }
+    launch_environment_root_t anchored =
+        project_environment_root((sg_effect_operand_bytes_t){entry, length},
+                                 cwd, clause->relative_environment_root);
+    if (anchored.valid == FACT_NO)
+      return FACT_NO;
+    if (anchored.valid == FACT_UNKNOWN) {
+      verdict = FACT_UNKNOWN;
+      continue;
+    }
+    size_t j = 0;
+    while (j < count && !projected_environment_path_in_tree(anchored, roots[j]))
+      ++j;
+    if (j == count)
+      return FACT_NO;
+  }
+  return verdict;
 }
 
 enum launch_path_relation {
@@ -15260,7 +15286,8 @@ static SHELL_NONNULL(1) fact_truth_t
             : LAUNCH_PATH_TREE,
         clause->maximum_path_tail_depth);
   if (env_path_list_kind(kind))
-    return env_path_list_test(bytes, clause, wanted, wanted_length);
+    return env_path_list_test(bytes, clause, wanted, wanted_length,
+                              (sg_effect_operand_bytes_t){0});
   return equal_operand_bytes(bytes, cwd) ? FACT_YES : FACT_NO;
 }
 
@@ -15279,6 +15306,52 @@ static SHELL_NONNULL(1, 2) fact_truth_t
                          context);
   }
   return resolve_route_grades(grades);
+}
+
+typedef struct {
+  const sg_effect_clause_t *clause;
+  sg_effect_operand_bytes_t root;
+  sg_effect_operand_bytes_t cwd[2];
+  bool alternate;
+} fixed_env_path_cover_t;
+
+static SHELL_NONNULL(2) fact_truth_t
+    test_fixed_environment_path_cover(sg_effect_operand_bytes_t bytes,
+                                      const void *context) {
+  const fixed_env_path_cover_t *test = context;
+  fact_truth_t first = env_path_list_test(bytes, test->clause, test->root.data,
+                                          test->root.length, test->cwd[0]);
+  return test->alternate && first != FACT_UNKNOWN &&
+                 first != env_path_list_test(bytes, test->clause,
+                                             test->root.data, test->root.length,
+                                             test->cwd[1])
+             ? FACT_UNKNOWN
+             : first;
+}
+
+/* Alternative launch directories are not interchangeable. Reduce each
+ * complete list and directory pairing before joining the verdict. */
+static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
+    fixed_environment_path_cover(const shell_dep_graph_t *graph,
+                                 const shell_dep_cmd_t *cmd,
+                                 const sg_effect_clause_t *clause,
+                                 sg_effect_operand_bytes_t root,
+                                 const shell_flow_env_alternatives_t *actual) {
+  fixed_env_path_cover_t test = {.clause = clause, .root = root};
+  if (cmd->cwd_alternate) {
+    test.alternate = true;
+    const char *path[] = {graph->cwd_buf.data + cmd->cwd_offset,
+                          graph->cwd_buf.data + cmd->cwd_alternate - 1u};
+    for (unsigned j = 0; j < 2; ++j) {
+      size_t length = strlen(path[j]);
+      if (valid_path_components(path[j], length, true))
+        test.cwd[j] = (sg_effect_operand_bytes_t){path[j], length};
+    }
+  } else {
+    test.cwd[0] = canonical_command_cwd(graph, cmd);
+  }
+  return launch_env_values_test(actual, test_fixed_environment_path_cover,
+                                &test, FACT_NO);
 }
 
 typedef struct {
@@ -16312,10 +16385,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
       shell_flow_env_alternatives_t actual = launch_env_alternatives(
           index->latest[0][i], inherited, (uint8_t)i, storage);
       sg_effect_operand_bytes_t wanted = {value, value_length};
-      if (cwd_path_list || c->relative_environment_root)
+      bool fixed_relative =
+          c->relative_environment_root && fixed_env_path_list_kind(c->kind);
+      if (cwd_path_list || (c->relative_environment_root && !fixed_relative))
         wanted = canonical_command_cwd(graph, &node->cmd);
       predicate =
-          env_workspace_auxiliary_list_kind(c->kind)
+          fixed_relative ? fixed_environment_path_cover(graph, &node->cmd, c,
+                                                        wanted, &actual)
+          : env_workspace_auxiliary_list_kind(c->kind)
               ? workspace_auxiliary_predicate(
                     ctx, index, &node->cmd, c, &actual, subjects->document_keys,
                     (uint8_t)i, visits, &error, wanted, opens)

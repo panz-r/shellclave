@@ -592,8 +592,8 @@ typedef enum {
    * can distinguish a proved escape from incomplete analysis. */
   SG_EFFECT_CWD_OUTSIDE_TREE,
   /* Unary REQUIRE or DENY_IF. environment_assignment encodes a declared
-   * path-list NAME=canonical-absolute-root. Every colon-separated entry
-   * of the effective launch value must be an explicit, canonical absolute
+   * path-list NAME=canonical-absolute-root. By default, every colon-separated
+   * entry of the effective launch value must be an explicit, canonical absolute
    * directory spelling in that lexical tree, including the root. Reject
    * empty entries; no implicit launch CWD, executable identity or command
    * lookup behavior is inferred. An opaque local assignment still shadows
@@ -875,8 +875,11 @@ typedef enum {
   SG_EFFECT_COMMAND_ENV_PRECEDENCE_DEFAULT,
   /* As ENV_PATH_LIST_IN_TREE, but NAME= is followed by one to eight
    * canonical roots framed as netstrings. Every entry needs membership
-   * in at least one approved tree. This selects directory spellings,
-   * not whether an executable or directory actually exists. */
+   * in at least one approved tree. For either fixed-root path-list kind,
+   * relative_environment_root also admits explicit canonical relative
+   * entries (including dot), under each represented invocation CWD.
+   * Empty list entries never qualify. This checks directory requests,
+   * not executable search, symlinks, or existence. */
   SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREES,
   /* Unary REQUIRE or DENY_IF. Grade an explicit absolute or CWD-relative
    * executable request against the effective canonical absolute root
