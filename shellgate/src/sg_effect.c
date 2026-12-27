@@ -13615,6 +13615,21 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) fact_truth_t
   return scope < mode ? scope : mode;
 }
 
+typedef struct env_flow_context env_flow_context_t;
+
+typedef struct {
+  const env_flow_context_t *context;
+  env_prefix_index_t *environment;
+  bool names_ready;
+} workspace_launch_scope_t;
+
+static SHELL_NONNULL(1, 2, 3, 5, 6) fact_truth_t
+    workspace_launch_scope_grade(workspace_launch_scope_t *scope,
+                                 const sg_effect_clause_t *selector,
+                                 command_subject_index_t *subjects,
+                                 uint8_t owner, uint32_t *visits,
+                                 sg_error_t *error);
+
 /* These installed requirements have one command subject and no second
  * clause. The matched owner and logical work must retain depgraph order. */
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
@@ -13801,14 +13816,14 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
   return SG_OK;
 }
 
-typedef struct {
+struct env_flow_context {
   const shell_dep_graph_t *graph;
   /* Optional CFG and matching reachability data for this evaluation. */
   const shell_flow_graph_t *flow;
   const shell_flow_command_index_t *reachable;
   const shell_flow_point_set_t *reached;
   flow_schedule_cache_t *schedule;
-} env_flow_context_t;
+};
 
 /* Prefix facts come from the dependency graph, but inherited values,
  * reachability and agreement caches belong to one control-flow projection. */
@@ -20732,22 +20747,34 @@ static SHELL_NONNULL(1, 2, 3, 4) sg_error_t
   return index_env_profile(graph, names, count, environment, visits);
 }
 
-static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11, 12, 13) sg_error_t
-    eval_required_umask(const sg_effect_step_t *step,
-                        const shell_dep_graph_t *graph,
-                        const shell_flow_command_index_t *reachable,
-                        const shell_flow_umask_index_t *umask,
-                        const shell_flow_umask_cover_t *covers,
-                        command_subject_index_t *subjects, uint32_t *visits,
-                        sg_effect_result_t *best, int *rank, bool *decided,
-                        argv_property_memo_t *memo,
-                        const env_flow_context_t *context,
-                        env_prefix_index_t *environment) {
+static SHELL_NONNULL(1, 2, 3, 5, 6) fact_truth_t
+    workspace_launch_scope_grade(workspace_launch_scope_t *scope,
+                                 const sg_effect_clause_t *selector,
+                                 command_subject_index_t *subjects,
+                                 uint8_t owner, uint32_t *visits,
+                                 sg_error_t *error) {
+  if (!scope->names_ready) {
+    bind_env_flow(scope->environment, scope->context->flow);
+    *error = prepare_workspace_path_names(scope->context->graph, selector,
+                                          scope->environment, visits);
+    if (*error != SG_OK)
+      return FACT_UNKNOWN;
+    scope->names_ready = true;
+  }
+  return workspace_tail_grade(scope->context, scope->environment, selector,
+                              subjects, owner, visits, error, true);
+}
+
+static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t eval_required_umask(
+    const sg_effect_step_t *step, const shell_dep_graph_t *graph,
+    const shell_flow_command_index_t *reachable,
+    const shell_flow_umask_index_t *umask,
+    const shell_flow_umask_cover_t *covers, command_subject_index_t *subjects,
+    uint32_t *visits, sg_effect_result_t *best, int *rank, bool *decided,
+    argv_property_memo_t *memo, workspace_launch_scope_t *workspace) {
   const sg_effect_clause_t *clause = &step->rule.first;
   bool proof_only = step->rule.action == SG_EFFECT_DENY_IF;
   bool helper_scope = helper_launch_umask_scope_rule(&step->rule);
-  bool workspace_scope = helper_workspace_umask_scope_rule(&step->rule);
-  bool names_ready = false;
   operand_storage_t storage;
   sg_error_t error = SG_OK;
   uint32_t next = 0;
@@ -20775,23 +20802,14 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11, 12, 13) sg_error_t
     if (subject == FACT_NO)
       continue;
     if (helper_scope) {
-      fact_truth_t scope;
-      if (workspace_scope) {
-        if (!names_ready) {
-          bind_env_flow(environment, context->flow);
-          error = prepare_workspace_path_names(graph, &step->rule.second,
-                                               environment, visits);
-          if (error != SG_OK)
-            return error;
-          names_ready = true;
-        }
-        scope = workspace_tail_grade(context, environment, &step->rule.second,
-                                     subjects, (uint8_t)owner, visits, &error,
-                                     true);
-      } else {
-        scope = memoized_helper_launch_subject(
-            memo, &step->rule.second, node, owner, &storage, &error, subjects);
-      }
+      fact_truth_t scope =
+          workspace
+              ? workspace_launch_scope_grade(workspace, &step->rule.second,
+                                             subjects, (uint8_t)owner, visits,
+                                             &error)
+              : memoized_helper_launch_subject(memo, &step->rule.second, node,
+                                               owner, &storage, &error,
+                                               subjects);
       if (error != SG_OK)
         return error;
       if (scope == FACT_NO || (proof_only && scope == FACT_UNKNOWN))
@@ -26760,10 +26778,12 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10) sg_error_t
         env_flow_context_t context = {graph, modeled ? &flow : NULL,
                                       modeled ? &commands : NULL, &reached,
                                       &schedule};
-        error = eval_required_umask(step, graph, modeled ? &commands : NULL,
-                                    modeled ? &umask : NULL, selected_covers,
-                                    &subjects, &visits, &best, &rank, &decided,
-                                    &data_form, &context, &env_prefix);
+        workspace_launch_scope_t scope = {&context, &env_prefix, false};
+        error = eval_required_umask(
+            step, graph, modeled ? &commands : NULL, modeled ? &umask : NULL,
+            selected_covers, &subjects, &visits, &best, &rank, &decided,
+            &data_form,
+            helper_workspace_umask_scope_rule(&step->rule) ? &scope : NULL);
       }
       if (error != SG_OK)
         return error;
