@@ -29199,6 +29199,25 @@ static void test_direct_traversal_erasure_guard(void) {
   check_source_fields(gate, glob, buffer, size, SG_EFFECT_MATCH, rule.id);
   fields.pathname_match_mask = 0;
   check_source_fields(gate, glob, buffer, size, SG_EFFECT_UNKNOWN, rule.id);
+  rule.first.path_footer_fields = 0;
+  sg_effect_rule_t strict[2] = {rule, rule};
+  strict[1].id++;
+  strict[1].first.path_tail_requires_all_erasures_certified = true;
+  CHECK(sg_gate_set_effect_rules(gate, strict, 2) == SG_OK);
+  fields.fields = NULL;
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED;
+  const char mixed[] = "WORK_ROOTS=./jobs prune_fixture --root=jobs/stage -- "
+                       "jobs/stage/a jobs/stage/*.fixture";
+  check_source_fields(gate, mixed, buffer, size, SG_EFFECT_UNKNOWN,
+                      strict[1].id);
+  check_source_fields(gate,
+                      "WORK_ROOTS=./jobs prune_fixture --root=jobs/stage "
+                      "jobs/stage/*.fixture -- jobs/stage/a",
+                      buffer, size, SG_EFFECT_NO_MATCH, 0);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_ERASED;
+  check_source_fields(gate, mixed, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  strict[1].first.path_tail_requires_no_glob_fallback = false;
+  CHECK(sg_gate_set_effect_rules(gate, &strict[1], 1) == SG_ERR_INVALID);
   rule.first.path_tail_requires_no_glob_fallback = false;
   rule.first.path_footer_fields = 0;
   rule.first.count_only_pathname_matches = true;
@@ -29353,6 +29372,18 @@ static void test_helper_traversal_erasure_guard(void) {
   check_source_fields(gate, glob, buffer, size, SG_EFFECT_MATCH, rule.id);
   fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
   check_source_fields(gate, glob, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  sg_effect_rule_t strict = rule;
+  strict.first.path_tail_requires_all_erasures_certified = true;
+  CHECK(sg_gate_set_effect_rules(gate, &strict, 1) == SG_OK);
+  fields.fields = NULL;
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED;
+  const char mixed[] = "WORK_ROOTS=./jobs relay_fixture --directory jobs -- "
+                       "prune_fixture --root=stage --data --target=stage/a "
+                       "--target=stage/*.fixture";
+  check_source_fields(gate, mixed, buffer, size, SG_EFFECT_UNKNOWN, rule.id);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_ERASED;
+  check_source_fields(gate, mixed, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
   sg_effect_rule_t budget = rule;
   budget.action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
   budget.max_attempts = 1u;

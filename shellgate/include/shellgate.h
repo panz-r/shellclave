@@ -2344,6 +2344,12 @@ typedef struct {
    * pathname fallbacks. Only fields in the declared data window contribute.
    * May be combined with the separate certified empty-window requirement. */
   bool path_tail_requires_no_glob_fallback;
+  /* Also require every zero-field expansion in the selected window to
+   * carry an exact pathname-erasure certificate, even when other words
+   * still supply targets. Requires no_glob_fallback and, if allowing an
+   * empty window, empty_requires_glob_erasure. Erasures outside the
+   * selected window do not count. */
+  bool path_tail_requires_all_erasures_certified;
   /* On unary declared traversal policies, require the root operand
    * itself to be an independent source-literal argv field, including for
    * a proved zero-target window. This does not certify target provenance

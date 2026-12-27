@@ -3200,6 +3200,10 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
       !helper_file_tail_kind(c->kind) &&
       c->kind != SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT)
     return false;
+  if (c->path_tail_requires_all_erasures_certified &&
+      (!c->path_tail_requires_no_glob_fallback ||
+       (c->path_tail_allow_empty && !c->path_tail_empty_requires_glob_erasure)))
+    return false;
   if (c->path_tail_empty_requires_glob_erasure && !c->path_tail_allow_empty)
     return false;
   if (c->path_tail_allow_empty) {
@@ -12098,7 +12102,7 @@ static SHELL_NONNULL(1, 2) bool pathname_opening_proved(
 static SHELL_NONNULL(1) fact_truth_t
     traversal_window_origin(const shell_dep_node_t *node,
                             const shell_command_arguments_t *arguments,
-                            size_t first, size_t fields);
+                            size_t first, size_t fields, bool all_erasures);
 
 /* The window selector already proved the exact field span. Its optional
  * source contract is independent of lexical containment of those fields. */
@@ -12110,8 +12114,9 @@ static SHELL_NONNULL(1, 2) fact_truth_t
   if (fields ? !clause->path_tail_requires_no_glob_fallback
              : !clause->path_tail_empty_requires_glob_erasure)
     return FACT_YES;
-  return traversal_window_origin(node, arguments, first,
-                                 fields == SIZE_MAX ? width - first : fields);
+  return traversal_window_origin(
+      node, arguments, first, fields == SIZE_MAX ? width - first : fields,
+      clause->path_tail_requires_all_erasures_certified);
 }
 
 /* Root declarations are fixed logical slots in a proved invocation,
@@ -13757,6 +13762,8 @@ static SHELL_NONNULL(1, 2) bool same_pathname_window_contract(
              b->path_tail_requires_no_glob_fallback &&
          a->path_tail_empty_requires_glob_erasure ==
              b->path_tail_empty_requires_glob_erasure &&
+         a->path_tail_requires_all_erasures_certified ==
+             b->path_tail_requires_all_erasures_certified &&
          a->traversal_root_requires_source_literal ==
              b->traversal_root_requires_source_literal &&
          a->traversal_root_strict == b->traversal_root_strict &&
@@ -14456,20 +14463,29 @@ static fact_truth_t traversal_target_origin(const shell_dep_word_value_t *value,
 static SHELL_NONNULL(1) fact_truth_t
     traversal_window_origin(const shell_dep_node_t *node,
                             const shell_command_arguments_t *arguments,
-                            size_t first, size_t fields) {
+                            size_t first, size_t fields, bool all_erasures) {
   size_t field = 1u, end = first + fields;
-  fact_truth_t result = fields ? FACT_YES : FACT_UNKNOWN;
-  for (uint32_t token = 1u; token < node->cmd.token_count &&
-                            (field < end || (!fields && field == end));
+  fact_truth_t result = FACT_YES;
+  bool saw_erasure = false;
+  for (uint32_t token = 1u;
+       token < node->cmd.token_count &&
+       (field < end || ((!fields || all_erasures) && field == end));
        ++token) {
     const shell_dep_word_value_t *value =
         shell_command_argument_value(node, arguments, token);
     size_t width = shell_command_certified_field_count(value);
-    if (!fields && field == first && !width && value &&
-        value->pathname_evidence == SHELL_WORD_PATHNAME_ERASED)
-      return FACT_YES;
+    if (!width && field >= first) {
+      bool certified =
+          value && value->pathname_evidence == SHELL_WORD_PATHNAME_ERASED;
+      if (certified) {
+        saw_erasure = true;
+        if (!fields && !all_erasures)
+          return FACT_YES;
+      } else if (all_erasures)
+        result = FACT_UNKNOWN;
+    }
     size_t last = field + width;
-    if (fields && width && last > first) {
+    if (fields && field < end && width && last > first) {
       size_t low = field > first ? field : first;
       size_t high = last < end ? last : end;
       fact_truth_t proof =
@@ -14481,7 +14497,7 @@ static SHELL_NONNULL(1) fact_truth_t
     }
     field = last;
   }
-  return result;
+  return fields || saw_erasure ? result : FACT_UNKNOWN;
 }
 
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
