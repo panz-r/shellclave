@@ -2138,6 +2138,13 @@ typedef enum {
   SG_EFFECT_PATH_OUTSIDE_TREES,
 } sg_effect_path_match_t;
 
+/* Scope of the original pathname open, not which command duplicated it. */
+typedef enum {
+  SG_EFFECT_AUX_OPEN_ANY = 0,
+  SG_EFFECT_AUX_OPEN_AT_COMMAND,
+  SG_EFFECT_AUX_OPEN_ELSEWHERE
+} sg_effect_aux_open_origin_t;
+
 typedef struct {
   sg_effect_kind_t kind;
   union {
@@ -2365,6 +2372,10 @@ typedef struct {
    * of its own open qualifies; an inherited open does not. This says
    * nothing about a new inode, child use or the effects of setup. */
   bool helper_binding_require_local_open;
+  /* sg_effect_aux_open_origin_t for unary AUX_FD_FILE_IS_OPERAND. Match
+   * the file, mode and origin together. A descriptor copy does not make
+   * an inherited open local; ambiguous origin cannot satisfy either grade. */
+  uint8_t auxiliary_operand_open_origin;
   /* For a marked helper setting or helper option key, require the
    * outer wrapper delimiter itself to be an independent source-literal
    * field. The helper's setting controls have their own distinct origin

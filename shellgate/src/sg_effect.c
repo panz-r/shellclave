@@ -3052,6 +3052,10 @@ static bool pathname_helper_window(sg_effect_kind_t kind) {
 /* For a pipe option key, validate the corresponding last-option grammar
  * without requiring the value predicate that the pipe comparison replaces. */
 static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
+  if (c->auxiliary_operand_open_origin &&
+      (c->kind != SG_EFFECT_AUX_FD_FILE_IS_OPERAND ||
+       c->auxiliary_operand_open_origin > SG_EFFECT_AUX_OPEN_ELSEWHERE))
+    return false;
   if (c->helper_setting_require_literal_boundary &&
       (!helper_last_setting_kind(c->kind) || !c->operand_model ||
        !c->operand_model->helper_window_marker.length))
@@ -4166,6 +4170,10 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       r->second.helper_binding_require_local_open ||
       (r->invalidator && (r->invalidator->helper_binding_descriptor_argument ||
                           r->invalidator->helper_binding_require_local_open)))
+    return false;
+  if ((r->first.auxiliary_operand_open_origin && !unary_path) ||
+      r->second.auxiliary_operand_open_origin ||
+      (r->invalidator && r->invalidator->auxiliary_operand_open_origin))
     return false;
   if ((r->first.traversal_root_requires_source_literal && !unary_path) ||
       r->second.traversal_root_requires_source_literal ||
@@ -9359,6 +9367,18 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
                                     whole_launch_output_pair(cmd, fd - 1u));
   }
   fact_truth_t mode = FACT_YES;
+  if (c->auxiliary_operand_open_origin) {
+    unsigned slot = 1u << (fd - SHELL_DEP_LAUNCH_FD_FIRST);
+    bool local =
+        c->auxiliary_operand_open_origin == SG_EFFECT_AUX_OPEN_AT_COMMAND;
+    unsigned match =
+        local ? cmd->launch_file_open_local : cmd->launch_file_open_elsewhere;
+    unsigned mismatch =
+        local ? cmd->launch_file_open_elsewhere : cmd->launch_file_open_local;
+    mode = match & slot ? FACT_YES : mismatch & slot ? FACT_NO : FACT_UNKNOWN;
+    if (mode == FACT_NO)
+      return FACT_NO;
+  }
   uint8_t correlated_modes = 0;
   unsigned lane = 0;
   if (fd && fd < SHELL_DEP_LAUNCH_FD_FIRST && c->required_output_file_modes) {
@@ -12618,22 +12638,15 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t helper_descriptor_matches_path(
     binding.kind = SG_EFFECT_AUX_FD_FILE_IS_OPERAND;
     binding.auxiliary_descriptor = fd;
     binding.auxiliary_open_modes = clause->helper_binding_open_modes;
+    if (clause->helper_binding_require_local_open)
+      binding.auxiliary_operand_open_origin = SG_EFFECT_AUX_OPEN_AT_COMMAND;
   } else {
     binding.kind = fd ? SG_EFFECT_COMMAND_OUTPUT_FILE_IS_OPERAND
                       : SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND;
     binding.output_descriptor = fd;
     binding.required_output_file_modes = clause->helper_binding_output_modes;
   }
-  fact_truth_t file =
-      file_binding_operand_test(graph, cmd, &binding, &wanted, keys);
-  if (!clause->helper_binding_require_local_open || file == FACT_NO)
-    return file;
-  unsigned slot = 1u << (fd - SHELL_DEP_LAUNCH_FD_FIRST);
-  fact_truth_t origin = (cmd->launch_file_open_local & slot) ? FACT_YES
-                        : (cmd->launch_file_open_elsewhere & slot)
-                            ? FACT_NO
-                            : FACT_UNKNOWN;
-  return combine_path_tail_truth(origin, file);
+  return file_binding_operand_test(graph, cmd, &binding, &wanted, keys);
 }
 
 static SHELL_NONNULL(1) fact_truth_t

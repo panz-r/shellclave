@@ -18834,6 +18834,34 @@ static void test_output_file_matches_declared_operand(void) {
   check_with_limits(
       gate, "exec 3>>logs/run && cd ./logs && emit_fixture --output=run",
       &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.auxiliary_operand_open_origin = SG_EFFECT_AUX_OPEN_ELSEWHERE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate, "exec 3>>logs/run && cd ./logs && emit_fixture --output=run",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "emit_fixture --output=logs/run 3>>./logs/run",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate, "exec 3>>logs/run && emit_fixture --output=logs/run 3>>./logs/run",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.auxiliary_operand_open_origin = SG_EFFECT_AUX_OPEN_AT_COMMAND;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "emit_fixture --output=logs/run 4>>logs/run 3>&4",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "exec 3>>logs/run && cd ./logs && emit_fixture --output=run",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  sg_effect_rule_t different_origin[2] = {rule, rule};
+  different_origin[0].first.auxiliary_operand_open_origin =
+      SG_EFFECT_AUX_OPEN_ANY;
+  different_origin[1].id++;
+  CHECK(sg_gate_set_effect_rules(gate, different_origin, 2) == SG_OK);
+  check_with_limits(
+      gate, "exec 3>>logs/run && cd ./logs && emit_fixture --output=run",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, different_origin[1].id);
+  rule.first.auxiliary_operand_open_origin = SG_EFFECT_AUX_OPEN_ELSEWHERE + 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.auxiliary_operand_open_origin = SG_EFFECT_AUX_OPEN_ANY;
   rule.action = SG_EFFECT_DENY_IF;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate, "emit_fixture --output=logs/run 3>>other", &limits,
