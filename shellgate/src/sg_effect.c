@@ -19230,6 +19230,23 @@ typedef struct {
   fact_truth_t validity[2][WORKSPACE_WINNER_CAP];
 } workspace_owner_roots_t;
 
+static SHELL_NONNULL(1, 2) fact_truth_t
+    workspace_path_world_member(const workspace_owner_roots_t *workspace,
+                                const sg_effect_clause_t *selector,
+                                unsigned lane, unsigned world,
+                                document_key_view_t file) {
+  if (world == workspace->count ||
+      workspace->validity[lane][world] != FACT_YES ||
+      file.length == FILE_KEY_UNKNOWN || file.parent)
+    return FACT_UNKNOWN;
+  fact_truth_t member = path_in_environment_root_list(
+      file, &workspace->roots[lane][world], selector->path_tail_strict,
+      selector->maximum_path_tail_depth);
+  if (workspace->outside && member != FACT_UNKNOWN)
+    member = member == FACT_YES ? FACT_NO : FACT_YES;
+  return member;
+}
+
 /* A path has the same lexical key in all environment alternatives on
  * its directory lane. Grade its membership against every possible root
  * value, not just against a flattened union of those values. */
@@ -19240,13 +19257,7 @@ static SHELL_NONNULL(1, 2) fact_truth_t
   unsigned grades = workspace->opaque ? 1u << FACT_UNKNOWN : 0u;
   for (uint8_t j = 0; j < workspace->count; ++j) {
     fact_truth_t member =
-        workspace->validity[lane][j] == FACT_YES
-            ? path_in_environment_root_list(file, &workspace->roots[lane][j],
-                                            selector->path_tail_strict,
-                                            selector->maximum_path_tail_depth)
-            : FACT_UNKNOWN;
-    if (workspace->outside && member != FACT_UNKNOWN)
-      member = member == FACT_YES ? FACT_NO : FACT_YES;
+        workspace_path_world_member(workspace, selector, lane, j, file);
     grades |= 1u << member;
   }
   return resolve_route_grades(grades);
@@ -20337,28 +20348,22 @@ static SHELL_NONNULL(1) sg_effect_clause_t
   return bound;
 }
 
-/* Prepare the same ordered effective values as a unary workspace rule.
- * Do not substitute a later root merely because an earlier winner is opaque. */
-static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8, 10, 11) sg_error_t
-    project_workspace_path_set(
-        const env_flow_context_t *ctx, const shell_dep_node_t *node,
-        const sg_effect_clause_t *selector, env_prefix_index_t *environment,
-        route_keys_t *keys, command_subject_index_t *subjects,
-        operand_storage_t *storage, unsigned *fields, bool intern,
-        temporal_owner_paths_t *projected, uint32_t *visits) {
+/* Keep winner storage beside the caller's root view; root spans borrow it. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
+    prepare_workspace_owner_roots(const env_flow_context_t *ctx,
+                                  const shell_dep_node_t *node,
+                                  const sg_effect_clause_t *selector,
+                                  env_prefix_index_t *environment,
+                                  workspace_tail_winners_t *winners,
+                                  workspace_owner_roots_t *scope,
+                                  uint32_t *visits) {
   const shell_dep_graph_t *graph = ctx->graph;
   uint8_t owner = (uint8_t)(node - graph->nodes);
-  unsigned char argv[EFFECT_ARGV_CAPACITY];
-  path_tail_t tail;
-  sg_error_t error = select_owner_path_set(node, selector, subjects, storage,
-                                           argv, &tail, projected);
-  if (error != SG_OK || projected->subject != FACT_YES || !tail.remaining)
-    return error;
-  workspace_tail_winners_t winners;
-  winners.count = 0;
+  sg_error_t error = SG_OK;
+  winners->count = 0;
   bool opaque = false;
   if (selector->workspace_root_precedence) {
-    collect_workspace_roots_t options = {&winners};
+    collect_workspace_roots_t options = {winners};
     bool absent = false;
     fact_truth_t resolved = effective_env_winners_test(
         ctx, environment, owner, visits, &error, collect_workspace_winner,
@@ -20376,7 +20381,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8, 10, 11) sg_error_t
     char bytes[SG_EFFECT_MAX_OPERAND_TEXT];
     shell_flow_env_alternatives_t values = launch_env_alternatives(
         local, environment->active_inherited[0], owner, bytes);
-    collect_workspace_roots_t options = {&winners};
+    collect_workspace_roots_t options = {winners};
     for (uint8_t j = 0; j < values.count; ++j)
       collect_workspace_winner(
           (sg_effect_operand_bytes_t){values.literals[j].data,
@@ -20384,8 +20389,8 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8, 10, 11) sg_error_t
           &options);
     opaque = values.opaque_value || values.may_be_absent;
   }
-  workspace_owner_roots_t scope = {
-      .count = winners.count,
+  *scope = (workspace_owner_roots_t){
+      .count = winners->count,
       .opaque = opaque,
       .outside =
           selector->kind == SG_EFFECT_COMMAND_FILE_TAIL_OUTSIDE_ENV_PATH_LIST ||
@@ -20393,22 +20398,47 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8, 10, 11) sg_error_t
               SG_EFFECT_COMMAND_HELPER_FILE_TAIL_OUTSIDE_ENV_PATH_LIST};
   const shell_dep_cmd_t *cmd = &node->cmd;
   unsigned lanes = 1u + !!cmd->cwd_alternate;
-  unsigned root_work = lanes * winners.count;
+  unsigned root_work = lanes * winners->count;
   if (root_work > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
   *visits += root_work;
-  for (unsigned lane = 0; lane < lanes && winners.count; ++lane) {
+  for (unsigned lane = 0; lane < lanes && winners->count; ++lane) {
     sg_effect_operand_bytes_t cwd =
         cmd->cwd_alternate ? workspace_lane_cwd(graph, selector,
                                                 lane ? cmd->cwd_alternate - 1u
                                                      : cmd->cwd_offset)
                            : canonical_command_cwd(graph, cmd);
-    for (uint8_t j = 0; j < winners.count; ++j) {
-      scope.validity[lane][j] = project_environment_root_list(
-          winners.values[j], cwd, selector->relative_environment_root,
-          workspace_tail_root_list(selector->kind), &scope.roots[lane][j]);
+    for (uint8_t j = 0; j < winners->count; ++j) {
+      scope->validity[lane][j] = project_environment_root_list(
+          winners->values[j], cwd, selector->relative_environment_root,
+          workspace_tail_root_list(selector->kind), &scope->roots[lane][j]);
     }
   }
+  return SG_OK;
+}
+
+/* Prepare the same ordered effective values as a unary workspace rule.
+ * Do not substitute a later root merely because an earlier winner is opaque. */
+static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8, 10, 11) sg_error_t
+    project_workspace_path_set(
+        const env_flow_context_t *ctx, const shell_dep_node_t *node,
+        const sg_effect_clause_t *selector, env_prefix_index_t *environment,
+        route_keys_t *keys, command_subject_index_t *subjects,
+        operand_storage_t *storage, unsigned *fields, bool intern,
+        temporal_owner_paths_t *projected, uint32_t *visits) {
+  const shell_dep_graph_t *graph = ctx->graph;
+  unsigned char argv[EFFECT_ARGV_CAPACITY];
+  path_tail_t tail;
+  sg_error_t error = select_owner_path_set(node, selector, subjects, storage,
+                                           argv, &tail, projected);
+  if (error != SG_OK || projected->subject != FACT_YES || !tail.remaining)
+    return error;
+  workspace_tail_winners_t winners;
+  workspace_owner_roots_t scope;
+  error = prepare_workspace_owner_roots(ctx, node, selector, environment,
+                                        &winners, &scope, visits);
+  if (error != SG_OK)
+    return error;
   return reduce_owner_path_set(graph, node, selector, keys, tail, fields,
                                intern, projected, visits, &scope);
 }
