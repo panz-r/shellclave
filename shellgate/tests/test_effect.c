@@ -35479,6 +35479,50 @@ static void test_declared_helper_directory_scope(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   rule.first.helper_directory_argument = 0;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+
+  rule.action = SG_EFFECT_REQUIRE;
+  rule.first.kind = SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_ENV_PATH_LIST;
+  rule.first.helper_directory_argument = 2;
+  rule.first.scope_path_at_command_cwd = false;
+  rule.first.relative_environment_root = true;
+  rule.first.path = NULL;
+  rule.first.path_length = 0;
+  rule.first.environment_name = "FIXTURE_ROOT";
+  rule.first.environment_name_length = sizeof "FIXTURE_ROOT" - 1u;
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate,
+      "cd /away || cd /project || exit 1; FIXTURE_ROOT=jobs:stage "
+      "sandbox_fixture --directory jobs/a -- inspect_fixture run",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "cd /away || cd /project || exit 1; FIXTURE_ROOT=jobs "
+      "sandbox_fixture --directory /project/jobs/a -- inspect_fixture run",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "FIXTURE_ROOT=jobs sandbox_fixture --directory jobs/a/b -- "
+                    "inspect_fixture run",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.workspace_root_precedence = true;
+  rule.first.environment_name = NULL;
+  rule.first.environment_name_length = 0;
+  rule.first.environment_precedence = "FIXTURE_ROOT:FALLBACK_ROOT";
+  rule.first.environment_precedence_length =
+      sizeof "FIXTURE_ROOT:FALLBACK_ROOT" - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "FIXTURE_ROOT=jobs FALLBACK_ROOT=away "
+                    "sandbox_fixture --directory jobs/a -- inspect_fixture run",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "FIXTURE_ROOT=away FALLBACK_ROOT=jobs "
+                    "sandbox_fixture --directory jobs/a -- inspect_fixture run",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.path_footer_fields = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(helper);
   st_policy_free(wrapper);

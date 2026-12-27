@@ -1697,6 +1697,11 @@ typedef enum {
    * May check a strict descendant and/or maximum lexical depth.
    * This checks the declared request, not the helper's runtime CWD. */
   SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE,
+  /* Like the preceding directory selector, but roots come from the
+   * wrapper's effective environment path list or precedence profile.
+   * Relative roots (when enabled) and relative declared child directories
+   * are anchored to the same wrapper CWD alternative. */
+  SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_ENV_PATH_LIST,
 } sg_effect_kind_t;
 
 typedef struct {

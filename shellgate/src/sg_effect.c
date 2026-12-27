@@ -107,8 +107,13 @@ static bool helper_workspace_executable_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IS_ENV_PATH;
 }
 
+static bool helper_workspace_directory_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_ENV_PATH_LIST;
+}
+
 static bool helper_workspace_selector_kind(sg_effect_kind_t kind) {
-  return helper_workspace_tail_kind(kind) ||
+  return helper_workspace_directory_kind(kind) ||
+         helper_workspace_tail_kind(kind) ||
          helper_workspace_executable_kind(kind);
 }
 
@@ -408,9 +413,14 @@ static bool helper_typed_value_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_HELPER_DESTINATION_IS;
 }
 
-static bool helper_proof_only_kind(sg_effect_kind_t kind) {
+static bool helper_directory_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE ||
-         helper_file_tree_kind(kind) || helper_protected_origin_kind(kind) ||
+         helper_workspace_directory_kind(kind);
+}
+
+static bool helper_proof_only_kind(sg_effect_kind_t kind) {
+  return helper_directory_kind(kind) || helper_file_tree_kind(kind) ||
+         helper_protected_origin_kind(kind) ||
          helper_literal_origin_kind(kind) || helper_glob_kind(kind) ||
          helper_typed_value_kind(kind) ||
          kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_DESCRIPTOR_ROUTES ||
@@ -432,8 +442,8 @@ static bool command_byte_key_kind(sg_effect_kind_t kind) {
 }
 
 static bool helper_argument_kind(sg_effect_kind_t kind) {
-  return kind == SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE ||
-         helper_path_kind(kind) || helper_origin_kind(kind) ||
+  return helper_directory_kind(kind) || helper_path_kind(kind) ||
+         helper_origin_kind(kind) ||
          kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_DESCRIPTOR_ROUTES ||
          kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_FILE_IN_TREE ||
          kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_LACKS_FILE_IN_TREE ||
@@ -2376,7 +2386,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     sg_effect_operand_bytes_t marker = model->helper_window_marker;
     bool origin = helper_origin_kind(c->kind);
     bool executable = helper_executable_kind(c->kind);
-    bool directory = c->kind == SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE;
+    bool directory = helper_directory_kind(c->kind);
     bool wrapper_routes =
         c->kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_DESCRIPTOR_ROUTES;
     bool wrapper_aux =
@@ -2828,7 +2838,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
 
 static bool valid_clause(const sg_effect_clause_t *c) {
   if ((c->helper_directory_relative_to_wrapper ||
-       c->kind == SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE) &&
+       helper_directory_kind(c->kind)) &&
       !c->helper_directory_argument)
     return false;
   if (c->helper_directory_argument &&
@@ -2866,6 +2876,7 @@ static bool valid_clause(const sg_effect_clause_t *c) {
        !scoped_path_tail_kind(c->kind) &&
        c->kind != SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE &&
        !(env_workspace_tail_kind(c->kind) &&
+         !helper_workspace_directory_kind(c->kind) &&
          !helper_workspace_executable_kind(c->kind)) &&
        !helper_file_tail_kind(c->kind) &&
        c->kind != SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT &&
@@ -2969,7 +2980,7 @@ static bool valid_clause(const sg_effect_clause_t *c) {
         !helper_file_tail_kind(c->kind) &&
         !single_declared_tree_kind(c->kind) &&
         !env_workspace_membership_kind(c->kind) &&
-        c->kind != SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE &&
+        !helper_directory_kind(c->kind) &&
         c->kind != SG_EFFECT_COMMAND_DESCRIPTOR_FILE_IN_OPERAND_TREE &&
         !((helper_root_target_kind(c->kind) ||
            executable_tree_depth_kind(c->kind)) &&
@@ -11715,14 +11726,15 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
   return first;
 }
 
-/* Read the directory only before the independently admitted helper
- * head. The identical wrapper environment and fixed-tree consumers use
- * this projection, not a second scan of raw shell words. */
+/* Read the directory only before the independently admitted helper head.
+ * The environment and fixed-tree consumers share this projection. An
+ * optional record view borrows the same framed argv on success. */
 static SHELL_NONNULL(1, 2, 3) sg_effect_operand_bytes_t
     helper_declared_directory_operand(const sg_effect_clause_t *clause,
                                       const unsigned char *argv,
                                       const shell_netstring_view_t *head,
-                                      size_t head_index) {
+                                      size_t head_index,
+                                      shell_netstring_view_t *projection) {
   size_t position = clause->helper_directory_argument;
   shell_netstring_view_t field;
   if (!position || position >= head_index ||
@@ -11732,11 +11744,13 @@ static SHELL_NONNULL(1, 2, 3) sg_effect_operand_bytes_t
     return (sg_effect_operand_bytes_t){0};
   const char *path = (const char *)field.payload;
   size_t length = field.payload_length;
-  return valid_path_components(path, length, true) ||
-                 (clause->helper_directory_relative_to_wrapper &&
-                  valid_relative_setup_path(path, length))
-             ? (sg_effect_operand_bytes_t){path, length}
-             : (sg_effect_operand_bytes_t){0};
+  if (!valid_path_components(path, length, true) &&
+      !(clause->helper_directory_relative_to_wrapper &&
+        valid_relative_setup_path(path, length)))
+    return (sg_effect_operand_bytes_t){0};
+  if (projection)
+    *projection = field;
+  return (sg_effect_operand_bytes_t){path, length};
 }
 
 /* A helper command policy must admit the exact logical suffix before any
@@ -11855,7 +11869,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t
                              error, prove_nonliteral, selected.source_field);
   }
   sg_effect_operand_bytes_t directory =
-      helper_declared_directory_operand(clause, argv, head, head_index);
+      helper_declared_directory_operand(clause, argv, head, head_index, NULL);
   if (!directory.data &&
       (clause->helper_directory_argument ||
        clause->kind == SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE))
@@ -12370,8 +12384,8 @@ static SHELL_NONNULL(1,
             (a->minimum_fields == b->minimum_fields &&
              a->maximum_fields == b->maximum_fields &&
              a->count_only_pathname_matches == b->count_only_pathname_matches));
-  if (a->kind == SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE ||
-      helper_path_kind(a->kind) || helper_executable_kind(a->kind))
+  if (helper_directory_kind(a->kind) || helper_path_kind(a->kind) ||
+      helper_executable_kind(a->kind))
     return a->peer_policy == b->peer_policy &&
            a->scope_path_at_command_cwd == b->scope_path_at_command_cwd &&
            scope_path_match(a) == scope_path_match(b) &&
@@ -14353,7 +14367,8 @@ workspace_tail_relation(sg_effect_kind_t kind) {
 }
 
 static bool workspace_tail_root_list(sg_effect_kind_t kind) {
-  return helper_workspace_tail_kind(kind) ||
+  return helper_workspace_directory_kind(kind) ||
+         helper_workspace_tail_kind(kind) ||
          kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_ENV_PATH_LIST ||
          kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST ||
          kind == SG_EFFECT_COMMAND_FILE_TAIL_OUTSIDE_ENV_PATH_LIST;
@@ -18891,10 +18906,18 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
         match_effect_argv(selector->peer_policy, head.record, length, error);
     if (peer != FACT_YES)
       return helper_paths && peer == FACT_NO ? FACT_NO : FACT_UNKNOWN;
-    sg_effect_operand_bytes_t directory =
-        helper_declared_directory_operand(selector, argv, &head, index);
-    if (selector->helper_directory_argument && !directory.data)
+    shell_netstring_view_t directory_field;
+    sg_effect_operand_bytes_t directory = helper_declared_directory_operand(
+        selector, argv, &head, index, &directory_field);
+    if (!directory.data && (selector->helper_directory_argument ||
+                            helper_workspace_directory_kind(selector->kind)))
       return FACT_UNKNOWN;
+    if (helper_workspace_directory_kind(selector->kind)) {
+      /* Grade the directory as the whole requested path, not as the
+       * prefix of an operand in the independently admitted suffix. */
+      path_tail_init(tail, &directory_field, directory_field.record_length);
+      return FACT_YES;
+    }
     if (helper_workspace_executable_kind(selector->kind)) {
       /* Only argv[0] is the request. The rest of the admitted suffix
        * constrains the helper grammar but supplies no competing path. */
