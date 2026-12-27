@@ -42330,6 +42330,80 @@ static void test_declared_file_tail_depth_under_effective_workspace(void) {
   st_policy_free(owner);
 }
 
+static void test_helper_executable_source_provenance(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("wrap_cli -- * task");
+  add_command_pattern(owner, "wrap_cli --tag * -- * task");
+  st_policy_t *helper = command_policy("/native/cc task");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("wrap_cli"),
+      .argument = 1u,
+      .helper_window_marker = OPERAND_TEXT("--"),
+      .window_value_options = OPERAND_TEXT("5:--tag,"),
+  };
+  sg_effect_rule_t rule = {
+      .id = 62810,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE,
+                .owner_policy = owner,
+                .peer_policy = helper,
+                .operand_model = &model,
+                .path = "/native",
+                .path_length = sizeof "/native" - 1u},
+  };
+  glob_fields_fixture_t fields = {
+      .fields = "10:/native/cc,",
+      .spelling = "\"$TOOL\"",
+  };
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_fixture_glob, &fields) ==
+        SG_OK);
+  size_t bytes = sg_gate_evaluate_size_hint(128);
+  char *buffer = malloc(bytes);
+  CHECK(buffer);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, "wrap_cli -- \"$TOOL\" task", buffer, bytes,
+                      SG_EFFECT_NO_MATCH, 0);
+  rule.first.helper_executable_require_source_literal = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, "wrap_cli -- \"/native/cc\" task", buffer, bytes,
+                      SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate, "wrap_cli --tag -- -- \"$TOOL\" task", buffer,
+                      bytes, SG_EFFECT_MATCH, rule.id);
+  check_source_fields(gate, "wrap_cli --tag \"$TOOL\" -- /native/cc task",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+
+  sg_effect_rule_t parallel[] = {rule, rule};
+  parallel[0].id++;
+  parallel[0].outcome = SG_VERDICT_DENY_ESCALATE;
+  parallel[0].first.helper_executable_require_source_literal = false;
+  CHECK(sg_gate_set_effect_rules(gate, parallel, 2) == SG_OK);
+  check_source_fields(gate, "wrap_cli -- \"$TOOL\" task", buffer, bytes,
+                      SG_EFFECT_MATCH, rule.id);
+
+  rule.first.kind = SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IS_ENV_PATH;
+  rule.first.environment_name = "TOOLS";
+  rule.first.environment_name_length = sizeof "TOOLS" - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, "TOOLS=/native/cc wrap_cli -- /native/cc task",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate, "TOOLS=/native/cc wrap_cli -- \"$TOOL\" task",
+                      buffer, bytes, SG_EFFECT_MATCH, rule.id);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  fields.unresolved = true;
+  check_source_fields(gate, "TOOLS=/native/cc wrap_cli -- \"$TOOL\" task",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  free(buffer);
+  sg_gate_free(gate);
+  st_policy_free(helper);
+  st_policy_free(owner);
+}
+
 static void test_helper_executable_under_effective_toolchain(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -48943,6 +49017,7 @@ int main(void) {
   test_executable_request_under_effective_root();
   test_launch_files_under_effective_workspace();
   test_helper_executable_under_effective_toolchain();
+  test_helper_executable_source_provenance();
   test_helper_file_tail_under_effective_workspace();
   test_declared_file_tail_under_effective_workspace();
   test_declared_file_tail_depth_under_effective_workspace();

@@ -2238,6 +2238,11 @@ typedef struct {
    * environment roots and redirections retain the wrapper's own anchors.
    * This neither changes the process directory nor proves on-disk identity. */
   bool helper_directory_relative_to_wrapper;
+  /* On helper executable request selectors, require that the independently
+   * admitted helper head come from a static source word. Exact expanded
+   * bytes alone do not prove executable provenance, even if they name the
+   * same allowed lexical path. This does not certify runtime lookup. */
+  bool helper_executable_require_source_literal;
   /* On modeled COMMAND_*_SOFT_LIMIT kinds select the inherited hard cap
    * instead. Same resource and interval units, but a soft limit within
    * the requested interval does not establish a matching hard cap.

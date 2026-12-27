@@ -2912,6 +2912,9 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
 }
 
 static bool valid_clause(const sg_effect_clause_t *c) {
+  if (c->helper_executable_require_source_literal &&
+      !helper_executable_kind(c->kind))
+    return false;
   if ((c->helper_directory_relative_to_wrapper ||
        helper_directory_kind(c->kind)) &&
       !c->helper_directory_argument)
@@ -10747,7 +10750,7 @@ typedef struct {
   shell_netstring_iter_t remainder;
   size_t remaining;
   sg_effect_operand_bytes_t prefix, declared_root, directory;
-  bool absolute_only;
+  bool absolute_only, disproved_head_origin;
 } path_tail_t;
 
 /* The first record was already decoded during selection. The remaining
@@ -11000,17 +11003,21 @@ static size_t declared_path_tail_count(size_t width, size_t start,
 /* Locate the exact occurrence without copying its payload or decoding
  * another frame. Under full argv admission, a word with no resolved value
  * contributes its one certified static field. */
-static SHELL_NONNULL(1) bool literal_pathname_delimiter(
-    const shell_dep_node_t *node, const shell_command_arguments_t *arguments,
-    size_t position) {
+static SHELL_NONNULL(1) fact_truth_t
+    source_literal_argv_field(const shell_dep_node_t *node,
+                              const shell_command_arguments_t *arguments,
+                              size_t position) {
   sg_effect_operand_model_t location = {.argument = (uint32_t)position};
   operand_selection_t selected = {0};
   char unused;
   select_certified_operand(node, &location, arguments, &unused, 0, &selected,
                            (sg_effect_operand_bytes_t){0}, true, 0);
-  return selected.source_token &&
-         admitted_static_source_word(shell_command_argument_value(
-             node, arguments, selected.source_token));
+  if (!selected.source_token)
+    return FACT_UNKNOWN;
+  return admitted_static_source_word(shell_command_argument_value(
+             node, arguments, selected.source_token))
+             ? FACT_YES
+             : FACT_NO;
 }
 
 /* Locate the boundary in the already admitted exact frame before any
@@ -11038,7 +11045,8 @@ static SHELL_NONNULL(1, 2, 6, 7) bool pathname_window_count(
     size_t offset =
         helper ? clause->operand_model->helper_data_window_offset : 0u;
     if (index <= offset ||
-        !literal_pathname_delimiter(node, arguments, index - offset - 1u))
+        source_literal_argv_field(node, arguments, index - offset - 1u) !=
+            FACT_YES)
       return false;
   }
   shell_netstring_iter_t iter;
@@ -11048,7 +11056,7 @@ static SHELL_NONNULL(1, 2, 6, 7) bool pathname_window_count(
   while (shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK) {
     if (same_operand_word(field.payload, field.payload_length, end)) {
       if (literal &&
-          !literal_pathname_delimiter(node, arguments, index + count))
+          source_literal_argv_field(node, arguments, index + count) != FACT_YES)
         return false;
       *fields = count;
       return true;
@@ -12114,6 +12122,12 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t
     return helper_directory_covered(subjects->graph, &node->cmd, clause,
                                     directory);
   if (helper_executable_kind(clause->kind)) {
+    if (clause->helper_executable_require_source_literal) {
+      fact_truth_t origin =
+          source_literal_argv_field(node, subjects->arguments, head_index);
+      if (origin != FACT_YES)
+        return origin;
+    }
     const char *path = (const char *)head->payload;
     size_t length = head->payload_length;
     bool relative = directory.data ||
@@ -12632,6 +12646,8 @@ static SHELL_NONNULL(1,
            a->maximum_path_tail_depth == b->maximum_path_tail_depth &&
            a->helper_path_argument == b->helper_path_argument &&
            a->helper_directory_argument == b->helper_directory_argument &&
+           a->helper_executable_require_source_literal ==
+               b->helper_executable_require_source_literal &&
            a->helper_directory_relative_to_wrapper ==
                b->helper_directory_relative_to_wrapper &&
            (!helper_path_pair_kind(a->kind) ||
@@ -14849,6 +14865,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 7) fact_truth_t
                                           argv, &tail, error, NULL);
   if (*error != SG_OK || subject != FACT_YES)
     return subject;
+  if (tail.disproved_head_origin)
+    return FACT_YES;
   /* The admitted grammar supplies no pathname and no default target.
    * Neither missing nor opaque environment roots matter in this case. */
   if (!tail.remaining)
@@ -19160,6 +19178,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
        * constrains the helper grammar but supplies no competing path. */
       path_tail_init(tail, &head, head.record_length);
       tail->directory = directory;
+      if (selector->helper_executable_require_source_literal) {
+        fact_truth_t origin =
+            source_literal_argv_field(node, subjects->arguments, index);
+        if (origin == FACT_UNKNOWN)
+          return FACT_UNKNOWN;
+        tail->disproved_head_origin = origin == FACT_NO;
+      }
       return FACT_YES;
     }
     sg_effect_operand_bytes_t root = {0};
