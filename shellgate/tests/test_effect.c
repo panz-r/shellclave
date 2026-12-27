@@ -32309,8 +32309,10 @@ static void test_background_captured_access_for_independent_roles(void) {
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *commands = command_policy("write_fixture");
+  add_command_pattern(commands, "write_fixture *");
   add_command_pattern(commands, "read_fixture");
   add_command_pattern(commands, "inspect_fixture");
+  add_command_pattern(commands, "finish_jobs_fixture");
   add_command_pattern(commands, "cd *");
   add_command_pattern(commands, "exit 1");
   st_policy_t *writer = command_policy("write_fixture");
@@ -32363,12 +32365,56 @@ static void test_background_captured_access_for_independent_roles(void) {
                     "if probe; then { read_fixture & } <outer; "
                     "else write_fixture >a & read_fixture <a & fi",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  st_policy_t *completion = command_policy("finish_jobs_fixture");
+  rule.background_completion_policy = completion;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "write_fixture >work/a & if finish_jobs_fixture; "
+                    "then read_fixture <./work/a & fi",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "write_fixture >work/a & finish_jobs_fixture; "
+                    "read_fixture <./work/a &",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "write_fixture >work/a & if finish_jobs_fixture; "
+                    "then read_fixture <$unknown & fi",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "write_fixture >work/a & if finish_jobs_fixture; "
+                    "then write_fixture >>work/a & read_fixture <work/a & fi",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  const sg_effect_operand_model_t declared = {
+      .shape_policy = writer,
+      .command = OPERAND_TEXT("write_fixture"),
+      .argument = 1u,
+  };
+  sg_effect_rule_t mixed = rule;
+  st_policy_t *declared_writer = command_policy("write_fixture *");
+  sg_effect_operand_model_t shape = declared;
+  shape.shape_policy = declared_writer;
+  mixed.first.kind = SG_EFFECT_COMMAND_FILE_OPERAND;
+  mixed.first.owner_policy = declared_writer;
+  mixed.first.operand_model = &shape;
+  mixed.action = SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_READS;
+  CHECK(sg_gate_set_effect_rules(gate, &mixed, 1) == SG_OK);
+  check_with_limits(gate,
+                    "write_fixture work/a & if finish_jobs_fixture; "
+                    "then read_fixture <work/a & fi",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "write_fixture work/a & finish_jobs_fixture; "
+                    "read_fixture <work/a &",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.background_completion_policy = NULL;
   rule.background_use_parent_routes = false;
   rule.second.kind = SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE;
   rule.second.path = "/project/private";
   rule.second.path_length = sizeof("/project/private") - 1u;
   rule.second.file_path_match = SG_EFFECT_PATH_IN_TREE;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  st_policy_free(declared_writer);
+  st_policy_free(completion);
   check_with_limits(gate, "write_fixture >work/a & read_fixture <work/a &",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate,

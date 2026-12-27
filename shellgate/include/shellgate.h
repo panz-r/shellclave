@@ -3494,8 +3494,9 @@ typedef struct {
    * graphs keep represented-scope comparisons.
    * Neither conclusion establishes runtime job lifetime. */
   bool background_use_parent_routes;
-  /* Optional borrowed parent-scope completion policy for declared
-   * background access rules using parent routes. The policy author asserts
+  /* Optional borrowed parent-scope completion policy for two-role
+   * declared or captured background access rules using parent routes.
+   * The policy author asserts
    * that a successful selected synchronous invocation completes all
    * preceding selected background accesses in that parent. Only proved
    * raw-success continuation edges separate cohorts; failed, skipped,

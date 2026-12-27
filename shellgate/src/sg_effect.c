@@ -4344,7 +4344,10 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
     return false;
   if (r->background_completion_policy &&
       (!r->background_use_parent_routes ||
-       r->action != SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS))
+       (r->action != SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS &&
+        r->action != SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_ACCESS &&
+        r->action != SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_WRITES &&
+        r->action != SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_READS)))
     return false;
   if (r->command_budget_phase != SG_EFFECT_COMMAND_BUDGET_INVOCATION) {
     sg_effect_kind_t path_kind =
