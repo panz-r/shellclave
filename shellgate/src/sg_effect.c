@@ -362,7 +362,8 @@ static bool declared_setting_kind(sg_effect_kind_t kind) {
 }
 
 static bool option_key_kind(sg_effect_kind_t kind) {
-  return kind == SG_EFFECT_COMMAND_OPTION_KEY;
+  return kind == SG_EFFECT_COMMAND_OPTION_KEY ||
+         kind == SG_EFFECT_COMMAND_HELPER_OPTION_KEY;
 }
 
 static bool mixed_named_option_kind(sg_effect_kind_t kind) {
@@ -390,7 +391,8 @@ static bool setting_env_fallback_kind(sg_effect_kind_t kind) {
 static bool helper_last_setting_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_HELPER_LAST_MARKER_IS ||
          kind == SG_EFFECT_COMMAND_HELPER_LAST_OPTION_IN_SET ||
-         kind == SG_EFFECT_COMMAND_HELPER_LAST_OPTION_DECIMAL_RANGE;
+         kind == SG_EFFECT_COMMAND_HELPER_LAST_OPTION_DECIMAL_RANGE ||
+         kind == SG_EFFECT_COMMAND_HELPER_OPTION_KEY;
 }
 
 static SHELL_NONNULL(1) bool layered_setting_rule(
@@ -2717,12 +2719,13 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
                                       inner.setting_fallback_markers) &&
           valid_setting_opaque_value_options(&setting) &&
           valid_setting_layer_resets(&setting) &&
-          (last_decimal ? c->minimum_decimal <= c->maximum_decimal
-                        : valid_setting_set_with_empty(
-                              (sg_effect_operand_bytes_t){
-                                  c->setting_value, c->setting_value_length},
-                              model->setting_empty_is_value &&
-                                  !model->setting_allowed_prefixes));
+          (option_key ||
+           (last_decimal ? c->minimum_decimal <= c->maximum_decimal
+                         : valid_setting_set_with_empty(
+                               (sg_effect_operand_bytes_t){
+                                   c->setting_value, c->setting_value_length},
+                               model->setting_empty_is_value &&
+                                   !model->setting_allowed_prefixes)));
     }
     if (helper_path_pair_kind(c->kind)) {
       if (!c->helper_second_path_argument ||
@@ -3468,7 +3471,9 @@ static bool valid_clause(const sg_effect_clause_t *c) {
       c->operand_model->lexical_absolute_route_key)
     return false;
   sg_effect_clause_t grammar = *c;
-  grammar.kind = option_key_direct_grammar(c->operand_model);
+  grammar.kind = c->kind == SG_EFFECT_COMMAND_OPTION_KEY
+                     ? option_key_direct_grammar(c->operand_model)
+                     : SG_EFFECT_COMMAND_HELPER_LAST_OPTION_IN_SET;
   return valid_clause_layout(&grammar, true);
 }
 
@@ -23302,7 +23307,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
 }
 
 /* pipe_owner_scope already checked the endpoint's command policy.
- * The command must also match the declared shape. */
+ * Its independently declared shape and (for wrappers) helper still
+ * have to qualify before an option value can supply a key. */
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
     selected_option_key(const shell_dep_node_t *node,
                         const sg_effect_clause_t *clause,
@@ -23320,7 +23326,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
     return FACT_UNKNOWN;
   setting_origin_view_t origin = {node, subjects->arguments, 0};
   return setting_satisfies(
-      framed_setting_evidence(clause, argv, &cursor, origin, key));
+      helper_last_setting_kind(clause->kind)
+          ? framed_helper_setting(clause, argv, &cursor, error, origin, key)
+          : framed_setting_evidence(clause, argv, &cursor, origin, key));
 }
 
 static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t

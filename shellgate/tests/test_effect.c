@@ -6283,8 +6283,12 @@ static void test_pipe_effective_option_keys(void) {
   st_policy_t *consume = command_policy("ingest_fixture *");
   add_command_pattern(consume, "ingest_fixture * *");
   add_command_pattern(consume, "ingest_fixture * * *");
+  st_policy_t *wrapper = command_policy("launch_fixture -- * *");
+  add_command_pattern(wrapper, "launch_fixture -- * * *");
+  add_command_pattern(wrapper, "launch_fixture -- * * * *");
   CHECK(sg_gate_add_policy_borrowed(gate, produce, SG_VERDICT_ALLOW) == SG_OK);
   CHECK(sg_gate_add_policy_borrowed(gate, consume, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
   sg_effect_operand_model_t producer = {
       .shape_policy = produce,
       .command = OPERAND_TEXT("render_fixture"),
@@ -6304,6 +6308,16 @@ static void test_pipe_effective_option_keys(void) {
       .argument = 1u,
       .setting_option = OPERAND_TEXT("-C"),
       .window_short_option_clusters = true,
+  };
+  const sg_effect_operand_model_t helper = {
+      .shape_policy = wrapper,
+      .command = OPERAND_TEXT("launch_fixture"),
+      .argument = 1u,
+      .helper_window_marker = OPERAND_TEXT("--"),
+      .helper_value_prefix = OPERAND_TEXT("--layout"),
+      .helper_second_path_prefix = OPERAND_TEXT("-L"),
+      .helper_data_stop_at_double_dash = true,
+      .helper_data_short_option_clusters = true,
   };
   sg_effect_rule_t rule = {
       .id = 62873,
@@ -6349,7 +6363,45 @@ static void test_pipe_effective_option_keys(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "render_fixture --stdout | ingest_fixture -Cpacked",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.pipe_environment_pairs = (sg_effect_operand_bytes_t){0};
+
+  rule.first = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_HELPER_OPTION_KEY,
+      .owner_policy = wrapper,
+      .peer_policy = produce,
+      .operand_model = &helper,
+      .pipe_producer_descriptor = 2,
+  };
+  rule.second.pipe_receiver_descriptor = 3;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "launch_fixture -- render_fixture --layout=packed -Lcompact "
+        "2>&1 >out | ingest_fixture -Ccompact 3<&0 <input",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "launch_fixture -- render_fixture --layout=packed 2>&1 >out | "
+        "ingest_fixture -Ccompact 3<&0 <input",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "launch_fixture -- other_fixture --layout=packed 2>&1 >out | "
+        "ingest_fixture -Ccompact 3<&0 <input",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_DENY_IF_PIPE_KEYS_INCOMPATIBLE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "launch_fixture -- other_fixture --layout=packed 2>&1 >out | "
+        "ingest_fixture -Ccompact 3<&0 <input",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.setting_value = "7:compact,";
+  rule.first.setting_value_length = sizeof "7:compact," - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.setting_value = NULL;
+  rule.first.setting_value_length = 0;
+  rule.action = SG_EFFECT_REQUIRE;
+  rule.second = (sg_effect_clause_t){0};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
+  st_policy_free(wrapper);
   st_policy_free(consume);
   st_policy_free(produce);
 }
