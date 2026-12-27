@@ -2822,9 +2822,9 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
 static bool valid_clause(const sg_effect_clause_t *c) {
   if (c->helper_directory_relative_to_wrapper &&
       (!c->helper_directory_argument ||
-       (!helper_file_tail_kind(c->kind) &&
-        c->kind != SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE &&
-        !helper_path_pair_kind(c->kind))))
+       (!helper_file_tree_kind(c->kind) && !helper_path_pair_kind(c->kind) &&
+        !helper_executable_kind(c->kind) &&
+        !helper_workspace_executable_kind(c->kind))))
     return false;
   if (c->helper_directory_argument &&
       ((!helper_file_tail_kind(c->kind) &&
@@ -14303,8 +14303,10 @@ static SHELL_NONNULL(1, 2, 4) fact_truth_t
                                             directory, combined);
     if (!width)
       return FACT_UNKNOWN;
-    anchored =
-        operand_file_document_at(combined, (uint32_t)width, 0, false, false);
+    bool relative = directory.data[0] != '/';
+    anchored = operand_file_document_at(
+        combined, (uint32_t)width, doc->cwd_offset, relative && doc->cwd_known,
+        relative && doc->cwd_absolute);
     request = &anchored;
   }
   if (executable)
@@ -14418,7 +14420,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 8, 9) fact_truth_t
   bool relative = clause->relative_environment_root;
   bool lists = workspace_tail_root_list(clause->kind);
   fact_truth_t first = FACT_UNKNOWN;
-  bool alternate = cmd->cwd_alternate && (relative || !tail->directory.data);
+  bool alternate = cmd->cwd_alternate && (relative || !tail->directory.data ||
+                                          tail->directory.data[0] != '/');
   for (unsigned lane = 0; lane < 1u + alternate; lane++) {
     uint32_t offset = cmd->cwd_alternate
                           ? lane ? cmd->cwd_alternate - 1u : cmd->cwd_offset

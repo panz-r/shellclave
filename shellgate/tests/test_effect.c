@@ -35138,6 +35138,18 @@ static void test_helper_requests_under_declared_directory(void) {
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate, "launch_fixture --root /jobs -- edit_fixture -- data footer",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.helper_directory_relative_to_wrapper = true;
+  rule.first.path = "/project/jobs/edit_fixture";
+  rule.first.path_length = sizeof "/project/jobs/edit_fixture" - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "launch_fixture --root jobs -- ./edit_fixture -- data footer",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "launch_fixture --root jobs -- edit_fixture -- data footer",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "cd /project || cd /away || exit 1; "
+        "launch_fixture --root jobs -- ./edit_fixture -- data footer",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   CHECK(sg_gate_set_cwd(gate, "/project") == SG_OK);
   shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
   limits.capture_launch_env = true;
@@ -35160,6 +35172,20 @@ static void test_helper_requests_under_declared_directory(void) {
                     "-- edit_fixture -- data footer",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
 
+  check_with_limits(
+      gate,
+      "cd /project || cd /away || exit 1; "
+      "TOOLS=/project/jobs/edit_fixture "
+      "launch_fixture --root jobs -- ./edit_fixture -- data footer",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.relative_environment_root = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate,
+      "cd /project || cd /away || exit 1; "
+      "TOOLS=jobs/edit_fixture "
+      "launch_fixture --root jobs -- ./edit_fixture -- data footer",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
   rule.first.kind = SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_ENV_PATH_LIST;
   rule.first.peer_policy = helper;
   rule.first.helper_path_argument = 1;
@@ -35175,6 +35201,17 @@ static void test_helper_requests_under_declared_directory(void) {
                     "TOOLS=jobs launch_fixture --root /jobs "
                     "-- edit_fixture -- ./data footer",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate,
+      "cd /project || cd /away || exit 1; TOOLS=jobs "
+      "launch_fixture --root jobs -- edit_fixture -- ./data footer",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "cd /project || cd /away || exit 1; TOOLS=/project/jobs "
+      "launch_fixture --root jobs -- edit_fixture -- ./data footer",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.helper_directory_relative_to_wrapper = false;
   rule.first.kind = SG_EFFECT_COMMAND_HELPER_TARGET_BELOW_ROOT;
   rule.first.environment_name = NULL;
   rule.first.environment_name_length = 0;
