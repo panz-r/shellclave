@@ -2658,11 +2658,10 @@ typedef struct {
    * target. Zero is unbounded, a root itself has depth zero, and an immediate
    * child has depth one. This does not constrain on-disk traversal. */
   uint16_t maximum_path_tail_depth;
-  /* On direct or independently admitted helper executable tree requests,
-   * optionally require this exact
-   * canonical root-relative pathname. The same fixed, CWD-anchored, or
-   * effective environment root must satisfy both suffix and depth.
-   * Installed rules own these bytes; no executable lookup is inferred. */
+  /* On executable tree requests or a search list bound to an explicit
+   * executable, require this exact canonical root-relative pathname. A
+   * bound list must also fit inside a root satisfying the suffix. Installed
+   * rules own these bytes; no executable lookup is inferred. */
   sg_effect_operand_bytes_t executable_root_suffix;
   /* For executable requests checked against an effective environment root
    * list, require the covering root at this one-based position. Zero accepts

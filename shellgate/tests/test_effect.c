@@ -49820,6 +49820,31 @@ static void test_fixed_toolchain_path_list_with_cwd_alternatives(void) {
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check_with_limits(gate, "TOOL_OVERRIDE=tool/bin worker", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  sg_effect_rule_t exact_suffix = rule;
+  exact_suffix.id += 10;
+  const char nested_roots[] =
+      "TOOL_PATH=13:/project/tool,17:/project/tool/bin,";
+  exact_suffix.first.environment_assignment = nested_roots;
+  exact_suffix.first.environment_assignment_length = sizeof nested_roots - 1u;
+  exact_suffix.first.workspace_root_precedence = false;
+  exact_suffix.first.path_tail_strict = false;
+  exact_suffix.first.maximum_path_tail_depth = 0;
+  exact_suffix.first.executable_root_suffix =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("worker");
+  CHECK(sg_gate_set_effect_rules(gate, &exact_suffix, 1) == SG_OK);
+  check_with_limits(gate, "TOOL_PATH=tool/bin /project/tool/bin/worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "TOOL_PATH=tool/bin:tool/lib /project/tool/bin/worker",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, exact_suffix.id);
+  exact_suffix.first.executable_root_suffix =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("bin/worker");
+  CHECK(sg_gate_set_effect_rules(gate, &exact_suffix, 1) == SG_OK);
+  check_with_limits(gate,
+                    "TOOL_PATH=tool/bin:tool/lib /project/tool/bin/worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  exact_suffix.first.path_list_binds_executable = false;
+  CHECK(sg_gate_set_effect_rules(gate, &exact_suffix, 1) == SG_ERR_INVALID);
   sg_effect_rule_t exact_directory = rule;
   exact_directory.id++;
   exact_directory.first.path_list_includes_executable_directory = true;

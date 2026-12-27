@@ -3267,7 +3267,7 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
     return false;
   sg_effect_operand_bytes_t executable_suffix = c->executable_root_suffix;
   if ((executable_suffix.data || executable_suffix.length) &&
-      ((!executable_path_kind(c->kind) &&
+      ((!executable_path_kind(c->kind) && !c->path_list_binds_executable &&
         c->kind != SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_TREE &&
         c->kind != SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_PATH_LIST &&
         c->kind != SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE &&
@@ -8845,10 +8845,13 @@ static SHELL_NONNULL(1) bool executable_has_root_suffix(
 
 /* The caller supplies only strict, containing roots. Their lexical
  * spelling is the shared absolute or CWD-relative projection's witness. */
-static SHELL_NONNULL(1, 3) bool executable_root_suffix_matches(
-    const char *path, size_t length, const sg_effect_operand_bytes_t *roots,
-    uint8_t candidates, sg_effect_operand_bytes_t cwd,
-    sg_effect_operand_bytes_t suffix) {
+static SHELL_NONNULL(1, 3) uint8_t
+    executable_root_suffix_candidates(const char *path, size_t length,
+                                      const sg_effect_operand_bytes_t *roots,
+                                      uint8_t candidates,
+                                      sg_effect_operand_bytes_t cwd,
+                                      sg_effect_operand_bytes_t suffix) {
+  uint8_t matched = 0;
   while (candidates) {
     unsigned lane = shell_ctz32(candidates);
     candidates &= (uint8_t)(candidates - 1u);
@@ -8860,9 +8863,9 @@ static SHELL_NONNULL(1, 3) bool executable_root_suffix_matches(
           anchor ? cwd.length : cwd.length + (cwd.length != 1u) + root.length;
     }
     if (executable_has_root_suffix(path, length, root_length, suffix))
-      return true;
+      matched |= (uint8_t)(1u << lane);
   }
-  return false;
+  return matched;
 }
 
 static SHELL_NONNULL(1, 4) fact_truth_t
@@ -8898,7 +8901,7 @@ static SHELL_NONNULL(1, 4) fact_truth_t
     candidates = relative_root_candidates(
         (document_key_view_t){path, path_length, false}, cwd, roots, candidates,
         true, depth);
-    return candidates && (!suffix.length || executable_root_suffix_matches(
+    return candidates && (!suffix.length || executable_root_suffix_candidates(
                                                 path, path_length, roots,
                                                 candidates, cwd, suffix))
                ? FACT_YES
@@ -8910,8 +8913,9 @@ static SHELL_NONNULL(1, 4) fact_truth_t
                : FACT_NO;
   candidates = path_common_root_candidates(path, path_length, roots, candidates,
                                            true, depth);
-  return executable_root_suffix_matches(path, path_length, roots, candidates,
-                                        (sg_effect_operand_bytes_t){0}, suffix)
+  return executable_root_suffix_candidates(path, path_length, roots, candidates,
+                                           (sg_effect_operand_bytes_t){0},
+                                           suffix)
              ? FACT_YES
              : FACT_NO;
 }
@@ -16773,11 +16777,12 @@ static SHELL_NONNULL(1, 2, 3, 4) void seed_fixed_path_cover(
           j != 0 || cmd->cwd_absolute || cmd->cwd_alternate != 0, path,
           &length);
     if (grade == FACT_YES) {
-      uint8_t mask = 0;
-      for (size_t i = 0; i < count; ++i)
-        if (file_tree_membership(path, length, false, roots[i].data,
-                                 roots[i].length, true) == FACT_YES)
-          mask |= (uint8_t)(1u << i);
+      uint8_t mask = path_common_root_candidates(
+          path, length, roots, (uint8_t)((1u << count) - 1u), true, 0);
+      sg_effect_operand_bytes_t suffix = test->clause->executable_root_suffix;
+      if (suffix.length)
+        mask = executable_root_suffix_candidates(
+            path, length, roots, mask, (sg_effect_operand_bytes_t){0}, suffix);
       test->mask[j] = mask;
       if (mask && test->clause->path_list_includes_executable_directory) {
         size_t parent = length;
