@@ -29216,6 +29216,102 @@ static void test_helper_traversal_erasure_guard(void) {
   st_policy_free(owner);
 }
 
+static void test_fixed_pathname_tails_require_glob_evidence(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_GLOBS) == SG_OK);
+  st_policy_t *prune = command_policy("prune_fixture --data");
+  add_command_pattern(prune, "prune_fixture --data *");
+  st_policy_t *wrapper = command_policy("relay_fixture -- prune_fixture *");
+  add_command_pattern(wrapper, "relay_fixture -- prune_fixture * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, prune, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t direct = {
+      .shape_policy = prune,
+      .command = OPERAND_TEXT("prune_fixture"),
+      .argument = 1u,
+      .path_window_marker = OPERAND_TEXT("--data"),
+  };
+  const sg_effect_operand_model_t helper = {
+      .shape_policy = wrapper,
+      .command = OPERAND_TEXT("relay_fixture"),
+      .argument = 1u,
+      .helper_window_marker = OPERAND_TEXT("--"),
+      .helper_data_marker = OPERAND_TEXT("--data"),
+  };
+  sg_effect_rule_t rule = {
+      .id = 62736,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE,
+                .path = "/jobs",
+                .path_length = sizeof "/jobs" - 1u,
+                .owner_policy = prune,
+                .operand_model = &direct,
+                .path_tail_allow_empty = true,
+                .path_tail_empty_requires_glob_erasure = true,
+                .path_tail_requires_no_glob_fallback = true},
+  };
+  glob_fields_fixture_t fields = {
+      .spelling = "/jobs/*.fixture",
+      .distinct_word_offset = SIZE_MAX,
+  };
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_fixture_glob, &fields) ==
+        SG_OK);
+  size_t size = sg_gate_evaluate_size_hint(192);
+  char *buffer = malloc(size);
+  CHECK(buffer);
+  const char *script[] = {
+      "prune_fixture --data /jobs/*.fixture",
+      "relay_fixture -- prune_fixture --data /jobs/*.fixture"};
+  const char *no_targets[] = {"prune_fixture --data",
+                              "relay_fixture -- prune_fixture --data"};
+  for (unsigned j = 0; j < 2; ++j) {
+    CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+    fields.fields = "16:/jobs/in.fixture,";
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+    check_source_fields(gate, script[j], buffer, size, SG_EFFECT_NO_MATCH, 0);
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED;
+    check_source_fields(gate, script[j], buffer, size, SG_EFFECT_UNKNOWN,
+                        rule.id);
+    fields.fields = "15:/jobs/*.fixture,";
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_UNMATCHED;
+    check_source_fields(gate, script[j], buffer, size, SG_EFFECT_MATCH,
+                        rule.id);
+    fields.fields = NULL;
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED;
+    check_source_fields(gate, script[j], buffer, size, SG_EFFECT_UNKNOWN,
+                        rule.id);
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_ERASED;
+    check_source_fields(gate, script[j], buffer, size, SG_EFFECT_NO_MATCH, 0);
+    check_source_fields(gate, no_targets[j], buffer, size, SG_EFFECT_UNKNOWN,
+                        rule.id);
+    sg_effect_rule_t graded[] = {rule, rule};
+    graded[0].id = rule.id - 1u;
+    graded[0].first.path_tail_requires_no_glob_fallback = false;
+    graded[0].first.path_tail_empty_requires_glob_erasure = false;
+    CHECK(sg_gate_set_effect_rules(gate, graded, 2) == SG_OK);
+    fields.fields = "16:/jobs/in.fixture,";
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED;
+    check_source_fields(gate, script[j], buffer, size, SG_EFFECT_UNKNOWN,
+                        rule.id);
+    fields.fields = NULL;
+    check_source_fields(gate, script[j], buffer, size, SG_EFFECT_UNKNOWN,
+                        rule.id);
+    rule.first.kind = SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREE;
+    rule.first.owner_policy = wrapper;
+    rule.first.peer_policy = prune;
+    rule.first.operand_model = &helper;
+    rule.first.helper_path_argument = 1u;
+  }
+  free(buffer);
+  sg_gate_free(gate);
+  st_policy_free(wrapper);
+  st_policy_free(prune);
+}
+
 static void test_pipe_declared_stream_key_source(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -51687,6 +51783,7 @@ int main(void) {
   test_pipe_effective_option_keys();
   test_pipe_profile_work_applies_only_to_selected_edges();
   test_pipe_declared_stream_key_source();
+  test_fixed_pathname_tails_require_glob_evidence();
   test_child_environment_prefix();
   test_prior_command_key();
   test_prior_return_for_admitted_helper_key();

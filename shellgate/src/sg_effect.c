@@ -3147,11 +3147,12 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
         !valid_operand_bytes(model->path_window_end_marker) || !marked)
       return false;
   }
-  if (c->path_tail_requires_no_glob_fallback &&
-      !workspace_traversal_kind(c->kind))
+  if ((c->path_tail_requires_no_glob_fallback ||
+       c->path_tail_empty_requires_glob_erasure) &&
+      !workspace_traversal_kind(c->kind) && !scoped_path_tail_kind(c->kind) &&
+      !helper_file_tail_kind(c->kind))
     return false;
-  if (c->path_tail_empty_requires_glob_erasure &&
-      (!workspace_traversal_kind(c->kind) || !c->path_tail_allow_empty))
+  if (c->path_tail_empty_requires_glob_erasure && !c->path_tail_allow_empty)
     return false;
   if (c->path_tail_allow_empty) {
     const sg_effect_operand_model_t *model = c->operand_model;
@@ -11884,6 +11885,30 @@ static SHELL_NONNULL(1, 2) bool pathname_opening_proved(
              FACT_YES;
 }
 
+static SHELL_NONNULL(1) fact_truth_t
+    traversal_window_origin(const shell_dep_node_t *node,
+                            const shell_command_arguments_t *arguments,
+                            size_t first, size_t fields);
+
+/* The window selector already proved the exact field span. Its optional
+ * source contract is independent of lexical containment of those fields. */
+static SHELL_NONNULL(1, 2) fact_truth_t
+    pathname_tail_origin(const sg_effect_clause_t *clause,
+                         const shell_dep_node_t *node,
+                         const shell_command_arguments_t *arguments,
+                         size_t first, size_t fields, size_t width) {
+  if (fields ? !clause->path_tail_requires_no_glob_fallback
+             : !clause->path_tail_empty_requires_glob_erasure)
+    return FACT_YES;
+  return traversal_window_origin(node, arguments, first,
+                                 fields == SIZE_MAX ? width - first : fields);
+}
+
+static fact_truth_t combine_path_tail_truth(fact_truth_t origin,
+                                            fact_truth_t path) {
+  return origin < path ? origin : path;
+}
+
 /* Locate the boundary in the already admitted exact frame before any
  * pathname joins. In particular, an absent required terminal cannot make
  * earlier bytes into evidence of an out-of-scope request. */
@@ -13054,7 +13079,8 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t
                      !pathname_opening_proved(clause, node, subjects->arguments,
                                               head_index + path_index)
                  ? FACT_UNKNOWN
-                 : FACT_YES;
+                 : pathname_tail_origin(clause, node, subjects->arguments,
+                                        argv_fields, 0, argv_fields);
     return proved_helper_only ? FACT_UNKNOWN : located;
   }
   if (helper_wrapper_file_operand_kind(clause->kind))
@@ -13121,8 +13147,13 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t
                              head_index + path_index, &remaining, node,
                              subjects->arguments))
     return FACT_UNKNOWN;
+  fact_truth_t origin =
+      pathname_tail_origin(clause, node, subjects->arguments,
+                           head_index + path_index, remaining, argv_fields);
   if (!remaining)
-    return empty ? FACT_YES : FACT_UNKNOWN;
+    return empty ? origin : FACT_UNKNOWN;
+  if (origin == FACT_NO)
+    return FACT_NO;
   shell_netstring_iter_t iter;
   shell_netstring_iter_init(
       &iter, field.record + field.record_length,
@@ -13165,7 +13196,9 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t
       break;
   } while (--remaining &&
            shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK);
-  return lanes == 1 || proof[0] == proof[1] ? proof[0] : FACT_UNKNOWN;
+  fact_truth_t path =
+      lanes == 1 || proof[0] == proof[1] ? proof[0] : FACT_UNKNOWN;
+  return combine_path_tail_truth(origin, path);
 }
 
 /* Membership and a failed requirement use the same tail projection.
@@ -13293,13 +13326,22 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
           if (!pathname_window_count(clause, &first, length, cursor.fields,
                                      index, &fields, node, subjects->arguments))
             proof = FACT_UNKNOWN;
-          else if (fields)
-            proof = scoped_path_tail_test(subjects->graph, &node->cmd, clause,
-                                          &first, length, fields);
-          else
-            proof = !clause->path_tail_allow_empty ? FACT_UNKNOWN
-                    : positive_scope               ? FACT_NO
-                                                   : FACT_YES;
+          else {
+            fact_truth_t origin =
+                pathname_tail_origin(clause, node, subjects->arguments, index,
+                                     fields, cursor.fields);
+            if (fields)
+              proof = origin == FACT_NO
+                          ? FACT_NO
+                          : combine_path_tail_truth(
+                                origin, scoped_path_tail_test(
+                                            subjects->graph, &node->cmd, clause,
+                                            &first, length, fields));
+            else
+              proof = !clause->path_tail_allow_empty ? FACT_UNKNOWN
+                      : positive_scope               ? FACT_NO
+                                                     : origin;
+          }
         } else if (proof == FACT_NO && index == cursor.fields) {
           /* A recognized final marker initialized the exact zero-width
            * span; a missing/consumed one did not publish an index. */
@@ -13309,7 +13351,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
                                        index))
             proof = FACT_UNKNOWN;
           else if (clause->path_tail_allow_empty)
-            proof = positive_scope ? FACT_NO : FACT_YES;
+            proof =
+                positive_scope
+                    ? FACT_NO
+                    : pathname_tail_origin(clause, node, subjects->arguments,
+                                           index, 0, cursor.fields);
         }
       } else if (proof == FACT_YES && marked_helper) {
         size_t tail = cursor.used - (size_t)(first.record - argv);
@@ -13359,9 +13405,17 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
         size_t fields;
         if (pathname_window_count(clause, &field, tail, cursor.fields, index,
                                   &fields, node, subjects->arguments) &&
-            fields)
-          proof = scoped_path_tail_test(subjects->graph, &node->cmd, clause,
-                                        &field, tail, fields);
+            fields) {
+          fact_truth_t origin = pathname_tail_origin(
+              clause, node, subjects->arguments, index, fields, cursor.fields);
+          proof =
+              origin == FACT_NO
+                  ? FACT_NO
+                  : combine_path_tail_truth(
+                        origin,
+                        scoped_path_tail_test(subjects->graph, &node->cmd,
+                                              clause, &field, tail, fields));
+        }
       } else if (helper_argument_kind(clause->kind)) {
         proof = helper_argument_test(
             clause, &field, error, tail, node, subjects, storage,
@@ -13429,6 +13483,22 @@ typedef struct {
   uint8_t truth[SHELL_DEP_MAX_NODES];
   argv_property_query_t query;
 } argv_property_memo_t;
+
+/* A value-level containment proof says nothing about how a logical
+ * pathname was produced. Every pathname-tail cache uses this same
+ * window contract, including the provenance required for empty tails. */
+static SHELL_NONNULL(1, 2) bool same_pathname_window_contract(
+    const sg_effect_clause_t *a, const sg_effect_clause_t *b) {
+  return a->path_footer_fields == b->path_footer_fields &&
+         a->path_tail_strict == b->path_tail_strict &&
+         a->path_tail_common_root == b->path_tail_common_root &&
+         a->path_tail_allow_empty == b->path_tail_allow_empty &&
+         a->path_tail_requires_no_glob_fallback ==
+             b->path_tail_requires_no_glob_fallback &&
+         a->path_tail_empty_requires_glob_erasure ==
+             b->path_tail_empty_requires_glob_erasure &&
+         a->maximum_path_tail_depth == b->maximum_path_tail_depth;
+}
 
 static SHELL_NONNULL(1,
                      2) bool same_argv_property(const sg_effect_clause_t *a,
@@ -13527,11 +13597,8 @@ static SHELL_NONNULL(1,
     return a->peer_policy == b->peer_policy &&
            a->scope_path_at_command_cwd == b->scope_path_at_command_cwd &&
            scope_path_match(a) == scope_path_match(b) &&
-           a->path_footer_fields == b->path_footer_fields &&
-           a->path_tail_strict == b->path_tail_strict &&
-           a->path_tail_common_root == b->path_tail_common_root &&
-           a->path_tail_allow_empty == b->path_tail_allow_empty &&
-           a->maximum_path_tail_depth == b->maximum_path_tail_depth &&
+           same_pathname_window_contract(a, b) &&
+           a->launch_root_union == b->launch_root_union &&
            a->helper_path_argument == b->helper_path_argument &&
            a->helper_directory_argument == b->helper_directory_argument &&
            a->helper_executable_require_source_literal ==
@@ -13552,11 +13619,7 @@ static SHELL_NONNULL(1,
                                            b->argument_marker_length});
   if (scoped_path_tail_kind(a->kind))
     return a->scope_path_at_command_cwd == b->scope_path_at_command_cwd &&
-           a->path_footer_fields == b->path_footer_fields &&
-           a->path_tail_strict == b->path_tail_strict &&
-           a->path_tail_allow_empty == b->path_tail_allow_empty &&
-           a->path_tail_common_root == b->path_tail_common_root &&
-           a->maximum_path_tail_depth == b->maximum_path_tail_depth &&
+           same_pathname_window_contract(a, b) &&
            equal_operand_bytes(
                (sg_effect_operand_bytes_t){a->path, a->path_length},
                (sg_effect_operand_bytes_t){b->path, b->path_length});
@@ -15859,7 +15922,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 7) fact_truth_t
     path = workspace_tail_predicate(ctx->graph, &node->cmd, &roots, &tail,
                                     visits, error, clause);
   }
-  return origin < path ? origin : path;
+  return combine_path_tail_truth(origin, path);
 }
 /* Each candidate consumes one visit even when its peer proof is cached.
  * Select at most one witness per source, upgrading possible to certain.
@@ -19764,13 +19827,8 @@ static SHELL_NONNULL(1,
                b->helper_directory_relative_to_wrapper &&
            a->workspace_root_precedence == b->workspace_root_precedence &&
            a->relative_environment_root == b->relative_environment_root &&
-           a->maximum_path_tail_depth == b->maximum_path_tail_depth &&
-           a->path_tail_strict == b->path_tail_strict &&
-           a->path_tail_allow_empty == b->path_tail_allow_empty &&
+           same_pathname_window_contract(a, b) &&
            a->count_only_pathname_matches == b->count_only_pathname_matches &&
-           a->path_tail_empty_requires_glob_erasure ==
-               b->path_tail_empty_requires_glob_erasure &&
-           a->path_footer_fields == b->path_footer_fields &&
            equal_operand_model(a->operand_model, b->operand_model) &&
            equal_operand_bytes(
                (sg_effect_operand_bytes_t){a->environment_precedence,
@@ -20586,9 +20644,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
           start == cursor.fields) {
         if (!pathname_opening_proved(selector, node, subjects->arguments,
                                      start) ||
-            (selector->path_tail_empty_requires_glob_erasure &&
-             traversal_window_origin(node, subjects->arguments, start, 0) !=
-                 FACT_YES))
+            pathname_tail_origin(selector, node, subjects->arguments, start, 0,
+                                 cursor.fields) != FACT_YES)
           return FACT_UNKNOWN;
         *tail = traversal ? (path_tail_t){.declared_root = root,
                                           .directory = directory}
@@ -20605,15 +20662,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
                                 start, &fields, node, subjects->arguments)) ||
         (!fields && !empty))
       return FACT_UNKNOWN;
-    if (!fields && selector->path_tail_empty_requires_glob_erasure &&
-        traversal_window_origin(node, subjects->arguments, start, 0) !=
-            FACT_YES)
+    fact_truth_t origin = pathname_tail_origin(
+        selector, node, subjects->arguments, start, fields, cursor.fields);
+    if (!fields && origin != FACT_YES)
       return FACT_UNKNOWN;
     path_tail_init(tail, &field, available);
-    if (fields && selector->path_tail_requires_no_glob_fallback)
-      tail->target_origin = traversal_window_origin(
-          node, subjects->arguments, start,
-          fields == SIZE_MAX ? cursor.fields - start : fields);
+    tail->target_origin = origin;
     tail->remaining = fields;
     tail->declared_root = root;
     tail->prefix = paired && model->helper_second_path_prefix.length
@@ -20645,9 +20699,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
       if (located == FACT_NO && empty_suffix && index == cursor.fields) {
         if (!pathname_opening_proved(selector, node, subjects->arguments,
                                      index) ||
-            (selector->path_tail_empty_requires_glob_erasure &&
-             traversal_window_origin(node, subjects->arguments, index, 0) !=
-                 FACT_YES))
+            pathname_tail_origin(selector, node, subjects->arguments, index, 0,
+                                 cursor.fields) != FACT_YES)
           return FACT_UNKNOWN;
         *tail = (path_tail_t){.declared_root = root};
         return FACT_YES;
@@ -20665,7 +20718,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
         model, argv, &cursor, &field, model->path_window_marker, &index);
     if (located != FACT_YES) {
       if (located == FACT_NO && empty_suffix && index == cursor.fields &&
-          pathname_opening_proved(selector, node, subjects->arguments, index)) {
+          pathname_opening_proved(selector, node, subjects->arguments, index) &&
+          pathname_tail_origin(selector, node, subjects->arguments, index, 0,
+                               cursor.fields) == FACT_YES) {
         *tail = (path_tail_t){0};
         return FACT_YES;
       }
@@ -20683,18 +20738,16 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
                              &fields, node, subjects->arguments) ||
       (!fields && !empty))
     return FACT_UNKNOWN;
-  if (!fields && selector->path_tail_empty_requires_glob_erasure &&
-      traversal_window_origin(node, subjects->arguments, index, 0) != FACT_YES)
+  fact_truth_t origin = pathname_tail_origin(
+      selector, node, subjects->arguments, index, fields, cursor.fields);
+  if (!fields && origin != FACT_YES)
     return FACT_UNKNOWN;
   path_tail_init(tail, &field, length);
   tail->declared_root = root;
   if (selector->kind == SG_EFFECT_COMMAND_TARGET_TAIL_BELOW_WORKSPACE)
     tail->prefix = model->traversal_target_prefix;
   tail->remaining = fields;
-  if (fields && selector->path_tail_requires_no_glob_fallback)
-    tail->target_origin = traversal_window_origin(
-        node, subjects->arguments, index,
-        fields == SIZE_MAX ? cursor.fields - index : fields);
+  tail->target_origin = origin;
   return FACT_YES;
 }
 
