@@ -2979,6 +2979,8 @@ static bool pipe_setting_role(sg_effect_kind_t kind) {
 }
 
 static bool valid_clause(const sg_effect_clause_t *c) {
+  if (c->pipe_key_require_source_literal && c->kind != SG_EFFECT_COMMAND_KEY)
+    return false;
   if (c->helper_executable_require_source_literal &&
       !helper_executable_kind(c->kind))
     return false;
@@ -3905,6 +3907,11 @@ static bool temporal_path_tail_kind(sg_effect_kind_t kind) {
 }
 
 static bool valid_rule(const sg_effect_rule_t *r) {
+  if (((r->first.pipe_key_require_source_literal ||
+        r->second.pipe_key_require_source_literal) &&
+       !pipe_key_action(r->action)) ||
+      (r->invalidator && r->invalidator->pipe_key_require_source_literal))
+    return false;
   bool declared_background =
       r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS;
   bool directory_writer =
@@ -16739,6 +16746,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t
       modeled_operand_subject(node, selector, selection.shape, error, subjects);
   if (subject != FACT_YES)
     return subject;
+  if (selector->pipe_key_require_source_literal &&
+      (selection.slot == UINT32_MAX ||
+       source_literal_argv_field(node, subjects->arguments, selection.slot) !=
+           FACT_YES))
+    return FACT_UNKNOWN;
   if (!project_command_key_bytes(model, storage->data, selection.length, key))
     return FACT_UNKNOWN;
   if (slot)

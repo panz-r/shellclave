@@ -28965,6 +28965,57 @@ static void test_helper_traversal_erasure_guard(void) {
   st_policy_free(owner);
 }
 
+static void test_pipe_declared_stream_key_source(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *produce = command_policy("render_fixture *");
+  st_policy_t *consume = command_policy("ingest_fixture *");
+  CHECK(sg_gate_add_policy_borrowed(gate, produce, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, consume, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t producer = {
+      .shape_policy = produce,
+      .command = OPERAND_TEXT("render_fixture"),
+      .argument = 1u,
+      .operand_prefix = OPERAND_TEXT("--layout=")};
+  const sg_effect_operand_model_t consumer = {
+      .shape_policy = consume,
+      .command = OPERAND_TEXT("ingest_fixture"),
+      .argument = 1u,
+      .operand_prefix = OPERAND_TEXT("--codec=")};
+  sg_effect_rule_t rule = {.id = 62867,
+                           .outcome = SG_VERDICT_DENY,
+                           .action = SG_EFFECT_REQUIRE_PIPE_KEY_COMPATIBILITY,
+                           .first = {.kind = SG_EFFECT_COMMAND_KEY,
+                                     .owner_policy = produce,
+                                     .operand_model = &producer,
+                                     .pipe_key_require_source_literal = true},
+                           .second = {.kind = SG_EFFECT_COMMAND_KEY,
+                                      .owner_policy = consume,
+                                      .operand_model = &consumer}};
+  glob_fields_fixture_t fields = {.spelling = "\"$STYLE\"",
+                                  .fields = "16:--layout=compact,",
+                                  .distinct_word_offset = SIZE_MAX};
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_fixture_glob, &fields) ==
+        SG_OK);
+  size_t size = sg_gate_evaluate_size_hint(256);
+  char *buffer = malloc(size);
+  CHECK(buffer && sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(
+      gate, "render_fixture --layout=compact | ingest_fixture --codec=compact",
+      buffer, size, SG_EFFECT_NO_MATCH, 0);
+  const char expanded[] =
+      "render_fixture \"$STYLE\" | ingest_fixture --codec=compact";
+  check_source_fields(gate, expanded, buffer, size, SG_EFFECT_UNKNOWN, rule.id);
+  rule.first.pipe_key_require_source_literal = false;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, expanded, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  free(buffer);
+  sg_gate_free(gate);
+  st_policy_free(consume);
+  st_policy_free(produce);
+}
+
 static void test_declared_code_literal_origin(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -51181,6 +51232,7 @@ int main(void) {
   test_pipe_environment_selected_descriptor_lane();
   test_pipe_environment_precedence();
   test_pipe_declared_stream_keys();
+  test_pipe_declared_stream_key_source();
   test_child_environment_prefix();
   test_prior_command_key();
   test_prior_return_for_admitted_helper_key();
