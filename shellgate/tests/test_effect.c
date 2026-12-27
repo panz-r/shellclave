@@ -33310,6 +33310,7 @@ static void test_declared_background_completion_boundary(void) {
       (sg_effect_operand_bytes_t)OPERAND_TEXT("6:./left,");
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
   st_policy_t *wrapper = command_policy("relay_fixture * *");
+  add_command_pattern(wrapper, "relay_fixture * * *");
   st_policy_t *joiner = command_policy("join_fixture");
   st_policy_t *observer = command_policy("observe_fixture");
   CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
@@ -33364,9 +33365,57 @@ static void test_declared_background_completion_boundary(void) {
   nonjoining.kind = SG_EFFECT_COMMAND;
   invalid.background_completion_selector = &nonjoining;
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  st_policy_t *file_joiner = command_policy("join_fixture *");
+  sg_effect_operand_model_t file_model = wrapper_model;
+  file_model.helper_window_marker =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("--");
+  sg_effect_clause_t descriptor = {
+      .kind = SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_IS_FILE,
+      .owner_policy = wrapper,
+      .peer_policy = file_joiner,
+      .operand_model = &file_model,
+      .helper_path_argument = 1u,
+      .helper_binding_descriptor = 2,
+      .helper_binding_open_origin = SG_EFFECT_AUX_OPEN_AT_COMMAND,
+      .helper_binding_output_modes = SHELL_DEP_LAUNCH_WRITE_APPEND,
+  };
+  wrapped.background_completion_selector = &descriptor;
+  CHECK(sg_gate_set_effect_rules(gate, &wrapped, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_output_files = true;
+  const char retained[] =
+      "emit_fixture a & if relay_fixture -- join_fixture /project/log "
+      "3>>log 2>&3; then read_fixture a & fi";
+  check_with_limits(gate, retained, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "emit_fixture a & if relay_fixture -- join_fixture /project/log "
+      "2>>log 2>log; then read_fixture a & fi",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, wrapped.id);
+  check_with_limits(
+      gate,
+      "emit_fixture a & if relay_fixture -- join_fixture /project/log "
+      "2>>other; then read_fixture a & fi",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, wrapped.id);
+  check_with_limits(
+      gate,
+      "emit_fixture a & if { relay_fixture -- join_fixture /project/log; } "
+      "2>>log; then read_fixture a & fi",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, wrapped.id);
+  sg_effect_clause_t inherited_descriptor = descriptor;
+  inherited_descriptor.helper_binding_open_origin =
+      SG_EFFECT_AUX_OPEN_ELSEWHERE;
+  both[0] = both[1] = wrapped;
+  both[0].outcome = SG_VERDICT_DENY_ESCALATE;
+  both[1].id++;
+  both[1].background_completion_selector = &inherited_descriptor;
+  CHECK(sg_gate_set_effect_rules(gate, both, 2) == SG_OK);
+  check_with_limits(gate, retained, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    both[1].id);
   rule.background_use_parent_routes = false;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
+  st_policy_free(file_joiner);
   st_policy_free(observer);
   st_policy_free(joiner);
   st_policy_free(wrapper);

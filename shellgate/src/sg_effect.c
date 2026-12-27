@@ -4479,7 +4479,8 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       r->background_completion_selector;
   if (completion_selector &&
       (r->background_completion_policy ||
-       completion_selector->kind != SG_EFFECT_COMMAND_ARGV_TAIL ||
+       (completion_selector->kind != SG_EFFECT_COMMAND_ARGV_TAIL &&
+        !helper_wrapper_file_operand_kind(completion_selector->kind)) ||
        !completion_selector->owner_policy ||
        !valid_clause(completion_selector)))
     return false;
@@ -6415,7 +6416,8 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
                                    ? SG_CAPTURE_LAUNCH_OUTPUT_FILES
                                    : SG_CAPTURE_LAUNCH_STDIN;
     const sg_effect_clause_t *bindings[] = {
-        &step->rule.first, &step->rule.second, step->rule.invalidator};
+        &step->rule.first, &step->rule.second, step->rule.invalidator,
+        step->rule.background_completion_selector};
     for (unsigned j = 0; j < sizeof(bindings) / sizeof(*bindings); ++j) {
       const sg_effect_clause_t *binding = bindings[j];
       if (!binding)
