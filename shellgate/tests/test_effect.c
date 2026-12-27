@@ -29759,7 +29759,37 @@ static void test_helper_traversal_root_in_workspace(void) {
       "WORK_ROOTS=./jobs:/other relay_fixture --directory jobs "
       "-- prune_fixture --root=../stage --target=/project/stage/item",
       &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  st_policy_t *inspect = command_policy("inspect_fixture");
+  CHECK(sg_gate_add_policy_borrowed(gate, inspect, SG_VERDICT_ALLOW) == SG_OK);
+  rule.action = SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED;
+  rule.join = SG_EFFECT_JOIN_FILE;
+  rule.second = rule.first;
+  rule.first = (sg_effect_clause_t){.kind = SG_EFFECT_INPUT_OPEN,
+                                    .owner_policy = inspect};
+  limits.capture_input_opens = limits.capture_output_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "WORK_ROOTS=./jobs:/other relay_fixture --directory jobs "
+                    "-- prune_fixture --root=stage --target=stage/item "
+                    "&& inspect_fixture <jobs/stage/item",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "WORK_ROOTS=./jobs:/other relay_fixture --directory jobs "
+                    "-- prune_fixture --root=stage --target=another/item "
+                    "&& inspect_fixture <jobs/another/item",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "WORK_ROOTS=$unknown relay_fixture --directory jobs "
+                    "-- prune_fixture --root=stage --target=stage/item "
+                    "&& inspect_fixture <jobs/stage/item",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "WORK_ROOTS=./jobs:/other relay_fixture --directory jobs "
+                    "-- prune_fixture --root=stage --target=stage/item "
+                    "&& inspect_fixture <stage/item",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
+  st_policy_free(inspect);
   st_policy_free(helper);
   st_policy_free(owner);
 }

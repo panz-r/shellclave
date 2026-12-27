@@ -143,8 +143,7 @@ static bool workspace_path_set_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_TREE ||
          kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST ||
          kind == SG_EFFECT_COMMAND_FILE_TAIL_OUTSIDE_ENV_PATH_LIST ||
-         (helper_workspace_tail_kind(kind) &&
-          !helper_workspace_traversal_kind(kind));
+         helper_workspace_tail_kind(kind);
 }
 
 static SHELL_NONNULL(1) bool workspace_path_set_role(
@@ -3722,10 +3721,12 @@ static SHELL_NONNULL(1) bool scoped_path_total_rule(const sg_effect_rule_t *r) {
   return (r->action == SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS ||
           r->action == SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED) &&
          (helper_attempt_path_kind(r->first.kind) ||
-          workspace_path_set_role(&r->first) ||
+          (workspace_path_set_role(&r->first) &&
+           !helper_workspace_traversal_kind(r->first.kind)) ||
           (pathname_budget_kind(r->first.kind) &&
            (helper_attempt_path_kind(r->second.kind) ||
-            workspace_path_set_role(&r->second))));
+            (workspace_path_set_role(&r->second) &&
+             !helper_workspace_traversal_kind(r->second.kind)))));
 }
 
 /* One admitted wrapper binding can contribute at most one pathname use.
@@ -19035,6 +19036,7 @@ static SHELL_NONNULL(1,
     return a->kind == b->kind && a->owner_policy == b->owner_policy &&
            a->peer_policy == b->peer_policy &&
            a->helper_path_argument == b->helper_path_argument &&
+           a->helper_second_path_argument == b->helper_second_path_argument &&
            a->helper_directory_argument == b->helper_directory_argument &&
            a->helper_directory_relative_to_wrapper ==
                b->helper_directory_relative_to_wrapper &&
@@ -19302,9 +19304,11 @@ static SHELL_NONNULL(1, 2) fact_truth_t
       workspace->validity[lane][world] != FACT_YES ||
       file.length == FILE_KEY_UNKNOWN || file.parent)
     return FACT_UNKNOWN;
+  bool traversal = helper_workspace_traversal_kind(selector->kind);
   fact_truth_t member = path_in_environment_root_list(
-      file, &workspace->roots[lane][world], selector->path_tail_strict,
-      selector->maximum_path_tail_depth);
+      file, &workspace->roots[lane][world],
+      !traversal && selector->path_tail_strict,
+      traversal ? 0u : selector->maximum_path_tail_depth);
   if (workspace->outside && member != FACT_UNKNOWN)
     member = member == FACT_YES ? FACT_NO : FACT_YES;
   return member;
@@ -19358,7 +19362,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 8) sg_error_t reduce_owner_path_set(
     uint32_t *visits, const workspace_owner_roots_t *workspace) {
   uint64_t lane_keys[2][ROUTE_KEY_PLANES] = {{0}};
   bool helper = helper_attempt_path_kind(selector->kind);
-  bool paired = helper_root_target_kind(selector->kind);
+  bool traversal = workspace && helper_workspace_traversal_kind(selector->kind);
+  bool paired = helper_root_target_kind(selector->kind) || traversal;
   bool direct_scoped =
       selector->kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE;
   sg_effect_path_match_t mode = scope_path_match(selector);
@@ -19393,10 +19398,18 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 8) sg_error_t reduce_owner_path_set(
         return SG_ERR_TRUNC;
       *visits += lanes;
     }
-    for (unsigned lane = 0; lane < lanes; ++lane)
+    for (unsigned lane = 0; lane < lanes; ++lane) {
       root_grade[lane] = helper_declared_root_at_launch(
           graph, selector, cmd, tail.declared_root, lane, &root_scratch[lane],
           &declared[lane], tail.directory);
+      if (traversal && root_grade[lane] == FACT_YES) {
+        /* Depth is relative to the declared root, not the workspace. */
+        root_grade[lane] = workspace_path_set_member(
+            workspace, selector, lane,
+            (document_key_view_t){declared[lane].data, declared[lane].length,
+                                  false});
+      }
+    }
   }
   while (root_grade[0] != FACT_NO || (alternate && root_grade[1] != FACT_NO)) {
     shell_dep_doc_t doc;
@@ -19436,12 +19449,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 8) sg_error_t reduce_owner_path_set(
       if (key.length != FILE_KEY_UNKNOWN && !key.has_parent_component) {
         document_key_view_t file = {key.bytes, key.length, false};
         fact_truth_t scope = FACT_YES;
-        if (paired)
+        if (paired) {
           scope = helper_declared_target_grade(
-              root_grade[lane], declared[lane],
+              declared[lane].data ? FACT_YES : FACT_UNKNOWN, declared[lane],
               (sg_effect_operand_bytes_t){key.bytes, key.length},
               selector->maximum_path_tail_depth);
-        else if (helper)
+          if (root_grade[lane] < scope)
+            scope = root_grade[lane];
+        } else if (helper)
           scope = helper_scoped_path_grade(selector, file, roots, root_count,
                                            anchor[lane], NULL);
         else if (workspace)
