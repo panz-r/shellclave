@@ -134,16 +134,16 @@ static bool env_workspace_tail_kind(sg_effect_kind_t kind) {
 
 /* A selected launch may declare pathname accesses inside its workspace.
  * An absent or opaque effective root never excludes a pathname. */
-static bool background_workspace_path_kind(sg_effect_kind_t kind) {
+static bool workspace_path_set_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_TREE ||
          kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST ||
          kind == SG_EFFECT_COMMAND_FILE_TAIL_OUTSIDE_ENV_PATH_LIST ||
          helper_workspace_tail_kind(kind);
 }
 
-static SHELL_NONNULL(1) bool background_workspace_path_role(
+static SHELL_NONNULL(1) bool workspace_path_set_role(
     const sg_effect_clause_t *clause) {
-  return background_workspace_path_kind(clause->kind) &&
+  return workspace_path_set_kind(clause->kind) &&
          !clause->path_tail_common_root;
 }
 
@@ -3769,10 +3769,11 @@ static SHELL_NONNULL(1) bool original_open_verification_scope(
             rule->first.path_open_modes == OPEN_BUDGET_READ)));
 }
 
-static SHELL_NONNULL(1) bool helper_open_verify_tail(
+static SHELL_NONNULL(1) bool open_scoped_verify_tail(
     const sg_effect_rule_t *rule) {
   return original_open_verification_scope(rule) &&
-         helper_attempt_path_kind(rule->second.kind);
+         (helper_attempt_path_kind(rule->second.kind) ||
+          workspace_path_set_role(&rule->second));
 }
 
 static SHELL_NONNULL(1) bool helper_temporal_invalidate_tail(
@@ -3797,13 +3798,13 @@ static bool valid_rule(const sg_effect_rule_t *r) {
        r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_READS) &&
       (helper_attempt_path_kind(r->first.kind) ||
        (helper_workspace_tail_kind(r->first.kind) &&
-        background_workspace_path_role(&r->first)));
+        workspace_path_set_role(&r->first)));
   bool directory_reader =
       (declared_background ||
        r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_WRITES) &&
       (helper_attempt_path_kind(r->second.kind) ||
        (helper_workspace_tail_kind(r->second.kind) &&
-        background_workspace_path_role(&r->second)));
+        workspace_path_set_role(&r->second)));
   bool directory_budget = helper_path_total_rule(r);
   directory_writer |=
       directory_budget && helper_attempt_path_kind(r->first.kind);
@@ -3818,7 +3819,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
                              (helper_path_creator_cleanup(r) &&
                               helper_attempt_path_kind(r->second.kind));
   bool helper_verifier_tail =
-      helper_open_verify_tail(r) || (batch_invocation_verification(r) &&
+      open_scoped_verify_tail(r) || (batch_invocation_verification(r) &&
                                      helper_attempt_path_kind(r->second.kind));
   bool helper_invalidator_tail = helper_temporal_invalidate_tail(r);
   directory_reader |=
@@ -3852,14 +3853,14 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       r->action == SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS ||
       r->action == SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
   empty_first |=
-      ((direct_first || background_workspace_path_role(&r->first) ||
+      ((direct_first || workspace_path_set_role(&r->first) ||
         r->first.kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE) &&
        (declared_background ||
         r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_READS)) ||
       (direct_first && (creator_cleanup_action(r->action) ||
                         batch_invocation_verification(r) || direct_budget));
   empty_second |=
-      ((direct_second || background_workspace_path_role(&r->second) ||
+      ((direct_second || workspace_path_set_role(&r->second) ||
         r->second.kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE) &&
        (declared_background ||
         r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_WRITES)) ||
@@ -4317,7 +4318,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
       r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
       r->first.kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE ||
-      background_workspace_path_role(&r->first) ||
+      workspace_path_set_role(&r->first) ||
       helper_attempt_path_kind(r->first.kind) ||
       launch_output_binding_kind(r->first.kind) ||
       directional_helper_binding_role(&r->first, false) ||
@@ -4328,7 +4329,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
       r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
       r->second.kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE ||
-      background_workspace_path_role(&r->second) ||
+      workspace_path_set_role(&r->second) ||
       helper_attempt_path_kind(r->second.kind) ||
       launch_input_binding_kind(r->second.kind) ||
       directional_helper_binding_role(&r->second, true) ||
@@ -5165,7 +5166,7 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   if (helper_open_cleanup_tail(rule) || helper_creator_cleanup_tail(rule) ||
       helper_path_creator_cleanup(rule))
     return SG_FLOW_CLEANUP;
-  if (helper_open_verify_tail(rule))
+  if (open_scoped_verify_tail(rule))
     return SG_FLOW_OPEN_KEY_PRIOR;
   if (input_open || output_open_kind(rule->first.kind)) {
     if (open_budget_action(rule->action))
@@ -5772,10 +5773,12 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     }
     bool layered = layered_setting_rule(&step->rule);
     bool exact_env = layered || exact_env_kind(step->rule.first.kind) ||
-                     (background_output_action(step->rule.action) &&
-                      background_workspace_path_kind(step->rule.second.kind));
-    if (background_output_action(step->rule.action) &&
-        background_workspace_path_kind(step->rule.second.kind) &&
+                     ((background_output_action(step->rule.action) ||
+                       open_scoped_verify_tail(&step->rule)) &&
+                      workspace_path_set_kind(step->rule.second.kind));
+    if ((background_output_action(step->rule.action) ||
+         open_scoped_verify_tail(&step->rule)) &&
+        workspace_path_set_kind(step->rule.second.kind) &&
         step->rule.second.workspace_root_precedence) {
       sg_effect_operand_bytes_t names[ENV_PREFIX_WIDTH];
       size_t n = split_env_profile(
@@ -5787,7 +5790,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     plan->exact_environment |= exact_env;
     if (env_absence_kind(step->rule.first.kind) || exact_env ||
         (background_output_action(step->rule.action) &&
-         background_workspace_path_kind(step->rule.second.kind)))
+         workspace_path_set_kind(step->rule.second.kind)))
       plan->launch_captures |= SG_CAPTURE_LAUNCH_ENV;
     step->rank = sg_verdict_rank(step->rule.outcome);
     step->flow_queries = flow_queries(&step->rule);
@@ -18936,7 +18939,7 @@ static SHELL_NONNULL(1, 2) void prepare_route_labels(route_label_memo_t *memo,
 static SHELL_NONNULL(1,
                      2) bool equal_route_selector(const sg_effect_clause_t *a,
                                                   const sg_effect_clause_t *b) {
-  if (background_workspace_path_kind(a->kind))
+  if (workspace_path_set_kind(a->kind))
     return a->kind == b->kind && a->owner_policy == b->owner_policy &&
            a->peer_policy == b->peer_policy &&
            a->helper_path_argument == b->helper_path_argument &&
@@ -19196,15 +19199,15 @@ typedef struct {
   bool opaque, outside;
   launch_environment_root_list_t roots[2][WORKSPACE_WINNER_CAP];
   fact_truth_t validity[2][WORKSPACE_WINNER_CAP];
-} background_owner_roots_t;
+} workspace_owner_roots_t;
 
 /* A path has the same lexical key in all environment alternatives on
  * its directory lane. Grade its membership against every possible root
  * value, not just against a flattened union of those values. */
 static SHELL_NONNULL(1, 2) fact_truth_t
-    background_workspace_member(const background_owner_roots_t *workspace,
-                                const sg_effect_clause_t *selector,
-                                unsigned lane, document_key_view_t file) {
+    workspace_path_set_member(const workspace_owner_roots_t *workspace,
+                              const sg_effect_clause_t *selector, unsigned lane,
+                              document_key_view_t file) {
   unsigned grades = workspace->opaque ? 1u << FACT_UNKNOWN : 0u;
   for (uint8_t j = 0; j < workspace->count; ++j) {
     fact_truth_t member =
@@ -19249,7 +19252,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 8) sg_error_t reduce_owner_path_set(
     const shell_dep_graph_t *graph, const shell_dep_node_t *node,
     const sg_effect_clause_t *selector, route_keys_t *keys, path_tail_t tail,
     unsigned *fields, bool intern, temporal_owner_paths_t *paths,
-    uint32_t *visits, const background_owner_roots_t *workspace) {
+    uint32_t *visits, const workspace_owner_roots_t *workspace) {
   uint64_t lane_keys[2][ROUTE_KEY_PLANES] = {{0}};
   bool helper = helper_attempt_path_kind(selector->kind);
   bool paired = helper_root_target_kind(selector->kind);
@@ -19339,7 +19342,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 8) sg_error_t reduce_owner_path_set(
           scope = helper_scoped_path_grade(selector, file, roots, root_count,
                                            anchor[lane], NULL);
         else if (workspace)
-          scope = background_workspace_member(workspace, selector, lane, file);
+          scope = workspace_path_set_member(workspace, selector, lane, file);
         else if (direct_scoped)
           scope = !relative_scope ? test_file_identity(key.bytes, key.length,
                                                        false, selector)
@@ -20308,7 +20311,7 @@ static SHELL_NONNULL(1) sg_effect_clause_t
 /* Prepare the same ordered effective values as a unary workspace rule.
  * Do not substitute a later root merely because an earlier winner is opaque. */
 static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8, 10, 11) sg_error_t
-    project_background_workspace(
+    project_workspace_path_set(
         const env_flow_context_t *ctx, const shell_dep_node_t *node,
         const sg_effect_clause_t *selector, env_prefix_index_t *environment,
         route_keys_t *keys, command_subject_index_t *subjects,
@@ -20352,7 +20355,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8, 10, 11) sg_error_t
           &options);
     opaque = values.opaque_value || values.may_be_absent;
   }
-  background_owner_roots_t scope = {
+  workspace_owner_roots_t scope = {
       .count = winners.count,
       .opaque = opaque,
       .outside =
@@ -20444,14 +20447,14 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 9, 10) fact_truth_t
   }
   operand_storage_t storage;
   if (helper_attempt_path_kind(selector->kind) ||
-      background_workspace_path_kind(selector->kind) ||
+      workspace_path_set_kind(selector->kind) ||
       selector->kind == SG_EFFECT_COMMAND_FILE_TAIL ||
       selector->kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE) {
     temporal_owner_paths_t projected;
     unsigned fields = 0;
     uint8_t before = paths->keys.count;
-    if (background_workspace_path_kind(selector->kind)) {
-      *error = project_background_workspace(
+    if (workspace_path_set_kind(selector->kind)) {
+      *error = project_workspace_path_set(
           paths->environment_flow, node, selector, paths->environment,
           &paths->keys, subjects, &storage, &fields, !read, &projected, visits);
     } else {
@@ -20622,10 +20625,10 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t background_check_launch_pair(
 }
 
 static SHELL_NONNULL(1, 2, 3, 4) sg_error_t
-    prepare_background_workspace_names(const shell_dep_graph_t *graph,
-                                       const sg_effect_clause_t *selector,
-                                       env_prefix_index_t *environment,
-                                       uint32_t *visits) {
+    prepare_workspace_path_names(const shell_dep_graph_t *graph,
+                                 const sg_effect_clause_t *selector,
+                                 env_prefix_index_t *environment,
+                                 uint32_t *visits) {
   if (!selector->workspace_root_precedence)
     return index_env_prefixes(graph, selector->environment_name,
                               selector->environment_name_length, environment,
@@ -20645,9 +20648,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t background_declared_reads(
     command_subject_index_t *subjects, uint32_t *visits,
     background_paths_t *paths, background_output_memo_t *memo, uint32_t first,
     uint32_t second, uint32_t unknown, uint32_t next_unknown) {
-  if (background_workspace_path_kind(reader->kind)) {
-    sg_error_t prepared = prepare_background_workspace_names(
-        graph, reader, paths->environment, visits);
+  if (workspace_path_set_kind(reader->kind)) {
+    sg_error_t prepared =
+        prepare_workspace_path_names(graph, reader, paths->environment, visits);
     if (prepared != SG_OK)
       return prepared;
   }
@@ -20775,8 +20778,8 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
   shell_flow_command_index_t parent_commands;
   flow_schedule_cache_t parent_schedule = {0};
   env_flow_context_t parent_environment = {.graph = graph};
-  bool workspace = background_workspace_path_kind(selector->kind) ||
-                   (reader && background_workspace_path_kind(reader->kind));
+  bool workspace = workspace_path_set_kind(selector->kind) ||
+                   (reader && workspace_path_set_kind(reader->kind));
   if (workspace) {
     if (parent) {
       if (parent->graph.point_count > SG_EFFECT_MAX_VISITS - *visits)
@@ -20793,9 +20796,9 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
   }
   paths.environment_flow = &parent_environment;
 
-  if (background_workspace_path_kind(selector->kind)) {
-    sg_error_t prepared = prepare_background_workspace_names(
-        graph, selector, environment, visits);
+  if (workspace_path_set_kind(selector->kind)) {
+    sg_error_t prepared =
+        prepare_workspace_path_names(graph, selector, environment, visits);
     if (prepared != SG_OK)
       return prepared;
   }
@@ -22486,6 +22489,12 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8) sg_error_t project_open_key_phases(
   return SG_OK;
 }
 
+typedef struct {
+  env_flow_context_t context;
+  env_prefix_index_t *index;
+  uint32_t *visits;
+} workspace_path_scan_t;
+
 /* Union known targets within each CWD lane before intersecting the
  * lanes: different fields can witness the same target on different
  * routes. A possible producer/reset uses the union of the lanes instead.
@@ -22496,7 +22505,14 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) sg_error_t project_open_tail_keys(
     route_keys_t *keys, command_subject_index_t *subjects,
     uint64_t proved[ROUTE_KEY_PLANES][SHELL_DEP_MAX_NODES],
     uint64_t possible[ROUTE_KEY_PLANES][SHELL_DEP_MAX_NODES],
-    shell_flow_owner_set_t *unknown) {
+    shell_flow_owner_set_t *unknown, const workspace_path_scan_t *workspace) {
+  if (workspace) {
+    bind_env_flow(workspace->index, flow);
+    sg_error_t error = prepare_workspace_path_names(
+        graph, selector, workspace->index, workspace->visits);
+    if (error != SG_OK)
+      return error;
+  }
   if (proved)
     memset(proved, 0, sizeof(*proved) * ROUTE_KEY_PLANES);
   if (possible)
@@ -22510,8 +22526,12 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) sg_error_t project_open_tail_keys(
     temporal_owner_paths_t paths;
     const shell_dep_node_t *node = &graph->nodes[owner];
     sg_error_t error =
-        project_owner_path_set(graph, node, selector, keys, subjects, &storage,
-                               &fields, false, &paths, NULL);
+        workspace
+            ? project_workspace_path_set(
+                  &workspace->context, node, selector, workspace->index, keys,
+                  subjects, &storage, &fields, false, &paths, workspace->visits)
+            : project_owner_path_set(graph, node, selector, keys, subjects,
+                                     &storage, &fields, false, &paths, NULL);
     if (error != SG_OK)
       return error;
     for (unsigned plane = 0; plane < ROUTE_KEY_PLANES; ++plane) {
@@ -22549,7 +22569,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8, 10, 11, 12) sg_error_t
   sg_error_t error =
       multiple
           ? project_open_tail_keys(graph, flow, stop.points, stop.count, clean,
-                                   keys, subjects, roles.tail, NULL, NULL)
+                                   keys, subjects, roles.tail, NULL, NULL, NULL)
           : project_open_key_phases(graph, flow, stop.points, stop.count, clean,
                                     keys, subjects, roles.single, false);
   if (error != SG_OK)
@@ -22785,9 +22805,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
         const sg_effect_clause_t *verifier, flow_schedule_cache_t *schedule,
         open_route_stream_t *stream, command_subject_index_t *subjects,
         uint16_t *edge_out, const sg_effect_clause_t *invalidator,
-        setup_open_index_t *freshness_outputs, bool invocation,
-        uint8_t returns) {
-  bool multiple_barriers = temporal_path_tail_kind(verifier->kind);
+        setup_open_index_t *freshness_outputs, bool invocation, uint8_t returns,
+        env_prefix_index_t *environment, uint32_t *visits) {
+  bool workspace_verifier = workspace_path_set_kind(verifier->kind);
+  workspace_path_scan_t workspace = {
+      {graph, flow, commands, reached, schedule}, environment, visits};
+  bool multiple_barriers =
+      workspace_verifier || temporal_path_tail_kind(verifier->kind);
   union {
     uint8_t single[SHELL_FLOW_MAX_POINTS];
     uint64_t tail[ROUTE_KEY_PLANES][SHELL_DEP_MAX_NODES];
@@ -22814,7 +22838,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
           ? project_open_tail_keys(graph, flow, projection, count, verifier,
                                    &stream->keys, subjects, barrier.tail,
                                    freshness_outputs ? attempts.tail : NULL,
-                                   freshness_outputs ? &opaque_producer : NULL)
+                                   freshness_outputs ? &opaque_producer : NULL,
+                                   workspace_verifier ? &workspace : NULL)
           : classify_command_phases(graph, flow, projection, verifier,
                                     &stream->keys, by_owner, subjects, count);
   if (error != SG_OK)
@@ -22870,7 +22895,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
         : multi ? project_open_tail_keys(graph, flow, commands->invocation,
                                          commands->invocation_count,
                                          invalidator, &stream->keys, subjects,
-                                         NULL, reset.tail, &opaque_reset)
+                                         NULL, reset.tail, &opaque_reset, NULL)
                 : project_open_key_phases(graph, flow, commands->invocation,
                                           commands->invocation_count,
                                           invalidator, &stream->keys, subjects,
@@ -22993,7 +23018,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11) sg_error_t
         const shell_flow_point_set_t *reached, setup_open_index_t *opens,
         open_route_index_t *memo, flow_schedule_cache_t *schedule,
         uint32_t *visits, command_subject_index_t *subjects, uint16_t *edge_out,
-        bool invocation) {
+        bool invocation, env_prefix_index_t *environment) {
   bool fresh = step->rule.action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED;
   uint32_t census_charge =
       invocation ? (flow ? commands->invocation_count : graph->node_count)
@@ -23039,7 +23064,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11) sg_error_t
       error = scoped_open_verifier_witness(
           graph, flow, commands, reached, verifier, schedule, &memo->stream,
           subjects, &memo->verifier_witness, invalidator, fresh ? opens : NULL,
-          invocation, returns);
+          invocation, returns, environment, visits);
       if (error != SG_OK)
         return error;
       memo->verifier = verifier;
@@ -23061,7 +23086,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
         const shell_flow_point_set_t *reached, setup_open_index_t *opens,
         open_route_index_t *memo, flow_schedule_cache_t *schedule,
         uint32_t *visits, sg_effect_result_t *best, int *rank,
-        command_subject_index_t *subjects) {
+        command_subject_index_t *subjects, env_prefix_index_t *environment) {
   bool invocation = batch_invocation_verification(&step->rule);
   uint8_t captures = open_budget_captures(&step->rule.first);
   bool fresh = step->rule.action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED;
@@ -23076,7 +23101,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
   uint16_t edge;
   sg_error_t error = scoped_verification_witness(
       step, graph, flow, commands, reached, opens, memo, schedule, visits,
-      subjects, &edge, invocation);
+      subjects, &edge, invocation, environment);
   if (error != SG_OK)
     return error;
   if (edge != UINT16_MAX) {
@@ -24205,7 +24230,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11) sg_error_t
   uint16_t edge;
   sg_error_t status = scoped_verification_witness(
       step, graph, flow, commands, reached, opens, open_memo, schedule, visits,
-      subjects, &edge, true);
+      subjects, &edge, true, NULL);
   if (status == SG_OK)
     *owner = edge == UINT16_MAX ? SHELL_FLOW_NO_OWNER
                                 : (uint8_t)(edge & ~OPEN_STREAM_INVOKE);
@@ -26369,7 +26394,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10) sg_error_t
       error = eval_scoped_open_verification(
           step, graph, modeled ? &flow : NULL, modeled ? &commands : NULL,
           &reached, &setup_opens, &open_attempts, &schedule, &visits, &best,
-          &rank, &subjects);
+          &rank, &subjects, &env_prefix);
       if (error != SG_OK)
         return error;
       continue;

@@ -23571,6 +23571,66 @@ static void test_admitted_helper_tail_verifies_original_open_keys(void) {
   st_policy_free(owner);
 }
 
+static void test_workspace_scoped_open_freshness(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *verify = command_policy("verify_fixture *");
+  st_policy_t *inspect = command_policy("inspect_fixture");
+  CHECK(sg_gate_add_policy_borrowed(gate, verify, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, inspect, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {.shape_policy = verify,
+                                           .command =
+                                               OPERAND_TEXT("verify_fixture"),
+                                           .argument = 1u};
+  sg_effect_rule_t rule = {
+      .id = 62838,
+      .action = SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED,
+      .outcome = SG_VERDICT_DENY,
+      .join = SG_EFFECT_JOIN_FILE,
+      .first = {.kind = SG_EFFECT_INPUT_OPEN, .owner_policy = inspect},
+      .second = {.kind = SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_TREE,
+                 .owner_policy = verify,
+                 .operand_model = &model,
+                 .environment_name = "ARTIFACT_ROOT",
+                 .environment_name_length = sizeof "ARTIFACT_ROOT" - 1u}};
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_input_opens = limits.capture_output_opens =
+      limits.capture_launch_env = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "ARTIFACT_ROOT=/project/artifacts verify_fixture "
+                    "artifacts/item && inspect_fixture <artifacts/item",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "export ARTIFACT_ROOT=/project/artifacts || exit 1; "
+      "verify_fixture artifacts/item && inspect_fixture <artifacts/item",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "ARTIFACT_ROOT=/elsewhere verify_fixture "
+                    "artifacts/item && inspect_fixture <artifacts/item",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate,
+      "ARTIFACT_ROOT=/project/artifacts verify_fixture artifacts/item "
+      "&& { : >artifacts/item; inspect_fixture <artifacts/item; }",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_REQUIRE_PRIOR_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "ARTIFACT_ROOT=/project/artifacts verify_fixture "
+                    "artifacts/item || inspect_fixture <artifacts/item",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "ARTIFACT_ROOT=$unknown verify_fixture artifacts/item "
+                    "|| inspect_fixture <artifacts/item",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(inspect);
+  st_policy_free(verify);
+}
+
 static void test_fresh_input_open(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -50102,6 +50162,7 @@ int main(void) {
   test_batch_cleanup_of_captured_paths();
   test_admitted_helper_tail_cleans_original_open_keys();
   test_admitted_helper_tail_verifies_original_open_keys();
+  test_workspace_scoped_open_freshness();
   test_fresh_input_open();
   test_fresh_input_opens_from_batch_producer();
   test_batch_freshness_of_invocation_input_keys();
