@@ -20969,6 +20969,17 @@ static inline uint8_t dep_launch_stdin_for_route(
   }
 }
 
+typedef enum {
+  DEP_LAUNCH_FILE_ORIGIN_UNPROVED,
+  DEP_LAUNCH_FILE_ORIGIN_LOCAL,
+  DEP_LAUNCH_FILE_ORIGIN_ELSEWHERE
+} dep_launch_file_origin_t;
+
+typedef struct {
+  uint16_t file;
+  dep_launch_file_origin_t origin;
+} dep_aux_launch_file_t;
+
 static uint16_t
 dep_launch_file_for_route(const shell_dep_graph_t *graph,
                           const shell_dep_edge_t *original_edges,
@@ -20998,6 +21009,28 @@ dep_launch_file_for_route(const shell_dep_graph_t *graph,
   }
 }
 
+static SHELL_NONNULL(1, 2) dep_aux_launch_file_t
+    dep_aux_file_for_route(const shell_dep_graph_t *graph,
+                           const shell_dep_edge_t *original_edges,
+                           uint32_t original_count, dep_fd_route_t route,
+                           uint32_t launch_owner) {
+  uint16_t file =
+      dep_launch_file_for_route(graph, original_edges, original_count, route);
+  dep_aux_launch_file_t result = {.file = file};
+  if (file != SHELL_DEP_LAUNCH_FILE_NONE &&
+      file != SHELL_DEP_LAUNCH_FILE_UNKNOWN) {
+    const shell_dep_edge_t *edge =
+        &original_edges[dep_resource_index(route.value)];
+    uint32_t document = file - 1u;
+    uint32_t owner = document == edge->from ? edge->to : edge->from;
+    if (dep_edge_document_index(graph, edge) == document &&
+        dep_is_execution_node(graph, owner))
+      result.origin = owner == launch_owner ? DEP_LAUNCH_FILE_ORIGIN_LOCAL
+                                            : DEP_LAUNCH_FILE_ORIGIN_ELSEWHERE;
+  }
+  return result;
+}
+
 /* Different setup occurrences may supply the same ordinary lexical
  * auxiliary capability. Preserve the representative only when original
  * modes agree, since later policy can select that surviving mode. This
@@ -21018,45 +21051,54 @@ static SHELL_NONNULL(1) bool dep_same_auxiliary_file(
              SHELL_DEP_LAUNCH_OUTPUT_SHARED;
 }
 
-static uint16_t dep_launch_file_direction(const shell_dep_graph_t *graph,
-                                          const shell_dep_edge_t *edges,
-                                          uint32_t edge_count,
-                                          const dep_route_set_t *routes) {
+static SHELL_NONNULL(1, 2, 4) dep_aux_launch_file_t
+    dep_launch_file_direction(const shell_dep_graph_t *graph,
+                              const shell_dep_edge_t *edges,
+                              uint32_t edge_count,
+                              const dep_route_set_t *routes, uint32_t owner) {
   if (routes->truncated || !routes->count)
-    return SHELL_DEP_LAUNCH_FILE_UNKNOWN;
-  uint16_t value =
-      dep_launch_file_for_route(graph, edges, edge_count, routes->routes[0]);
-  for (uint32_t i = 1; i < routes->count; ++i)
-    if (!dep_same_auxiliary_file(graph, value,
-                                 dep_launch_file_for_route(graph, edges,
-                                                           edge_count,
-                                                           routes->routes[i])))
-      return SHELL_DEP_LAUNCH_FILE_UNKNOWN;
+    return (dep_aux_launch_file_t){.file = SHELL_DEP_LAUNCH_FILE_UNKNOWN};
+  dep_aux_launch_file_t value = dep_aux_file_for_route(
+      graph, edges, edge_count, routes->routes[0], owner);
+  for (uint32_t i = 1; i < routes->count; ++i) {
+    dep_aux_launch_file_t next = dep_aux_file_for_route(
+        graph, edges, edge_count, routes->routes[i], owner);
+    if (!dep_same_auxiliary_file(graph, value.file, next.file))
+      return (dep_aux_launch_file_t){.file = SHELL_DEP_LAUNCH_FILE_UNKNOWN};
+    if (value.origin != next.origin)
+      value.origin = DEP_LAUNCH_FILE_ORIGIN_UNPROVED;
+  }
   return value;
 }
 
-static uint16_t dep_launch_file_at_root(const shell_dep_graph_t *graph,
-                                        const shell_dep_edge_t *edges,
-                                        uint32_t edge_count,
-                                        const dep_route_journal_t *journal,
-                                        uint32_t root, dep_fd_ref_t fd) {
+static SHELL_NONNULL(1, 2, 4) dep_aux_launch_file_t
+    dep_launch_file_at_root(const shell_dep_graph_t *graph,
+                            const shell_dep_edge_t *edges, uint32_t edge_count,
+                            const dep_route_journal_t *journal, uint32_t root,
+                            dep_fd_ref_t fd, uint32_t owner) {
   dep_route_set_t scratch =
       dep_fd_raw_root_fact(root, journal, fd, DEP_FD_ACCESS_SCRATCH);
   if (dep_scratch_definite(&scratch))
-    return SHELL_DEP_LAUNCH_FILE_NONE;
+    return (dep_aux_launch_file_t){.file = SHELL_DEP_LAUNCH_FILE_NONE};
   if (dep_scratch_possible(&scratch))
-    return SHELL_DEP_LAUNCH_FILE_UNKNOWN;
+    return (dep_aux_launch_file_t){.file = SHELL_DEP_LAUNCH_FILE_UNKNOWN};
   dep_route_set_t input =
       dep_fd_raw_root_fact(root, journal, fd, DEP_FD_ACCESS_READ);
   dep_route_set_t output =
       dep_fd_raw_root_fact(root, journal, fd, DEP_FD_ACCESS_WRITE);
-  uint16_t read = dep_launch_file_direction(graph, edges, edge_count, &input);
-  uint16_t write = dep_launch_file_direction(graph, edges, edge_count, &output);
-  if (read == SHELL_DEP_LAUNCH_FILE_NONE)
+  dep_aux_launch_file_t read =
+      dep_launch_file_direction(graph, edges, edge_count, &input, owner);
+  dep_aux_launch_file_t write =
+      dep_launch_file_direction(graph, edges, edge_count, &output, owner);
+  if (read.file == SHELL_DEP_LAUNCH_FILE_NONE)
     return write;
-  if (write == SHELL_DEP_LAUNCH_FILE_NONE || read == write)
+  if (write.file == SHELL_DEP_LAUNCH_FILE_NONE)
     return read;
-  return SHELL_DEP_LAUNCH_FILE_UNKNOWN;
+  if (read.file != write.file)
+    return (dep_aux_launch_file_t){.file = SHELL_DEP_LAUNCH_FILE_UNKNOWN};
+  if (read.origin != write.origin)
+    read.origin = DEP_LAUNCH_FILE_ORIGIN_UNPROVED;
+  return read;
 }
 
 /* A certified emitter can supply an output binding even if its actual
@@ -21418,15 +21460,20 @@ static void dep_publish_launch_bindings(
   dep_route_iterator_t it = dep_route_iterator(state);
   uint32_t root = dep_route_take(&it, journal);
   uint32_t comparable = 0;
-  _Static_assert(SHELL_DEP_LAUNCH_FD_COUNT <= 32, "launch file slot mask");
+  _Static_assert(SHELL_DEP_LAUNCH_FD_COUNT <= 8, "launch file origin mask");
   if (files)
     for (uint32_t i = 0; i < SHELL_DEP_LAUNCH_FD_COUNT; ++i) {
-      uint16_t file = dep_launch_file_at_root(
+      dep_aux_launch_file_t entry = dep_launch_file_at_root(
           graph, edges, edge_count, journal, root,
-          dep_fd_numeric(SHELL_DEP_LAUNCH_FD_FIRST + i));
-      cmd->launch_files[i] = file;
-      if (file != SHELL_DEP_LAUNCH_FILE_UNKNOWN)
-        comparable |= UINT32_C(1) << i;
+          dep_fd_numeric(SHELL_DEP_LAUNCH_FD_FIRST + i), owner);
+      cmd->launch_files[i] = entry.file;
+      uint8_t slot = (uint8_t)(1u << i);
+      if (entry.file != SHELL_DEP_LAUNCH_FILE_UNKNOWN)
+        comparable |= slot;
+      if (entry.origin == DEP_LAUNCH_FILE_ORIGIN_LOCAL)
+        cmd->launch_file_open_local |= slot;
+      if (entry.origin == DEP_LAUNCH_FILE_ORIGIN_ELSEWHERE)
+        cmd->launch_file_open_elsewhere |= slot;
     }
 
   /* Auxiliary files, stdin classes and output separation all borrow this
@@ -21476,14 +21523,19 @@ static void dep_publish_launch_bindings(
       break;
     for (uint32_t todo = comparable; todo; todo &= todo - 1u) {
       unsigned i = (unsigned)shell_ctz32(todo);
-      if (!dep_same_auxiliary_file(
-              graph, cmd->launch_files[i],
-              dep_launch_file_at_root(
-                  graph, edges, edge_count, journal, root,
-                  dep_fd_numeric(SHELL_DEP_LAUNCH_FD_FIRST + i)))) {
+      dep_aux_launch_file_t entry = dep_launch_file_at_root(
+          graph, edges, edge_count, journal, root,
+          dep_fd_numeric(SHELL_DEP_LAUNCH_FD_FIRST + i), owner);
+      uint8_t rest = (uint8_t)~(1u << i);
+      if (!dep_same_auxiliary_file(graph, cmd->launch_files[i], entry.file)) {
         cmd->launch_files[i] = SHELL_DEP_LAUNCH_FILE_UNKNOWN;
-        comparable &= ~(UINT32_C(1) << i);
+        comparable &= rest;
+        entry.origin = DEP_LAUNCH_FILE_ORIGIN_UNPROVED;
       }
+      if (entry.origin != DEP_LAUNCH_FILE_ORIGIN_LOCAL)
+        cmd->launch_file_open_local &= rest;
+      if (entry.origin != DEP_LAUNCH_FILE_ORIGIN_ELSEWHERE)
+        cmd->launch_file_open_elsewhere &= rest;
     }
   }
   for (unsigned i = 0; i < 2; ++i)
@@ -23279,6 +23331,8 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
       /* Imported or lowered commands do not expose launch proofs from their
        * private analysis units through the enclosing graph. */
       memset(node->cmd.launch_files, 0, sizeof(node->cmd.launch_files));
+      node->cmd.launch_file_open_local = node->cmd.launch_file_open_elsewhere =
+          0;
       node->cmd.launch_stdin_routes = 0;
       node->cmd.launch_stdin_file = 0;
       node->cmd.launch_stdin_alternatives = 0;
@@ -37296,6 +37350,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     node->execution_ordinal = 0;
     node->cmd.kind = range->kind;
     memset(node->cmd.launch_files, 0, sizeof(node->cmd.launch_files));
+    node->cmd.launch_file_open_local = node->cmd.launch_file_open_elsewhere = 0;
     node->cmd.launch_stdin_routes = 0;
     node->cmd.launch_stdin_file = 0;
     node->cmd.launch_stdin_alternatives = 0;
@@ -39669,6 +39724,8 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
       node->cmd.token_count = limits->max_tokens_per_cmd;
       if (node->cmd.status_search_return) {
         memset(node->cmd.launch_files, 0, sizeof node->cmd.launch_files);
+        node->cmd.launch_file_open_local =
+            node->cmd.launch_file_open_elsewhere = 0;
         node->cmd.launch_stdin_routes = 0;
         node->cmd.launch_stdin_file = 0;
         node->cmd.launch_stdin_alternatives = 0;
@@ -55287,8 +55344,20 @@ dep_validate_graph(const shell_dep_graph_t *g) {
       bool unsupported_wrapped_launch =
           n->cmd.effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT &&
           !n->cmd.status_search_return;
+      unsigned local_opens = n->cmd.launch_file_open_local;
+      unsigned other_opens = n->cmd.launch_file_open_elsewhere;
+      unsigned known_opens = local_opens | other_opens;
+      if ((local_opens & other_opens) ||
+          (known_opens >> SHELL_DEP_LAUNCH_FD_COUNT))
+        dep_validation_error(&r, "CMD node %u: conflicting launch file origins",
+                             i);
       for (uint32_t slot = 0; slot < SHELL_DEP_LAUNCH_FD_COUNT; ++slot) {
         uint16_t file = n->cmd.launch_files[slot];
+        if ((known_opens & (1u << slot)) &&
+            (file == SHELL_DEP_LAUNCH_FILE_NONE ||
+             file == SHELL_DEP_LAUNCH_FILE_UNKNOWN))
+          dep_validation_error(&r, "CMD node %u: launch origin without file",
+                               i);
         if (file != SHELL_DEP_LAUNCH_FILE_UNKNOWN &&
             (unsupported_wrapped_launch ||
              (file != SHELL_DEP_LAUNCH_FILE_NONE &&

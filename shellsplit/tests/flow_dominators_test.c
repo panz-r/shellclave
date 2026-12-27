@@ -8596,8 +8596,41 @@ static void wrapped_builtin_outputs(void) {
   }
 }
 
+static void expect_search_launch_open_origins(const char *source, bool capture,
+                                              uint8_t own, uint8_t other) {
+  static shell_dep_graph_t graph;
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_fds = capture;
+  limits.capture_input_opens = limits.capture_output_opens = capture;
+  CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                        &limits, &graph) == SHELL_DEP_OK);
+  const shell_dep_cmd_t *cmd = searched_worker(&graph);
+  if (cmd->launch_file_open_local != own ||
+      cmd->launch_file_open_elsewhere != other)
+    fprintf(stderr, "search launch origins: %s: actual=%u/%u expected=%u/%u\n",
+            source, cmd->launch_file_open_local,
+            cmd->launch_file_open_elsewhere, own, other);
+  CHECK(cmd->launch_file_open_local == own);
+  CHECK(cmd->launch_file_open_elsewhere == other);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+}
+
 static void searched_launch_bindings(void) {
   wrapped_builtin_outputs();
+  expect_search_launch_open_origins("command worker 3<input 4<&3", true, 3, 0);
+  expect_search_launch_open_origins("command worker 3<input 4<&3", false, 0, 0);
+  expect_search_launch_open_origins("( command worker ) 3<input 4<&3", true, 0,
+                                    3);
+  expect_search_launch_open_origins("( command worker 4<./input ) 3<input",
+                                    true, 2, 1);
+  expect_search_launch_open_origins(
+      "exec 3<input && ( [[ -n yes ]] | command worker 4<./input 5<&3 )", true,
+      0, 0);
+  expect_search_launch_open_origins(
+      "( command worker 4<input 3<./input 4<&- ) 3<input", true, 1, 0);
+  expect_search_launch_open_origins("command worker 8<>input 9>&8-", true, 64,
+                                    0);
+
   expect_isolated_output_relation("( command -- worker ) >data 2>diag", false,
                                   0);
   expect_isolated_output_relation("( command -- worker ) >data 2>&1", true,

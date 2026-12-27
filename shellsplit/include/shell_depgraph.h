@@ -1094,6 +1094,13 @@ typedef struct {
    * Entries do not include close-on-exec saves or describe process startup
    * outside the executor contract. The first implementation covers fd 3–9. */
   uint16_t launch_files[SHELL_DEP_LAUNCH_FD_COUNT];
+  /* Bit i is set only when all represented routes for launch_files[i]
+   * originate at this command's own pathname open or, respectively, at
+   * another executable setup occurrence. A descriptor copy does not change
+   * its original open. Neither bit proves an origin for a mixed or unknown
+   * slot. These masks do not assert file identity, freshness or I/O. */
+  uint8_t launch_file_open_local;
+  uint8_t launch_file_open_elsewhere;
   /* One-based FILE representative of every modeled fd-0 read route.
    * Distinct setup documents may supply the same ordinary absolute lexical
    * path. Zero includes different paths, unresolved or non-file bindings,
