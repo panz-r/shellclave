@@ -3545,6 +3545,11 @@ static bool operand_pair_requirement(sg_effect_action_t action) {
          operand_root_relation(action) || key_operand_relation(action);
 }
 
+static bool pipe_key_action(sg_effect_action_t action) {
+  return action == SG_EFFECT_REQUIRE_PIPE_KEY_COMPATIBILITY ||
+         action == SG_EFFECT_DENY_IF_PIPE_KEYS_INCOMPATIBLE;
+}
+
 static bool pipe_env_literal_action(sg_effect_action_t action) {
   return action == SG_EFFECT_REQUIRE_PIPE_ENV_LITERAL ||
          action == SG_EFFECT_DENY_IF_PIPE_ENV_LITERAL_MISMATCH;
@@ -4108,8 +4113,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   sg_effect_operand_bytes_t classes = r->pipe_environment_classes;
   if (classes.length) {
     pipe_env_value_t members[PIPE_ENV_VALUE_LIMIT];
-    if ((!pipe_env_precedence_rule(r) &&
-         !pipe_env_equality_action(r->action)) ||
+    if ((!pipe_env_precedence_rule(r) && !pipe_env_equality_action(r->action) &&
+         !pipe_key_action(r->action)) ||
         !pipe_env_classes(classes, members, true, pipe_empty_roles(r) != 0))
       return false;
   } else if (classes.data) {
@@ -4119,8 +4124,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (pairs.length) {
     pipe_env_pair_t members[PIPE_ENV_PAIR_LIMIT];
     if (classes.length ||
-        (!pipe_env_precedence_rule(r) &&
-         !pipe_env_equality_action(r->action)) ||
+        (!pipe_env_precedence_rule(r) && !pipe_env_equality_action(r->action) &&
+         !pipe_key_action(r->action)) ||
         !pipe_env_pairs(pairs, members, true, pipe_empty_roles(r)))
       return false;
   } else if (pairs.data) {
@@ -4413,6 +4418,14 @@ static bool valid_rule(const sg_effect_rule_t *r) {
              route_binding_kind(r->first.kind))) &&
            unary_effect_rule(r);
   }
+  if (pipe_key_action(r->action))
+    return !r->join && !r->invalidator &&
+           command_byte_key_kind(r->first.kind) &&
+           command_byte_key_kind(r->second.kind) &&
+           !lexical_absolute_route_key(&r->first) &&
+           !lexical_absolute_route_key(&r->second) &&
+           r->first.pipe_producer_descriptor <= 2u &&
+           !r->second.pipe_producer_descriptor && valid_clause(&r->second);
   if (proved_command_key_budget_action(r->action))
     return command_byte_key_kind(r->first.kind) && unary_effect_rule(r) &&
            !r->invalidator;
@@ -9307,9 +9320,6 @@ static SHELL_NONNULL(1, 2, 4, 5) sg_error_t
   memcpy(index->names, names, count * sizeof(*names));
   index->count = count;
   index->pipe_orders[0] = index->pipe_orders[1] = 0;
-  index->pipe_compatibility_spec = (sg_effect_operand_bytes_t){0};
-  index->pipe_compatibility_count = 0;
-  index->directed_pipe_compatibility = false;
   memset(index->active_inherited, 0, sizeof index->active_inherited);
   index->profile_test_ready = false;
   index->presence_ready = false;
@@ -15988,6 +15998,23 @@ static SHELL_NONNULL(1) void prepare_pipe_env_compatibility(
   index->agreement_ready = false;
 }
 
+static SHELL_NONNULL(3) fact_truth_t
+    pipe_values_compatible(sg_effect_operand_bytes_t left,
+                           sg_effect_operand_bytes_t right,
+                           const env_prefix_index_t *index) {
+  if (!index->pipe_compatibility_count)
+    return equal_operand_bytes(left, right) ? FACT_YES : FACT_NO;
+  pipe_env_pair_t pair = {left, right};
+  if (index->directed_pipe_compatibility)
+    return bsearch(&pair, index->pipe_pairs, index->pipe_compatibility_count,
+                   sizeof(*index->pipe_pairs), pipe_env_pair_order)
+               ? FACT_YES
+               : FACT_NO;
+  uint8_t class_id = pipe_env_class_id(index, left);
+  return class_id && class_id == pipe_env_class_id(index, right) ? FACT_YES
+                                                                 : FACT_NO;
+}
+
 /* Either document may be NULL when that endpoint has no proven value. */
 static SHELL_NONNULL(3) fact_truth_t
     literal_prefix_compatible(const shell_dep_doc_t *a,
@@ -16001,17 +16028,8 @@ static SHELL_NONNULL(3) fact_truth_t
       (!na && !(index->pipe_orders[0] & PIPE_ENV_KEEP_EMPTY)) ||
       (!nb && !(index->pipe_orders[1] & PIPE_ENV_KEEP_EMPTY)))
     return FACT_UNKNOWN;
-  if (!index->pipe_compatibility_count)
-    return na == nb && !memcmp(left, right, na) ? FACT_YES : FACT_NO;
-  pipe_env_pair_t pair = {{left, na}, {right, nb}};
-  if (index->directed_pipe_compatibility)
-    return bsearch(&pair, index->pipe_pairs, index->pipe_compatibility_count,
-                   sizeof(*index->pipe_pairs), pipe_env_pair_order)
-               ? FACT_YES
-               : FACT_NO;
-  uint8_t class_id = pipe_env_class_id(index, pair.left);
-  return class_id && class_id == pipe_env_class_id(index, pair.right) ? FACT_YES
-                                                                      : FACT_NO;
+  return pipe_values_compatible((sg_effect_operand_bytes_t){left, na},
+                                (sg_effect_operand_bytes_t){right, nb}, index);
 }
 
 /* Use the same command selection and memoized argv checks for every
@@ -16179,24 +16197,36 @@ static SHELL_NONNULL(1, 2, 3, 4) sg_error_t
   return SG_OK;
 }
 
+static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
+    pipe_key_compatibility(const sg_effect_rule_t *rule, const uint32_t *owner,
+                           const env_prefix_index_t *index,
+                           command_subject_index_t *subjects,
+                           sg_error_t *error);
+
 /* Positive pipe edges already encode the descriptor endpoints. Cache
  * each endpoint test by owner and role; redirects can create fan-out. */
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
-    eval_pipe_env(const sg_effect_step_t *step, const shell_dep_graph_t *graph,
-                  env_prefix_index_t *index, pipe_endpoint_index_t *pipes,
-                  command_subject_index_t *subjects, uint32_t *visits,
-                  sg_effect_result_t *best, int *rank, bool *decided) {
+    eval_pipe_properties(const sg_effect_step_t *step,
+                         const shell_dep_graph_t *graph,
+                         env_prefix_index_t *index,
+                         pipe_endpoint_index_t *pipes,
+                         command_subject_index_t *subjects, uint32_t *visits,
+                         sg_effect_result_t *best, int *rank, bool *decided) {
+  bool keys = pipe_key_action(step->rule.action);
   bool precedence = pipe_env_precedence_rule(&step->rule);
   bool agreement = !pipe_env_literal_action(step->rule.action);
   bool proof_only =
       step->rule.action == SG_EFFECT_DENY_IF_PIPE_ENV_LITERAL_MISMATCH ||
-      step->rule.action == SG_EFFECT_DENY_IF_PIPE_ENV_INCOMPATIBLE;
+      step->rule.action == SG_EFFECT_DENY_IF_PIPE_ENV_INCOMPATIBLE ||
+      step->rule.action == SG_EFFECT_DENY_IF_PIPE_KEYS_INCOMPATIBLE;
   const char *name = step->rule.first.environment_name;
   size_t name_length = precedence ? 0 : step->env_name_length;
-  sg_effect_operand_bytes_t literals[2];
+  sg_effect_operand_bytes_t literals[2] = {{"", 0}, {"", 0}};
   uint8_t rows[2] = {0, 0}, cache_role[2] = {0, 0};
   sg_error_t error;
-  if (precedence) {
+  if (keys) {
+    error = SG_OK;
+  } else if (precedence) {
     error = prepare_pipe_profiles(step, graph, index, visits);
   } else {
     size_t second_length = step->env_profile_lengths[1];
@@ -16256,7 +16286,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
     if (scope == FACT_NO)
       continue;
     fact_truth_t proof = FACT_YES;
-    if (agreement) {
+    if (keys) {
+      proof =
+          pipe_key_compatibility(&step->rule, owner, index, subjects, &error);
+      if (error != SG_OK)
+        return error;
+    } else if (agreement) {
       if (!index->agreement_ready) {
         memset(index->agreement, 0,
                graph->edge_count * sizeof(*index->agreement));
@@ -22845,6 +22880,25 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
                                     subjects, NULL);
 }
 
+static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
+    pipe_key_compatibility(const sg_effect_rule_t *rule, const uint32_t *owner,
+                           const env_prefix_index_t *index,
+                           command_subject_index_t *subjects,
+                           sg_error_t *error) {
+  operand_storage_t storage[2];
+  unsigned char argv[2][EFFECT_ARGV_CAPACITY];
+  sg_effect_operand_bytes_t values[2];
+  const sg_effect_clause_t *selector[] = {&rule->first, &rule->second};
+  for (unsigned role = 0; role < 2; ++role) {
+    fact_truth_t grade = selected_declared_route_bytes(
+        &subjects->graph->nodes[owner[role]], selector[role], &storage[role],
+        error, subjects, argv[role], &values[role]);
+    if (*error != SG_OK || grade != FACT_YES)
+      return FACT_UNKNOWN;
+  }
+  return pipe_values_compatible(values[0], values[1], index);
+}
+
 /* Exact projection still requires one identity. For a finite may-reset
  * set, the same admitted bytes can instead be projected onto each known CWD. */
 static SHELL_NONNULL(1, 2, 3, 6) bool route_command_lexical_key(
@@ -26605,6 +26659,13 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10) sg_error_t
   env_prefix_index_t env_prefix;
   env_prefix.exact_environment = plan->exact_environment;
   env_prefix.count = 0;
+  /* Key-only pipe rules need this table without preparing an environment
+   * census. A changed census invalidates agreement, not the table itself. */
+  env_prefix.pipe_orders[0] = env_prefix.pipe_orders[1] = 0;
+  env_prefix.pipe_compatibility_spec = (sg_effect_operand_bytes_t){0};
+  env_prefix.pipe_compatibility_count = 0;
+  env_prefix.directed_pipe_compatibility = false;
+  env_prefix.agreement_ready = false;
   env_prefix.cache_width = plan->env_cache_width;
   env_prefix.inherited_storage = environment_rows;
   env_prefix.cold_profile_names = 0;
@@ -27162,10 +27223,11 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10) sg_error_t
     }
     if (pipe_env_literal_action(step->rule.action) ||
         pipe_env_equality_action(step->rule.action) ||
-        pipe_env_precedence_rule(&step->rule)) {
+        pipe_env_precedence_rule(&step->rule) ||
+        pipe_key_action(step->rule.action)) {
       bool decided = false;
-      error = eval_pipe_env(step, graph, &env_prefix, &pipes, &subjects,
-                            &visits, &best, &rank, &decided);
+      error = eval_pipe_properties(step, graph, &env_prefix, &pipes, &subjects,
+                                   &visits, &best, &rank, &decided);
       if (error != SG_OK)
         return error;
       if (decided)

@@ -2188,7 +2188,7 @@ typedef struct {
     uint8_t editor_option_required; /* For COMMAND_EDITOR_OPTION_STATE. */
   };
   /* Producer descriptor for STDIN_PIPE_FROM and the first clause of a
-   * paired pipe environment rule: 0 or 1 for stdout, 2 for stderr.
+   * paired pipe environment or key rule: 0 or 1 for stdout, 2 for stderr.
    * The selected consumer endpoint is still stdin. */
   union {
     /* SG_EFFECT_EDITOR_OPTION_WRITE only. Select the builtin's raw
@@ -3221,6 +3221,15 @@ typedef enum {
    * causal sequence. Unknown membership or a possible-only peer cannot
    * discharge the obligation. */
   SG_EFFECT_REQUIRE_PIPE_MEMBER_PHASE_WITNESS,
+
+  /* Compare policy-authored byte keys at both ends of a represented pipe.
+   * Select each exact command or admitted helper with COMMAND_KEY or
+   * COMMAND_HELPER_KEY. Default compatibility is byte equality; optional
+   * pipe_environment_classes or pairs declare additional relations.
+   * Unknown endpoint keys do not discharge REQUIRE or prove incompatibility.
+   * This neither requires a pipe nor asserts actual settings or data flow. */
+  SG_EFFECT_REQUIRE_PIPE_KEY_COMPATIBILITY,
+  SG_EFFECT_DENY_IF_PIPE_KEYS_INCOMPATIBLE,
 
   /* A COMMAND_HELPER_KEY labels a wrapper invocation for the same
    * route-local distinct-byte-key caps. Do not mix keys from exclusive
