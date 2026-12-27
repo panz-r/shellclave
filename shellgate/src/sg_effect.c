@@ -3390,7 +3390,7 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
         !c->path_tail_empty_requires_no_source_words)))
     return false;
   if (c->path_tail_pathname_cap_kind >
-          SG_EFFECT_PATHNAME_WINDOW_CAP_FALLBACKS ||
+          SG_EFFECT_PATHNAME_WINDOW_CAP_ERASED_WORDS ||
       (c->path_tail_pathname_cap && !c->path_tail_pathname_cap_kind) ||
       (c->path_tail_pathname_cap_kind ==
            SG_EFFECT_PATHNAME_WINDOW_CAP_MATCHES &&
@@ -15160,7 +15160,8 @@ static SHELL_NONNULL(1, 2) fact_truth_t
   bool all_erasures = clause->path_tail_requires_all_erasures_certified;
   unsigned minimum_matches =
       fields ? clause->path_tail_minimum_pathname_matches : 0u;
-  unsigned cap_kind = clause->path_tail_pathname_cap_kind;
+  unsigned cap_kind = fields ? clause->path_tail_pathname_cap_kind : 0u;
+  bool cap_erasures = cap_kind == SG_EFFECT_PATHNAME_WINDOW_CAP_ERASED_WORDS;
   unsigned maximum = clause->path_tail_pathname_cap;
   size_t field = 1u, end = first + fields;
   fact_truth_t result = FACT_YES;
@@ -15168,7 +15169,8 @@ static SHELL_NONNULL(1, 2) fact_truth_t
   source_field_count_t matched = {0, 0}, capped = {0, 0};
   for (uint32_t token = 1u;
        token < node->cmd.token_count &&
-       (field < end || ((!fields || all_erasures) && field == end));
+       (field < end ||
+        ((!fields || all_erasures || cap_erasures) && field == end));
        ++token) {
     const shell_dep_word_value_t *value =
         shell_command_argument_value(node, arguments, token);
@@ -15178,6 +15180,10 @@ static SHELL_NONNULL(1, 2) fact_truth_t
         return FACT_NO;
       bool certified =
           value && value->pathname_evidence == SHELL_WORD_PATHNAME_ERASED;
+      if (cap_erasures) {
+        ++capped.upper; /* An uncertified erasure may have another cause. */
+        capped.lower += certified;
+      }
       if (certified) {
         saw_erasure = true;
         if (!fields && !all_erasures)

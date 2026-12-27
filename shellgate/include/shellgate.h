@@ -1779,6 +1779,7 @@ typedef enum {
   SG_EFFECT_PATHNAME_WINDOW_CAP_NONE = 0,
   SG_EFFECT_PATHNAME_WINDOW_CAP_MATCHES,
   SG_EFFECT_PATHNAME_WINDOW_CAP_FALLBACKS,
+  SG_EFFECT_PATHNAME_WINDOW_CAP_ERASED_WORDS,
 } sg_effect_pathname_window_cap_t;
 
 typedef enum {
@@ -2464,10 +2465,12 @@ typedef struct {
    * minimum. Positions outside the window do not count. If empty windows
    * are admitted, they must instead have certified pathname erasure. */
   uint16_t path_tail_minimum_pathname_matches;
-  /* Cap one class of fields in the same declared window. A cap of zero
-   * excludes that class without excluding source-literal siblings.
-   * Incomplete classification remains unknown unless the certified
-   * bounds decide the cap. This does not cap distinct files over routes. */
+  /* Cap one class of fields in the same declared nonempty window, or cap
+   * the source words that disappeared there by pathname erasure. A zero
+   * cap excludes that class without excluding source-literal siblings.
+   * Incomplete classification remains unknown unless the certified bounds
+   * decide the cap. Empty windows have their own source contracts.
+   * This does not cap distinct files over routes. */
   uint16_t path_tail_pathname_cap;
   uint8_t path_tail_pathname_cap_kind; /* sg_effect_pathname_window_cap_t. */
 

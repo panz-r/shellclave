@@ -30248,6 +30248,17 @@ static void test_fixed_pathname_tails_require_glob_evidence(void) {
   const char *after_footer[] = {
       "prune_fixture --data note /jobs/*.fixture",
       "relay_fixture -- prune_fixture --data note /jobs/*.fixture"};
+  const char *one_erased[] = {
+      "prune_fixture --data /jobs/*.fixture /jobs/in.fixture",
+      "relay_fixture -- prune_fixture --data /jobs/*.fixture /jobs/in.fixture"};
+  const char *two_erased[] = {
+      "prune_fixture --data /jobs/*.fixture /jobs/in.fixture /jobs/*.fixture",
+      "relay_fixture -- prune_fixture --data "
+      "/jobs/*.fixture /jobs/in.fixture /jobs/*.fixture"};
+  const char *outside_erased[] = {
+      "prune_fixture --data /jobs/in.fixture note /jobs/*.fixture",
+      "relay_fixture -- prune_fixture --data "
+      "/jobs/in.fixture note /jobs/*.fixture"};
   for (unsigned j = 0; j < 2; ++j) {
     CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
     fields.fields = "16:/jobs/in.fixture,";
@@ -30382,6 +30393,30 @@ static void test_fixed_pathname_tails_require_glob_evidence(void) {
     fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
     check_source_fields(gate, script[j], buffer, size, SG_EFFECT_MATCH,
                         rule.id);
+    sg_effect_rule_t erasures = rule;
+    erasures.first.path_tail_pathname_cap_kind =
+        SG_EFFECT_PATHNAME_WINDOW_CAP_ERASED_WORDS;
+    CHECK(sg_gate_set_effect_rules(gate, &erasures, 1) == SG_OK);
+    fields.fields = NULL;
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_ERASED;
+    check_source_fields(gate, one_erased[j], buffer, size, SG_EFFECT_MATCH,
+                        rule.id);
+    check_source_fields(gate, script[j], buffer, size, SG_EFFECT_NO_MATCH, 0);
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED;
+    check_source_fields(gate, one_erased[j], buffer, size, SG_EFFECT_UNKNOWN,
+                        rule.id);
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_ERASED;
+    erasures.first.path_tail_pathname_cap = 1u;
+    CHECK(sg_gate_set_effect_rules(gate, &erasures, 1) == SG_OK);
+    check_source_fields(gate, one_erased[j], buffer, size, SG_EFFECT_NO_MATCH,
+                        0);
+    check_source_fields(gate, two_erased[j], buffer, size, SG_EFFECT_MATCH,
+                        rule.id);
+    erasures.first.path_footer_fields = 1u;
+    erasures.first.path_tail_pathname_cap = 0u;
+    CHECK(sg_gate_set_effect_rules(gate, &erasures, 1) == SG_OK);
+    check_source_fields(gate, outside_erased[j], buffer, size,
+                        SG_EFFECT_NO_MATCH, 0);
     sg_effect_rule_t omitted = rule;
     omitted.first.path_tail_empty_requires_no_source_words = true;
     CHECK(sg_gate_set_effect_rules(gate, &omitted, 1) == SG_ERR_INVALID);
