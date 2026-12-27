@@ -3375,7 +3375,8 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
     return false;
   if (c->path_tail_minimum_pathname_matches &&
       (!c->path_tail_requires_no_glob_fallback ||
-       (c->path_tail_allow_empty && !c->path_tail_empty_requires_glob_erasure)))
+       (c->path_tail_allow_empty && !c->path_tail_empty_requires_glob_erasure &&
+        !c->path_tail_empty_requires_no_source_words)))
     return false;
   if (c->path_tail_pathname_cap_kind >
           SG_EFFECT_PATHNAME_WINDOW_CAP_FALLBACKS ||
@@ -3386,6 +3387,7 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
     return false;
   if ((c->path_tail_requires_no_glob_fallback ||
        c->path_tail_empty_requires_glob_erasure ||
+       c->path_tail_empty_requires_no_source_words ||
        c->path_tail_pathname_cap_kind) &&
       !workspace_traversal_kind(c->kind) && !scoped_path_tail_kind(c->kind) &&
       !helper_file_tail_kind(c->kind) &&
@@ -3393,7 +3395,11 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
     return false;
   if (c->path_tail_requires_all_erasures_certified &&
       (!c->path_tail_requires_no_glob_fallback ||
-       (c->path_tail_allow_empty && !c->path_tail_empty_requires_glob_erasure)))
+       (c->path_tail_allow_empty && !c->path_tail_empty_requires_glob_erasure &&
+        !c->path_tail_empty_requires_no_source_words)))
+    return false;
+  if (c->path_tail_empty_requires_no_source_words &&
+      (!c->path_tail_allow_empty || c->path_tail_empty_requires_glob_erasure))
     return false;
   if (c->path_tail_empty_requires_glob_erasure && !c->path_tail_allow_empty)
     return false;
@@ -12613,7 +12619,8 @@ static SHELL_NONNULL(1, 2) fact_truth_t
                          size_t first, size_t fields, size_t width) {
   if (fields ? !(clause->path_tail_requires_no_glob_fallback ||
                  clause->path_tail_pathname_cap_kind)
-             : !clause->path_tail_empty_requires_glob_erasure)
+             : !(clause->path_tail_empty_requires_glob_erasure ||
+                 clause->path_tail_empty_requires_no_source_words))
     return FACT_YES;
   return traversal_window_origin(clause, node, arguments, first,
                                  fields == SIZE_MAX ? width - first : fields);
@@ -14290,6 +14297,8 @@ static SHELL_NONNULL(1, 2) bool same_pathname_window_contract(
          a->path_tail_pathname_cap_kind == b->path_tail_pathname_cap_kind &&
          a->path_tail_empty_requires_glob_erasure ==
              b->path_tail_empty_requires_glob_erasure &&
+         a->path_tail_empty_requires_no_source_words ==
+             b->path_tail_empty_requires_no_source_words &&
          a->path_tail_requires_all_erasures_certified ==
              b->path_tail_requires_all_erasures_certified &&
          a->traversal_root_requires_source_literal ==
@@ -15003,6 +15012,8 @@ static SHELL_NONNULL(1, 2) fact_truth_t
         shell_command_argument_value(node, arguments, token);
     size_t width = shell_command_certified_field_count(value);
     if (!width && field >= first) {
+      if (!fields && clause->path_tail_empty_requires_no_source_words)
+        return FACT_NO;
       bool certified =
           value && value->pathname_evidence == SHELL_WORD_PATHNAME_ERASED;
       if (certified) {
@@ -15047,7 +15058,10 @@ static SHELL_NONNULL(1, 2) fact_truth_t
     return FACT_NO;
   if (matched.lower < minimum_matches || (cap_kind && capped.upper > maximum))
     return FACT_UNKNOWN;
-  return fields || saw_erasure ? result : FACT_UNKNOWN;
+  return fields || saw_erasure ||
+                 clause->path_tail_empty_requires_no_source_words
+             ? result
+             : FACT_UNKNOWN;
 }
 
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(

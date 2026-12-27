@@ -30240,6 +30240,14 @@ static void test_fixed_pathname_tails_require_glob_evidence(void) {
       "relay_fixture -- prune_fixture --data /jobs/*.fixture"};
   const char *no_targets[] = {"prune_fixture --data",
                               "relay_fixture -- prune_fixture --data"};
+  const char *footer_only[] = {"prune_fixture --data note",
+                               "relay_fixture -- prune_fixture --data note"};
+  const char *before_footer[] = {
+      "prune_fixture --data /jobs/*.fixture note",
+      "relay_fixture -- prune_fixture --data /jobs/*.fixture note"};
+  const char *after_footer[] = {
+      "prune_fixture --data note /jobs/*.fixture",
+      "relay_fixture -- prune_fixture --data note /jobs/*.fixture"};
   for (unsigned j = 0; j < 2; ++j) {
     CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
     fields.fields = "16:/jobs/in.fixture,";
@@ -30374,6 +30382,28 @@ static void test_fixed_pathname_tails_require_glob_evidence(void) {
     fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
     check_source_fields(gate, script[j], buffer, size, SG_EFFECT_MATCH,
                         rule.id);
+    sg_effect_rule_t omitted = rule;
+    omitted.first.path_tail_empty_requires_no_source_words = true;
+    CHECK(sg_gate_set_effect_rules(gate, &omitted, 1) == SG_ERR_INVALID);
+    omitted.first.path_tail_empty_requires_glob_erasure = false;
+    CHECK(sg_gate_set_effect_rules(gate, &omitted, 1) == SG_OK);
+    fields.fields = NULL;
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_ERASED;
+    check_source_fields(gate, no_targets[j], buffer, size, SG_EFFECT_NO_MATCH,
+                        0);
+    check_source_fields(gate, script[j], buffer, size, SG_EFFECT_MATCH,
+                        rule.id);
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED;
+    check_source_fields(gate, script[j], buffer, size, SG_EFFECT_MATCH,
+                        rule.id);
+    omitted.first.path_footer_fields = 1u;
+    CHECK(sg_gate_set_effect_rules(gate, &omitted, 1) == SG_OK);
+    check_source_fields(gate, before_footer[j], buffer, size, SG_EFFECT_MATCH,
+                        rule.id);
+    check_source_fields(gate, after_footer[j], buffer, size, SG_EFFECT_NO_MATCH,
+                        0);
+    check_source_fields(gate, footer_only[j], buffer, size, SG_EFFECT_NO_MATCH,
+                        0);
     rule.first.kind = SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREE;
     rule.first.owner_policy = wrapper;
     rule.first.peer_policy = prune;

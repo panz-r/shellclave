@@ -2378,6 +2378,11 @@ typedef struct {
    * Merely omitting the target or supplying ordinary empty expansion
    * bytes leaves the role unproved. It says nothing about matched paths. */
   bool path_tail_empty_requires_glob_erasure;
+  /* Alternative empty-window contract: a valid declared boundary must
+   * have no source word contributing or disappearing at the empty target
+   * slot. Even a certified zero-field glob is not a deliberate omission. */
+  bool path_tail_empty_requires_no_source_words;
+
   /* On unary pathname-tail checks or workspace traversal budgets, require
    * targets to be source literals, quote-protected, or certified free of
    * retained pathname fallbacks. Only the declared data window contributes.
