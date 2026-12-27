@@ -29704,6 +29704,86 @@ static void test_background_declared_helper_paths(void) {
   st_policy_free(wrapper);
 }
 
+static void test_direct_traversal_root_in_workspace(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("prune_fixture * * note");
+  add_command_pattern(owner, "prune_fixture * * * note");
+  st_policy_t *inspect = command_policy("inspect_fixture");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, inspect, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {.shape_policy = owner,
+                                           .command =
+                                               OPERAND_TEXT("prune_fixture"),
+                                           .argument = 1u};
+  sg_effect_rule_t rule = {
+      .id = 62851,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_TARGET_TAIL_BELOW_WORKSPACE,
+                .owner_policy = owner,
+                .operand_model = &model,
+                .relative_environment_root = true,
+                .environment_name = "WORK_ROOTS",
+                .environment_name_length = sizeof "WORK_ROOTS" - 1u,
+                .maximum_path_tail_depth = 1u,
+                .path_footer_fields = 1u}};
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = limits.capture_input_opens =
+      limits.capture_output_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate,
+      "WORK_ROOTS=./jobs:/other prune_fixture jobs/stage jobs/stage/a note",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "WORK_ROOTS=./jobs:/other prune_fixture jobs/stage jobs/other/a note",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate,
+      "WORK_ROOTS=./jobs:/other prune_fixture jobs/stage jobs/stage/sub/a note",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "cd /away; WORK_ROOTS=./jobs:/other prune_fixture "
+                    "jobs/stage jobs/stage/a note",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "WORK_ROOTS=$unknown prune_fixture jobs/stage jobs/stage/a note",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  const char two[] = "WORK_ROOTS=./jobs prune_fixture jobs/stage jobs/stage/a "
+                     "jobs/stage/b note";
+  const char one[] = "WORK_ROOTS=./jobs prune_fixture jobs/stage jobs/stage/a "
+                     "jobs/other/b note";
+  rule.action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
+  rule.max_attempts = 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, two, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    rule.id);
+  check_with_limits(gate, one, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED;
+  rule.max_attempts = 0;
+  rule.join = SG_EFFECT_JOIN_FILE;
+  rule.second = rule.first;
+  rule.first = (sg_effect_clause_t){.kind = SG_EFFECT_INPUT_OPEN,
+                                    .owner_policy = inspect};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate,
+      "WORK_ROOTS=./jobs prune_fixture jobs/stage jobs/stage/a note "
+      "&& inspect_fixture <jobs/stage/a",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "WORK_ROOTS=./jobs prune_fixture jobs/stage jobs/other/b note "
+      "&& inspect_fixture <jobs/other/b",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(inspect);
+  st_policy_free(owner);
+}
+
 static void test_helper_traversal_root_in_workspace(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -50331,6 +50411,7 @@ int main(void) {
   test_background_declared_helper_paths();
   test_helper_budget_retains_incomplete_alternate_lane();
   test_helper_traversal_root_in_workspace();
+  test_direct_traversal_root_in_workspace();
   test_helper_traversal_empty_window();
   test_total_attempts_in_workspace_alternatives();
   test_attempt_budget_at_declared_helper_directory();

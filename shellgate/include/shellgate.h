@@ -1725,6 +1725,13 @@ typedef enum {
    * selected scope contribute; an unproved root cannot establish a definite
    * contribution. This neither follows symlinks nor proves actual traversal. */
   SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_WORKSPACE,
+  /* Direct positional traversal contract. An exact admitted argv names the
+   * root at operand_model->argument and targets in the following nonempty
+   * suffix, excluding any declared path_footer_fields. The root must be
+   * inside an effective workspace tree; each target must be lexically below
+   * the root. Resolve their relative requests in the invocation's own CWD.
+   * May also select paths for a file relation or an attempt budget. */
+  SG_EFFECT_COMMAND_TARGET_TAIL_BELOW_WORKSPACE,
 } sg_effect_kind_t;
 
 typedef struct {

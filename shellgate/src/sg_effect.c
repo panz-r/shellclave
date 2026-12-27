@@ -108,6 +108,11 @@ static bool helper_workspace_traversal_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_WORKSPACE;
 }
 
+static bool workspace_traversal_kind(sg_effect_kind_t kind) {
+  return helper_workspace_traversal_kind(kind) ||
+         kind == SG_EFFECT_COMMAND_TARGET_TAIL_BELOW_WORKSPACE;
+}
+
 static bool helper_workspace_tail_kind(sg_effect_kind_t kind) {
   return helper_workspace_traversal_kind(kind) ||
          kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_ENV_PATH_LIST ||
@@ -131,6 +136,7 @@ static bool helper_workspace_selector_kind(sg_effect_kind_t kind) {
 
 static bool env_workspace_tail_kind(sg_effect_kind_t kind) {
   return helper_workspace_selector_kind(kind) ||
+         kind == SG_EFFECT_COMMAND_TARGET_TAIL_BELOW_WORKSPACE ||
          kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_TREE ||
          kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST ||
          kind == SG_EFFECT_COMMAND_FILE_TAIL_OUTSIDE_ENV_PATH_LIST ||
@@ -140,7 +146,8 @@ static bool env_workspace_tail_kind(sg_effect_kind_t kind) {
 /* A selected launch may declare pathname accesses inside its workspace.
  * An absent or opaque effective root never excludes a pathname. */
 static bool workspace_path_set_kind(sg_effect_kind_t kind) {
-  return kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_TREE ||
+  return kind == SG_EFFECT_COMMAND_TARGET_TAIL_BELOW_WORKSPACE ||
+         kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_TREE ||
          kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST ||
          kind == SG_EFFECT_COMMAND_FILE_TAIL_OUTSIDE_ENV_PATH_LIST ||
          helper_workspace_tail_kind(kind);
@@ -2805,6 +2812,14 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
            (value.length || model->setting_empty_is_value) &&
            valid_operand_bytes(value);
   }
+  if (c->kind == SG_EFFECT_COMMAND_TARGET_TAIL_BELOW_WORKSPACE) {
+    if (!plain_file_model(model) || !model->argument ||
+        model->argument >= SHELL_DEP_MAX_TOKENS - 1u ||
+        model->path_window_marker.length ||
+        model->helper_window_marker.length || c->peer_policy)
+      return false;
+    return valid_environment_selector(c);
+  }
   if (env_workspace_operand_kind(c->kind) || env_workspace_tail_kind(c->kind))
     return valid_environment_selector(c) &&
            (!env_workspace_operand_kind(c->kind) || !model->no_file.length) &&
@@ -3093,7 +3108,7 @@ static bool valid_clause(const sg_effect_clause_t *c) {
         c->kind != SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_TREE &&
         c->kind != SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST &&
         !helper_workspace_tail_kind(c->kind) &&
-        !helper_file_tail_kind(c->kind) &&
+        !workspace_traversal_kind(c->kind) && !helper_file_tail_kind(c->kind) &&
         !single_declared_tree_kind(c->kind) &&
         !env_workspace_membership_kind(c->kind) &&
         !helper_directory_kind(c->kind) &&
@@ -11921,7 +11936,7 @@ helper_declared_target_grade(fact_truth_t root_grade,
              : FACT_NO;
 }
 
-static SHELL_NONNULL(1, 2, 3, 6, 7) fact_truth_t helper_declared_root_at_launch(
+static SHELL_NONNULL(1, 2, 3, 6, 7) fact_truth_t declared_root_at_launch(
     const shell_dep_graph_t *graph, const sg_effect_clause_t *clause,
     const shell_dep_cmd_t *cmd, sg_effect_operand_bytes_t spelling,
     unsigned lane, effect_file_key_t *scratch, sg_effect_operand_bytes_t *root,
@@ -11932,10 +11947,26 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) fact_truth_t helper_declared_root_at_launch(
           cmd->cwd_alternate || (cmd->cwd_known && cmd->cwd_absolute),
       .directory = directory,
   };
-  *root = helper_file_lane_path(graph, clause, spelling,
-                                clause->operand_model->helper_path_prefix, cwd,
-                                scratch);
-  if (helper_workspace_traversal_kind(clause->kind))
+  if (clause->kind == SG_EFFECT_COMMAND_TARGET_TAIL_BELOW_WORKSPACE) {
+    if (!spelling.length || spelling.length > SG_EFFECT_MAX_PATH) {
+      *root = (sg_effect_operand_bytes_t){0};
+      return FACT_UNKNOWN;
+    }
+    shell_dep_doc_t doc = operand_file_document_at(
+        spelling.data, (uint32_t)spelling.length, cwd.offset,
+        cwd.known_absolute, cwd.known_absolute);
+    helper_path_document_key(graph, &doc, (sg_effect_operand_bytes_t){0},
+                             scratch);
+    *root =
+        scratch->length != FILE_KEY_UNKNOWN && !scratch->has_parent_component
+            ? (sg_effect_operand_bytes_t){scratch->bytes, scratch->length}
+            : (sg_effect_operand_bytes_t){0};
+  } else {
+    *root = helper_file_lane_path(graph, clause, spelling,
+                                  clause->operand_model->helper_path_prefix,
+                                  cwd, scratch);
+  }
+  if (workspace_traversal_kind(clause->kind))
     return root->data ? FACT_YES : FACT_UNKNOWN;
   return helper_declared_root_grade(clause, *root);
 }
@@ -14943,7 +14974,8 @@ workspace_tail_relation(sg_effect_kind_t kind) {
 }
 
 static bool workspace_tail_root_list(sg_effect_kind_t kind) {
-  return helper_workspace_directory_kind(kind) ||
+  return workspace_traversal_kind(kind) ||
+         helper_workspace_directory_kind(kind) ||
          helper_workspace_tail_kind(kind) ||
          kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_ENV_PATH_LIST ||
          kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST ||
@@ -14994,7 +15026,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 7, 8, 9) fact_truth_t
                         sg_effect_operand_bytes_t traversal_root) {
   enum workspace_tail_relation relation = workspace_tail_relation(clause->kind);
   bool executable = helper_workspace_executable_kind(clause->kind);
-  bool traversal = helper_workspace_traversal_kind(clause->kind);
+  bool traversal = workspace_traversal_kind(clause->kind);
   uint8_t active = 0;
   for (uint8_t j = 0; j < count; ++j)
     active += declared[j].validity == FACT_YES && declared[j].result != FACT_NO;
@@ -15108,12 +15140,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 8, 9) fact_truth_t
                                    lists);
     sg_effect_operand_bytes_t traversal_root = {0};
     effect_file_key_t root_scratch;
-    if (helper_workspace_traversal_kind(clause->kind)) {
+    if (workspace_traversal_kind(clause->kind)) {
       if (++*visits > SG_EFFECT_MAX_VISITS) {
         *error = SG_ERR_TRUNC;
         return FACT_UNKNOWN;
       }
-      fact_truth_t declared_root = helper_declared_root_at_launch(
+      fact_truth_t declared_root = declared_root_at_launch(
           graph, clause, cmd, tail->declared_root, lane, &root_scratch,
           &traversal_root, tail->directory);
       for (uint8_t j = 0; j < count; ++j) {
@@ -19284,7 +19316,7 @@ static SHELL_NONNULL(1, 2) fact_truth_t
       workspace->validity[lane][world] != FACT_YES ||
       file.length == FILE_KEY_UNKNOWN || file.parent)
     return FACT_UNKNOWN;
-  bool traversal = helper_workspace_traversal_kind(selector->kind);
+  bool traversal = workspace_traversal_kind(selector->kind);
   fact_truth_t member = path_in_environment_root_list(
       file, &workspace->roots[lane][world],
       !traversal && selector->path_tail_strict,
@@ -19342,7 +19374,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 8) sg_error_t reduce_owner_path_set(
     uint32_t *visits, const workspace_owner_roots_t *workspace) {
   uint64_t lane_keys[2][ROUTE_KEY_PLANES] = {{0}};
   bool helper = helper_attempt_path_kind(selector->kind);
-  bool traversal = workspace && helper_workspace_traversal_kind(selector->kind);
+  bool traversal = workspace && workspace_traversal_kind(selector->kind);
   bool paired = helper_root_target_kind(selector->kind) || traversal;
   bool direct_scoped =
       selector->kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE;
@@ -19379,7 +19411,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 8) sg_error_t reduce_owner_path_set(
       *visits += lanes;
     }
     for (unsigned lane = 0; lane < lanes; ++lane) {
-      root_grade[lane] = helper_declared_root_at_launch(
+      root_grade[lane] = declared_root_at_launch(
           graph, selector, cmd, tail.declared_root, lane, &root_scratch[lane],
           &declared[lane], tail.directory);
       if (traversal && root_grade[lane] == FACT_YES) {
@@ -19864,7 +19896,19 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
     return FACT_YES;
   }
   size_t index = 0;
-  if (model->path_window_marker.length) {
+  sg_effect_operand_bytes_t root = {0};
+  if (selector->kind == SG_EFFECT_COMMAND_TARGET_TAIL_BELOW_WORKSPACE) {
+    shell_netstring_view_t declaration;
+    if (!framed_operand_view((const char *)argv, cursor.used, model->argument,
+                             &declaration, NULL))
+      return FACT_UNKNOWN;
+    index = model->argument + 1u;
+    if (!framed_operand_view((const char *)argv, cursor.used, index, &field,
+                             NULL))
+      return FACT_UNKNOWN;
+    root = (sg_effect_operand_bytes_t){(const char *)declaration.payload,
+                                       declaration.payload_length};
+  } else if (model->path_window_marker.length) {
     fact_truth_t located = option_window_tail(
         model, argv, &cursor, &field, model->path_window_marker, &index);
     if (located != FACT_YES) {
@@ -19887,6 +19931,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
       (!fields && !empty))
     return FACT_UNKNOWN;
   path_tail_init(tail, &field, length);
+  tail->declared_root = root;
   tail->remaining = fields;
   return FACT_YES;
 }
@@ -21448,7 +21493,7 @@ static SHELL_NONNULL(1, 2, 6, 7, 11) sg_error_t
   sg_effect_operand_bytes_t roots[EFFECT_PATH_ROOT_LIMIT];
   size_t root_count = 0;
   bool traversal =
-      workspace && helper_workspace_traversal_kind(workspace_selector->kind);
+      workspace && workspace_traversal_kind(workspace_selector->kind);
   const sg_effect_clause_t *root_selector =
       traversal ? workspace_selector : helper;
   bool paired = root_selector &&
@@ -21481,9 +21526,9 @@ static SHELL_NONNULL(1, 2, 6, 7, 11) sg_error_t
     if (paired) {
       if (++*visits > SG_EFFECT_MAX_VISITS)
         return SG_ERR_TRUNC;
-      root_grade = helper_declared_root_at_launch(
-          graph, root_selector, cmd, tail.declared_root, lane, &root_key,
-          &declared, tail.directory);
+      root_grade =
+          declared_root_at_launch(graph, root_selector, cmd, tail.declared_root,
+                                  lane, &root_key, &declared, tail.directory);
     }
     /* Counts from different possible root values are alternatives, not
      * independent pathname attempts. Each world owns its own alias arena. */
