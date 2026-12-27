@@ -2205,8 +2205,8 @@ typedef struct {
     uint8_t editor_option_scope;
     uint8_t setup_file_path_match;
     uint8_t minimum_auxiliary_files; /* Inclusive for auxiliary file counts. */
-    uint8_t helper_second_path_argument;  /* Positive helper-relative index. */
-    uint8_t helper_binding_descriptor;    /* Helper operand binding: fd 0–2. */
+    uint8_t helper_second_path_argument; /* Positive helper-relative index. */
+    uint8_t helper_binding_descriptor;   /* Helper operand binding: fixed fd. */
     uint8_t helper_marked_field_argument; /* Positive helper-relative index. */
     /* For helper source glob/count rules: a positive parser word index in
      * the wrapper source, before expansion; zero selects by spelling only.
@@ -2354,6 +2354,12 @@ typedef struct {
    * bytes alone do not prove executable provenance, even if they name the
    * same allowed lexical path. This does not certify runtime lookup. */
   bool helper_executable_require_source_literal;
+  /* On unary HELPER_WRAPPER_AUX_IS_FILE, nonzero selects a distinct
+   * positional field in the admitted helper argv as one decimal fd 3–9.
+   * Set helper_binding_descriptor to zero in this mode. This checks the
+   * wrapper's actual retained capability; it does not infer a helper
+   * descriptor read, remapping, or any child behavior. */
+  uint8_t helper_binding_descriptor_argument;
   /* For a marked helper setting or helper option key, require the
    * outer wrapper delimiter itself to be an independent source-literal
    * field. The helper's setting controls have their own distinct origin

@@ -2631,9 +2631,18 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
       valid_constraint =
           !c->path && !c->path_length &&
           c->helper_path_argument < SHELL_DEP_MAX_TOKENS &&
-          c->helper_binding_descriptor >= SHELL_DEP_LAUNCH_FD_FIRST &&
-          c->helper_binding_descriptor <
-              SHELL_DEP_LAUNCH_FD_FIRST + SHELL_DEP_LAUNCH_FD_COUNT &&
+          (c->helper_binding_descriptor_argument
+               ? !c->helper_binding_descriptor &&
+                     c->helper_binding_descriptor_argument <
+                         SHELL_DEP_MAX_TOKENS &&
+                     c->helper_binding_descriptor_argument !=
+                         c->helper_path_argument &&
+                     !model->helper_data_marker.length &&
+                     !model->helper_data_positional
+               : c->helper_binding_descriptor >= SHELL_DEP_LAUNCH_FD_FIRST &&
+                     c->helper_binding_descriptor <
+                         SHELL_DEP_LAUNCH_FD_FIRST +
+                             SHELL_DEP_LAUNCH_FD_COUNT) &&
           !(c->helper_binding_open_modes & ~OPEN_BUDGET_MODES);
     if (wrapper_aux)
       valid_constraint = c->path &&
@@ -3053,6 +3062,9 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
     return false;
   if ((c->maximum_traversal_root_depth || c->traversal_root_strict) &&
       helper_root_target_kind(c->kind) && !c->path)
+    return false;
+  if (c->helper_binding_descriptor_argument &&
+      c->kind != SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_IS_FILE)
     return false;
   if (c->pipe_key_require_source_literal && !command_byte_key_kind(c->kind))
     return false;
@@ -4146,6 +4158,10 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   bool unary_path =
       (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
       r->second.kind == SG_EFFECT_NONE;
+  if ((r->first.helper_binding_descriptor_argument && !unary_effect_rule(r)) ||
+      r->second.helper_binding_descriptor_argument ||
+      (r->invalidator && r->invalidator->helper_binding_descriptor_argument))
+    return false;
   if ((r->first.traversal_root_requires_source_literal && !unary_path) ||
       r->second.traversal_root_requires_source_literal ||
       (r->invalidator &&
@@ -12555,7 +12571,8 @@ static SHELL_NONNULL(1, 2, 3, 6) sg_effect_operand_bytes_t
 static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t helper_descriptor_matches_path(
     const shell_dep_graph_t *graph, const shell_dep_cmd_t *cmd,
     const sg_effect_clause_t *clause, const shell_netstring_view_t *field,
-    document_key_context_t *keys, sg_effect_operand_bytes_t directory) {
+    document_key_context_t *keys, sg_effect_operand_bytes_t directory,
+    unsigned fd) {
   const sg_effect_operand_model_t *model = clause->operand_model;
   sg_effect_operand_bytes_t request = helper_path_operand(
       (sg_effect_operand_bytes_t){(const char *)field->payload,
@@ -12591,7 +12608,6 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t helper_descriptor_matches_path(
     wanted.path = path.data;
     wanted.length = path.length;
   }
-  unsigned fd = clause->helper_binding_descriptor;
   sg_effect_clause_t binding = {0};
   if (clause->kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_IS_FILE) {
     binding.kind = SG_EFFECT_AUX_FD_FILE_IS_OPERAND;
@@ -13260,10 +13276,25 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t
       return pathname_tail_origin(clause, node, subjects->arguments,
                                   argv_fields, 0, argv_fields);
   }
-  if (helper_wrapper_file_operand_kind(clause->kind))
+  if (helper_wrapper_file_operand_kind(clause->kind)) {
+    unsigned fd = clause->helper_binding_descriptor;
+    if (clause->helper_binding_descriptor_argument) {
+      shell_netstring_view_t requested;
+      if (!framed_operand_view((const char *)head->record, tail_length,
+                               clause->helper_binding_descriptor_argument,
+                               &requested, NULL))
+        return FACT_UNKNOWN;
+      if (requested.payload_length != 1u ||
+          requested.payload[0] < '0' + SHELL_DEP_LAUNCH_FD_FIRST ||
+          requested.payload[0] >=
+              '0' + SHELL_DEP_LAUNCH_FD_FIRST + SHELL_DEP_LAUNCH_FD_COUNT)
+        return FACT_NO;
+      fd = requested.payload[0] - '0';
+    }
     return helper_descriptor_matches_path(subjects->graph, &node->cmd, clause,
                                           &field, subjects->document_keys,
-                                          directory);
+                                          directory, fd);
+  }
   if (pair) {
     const unsigned char *end = head->record + tail_length;
     size_t target_count = empty_end ? 0u : 1u;
@@ -13709,6 +13740,8 @@ static SHELL_NONNULL(1,
   if (helper_wrapper_file_operand_kind(a->kind))
     return a->peer_policy == b->peer_policy &&
            a->helper_binding_descriptor == b->helper_binding_descriptor &&
+           a->helper_binding_descriptor_argument ==
+               b->helper_binding_descriptor_argument &&
            a->helper_binding_output_modes == b->helper_binding_output_modes &&
            a->helper_binding_open_modes == b->helper_binding_open_modes &&
            a->helper_path_argument == b->helper_path_argument;

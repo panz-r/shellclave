@@ -37344,6 +37344,42 @@ static void test_helper_path_matches_surviving_auxiliary_file(void) {
   CHECK(shell_dep_graph_validate(&graph).valid);
   rule.first.helper_binding_descriptor = 2;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  add_command_pattern(owner, "delegate_fixture -- * * * *");
+  add_command_pattern(helper, "publish_fixture * * *");
+  rule.first.helper_binding_descriptor = 0;
+  rule.first.helper_binding_descriptor_argument = 2u;
+  rule.first.helper_binding_open_modes = 1u << SHELL_DEP_PATH_OPEN_READ;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate, "delegate_fixture -- publish_fixture key 4 3 3<other 4<./key",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "delegate_fixture -- publish_fixture key 3 4 3<other 4<./key",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "delegate_fixture -- publish_fixture key 5 4 4<key 5<&4",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "delegate_fixture -- publish_fixture key 5 4 4<key 5<&4 5>&-",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "delegate_fixture -- publish_fixture key 5 4 4>>key 5>&4",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "delegate_fixture -- publish_fixture key 14 4 4<key",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "delegate_fixture -- publish_fixture key \"$fd\" 4 4<key",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_effect_rule_t different_args[] = {rule, rule};
+  different_args[1].id++;
+  different_args[1].first.helper_binding_descriptor_argument = 3u;
+  CHECK(sg_gate_set_effect_rules(gate, different_args, 2) == SG_OK);
+  check_with_limits(
+      gate, "delegate_fixture -- publish_fixture key 4 3 4<key 3<other",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, different_args[1].id);
+  rule.first.helper_binding_descriptor_argument =
+      rule.first.helper_path_argument;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(helper);
   st_policy_free(owner);
