@@ -34141,6 +34141,97 @@ static void test_background_parent_writer_reader_roles(void) {
   st_policy_free(reader);
 }
 
+static void test_await_selected_background_launches_at_exit(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *job = command_policy("worker_fixture *");
+  st_policy_t *done = command_policy("wait *");
+  st_policy_t *flow = command_policy("true");
+  add_command_pattern(flow, "false");
+  add_command_pattern(flow, "other_fixture");
+  CHECK(sg_gate_add_policy_borrowed(gate, job, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, done, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, flow, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t rule = {
+      .id = 62761,
+      .action = SG_EFFECT_REQUIRE_BACKGROUND_JOIN_AT_COMPLETION,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = job},
+      .background_completion_policy = done,
+      .background_completion_requires_wait_all = true,
+      .cleanup_exits = SG_EFFECT_CLEANUP_EXIT_SUCCESS};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "worker_fixture job & wait -f", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "worker_fixture job & wait -n", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "wait -f; worker_fixture job & true", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "worker_fixture job & if wait -f; then true; else true; fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "if false; then worker_fixture job & fi; true",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "other_fixture & true", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.cleanup_exits = SG_EFFECT_CLEANUP_EXIT_ALL;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "worker_fixture job & wait -f", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  rule.background_completion_file =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("/project/job");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(flow);
+  st_policy_free(done);
+  st_policy_free(job);
+}
+
+static void test_wait_barrier_from_inherited_workspace(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *job = command_policy("worker_fixture *");
+  st_policy_t *done = command_policy("wait *");
+  st_policy_t *flow = command_policy("export *");
+  add_command_pattern(flow, "exit *");
+  add_command_pattern(flow, "true");
+  CHECK(sg_gate_add_policy_borrowed(gate, job, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, done, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, flow, SG_VERDICT_ALLOW) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  sg_effect_rule_t rule = {
+      .id = 62765,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE_BACKGROUND_JOIN_AT_COMPLETION,
+      .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = job},
+      .background_completion_policy = done,
+      .background_completion_requires_wait_all = true,
+      .background_completion_workspace_name = OPERAND_TEXT("JOIN_ROOT"),
+      .cleanup_exits = SG_EFFECT_CLEANUP_EXIT_SUCCESS,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "export JOIN_ROOT=/project || exit 1; worker_fixture one & "
+                    "if wait -f; then true; else exit 1; fi",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export JOIN_ROOT=/outside || exit 1; worker_fixture one & "
+                    "if wait -f; then true; else exit 1; fi",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "export JOIN_ROOT=/project || exit 1; worker_fixture one & "
+                    "if wait -n; then true; else exit 1; fi",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "export JOIN_ROOT=/project || exit 1; worker_fixture one & "
+                    "if wait -f; then true; else true; fi",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(flow);
+  st_policy_free(done);
+  st_policy_free(job);
+}
+
 static void test_declared_background_completion_boundary(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -55625,6 +55716,8 @@ int main(void) {
   test_background_captured_access_for_independent_roles();
   test_background_roles_with_surviving_file_bindings();
   test_background_parent_writer_reader_roles();
+  test_await_selected_background_launches_at_exit();
+  test_wait_barrier_from_inherited_workspace();
   test_declared_background_completion_boundary();
   test_background_finite_stdio_choices();
   test_disjoint_captured_background_outputs();

@@ -4800,7 +4800,8 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
     return false;
   if (r->cleanup_exits &&
       ((!creator_cleanup_action(r->action) && !open_budget_action(r->action) &&
-        !route_exclusion_action(r->action)) ||
+        !route_exclusion_action(r->action) &&
+        r->action != SG_EFFECT_REQUIRE_BACKGROUND_JOIN_AT_COMPLETION) ||
        (r->cleanup_exits & ~SG_EFFECT_CLEANUP_EXIT_ALL)))
     return false;
   if (attempt_budget_action(r->action)) {
@@ -4812,7 +4813,10 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   if (explicit_distinct_key_cap(r->action) &&
       (!r->max_attempts || r->max_attempts > 3u))
     return false;
-  if ((r->background_conflict_proof_only || r->background_use_parent_routes) &&
+  bool joins_background =
+      r->action == SG_EFFECT_REQUIRE_BACKGROUND_JOIN_AT_COMPLETION;
+  if ((r->background_conflict_proof_only ||
+       (r->background_use_parent_routes && !joins_background)) &&
       !background_output_action(r->action))
     return false;
   const sg_effect_clause_t *completion_selector =
@@ -4887,12 +4891,20 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       (!completion || (r->background_completion_phases &
                        ~SG_EFFECT_BACKGROUND_COMPLETION_ANY_RETURN)))
     return false;
-  if (completion &&
+  if (completion && !joins_background &&
       (!r->background_use_parent_routes ||
        (r->action != SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS &&
         r->action != SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_ACCESS &&
         r->action != SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_WRITES &&
         r->action != SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_READS)))
+    return false;
+  if (joins_background &&
+      (!completion || !unary_effect_rule(r) ||
+       r->first.kind != SG_EFFECT_COMMAND || !r->first.owner_policy ||
+       r->first.path || completion_file.length ||
+       r->background_completion_bound_file ||
+       r->background_completion_at_cwd_tree ||
+       r->background_completion_at_workspace_tree))
     return false;
   if (r->command_budget_phase != SG_EFFECT_COMMAND_BUDGET_INVOCATION) {
     sg_effect_kind_t path_kind =
@@ -5697,6 +5709,8 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
     return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
            unary_effect_rule(r);
 
+  if (joins_background)
+    return true; /* Whole-launch validation above. */
   if (r->action == SG_EFFECT_REQUIRE_PIPE_STDOUT_ONLY)
     return r->first.kind == SG_EFFECT_PIPE_STDOUT_TO_STDIN &&
            r->first.owner_policy && r->first.peer_policy &&
@@ -21836,6 +21850,9 @@ typedef struct {
   uint8_t completion_phases, completion_literal_argument;
   bool checked, available, all_excluded, role_checked, role_excluded;
   uint8_t candidates; /* Count capped at two; UINT8_MAX until examined. */
+  uint8_t join_exits;
+  bool join_ready;
+  shell_flow_point_set_t unjoined_completion;
   bool complete_launch_index, ordered, reverse_indexed;
   bool owner_forward_ready, owner_reverse_ready;
   shell_flow_owner_set_t enclosing_setup;
@@ -23697,6 +23714,7 @@ static SHELL_NONNULL(1, 3, 4) sg_error_t
   cache->owner_forward_ready = cache->owner_reverse_ready = false;
   cache->all_excluded =
       !shell_flow_parent_may_launch_pair(&cache->graph, &cache->reached);
+  cache->join_ready = false;
   return SG_OK;
 }
 
@@ -23841,6 +23859,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
   parent->completion_workspace_precedence = workspace_precedence;
   parent->completion_workspace_local = workspace_local;
   parent->completion_requires_wait_all = wait_all;
+  parent->join_ready = false;
   parent->has_completion_cuts = false;
   parent->owner_forward_ready = parent->owner_reverse_ready = false;
   if ((!policy && !helper) || !parent->complete_launch_index)
@@ -23929,6 +23948,94 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
       shell_flow_point_insert(&parent->completion_cuts.edge[j], at);
       parent->has_completion_cuts = true;
     }
+  }
+  return SG_OK;
+}
+
+/* Test from completion back to each launch using the same parent graph
+ * and original raw-return cuts as path disjointness. A wait before a
+ * launch cannot clear an obligation created by that later launch. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
+    eval_background_join(const sg_effect_step_t *step,
+                         const shell_dep_graph_t *graph,
+                         background_parent_cache_t *parent,
+                         command_subject_index_t *subjects,
+                         env_prefix_index_t *environment, uint32_t *visits,
+                         sg_effect_result_t *best, int *rank) {
+  sg_error_t error = prepare_background_parent(graph, 1, visits, parent);
+  if (error != SG_OK || !parent->candidates)
+    return error;
+  const sg_effect_rule_t *rule = &step->rule;
+  uint8_t exits =
+      rule->cleanup_exits ? rule->cleanup_exits : SG_EFFECT_CLEANUP_EXIT_ALL;
+  bool modeled = parent->available && parent->complete_launch_index;
+  bool prepared = false;
+  for (uint32_t i = 0; i < graph->node_count; ++i) {
+    if (++*visits > SG_EFFECT_MAX_VISITS)
+      return SG_ERR_TRUNC;
+    const shell_dep_node_t *node = &graph->nodes[i];
+    if (!background_simple_invocation(node))
+      continue;
+    uint16_t launch = modeled ? parent->launch_point[i] : SHELL_FLOW_NO_POINT;
+    if (modeled && !shell_flow_point_contains(&parent->reached, launch))
+      continue;
+    fact_truth_t subject =
+        memoized_command_test(subjects, node, rule->first.owner_policy, &error);
+    if (error != SG_OK)
+      return error;
+    if (subject == FACT_NO)
+      continue;
+    if (!modeled) {
+      consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, i,
+               UINT32_MAX);
+      return SG_OK;
+    }
+    if (!prepared) {
+      error = prepare_background_completion(
+          graph, parent, subjects, visits, environment,
+          rule->background_completion_policy,
+          rule->background_completion_selector,
+          rule->background_completion_phases,
+          rule->background_completion_literal_argument,
+          rule->background_completion_cwd_trees,
+          rule->background_completion_workspace_name,
+          (sg_effect_operand_bytes_t){0}, false, false, BACKGROUND_TREE_NONE,
+          rule->background_completion_workspace_precedence,
+          rule->background_completion_workspace_requires_local,
+          rule->background_completion_requires_wait_all);
+      if (error != SG_OK)
+        return error;
+      if (!parent->join_ready || parent->join_exits != exits) {
+        uint32_t charge =
+            parent->graph.point_count * (parent->reverse_indexed ? 1u : 2u);
+        if (charge > SG_EFFECT_MAX_VISITS - *visits)
+          return SG_ERR_TRUNC;
+        *visits += charge;
+        if (!parent->reverse_indexed) {
+          shell_flow_reverse_build(&parent->graph, &parent->reverse);
+          parent->reverse_indexed = true;
+        }
+        uint16_t roots[3], selected[3];
+        uint16_t count = shell_flow_completion_roots(&parent->graph, roots);
+        uint16_t used = 0;
+        for (uint16_t j = 0; j < count; ++j)
+          if (exits & (1u << j))
+            selected[used++] = roots[j];
+        const shell_flow_edge_cuts_t empty = {0};
+        shell_flow_reverse_edge_cut_index(
+            &parent->graph, &parent->reverse, selected, used,
+            parent->has_completion_cuts ? &parent->completion_cuts : &empty,
+            &parent->unjoined_completion);
+        parent->join_exits = exits;
+        parent->join_ready = true;
+      }
+      prepared = true;
+    }
+    if (!shell_flow_point_contains(&parent->unjoined_completion, launch))
+      continue;
+    consider(best, rank, step, subject, UINT32_MAX, UINT32_MAX, i, UINT32_MAX);
+    if (subject == FACT_YES)
+      return SG_OK;
   }
   return SG_OK;
 }
@@ -30723,6 +30830,13 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10) sg_error_t
         return error;
       if (decided)
         break;
+      continue;
+    }
+    if (step->rule.action == SG_EFFECT_REQUIRE_BACKGROUND_JOIN_AT_COMPLETION) {
+      error = eval_background_join(step, graph, &background_parent, &subjects,
+                                   &env_prefix, &visits, &best, &rank);
+      if (error != SG_OK)
+        return error;
       continue;
     }
     if (background_output_action(step->rule.action)) {

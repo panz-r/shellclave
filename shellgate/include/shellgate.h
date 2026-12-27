@@ -3561,6 +3561,14 @@ typedef enum {
   SG_EFFECT_REQUIRE_PIPE_KEY_COMPATIBILITY,
   SG_EFFECT_DENY_IF_PIPE_KEYS_INCOMPATIBLE,
 
+  /* Unary COMMAND: every selected asynchronous launch that can reach a
+   * selected parent completion must cross an authored completion barrier
+   * after the launch. cleanup_exits selects modeled sinks; zero selects all.
+   * File-specific barriers cannot discharge this whole-launch obligation.
+   * Unsupported parent coverage remains unknown; this proves neither
+   * termination nor the behavior of descendants. */
+  SG_EFFECT_REQUIRE_BACKGROUND_JOIN_AT_COMPLETION,
+
   /* A COMMAND_HELPER_KEY labels a wrapper invocation for the same
    * route-local distinct-byte-key caps. Do not mix keys from exclusive
    * alternatives or treat several calls with one key as distinct. */
@@ -3791,7 +3799,8 @@ typedef struct {
    * Neither conclusion establishes runtime job lifetime. */
   bool background_use_parent_routes;
   /* Optional borrowed parent-scope completion policy for two-role
-   * declared or captured background access rules using parent routes.
+   * declared or captured background access rules using parent routes, or
+   * the whole-launch background completion obligation.
    * The policy author asserts that the designated raw outcomes of a
    * selected synchronous invocation complete all preceding selected
    * background accesses in that parent. Failed setup, skipped, isolated,
