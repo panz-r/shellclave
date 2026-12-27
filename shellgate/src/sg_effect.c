@@ -3677,17 +3677,6 @@ static SHELL_NONNULL(1) bool relative_nonroute_helper_key(
          !clause->operand_model->route_key_relative_to_invocation;
 }
 
-static SHELL_NONNULL(1) bool background_helper_tail_role(
-    const sg_effect_clause_t *clause) {
-  /* Here the bounds select which requests are compared; don't accept a
-   * unary depth or strict-descendant constraint that this role won't use. */
-  return helper_root_target_kind(clause->kind) ||
-         (helper_file_tail_kind(clause->kind) && !clause->path_tail_strict &&
-          !clause->maximum_path_tail_depth &&
-          (!clause->scope_path_at_command_cwd ||
-           helper_file_root_union(clause->kind)));
-}
-
 /* An admitted helper contributes only its declared paths; the modeled
  * invocation or raw completion still belongs to the wrapper. */
 static SHELL_NONNULL(1) bool helper_path_total_rule(const sg_effect_rule_t *r) {
@@ -3779,11 +3768,11 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   bool directory_writer =
       (declared_background ||
        r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_READS) &&
-      background_helper_tail_role(&r->first);
+      helper_attempt_path_kind(r->first.kind);
   bool directory_reader =
       (declared_background ||
        r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_WRITES) &&
-      background_helper_tail_role(&r->second);
+      helper_attempt_path_kind(r->second.kind);
   bool directory_budget = helper_path_total_rule(r);
   directory_writer |=
       directory_budget && helper_attempt_path_kind(r->first.kind);
@@ -3893,7 +3882,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
        !helper_verifier_tail &&
        !((r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS ||
           r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_WRITES) &&
-         background_helper_tail_role(&r->second))) ||
+         helper_attempt_path_kind(r->second.kind))) ||
       (r->invalidator && !helper_invalidator_tail &&
        lexical_tree_union_mode(scope_path_match(r->invalidator))))
     return false;
@@ -4258,7 +4247,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
       r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
       r->first.kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE ||
-      background_helper_tail_role(&r->first) ||
+      helper_attempt_path_kind(r->first.kind) ||
       launch_output_binding_kind(r->first.kind) ||
       directional_helper_binding_role(&r->first, false) ||
       auxiliary_access_role(&r->first, false);
@@ -4268,7 +4257,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
       r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
       r->second.kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE ||
-      background_helper_tail_role(&r->second) ||
+      helper_attempt_path_kind(r->second.kind) ||
       launch_input_binding_kind(r->second.kind) ||
       directional_helper_binding_role(&r->second, true) ||
       auxiliary_access_role(&r->second, true);
@@ -19547,6 +19536,7 @@ typedef struct {
   fact_truth_t declared_grade[2];
   unsigned declared_depth;
   bool paired;
+  const sg_effect_clause_t *helper;
   sg_effect_operand_bytes_t directory; /* Only declared child path roles. */
 } background_path_scope_t;
 
@@ -19558,6 +19548,7 @@ static SHELL_NONNULL(1, 2, 7) void background_path_scope(
     bool relative, bool cwd_absolute, uint32_t offset, uint16_t alternate,
     background_path_scope_t *scope) {
   scope->paired = false;
+  scope->helper = NULL;
   scope->directory = (sg_effect_operand_bytes_t){0};
   sg_effect_path_match_t mode = scope_path_match(selector);
   scope->relative_root_count =
@@ -19624,6 +19615,14 @@ static SHELL_NONNULL(1, 6, 7, 8, 9) bool background_record_covered_document(
                                                   : key->bytes,
                                               key->length},
                   scope->declared_depth)
+        : scope->helper
+            ? key->length == FILE_KEY_UNKNOWN || key->has_parent_component
+                  ? FACT_UNKNOWN
+                  : helper_scoped_path_grade(
+                        scope->helper,
+                        (document_key_view_t){key->bytes, key->length, false},
+                        scope->relative_roots, scope->relative_root_count,
+                        scope->relative_cwd[lane], NULL)
         : scope->relative_root_count
             ? relative_root_union_test(
                   (document_key_view_t){key->bytes, key->length,
@@ -20079,9 +20078,10 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 9, 10) fact_truth_t
   }
   operand_storage_t storage;
   bool paired = helper_root_target_kind(selector->kind);
+  bool helper_paths = helper_attempt_path_kind(selector->kind);
   bool scoped =
       selector->kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE ||
-      helper_file_tail_kind(selector->kind) || paired;
+      helper_paths;
   if (selector->kind != SG_EFFECT_COMMAND_FILE_TAIL && !scoped) {
     const shell_dep_doc_t *doc;
     const shell_dep_cmd_t *cmd = &node->cmd;
@@ -20152,6 +20152,23 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 9, 10) fact_truth_t
       }
       if (!possible_root)
         return FACT_NO;
+    } else if (helper_paths) {
+      scope.paired = false;
+      scope.helper = selector;
+      scope.relative_roots[0] =
+          (sg_effect_operand_bytes_t){selector->path, selector->path_length};
+      scope.relative_root_count =
+          helper_file_root_union(selector->kind)
+              ? read_framed_path_roots(selector->path, selector->path_length,
+                                       scope.relative_roots)
+              : 1u;
+      for (unsigned lane = 0; lane < lanes; ++lane)
+        scope.relative_cwd[lane] =
+            selector->scope_path_at_command_cwd
+                ? helper_scope_anchor(
+                      graph, lane ? alternate - 1u : cmd->cwd_offset,
+                      alternate || (cmd->cwd_known && cmd->cwd_absolute))
+                : (sg_effect_operand_bytes_t){0};
     } else if (scoped)
       background_path_scope(graph, selector,
                             selector->scope_path_at_command_cwd,

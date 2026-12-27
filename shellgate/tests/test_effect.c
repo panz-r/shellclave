@@ -29769,6 +29769,24 @@ static void test_background_helpers_use_their_own_declared_directories(void) {
       "submit --root jobs/a -- save_fixture group --files group/out & "
       "inspect_fixture <jobs/a/group/out &",
       &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.kind = SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE;
+  rule.first.helper_second_path_argument = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "submit --root jobs/a -- save_fixture --files out & "
+                    "inspect_fixture <jobs/a/out &",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.kind = SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREE;
+  rule.first.maximum_path_tail_depth = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "submit --root jobs/a -- save_fixture --files group/out & "
+                    "inspect_fixture <jobs/a/group/out &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "submit --root jobs/a -- save_fixture --files out & "
+                    "inspect_fixture <jobs/a/out &",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(wrapper);
   st_policy_free(write);
@@ -29923,7 +29941,15 @@ static void test_background_helper_path_batches(void) {
         "submit -- load_fixture --files /project/cache/b & }",
         SG_EFFECT_NO_MATCH, 0, 0);
   rule.first.maximum_path_tail_depth = 1u;
-  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "cd /workspace && { submit -- save_fixture --files out/sub/a cache/b "
+        "& submit -- load_fixture --files out/sub/a & }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "cd /workspace && { submit -- save_fixture --files out/sub/a cache/b "
+        "& submit -- load_fixture --files cache/b & }",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   rule.background_use_parent_routes = false;
   rule.action = SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_READS;
   rule.second =
