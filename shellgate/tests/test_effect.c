@@ -35005,6 +35005,26 @@ static void test_empty_helper_path_window(void) {
   fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
   check_source_fields(gate, script, buffer, size, SG_EFFECT_MATCH, rules[0].id);
   free(buffer);
+  rules[0].first.kind = SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_ENV_PATH_LIST;
+  rules[0].first.path = NULL;
+  rules[0].first.path_length = 0;
+  rules[0].first.environment_name = "ROOT";
+  rules[0].first.environment_name_length = sizeof "ROOT" - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  check_with_limits(gate, "wrap_fixture -- tidy_fixture --data", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  model.path_window_end_marker =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("--meta");
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check_with_limits(gate, "wrap_fixture -- tidy_fixture --data --meta /outside",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "wrap_fixture -- tidy_fixture --data", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rules[0].id);
+  check_with_limits(
+      gate, "ROOT=/jobs wrap_fixture -- tidy_fixture --data /elsewhere --meta",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[0].id);
   sg_gate_free(gate);
   st_policy_free(owner);
   st_policy_free(helper);
@@ -39978,6 +39998,14 @@ static void test_explicit_end_to_direct_pathname_window(void) {
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "ROOT=/project stage_files --files /data --meta in/a",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "ROOT=/project stage_files --files in/a /data",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.path_tail_allow_empty = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "stage_files --files --meta /not/a/target", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "ROOT='' stage_files --files --meta /not/a/target",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "ROOT=/project stage_files --files in/a /data",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);

@@ -2860,13 +2860,17 @@ static bool valid_clause(const sg_effect_clause_t *c) {
         !valid_operand_bytes(model->path_window_end_marker) || !marked)
       return false;
   }
-  if (c->path_tail_allow_empty &&
-      (!c->operand_model ||
-       !(scoped_path_tail_kind(c->kind)
-             ? c->operand_model->path_window_marker.length
-             : helper_file_tail_kind(c->kind) &&
-                   c->operand_model->helper_data_marker.length)))
-    return false;
+  if (c->path_tail_allow_empty) {
+    const sg_effect_operand_model_t *model = c->operand_model;
+    bool helper =
+        helper_file_tail_kind(c->kind) || helper_workspace_tail_kind(c->kind);
+    bool direct = scoped_path_tail_kind(c->kind) ||
+                  (env_workspace_tail_kind(c->kind) &&
+                   !helper_workspace_selector_kind(c->kind));
+    if (!model || !(helper ? model->helper_data_marker.length
+                           : direct && model->path_window_marker.length))
+      return false;
+  }
   if (c->path_tail_common_root &&
       c->kind != SG_EFFECT_COMMAND_PATH_TAIL_IN_TREES &&
       c->kind != SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREES &&
@@ -14400,6 +14404,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 7) fact_truth_t
                                           argv, &tail, error, NULL);
   if (*error != SG_OK || subject != FACT_YES)
     return subject;
+  /* The admitted grammar supplies no pathname and no default target.
+   * Neither missing nor opaque environment roots matter in this case. */
+  if (!tail.remaining)
+    return FACT_NO;
   if (clause->workspace_root_precedence)
     return requirement_violation(
         subject, workspace_tail_precedence(ctx, index, &node->cmd, clause,
@@ -18668,6 +18676,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
   shell_netstring_view_t field;
   if (*error != SG_OK || selected != FACT_YES || shape != FACT_YES)
     return FACT_UNKNOWN;
+  bool empty = selector->path_tail_allow_empty;
+  bool empty_suffix = empty && !selector->path_footer_fields &&
+                      !model->path_window_end_marker.length;
   bool helper_paths = helper_attempt_path_kind(selector->kind);
   bool paired = helper_root_target_kind(selector->kind);
   bool single = selector->kind == SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE ||
@@ -18711,14 +18722,21 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
     size_t position = 0;
     size_t target = paired ? selector->helper_second_path_argument
                            : selector->helper_path_argument;
-    if (locate_helper_field(model, &head, length, target, &field, &position,
-                            false) != FACT_YES)
+    fact_truth_t located = locate_helper_field(model, &head, length, target,
+                                               &field, &position, empty);
+    if (located != FACT_YES) {
+      if (located == FACT_NO && empty_suffix && position &&
+          index + position == cursor.fields) {
+        *tail = (path_tail_t){0};
+        return FACT_YES;
+      }
       return FACT_UNKNOWN;
+    }
     size_t fields = 1u, available = cursor.used - (size_t)(field.record - argv);
     if ((!single &&
          !pathname_window_count(selector, &field, available, cursor.fields,
                                 index + position, &fields)) ||
-        !fields)
+        (!fields && !empty))
       return FACT_UNKNOWN;
     path_tail_init(tail, &field, available);
     tail->remaining = fields;
@@ -18731,20 +18749,28 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
         !directory.data && !model->helper_file_relative_to_invocation;
     return FACT_YES;
   }
-  size_t index = operand_slot_for_width(model, cursor.fields);
-  bool known =
-      model->path_window_marker.length
-          ? option_window_tail(model, argv, &cursor, &field,
-                               model->path_window_marker, &index) == FACT_YES
-          : framed_modeled_tail(model, argv, &cursor, &field, NULL);
-  if (!known)
-    return FACT_UNKNOWN;
+  size_t index = 0;
+  if (model->path_window_marker.length) {
+    fact_truth_t located = option_window_tail(
+        model, argv, &cursor, &field, model->path_window_marker, &index);
+    if (located != FACT_YES) {
+      if (located == FACT_NO && empty_suffix && index == cursor.fields) {
+        *tail = (path_tail_t){0};
+        return FACT_YES;
+      }
+      return FACT_UNKNOWN;
+    }
+  } else {
+    index = operand_slot_for_width(model, cursor.fields);
+    if (!framed_modeled_tail(model, argv, &cursor, &field, NULL))
+      return FACT_UNKNOWN;
+  }
   if (field_start)
     *field_start = index;
   size_t length = cursor.used - (size_t)(field.record - argv), fields;
   if (!pathname_window_count(selector, &field, length, cursor.fields, index,
                              &fields) ||
-      !fields)
+      (!fields && !empty))
     return FACT_UNKNOWN;
   path_tail_init(tail, &field, length);
   tail->remaining = fields;

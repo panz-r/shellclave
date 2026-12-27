@@ -2184,8 +2184,8 @@ typedef struct {
    * use a different approved root. Strict membership and depth still
    * apply to each request relative to that root. */
   bool path_tail_common_root;
-  /* On unary direct scoped tails with a declared path_window_marker, or
-   * on fixed helper trees with a separately admitted helper_data_marker,
+  /* On unary scoped pathname tails with a declared path_window_marker, or
+   * with a separately admitted helper_data_marker,
    * permit exactly zero targets in the located data window of an admitted
    * argv. Use only if this invocation does not have a default target.
    * Missing/consumed delimiters, missing offsets or missing footer fields
