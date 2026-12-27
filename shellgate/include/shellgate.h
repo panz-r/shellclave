@@ -2092,7 +2092,10 @@ typedef struct {
    * only to argument forms admitted by the selector's grammar and never matches
    * an omission. A zero-width effective value says this profile contributes no
    * setting; only the configuration layer clears (or keeps its prior value in
-   * overlay mode). An undeclared profile remains opaque. Short flags in
+   * overlay mode). With setting_empty_is_value, prefix the selector with '='
+   * to instead install a present empty value. For example, '=--config='
+   * identifies an explicitly empty operand which contributes an empty value.
+   * An undeclared profile remains opaque. Short flags in
    * admitted clusters are evaluated in order. This does not inspect any file.
    */
   sg_effect_operand_bytes_t setting_named_profile_values;
