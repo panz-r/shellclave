@@ -45731,6 +45731,37 @@ static void test_fixed_toolchain_path_list_with_cwd_alternatives(void) {
                     "if probe; then cd ./bad || exit 1; "
                     "else cd ./elsewhere || exit 1; fi; TOOL_PATH=bin worker",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_REQUIRE;
+  rule.first.path_tail_common_root = true;
+  rule.first.path_tail_strict = true;
+  rule.first.maximum_path_tail_depth = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "TOOL_PATH=tool/bin:/project/tool/tools/p worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "TOOL_PATH=tool/bin:/project/vendor/bin worker",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "TOOL_PATH=tool:tool/bin worker", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "cd ./tool/sub && TOOL_PATH=bin worker", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "cd ./tool/sub && TOOL_PATH=bin/deep worker", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "cd / && TOOL_PATH=project/tool/bin worker", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then cd ./tool || exit 1; "
+                    "else cd ./vendor || exit 1; fi; TOOL_PATH=bin:lib worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then export TOOL_PATH=/project/tool/bin "
+                    "|| exit 1; else export TOOL_PATH=/project/vendor/lib "
+                    "|| exit 1; fi; worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then cd ./tool || exit 1; "
+                    "else cd ./vendor || exit 1; fi; "
+                    "TOOL_PATH=bin:/project/tool/lib worker",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(owner);

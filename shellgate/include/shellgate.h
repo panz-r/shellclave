@@ -878,6 +878,8 @@ typedef enum {
    * in at least one approved tree. For either fixed-root path-list kind,
    * relative_environment_root also admits explicit canonical relative
    * entries (including dot), under each represented invocation CWD.
+   * path_tail_common_root requires one approved tree per possible list.
+   * Both fixed-root kinds support path_tail_strict and depth bounds.
    * Empty list entries never qualify. This checks directory requests,
    * not executable search, symlinks, or existence. */
   SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREES,

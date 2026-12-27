@@ -3171,6 +3171,7 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
       return false;
   }
   if (c->path_tail_common_root &&
+      c->kind != SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREES &&
       c->kind != SG_EFFECT_COMMAND_PATH_TAIL_IN_TREES &&
       c->kind != SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREES &&
       c->kind != SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST &&
@@ -3180,7 +3181,7 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
       (c->kind == SG_EFFECT_COMMAND_PATH_TAIL_OUTSIDE_TREES ||
        c->kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_OUTSIDE_TREES ||
        c->kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_OUTSIDE_ENV_PATH_LIST ||
-       (!scoped_path_tail_kind(c->kind) &&
+       (!scoped_path_tail_kind(c->kind) && !fixed_env_path_list_kind(c->kind) &&
         c->kind != SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_TREE &&
         c->kind != SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST &&
         !helper_workspace_tail_kind(c->kind) &&
@@ -6618,17 +6619,25 @@ static SHELL_NONNULL(1, 3) size_t read_framed_path_roots(
 
 /* The caller proved lexical containment. Count normalized components
  * after the root, never the number of on-disk directories. */
+/* Count canonical suffix components, saturating at one past the bound.
+ * A zero-length span supplies no components and can have NULL data. */
+static size_t bounded_suffix_depth(const char *text, size_t length,
+                                   unsigned bound) {
+  size_t depth = length != 0u;
+  for (size_t j = 0; j < length && depth <= bound; ++j)
+    depth += text[j] == '/';
+  return depth;
+}
+
 static SHELL_NONNULL(1) bool relative_target_depth_allowed(const char *path,
                                                            size_t length,
                                                            size_t root_length,
                                                            unsigned maximum) {
   if (!maximum || length == root_length)
     return true;
-  size_t depth = 1;
-  for (size_t i = root_length + (root_length != 1u); i < length; ++i)
-    if (path[i] == '/' && ++depth > maximum)
-      return false;
-  return true;
+  size_t offset = root_length + (root_length != 1u);
+  return bounded_suffix_depth(path + offset, length - offset, maximum) <=
+         maximum;
 }
 
 static SHELL_NONNULL(1, 3) bool path_in_root_union(
@@ -14818,17 +14827,41 @@ project_environment_root(sg_effect_operand_bytes_t root,
 /* Both spans were validated as canonical. Compare at the anchor boundary
  * instead of constructing a concatenated path in every alternative. */
 static bool projected_environment_path_in_tree(launch_environment_root_t path,
-                                               sg_effect_operand_bytes_t root) {
+                                               sg_effect_operand_bytes_t root,
+                                               bool strict, unsigned depth) {
   if (path_in_lexical_tree(path.base.data, path.base.length, root.data,
-                           root.length))
-    return true;
+                           root.length)) {
+    if (!path.relative.length)
+      return (!strict || path.base.length != root.length) &&
+             relative_target_depth_allowed(path.base.data, path.base.length,
+                                           root.length, depth);
+    if (!depth)
+      return true;
+    size_t base_depth = 0;
+    if (path.base.length != root.length) {
+      size_t start = root.length + (root.length != 1u);
+      base_depth = bounded_suffix_depth(path.base.data + start,
+                                        path.base.length - start, depth);
+    }
+    return base_depth < depth &&
+           bounded_suffix_depth(path.relative.data, path.relative.length,
+                                depth - (unsigned)base_depth) <=
+               depth - base_depth;
+  }
   if (!path.relative.length ||
       !path_in_lexical_tree(root.data, root.length, path.base.data,
                             path.base.length))
     return false;
   size_t offset = path.base.length == 1u ? 1u : path.base.length + 1u;
-  return path_in_lexical_tree(path.relative.data, path.relative.length,
-                              root.data + offset, root.length - offset);
+  size_t root_tail = root.length - offset;
+  if (!path_in_lexical_tree(path.relative.data, path.relative.length,
+                            root.data + offset, root_tail))
+    return false;
+  if (path.relative.length == root_tail)
+    return !strict;
+  return !depth || bounded_suffix_depth(path.relative.data + root_tail + 1u,
+                                        path.relative.length - root_tail - 1u,
+                                        depth) <= depth;
 }
 
 /* Root declarations are already framed and bounded by installation. A
@@ -14848,6 +14881,8 @@ static SHELL_NONNULL(2) fact_truth_t
   else
     roots[count++] = (sg_effect_operand_bytes_t){root, root_length};
   size_t start = 0;
+  const uint8_t all = (uint8_t)((1u << count) - 1u);
+  uint8_t common = all;
   fact_truth_t verdict = FACT_YES;
   for (size_t i = 0; i <= value.length; ++i) {
     if (i < value.length && value.data[i] != ':')
@@ -14870,11 +14905,22 @@ static SHELL_NONNULL(2) fact_truth_t
       verdict = FACT_UNKNOWN;
       continue;
     }
-    size_t j = 0;
-    while (j < count && !projected_environment_path_in_tree(anchored, roots[j]))
-      ++j;
-    if (j == count)
+    uint8_t candidates = clause->path_tail_common_root ? common : all;
+    uint8_t matching = 0;
+    for (size_t j = 0; j < count; ++j) {
+      uint8_t bit = (uint8_t)(1u << j);
+      if ((candidates & bit) &&
+          projected_environment_path_in_tree(anchored, roots[j],
+                                             clause->path_tail_strict,
+                                             clause->maximum_path_tail_depth)) {
+        matching |= bit;
+        if (!clause->path_tail_common_root)
+          break;
+      }
+    }
+    if (!matching)
       return FACT_NO;
+    common = matching;
   }
   return verdict;
 }
