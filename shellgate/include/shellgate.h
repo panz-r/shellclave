@@ -1739,6 +1739,12 @@ typedef enum {
    * invocation's own CWD. May also select paths for a file relation or an
    * attempt budget. */
   SG_EFFECT_COMMAND_TARGET_TAIL_BELOW_WORKSPACE,
+  /* Pipe compatibility endpoint: select the effective byte value of the
+   * declared last-option grammar, with no independent allowed-value test.
+   * Direct options use setting_option. Named profiles and resets obey the
+   * same grammar as the corresponding LAST_OPTION_IN_SET predicate. An
+   * absent or opaque value supplies no key, not an actual runtime default. */
+  SG_EFFECT_COMMAND_OPTION_KEY,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -3238,7 +3244,8 @@ typedef enum {
 
   /* Compare policy-authored byte keys at both ends of a represented pipe.
    * Select each exact command or admitted helper with COMMAND_KEY or
-   * COMMAND_HELPER_KEY. One endpoint may instead select a nonempty
+   * COMMAND_HELPER_KEY, or choose the winning declared option value with
+   * COMMAND_OPTION_KEY. One endpoint may instead select a nonempty
    * explicit prefix using COMMAND_ENV_PREFIX, or an ordered profile
    * using COMMAND_ENV_PRECEDENCE (optionally KEEP_EMPTY). Neither can
    * borrow a missing value from the inherited environment. Default

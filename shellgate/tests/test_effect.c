@@ -6273,6 +6273,87 @@ static void test_pipe_declared_stream_keys(void) {
   st_policy_free(produce);
 }
 
+static void test_pipe_effective_option_keys(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *produce = command_policy("render_fixture *");
+  add_command_pattern(produce, "render_fixture * *");
+  add_command_pattern(produce, "render_fixture * * *");
+  st_policy_t *consume = command_policy("ingest_fixture *");
+  add_command_pattern(consume, "ingest_fixture * *");
+  add_command_pattern(consume, "ingest_fixture * * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, produce, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, consume, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t producer = {
+      .shape_policy = produce,
+      .command = OPERAND_TEXT("render_fixture"),
+      .argument = 1u,
+      .setting_option = OPERAND_TEXT("--layout"),
+      .setting_short_alias = OPERAND_TEXT("-L"),
+      .setting_opaque_value_options = OPERAND_TEXT("8:--config,"),
+      .setting_named_profile_values =
+          OPERAND_TEXT("8:--config,7:managed,7:compact,"),
+      .setting_override_reset_markers = OPERAND_TEXT("14:--reset-layout,"),
+      .setting_stop_marker = OPERAND_TEXT("--"),
+      .window_short_option_clusters = true,
+  };
+  sg_effect_operand_model_t consumer = {
+      .shape_policy = consume,
+      .command = OPERAND_TEXT("ingest_fixture"),
+      .argument = 1u,
+      .setting_option = OPERAND_TEXT("-C"),
+      .window_short_option_clusters = true,
+  };
+  sg_effect_rule_t rule = {
+      .id = 62873,
+      .action = SG_EFFECT_REQUIRE_PIPE_KEY_COMPATIBILITY,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_OPTION_KEY,
+                .owner_policy = produce,
+                .operand_model = &producer},
+      .second = {.kind = SG_EFFECT_COMMAND_OPTION_KEY,
+                 .owner_policy = consume,
+                 .operand_model = &consumer},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "render_fixture --layout=verbose --layout compact | "
+        "ingest_fixture -vCcompact",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "render_fixture --layout=compact | ingest_fixture -C packed",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "render_fixture --config managed | ingest_fixture -Ccompact",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "render_fixture --config=managed --layout=packed --reset-layout | "
+        "ingest_fixture -Ccompact",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "render_fixture --layout=compact --config=unknown | "
+        "ingest_fixture -Ccompact",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "render_fixture -Lcompact -- -Lpacked | ingest_fixture -Ccompact",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "render_fixture --stdout | ingest_fixture -Ccompact",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "render_fixture --layout=compact >out | ingest_fixture -Cpacked",
+        SG_EFFECT_NO_MATCH, 0, 0);
+
+  rule.pipe_environment_pairs =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("0:,6:packed,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  producer.setting_empty_is_value = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "render_fixture --layout= | ingest_fixture -Cpacked",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "render_fixture --stdout | ingest_fixture -Cpacked",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(consume);
+  st_policy_free(produce);
+}
+
 static void test_pipe_environment_precedence(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -51386,6 +51467,7 @@ int main(void) {
   test_pipe_environment_selected_descriptor_lane();
   test_pipe_environment_precedence();
   test_pipe_declared_stream_keys();
+  test_pipe_effective_option_keys();
   test_pipe_declared_stream_key_source();
   test_child_environment_prefix();
   test_prior_command_key();

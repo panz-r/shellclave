@@ -361,6 +361,10 @@ static bool declared_setting_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE;
 }
 
+static bool option_key_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_OPTION_KEY;
+}
+
 static bool mixed_named_option_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_LAST_OPTION_IN_SET ||
          kind == SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE;
@@ -1893,7 +1897,8 @@ static SHELL_NONNULL(1) bool valid_setting_state_markers(
 }
 
 static bool setting_supports_state_sources(sg_effect_kind_t kind) {
-  return kind == SG_EFFECT_COMMAND_LAST_MARKER_IS ||
+  return kind == SG_EFFECT_COMMAND_OPTION_KEY ||
+         kind == SG_EFFECT_COMMAND_LAST_MARKER_IS ||
          kind == SG_EFFECT_COMMAND_LAST_OPTION_IN_SET ||
          kind == SG_EFFECT_COMMAND_LAST_SHORT_OPTION_IN_SET ||
          kind == SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE;
@@ -2241,7 +2246,8 @@ static SHELL_NONNULL(1) bool valid_file_scope(const sg_effect_clause_t *c) {
 }
 
 static SHELL_NONNULL(1, 2) bool valid_operand_clause(
-    const sg_effect_clause_t *c, const sg_effect_operand_model_t *model) {
+    const sg_effect_clause_t *c, const sg_effect_operand_model_t *model,
+    bool option_key) {
   if (!valid_operand_model(model))
     return false;
   bool scalar_window =
@@ -2827,9 +2833,9 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
                                           model->operand_prefix.length)
                             : !model->no_file.length;
     return c->owner_policy && !model->from_end && option_model &&
-           valid_setting_set_with_empty(values,
-                                        model->setting_empty_is_value &&
-                                            !model->setting_allowed_prefixes);
+           (option_key || valid_setting_set_with_empty(
+                              values, model->setting_empty_is_value &&
+                                          !model->setting_allowed_prefixes));
   }
   if (c->kind == SG_EFFECT_COMMAND_LAST_SETTING_IS ||
       c->kind == SG_EFFECT_COMMAND_LAST_OPTION_VALUE_IS) {
@@ -3008,14 +3014,9 @@ static bool pathname_helper_window(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT;
 }
 
-static SHELL_NONNULL(1) sg_effect_kind_t
-    option_key_direct_grammar(const sg_effect_operand_model_t *model) {
-  return valid_short_setting_option(model->setting_option)
-             ? SG_EFFECT_COMMAND_LAST_SHORT_OPTION_IN_SET
-             : SG_EFFECT_COMMAND_LAST_OPTION_IN_SET;
-}
-
-static bool valid_clause(const sg_effect_clause_t *c) {
+/* For a pipe option key, validate the corresponding last-option grammar
+ * without requiring the value predicate that the pipe comparison replaces. */
+static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
   if (c->pipe_key_require_source_literal && !command_byte_key_kind(c->kind))
     return false;
   if (c->helper_executable_require_source_literal &&
@@ -3190,7 +3191,7 @@ static bool valid_clause(const sg_effect_clause_t *c) {
            c->pipe_receiver_descriptor >= 3u &&
            c->pipe_receiver_descriptor <= SHELL_DEP_FD_MAX;
   if (c->pipe_receiver_descriptor && !command_byte_key_kind(c->kind) &&
-      !pipe_setting_role(c->kind))
+      !pipe_setting_role(c->kind) && !option_key)
     return false;
   unsigned output_lane = nonpipe_output_lane(c->kind);
   if (c->inherited_output_destinations &&
@@ -3208,7 +3209,7 @@ static bool valid_clause(const sg_effect_clause_t *c) {
       return c->owner_policy && !c->peer_policy && !c->path && !c->path_length;
     sg_effect_clause_t helper = *c;
     helper.kind = SG_EFFECT_COMMAND_ARGV_TAIL;
-    return valid_clause(&helper);
+    return valid_clause_layout(&helper, false);
   }
   if (file_observation_kind(c->kind)) {
     bool comparison = c->kind == SG_EFFECT_FILE_COMPARISON_RESULT;
@@ -3256,7 +3257,8 @@ static bool valid_clause(const sg_effect_clause_t *c) {
       !single_declared_tree_kind(c->kind) && !helper_root_target_kind(c->kind))
     return false;
   if (c->operand_model)
-    return operand_kind(c->kind) && valid_operand_clause(c, c->operand_model);
+    return operand_kind(c->kind) &&
+           valid_operand_clause(c, c->operand_model, option_key);
   if (operand_kind(c->kind))
     return false;
   if (pipe_kind(c->kind))
@@ -3451,6 +3453,25 @@ static bool valid_clause(const sg_effect_clause_t *c) {
   return valid_file_scope(c);
 }
 
+static SHELL_NONNULL(1) sg_effect_kind_t
+    option_key_direct_grammar(const sg_effect_operand_model_t *model) {
+  return valid_short_setting_option(model->setting_option)
+             ? SG_EFFECT_COMMAND_LAST_SHORT_OPTION_IN_SET
+             : SG_EFFECT_COMMAND_LAST_OPTION_IN_SET;
+}
+
+static bool valid_clause(const sg_effect_clause_t *c) {
+  if (!option_key_kind(c->kind))
+    return valid_clause_layout(c, false);
+  if (!c->operand_model || c->path || c->path_length || c->setting_value ||
+      c->setting_value_length || c->operand_model->setting_allowed_prefixes ||
+      c->operand_model->lexical_absolute_route_key)
+    return false;
+  sg_effect_clause_t grammar = *c;
+  grammar.kind = option_key_direct_grammar(c->operand_model);
+  return valid_clause_layout(&grammar, true);
+}
+
 /* A no-join unary rule has no second selector or borrowed model. */
 static SHELL_NONNULL(1) bool unary_effect_rule(const sg_effect_rule_t *r) {
   return !r->join && r->second.kind == SG_EFFECT_NONE && !r->second.path &&
@@ -3606,14 +3627,21 @@ static SHELL_NONNULL(1) bool pipe_env_precedence_rule(
           pipe_precedence_role(rule->first.kind));
 }
 
+static SHELL_NONNULL(1) bool pipe_role_has_empty_value(
+    const sg_effect_clause_t *clause) {
+  return setting_env_keeps_empty(clause->kind) ||
+         (option_key_kind(clause->kind) && clause->operand_model &&
+          clause->operand_model->setting_empty_is_value);
+}
+
 static SHELL_NONNULL(1) unsigned pipe_empty_roles(
     const sg_effect_rule_t *rule) {
   if (!pipe_env_precedence_rule(rule) && !pipe_key_action(rule->action))
     return 0u;
-  bool left = setting_env_keeps_empty(rule->first.kind);
+  bool left = pipe_role_has_empty_value(&rule->first);
   bool right = rule->second.kind == SG_EFFECT_COMMAND
                    ? left
-                   : setting_env_keeps_empty(rule->second.kind);
+                   : pipe_role_has_empty_value(&rule->second);
   return (unsigned)left | ((unsigned)right << 1u);
 }
 
@@ -3940,9 +3968,11 @@ static bool temporal_path_tail_kind(sg_effect_kind_t kind) {
 
 static bool valid_rule(const sg_effect_rule_t *r) {
   if (((r->first.pipe_key_require_source_literal ||
-        r->second.pipe_key_require_source_literal) &&
+        r->second.pipe_key_require_source_literal ||
+        option_key_kind(r->first.kind) || option_key_kind(r->second.kind)) &&
        !pipe_key_action(r->action)) ||
-      (r->invalidator && r->invalidator->pipe_key_require_source_literal))
+      (r->invalidator && (r->invalidator->pipe_key_require_source_literal ||
+                          option_key_kind(r->invalidator->kind))))
     return false;
   bool declared_background =
       r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS;
@@ -3959,7 +3989,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
        (helper_workspace_tail_kind(r->second.kind) &&
         workspace_path_set_role(&r->second)));
   if (((command_byte_key_kind(r->first.kind) ||
-        pipe_setting_role(r->first.kind)) &&
+        option_key_kind(r->first.kind) || pipe_setting_role(r->first.kind)) &&
        r->first.pipe_receiver_descriptor) ||
       ((command_byte_key_kind(r->second.kind) ||
         pipe_setting_role(r->second.kind)) &&
@@ -4497,8 +4527,10 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            unary_effect_rule(r);
   }
   if (pipe_key_action(r->action)) {
-    bool left_key = command_byte_key_kind(r->first.kind);
-    bool right_key = command_byte_key_kind(r->second.kind);
+    bool left_key =
+        command_byte_key_kind(r->first.kind) || option_key_kind(r->first.kind);
+    bool right_key = command_byte_key_kind(r->second.kind) ||
+                     option_key_kind(r->second.kind);
     return !r->join && !r->invalidator && (left_key || right_key) &&
            (left_key || pipe_setting_role(r->first.kind)) &&
            (right_key || pipe_setting_role(r->second.kind)) &&
@@ -5892,7 +5924,9 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
          (rules[i].first.operand_model->setting_fallback_markers.length ||
           rules[i].first.operand_model->setting_override_reset_markers.length ||
           rules[i].first.operand_model->setting_opaque_reset_markers.length) &&
-         !layered_setting_rule(&rules[i])))
+         !layered_setting_rule(&rules[i]) &&
+         !(pipe_key_action(rules[i].action) &&
+           option_key_kind(rules[i].first.kind))))
       return SG_ERR_INVALID;
     size_t n =
         compiled_clause_bytes(&rules[i].first, &models, &profiles, &settings) +
@@ -23267,6 +23301,28 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
                                     subjects, NULL);
 }
 
+/* pipe_owner_scope already checked the endpoint's command policy.
+ * The command must also match the declared shape. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
+    selected_option_key(const shell_dep_node_t *node,
+                        const sg_effect_clause_t *clause,
+                        operand_storage_t *storage, sg_error_t *error,
+                        command_subject_index_t *subjects,
+                        unsigned char argv[EFFECT_ARGV_CAPACITY],
+                        sg_effect_operand_bytes_t *key) {
+  const sg_effect_operand_model_t *model = clause->operand_model;
+  effect_argv_cursor_t cursor = {0};
+  if (frame_modeled_argv(node, model, storage, subjects, argv, &cursor) !=
+          EFFECT_ARGV_EXACT ||
+      framed_command_test(node, model->shape_policy, argv, cursor.used,
+                          subjects, error) != FACT_YES ||
+      *error != SG_OK)
+    return FACT_UNKNOWN;
+  setting_origin_view_t origin = {node, subjects->arguments, 0};
+  return setting_satisfies(
+      framed_setting_evidence(clause, argv, &cursor, origin, key));
+}
+
 static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
     pipe_key_compatibility(const sg_effect_rule_t *rule, const uint32_t *owner,
                            env_prefix_index_t *index,
@@ -23291,9 +23347,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
       values[role] = (sg_effect_operand_bytes_t){storage[role].data, length};
       continue;
     }
-    fact_truth_t grade = selected_declared_route_bytes(
-        &subjects->graph->nodes[owner[role]], selector[role], &storage[role],
-        error, subjects, argv[role], &values[role]);
+    const shell_dep_node_t *node = &subjects->graph->nodes[owner[role]];
+    fact_truth_t grade =
+        option_key_kind(selector[role]->kind)
+            ? selected_option_key(node, selector[role], &storage[role], error,
+                                  subjects, argv[role], &values[role])
+            : selected_declared_route_bytes(node, selector[role],
+                                            &storage[role], error, subjects,
+                                            argv[role], &values[role]);
     if (*error != SG_OK || grade != FACT_YES)
       return FACT_UNKNOWN;
   }
