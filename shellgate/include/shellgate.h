@@ -2207,10 +2207,10 @@ typedef struct {
    * exclusive with helper_file_relative_to_invocation. This is lexical
    * evidence, not proof of runtime behavior or executable lookup. */
   uint8_t helper_directory_argument;
-  /* For unary helper file and explicit executable checks, also admit a
-   * canonical relative directory operand. Project relative requests in
-   * each known wrapper CWD lane before joining the verdicts. Effective
-   * environment roots remain relative to the wrapper, not to the child.
+  /* For unary helper file, descriptor and explicit executable checks, also
+   * admit a canonical relative directory operand. Project relative requests
+   * in each known wrapper CWD lane before joining the verdicts. Effective
+   * environment roots and redirections retain the wrapper's own anchors.
    * This neither changes the process directory nor proves on-disk identity. */
   bool helper_directory_relative_to_wrapper;
   /* On modeled COMMAND_*_SOFT_LIMIT kinds select the inherited hard cap

@@ -35249,7 +35249,26 @@ static void test_helper_requests_under_declared_directory(void) {
   rule.first.helper_binding_output_modes = SHELL_DEP_LAUNCH_WRITE_APPEND;
   limits.capture_launch_output_files = true;
   limits.capture_output_opens = true;
-  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "launch_fixture --root jobs -- edit_fixture -- out note "
+                    ">>jobs/out",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd /project || cd /away || exit 1; "
+                    "launch_fixture --root jobs -- edit_fixture -- out note "
+                    ">>jobs/out",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd /project || cd /away || exit 1; "
+                    "launch_fixture --root jobs -- edit_fixture -- out note "
+                    ">>/project/jobs/out",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "exec >>/project/jobs/out; "
+                    "cd /project || cd /away || exit 1; "
+                    "launch_fixture --root jobs -- edit_fixture -- out note",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   rule.first.helper_directory_relative_to_wrapper = false;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate,

@@ -2822,8 +2822,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
 static bool valid_clause(const sg_effect_clause_t *c) {
   if (c->helper_directory_relative_to_wrapper &&
       (!c->helper_directory_argument ||
-       (!helper_file_tree_kind(c->kind) && !helper_path_pair_kind(c->kind) &&
-        !helper_executable_kind(c->kind) &&
+       (!helper_path_kind(c->kind) && !helper_executable_kind(c->kind) &&
         !helper_workspace_executable_kind(c->kind))))
     return false;
   if (c->helper_directory_argument &&
@@ -11248,9 +11247,18 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t helper_descriptor_matches_path(
       memchr(request.data, 0, request.length))
     return FACT_UNKNOWN;
   effect_file_key_t key;
+  char combined[2u * SG_EFFECT_MAX_PATH + 2u];
   file_projection_t wanted = {.length = FILE_KEY_UNKNOWN};
-  if (request.data[0] != '/' && model->helper_file_relative_to_invocation &&
-      cmd->cwd_alternate) {
+  bool relative_directory = directory.data && directory.data[0] != '/';
+  if (request.data[0] != '/' && cmd->cwd_alternate &&
+      (relative_directory || model->helper_file_relative_to_invocation)) {
+    if (relative_directory) {
+      size_t width = helper_directory_request(request.data, request.length,
+                                              directory, combined);
+      if (!width)
+        return FACT_UNKNOWN;
+      request = (sg_effect_operand_bytes_t){combined, width};
+    }
     wanted.cwd_relative = request;
   } else {
     sg_effect_operand_bytes_t path = helper_file_lane_path(
