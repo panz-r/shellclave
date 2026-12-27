@@ -2820,10 +2820,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
 }
 
 static bool valid_clause(const sg_effect_clause_t *c) {
-  if (c->helper_directory_relative_to_wrapper &&
-      (!c->helper_directory_argument ||
-       (!helper_path_kind(c->kind) && !helper_executable_kind(c->kind) &&
-        !helper_workspace_executable_kind(c->kind))))
+  if (c->helper_directory_relative_to_wrapper && !c->helper_directory_argument)
     return false;
   if (c->helper_directory_argument &&
       ((!helper_file_tail_kind(c->kind) &&
@@ -3618,13 +3615,6 @@ static bool valid_rule(const sg_effect_rule_t *r) {
        r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_WRITES) &&
       background_helper_tail_role(&r->second);
   bool directory_budget = helper_path_total_rule(r);
-  if ((r->first.helper_directory_relative_to_wrapper &&
-       !(directory_budget && helper_attempt_path_kind(r->first.kind)) &&
-       ((r->action != SG_EFFECT_REQUIRE && r->action != SG_EFFECT_DENY_IF) ||
-        r->second.kind != SG_EFFECT_NONE)) ||
-      (r->second.helper_directory_relative_to_wrapper &&
-       !(directory_budget && helper_attempt_path_kind(r->second.kind))))
-    return false;
   directory_writer |=
       directory_budget && helper_attempt_path_kind(r->first.kind);
   directory_reader |=
@@ -19561,7 +19551,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 9, 10) fact_truth_t
   if (selected == FACT_YES) {
     const shell_dep_cmd_t *cmd = &node->cmd;
     background_path_scope_t scope;
-    uint16_t alternate = tail.directory.data ? 0u : cmd->cwd_alternate;
+    uint16_t alternate = !tail.directory.data || tail.directory.data[0] != '/'
+                             ? cmd->cwd_alternate
+                             : 0u;
     unsigned lanes = 1u + !!alternate;
     effect_file_key_t root_keys[2];
     if (paired) {
