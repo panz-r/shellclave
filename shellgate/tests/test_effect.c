@@ -41654,6 +41654,32 @@ static void test_declared_named_setting_profiles(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
 
   model.setting_named_profile_values = (sg_effect_operand_bytes_t)OPERAND_TEXT(
+      "8:--config,0:,3:old,9:--config=,0:,6:strict,3:-C=,0:,6:strict,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "transport --config=", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport --config", SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "transport -vC ''", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "PROFILE=strict transport -C", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "PROFILE=strict transport --config=undefined", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  model.setting_opaque_value_grammars =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("8:--config,4:next,");
+  model.setting_named_profile_values =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("9:--config=,0:,6:strict,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "transport --config ''", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport --config=", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  model.setting_named_profile_values =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("9:--config=,4:name,6:strict,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  model.setting_named_profile_values =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("9:--missing=,0:,6:strict,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  model.setting_opaque_value_grammars = (sg_effect_operand_bytes_t){0};
+
+  model.setting_named_profile_values = (sg_effect_operand_bytes_t)OPERAND_TEXT(
       "8:--config,0:,6:strict,2:-C,0:,3:old,");
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   model.setting_opaque_value_grammars =
@@ -41697,6 +41723,22 @@ static void test_declared_named_setting_profiles(void) {
   check_source_fields(gate, "transport \"$PROFILE_NAME\" managed",
                       profile_buffer, profile_buffer_bytes, SG_EFFECT_UNKNOWN,
                       rule.id);
+  model.setting_named_profile_values =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("9:--config=,0:,6:strict,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  profile_source.fields = "9:--config=,";
+  check_source_fields(gate, "transport --config=", profile_buffer,
+                      profile_buffer_bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate, "transport \"$PROFILE_NAME\"", profile_buffer,
+                      profile_buffer_bytes, SG_EFFECT_UNKNOWN, rule.id);
+  profile_source.fields = "0:,";
+  check_source_fields(gate, "transport --config ''", profile_buffer,
+                      profile_buffer_bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate, "transport --config \"$PROFILE_NAME\"",
+                      profile_buffer, profile_buffer_bytes, SG_EFFECT_UNKNOWN,
+                      rule.id);
+  model.setting_named_profile_values =
+      (sg_effect_operand_bytes_t){profiles, sizeof profiles - 1u};
   model.setting_explicit_require_literal = true;
   char value_flags[] = "2:-S,6:strict,";
   model.setting_marker_values =

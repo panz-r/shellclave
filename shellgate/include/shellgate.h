@@ -2083,8 +2083,11 @@ typedef struct {
   /* Optional policy-declared values of selected configuration profiles.
    * Each consecutive triple of netstrings is (declared opaque selector,
    * exact profile operand, exact effective value). A zero-width operand
-   * names a no-operand opaque flag or an omitted attached-optional value,
-   * never an explicitly empty operand. A zero-width effective value says
+   * normally names a no-operand opaque flag or an omitted attached-optional
+   * value. To declare an explicitly empty operand instead, suffix the
+   * value-taking selector in the triple with '=' and use a zero-width
+   * operand. This applies only to argument forms admitted by the selector's
+   * grammar and never matches an omission. A zero-width effective value says
    * this profile contributes no setting; only the configuration layer
    * clears (or keeps its prior value in overlay mode). An undeclared
    * profile remains opaque. Short flags in admitted clusters are evaluated

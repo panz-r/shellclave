@@ -2059,10 +2059,13 @@ static SHELL_NONNULL(1, 2) bool read_setting_profile(
   return true;
 }
 
-/* Value-taking selectors have one-based slots; independent no-operand
- * flags use the same compact profile rows with a disjoint slot range. */
-enum { SETTING_PROFILE_FLAG = 128u };
-_Static_assert(SETTING_PROFILE_FLAG + EFFECT_SETTING_SET_LIMIT <= UINT8_MAX,
+/* Plain profiles, explicit empty operands, and no-operand flags share
+ * the installed row layout but occupy disjoint slot ranges. */
+enum { SETTING_PROFILE_EMPTY = 64u, SETTING_PROFILE_FLAG = 128u };
+_Static_assert((unsigned)EFFECT_SETTING_SET_LIMIT < SETTING_PROFILE_EMPTY &&
+                   SETTING_PROFILE_EMPTY + EFFECT_SETTING_SET_LIMIT <
+                       SETTING_PROFILE_FLAG &&
+                   SETTING_PROFILE_FLAG + EFFECT_SETTING_SET_LIMIT <= UINT8_MAX,
                "configuration selector slot width");
 
 static uint8_t setting_named_slot(sg_effect_operand_bytes_t names,
@@ -2077,6 +2080,26 @@ static uint8_t setting_named_slot(sg_effect_operand_bytes_t names,
                                                   field.payload_length}))
       return slot;
   return 0;
+}
+
+static SHELL_NONNULL(1, 2) uint8_t
+    setting_profile_slot(const sg_effect_operand_model_t *model,
+                         const setting_profile_value_t *row) {
+  sg_effect_operand_bytes_t selector = row->option;
+  bool empty = selector.length && selector.data[selector.length - 1u] == '=';
+  if (empty) {
+    if (row->profile.length)
+      return 0;
+    --selector.length;
+  }
+  uint8_t slot =
+      setting_named_slot(model->setting_opaque_value_options, selector);
+  if (slot)
+    return (uint8_t)(slot + (empty ? SETTING_PROFILE_EMPTY : 0u));
+  if (empty || row->profile.length)
+    return 0;
+  slot = setting_named_slot(model->setting_opaque_markers, selector);
+  return slot ? (uint8_t)(slot + SETTING_PROFILE_FLAG) : 0;
 }
 
 static SHELL_NONNULL(1, 2) bool valid_setting_named_profiles(
@@ -2102,11 +2125,10 @@ static SHELL_NONNULL(1, 2) bool valid_setting_named_profiles(
     setting_profile_value_t *row = &table[count];
     if (!read_setting_profile(&iter, row))
       return false;
-    uint8_t slot = setting_named_slot(options, row->option);
-    if (!slot) {
-      if (row->profile.length || !setting_named_slot(flags, row->option))
-        return false;
-    } else if (!row->profile.length) {
+    uint8_t slot = setting_profile_slot(model, row);
+    if (!slot)
+      return false;
+    if (slot < SETTING_PROFILE_EMPTY && !row->profile.length) {
       if (!modes_known) {
         modes = compile_opaque_modes(model);
         modes_known = true;
@@ -6164,12 +6186,7 @@ static SHELL_NONNULL(1, 2) void compile_named_profiles(
   setting_profile_value_t row;
   installed->profiles = *next_profile;
   while (read_setting_profile(&names, &row)) {
-    uint8_t slot =
-        setting_named_slot(model->setting_opaque_value_options, row.option);
-    if (!slot)
-      slot = (uint8_t)(SETTING_PROFILE_FLAG +
-                       setting_named_slot(model->setting_opaque_markers,
-                                          row.option));
+    uint8_t slot = setting_profile_slot(model, &row);
     *(*next_profile)++ = (sg_installed_profile_t){
         .profile_offset = (uint16_t)(row.profile.data - spec.data),
         .profile_length = (uint16_t)row.profile.length,
@@ -11495,10 +11512,10 @@ static SHELL_NONNULL(2) unsigned setting_group_slot(
 /* Both spellings share value admission, differing only in how their
  * exact frames delimit the attached source. */
 static opaque_option_t opaque_value_form(opaque_value_grammar_t grammar,
-                                         bool attached, bool nonempty) {
+                                         bool attached) {
   if (attached)
-    return nonempty && grammar != OPAQUE_GRAMMAR_NEXT ? OPAQUE_OPTION_WITH_VALUE
-                                                      : OPAQUE_OPTION_MALFORMED;
+    return grammar != OPAQUE_GRAMMAR_NEXT ? OPAQUE_OPTION_WITH_VALUE
+                                          : OPAQUE_OPTION_MALFORMED;
   return grammar == OPAQUE_GRAMMAR_ATTACHED   ? OPAQUE_OPTION_MALFORMED
          : grammar == OPAQUE_GRAMMAR_OPTIONAL ? OPAQUE_OPTION_WITH_VALUE
                                               : OPAQUE_OPTION_EXPECT_VALUE;
@@ -11520,13 +11537,13 @@ static SHELL_NONNULL(3) opaque_option_selection_t
       continue;
     if (field->payload_length == name.length)
       return (opaque_option_selection_t){
-          .form = opaque_value_form(opaque_mode_at(modes, j), false, false),
+          .form = opaque_value_form(opaque_mode_at(modes, j), false),
           .slot = (uint8_t)(j + 1u)};
     if (field->payload[name.length] == '=') {
       size_t width = field->payload_length - name.length - 1u;
       return (opaque_option_selection_t){
-          .form = opaque_value_form(opaque_mode_at(modes, j), true, width != 0),
-          .slot = (uint8_t)(j + 1u),
+          .form = opaque_value_form(opaque_mode_at(modes, j), true),
+          .slot = (uint8_t)(j + 1u + (!width ? SETTING_PROFILE_EMPTY : 0u)),
           .profile = {(const char *)field->payload + name.length + 1u, width}};
     }
   }
@@ -11652,18 +11669,22 @@ static SHELL_NONNULL(1) void apply_setting_marker(
 
 /* Apply a configuration selection only after decoding the full operand.
  * A declared empty overlay is a no-op, not an unknown selection or reset. */
-static SHELL_NONNULL(1, 2) void select_named_profile(
+static SHELL_NONNULL(1, 2) bool select_named_profile(
     setting_selection_t *selection, const sg_installed_operand_model_t *model,
     uint8_t slot, sg_effect_operand_bytes_t profile, bool eligible) {
   sg_effect_operand_bytes_t value =
       eligible ? find_named_profile_value(model, slot, profile)
                : (sg_effect_operand_bytes_t){0};
+  if (slot > SETTING_PROFILE_EMPTY && slot < SETTING_PROFILE_FLAG &&
+      !value.data)
+    return false; /* Preserve malformed empty argv unless explicitly modeled. */
   bool absent = value.data && !value.length;
   if (absent && model->spec.setting_named_profiles_overlay)
-    return;
+    return true;
   selection->opaque = !absent;
   selection->opaque_wins = !absent && !model->spec.setting_explicit_over_opaque;
   selection->opaque_value = value;
+  return true;
 }
 
 typedef struct {
@@ -11827,16 +11848,17 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
     if (status != SHELL_NETSTRING_OK)
       return SETTING_UNPROVED;
     if (pending_profile) {
-      if (!field.payload_length)
-        return SETTING_UNPROVED;
+      uint8_t slot = pending_profile +
+                     (!field.payload_length ? SETTING_PROFILE_EMPTY : 0u);
       bool eligible = pending_literal &&
                       setting_source_literal(origin, position, literal_profiles,
                                              &origin_cursor);
-      select_named_profile(
-          &selection, installed, pending_profile,
-          (sg_effect_operand_bytes_t){(const char *)field.payload,
-                                      field.payload_length},
-          eligible);
+      if (!select_named_profile(
+              &selection, installed, slot,
+              (sg_effect_operand_bytes_t){(const char *)field.payload,
+                                          field.payload_length},
+              eligible))
+        return SETTING_UNPROVED;
       pending_profile = 0;
       continue;
     }
@@ -11892,7 +11914,7 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
           size_t slot = (size_t)short_opaque[code] - 1u;
           option = (opaque_option_selection_t){
               .form = opaque_value_form(opaque_mode_at(opaque_modes, slot),
-                                        attached, attached),
+                                        attached),
               .slot = (uint8_t)(slot + 1u),
               .profile = {(const char *)field.payload + offset,
                           field.payload_length - offset}};
@@ -11954,9 +11976,9 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
         if (option.form == OPAQUE_OPTION_EXPECT_VALUE) {
           pending_profile = option.slot;
           pending_literal = literal;
-        } else
-          select_named_profile(&selection, installed, option.slot,
-                               option.profile, literal);
+        } else if (!select_named_profile(&selection, installed, option.slot,
+                                         option.profile, literal))
+          return SETTING_UNPROVED;
         continue;
       }
     }
