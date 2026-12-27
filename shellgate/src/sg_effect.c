@@ -3093,13 +3093,21 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
     return false;
   if (c->pipe_key_require_source_literal && !command_byte_key_kind(c->kind))
     return false;
-  if (c->executable_request_wrappers &&
-      ((!executable_path_kind(c->kind) &&
-        !executable_environment_roots_kind(c->kind) &&
-        !c->path_list_binds_executable) ||
-       (c->executable_request_wrappers &
-        ~((1u << SHELL_DEP_COMMAND_DIRECT) | (1u << SHELL_DEP_COMMAND_SEARCH) |
-          (1u << SHELL_DEP_COMMAND_EXEC)))))
+  if ((c->executable_request_wrappers || c->executable_standard_path_request) &&
+      !executable_path_kind(c->kind) &&
+      !executable_environment_roots_kind(c->kind) &&
+      !c->path_list_binds_executable)
+    return false;
+  unsigned wrapper_mask = (1u << SHELL_DEP_COMMAND_DIRECT) |
+                          (1u << SHELL_DEP_COMMAND_SEARCH) |
+                          (1u << SHELL_DEP_COMMAND_EXEC);
+  if ((c->executable_request_wrappers & ~wrapper_mask) ||
+      c->executable_standard_path_request >
+          SG_EFFECT_STANDARD_PATH_NOT_REQUESTED ||
+      (c->executable_standard_path_request ==
+           SG_EFFECT_STANDARD_PATH_REQUESTED &&
+       c->executable_request_wrappers &&
+       !(c->executable_request_wrappers & (1u << SHELL_DEP_COMMAND_SEARCH))))
     return false;
   sg_effect_operand_bytes_t executable_suffix = c->executable_root_suffix;
   if ((executable_suffix.data || executable_suffix.length) &&
@@ -8353,13 +8361,19 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
 
 /* Shellsplit owns wrapper selection and lexical normalization. This
  * checks a requested path before executable lookup, not the result of it. */
-static SHELL_NONNULL(1, 4, 5) fact_truth_t
+static SHELL_NONNULL(1, 3, 4, 5) fact_truth_t
     executable_request_word(const shell_dep_cmd_t *cmd, bool absolute_only,
-                            uint8_t wrappers,
+                            const sg_effect_clause_t *clause,
                             char word[SG_EFFECT_MAX_PATH + 1u],
                             size_t *length) {
   if (!cmd->effective_command_known)
     return FACT_UNKNOWN;
+  uint8_t wrappers = clause->executable_request_wrappers;
+  if (clause->executable_standard_path_request &&
+      ((clause->executable_standard_path_request ==
+        SG_EFFECT_STANDARD_PATH_REQUESTED) !=
+       cmd->effective_command_standard_path_requested))
+    return FACT_NO;
   if (cmd->effective_command_wrapper == SHELL_DEP_COMMAND_BUILTIN ||
       (wrappers && !(wrappers & (1u << cmd->effective_command_wrapper))))
     return FACT_NO;
@@ -8394,16 +8408,16 @@ static SHELL_NONNULL(1, 2, 6, 7) fact_truth_t
   return FACT_YES;
 }
 
-static SHELL_NONNULL(1, 2, 5, 6) fact_truth_t
+static SHELL_NONNULL(1, 2, 4, 5, 6) fact_truth_t
     executable_request_identity(const shell_dep_graph_t *graph,
                                 const shell_dep_cmd_t *cmd, bool absolute_only,
-                                uint8_t wrappers,
+                                const sg_effect_clause_t *clause,
                                 char path[SG_EFFECT_MAX_PATH + 1u],
                                 size_t *path_length) {
   char word[SG_EFFECT_MAX_PATH + 1u];
   size_t length;
   fact_truth_t grade =
-      executable_request_word(cmd, absolute_only, wrappers, word, &length);
+      executable_request_word(cmd, absolute_only, clause, word, &length);
   return grade == FACT_YES
              ? executable_request_path(graph, word, length, cmd->cwd_offset,
                                        cmd->cwd_absolute, path, path_length)
@@ -8533,8 +8547,8 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
   char word[SG_EFFECT_MAX_PATH + 1u];
   size_t length;
   fact_truth_t grade = executable_request_word(
-      cmd, clause->kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_TREE,
-      clause->executable_request_wrappers, word, &length);
+      cmd, clause->kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_TREE, clause,
+      word, &length);
   return grade == FACT_YES
              ? executable_request_covered(graph, cmd, word, length, clause)
              : grade;
@@ -16001,9 +16015,8 @@ static SHELL_NONNULL(1, 2, 3, 4) void seed_fixed_path_cover(
       read_framed_path_roots(test->root.data, test->root.length, roots);
   char word[SG_EFFECT_MAX_PATH + 1u];
   size_t word_length;
-  fact_truth_t literal = executable_request_word(
-      cmd, false, test->clause->executable_request_wrappers, word,
-      &word_length);
+  fact_truth_t literal =
+      executable_request_word(cmd, false, test->clause, word, &word_length);
   for (unsigned j = 0; j <= (unsigned)test->alternate; ++j) {
     char *path =
         directory[test->clause->path_list_includes_executable_directory ? j
@@ -16175,8 +16188,8 @@ static SHELL_NONNULL(1, 2, 3, 5, 6) fact_truth_t
   const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
   char word[SG_EFFECT_MAX_PATH + 1u];
   size_t word_length;
-  fact_truth_t request = executable_request_word(
-      cmd, false, clause->executable_request_wrappers, word, &word_length);
+  fact_truth_t request =
+      executable_request_word(cmd, false, clause, word, &word_length);
   if (request == FACT_NO)
     return FACT_NO;
   char normalized[2][SG_EFFECT_MAX_PATH + 1u];
@@ -16990,8 +17003,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
     } else if (executable_environment_roots_kind(c->kind)) {
       size_t length;
       fact_truth_t request = executable_request_identity(
-          graph, &node->cmd, false, c->executable_request_wrappers,
-          scratch.bytes, &length);
+          graph, &node->cmd, false, c, scratch.bytes, &length);
       path_disproved = request == FACT_NO;
       if (request == FACT_YES)
         path = (document_key_view_t){scratch.bytes, length, false};

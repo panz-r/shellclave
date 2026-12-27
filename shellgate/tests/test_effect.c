@@ -45172,6 +45172,22 @@ static void test_approved_executable_request(void) {
         rule.id);
   check(gate, "command -v /toolchain/bin/worker", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, rule.id);
+  rule.first.executable_standard_path_request =
+      SG_EFFECT_STANDARD_PATH_REQUESTED;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.executable_request_wrappers = 1u << SHELL_DEP_COMMAND_SEARCH;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "command -p /toolchain/bin/worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "command /toolchain/bin/worker", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "command -v /toolchain/bin/worker", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  rule.first.executable_standard_path_request =
+      SG_EFFECT_STANDARD_PATH_NOT_REQUESTED;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "command /toolchain/bin/worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "command -p /toolchain/bin/worker", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
   rule.first.executable_request_wrappers = 1u << SHELL_DEP_COMMAND_BUILTIN;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);

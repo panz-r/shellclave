@@ -2145,6 +2145,12 @@ typedef enum {
   SG_EFFECT_AUX_OPEN_ELSEWHERE
 } sg_effect_aux_open_origin_t;
 
+typedef enum {
+  SG_EFFECT_STANDARD_PATH_ANY = 0,
+  SG_EFFECT_STANDARD_PATH_REQUESTED,
+  SG_EFFECT_STANDARD_PATH_NOT_REQUESTED,
+} sg_effect_standard_path_request_t;
+
 typedef struct {
   sg_effect_kind_t kind;
   union {
@@ -2510,6 +2516,9 @@ typedef struct {
    * Zero preserves the ordinary behavior. This is not a classification
    * of earlier wrappers and does not identify a runtime executable. */
   uint8_t executable_request_wrappers;
+  /* On the same selectors, optionally require or exclude a literal -p
+   * on that resolved wrapper. This does not claim that a search occurred. */
+  uint8_t executable_standard_path_request;
   /* On declared traversal policies only: independently bound the root
    * declaration relative to its containing approved root or workspace.
    * Zero places no root-depth bound. Target depth is measured from the
