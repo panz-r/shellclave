@@ -3734,6 +3734,12 @@ static SHELL_NONNULL(1) bool helper_open_cleanup_tail(
          temporal_helper_path_kind(rule->second.kind);
 }
 
+static SHELL_NONNULL(1) bool helper_path_creator_cleanup(
+    const sg_effect_rule_t *rule) {
+  return creator_cleanup_action(rule->action) &&
+         temporal_helper_path_kind(rule->first.kind);
+}
+
 static SHELL_NONNULL(1) bool helper_creator_cleanup_tail(
     const sg_effect_rule_t *rule) {
   return creator_cleanup_action(rule->action) &&
@@ -3791,14 +3797,17 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       r->second.kind == SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE &&
       (helper_environment_scope_rule(r) || helper_launch_limit_scope_rule(r) ||
        helper_launch_umask_scope_rule(r) || helper_open_scope_rule(r));
-  bool helper_cleanup_tail =
-      helper_open_cleanup_tail(r) || helper_creator_cleanup_tail(r);
+  bool helper_cleanup_tail = helper_open_cleanup_tail(r) ||
+                             helper_creator_cleanup_tail(r) ||
+                             (helper_path_creator_cleanup(r) &&
+                              temporal_helper_path_kind(r->second.kind));
   bool helper_verifier_tail =
       helper_open_verify_tail(r) || (batch_invocation_verification(r) &&
                                      temporal_helper_path_kind(r->second.kind));
   bool helper_invalidator_tail = helper_open_invalidate_tail(r);
   directory_reader |=
       helper_directory_scope || helper_cleanup_tail || helper_verifier_tail;
+  directory_writer |= helper_path_creator_cleanup(r);
   if ((r->first.helper_directory_argument && !directory_writer &&
        ((r->action != SG_EFFECT_REQUIRE && r->action != SG_EFFECT_DENY_IF) ||
         r->second.kind != SG_EFFECT_NONE)) ||
@@ -4292,6 +4301,11 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_PATH_ACCESS)
     return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
            unary_effect_rule(r);
+  if (helper_path_creator_cleanup(r))
+    return r->join == SG_EFFECT_JOIN_FILE &&
+           (temporal_path_tail_kind(r->second.kind) ||
+            lexical_route_role(&r->second)) &&
+           valid_clause(&r->second);
   if (helper_creator_cleanup_tail(r))
     return r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second);
   if (creator_cleanup_action(r->action) &&
@@ -5087,7 +5101,8 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   if (setup_path_selector_kind(rule->first.kind) &&
       rule->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED)
     return SG_FLOW_OPEN_KEY_PRIOR;
-  if (helper_open_cleanup_tail(rule) || helper_creator_cleanup_tail(rule))
+  if (helper_open_cleanup_tail(rule) || helper_creator_cleanup_tail(rule) ||
+      helper_path_creator_cleanup(rule))
     return SG_FLOW_CLEANUP;
   if (helper_open_verify_tail(rule))
     return SG_FLOW_OPEN_KEY_PRIOR;
@@ -23341,6 +23356,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
   memset(counts, UINT8_MAX, sizeof counts);
   uint8_t source_labels[SHELL_DEP_MAX_NODES];
   uint16_t used = 0;
+  unsigned fields = 0;
   route_keys_t keys;
   route_keys_init(&keys);
   for (uint16_t j = 0; j < seeds.count; ++j) {
@@ -23372,6 +23388,30 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
       counts[owner] = count;
       for (; labels; labels >>= 8)
         source_labels[used++] = (uint8_t)labels;
+      continue;
+    }
+    if (temporal_helper_path_kind(creator->kind)) {
+      temporal_owner_paths_t paths;
+      error = project_temporal_owner_paths(graph, &graph->nodes[owner], creator,
+                                           &keys, subjects, &storage, &fields,
+                                           true, &paths);
+      if (error != SG_OK)
+        return error;
+      if (paths.unknown_identity) {
+        *owner_out = owner;
+        return SG_OK;
+      }
+      for (unsigned k = 0; k < (keys.count + 63u) / 64u; ++k)
+        for (uint64_t selected = paths.may[k]; selected;
+             selected &= selected - 1u) {
+          if (used == SHELL_DEP_MAX_NODES) {
+            *owner_out = owner;
+            return SG_OK;
+          }
+          ++counts[owner];
+          source_labels[used++] =
+              (uint8_t)(1u + 64u * k + shell_ctz64(selected));
+        }
       continue;
     }
     unsigned char argv[EFFECT_ARGV_CAPACITY];
@@ -23448,7 +23488,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
                           flow_schedule_cache_t *schedule, uint32_t *visits,
                           uint8_t *owner_out,
                           command_subject_index_t *subjects) {
-  if (step->rule.first.kind == SG_EFFECT_COMMAND_FILE_TAIL)
+  if (temporal_path_tail_kind(step->rule.first.kind))
     return multi_creator_cleanup_witness(step, graph, flow, commands, reached,
                                          index, schedule, visits, owner_out,
                                          subjects);
@@ -26077,7 +26117,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10) sg_error_t
                                   &setup_opens, &open_attempts, &cleanup_index,
                                   &schedule, &visits, &best, &rank, &subjects);
       } else if (command_byte_key_kind(step->rule.first.kind) ||
-                 step->rule.first.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
+                 temporal_path_tail_kind(step->rule.first.kind) ||
                  helper_creator_cleanup_tail(&step->rule) ||
                  route_binding_kind(step->rule.first.kind) ||
                  helper_wrapper_file_operand_kind(step->rule.first.kind) ||
