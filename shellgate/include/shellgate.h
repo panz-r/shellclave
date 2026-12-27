@@ -3811,6 +3811,10 @@ typedef struct {
    * environment names. Only absence lets a later name win; an empty,
    * opaque, or invalid higher-priority value cannot certify a cut. */
   bool background_completion_workspace_precedence;
+  /* Require the winning completion workspace to come from an assignment
+   * on that invocation. A prior export or a shadowed local assignment
+   * does not authorize a completion cut. Requires a workspace name. */
+  bool background_completion_workspace_requires_local;
 
   /* Optional canonical absolute lexical key limiting what the authored
    * completion contract joins. Only a conflict for this exact key can

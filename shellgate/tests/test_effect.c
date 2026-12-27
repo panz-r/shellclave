@@ -34522,6 +34522,45 @@ static void test_declared_background_completion_boundary(void) {
   CHECK(sg_gate_set_effect_rules(gate, both, 2) == SG_OK);
   check_with_limits(gate, override_join, &limits, SG_EFFECT_MATCH,
                     SG_VERDICT_DENY, both[1].id);
+  sg_effect_rule_t local_completion = workspace_cut;
+  local_completion.background_completion_workspace_requires_local = true;
+  CHECK(sg_gate_set_effect_rules(gate, &local_completion, 1) == SG_OK);
+  check(gate, across_siblings, SG_EFFECT_NO_MATCH, 0, 0);
+  const char inherited_completion[] =
+      "export JOIN_ROOT=/project || exit 1; emit_fixture other/a & "
+      "if cd ./inside && finish_jobs_fixture; then "
+      "read_fixture /project/other/a & fi";
+  check_with_limits(gate, inherited_completion, &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, local_completion.id);
+  both[0] = workspace_cut;
+  both[0].outcome = SG_VERDICT_DENY_ESCALATE;
+  both[1] = local_completion;
+  both[1].id++;
+  CHECK(sg_gate_set_effect_rules(gate, both, 2) == SG_OK);
+  check_with_limits(gate, inherited_completion, &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, both[1].id);
+  local_completion = precedence;
+  local_completion.background_completion_workspace_requires_local = true;
+  CHECK(sg_gate_set_effect_rules(gate, &local_completion, 1) == SG_OK);
+  check_with_limits(gate, fallback_join, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "export OVERRIDE=/project || exit 1; emit_fixture other/a & "
+      "if cd ./inside && JOIN_ROOT=/project finish_jobs_fixture; then "
+      "read_fixture /project/other/a & fi",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, local_completion.id);
+  local_completion.background_completion_at_workspace_tree = false;
+  CHECK(sg_gate_set_effect_rules(gate, &local_completion, 1) == SG_OK);
+  check_with_limits(gate, fallback_join, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "export OVERRIDE=/project || exit 1; emit_fixture other/a & "
+      "if cd ./inside && JOIN_ROOT=/project finish_jobs_fixture; then "
+      "read_fixture /project/other/a & fi",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, local_completion.id);
+  local_completion.background_completion_workspace_name =
+      (sg_effect_operand_bytes_t){0};
+  CHECK(sg_gate_set_effect_rules(gate, &local_completion, 1) == SG_ERR_INVALID);
   invalid = precedence;
   invalid.background_completion_workspace_name =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("OVERRIDE:OVERRIDE");
