@@ -1092,7 +1092,9 @@ typedef enum {
    * or output open. An admitted helper tail selects the original lexical
    * key only if every modeled directory lane contains that target.
    * The witness is the wrapper's invocation or selected successful return,
-   * not proof that the helper ran or removed a file. */
+   * not proof that the helper ran or removed a file. Prior-return and
+   * captured-input freshness rules may also use this as a verifier or
+   * producer role; the observed raw return belongs to the wrapper. */
   SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREE,
   /* The helper file-tree selectors also accept proof-only DENY_IF.
    * A known out-of-scope field violates the policy only after the wrapper,

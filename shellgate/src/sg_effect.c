@@ -3726,6 +3726,16 @@ static SHELL_NONNULL(1) bool helper_open_cleanup_tail(
          helper_file_tail_kind(rule->second.kind);
 }
 
+static SHELL_NONNULL(1) bool helper_open_verify_tail(
+    const sg_effect_rule_t *rule) {
+  return setup_path_selector_kind(rule->first.kind) &&
+         helper_file_tail_kind(rule->second.kind) &&
+         (prior_return_action(rule->action) ||
+          (rule->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED &&
+           (rule->first.kind == SG_EFFECT_INPUT_OPEN ||
+            rule->first.path_open_modes == OPEN_BUDGET_READ)));
+}
+
 static bool temporal_path_tail_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_FILE_TAIL || helper_file_tail_kind(kind);
 }
@@ -3751,7 +3761,9 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       (helper_environment_scope_rule(r) || helper_launch_limit_scope_rule(r) ||
        helper_launch_umask_scope_rule(r) || helper_open_scope_rule(r));
   bool helper_cleanup_tail = helper_open_cleanup_tail(r);
-  directory_reader |= helper_directory_scope || helper_cleanup_tail;
+  bool helper_verifier_tail = helper_open_verify_tail(r);
+  directory_reader |=
+      helper_directory_scope || helper_cleanup_tail || helper_verifier_tail;
   if ((r->first.helper_directory_argument && !directory_writer &&
        ((r->action != SG_EFFECT_REQUIRE && r->action != SG_EFFECT_DENY_IF) ||
         r->second.kind != SG_EFFECT_NONE)) ||
@@ -3779,6 +3791,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
         (!unary_effect_rule(r) ||
          (r->action != SG_EFFECT_REQUIRE && r->action != SG_EFFECT_DENY_IF))) ||
        (anchored_helper_reader && !bg_declared && !helper_cleanup_tail &&
+        !helper_verifier_tail &&
         r->action != SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_WRITES)))
     return false;
   if (r->invalidator && helper_file_root_union(r->invalidator->kind) &&
@@ -3834,6 +3847,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
        !pipeline_open_stage_kind(r->second.kind) &&
        !background_file_scope_kind(&r->second) && !helper_path_total_rule(r) &&
        !helper_directory_scope && !helper_cleanup_tail &&
+       !helper_verifier_tail &&
        !((r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS ||
           r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_WRITES) &&
          background_helper_tail_role(&r->second))) ||
@@ -4326,6 +4340,9 @@ static bool valid_rule(const sg_effect_rule_t *r) {
              r->join == (SG_EFFECT_JOIN_OWNER | SG_EFFECT_JOIN_FILE) &&
              valid_clause(&r->second)));
   }
+  if (helper_verifier_tail)
+    return r->join == SG_EFFECT_JOIN_FILE && !r->invalidator &&
+           valid_clause(&r->second);
   if (setup_path_selector_kind(r->first.kind) &&
       r->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT) {
     if (route_binding_kind(r->second.kind) ||
@@ -5032,6 +5049,8 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
     return SG_FLOW_OPEN_KEY_PRIOR;
   if (helper_open_cleanup_tail(rule))
     return SG_FLOW_CLEANUP;
+  if (helper_open_verify_tail(rule))
+    return SG_FLOW_OPEN_KEY_PRIOR;
   if (input_open || output_open_kind(rule->first.kind)) {
     if (open_budget_action(rule->action))
       return SG_FLOW_OPEN_BUDGET;
@@ -22240,7 +22259,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
         uint16_t *edge_out, const sg_effect_clause_t *invalidator,
         setup_open_index_t *freshness_outputs, bool invocation,
         uint8_t returns) {
-  bool multiple_barriers = verifier->kind == SG_EFFECT_COMMAND_FILE_TAIL;
+  bool multiple_barriers = temporal_path_tail_kind(verifier->kind);
   union {
     uint8_t single[SHELL_FLOW_MAX_POINTS];
     uint64_t tail[ROUTE_KEY_PLANES][SHELL_DEP_MAX_NODES];
@@ -22472,7 +22491,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11) sg_error_t
     const sg_effect_clause_t *verifier = &step->rule.second;
     const sg_effect_clause_t *invalidator = step->rule.invalidator;
     uint32_t charge = flow->point_count;
-    if (verifier->kind == SG_EFFECT_COMMAND_FILE_TAIL)
+    if (temporal_path_tail_kind(verifier->kind))
       charge += SHELL_DEP_MAX_NODES;
     if (invalidator) {
       charge += commands->invocation_count;
