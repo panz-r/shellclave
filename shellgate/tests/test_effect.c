@@ -34661,6 +34661,36 @@ static void test_keyed_background_budget_between_joins(void) {
         SG_VERDICT_DENY, repeats[KEY_REPEATS - 1u].id);
   CHECK(sg_test_background_pending_key_censuses() - scans == 4u);
   free(repeats);
+  glob_fields_fixture_t key_fields = {
+      .spelling = "team*",
+      .fields = "4:blue,",
+      .pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES,
+      .distinct_word_offset = SIZE_MAX,
+  };
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_GLOBS) == SG_OK);
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_fixture_glob,
+                                        &key_fields) == SG_OK);
+  const char mixed[] = "worker_fixture blue & worker_fixture team* &";
+  size_t size = sg_gate_evaluate_size_hint(sizeof mixed);
+  char *buffer = malloc(size);
+  CHECK(buffer);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, mixed, buffer, size, SG_EFFECT_MATCH, rule.id);
+  sg_effect_rule_t source_keys[] = {rule, rule};
+  source_keys[0].max_attempts = 2u;
+  source_keys[1].id++;
+  source_keys[1].first.background_key_require_source_literal = true;
+  CHECK(sg_gate_set_effect_rules(gate, source_keys, 2) == SG_OK);
+  check_source_fields(gate, mixed, buffer, size, SG_EFFECT_UNKNOWN,
+                      source_keys[1].id);
+  check(gate, "worker_fixture blue & worker_fixture blue &", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, source_keys[1].id);
+  source_keys[1].background_pending_proof_only = true;
+  CHECK(sg_gate_set_effect_rules(gate, source_keys, 2) == SG_OK);
+  check_source_fields(gate, mixed, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  CHECK(sg_gate_set_expand_word_netargv(gate, NULL, NULL) == SG_OK);
+  free(buffer);
   rule.attempt_exits = SG_EFFECT_CLEANUP_EXIT_SUCCESS;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate,

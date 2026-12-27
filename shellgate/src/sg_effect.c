@@ -4428,7 +4428,10 @@ static bool temporal_path_tail_kind(sg_effect_kind_t kind) {
 
 static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
                                            uint8_t *pipe_rows) {
-  if (((r->first.pipe_key_require_source_literal ||
+  bool background_literal_key =
+      r->action == SG_EFFECT_REQUIRE_BACKGROUND_PENDING_LIMIT &&
+      command_byte_key_kind(r->first.kind);
+  if ((((r->first.pipe_key_require_source_literal && !background_literal_key) ||
         r->second.pipe_key_require_source_literal ||
         option_key_kind(r->first.kind) || option_key_kind(r->second.kind)) &&
        !pipe_key_action(r->action)) ||
@@ -24485,6 +24488,8 @@ static SHELL_NONNULL(1, 3, 4) sg_error_t
 static SHELL_NONNULL(1, 2) bool same_pending_key_projection(
     const sg_effect_clause_t *a, const sg_effect_clause_t *b) {
   return a->peer_policy == b->peer_policy &&
+         a->background_key_require_source_literal ==
+             b->background_key_require_source_literal &&
          a->helper_key_argument == b->helper_key_argument &&
          same_argv_property(a, b);
 }

@@ -2588,10 +2588,13 @@ typedef struct {
    * field. The helper's setting controls have their own distinct origin
    * rules. Expanded delimiter bytes do not prove this boundary. */
   bool helper_setting_require_literal_boundary;
-  /* On a command or helper key in a pipe compatibility rule, require the
-   * selected key field itself to be a source-literal argv occurrence.
-   * Expanded equal bytes do not establish this contract. */
-  bool pipe_key_require_source_literal;
+  /* On a command or helper key in a pipe comparison or keyed pending
+   * budget, require the selected key field to be a source-literal argv
+   * occurrence. Expanded equal bytes do not establish this contract. */
+  union {
+    bool pipe_key_require_source_literal;
+    bool background_key_require_source_literal;
+  };
   /* On an option key endpoint, compare the nonempty name of the winning
    * declared configuration profile instead of its projected setting value.
    * An explicit option, opaque profile, anonymous flag or empty selector
