@@ -2189,7 +2189,7 @@ typedef struct {
   };
   /* Producer descriptor for STDIN_PIPE_FROM and the first clause of a
    * paired pipe environment or key rule: 0 or 1 for stdout, 2 for stderr.
-   * The selected consumer endpoint is still stdin. */
+   * The consumer defaults to stdin. */
   union {
     /* SG_EFFECT_EDITOR_OPTION_WRITE only. Select the builtin's raw
      * success or failure with SHELL_STATUS_* bits, or zero for either.
@@ -3226,6 +3226,8 @@ typedef enum {
    * Select each exact command or admitted helper with COMMAND_KEY or
    * COMMAND_HELPER_KEY. Default compatibility is byte equality; optional
    * pipe_environment_classes or pairs declare additional relations.
+   * By default the receiver is stdin. Set pipe_receiver_descriptor on
+   * the second clause to compare a retained auxiliary pipe binding.
    * Unknown endpoint keys do not discharge REQUIRE or prove incompatibility.
    * This neither requires a pipe nor asserts actual settings or data flow. */
   SG_EFFECT_REQUIRE_PIPE_KEY_COMPATIBILITY,

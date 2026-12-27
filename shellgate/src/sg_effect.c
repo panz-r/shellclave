@@ -3146,7 +3146,7 @@ static bool valid_clause(const sg_effect_clause_t *c) {
            c->pipe_producer_descriptor <= 2u &&
            c->pipe_receiver_descriptor >= 3u &&
            c->pipe_receiver_descriptor <= SHELL_DEP_FD_MAX;
-  if (c->pipe_receiver_descriptor)
+  if (c->pipe_receiver_descriptor && !command_byte_key_kind(c->kind))
     return false;
   unsigned output_lane = nonpipe_output_lane(c->kind);
   if (c->inherited_output_destinations &&
@@ -3894,6 +3894,13 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       (helper_attempt_path_kind(r->second.kind) ||
        (helper_workspace_tail_kind(r->second.kind) &&
         workspace_path_set_role(&r->second)));
+  if ((command_byte_key_kind(r->first.kind) &&
+       r->first.pipe_receiver_descriptor) ||
+      (command_byte_key_kind(r->second.kind) &&
+       r->second.pipe_receiver_descriptor && !pipe_key_action(r->action)) ||
+      (r->invalidator && command_byte_key_kind(r->invalidator->kind) &&
+       r->invalidator->pipe_receiver_descriptor))
+    return false;
   bool directory_budget = scoped_path_total_rule(r);
   if (!directory_budget && ((workspace_traversal_kind(r->first.kind) &&
                              r->first.count_only_pathname_matches) ||
@@ -4425,7 +4432,11 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            !lexical_absolute_route_key(&r->first) &&
            !lexical_absolute_route_key(&r->second) &&
            r->first.pipe_producer_descriptor <= 2u &&
-           !r->second.pipe_producer_descriptor && valid_clause(&r->second);
+           !r->second.pipe_producer_descriptor &&
+           (!r->second.pipe_receiver_descriptor ||
+            (r->second.pipe_receiver_descriptor >= 3u &&
+             r->second.pipe_receiver_descriptor <= SHELL_DEP_FD_MAX)) &&
+           valid_clause(&r->second);
   if (proved_command_key_budget_action(r->action))
     return command_byte_key_kind(r->first.kind) && unary_effect_rule(r) &&
            !r->invalidator;
@@ -13419,17 +13430,15 @@ static SHELL_NONNULL(1, 2) void pipe_endpoint_prepare(
   }
 }
 
-static SHELL_NONNULL(1, 2, 3) uint16_t
-    origin_auxiliary_begin(const shell_dep_graph_t *graph,
-                           pipe_endpoint_index_t *pipes,
-                           const sg_effect_clause_t *sink) {
+static SHELL_NONNULL(1, 2) uint16_t
+    auxiliary_pipe_begin(const shell_dep_graph_t *graph,
+                         pipe_endpoint_index_t *pipes, unsigned receiver,
+                         unsigned producer) {
   if (!pipes->auxiliary_ready) {
     shell_dep_pipe_receivers_build(graph, &pipes->auxiliary);
     pipes->auxiliary_ready = true;
   }
-  return shell_dep_pipe_receivers_begin(
-      &pipes->auxiliary, sink->pipe_receiver_descriptor,
-      sink->pipe_producer_descriptor == 2u ? 2u : 1u);
+  return shell_dep_pipe_receivers_begin(&pipes->auxiliary, receiver, producer);
 }
 
 /* Scan each retained non-pipe standard output route once. Lanes
@@ -16087,7 +16096,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t eval_scoped_origin(
   if (nonpipe) {
     diagnostic_output_prepare(graph, pipes, kind);
   } else if (auxiliary) {
-    cursor = origin_auxiliary_begin(graph, pipes, sink);
+    cursor = auxiliary_pipe_begin(graph, pipes, sink->pipe_receiver_descriptor,
+                                  kind + 1u);
   } else {
     pipe_endpoint_prepare(graph, pipes);
   }
@@ -16264,13 +16274,19 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
   }
   const st_policy_t *policies[2] = {step->rule.first.owner_policy,
                                     step->rule.second.owner_policy};
-  pipe_endpoint_prepare(graph, pipes);
   unsigned lane = step->rule.first.pipe_producer_descriptor == 2;
+  unsigned receiver = keys ? step->rule.second.pipe_receiver_descriptor : 0u;
   uint32_t next = 0;
   uint16_t cursor = 0;
+  if (receiver)
+    cursor = auxiliary_pipe_begin(graph, pipes, receiver, lane + 1u);
+  else
+    pipe_endpoint_prepare(graph, pipes);
   while (next < graph->edge_count) {
     uint32_t i =
-        cursor < pipes->streams.count[lane]
+        receiver ? shell_dep_pipe_receivers_next(graph, &pipes->auxiliary,
+                                                 receiver, lane + 1u, &cursor)
+        : cursor < pipes->streams.count[lane]
             ? shell_dep_pipe_stream_edge(&pipes->streams, lane, cursor++)
             : graph->edge_count;
     if (!pipe_visit(i, graph->edge_count, &next, visits))
@@ -26739,7 +26755,9 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10) sg_error_t
             graph, &pipes, nonpipe_output_lane(step->rule.second.kind));
       } else if (auxiliary_pipe_scope_kind(step->rule.second.kind)) {
         const sg_effect_clause_t *sink = &step->rule.second;
-        uint16_t cursor = origin_auxiliary_begin(graph, &pipes, sink);
+        uint16_t cursor = auxiliary_pipe_begin(
+            graph, &pipes, sink->pipe_receiver_descriptor,
+            sink->pipe_producer_descriptor == 2u ? 2u : 1u);
         has_route = shell_dep_pipe_receivers_next(
                         graph, &pipes.auxiliary, sink->pipe_receiver_descriptor,
                         sink->pipe_producer_descriptor == 2u ? 2u : 1u,

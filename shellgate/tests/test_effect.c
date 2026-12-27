@@ -6154,6 +6154,33 @@ static void test_pipe_declared_stream_keys(void) {
         "launch_fixture -- other_fixture --layout=wrong "
         "2>&1 >out | ingest_fixture --codec=packed",
         SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.pipe_producer_descriptor = 1u;
+  rule.second.pipe_receiver_descriptor = 3u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "launch_fixture -- render_fixture --layout=wrong | "
+        "ingest_fixture --codec=packed 3<&0 <input",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "launch_fixture -- render_fixture --layout=compact | "
+        "ingest_fixture --codec=packed 3<&0 <input",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "launch_fixture -- render_fixture --layout=wrong | "
+        "ingest_fixture --codec=packed 4<&0 <input",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "launch_fixture -- render_fixture --layout=wrong | "
+        "ingest_fixture --codec=packed 3<&0 3<input",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.pipe_producer_descriptor = 2u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "launch_fixture -- render_fixture --layout=wrong 2>&1 >out | "
+        "ingest_fixture --codec=packed 3<&0 <input",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.second.pipe_receiver_descriptor = 2u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(wrapper);
   st_policy_free(consume);
