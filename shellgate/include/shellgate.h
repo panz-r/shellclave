@@ -1777,6 +1777,8 @@ typedef enum {
   SG_EFFECT_SETTING_ORIGIN_EXPLICIT_OR_NAMED,
   /* On a layered rule, require the admitted environment fallback. */
   SG_EFFECT_SETTING_ORIGIN_ENVIRONMENT,
+  /* The winning environment row must be assigned by this invocation. */
+  SG_EFFECT_SETTING_ORIGIN_LOCAL_ENVIRONMENT,
 } sg_effect_setting_origin_t;
 
 typedef enum {

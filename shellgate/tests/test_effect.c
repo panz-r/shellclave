@@ -43398,6 +43398,27 @@ static void test_declared_named_setting_profiles(void) {
         SG_VERDICT_DENY, environment_only.id);
   check(gate, "PROFILE=strict transport --profile=strict --clear-explicit",
         SG_EFFECT_NO_MATCH, 0, 0);
+  st_policy_t *setup_profile = command_policy("export *");
+  CHECK(sg_gate_add_policy_borrowed(gate, setup_profile, SG_VERDICT_ALLOW) ==
+        SG_OK);
+  sg_effect_rule_t scoped_choice[] = {environment_only, environment_only};
+  scoped_choice[0].second.environment_precedence = "PRIORITY:PROFILE";
+  scoped_choice[0].second.environment_precedence_length =
+      sizeof "PRIORITY:PROFILE" - 1u;
+  scoped_choice[1] = scoped_choice[0];
+  scoped_choice[1].id++;
+  scoped_choice[1].first.setting_value_origin =
+      SG_EFFECT_SETTING_ORIGIN_LOCAL_ENVIRONMENT;
+  CHECK(sg_gate_set_effect_rules(gate, scoped_choice, 2) == SG_OK);
+  check_with_limits(
+      gate, "export PRIORITY=strict && PROFILE=strict transport --",
+      &origins_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, scoped_choice[1].id);
+  check_with_limits(gate,
+                    "export PRIORITY=strict && PRIORITY=strict transport --",
+                    &origins_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "export PRIORITY=strict && PRIORITY= PROFILE=strict transport --",
+      &origins_limits, SG_EFFECT_NO_MATCH, 0, 0);
   environment_only.action = SG_EFFECT_REQUIRE;
   environment_only.second = (sg_effect_clause_t){0};
   CHECK(sg_gate_set_effect_rules(gate, &environment_only, 1) == SG_ERR_INVALID);
@@ -43937,6 +43958,7 @@ static void test_declared_named_setting_profiles(void) {
   free(profile_buffer);
   sg_gate_free(gate);
   st_policy_free(wrapper);
+  st_policy_free(setup_profile);
   st_policy_free(unset_profile);
   st_policy_free(owner);
 }
