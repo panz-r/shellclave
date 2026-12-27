@@ -2346,6 +2346,10 @@ typedef struct {
    * cannot treat it as a complete upper bound. May be combined with the
    * separate certified empty-window requirement. */
   bool path_tail_requires_no_glob_fallback;
+  /* In addition, each selected pathname field must be a certified real
+   * match. A known literal or fallback inside the target window fails;
+   * a sibling literal outside it is not part of this proof. */
+  bool path_tail_requires_pathname_matches;
   /* Also require every zero-field expansion in the selected window to
    * carry an exact pathname-erasure certificate, even when other words
    * still supply targets. Requires no_glob_fallback and, if allowing an

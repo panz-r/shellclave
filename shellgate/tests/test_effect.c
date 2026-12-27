@@ -29609,8 +29609,10 @@ static void test_fixed_pathname_tails_require_glob_evidence(void) {
                                           ~SHELL_FEAT_GLOBS) == SG_OK);
   st_policy_t *prune = command_policy("prune_fixture --data");
   add_command_pattern(prune, "prune_fixture --data *");
+  add_command_pattern(prune, "prune_fixture --data * *");
   st_policy_t *wrapper = command_policy("relay_fixture -- prune_fixture *");
   add_command_pattern(wrapper, "relay_fixture -- prune_fixture * *");
+  add_command_pattern(wrapper, "relay_fixture -- prune_fixture * * *");
   CHECK(sg_gate_add_policy_borrowed(gate, prune, SG_VERDICT_ALLOW) == SG_OK);
   CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
   const sg_effect_operand_model_t direct = {
@@ -29685,6 +29687,33 @@ static void test_fixed_pathname_tails_require_glob_evidence(void) {
     fields.fields = NULL;
     check_source_fields(gate, script[j], buffer, size, SG_EFFECT_UNKNOWN,
                         rule.id);
+    sg_effect_rule_t matches = rule;
+    matches.first.path_footer_fields = 1u;
+    matches.first.path_tail_requires_pathname_matches = true;
+    CHECK(sg_gate_set_effect_rules(gate, &matches, 1) == SG_OK);
+    fields.fields = "16:/jobs/in.fixture,17:/jobs/out.fixture,";
+    fields.pathname_evidence =
+        SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES_WITH_LITERALS;
+    fields.pathname_match_count = 1u;
+    fields.pathname_match_mask = 1u;
+    check_source_fields(gate, script[j], buffer, size, SG_EFFECT_NO_MATCH, 0);
+    fields.pathname_match_mask = 2u;
+    check_source_fields(gate, script[j], buffer, size, SG_EFFECT_MATCH,
+                        rule.id);
+    fields.pathname_match_mask = 0u;
+    check_source_fields(gate, script[j], buffer, size, SG_EFFECT_UNKNOWN,
+                        rule.id);
+    sg_effect_rule_t origin_modes[] = {matches, matches};
+    origin_modes[0].first.path_tail_requires_pathname_matches = false;
+    origin_modes[0].outcome = SG_VERDICT_DENY_ESCALATE;
+    origin_modes[1].id++;
+    CHECK(sg_gate_set_effect_rules(gate, origin_modes, 2) == SG_OK);
+    fields.pathname_match_mask = 2u;
+    check_source_fields(gate, script[j], buffer, size, SG_EFFECT_MATCH,
+                        origin_modes[1].id);
+    fields.pathname_match_mask = fields.pathname_match_count = 0u;
+    matches.first.path_tail_requires_no_glob_fallback = false;
+    CHECK(sg_gate_set_effect_rules(gate, &matches, 1) == SG_ERR_INVALID);
     rule.first.kind = SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREE;
     rule.first.owner_policy = wrapper;
     rule.first.peer_policy = prune;

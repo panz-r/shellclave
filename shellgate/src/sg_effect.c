@@ -3229,6 +3229,9 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
         !valid_operand_bytes(model->path_window_end_marker) || !marked)
       return false;
   }
+  if (c->path_tail_requires_pathname_matches &&
+      !c->path_tail_requires_no_glob_fallback)
+    return false;
   if ((c->path_tail_requires_no_glob_fallback ||
        c->path_tail_empty_requires_glob_erasure) &&
       !workspace_traversal_kind(c->kind) && !scoped_path_tail_kind(c->kind) &&
@@ -10812,6 +10815,10 @@ static SHELL_NONNULL(1, 2, 4) fact_truth_t
                                       value, clause));
 }
 
+static fact_truth_t traversal_target_origin(const shell_dep_word_value_t *value,
+                                            size_t offset, size_t count,
+                                            bool matches_only);
+
 /* Check every exact field, not just singleton expansions: a split or
  * composed source word can contribute a mix of ordinary names and a retained
  * fallback. Without provenance, byte equality is not a proved miss. */
@@ -10832,12 +10839,14 @@ static SHELL_NONNULL(1, 4, 6) fact_truth_t
                    value->pathname_evidence == SHELL_WORD_PATHNAME_ERASED
                ? FACT_YES
                : FACT_UNKNOWN;
+  if (clause->source_require_pathname_matches)
+    return traversal_target_origin(value, 0, count, true);
   if (value && value->pathname_evidence == SHELL_WORD_PATHNAME_MATCHED)
     return FACT_YES;
   if (value &&
       (value->pathname_evidence == SHELL_WORD_PATHNAME_MATCHES_WITH_LITERALS ||
        value->pathname_evidence == SHELL_WORD_PATHNAME_LITERAL_FIELDS))
-    return clause->source_require_pathname_matches ? FACT_NO : FACT_YES;
+    return FACT_YES;
   if (admitted_source_excludes_pathname(value))
     return clause->source_require_pathname_evidence ? FACT_NO : FACT_YES;
   if (clause->source_require_pathname_evidence)
@@ -12296,7 +12305,8 @@ static SHELL_NONNULL(1, 2) bool pathname_opening_proved(
 static SHELL_NONNULL(1) fact_truth_t
     traversal_window_origin(const shell_dep_node_t *node,
                             const shell_command_arguments_t *arguments,
-                            size_t first, size_t fields, bool all_erasures);
+                            size_t first, size_t fields, bool all_erasures,
+                            bool matches_only);
 
 /* The window selector already proved the exact field span. Its optional
  * source contract is independent of lexical containment of those fields. */
@@ -12310,7 +12320,8 @@ static SHELL_NONNULL(1, 2) fact_truth_t
     return FACT_YES;
   return traversal_window_origin(
       node, arguments, first, fields == SIZE_MAX ? width - first : fields,
-      clause->path_tail_requires_all_erasures_certified);
+      clause->path_tail_requires_all_erasures_certified,
+      clause->path_tail_requires_pathname_matches);
 }
 
 /* Root declarations are fixed logical slots in a proved invocation,
@@ -13955,6 +13966,8 @@ static SHELL_NONNULL(1, 2) bool same_pathname_window_contract(
          a->path_tail_allow_empty == b->path_tail_allow_empty &&
          a->path_tail_requires_no_glob_fallback ==
              b->path_tail_requires_no_glob_fallback &&
+         a->path_tail_requires_pathname_matches ==
+             b->path_tail_requires_pathname_matches &&
          a->path_tail_empty_requires_glob_erasure ==
              b->path_tail_empty_requires_glob_erasure &&
          a->path_tail_requires_all_erasures_certified ==
@@ -14631,9 +14644,33 @@ typedef enum {
  * mixed census does not identify a subset unless its mask was certified or
  * the subset is larger than the total number of matches. */
 static fact_truth_t traversal_target_origin(const shell_dep_word_value_t *value,
-                                            size_t offset, size_t count) {
+                                            size_t offset, size_t count,
+                                            bool matches_only) {
   if (admitted_source_excludes_pathname(value))
-    return FACT_YES;
+    return matches_only ? FACT_NO : FACT_YES;
+  if (matches_only) {
+    switch (value->pathname_evidence) {
+    case SHELL_WORD_PATHNAME_MATCHED:
+      return FACT_YES;
+    case SHELL_WORD_PATHNAME_UNMATCHED:
+    case SHELL_WORD_PATHNAME_LITERAL_FIELDS:
+      return FACT_NO;
+    case SHELL_WORD_PATHNAME_MATCHES_WITH_LITERALS:
+    case SHELL_WORD_PATHNAME_MIXED:
+    case SHELL_WORD_PATHNAME_CLASSIFIED_FALLBACKS: {
+      if (value->pathname_positions_known && offset + count <= 16u) {
+        unsigned window = ((1u << count) - 1u) << offset;
+        return (value->pathname_match_mask & window) == window ? FACT_YES
+                                                               : FACT_NO;
+      }
+      size_t matches = shell_word_mixed_match_count(value);
+      return count > (matches ? matches : value->count - 1u) ? FACT_NO
+                                                             : FACT_UNKNOWN;
+    }
+    default:
+      return FACT_UNKNOWN;
+    }
+  }
   switch (value->pathname_evidence) {
   case SHELL_WORD_PATHNAME_MATCHED:
   case SHELL_WORD_PATHNAME_MATCHES_WITH_LITERALS:
@@ -14665,7 +14702,8 @@ static fact_truth_t traversal_target_origin(const shell_dep_word_value_t *value,
 static SHELL_NONNULL(1) fact_truth_t
     traversal_window_origin(const shell_dep_node_t *node,
                             const shell_command_arguments_t *arguments,
-                            size_t first, size_t fields, bool all_erasures) {
+                            size_t first, size_t fields, bool all_erasures,
+                            bool matches_only) {
   size_t field = 1u, end = first + fields;
   fact_truth_t result = FACT_YES;
   bool saw_erasure = false;
@@ -14691,7 +14729,7 @@ static SHELL_NONNULL(1) fact_truth_t
       size_t low = field > first ? field : first;
       size_t high = last < end ? last : end;
       fact_truth_t proof =
-          traversal_target_origin(value, low - field, high - low);
+          traversal_target_origin(value, low - field, high - low, matches_only);
       if (proof == FACT_NO)
         return FACT_NO;
       if (proof < result)
