@@ -6349,6 +6349,34 @@ static void test_pipe_environment_precedence(void) {
         SG_VERDICT_DENY, 165);
   paired.pipe_environment_classes = class_and_pairs[0].pipe_environment_classes;
   CHECK(sg_gate_set_effect_rules(gate, &paired, 1) == SG_ERR_INVALID);
+  sg_effect_rule_t keep = rule;
+  keep.id = 62858;
+  keep.first.kind = SG_EFFECT_COMMAND_ENV_PRECEDENCE_KEEP_EMPTY;
+  CHECK(sg_gate_set_effect_rules(gate, &keep, 1) == SG_OK);
+  check(gate, "JOB_ALL= sort_rows | JOB_ALL='' join_rows", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "JOB_ALL= sort_rows | JOB_ALL=C join_rows", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, keep.id);
+  check(gate, "JOB_ALL= sort_rows | JOB_COLLATE=C join_rows", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, keep.id);
+  const char both_present[] =
+      "JOB_ALL= JOB_COLLATE=C sort_rows | JOB_ALL= JOB_COLLATE=C join_rows";
+  check(gate, both_present, SG_EFFECT_NO_MATCH, 0, 0);
+  keep.second.kind = SG_EFFECT_COMMAND_ENV_PRECEDENCE;
+  keep.second.environment_precedence = "JOB_ALL:JOB_COLLATE";
+  keep.second.environment_precedence_length = sizeof "JOB_ALL:JOB_COLLATE" - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &keep, 1) == SG_OK);
+  check(gate, both_present, SG_EFFECT_MATCH, SG_VERDICT_DENY, keep.id);
+  sg_effect_rule_t cached[] = {rule, keep};
+  cached[0].outcome = SG_VERDICT_DENY_ESCALATE;
+  CHECK(sg_gate_set_effect_rules(gate, cached, 2) == SG_OK);
+  check(gate, both_present, SG_EFFECT_MATCH, SG_VERDICT_DENY, keep.id);
+
+  keep.action = SG_EFFECT_DENY_IF_PIPE_ENV_INCOMPATIBLE;
+  CHECK(sg_gate_set_effect_rules(gate, &keep, 1) == SG_OK);
+  check(gate, both_present, SG_EFFECT_MATCH, SG_VERDICT_DENY, keep.id);
+  check(gate, "JOB_ALL= sort_rows | JOB_COLLATE=C join_rows",
+        SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(join);
   st_policy_free(sort);
