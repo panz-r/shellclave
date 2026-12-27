@@ -18961,6 +18961,138 @@ typedef struct {
   background_hot_key_t hot[BACKGROUND_HOT_KEYS];
 } background_paths_t;
 
+typedef struct {
+  uint64_t must[ROUTE_KEY_PLANES], may[ROUTE_KEY_PLANES];
+  bool unknown_identity;
+} temporal_owner_paths_t;
+
+/* Project a selected invocation once. Temporal stops intersect its lanes;
+ * obligations and resets take their union. Intern only obligation keys. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9) sg_error_t
+    project_temporal_owner_paths(const shell_dep_graph_t *graph,
+                                 const shell_dep_node_t *node,
+                                 const sg_effect_clause_t *selector,
+                                 route_keys_t *keys,
+                                 command_subject_index_t *subjects,
+                                 operand_storage_t *storage, unsigned *fields,
+                                 bool intern, temporal_owner_paths_t *paths) {
+  *paths = (temporal_owner_paths_t){0};
+  uint64_t lane_keys[2][ROUTE_KEY_PLANES] = {{0}};
+  unsigned char argv[EFFECT_ARGV_CAPACITY];
+  path_tail_t tail;
+  sg_error_t error = SG_OK;
+  fact_truth_t subject = select_file_tail(node, selector, storage, subjects,
+                                          argv, &tail, &error, NULL);
+  if (error != SG_OK)
+    return error;
+  if (subject == FACT_NO)
+    return SG_OK;
+  bool helper = temporal_helper_path_kind(selector->kind);
+  bool paired = helper_root_target_kind(selector->kind);
+  sg_effect_operand_bytes_t roots[EFFECT_PATH_ROOT_LIMIT] = {
+      {selector->path, selector->path_length}};
+  size_t root_count =
+      helper && !paired && lexical_tree_union_mode(scope_path_match(selector))
+          ? read_framed_path_roots(selector->path, selector->path_length, roots)
+          : 1u;
+  bool unresolved = subject != FACT_YES;
+  const shell_dep_cmd_t *cmd = &node->cmd;
+  uint16_t alternate = cmd->cwd_alternate;
+  bool relative_scope = helper && selector->scope_path_at_command_cwd;
+  sg_effect_operand_bytes_t anchor[2] = {{0}, {0}};
+  if (relative_scope) {
+    anchor[0] =
+        helper_scope_anchor(graph, cmd->cwd_offset,
+                            alternate || (cmd->cwd_known && cmd->cwd_absolute));
+    if (alternate)
+      anchor[1] = helper_scope_anchor(graph, alternate - 1u, true);
+  }
+  effect_file_key_t root_scratch[2];
+  sg_effect_operand_bytes_t declared[2] = {{0}, {0}};
+  fact_truth_t root_grade[2] = {FACT_YES, FACT_YES};
+  if (paired && subject == FACT_YES)
+    for (unsigned lane = 0; lane < 1u + !!alternate; ++lane)
+      root_grade[lane] = helper_declared_root_at_launch(
+          graph, selector, cmd, tail.declared_root, lane, &root_scratch[lane],
+          &declared[lane], tail.directory);
+  while (subject == FACT_YES && (root_grade[0] != FACT_NO ||
+                                 (alternate && root_grade[1] != FACT_NO))) {
+    shell_dep_doc_t doc;
+    fact_truth_t field = path_tail_next(&tail, &node->cmd, &doc);
+    if (field == FACT_NO)
+      break;
+    if (++*fields > SHELL_DEP_MAX_NODES)
+      return SG_ERR_TRUNC;
+    if (field != FACT_YES) {
+      unresolved = true;
+      continue;
+    }
+    bool needs_two_paths =
+        alternate && (paired || relative_scope ||
+                      (doc.value[0] != '/' && (!tail.directory.data ||
+                                               tail.directory.data[0] != '/')));
+    if (needs_two_paths)
+      doc.cwd_known = doc.cwd_absolute = true;
+    for (unsigned lane = 0; lane < 1u + !!needs_two_paths; ++lane) {
+      if (root_grade[lane] == FACT_NO)
+        continue;
+      if (lane)
+        doc.cwd_offset = alternate - 1u;
+      uint8_t label = ROUTE_KEY_UNRESOLVED;
+      bool required = true;
+      if (helper) {
+        effect_file_key_t key;
+        helper_path_document_key(graph, &doc, tail.directory, &key);
+        if (key.length != FILE_KEY_UNKNOWN && !key.has_parent_component) {
+          document_key_view_t file = {key.bytes, key.length, false};
+          fact_truth_t scope =
+              paired ? helper_declared_target_grade(
+                           root_grade[lane], declared[lane],
+                           (sg_effect_operand_bytes_t){key.bytes, key.length},
+                           selector->maximum_path_tail_depth)
+                     : helper_scoped_path_grade(selector, file, roots,
+                                                root_count, anchor[lane], NULL);
+          if (scope == FACT_NO) {
+            label = 0;
+          } else {
+            /* Unproved scope membership doesn't erase a resolved target.
+             * It can affect this key, but it can't prove a barrier. */
+            required = scope == FACT_YES;
+            label =
+                intern
+                    ? route_key_label(keys, key.bytes, (uint16_t)key.length)
+                    : route_key_lookup(keys, key.bytes, (uint16_t)key.length);
+            if (intern && !label)
+              label = ROUTE_KEY_UNRESOLVED;
+          }
+        }
+      } else {
+        label = classified_file_target(graph, &doc, keys, intern, true);
+        if (intern && !label)
+          label = ROUTE_KEY_UNRESOLVED;
+      }
+      if (label == ROUTE_KEY_UNRESOLVED) {
+        unresolved = true;
+        continue;
+      }
+      if (!label)
+        continue;
+      unsigned bit = label - 1u;
+      uint64_t mask = UINT64_C(1) << (bit % 64u);
+      paths->may[bit / 64u] |= mask;
+      if (required) {
+        lane_keys[lane][bit / 64u] |= mask;
+        if (alternate && !needs_two_paths)
+          lane_keys[1][bit / 64u] |= mask;
+      }
+    }
+  }
+  for (unsigned k = 0; k < ROUTE_KEY_PLANES; ++k)
+    paths->must[k] = lane_keys[0][k] & lane_keys[!!alternate][k];
+  paths->unknown_identity = unresolved;
+  return SG_OK;
+}
+
 static SHELL_NONNULL(1) void background_open_unproved(
     background_output_memo_t *memo, uint32_t owner, uint32_t other);
 
@@ -21942,119 +22074,23 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) sg_error_t project_open_tail_keys(
   if (unknown)
     *unknown = (shell_flow_owner_set_t){0};
   operand_storage_t storage;
-  bool helper = temporal_helper_path_kind(selector->kind);
-  bool paired = helper_root_target_kind(selector->kind);
-  sg_effect_operand_bytes_t roots[EFFECT_PATH_ROOT_LIMIT] = {
-      {selector->path, selector->path_length}};
-  size_t root_count =
-      helper && !paired && lexical_tree_union_mode(scope_path_match(selector))
-          ? read_framed_path_roots(selector->path, selector->path_length, roots)
-          : 1u;
   unsigned fields = 0;
   for (uint16_t j = 0; j < count; ++j) {
     uint8_t owner = flow->points[points[j]].owner;
+    temporal_owner_paths_t paths;
     const shell_dep_node_t *node = &graph->nodes[owner];
-    unsigned char argv[EFFECT_ARGV_CAPACITY];
-    path_tail_t tail;
-    sg_error_t error = SG_OK;
-    fact_truth_t subject = select_file_tail(node, selector, &storage, subjects,
-                                            argv, &tail, &error, NULL);
+    sg_error_t error =
+        project_temporal_owner_paths(graph, node, selector, keys, subjects,
+                                     &storage, &fields, false, &paths);
     if (error != SG_OK)
       return error;
-    if (subject == FACT_NO)
-      continue;
-    bool unresolved = subject != FACT_YES;
-    const shell_dep_cmd_t *cmd = &node->cmd;
-    uint16_t alternate = cmd->cwd_alternate;
-    bool relative_scope = helper && selector->scope_path_at_command_cwd;
-    sg_effect_operand_bytes_t anchor[2] = {{0}, {0}};
-    if (relative_scope) {
-      anchor[0] = helper_scope_anchor(
-          graph, cmd->cwd_offset,
-          alternate || (cmd->cwd_known && cmd->cwd_absolute));
-      if (alternate)
-        anchor[1] = helper_scope_anchor(graph, alternate - 1u, true);
-    }
-    effect_file_key_t root_scratch[2];
-    sg_effect_operand_bytes_t declared[2] = {{0}, {0}};
-    fact_truth_t root_grade[2] = {FACT_YES, FACT_YES};
-    if (paired && subject == FACT_YES)
-      for (unsigned lane = 0; lane < 1u + !!alternate; ++lane)
-        root_grade[lane] = helper_declared_root_at_launch(
-            graph, selector, cmd, tail.declared_root, lane, &root_scratch[lane],
-            &declared[lane], tail.directory);
-    uint64_t lane_keys[2][ROUTE_KEY_PLANES] = {{0}};
-    while (subject == FACT_YES && (root_grade[0] != FACT_NO ||
-                                   (alternate && root_grade[1] != FACT_NO))) {
-      shell_dep_doc_t doc;
-      fact_truth_t field = path_tail_next(&tail, &node->cmd, &doc);
-      if (field == FACT_NO)
-        break;
-      if (++fields > SHELL_DEP_MAX_NODES)
-        return SG_ERR_TRUNC;
-      if (field != FACT_YES) {
-        unresolved = true;
-        continue;
-      }
-      bool needs_two_paths =
-          alternate &&
-          (paired || relative_scope ||
-           (doc.value[0] != '/' &&
-            (!tail.directory.data || tail.directory.data[0] != '/')));
-      if (needs_two_paths)
-        doc.cwd_known = doc.cwd_absolute = true;
-      for (unsigned lane = 0; lane < 1u + !!needs_two_paths; ++lane) {
-        if (root_grade[lane] == FACT_NO)
-          continue;
-        if (lane)
-          doc.cwd_offset = alternate - 1u;
-        uint8_t label = ROUTE_KEY_UNRESOLVED;
-        bool required = true;
-        if (helper) {
-          effect_file_key_t key;
-          helper_path_document_key(graph, &doc, tail.directory, &key);
-          if (key.length != FILE_KEY_UNKNOWN && !key.has_parent_component) {
-            document_key_view_t file = {key.bytes, key.length, false};
-            fact_truth_t scope =
-                paired
-                    ? helper_declared_target_grade(
-                          root_grade[lane], declared[lane],
-                          (sg_effect_operand_bytes_t){key.bytes, key.length},
-                          selector->maximum_path_tail_depth)
-                    : helper_scoped_path_grade(selector, file, roots,
-                                               root_count, anchor[lane], NULL);
-            required = scope == FACT_YES;
-            label = scope == FACT_NO ? 0u
-                                     : route_key_lookup(keys, key.bytes,
-                                                        (uint16_t)key.length);
-          }
-        } else {
-          label = classified_file_target(graph, &doc, keys, false, true);
-        }
-        if (label == ROUTE_KEY_UNRESOLVED) {
-          unresolved = true;
-          continue;
-        }
-        if (!label)
-          continue;
-        unsigned bit = label - 1u;
-        uint64_t mask = UINT64_C(1) << (bit % 64u);
-        if (possible)
-          possible[bit / 64u][owner] |= mask;
-        if (!required)
-          continue;
-        lane_keys[lane][bit / 64u] |= mask;
-        if (alternate && !needs_two_paths)
-          lane_keys[1][bit / 64u] |= mask;
-      }
-    }
     for (unsigned plane = 0; plane < ROUTE_KEY_PLANES; ++plane) {
-      uint64_t first = lane_keys[0][plane];
-      uint64_t second = alternate ? lane_keys[1][plane] : first;
       if (proved)
-        proved[plane][owner] |= first & second;
+        proved[plane][owner] |= paths.must[plane];
+      if (possible)
+        possible[plane][owner] |= paths.may[plane];
     }
-    if (unknown && unresolved)
+    if (unknown && paths.unknown_identity)
       shell_flow_owner_insert(unknown, owner);
   }
   return SG_OK;
