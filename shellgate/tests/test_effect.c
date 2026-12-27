@@ -34935,6 +34935,45 @@ static void test_helper_requests_under_declared_directory(void) {
                     "TOOLS=jobs launch_fixture --root /jobs "
                     "-- edit_fixture -- ./data footer",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.kind = SG_EFFECT_COMMAND_HELPER_TARGET_BELOW_ROOT;
+  rule.first.environment_name = NULL;
+  rule.first.environment_name_length = 0;
+  rule.first.relative_environment_root = false;
+  rule.first.helper_path_argument = 2;
+  rule.first.helper_second_path_argument = 3;
+  rule.first.path_footer_fields = 0;
+  rule.first.path = "/jobs";
+  rule.first.path_length = sizeof "/jobs" - 1u;
+  model.helper_data_marker = (sg_effect_operand_bytes_t){0};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "launch_fixture --root /jobs -- edit_fixture -- src src/out",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "launch_fixture --root /away -- edit_fixture -- src src/out",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "launch_fixture --root /jobs -- edit_fixture -- src sibling/out",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+
+  rule.first.kind = SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_IS_FILE;
+  rule.first.helper_second_path_argument = 0;
+  rule.first.path = NULL;
+  rule.first.path_length = 0;
+  rule.first.helper_binding_descriptor = 1;
+  rule.first.helper_binding_output_modes = SHELL_DEP_LAUNCH_WRITE_APPEND;
+  limits.capture_launch_output_files = true;
+  limits.capture_output_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "launch_fixture --root /jobs -- edit_fixture -- out note "
+                    ">>/jobs/out",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "launch_fixture --root /jobs -- edit_fixture -- out note "
+                    ">>out",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "launch_fixture --root /jobs -- edit_fixture -- out note "
+                    ">>/jobs/out >/jobs/out",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(owner);
   st_policy_free(helper);
