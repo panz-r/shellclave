@@ -44428,6 +44428,40 @@ static void test_helper_executable_under_effective_toolchain(void) {
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check_with_limits(gate, "TOOLS=/native/cc wrap_cli -- cc task", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
+  rule.second = rule.first;
+  rule.first = (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND_CPU_SOFT_LIMIT,
+                                    .owner_policy = owner,
+                                    .maximum_soft_limit = 7};
+  rule.join = SG_EFFECT_JOIN_OWNER;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate, "ulimit -St 8 && TOOLS=/native/cc wrap_cli -- /native/cc task",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate, "ulimit -St 8 && TOOLS=/native/other wrap_cli -- /native/cc task",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "ulimit -St 8 && TOOLS=/native/cc wrap_cli -- cc task",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_REQUIRE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "ulimit -St 8 && TOOLS=/native/cc wrap_cli -- cc task",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate, "ulimit -St 8 && TOOLS=$unknown wrap_cli -- /native/cc other",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first = (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND_UMASK,
+                                    .owner_policy = owner,
+                                    .required_umask = 0077};
+  rule.second.kind = SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_ENV_PATH_LIST;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate, "umask 022; TOOLS=./native:/away wrap_cli -- native/cc task",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "umask 077; TOOLS=$unknown wrap_cli -- native/cc task",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(helper);
   st_policy_free(commands);

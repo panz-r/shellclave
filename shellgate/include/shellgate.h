@@ -1625,7 +1625,8 @@ typedef enum {
    * explicitly requests an executable below one of the effective
    * wrapper toolchain roots. A relative request must contain a slash and
    * opt into helper_file_relative_to_invocation. A bare name is unproved.
-   * Neither PATH lookup nor the executable actually run is inferred. */
+   * Neither PATH lookup nor the executable actually run is inferred. May scope
+   * wrapper launch umask and resource-limit checks. */
   SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_ENV_PATH_LIST,
   /* Like the preceding helper executable selector, but the effective
    * value names one exact executable request, not a root or a list.

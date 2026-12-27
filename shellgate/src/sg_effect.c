@@ -3680,21 +3680,22 @@ static SHELL_NONNULL(1) bool helper_workspace_launch_scope_rule(
     const sg_effect_rule_t *rule) {
   return (rule->first.kind == SG_EFFECT_COMMAND_UMASK ||
           soft_limit_kind(rule->first.kind)) &&
-         helper_workspace_directory_kind(rule->second.kind);
+         (helper_workspace_directory_kind(rule->second.kind) ||
+          helper_workspace_executable_kind(rule->second.kind));
 }
 
 static SHELL_NONNULL(1) bool helper_launch_limit_scope_rule(
     const sg_effect_rule_t *rule) {
   return soft_limit_kind(rule->first.kind) &&
          (helper_launch_property_scope_kind(rule->second.kind) ||
-          helper_workspace_directory_kind(rule->second.kind));
+          helper_workspace_launch_scope_rule(rule));
 }
 
 static SHELL_NONNULL(1) bool helper_launch_umask_scope_rule(
     const sg_effect_rule_t *rule) {
   return rule->first.kind == SG_EFFECT_COMMAND_UMASK &&
          (helper_launch_property_scope_kind(rule->second.kind) ||
-          helper_workspace_directory_kind(rule->second.kind));
+          helper_workspace_launch_scope_rule(rule));
 }
 
 static SHELL_NONNULL(1) bool helper_open_scope_rule(
@@ -3927,9 +3928,10 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       directory_budget && (helper_attempt_path_kind(r->second.kind) ||
                            workspace_path_set_role(&r->second));
   bool helper_directory_scope =
-      helper_directory_kind(r->second.kind) &&
-      (helper_environment_scope_rule(r) || helper_launch_limit_scope_rule(r) ||
-       helper_launch_umask_scope_rule(r) || helper_open_scope_rule(r));
+      helper_workspace_launch_scope_rule(r) ||
+      (helper_directory_kind(r->second.kind) &&
+       (helper_environment_scope_rule(r) || helper_launch_limit_scope_rule(r) ||
+        helper_launch_umask_scope_rule(r) || helper_open_scope_rule(r)));
   bool helper_cleanup_tail = open_scoped_cleanup_tail(r) ||
                              creator_scoped_cleanup_tail(r) ||
                              (scoped_path_creator_cleanup(r) &&
