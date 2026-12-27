@@ -10826,7 +10826,8 @@ static SHELL_NONNULL(1) size_t
   size_t listed = 0;
   unsigned excluded =
       value->pathname_positions_known ? value->pathname_match_mask : 0u;
-  if (value->pathname_evidence == SHELL_WORD_PATHNAME_CLASSIFIED_FALLBACKS)
+  if (value->pathname_evidence == SHELL_WORD_PATHNAME_CLASSIFIED_FALLBACKS &&
+      value->pathname_positions_known)
     excluded = ~(unsigned)value->pathname_unmatched_mask;
   while (shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK) {
     sg_effect_operand_bytes_t bytes = {(const char *)field.payload,
@@ -10869,7 +10870,7 @@ source_word_pathname_fallbacks(const shell_dep_word_value_t *value,
     exact = count;
     break;
   case SHELL_WORD_PATHNAME_CLASSIFIED_FALLBACKS:
-    exact = shell_pathname_mask_count(value->pathname_unmatched_mask);
+    exact = shell_word_classified_fallback_count(value);
     break;
   case SHELL_WORD_PATHNAME_MIXED: {
     size_t matches = shell_word_mixed_match_count(value);
@@ -10896,7 +10897,7 @@ source_word_pathname_matches(const shell_dep_word_value_t *value,
   case SHELL_WORD_PATHNAME_LITERAL_FIELDS:
     return (source_field_count_t){0, 0};
   case SHELL_WORD_PATHNAME_CLASSIFIED_FALLBACKS: {
-    size_t matches = shell_pathname_mask_count(value->pathname_match_mask);
+    size_t matches = shell_word_mixed_match_count(value);
     return (source_field_count_t){matches, matches};
   }
   case SHELL_WORD_PATHNAME_MIXED:
@@ -10927,10 +10928,18 @@ static SHELL_NONNULL(1, 4, 6) source_field_count_t
       evidence == SHELL_WORD_PATHNAME_LITERAL_FIELDS)
     return (source_field_count_t){count, count};
   if (evidence == SHELL_WORD_PATHNAME_CLASSIFIED_FALLBACKS) {
-    size_t exact = fallback.bytes.length
-                       ? count - source_listed_fields(value, fallback)
-                       : count;
-    return (source_field_count_t){exact, exact};
+    if (!fallback.bytes.length)
+      return (source_field_count_t){count, count};
+    size_t listed = source_listed_fields(value, fallback);
+    if (value->pathname_positions_known)
+      return (source_field_count_t){count - listed, count - listed};
+    /* With counts but no positions, exclude only the intersection of
+     * listed bytes and retained patterns; literal siblings may share bytes. */
+    size_t misses = shell_word_classified_fallback_count(value);
+    size_t omitted = count - listed;
+    return (source_field_count_t){
+        count - (listed < misses ? listed : misses),
+        count - (misses > omitted ? misses - omitted : 0u)};
   }
   if (!fallback.bytes.length ||
       evidence == SHELL_WORD_PATHNAME_MATCHES_WITH_LITERALS)
@@ -11340,7 +11349,11 @@ static SHELL_NONNULL(1) bool origin_has_pathname_match(
   if (!suffix)
     return false;
   size_t count = shell_word_mixed_match_count(value);
-  return field < (count ? count : 1u);
+  return field <
+         (value->pathname_evidence == SHELL_WORD_PATHNAME_CLASSIFIED_FALLBACKS
+              ? count
+          : count ? count
+                  : 1u);
 }
 
 /* Match the parser word that contributed the selected field, not the
@@ -14879,9 +14892,9 @@ static fact_truth_t traversal_target_origin(const shell_dep_word_value_t *value,
         return (value->pathname_match_mask & window) == window ? FACT_YES
                                                                : FACT_NO;
       }
-      size_t matches = shell_word_mixed_match_count(value);
-      return count > (matches ? matches : value->count - 1u) ? FACT_NO
-                                                             : FACT_UNKNOWN;
+      source_field_count_t matches =
+          source_word_pathname_matches(value, value->count);
+      return count > matches.upper ? FACT_NO : FACT_UNKNOWN;
     }
     default:
       return FACT_UNKNOWN;
@@ -14903,11 +14916,8 @@ static fact_truth_t traversal_target_origin(const shell_dep_word_value_t *value,
       unsigned window = ((1u << count) - 1u) << offset;
       return (mask & window) ? FACT_NO : FACT_YES;
     }
-    if (value->pathname_evidence == SHELL_WORD_PATHNAME_MIXED &&
-        count > (value->pathname_match_count ? value->pathname_match_count
-                                             : value->count - 1u))
-      return FACT_NO;
-    return FACT_UNKNOWN;
+    size_t falls = source_word_pathname_fallbacks(value, value->count).lower;
+    return count > value->count - falls ? FACT_NO : FACT_UNKNOWN;
   default:
     return FACT_UNKNOWN;
   }
@@ -23783,6 +23793,7 @@ static SHELL_NONNULL(1, 2, 3) bool grow_pathname_word_quota(
     *quota = (pathname_word_quota_t){.token = cursor->token};
     if (word && !word->pathname_positions_known &&
         (word->pathname_evidence == SHELL_WORD_PATHNAME_MIXED ||
+         word->pathname_evidence == SHELL_WORD_PATHNAME_CLASSIFIED_FALLBACKS ||
          (!cursor->fallbacks_only &&
           word->pathname_evidence ==
               SHELL_WORD_PATHNAME_MATCHES_WITH_LITERALS))) {

@@ -29479,6 +29479,7 @@ typedef struct {
   const char *spelling;
   shell_expand_status_t pathname_evidence;
   size_t pathname_match_count, pathname_match_mask, pathname_unmatched_mask;
+  size_t pathname_unmatched_count;
 } glob_fields_fixture_t;
 
 static shell_expand_status_t
@@ -29505,6 +29506,8 @@ resolve_fixture_glob(const shell_expand_word_request_t *request,
     *request->pathname_match_mask = fixture->pathname_match_mask;
   if (fixture->pathname_unmatched_mask)
     *request->pathname_unmatched_mask = fixture->pathname_unmatched_mask;
+  if (fixture->pathname_unmatched_count)
+    *request->pathname_unmatched_count = fixture->pathname_unmatched_count;
   return fixture->pathname_evidence ? fixture->pathname_evidence
                                     : SHELL_EXPAND_RESOLVED;
 }
@@ -49219,6 +49222,8 @@ static void test_exact_glob_fallbacks_with_literal_siblings(void) {
                                           ~SHELL_FEAT_GLOBS) == SG_OK);
   st_policy_t *shape = command_policy("collect_fixture -- * * *");
   add_command_pattern(shape, "collect_fixture -- * *");
+  add_command_pattern(shape,
+                      "collect_fixture -- * * * * * * * * * * * * * * * * *");
   CHECK(sg_gate_add_policy_borrowed(gate, shape, SG_VERDICT_ALLOW) == SG_OK);
   static const char source[] =
       "collect_fixture -- ./{a*,missing*,literal}.fixture";
@@ -49301,6 +49306,41 @@ static void test_exact_glob_fallbacks_with_literal_siblings(void) {
   fields.pathname_unmatched_mask = 0;
   CHECK(sg_gate_evaluate(gate, source, sizeof source - 1u, buffer, bytes,
                          &result) == SG_ERR_EXPAND);
+  /* A complete census can be invariant without invariant positions. */
+  fields.fields = "11:./a.fixture,18:./missing*.fixture,17:./literal.fixture,";
+  fields.pathname_match_count = fields.pathname_unmatched_count = 1u;
+  rule.first.kind = SG_EFFECT_COMMAND_SOURCE_TAIL_FIELDS;
+  rule.first.source_require_pathname_evidence = false;
+  rule.first.count_only_pathname_matches = true;
+  rule.first.minimum_fields = rule.first.maximum_fields = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, source, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  model.literal_fallback = (sg_effect_operand_bytes_t)OPERAND_TEXT(
+      "18:./missing*.fixture,17:./literal.fixture,");
+  rule.first.count_only_pathname_matches = false;
+  rule.first.minimum_fields = rule.first.maximum_fields = 2u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, source, buffer, bytes, SG_EFFECT_UNKNOWN, rule.id);
+  rule.first.maximum_fields = 3u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, source, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  fields.pathname_unmatched_mask = 2u; /* no mixing counts and positions */
+  CHECK(sg_gate_evaluate(gate, source, sizeof source - 1u, buffer, bytes,
+                         &result) == SG_ERR_EXPAND);
+  fields.pathname_unmatched_mask = 0u;
+  fields.pathname_unmatched_count = 2u; /* no literal could remain */
+  CHECK(sg_gate_evaluate(gate, source, sizeof source - 1u, buffer, bytes,
+                         &result) == SG_ERR_EXPAND);
+  /* Counts also describe words too wide for the 16-bit position mask. */
+  fields.fields = "1:a,1:b,1:c,1:d,1:e,1:f,1:g,1:h,1:i,1:j,1:k,1:l,1:m,1:n,"
+                  "1:o,1:p,1:q,";
+  fields.pathname_match_count = 0u;
+  fields.pathname_unmatched_count = 16u;
+  model.literal_fallback = (sg_effect_operand_bytes_t){0};
+  rule.first.count_only_pathname_fallbacks = true;
+  rule.first.minimum_fields = rule.first.maximum_fields = 16u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, source, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(shape);

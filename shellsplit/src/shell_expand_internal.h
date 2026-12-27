@@ -93,8 +93,11 @@ typedef struct {
     uint16_t pathname_match_count;
     uint16_t pathname_match_mask; /* Only if pathname_positions_known. */
   };
-  /* Nonzero only for exact fallback/literal classification. */
-  uint16_t pathname_unmatched_mask;
+  /* Optional occurrence-local detail for fallback/literal classification. */
+  union {
+    uint16_t pathname_unmatched_count;
+    uint16_t pathname_unmatched_mask; /* Only if pathname_positions_known. */
+  };
 } shell_dep_word_value_t;
 
 #ifdef __cplusplus
@@ -129,6 +132,14 @@ static inline SHELL_NONNULL(1) size_t
   return value->pathname_positions_known
              ? shell_pathname_mask_count(value->pathname_match_mask)
              : value->pathname_match_count;
+}
+
+/* Exact for a validated mixed fallback/literal certificate. */
+static inline SHELL_NONNULL(1) size_t
+    shell_word_classified_fallback_count(const shell_dep_word_value_t *value) {
+  return value->pathname_positions_known
+             ? shell_pathname_mask_count(value->pathname_unmatched_mask)
+             : value->pathname_unmatched_count;
 }
 
 static inline bool shell_expand_display_byte_plain(unsigned char byte) {

@@ -101,10 +101,10 @@ typedef enum {
    * class, all nonempty and NUL-free. Use the same optional match-count
    * or position evidence as PATHNAME_MIXED. */
   SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES_WITH_LITERALS = 6,
-  /* Exact classification for 2–16 fields including both retained
-   * unmatched patterns and ordinary literals, with optional matches.
-   * Supply disjoint masks using pathname_unmatched_mask and
-   * pathname_match_mask; their complement must include a literal. */
+  /* Includes retained unmatched patterns and ordinary literals, with
+   * optional matches. Supply disjoint masks for at most 16 fields, or
+   * exact class counts when positions are not certified. Either form
+   * must leave at least one literal and include at least one fallback. */
   SHELL_EXPAND_RESOLVED_PATHNAME_FALLBACKS_WITH_LITERALS = 7,
   /* A complete nonempty argv contribution consisting only of ordinary
    * literal fields, with no pathname matches or retained patterns. The
@@ -189,8 +189,15 @@ typedef struct {
   /* Set only for PATHNAME_FALLBACKS_WITH_LITERALS: bit i marks field i
    * as a retained unmatched pattern. Initialized to zero and valid only
    * during the callback, like the match mask. For this status the match
-   * mask is exact even when zero, and match count must be left zero. */
+   * mask is exact even when zero in mask form, and both counts must
+   * be left zero in that form. */
   size_t *pathname_unmatched_mask;
+  /* Set only for PATHNAME_FALLBACKS_WITH_LITERALS with both masks left
+   * zero. The exact nonzero retained-pattern count and pathname_match_count
+   * (exact, possibly zero) must each fit in 16 bits and leave at least one
+   * literal. Counts identify no individual field. Like the masks this is
+   * callback-scoped storage initialized to zero. */
+  size_t *pathname_unmatched_count;
 } shell_expand_word_request_t;
 
 typedef shell_expand_status_t (*shell_expand_word_netargv_fn)(

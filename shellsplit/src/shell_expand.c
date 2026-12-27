@@ -270,7 +270,7 @@ shell_expand_resolve(const shell_dep_expand_request_t *request, void *context) {
   if (!entry->value.dynamic || !request->eligible || !cache->expand)
     return &entry->value;
   size_t pathname_match_count = 0, pathname_match_mask = 0;
-  size_t pathname_unmatched_mask = 0;
+  size_t pathname_unmatched_mask = 0, pathname_unmatched_count = 0;
   shell_expand_word_request_t query = {
       .source = cache->source,
       .source_length = cache->length,
@@ -285,6 +285,7 @@ shell_expand_resolve(const shell_dep_expand_request_t *request, void *context) {
       .pathname_match_count = &pathname_match_count,
       .pathname_match_mask = &pathname_match_mask,
       .pathname_unmatched_mask = &pathname_unmatched_mask,
+      .pathname_unmatched_count = &pathname_unmatched_count,
   };
   shell_source_suspension_t previous;
   shell_source_operation_suspend(&previous);
@@ -368,7 +369,15 @@ shell_expand_resolve(const shell_dep_expand_request_t *request, void *context) {
                          entry->value.pathname_evidence) &&
                      entry->value.count < 2)))
     goto rejected;
-  if (classified) {
+  if (classified && pathname_unmatched_count) {
+    if (pathname_match_mask || pathname_unmatched_mask ||
+        pathname_match_count > UINT16_MAX ||
+        pathname_unmatched_count > UINT16_MAX ||
+        pathname_unmatched_count + pathname_match_count >= entry->value.count)
+      goto rejected;
+    entry->value.pathname_match_count = (uint16_t)pathname_match_count;
+    entry->value.pathname_unmatched_count = (uint16_t)pathname_unmatched_count;
+  } else if (classified) {
     if (entry->value.count < 2 || entry->value.count > 16 ||
         !pathname_unmatched_mask || pathname_match_count)
       goto rejected;
@@ -380,7 +389,7 @@ shell_expand_resolve(const shell_dep_expand_request_t *request, void *context) {
     entry->value.pathname_positions_known = true;
     entry->value.pathname_match_mask = (uint16_t)pathname_match_mask;
     entry->value.pathname_unmatched_mask = (uint16_t)pathname_unmatched_mask;
-  } else if (pathname_unmatched_mask) {
+  } else if (pathname_unmatched_mask || pathname_unmatched_count) {
     goto rejected;
   } else if (pathname_match_count || pathname_match_mask) {
     if (!shell_word_has_mixed_pathname_matches(entry->value.pathname_evidence))
