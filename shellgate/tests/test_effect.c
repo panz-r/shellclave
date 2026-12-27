@@ -23260,6 +23260,29 @@ static void test_admitted_helper_tail_cleans_original_open_keys(void) {
                     ": >jobs/root/item; relay_fixture --directory jobs "
                     "-- clean_fixture other root/item",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.second.kind = SG_EFFECT_COMMAND_HELPER_TARGET_BELOW_ROOT;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    ": >jobs/root/item; relay_fixture --directory jobs "
+                    "-- clean_fixture root root/item",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    ": >jobs/root/item; relay_fixture --directory jobs "
+                    "-- clean_fixture root ../root/item",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.second.kind = SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE;
+  rule.second.helper_second_path_argument = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    ": >jobs/item; relay_fixture --directory jobs "
+                    "-- clean_fixture item ordinary-data",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    ": >jobs/item; relay_fixture --directory jobs "
+                    "-- clean_fixture other item",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.second.kind = SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT;
+  rule.second.helper_second_path_argument = 2;
   st_policy_t *helper_creator = command_policy("make_fixture * *");
   st_policy_t *bare_cleanup = command_policy("cleanup_fixture *");
   add_command_pattern(bare_cleanup, "cleanup_fixture * *");

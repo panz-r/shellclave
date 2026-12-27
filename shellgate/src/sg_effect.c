@@ -3369,13 +3369,6 @@ static bool prior_return_action(sg_effect_action_t action) {
          action == SG_EFFECT_REQUIRE_PRIOR_RETURN;
 }
 
-/* A rooted helper target window contributes only the targets, never
- * the independently declared root operand. */
-static bool temporal_helper_path_kind(sg_effect_kind_t kind) {
-  return helper_file_tail_kind(kind) ||
-         kind == SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT;
-}
-
 /* Both batch relations use sparse invocation observations. Freshness
  * gives producer attempts and captured output setup a separate stale lane;
  * a prior return considers only policy-declared invalidating effects. */
@@ -3387,12 +3380,12 @@ static SHELL_NONNULL(1) bool batch_invocation_verification(
   bool sparse_reset =
       r->invalidator &&
       (r->invalidator->kind == SG_EFFECT_COMMAND_FILE_TAIL ||
-       temporal_helper_path_kind(r->invalidator->kind) ||
+       helper_attempt_path_kind(r->invalidator->kind) ||
        (fresh && helper_wrapper_file_operand_kind(r->invalidator->kind)));
   return r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
-         temporal_helper_path_kind(r->first.kind) ||
+         helper_attempt_path_kind(r->first.kind) ||
          ((r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
-           temporal_helper_path_kind(r->second.kind) || sparse_reset) &&
+           helper_attempt_path_kind(r->second.kind) || sparse_reset) &&
           ((r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
             !r->first.path) ||
            launch_input_binding_kind(r->first.kind) ||
@@ -3733,13 +3726,13 @@ static SHELL_NONNULL(1) bool helper_open_cleanup_tail(
     const sg_effect_rule_t *rule) {
   return rule->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT &&
          setup_path_selector_kind(rule->first.kind) &&
-         temporal_helper_path_kind(rule->second.kind);
+         helper_attempt_path_kind(rule->second.kind);
 }
 
 static SHELL_NONNULL(1) bool helper_path_creator_cleanup(
     const sg_effect_rule_t *rule) {
   return creator_cleanup_action(rule->action) &&
-         temporal_helper_path_kind(rule->first.kind);
+         helper_attempt_path_kind(rule->first.kind);
 }
 
 static SHELL_NONNULL(1) bool helper_creator_cleanup_tail(
@@ -3748,7 +3741,7 @@ static SHELL_NONNULL(1) bool helper_creator_cleanup_tail(
          ((rule->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
            !rule->first.path) ||
           rule->first.kind == SG_EFFECT_COMMAND_FILE_TAIL) &&
-         temporal_helper_path_kind(rule->second.kind);
+         helper_attempt_path_kind(rule->second.kind);
 }
 
 static SHELL_NONNULL(1) bool original_open_verification_scope(
@@ -3763,21 +3756,21 @@ static SHELL_NONNULL(1) bool original_open_verification_scope(
 static SHELL_NONNULL(1) bool helper_open_verify_tail(
     const sg_effect_rule_t *rule) {
   return original_open_verification_scope(rule) &&
-         temporal_helper_path_kind(rule->second.kind);
+         helper_attempt_path_kind(rule->second.kind);
 }
 
 static SHELL_NONNULL(1) bool helper_temporal_invalidate_tail(
     const sg_effect_rule_t *rule) {
   return rule->invalidator &&
-         temporal_helper_path_kind(rule->invalidator->kind) &&
+         helper_attempt_path_kind(rule->invalidator->kind) &&
          (batch_invocation_verification(rule) ||
           (original_open_verification_scope(rule) &&
            (open_verifier_role(&rule->second) ||
-            temporal_helper_path_kind(rule->second.kind))));
+            helper_attempt_path_kind(rule->second.kind))));
 }
 
 static bool temporal_path_tail_kind(sg_effect_kind_t kind) {
-  return kind == SG_EFFECT_COMMAND_FILE_TAIL || temporal_helper_path_kind(kind);
+  return kind == SG_EFFECT_COMMAND_FILE_TAIL || helper_attempt_path_kind(kind);
 }
 
 static bool valid_rule(const sg_effect_rule_t *r) {
@@ -3803,16 +3796,16 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   bool helper_cleanup_tail = helper_open_cleanup_tail(r) ||
                              helper_creator_cleanup_tail(r) ||
                              (helper_path_creator_cleanup(r) &&
-                              temporal_helper_path_kind(r->second.kind));
+                              helper_attempt_path_kind(r->second.kind));
   bool helper_verifier_tail =
       helper_open_verify_tail(r) || (batch_invocation_verification(r) &&
-                                     temporal_helper_path_kind(r->second.kind));
+                                     helper_attempt_path_kind(r->second.kind));
   bool helper_invalidator_tail = helper_temporal_invalidate_tail(r);
   directory_reader |=
       helper_directory_scope || helper_cleanup_tail || helper_verifier_tail;
   directory_writer |= helper_path_creator_cleanup(r) ||
                       (batch_invocation_verification(r) &&
-                       temporal_helper_path_kind(r->first.kind));
+                       helper_attempt_path_kind(r->first.kind));
   if ((r->first.helper_directory_argument && !directory_writer &&
        ((r->action != SG_EFFECT_REQUIRE && r->action != SG_EFFECT_DENY_IF) ||
         r->second.kind != SG_EFFECT_NONE)) ||
@@ -4339,7 +4332,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            ((r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
              !r->second.path) ||
             r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
-            temporal_helper_path_kind(r->second.kind) ||
+            helper_attempt_path_kind(r->second.kind) ||
             launch_output_binding_kind(r->second.kind) ||
             auxiliary_route_binding_kind(r->second.kind) ||
             (prior_return_action(r->action) &&
@@ -19007,7 +19000,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9) sg_error_t
     return error;
   if (subject == FACT_NO)
     return SG_OK;
-  bool helper = temporal_helper_path_kind(selector->kind);
+  bool helper = helper_attempt_path_kind(selector->kind);
   bool paired = helper_root_target_kind(selector->kind);
   sg_effect_operand_bytes_t roots[EFFECT_PATH_ROOT_LIMIT] = {
       {selector->path, selector->path_length}};
@@ -23430,7 +23423,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
         source_labels[used++] = (uint8_t)labels;
       continue;
     }
-    if (temporal_helper_path_kind(creator->kind)) {
+    if (helper_attempt_path_kind(creator->kind)) {
       temporal_owner_paths_t paths;
       error = project_temporal_owner_paths(graph, &graph->nodes[owner], creator,
                                            &keys, subjects, &storage, &fields,
