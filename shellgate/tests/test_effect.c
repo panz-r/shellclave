@@ -23209,7 +23209,42 @@ static void test_admitted_helper_tail_cleans_original_open_keys(void) {
                     ": >jobs/item; relay_fixture --directory /project/jobs "
                     "-- clean_fixture not-item item",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+
+  st_policy_t *creator = command_policy("create_fixture *");
+  add_command_pattern(creator, "create_fixture * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, creator, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t create = {.shape_policy = creator,
+                                            .command =
+                                                OPERAND_TEXT("create_fixture"),
+                                            .argument = 1u};
+  rule.first = (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                                    .owner_policy = creator,
+                                    .operand_model = &create};
+  rule.second.path = "/project/jobs";
+  rule.second.path_length = sizeof "/project/jobs" - 1u;
+  rule.action = SG_EFFECT_REQUIRE_CLEANUP_AFTER_CREATOR_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "create_fixture jobs/item || relay_fixture --directory jobs "
+        "-- clean_fixture ./item extra",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "create_fixture jobs/item && relay_fixture --directory jobs "
+        "-- clean_fixture ./item extra",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_REQUIRE_CLEANUP_AFTER_CREATOR_RETURN;
+  rule.first.kind = SG_EFFECT_COMMAND_FILE_TAIL;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "create_fixture jobs/item jobs/extra; relay_fixture --directory jobs "
+        "-- clean_fixture ./item extra",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "relay_fixture --directory jobs -- clean_fixture ./item extra; "
+        "create_fixture jobs/item jobs/extra",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
+  st_policy_free(creator);
   st_policy_free(cleaner);
   st_policy_free(owner);
 }

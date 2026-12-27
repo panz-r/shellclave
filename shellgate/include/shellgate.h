@@ -1088,8 +1088,8 @@ typedef enum {
    * (or its IN_TREES/OUTSIDE_TREES variant) and compare only included
    * paths. Unary strict-descendant and depth requirements don't apply to
    * those roles. No concurrency or actual file use is established. */
-  /* Also a cleanup-attempt witness role for an original captured input
-   * or output open. An admitted helper tail selects the original lexical
+  /* Also a cleanup-attempt witness role for an original captured open or
+   * a declared creator pathname. An admitted helper tail selects a lexical
    * key only if every modeled directory lane contains that target.
    * The witness is the wrapper's invocation or selected successful return,
    * not proof that the helper ran or removed a file. Prior-return and

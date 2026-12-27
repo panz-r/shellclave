@@ -3726,6 +3726,15 @@ static SHELL_NONNULL(1) bool helper_open_cleanup_tail(
          helper_file_tail_kind(rule->second.kind);
 }
 
+static SHELL_NONNULL(1) bool helper_creator_cleanup_tail(
+    const sg_effect_rule_t *rule) {
+  return creator_cleanup_action(rule->action) &&
+         ((rule->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
+           !rule->first.path) ||
+          rule->first.kind == SG_EFFECT_COMMAND_FILE_TAIL) &&
+         helper_file_tail_kind(rule->second.kind);
+}
+
 static SHELL_NONNULL(1) bool original_open_verification_scope(
     const sg_effect_rule_t *rule) {
   return setup_path_selector_kind(rule->first.kind) &&
@@ -3773,7 +3782,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       r->second.kind == SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE &&
       (helper_environment_scope_rule(r) || helper_launch_limit_scope_rule(r) ||
        helper_launch_umask_scope_rule(r) || helper_open_scope_rule(r));
-  bool helper_cleanup_tail = helper_open_cleanup_tail(r);
+  bool helper_cleanup_tail =
+      helper_open_cleanup_tail(r) || helper_creator_cleanup_tail(r);
   bool helper_verifier_tail = helper_open_verify_tail(r);
   bool helper_invalidator_tail = helper_open_invalidate_tail(r);
   directory_reader |=
@@ -4271,6 +4281,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_PATH_ACCESS)
     return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
            unary_effect_rule(r);
+  if (helper_creator_cleanup_tail(r))
+    return r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second);
   if (creator_cleanup_action(r->action) &&
       (helper_wrapper_file_operand_kind(r->first.kind) ||
        helper_wrapper_file_operand_kind(r->second.kind)))
@@ -5063,7 +5075,7 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   if (setup_path_selector_kind(rule->first.kind) &&
       rule->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED)
     return SG_FLOW_OPEN_KEY_PRIOR;
-  if (helper_open_cleanup_tail(rule))
+  if (helper_open_cleanup_tail(rule) || helper_creator_cleanup_tail(rule))
     return SG_FLOW_CLEANUP;
   if (helper_open_verify_tail(rule))
     return SG_FLOW_OPEN_KEY_PRIOR;
@@ -23427,7 +23439,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
 
   command_phase_span_t stops =
       invocation_or_success_span(commands, step->rule.cleanup_requires_success);
-  if (step->rule.second.kind == SG_EFFECT_COMMAND_FILE_TAIL) {
+  if (temporal_path_tail_kind(step->rule.second.kind)) {
     if (SHELL_DEP_MAX_NODES > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
     *visits += SHELL_DEP_MAX_NODES;
@@ -25996,6 +26008,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10) sg_error_t
                                   &schedule, &visits, &best, &rank, &subjects);
       } else if (command_byte_key_kind(step->rule.first.kind) ||
                  step->rule.first.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
+                 helper_creator_cleanup_tail(&step->rule) ||
                  route_binding_kind(step->rule.first.kind) ||
                  helper_wrapper_file_operand_kind(step->rule.first.kind) ||
                  (modeled && !step->rule.first.path))
