@@ -42846,7 +42846,11 @@ static void test_source_evidence_stops_at_pathname_terminal(void) {
   add_command_pattern(owner, "collect_fixture * * *");
   add_command_pattern(owner, "collect_fixture * * * *");
   add_command_pattern(owner, "collect_fixture * * * * * *");
+  st_policy_t *wrapper = command_policy("wrap_fixture -- collect_fixture * *");
+  add_command_pattern(wrapper, "wrap_fixture -- collect_fixture * * *");
+  add_command_pattern(wrapper, "wrap_fixture -- collect_fixture * * * *");
   CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
   sg_effect_operand_model_t model = {
       .shape_policy = owner,
       .command = OPERAND_TEXT("collect_fixture"),
@@ -42886,9 +42890,30 @@ static void test_source_evidence_stops_at_pathname_terminal(void) {
                       buffer, size, SG_EFFECT_MATCH, rule.id);
   fields.fields = "11:./a.fixture,6:--meta,5:extra,";
   check_source_fields(gate, direct, buffer, size, SG_EFFECT_MATCH, rule.id);
+  fields.fields = "11:./a.fixture,";
+
+  rule.first.kind = SG_EFFECT_COMMAND_HELPER_TAIL_NO_GLOB_FALLBACK;
+  rule.first.owner_policy = wrapper;
+  rule.first.peer_policy = owner;
+  rule.first.helper_path_argument = 1;
+  model.command = (sg_effect_operand_bytes_t)OPERAND_TEXT("wrap_fixture");
+  model.shape_policy = wrapper;
+  model.argument = 1;
+  model.helper_window_marker = (sg_effect_operand_bytes_t)OPERAND_TEXT("--");
+  model.helper_data_marker = (sg_effect_operand_bytes_t)OPERAND_TEXT("--files");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  static const char helper[] =
+      "wrap_fixture -- collect_fixture --files ./*.fixture --meta ./*.fixture";
+  fields.distinct_word_offset =
+      sizeof "wrap_fixture -- collect_fixture --files ./*.fixture --meta " - 1u;
+  check_source_fields(gate, helper, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  rule.first.helper_glob_source_word = 6;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, helper, buffer, size, SG_EFFECT_MATCH, rule.id);
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(owner);
+  st_policy_free(wrapper);
 }
 
 static void test_declared_guarded_glob_targets(void) {

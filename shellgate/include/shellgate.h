@@ -1818,7 +1818,7 @@ typedef struct {
      * after the helper key's prefix. The remaining key must be nonempty. */
     sg_effect_operand_bytes_t helper_key_suffix;
   };
-  /* A marked pathname or direct source tail may end at an exact field
+  /* A marked pathname or source-evidence tail may end at an exact field
    * after its declared
    * direct or independently admitted helper data marker. The terminating
    * field is not a pathname and later fields belong to the separate

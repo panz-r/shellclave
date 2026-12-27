@@ -2845,6 +2845,7 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     const sg_effect_operand_model_t *model = c->operand_model;
     bool helper = helper_file_tail_kind(c->kind) ||
                   helper_workspace_tail_kind(c->kind) ||
+                  helper_glob_kind(c->kind) ||
                   c->kind == SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT;
     bool direct = scoped_path_tail_kind(c->kind) ||
                   (env_workspace_tail_kind(c->kind) &&
@@ -11422,6 +11423,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) fact_truth_t
     const shell_dep_word_value_t *value =
         shell_command_argument_value(node, subjects->arguments, t);
     size_t next = at + shell_command_certified_field_count(value);
+    if (!exact && source_after_data_terminal(data, at, next - at))
+      break;
     sg_effect_operand_bytes_t spelling = {node->cmd.tokens[t],
                                           node->cmd.token_lens[t]};
     bool selected = exact ? t == target : next > head_index;
