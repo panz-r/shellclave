@@ -19697,6 +19697,44 @@ static void test_stdio_within_declared_operand_workspace(void) {
   check_with_limits(
       gate, "exec 4<outside && cd ./tenant && job_fixture --workspace=.",
       &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60643);
+  rule.first.workspace_descriptor_open_origin = SG_EFFECT_AUX_OPEN_AT_COMMAND;
+  limits.capture_input_opens = limits.capture_output_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "job_fixture --workspace=tenant 3<tenant/a 4<&3",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "exec 4<tenant/a && job_fixture --workspace=tenant",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate, "exec 4<tenant/a && job_fixture --workspace=tenant 4<tenant/a",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t stdin_scope = rule;
+  stdin_scope.first.workspace_descriptor = 0;
+  stdin_scope.first.workspace_auxiliary_open_modes = 0;
+  stdin_scope.first.workspace_descriptor_open_origin =
+      SG_EFFECT_AUX_OPEN_ELSEWHERE;
+  CHECK(sg_gate_set_effect_rules(gate, &stdin_scope, 1) == SG_OK);
+  check_with_limits(
+      gate, "exec 3<tenant/a && cd ./tenant && job_fixture --workspace=. <&3",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "job_fixture --workspace=tenant <tenant/a", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, stdin_scope.id);
+  sg_effect_rule_t output_scope = stdin_scope;
+  output_scope.first.workspace_descriptor = 2;
+  output_scope.first.required_output_file_modes = SHELL_DEP_LAUNCH_WRITE_APPEND;
+  CHECK(sg_gate_set_effect_rules(gate, &output_scope, 1) == SG_OK);
+  check_with_limits(
+      gate,
+      "if probe; then exec 2>>tenant/a || exit 1; "
+      "else exec 2>>tenant/b || exit 1; fi; job_fixture --workspace=tenant",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "exec 3>>tenant/a && job_fixture --workspace=tenant 2>&3",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "job_fixture --workspace=tenant 3>>tenant/a 2>&3",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, output_scope.id);
+  output_scope.first.workspace_descriptor_open_origin =
+      SG_EFFECT_AUX_OPEN_ELSEWHERE + 1;
+  CHECK(sg_gate_set_effect_rules(gate, &output_scope, 1) == SG_ERR_INVALID);
   rule.first.workspace_descriptor = 10;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   rule.first.workspace_descriptor = 1;

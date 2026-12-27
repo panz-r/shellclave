@@ -2398,10 +2398,15 @@ typedef struct {
    * another represented setup; AT_COMMAND requires the wrapper's own
    * open. Mutually exclusive with helper_binding_require_local_open. */
   uint8_t helper_binding_open_origin;
-  /* sg_effect_aux_open_origin_t for unary AUX_FD_FILE_IS_OPERAND. Match
-   * the file, mode and origin together. A descriptor copy does not make
-   * an inherited open local; ambiguous origin cannot satisfy either grade. */
-  uint8_t auxiliary_operand_open_origin;
+  /* sg_effect_aux_open_origin_t for unary descriptor-to-operand policy.
+   * Match pathname, original mode and origin together. A descriptor copy
+   * does not make an inherited open local. Ambiguous origin does not
+   * satisfy either grade. */
+  union {
+    uint8_t auxiliary_operand_open_origin; /* AUX_FD_FILE_IS_OPERAND. */
+    uint8_t
+        workspace_descriptor_open_origin; /* DESCRIPTOR_FILE_IN_OPERAND_TREE. */
+  };
   /* For a marked helper setting or helper option key, require the
    * outer wrapper delimiter itself to be an independent source-literal
    * field. The helper's setting controls have their own distinct origin

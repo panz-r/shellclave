@@ -3066,7 +3066,8 @@ static SHELL_NONNULL(1) unsigned helper_binding_open_origin(
  * without requiring the value predicate that the pipe comparison replaces. */
 static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
   if (c->auxiliary_operand_open_origin &&
-      (c->kind != SG_EFFECT_AUX_FD_FILE_IS_OPERAND ||
+      ((c->kind != SG_EFFECT_AUX_FD_FILE_IS_OPERAND &&
+        c->kind != SG_EFFECT_COMMAND_DESCRIPTOR_FILE_IN_OPERAND_TREE) ||
        c->auxiliary_operand_open_origin > SG_EFFECT_AUX_OPEN_ELSEWHERE))
     return false;
   if (c->helper_setting_require_literal_boundary &&
