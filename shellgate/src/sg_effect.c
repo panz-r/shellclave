@@ -3093,6 +3093,14 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
     return false;
   if (c->pipe_key_require_source_literal && !command_byte_key_kind(c->kind))
     return false;
+  sg_effect_operand_bytes_t executable_suffix = c->executable_root_suffix;
+  if ((executable_suffix.data || executable_suffix.length) &&
+      (!executable_path_kind(c->kind) ||
+       c->kind == SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IS ||
+       !valid_relative_setup_path(executable_suffix.data,
+                                  executable_suffix.length) ||
+       (executable_suffix.length == 1u && executable_suffix.data[0] == '.')))
+    return false;
   if (c->helper_executable_require_source_literal &&
       !helper_executable_kind(c->kind))
     return false;
@@ -6145,6 +6153,7 @@ static SHELL_NONNULL(1, 2, 3, 4) size_t
       numeric_argv_bounds(clause->kind) || soft_limit_kind(clause->kind)
           ? 0
           : clause->path_length;
+  text += clause->executable_root_suffix.length;
   if (!clause->operand_model)
     return text;
   ++*models;
@@ -6165,6 +6174,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void compile_clause(
     sg_effect_clause_t *c, sg_installed_operand_model_t **next_model,
     sg_installed_profile_t **next_profile,
     sg_installed_setting_field_t **next_setting, char **next_text) {
+  copy_operand_bytes(&c->executable_root_suffix, next_text);
   if (c->operand_model) {
     sg_installed_operand_model_t *installed = (*next_model)++;
     sg_effect_operand_model_t *model = &installed->spec;
@@ -8384,6 +8394,30 @@ static SHELL_NONNULL(3) uint8_t
                              const sg_effect_operand_bytes_t *roots,
                              uint8_t candidates, bool strict, unsigned depth);
 
+/* The caller supplies only strict, containing roots. Their lexical
+ * spelling is the shared absolute or CWD-relative projection's witness. */
+static SHELL_NONNULL(1, 3) bool executable_root_suffix_matches(
+    const char *path, size_t length, const sg_effect_operand_bytes_t *roots,
+    uint8_t candidates, sg_effect_operand_bytes_t cwd,
+    sg_effect_operand_bytes_t suffix) {
+  while (candidates) {
+    unsigned lane = shell_ctz32(candidates);
+    candidates &= (uint8_t)(candidates - 1u);
+    sg_effect_operand_bytes_t root = roots[lane];
+    size_t root_length = root.length;
+    if (cwd.length) {
+      bool anchor = root.length == 1u && root.data[0] == '.';
+      root_length =
+          anchor ? cwd.length : cwd.length + (cwd.length != 1u) + root.length;
+    }
+    size_t first = root_length + (root_length != 1u);
+    if (length - first == suffix.length &&
+        !memcmp(path + first, suffix.data, suffix.length))
+      return true;
+  }
+  return false;
+}
+
 static SHELL_NONNULL(1, 4) fact_truth_t
     executable_request_scope(const shell_dep_graph_t *graph, uint32_t offset,
                              bool known, const char *path, size_t path_length,
@@ -8403,23 +8437,34 @@ static SHELL_NONNULL(1, 4) fact_truth_t
   size_t count =
       framed ? read_framed_path_roots(clause->path, clause->path_length, roots)
              : 1;
+  sg_effect_operand_bytes_t suffix = clause->executable_root_suffix;
+  uint8_t candidates = (uint8_t)((1u << count) - 1u);
+  unsigned depth = clause->maximum_path_tail_depth;
   if (clause->scope_path_at_command_cwd) {
     if (!known)
       return FACT_UNKNOWN;
-    const char *cwd = graph->cwd_buf.data + offset;
-    size_t width = strlen(cwd);
-    if (!valid_path_components(cwd, width, true))
+    const char *cwd_path = graph->cwd_buf.data + offset;
+    size_t width = strlen(cwd_path);
+    if (!valid_path_components(cwd_path, width, true))
       return FACT_UNKNOWN;
-    return relative_root_candidates(
-               (document_key_view_t){path, path_length, false},
-               (sg_effect_operand_bytes_t){cwd, width}, roots,
-               (uint8_t)((1u << count) - 1u), true,
-               clause->maximum_path_tail_depth)
+    sg_effect_operand_bytes_t cwd = {cwd_path, width};
+    candidates = relative_root_candidates(
+        (document_key_view_t){path, path_length, false}, cwd, roots, candidates,
+        true, depth);
+    return candidates && (!suffix.length || executable_root_suffix_matches(
+                                                path, path_length, roots,
+                                                candidates, cwd, suffix))
                ? FACT_YES
                : FACT_NO;
   }
-  return path_in_root_union(path, path_length, roots, count, true,
-                            clause->maximum_path_tail_depth)
+  if (!suffix.length)
+    return path_in_root_union(path, path_length, roots, count, true, depth)
+               ? FACT_YES
+               : FACT_NO;
+  candidates = path_common_root_candidates(path, path_length, roots, candidates,
+                                           true, depth);
+  return executable_root_suffix_matches(path, path_length, roots, candidates,
+                                        (sg_effect_operand_bytes_t){0}, suffix)
              ? FACT_YES
              : FACT_NO;
 }

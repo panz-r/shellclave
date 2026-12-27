@@ -2488,6 +2488,11 @@ typedef struct {
    * target. Zero is unbounded, a root itself has depth zero, and an immediate
    * child has depth one. This does not constrain on-disk traversal. */
   uint16_t maximum_path_tail_depth;
+  /* On direct executable requests within a fixed or CWD-anchored root,
+   * optionally require this exact canonical root-relative pathname.
+   * The same containing root must satisfy both suffix and depth.
+   * Installed rules own these bytes; no executable lookup is inferred. */
+  sg_effect_operand_bytes_t executable_root_suffix;
   /* On declared traversal policies only: independently bound the root
    * declaration relative to its containing approved root or workspace.
    * Zero places no root-depth bound. Target depth is measured from the

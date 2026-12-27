@@ -45047,6 +45047,72 @@ static void test_approved_executable_request(void) {
   st_policy_free(owner);
 }
 
+static void test_executable_suffix_under_same_root(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("/tools/bin/worker");
+  add_command_pattern(owner, "/tools/bin/other");
+  add_command_pattern(owner, "/backup/bin/worker");
+  add_command_pattern(owner, "/other/bin/worker");
+  add_command_pattern(owner, "/tools/bin//./worker");
+  add_command_pattern(owner, "./bin/worker");
+  st_policy_t *shell = command_policy("cd *");
+  add_command_pattern(shell, "probe");
+  add_command_pattern(shell, "exit 1");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, shell, SG_VERDICT_ALLOW) == SG_OK);
+  char suffix[] = "bin/worker";
+  const char roots[] = "6:/tools,10:/tools/bin,7:/backup,";
+  sg_effect_rule_t rule = {
+      .id = 62756,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IN_TREES,
+                .path = roots,
+                .path_length = sizeof roots - 1u,
+                .executable_root_suffix = {suffix, sizeof suffix - 1u},
+                .owner_policy = owner},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  suffix[0] = 'X'; /* Installation owns the suffix. */
+  check(gate, "/tools/bin/worker", SG_EFFECT_NO_MATCH, 0, 0);
+  suffix[0] = 'b';
+  check(gate, "/backup/bin/worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "'/tools/bin//./worker'", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "/tools/bin/other", SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "/other/bin/worker", SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.maximum_path_tail_depth = 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "/tools/bin/worker", SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.executable_root_suffix =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("worker");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "/tools/bin/worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "/backup/bin/worker", SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.scope_path_at_command_cwd = true;
+  rule.first.path = "1:.,3:bin,";
+  rule.first.path_length = sizeof "1:.,3:bin," - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "if probe; then cd /tools || exit 1; else cd /backup || exit 1; fi; "
+        "./bin/worker",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "if probe; then cd /tools || exit 1; else cd /backup || exit 1; fi; "
+        "/tools/bin/worker",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.executable_root_suffix =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("bin/../worker");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.executable_root_suffix =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT(".");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(shell);
+  st_policy_free(owner);
+}
+
 static void test_exact_executable_request(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -53087,6 +53153,7 @@ int main(void) {
   test_cwd_tree_request();
   test_explicit_relative_executable_request();
   test_exact_executable_request();
+  test_executable_suffix_under_same_root();
   test_approved_executable_tree_union();
   test_approved_cwd_tree_union();
   test_cwd_restrictions_use_reached_invocations();
