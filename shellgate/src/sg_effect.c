@@ -3097,7 +3097,9 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
   if ((executable_suffix.data || executable_suffix.length) &&
       ((!executable_path_kind(c->kind) &&
         c->kind != SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_TREE &&
-        c->kind != SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_PATH_LIST) ||
+        c->kind != SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_PATH_LIST &&
+        c->kind != SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE &&
+        c->kind != SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_ENV_PATH_LIST) ||
        c->kind == SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IS ||
        !valid_relative_setup_path(executable_suffix.data,
                                   executable_suffix.length) ||
@@ -13943,7 +13945,9 @@ typedef struct {
  * window contract, including the provenance required for empty tails. */
 static SHELL_NONNULL(1, 2) bool same_pathname_window_contract(
     const sg_effect_clause_t *a, const sg_effect_clause_t *b) {
-  return a->path_footer_fields == b->path_footer_fields &&
+  return equal_operand_bytes(a->executable_root_suffix,
+                             b->executable_root_suffix) &&
+         a->path_footer_fields == b->path_footer_fields &&
          a->path_tail_strict == b->path_tail_strict &&
          a->path_tail_common_root == b->path_tail_common_root &&
          a->path_tail_allow_empty == b->path_tail_allow_empty &&
@@ -15571,20 +15575,33 @@ static SHELL_NONNULL(5) fact_truth_t
 }
 
 static SHELL_NONNULL(2) fact_truth_t
-    path_in_environment_root_list(document_key_view_t path,
-                                  const launch_environment_root_list_t *roots,
-                                  bool strict, unsigned maximum_depth) {
+    path_in_environment_root_list_with_executable(
+        document_key_view_t path, const launch_environment_root_list_t *roots,
+        bool strict, unsigned maximum_depth,
+        const sg_effect_clause_t *executable) {
   fact_truth_t proof = FACT_NO;
   for (uint8_t i = 0; i < roots->count; ++i) {
-    fact_truth_t member = launch_path_in_environment_scope(
-        path, roots->members[i],
-        strict ? LAUNCH_PATH_STRICT_TREE : LAUNCH_PATH_TREE, maximum_depth);
+    fact_truth_t member =
+        executable ? executable_environment_root_member(path, roots->members[i],
+                                                        executable)
+                   : launch_path_in_environment_scope(
+                         path, roots->members[i],
+                         strict ? LAUNCH_PATH_STRICT_TREE : LAUNCH_PATH_TREE,
+                         maximum_depth);
     if (member == FACT_YES)
       return FACT_YES;
     if (member > proof)
       proof = member;
   }
   return proof;
+}
+
+static SHELL_NONNULL(2) fact_truth_t
+    path_in_environment_root_list(document_key_view_t path,
+                                  const launch_environment_root_list_t *roots,
+                                  bool strict, unsigned maximum_depth) {
+  return path_in_environment_root_list_with_executable(path, roots, strict,
+                                                       maximum_depth, NULL);
 }
 
 static bool env_workspace_single_path_list_kind(sg_effect_kind_t kind) {
@@ -16413,9 +16430,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 7, 8, 9) fact_truth_t
           : relation == WORKSPACE_TAIL_EXACT
               ? launch_path_in_environment_scope(file, entry->roots.members[0],
                                                  LAUNCH_PATH_EXACT, 0)
-              : path_in_environment_root_list(
-                    file, &entry->roots, executable || clause->path_tail_strict,
-                    clause->maximum_path_tail_depth);
+              : path_in_environment_root_list_with_executable(
+                    file, &entry->roots, clause->path_tail_strict,
+                    clause->maximum_path_tail_depth,
+                    executable ? clause : NULL);
       fact_truth_t field_pass = contained;
       if (relation == WORKSPACE_TAIL_OUTSIDE && contained != FACT_UNKNOWN)
         field_pass = contained == FACT_YES ? FACT_NO : FACT_YES;

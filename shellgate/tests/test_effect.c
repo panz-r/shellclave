@@ -35439,6 +35439,26 @@ static void test_helper_declared_executable_scope(void) {
   CHECK(sg_gate_set_effect_rules(gate, &roots, 1) == SG_OK);
   check(gate, "delegate_fixture -- /opt/tools/bin/release publish",
         SG_EFFECT_NO_MATCH, 0, 0);
+  roots.first.executable_root_suffix =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("bin/release");
+  CHECK(sg_gate_set_effect_rules(gate, &roots, 1) == SG_OK);
+  check(gate, "delegate_fixture -- /opt/tools/bin/release publish",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, roots.id);
+  roots.first.maximum_path_tail_depth = 2u;
+  CHECK(sg_gate_set_effect_rules(gate, &roots, 1) == SG_OK);
+  check(gate, "delegate_fixture -- /opt/tools/bin/release publish",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "delegate_fixture -- /opt/tools/release publish", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, roots.id);
+  sg_effect_rule_t roles[] = {roots, roots};
+  roles[0].outcome = SG_VERDICT_DENY_ESCALATE;
+  roles[1].id++;
+  roles[1].first.executable_root_suffix =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("bin/inspect");
+  CHECK(sg_gate_set_effect_rules(gate, roles, 2) == SG_OK);
+  check(gate, "delegate_fixture -- /opt/tools/bin/release publish",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, roles[1].id);
+  roots.first.executable_root_suffix = (sg_effect_operand_bytes_t){0};
   roots.first.maximum_path_tail_depth = 0;
   roots.first.path = "4:tool,";
   roots.first.path_length = strlen(roots.first.path);
@@ -46239,6 +46259,27 @@ static void test_helper_executable_under_effective_toolchain(void) {
                     "TOOLS=native DEFAULT_TOOLS=/away "
                     "wrap_cli -- native/cc task",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.executable_root_suffix =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("native/cc");
+  rule.first.maximum_path_tail_depth = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char coupled[] =
+      "cd /project/obj || exit 1; TOOLS=.:native wrap_cli -- native/cc task";
+  check_with_limits(gate, coupled, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    rule.id);
+  rule.first.maximum_path_tail_depth = 2u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, coupled, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd /project/obj || exit 1; "
+                    "TOOLS=native DEFAULT_TOOLS=. wrap_cli -- native/cc task",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "TOOLS=.:native wrap_cli -- native/cc task",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.executable_root_suffix = (sg_effect_operand_bytes_t){0};
+  rule.first.maximum_path_tail_depth = 0;
   rule.action = SG_EFFECT_DENY_IF;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate, "TOOLS=/native wrap_cli -- cc task", &limits,
