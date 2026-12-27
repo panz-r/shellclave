@@ -2185,7 +2185,7 @@ typedef struct {
    * proof of why an occurrence contributed no targets. */
   bool path_tail_allow_empty;
   /* Unary helper pathname, file-binding or executable requirements and
-   * helper pathname tails in background read/write roles: a
+   * helper pathname tails in background roles or total attempt budgets: a
    * nonzero exact wrapper argv index before the independently admitted
    * helper head. The policy author declares that this operand is the
    * helper's canonical absolute directory. Resolve its relative requests

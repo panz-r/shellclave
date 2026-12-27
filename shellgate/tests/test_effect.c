@@ -28977,6 +28977,84 @@ static void test_background_declared_helper_paths(void) {
   st_policy_free(wrapper);
 }
 
+static void test_attempt_budget_at_declared_helper_directory(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *wrapper =
+      command_policy("relay_fixture --root * -- build_fixture * *");
+  add_command_pattern(wrapper, "relay_fixture --root * -- build_fixture *");
+  add_command_pattern(wrapper, "relay_fixture --root * -- build_fixture * * *");
+  st_policy_t *helper = command_policy("build_fixture * *");
+  add_command_pattern(helper, "build_fixture *");
+  add_command_pattern(helper, "build_fixture * * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = wrapper,
+      .command = OPERAND_TEXT("relay_fixture"),
+      .argument = 1,
+      .helper_window_marker = OPERAND_TEXT("--"),
+      .window_value_options = OPERAND_TEXT("6:--root,"),
+  };
+  sg_effect_rule_t rule = {
+      .id = 62713,
+      .action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED,
+      .outcome = SG_VERDICT_DENY,
+      .max_attempts = 1,
+      .distinct_invocation_paths = true,
+      .first = {.kind = SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREE,
+                .owner_policy = wrapper,
+                .peer_policy = helper,
+                .operand_model = &model,
+                .path = "/jobs",
+                .path_length = sizeof "/jobs" - 1u,
+                .helper_path_argument = 1,
+                .helper_directory_argument = 2},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "relay_fixture --root /jobs -- build_fixture a ./a",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "relay_fixture --root /jobs -- build_fixture a b",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "relay_fixture --root /away -- build_fixture a b",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "relay_fixture --root /jobs -- build_fixture a u/../b",
+        SG_EFFECT_NO_MATCH, 0, 0);
+
+  rule.first.kind = SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT;
+  rule.first.helper_second_path_argument = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "relay_fixture --root /jobs -- build_fixture tree tree/a tree/b",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "relay_fixture --root /jobs -- build_fixture tree tree/a other/b",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "relay_fixture --root /away -- build_fixture tree tree/a tree/b",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.second = rule.first;
+  rule.second.path = "/";
+  rule.second.path_length = 1;
+  rule.first = (sg_effect_clause_t){
+      .kind = SG_EFFECT_PATHNAME_OPEN_BUDGET_IN_CWD_TREE,
+      .owner_policy = wrapper,
+      .path_open_modes = 1u << SHELL_DEP_PATH_OPEN_TRUNCATE,
+  };
+  rule.join = SG_EFFECT_JOIN_FILE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_output_opens = true;
+  check_with_limits(gate,
+                    "relay_fixture --root /project/job -- build_fixture "
+                    "tree tree/a >own",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "relay_fixture --root /away/job -- build_fixture "
+                    "tree tree/a >own",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(wrapper);
+  st_policy_free(helper);
+}
+
 static void test_helper_budget_retains_incomplete_alternate_lane(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -47889,6 +47967,7 @@ int main(void) {
   test_background_declared_reader_and_writer_roles();
   test_background_declared_helper_paths();
   test_helper_budget_retains_incomplete_alternate_lane();
+  test_attempt_budget_at_declared_helper_directory();
   test_background_helper_path_batches();
   test_background_helpers_use_their_own_declared_directories();
   test_background_relative_declared_role();

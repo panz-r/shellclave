@@ -3522,6 +3522,11 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       (declared_background ||
        r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_WRITES) &&
       background_helper_tail_role(&r->second);
+  bool directory_budget = helper_path_total_rule(r);
+  directory_writer |=
+      directory_budget && helper_attempt_path_kind(r->first.kind);
+  directory_reader |=
+      directory_budget && helper_attempt_path_kind(r->second.kind);
   if ((r->first.helper_directory_argument && !directory_writer &&
        ((r->action != SG_EFFECT_REQUIRE && r->action != SG_EFFECT_DENY_IF) ||
         r->second.kind != SG_EFFECT_NONE)) ||
@@ -10965,6 +10970,25 @@ static SHELL_NONNULL(1, 2, 5) sg_effect_operand_bytes_t
   return key->length == FILE_KEY_UNKNOWN || key->has_parent_component
              ? (sg_effect_operand_bytes_t){0}
              : (sg_effect_operand_bytes_t){key->bytes, key->length};
+}
+
+/* A caller-projected request may already carry a decoded pathname and
+ * its original wrapper CWD. The directory operand belongs to the helper's
+ * request only, not to independent constraints on that original CWD. */
+static SHELL_NONNULL(1, 2, 4) void helper_path_document_key(
+    const shell_dep_graph_t *graph, const shell_dep_doc_t *doc,
+    sg_effect_operand_bytes_t directory, effect_file_key_t *key) {
+  if (directory.data && doc->value[0] != '/') {
+    sg_effect_operand_bytes_t path = helper_file_in_declared_directory(
+        graph, doc->value, doc->value_len, directory, key);
+    if (!path.data) {
+      key->length = FILE_KEY_UNKNOWN;
+      key->has_parent_component = false;
+    }
+  } else {
+    key->length = FILE_KEY_UNREAD;
+    resolve_file_key(graph, doc, key);
+  }
 }
 
 /* Both scalar and relational policy use the same lexical projection.
@@ -18763,17 +18787,9 @@ static SHELL_NONNULL(1, 6, 7, 8, 9) bool background_record_covered_document(
         doc->cwd_offset = alternate - 1u;
     }
     effect_file_key_t *key = &keys[lane];
-    if (scope && scope->directory.data && doc->value[0] != '/') {
-      sg_effect_operand_bytes_t path = helper_file_in_declared_directory(
-          graph, doc->value, doc->value_len, scope->directory, key);
-      if (!path.data) {
-        key->length = FILE_KEY_UNKNOWN;
-        key->has_parent_component = false;
-      }
-    } else {
-      key->length = FILE_KEY_UNREAD;
-      resolve_file_key(graph, doc, key);
-    }
+    helper_path_document_key(
+        graph, doc, scope ? scope->directory : (sg_effect_operand_bytes_t){0},
+        key);
     members[lane] =
         !scope ? FACT_YES
         : scope->paired
@@ -20011,7 +20027,11 @@ static SHELL_NONNULL(1, 2, 6, 7, 11) sg_error_t
   }
   distinct_lane_tally_t combined = {.count = proof_only ? UINT16_MAX : 0u,
                                     .complete = true};
-  unsigned lanes = 1u + !!cmd->cwd_alternate;
+  bool wrapper_lanes =
+      cmd->cwd_alternate &&
+      (!tail.directory.data ||
+       (scope && scope->kind == SG_EFFECT_PATHNAME_OPEN_BUDGET_IN_CWD_TREE));
+  unsigned lanes = 1u + wrapper_lanes;
   for (unsigned lane = 0; lane < lanes; ++lane) {
     path_tail_t remaining = tail;
     if (distinct)
@@ -20030,7 +20050,7 @@ static SHELL_NONNULL(1, 2, 6, 7, 11) sg_error_t
         return SG_ERR_TRUNC;
       root_grade = helper_declared_root_at_launch(
           graph, helper, cmd, tail.declared_root, lane, &root_key, &declared,
-          (sg_effect_operand_bytes_t){0});
+          tail.directory);
     }
     shell_dep_doc_t doc;
     fact_truth_t field;
@@ -20051,8 +20071,7 @@ static SHELL_NONNULL(1, 2, 6, 7, 11) sg_error_t
           doc.cwd_known = doc.cwd_absolute = true;
           doc.cwd_offset = lane ? cmd->cwd_alternate - 1u : cmd->cwd_offset;
         }
-        key.length = FILE_KEY_UNREAD;
-        resolve_file_key(graph, &doc, &key);
+        helper_path_document_key(graph, &doc, tail.directory, &key);
         view = (document_key_view_t){key.bytes, key.length,
                                      key.has_parent_component};
         member = !scope ? FACT_YES
