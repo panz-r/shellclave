@@ -1744,7 +1744,10 @@ typedef enum {
    * Direct options use setting_option; helpers independently admit the
    * suffix and use helper_value_prefix. Named profiles and resets obey the
    * same grammar as the corresponding LAST_OPTION_IN_SET predicate. An
-   * absent or opaque value supplies no key, not an actual runtime default. */
+   * absent value can select an optional environment_precedence profile of
+   * explicit wrapper/command prefixes. Opaque or unproved selection never
+   * falls through. The profile uses setting_empty_is_value to retain empty
+   * prefixes and cannot borrow inherited values or assert runtime defaults. */
   SG_EFFECT_COMMAND_OPTION_KEY,
   SG_EFFECT_COMMAND_HELPER_OPTION_KEY,
 } sg_effect_kind_t;

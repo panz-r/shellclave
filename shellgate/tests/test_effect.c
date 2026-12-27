@@ -6354,6 +6354,44 @@ static void test_pipe_effective_option_keys(void) {
   check(gate, "render_fixture --layout=compact >out | ingest_fixture -Cpacked",
         SG_EFFECT_NO_MATCH, 0, 0);
 
+  rule.first.environment_precedence = "OUT_LAYOUT:FORMAT";
+  rule.first.environment_precedence_length = sizeof "OUT_LAYOUT:FORMAT" - 1u;
+  rule.second.environment_precedence = "IN_CODEC:FORMAT";
+  rule.second.environment_precedence_length = sizeof "IN_CODEC:FORMAT" - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "OUT_LAYOUT= FORMAT=compact render_fixture --stdout | "
+        "IN_CODEC=compact ingest_fixture --stdin",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "OUT_LAYOUT=packed render_fixture --layout=compact | "
+        "IN_CODEC=compact ingest_fixture --stdin",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "OUT_LAYOUT=compact render_fixture --config=unknown | "
+        "IN_CODEC=compact ingest_fixture --stdin",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "OUT_LAYOUT=compact render_fixture --layout | "
+        "IN_CODEC=compact ingest_fixture --stdin",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "OUT_LAYOUT=compact render_fixture --stdout | "
+        "IN_CODEC=packed ingest_fixture --stdin",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "OUT_LAYOUT=compact; render_fixture --stdout | "
+        "IN_CODEC=compact ingest_fixture --stdin",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.second.environment_precedence = "IN_CODEC:IN_ALT:IN_MORE";
+  rule.second.environment_precedence_length =
+      sizeof "IN_CODEC:IN_ALT:IN_MORE" - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.environment_precedence = NULL;
+  rule.first.environment_precedence_length = 0;
+  rule.second.environment_precedence = NULL;
+  rule.second.environment_precedence_length = 0;
+
   char directed[] = "7:verbose,6:packed,7:compact,6:packed,7:compact,5:loose,";
   rule.pipe_environment_pairs =
       (sg_effect_operand_bytes_t){directed, sizeof directed - 1u};
@@ -6406,6 +6444,17 @@ static void test_pipe_effective_option_keys(void) {
   check(gate,
         "launch_fixture -- other_fixture --layout=packed 2>&1 >out | "
         "ingest_fixture -Ccompact 3<&0 <input",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.environment_precedence = "OUT_LAYOUT";
+  rule.first.environment_precedence_length = sizeof "OUT_LAYOUT" - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "OUT_LAYOUT=compact launch_fixture -- render_fixture --stdout "
+        "2>&1 >out | ingest_fixture -Ccompact 3<&0 <input",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "OUT_LAYOUT=compact launch_fixture -- other_fixture --stdout "
+        "2>&1 >out | ingest_fixture -Ccompact 3<&0 <input",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   rule.action = SG_EFFECT_DENY_IF_PIPE_KEYS_INCOMPATIBLE;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);

@@ -3472,11 +3472,16 @@ static SHELL_NONNULL(1) sg_effect_kind_t
 static bool valid_clause(const sg_effect_clause_t *c) {
   if (!option_key_kind(c->kind))
     return valid_clause_layout(c, false);
-  if (!c->operand_model || c->path || c->path_length || c->setting_value ||
-      c->setting_value_length || c->operand_model->setting_allowed_prefixes ||
-      c->operand_model->lexical_absolute_route_key)
+  if (!c->operand_model || c->operand_model->setting_allowed_prefixes ||
+      c->operand_model->lexical_absolute_route_key ||
+      (c->environment_precedence
+           ? !valid_env_profile(c->environment_precedence,
+                                c->environment_precedence_length)
+           : c->environment_precedence_length != 0u))
     return false;
   sg_effect_clause_t grammar = *c;
+  grammar.path = NULL;
+  grammar.path_length = 0;
   grammar.kind = c->kind == SG_EFFECT_COMMAND_OPTION_KEY
                      ? option_key_direct_grammar(c->operand_model)
                      : SG_EFFECT_COMMAND_HELPER_LAST_OPTION_IN_SET;
@@ -3671,6 +3676,34 @@ static SHELL_NONNULL(1, 3) size_t
     unique += i == count_left;
   }
   return unique;
+}
+
+/* Single explicit prefixes and ordered profiles populate the same
+ * bounded census. Option-key roles use that census only on true absence. */
+static SHELL_NONNULL(1) sg_effect_operand_bytes_t
+    pipe_key_env_profile(const sg_effect_clause_t *clause) {
+  if (clause->kind == SG_EFFECT_COMMAND_ENV_PREFIX)
+    return (sg_effect_operand_bytes_t){clause->environment_name,
+                                       clause->environment_name_length};
+  if (pipe_precedence_role(clause->kind) || option_key_kind(clause->kind))
+    return (sg_effect_operand_bytes_t){clause->environment_precedence,
+                                       clause->environment_precedence_length};
+  return (sg_effect_operand_bytes_t){0};
+}
+
+static SHELL_NONNULL(2) size_t
+    pipe_key_env_names(sg_effect_operand_bytes_t profile,
+                       sg_effect_operand_bytes_t *names) {
+  return profile.length ? split_env_profile(profile.data, profile.length, names)
+                        : 0u;
+}
+
+static SHELL_NONNULL(1) bool bounded_pipe_key_profiles(
+    const sg_effect_rule_t *rule) {
+  sg_effect_operand_bytes_t left[ENV_PREFIX_WIDTH], right[ENV_PREFIX_WIDTH];
+  size_t n = pipe_key_env_names(pipe_key_env_profile(&rule->first), left);
+  size_t m = pipe_key_env_names(pipe_key_env_profile(&rule->second), right);
+  return distinct_pipe_profile_names(left, n, right, m) <= ENV_PREFIX_WIDTH;
 }
 
 static bool pipe_env_equality_action(sg_effect_action_t action) {
@@ -4558,7 +4591,7 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
            (!r->second.pipe_receiver_descriptor ||
             (r->second.pipe_receiver_descriptor >= 3u &&
              r->second.pipe_receiver_descriptor <= SHELL_DEP_FD_MAX)) &&
-           valid_clause(&r->second);
+           valid_clause(&r->second) && bounded_pipe_key_profiles(r);
   }
   if (proved_command_key_budget_action(r->action))
     return command_byte_key_kind(r->first.kind) && unary_effect_rule(r) &&
@@ -6262,19 +6295,17 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     step->env_profile_count = 0;
     if (step->flow_queries & SG_FLOW_PIPE_FAILURE) {
       step->pipeline_repeat = 0;
-    } else if (pipe_key_action(step->rule.action) &&
-               (pipe_precedence_role(step->rule.first.kind) ||
-                pipe_precedence_role(step->rule.second.kind))) {
-      const sg_effect_clause_t *profile =
-          pipe_precedence_role(step->rule.first.kind) ? &step->rule.first
-                                                      : &step->rule.second;
+    } else if (pipe_key_action(step->rule.action)) {
       sg_effect_operand_bytes_t names[ENV_PREFIX_WIDTH];
-      size_t count =
-          split_env_profile(profile->environment_precedence,
-                            profile->environment_precedence_length, names);
-      step->env_profile_count = (uint8_t)count;
-      for (size_t j = 0; j < count; ++j)
-        step->env_profile_lengths[j] = (uint16_t)names[j].length;
+      size_t left =
+          pipe_key_env_names(pipe_key_env_profile(&step->rule.first), names);
+      for (size_t j = 0; j < left; ++j)
+        step->pipe_profile_lengths[j] = (uint16_t)names[j].length;
+      size_t right =
+          pipe_key_env_names(pipe_key_env_profile(&step->rule.second), names);
+      for (size_t j = 0; j < right; ++j)
+        step->pipe_profile_lengths[left + j] = (uint16_t)names[j].length;
+      step->env_profile_count = (uint8_t)(left | (right << 4u));
     } else if (layered || env_profile_kind(step->rule.first.kind) ||
                pipe_env_precedence_rule(&step->rule) ||
                step->rule.first.workspace_root_precedence) {
@@ -11317,7 +11348,7 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
         value = selection.opaque_value;
       }
       if (!value.data)
-        return key ? SETTING_UNPROVED : selection.last;
+        return selection.last;
       if (key) {
         *key = value;
         return SETTING_MATCH;
@@ -16598,31 +16629,42 @@ static SHELL_NONNULL(1, 2, 3, 4) sg_error_t
                           const shell_dep_graph_t *graph,
                           env_prefix_index_t *index, uint32_t *visits) {
   sg_effect_operand_bytes_t names[ENV_PREFIX_WIDTH];
-  size_t left = step->env_profile_count & 0x0fu, total = left;
+  size_t left = step->env_profile_count & 0x0fu;
   size_t right = step->env_profile_count >> 4;
-  compiled_env_profile(step, step->rule.first.environment_precedence, names);
+  size_t total = 0;
+  bool keys = pipe_key_action(step->rule.action);
+  const char *parts[2] = {
+      keys ? pipe_key_env_profile(&step->rule.first).data
+           : step->rule.first.environment_precedence,
+      keys ? pipe_key_env_profile(&step->rule.second).data
+           : step->rule.second.environment_precedence,
+  };
   uint16_t orders[2] = {0, 0};
-  for (size_t j = 0; j < left; ++j)
-    orders[0] |= (uint16_t)((j + 1u) << (3u * j));
-  if (!right)
-    orders[1] = orders[0];
+  size_t counts[2] = {left, right}, offset = 0;
+  for (unsigned role = 0; role < 2; ++role) {
+    const char *part = parts[role];
+    if (!part)
+      continue;
+    for (size_t j = 0; j < counts[role]; ++j) {
+      size_t length = step->pipe_profile_lengths[offset++], row = 0;
+      sg_effect_operand_bytes_t name = {part, length};
+      while (row < total && !equal_operand_bytes(name, names[row]))
+        ++row;
+      if (row == total)
+        names[total++] = name;
+      orders[role] |= (uint16_t)((row + 1u) << (3u * j));
+      if (j + 1u < counts[role])
+        part += length + 1u;
+    }
+  }
+  if (!right && !keys)
+    orders[1] = orders[0]; /* Legacy same-profile form. */
   unsigned keep_empty = pipe_empty_roles(&step->rule);
   for (unsigned role = 0; role < 2; ++role)
-    if (keep_empty & (1u << role))
+    if (orders[role] && (keep_empty & (1u << role)))
       orders[role] |= PIPE_ENV_KEEP_EMPTY;
-  const char *part = step->rule.second.environment_precedence;
-  for (size_t j = 0; j < right; ++j) {
-    size_t length = step->pipe_profile_lengths[left + j], row = 0;
-    sg_effect_operand_bytes_t name = {part, length};
-    while (row < total && !equal_operand_bytes(name, names[row]))
-      ++row;
-    if (row == total)
-      names[total++] = name;
-    orders[1] |= (uint16_t)((row + 1u) << (3u * j));
-    if (j + 1u < right)
-      part += length + 1u;
-  }
-  sg_error_t error = index_env_profile(graph, names, total, index, visits);
+  sg_error_t error =
+      total ? index_env_profile(graph, names, total, index, visits) : SG_OK;
   if (error != SG_OK)
     return error;
   set_pipe_env_orders(index, graph->node_count, orders);
@@ -16656,30 +16698,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
   sg_effect_operand_bytes_t literals[2] = {{"", 0}, {"", 0}};
   uint8_t rows[2] = {0, 0}, cache_role[2] = {0, 0};
   sg_error_t error;
-  if (keys) {
-    const sg_effect_clause_t *prefix =
-        pipe_setting_role(step->rule.first.kind)    ? &step->rule.first
-        : pipe_setting_role(step->rule.second.kind) ? &step->rule.second
-                                                    : NULL;
-    if (prefix && pipe_precedence_role(prefix->kind)) {
-      sg_effect_operand_bytes_t names[ENV_PREFIX_WIDTH];
-      compiled_env_profile(step, prefix->environment_precedence, names);
-      uint16_t order[2] = {0, 0};
-      unsigned role = prefix == &step->rule.second;
-      for (unsigned j = 0; j < step->env_profile_count; ++j)
-        order[role] |= (uint16_t)((j + 1u) << (3u * j));
-      if (setting_env_keeps_empty(prefix->kind))
-        order[role] |= PIPE_ENV_KEEP_EMPTY;
-      error = index_env_profile(graph, names, step->env_profile_count, index,
-                                visits);
-      if (error == SG_OK)
-        set_pipe_env_orders(index, graph->node_count, order);
-    } else
-      error = prefix ? index_env_prefixes(graph, prefix->environment_name,
-                                          prefix->environment_name_length,
-                                          index, visits)
-                     : SG_OK;
-  } else if (precedence) {
+  if (keys || precedence) {
     error = prepare_pipe_profiles(step, graph, index, visits);
   } else {
     size_t second_length = step->env_profile_lengths[1];
@@ -23365,7 +23384,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
 /* pipe_owner_scope already checked the endpoint's command policy.
  * Its independently declared shape and (for wrappers) helper still
  * have to qualify before an option value can supply a key. */
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) setting_evidence_t
     selected_option_key(const shell_dep_node_t *node,
                         const sg_effect_clause_t *clause,
                         operand_storage_t *storage, sg_error_t *error,
@@ -23379,12 +23398,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
       framed_command_test(node, model->shape_policy, argv, cursor.used,
                           subjects, error) != FACT_YES ||
       *error != SG_OK)
-    return FACT_UNKNOWN;
+    return SETTING_UNPROVED;
   setting_origin_view_t origin = {node, subjects->arguments, 0};
-  return setting_satisfies(
-      helper_last_setting_kind(clause->kind)
-          ? framed_helper_setting(clause, argv, &cursor, error, origin, key)
-          : framed_setting_evidence(clause, argv, &cursor, origin, key));
+  return helper_last_setting_kind(clause->kind)
+             ? framed_helper_setting(clause, argv, &cursor, error, origin, key)
+             : framed_setting_evidence(clause, argv, &cursor, origin, key);
 }
 
 static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
@@ -23397,30 +23415,33 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
   sg_effect_operand_bytes_t values[2];
   const sg_effect_clause_t *selector[] = {&rule->first, &rule->second};
   for (unsigned role = 0; role < 2; ++role) {
-    if (pipe_setting_role(selector[role]->kind)) {
-      size_t length;
-      bool profile = pipe_precedence_role(selector[role]->kind);
-      const shell_dep_doc_t *doc =
-          profile ? effective_env_prefix(index, owner[role], role)
-                  : index->latest[0][owner[role]];
-      if (!doc ||
-          !shell_dep_doc_write_literal_prefix(
-              doc, storage[role].data, sizeof(storage[role].data), &length) ||
-          (!length && !setting_env_keeps_empty(selector[role]->kind)))
+    const sg_effect_clause_t *endpoint = selector[role];
+    const shell_dep_node_t *node = &subjects->graph->nodes[owner[role]];
+    if (option_key_kind(endpoint->kind)) {
+      setting_evidence_t selected =
+          selected_option_key(node, endpoint, &storage[role], error, subjects,
+                              argv[role], &values[role]);
+      if (*error != SG_OK)
         return FACT_UNKNOWN;
-      values[role] = (sg_effect_operand_bytes_t){storage[role].data, length};
+      if (selected == SETTING_MATCH)
+        continue;
+      if (selected != SETTING_ABSENT || !endpoint->environment_precedence)
+        return FACT_UNKNOWN;
+    } else if (!pipe_setting_role(endpoint->kind)) {
+      fact_truth_t grade =
+          selected_declared_route_bytes(node, endpoint, &storage[role], error,
+                                        subjects, argv[role], &values[role]);
+      if (*error != SG_OK || grade != FACT_YES)
+        return FACT_UNKNOWN;
       continue;
     }
-    const shell_dep_node_t *node = &subjects->graph->nodes[owner[role]];
-    fact_truth_t grade =
-        option_key_kind(selector[role]->kind)
-            ? selected_option_key(node, selector[role], &storage[role], error,
-                                  subjects, argv[role], &values[role])
-            : selected_declared_route_bytes(node, selector[role],
-                                            &storage[role], error, subjects,
-                                            argv[role], &values[role]);
-    if (*error != SG_OK || grade != FACT_YES)
+    const shell_dep_doc_t *doc = effective_env_prefix(index, owner[role], role);
+    size_t length;
+    if (!doc || !shell_dep_doc_write_literal_prefix(doc, storage[role].data,
+                                                    sizeof(storage[role].data),
+                                                    &length))
       return FACT_UNKNOWN;
+    values[role] = (sg_effect_operand_bytes_t){storage[role].data, length};
   }
   return pipe_values_compatible(values[0], values[1], index);
 }
