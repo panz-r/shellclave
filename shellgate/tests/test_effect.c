@@ -6181,6 +6181,48 @@ static void test_pipe_declared_stream_keys(void) {
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   rule.second.pipe_receiver_descriptor = 2u;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.action = SG_EFFECT_REQUIRE_PIPE_KEY_COMPATIBILITY;
+  rule.first.pipe_producer_descriptor = 0u;
+  rule.second =
+      (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND_ENV_PREFIX,
+                           .owner_policy = consume,
+                           .environment_name = "IN_CODEC",
+                           .environment_name_length = sizeof "IN_CODEC" - 1u};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "launch_fixture -- render_fixture --layout=compact "
+        "| IN_CODEC=packed ingest_fixture --stdin",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "launch_fixture -- render_fixture --layout=compact "
+        "| IN_CODEC=tabled ingest_fixture --stdin",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "launch_fixture -- render_fixture --layout=compact "
+        "| IN_CODEC= ingest_fixture --stdin",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "IN_CODEC=packed; launch_fixture -- render_fixture --layout=compact "
+        "| ingest_fixture --stdin",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first =
+      (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND_ENV_PREFIX,
+                           .owner_policy = produce,
+                           .environment_name = "OUT_LAYOUT",
+                           .environment_name_length = sizeof "OUT_LAYOUT" - 1u};
+  rule.second = (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND_KEY,
+                                     .owner_policy = consume,
+                                     .operand_model = &consumer,
+                                     .pipe_receiver_descriptor = 3u};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "OUT_LAYOUT=compact render_fixture --stdout "
+        "| ingest_fixture --codec=packed 3<&0 <input",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "OUT_LAYOUT=verbose render_fixture --stdout "
+        "| ingest_fixture --codec=packed 3<&0 <input",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(wrapper);
   st_policy_free(consume);

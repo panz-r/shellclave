@@ -3146,7 +3146,8 @@ static bool valid_clause(const sg_effect_clause_t *c) {
            c->pipe_producer_descriptor <= 2u &&
            c->pipe_receiver_descriptor >= 3u &&
            c->pipe_receiver_descriptor <= SHELL_DEP_FD_MAX;
-  if (c->pipe_receiver_descriptor && !command_byte_key_kind(c->kind))
+  if (c->pipe_receiver_descriptor && !command_byte_key_kind(c->kind) &&
+      c->kind != SG_EFFECT_COMMAND_ENV_PREFIX)
     return false;
   unsigned output_lane = nonpipe_output_lane(c->kind);
   if (c->inherited_output_destinations &&
@@ -3894,11 +3895,15 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       (helper_attempt_path_kind(r->second.kind) ||
        (helper_workspace_tail_kind(r->second.kind) &&
         workspace_path_set_role(&r->second)));
-  if ((command_byte_key_kind(r->first.kind) &&
+  if (((command_byte_key_kind(r->first.kind) ||
+        r->first.kind == SG_EFFECT_COMMAND_ENV_PREFIX) &&
        r->first.pipe_receiver_descriptor) ||
-      (command_byte_key_kind(r->second.kind) &&
+      ((command_byte_key_kind(r->second.kind) ||
+        r->second.kind == SG_EFFECT_COMMAND_ENV_PREFIX) &&
        r->second.pipe_receiver_descriptor && !pipe_key_action(r->action)) ||
-      (r->invalidator && command_byte_key_kind(r->invalidator->kind) &&
+      (r->invalidator &&
+       (command_byte_key_kind(r->invalidator->kind) ||
+        r->invalidator->kind == SG_EFFECT_COMMAND_ENV_PREFIX) &&
        r->invalidator->pipe_receiver_descriptor))
     return false;
   bool directory_budget = scoped_path_total_rule(r);
@@ -4425,10 +4430,12 @@ static bool valid_rule(const sg_effect_rule_t *r) {
              route_binding_kind(r->first.kind))) &&
            unary_effect_rule(r);
   }
-  if (pipe_key_action(r->action))
-    return !r->join && !r->invalidator &&
-           command_byte_key_kind(r->first.kind) &&
-           command_byte_key_kind(r->second.kind) &&
+  if (pipe_key_action(r->action)) {
+    bool left_key = command_byte_key_kind(r->first.kind);
+    bool right_key = command_byte_key_kind(r->second.kind);
+    return !r->join && !r->invalidator && (left_key || right_key) &&
+           (left_key || r->first.kind == SG_EFFECT_COMMAND_ENV_PREFIX) &&
+           (right_key || r->second.kind == SG_EFFECT_COMMAND_ENV_PREFIX) &&
            !lexical_absolute_route_key(&r->first) &&
            !lexical_absolute_route_key(&r->second) &&
            r->first.pipe_producer_descriptor <= 2u &&
@@ -4437,6 +4444,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
             (r->second.pipe_receiver_descriptor >= 3u &&
              r->second.pipe_receiver_descriptor <= SHELL_DEP_FD_MAX)) &&
            valid_clause(&r->second);
+  }
   if (proved_command_key_budget_action(r->action))
     return command_byte_key_kind(r->first.kind) && unary_effect_rule(r) &&
            !r->invalidator;
@@ -16235,7 +16243,16 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
   uint8_t rows[2] = {0, 0}, cache_role[2] = {0, 0};
   sg_error_t error;
   if (keys) {
-    error = SG_OK;
+    const sg_effect_clause_t *prefix =
+        step->rule.first.kind == SG_EFFECT_COMMAND_ENV_PREFIX
+            ? &step->rule.first
+        : step->rule.second.kind == SG_EFFECT_COMMAND_ENV_PREFIX
+            ? &step->rule.second
+            : NULL;
+    error = prefix ? index_env_prefixes(graph, prefix->environment_name,
+                                        prefix->environment_name_length, index,
+                                        visits)
+                   : SG_OK;
   } else if (precedence) {
     error = prepare_pipe_profiles(step, graph, index, visits);
   } else {
@@ -22906,6 +22923,17 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
   sg_effect_operand_bytes_t values[2];
   const sg_effect_clause_t *selector[] = {&rule->first, &rule->second};
   for (unsigned role = 0; role < 2; ++role) {
+    if (selector[role]->kind == SG_EFFECT_COMMAND_ENV_PREFIX) {
+      size_t length;
+      const shell_dep_doc_t *doc = index->latest[0][owner[role]];
+      if (!doc ||
+          !shell_dep_doc_write_literal_prefix(
+              doc, storage[role].data, sizeof(storage[role].data), &length) ||
+          !length)
+        return FACT_UNKNOWN;
+      values[role] = (sg_effect_operand_bytes_t){storage[role].data, length};
+      continue;
+    }
     fact_truth_t grade = selected_declared_route_bytes(
         &subjects->graph->nodes[owner[role]], selector[role], &storage[role],
         error, subjects, argv[role], &values[role]);
