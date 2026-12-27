@@ -6476,6 +6476,54 @@ static void test_pipe_effective_option_keys(void) {
   st_policy_free(produce);
 }
 
+static void test_pipe_profile_work_applies_only_to_selected_edges(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *outside = command_policy("other_fixture");
+  st_policy_t *producer = command_policy("emit_fixture");
+  st_policy_t *consumer = command_policy("sink_fixture");
+  const sg_effect_rule_t rule = {
+      .action = SG_EFFECT_REQUIRE_PIPE_ENV_PRECEDENCE,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_ENV_PRECEDENCE,
+                .owner_policy = outside,
+                .environment_precedence = "A:B:C:D",
+                .environment_precedence_length = sizeof "A:B:C:D" - 1u},
+      .second = {.kind = SG_EFFECT_COMMAND_ENV_PRECEDENCE,
+                 .owner_policy = consumer,
+                 .environment_precedence = "D:C:B:A",
+                 .environment_precedence_length = sizeof "D:C:B:A" - 1u},
+  };
+  sg_effect_rule_t *rules = malloc(SG_EFFECT_MAX_RULES * sizeof *rules);
+  CHECK(rules);
+  for (size_t j = 0; j < SG_EFFECT_MAX_RULES; ++j) {
+    rules[j] = rule;
+    rules[j].id = j + 1u;
+  }
+  rules[SG_EFFECT_MAX_RULES - 1u].first.owner_policy = producer;
+  CHECK(sg_gate_set_effect_rules(gate, rules, SG_EFFECT_MAX_RULES) == SG_OK);
+  free(rules);
+  static const char pipeline[] = "emit_fixture | sink_fixture; ";
+  char source[18u * (sizeof pipeline - 1u) + 1u] = "";
+  for (size_t j = 0; j < 18u; ++j)
+    memcpy(source + j * (sizeof pipeline - 1u), pipeline, sizeof pipeline);
+  CHECK(shell_dep_graph_parse(source, strlen(source), "/project", NULL,
+                              &graph) == SHELL_DEP_OK);
+  /* A complete four-name census charged once for each irrelevant rule
+   * would overrun the effect budget on this otherwise admitted script. */
+  CHECK(graph.edge_count > 104u);
+  sg_effect_result_t effect;
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &effect) == SG_OK);
+  CHECK(effect.status == SG_EFFECT_UNKNOWN &&
+        effect.rule_id == SG_EFFECT_MAX_RULES &&
+        effect.verdict == SG_VERDICT_DENY);
+  sg_gate_free(gate);
+  st_policy_free(consumer);
+  st_policy_free(producer);
+  st_policy_free(outside);
+}
+
 static void test_pipe_environment_precedence(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -51637,6 +51685,7 @@ int main(void) {
   test_pipe_environment_precedence();
   test_pipe_declared_stream_keys();
   test_pipe_effective_option_keys();
+  test_pipe_profile_work_applies_only_to_selected_edges();
   test_pipe_declared_stream_key_source();
   test_child_environment_prefix();
   test_prior_command_key();

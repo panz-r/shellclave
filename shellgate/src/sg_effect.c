@@ -16700,6 +16700,59 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
                            command_subject_index_t *subjects,
                            sg_error_t *error);
 
+typedef struct {
+  sg_effect_operand_bytes_t expected[2];
+  uint8_t rows[2], cache_role[2];
+  uint8_t literal[2][SHELL_DEP_MAX_NODES];
+} pipe_property_projection_t;
+
+/* A rule with no selected edge needs no prefix census, literal memo, or
+ * active compatibility projection. Charge the census on first demand. */
+static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t
+    prepare_pipe_comparison(const sg_effect_step_t *step,
+                            const shell_dep_graph_t *graph,
+                            env_prefix_index_t *index, uint32_t *visits,
+                            pipe_property_projection_t *out, bool profiles,
+                            bool agreement) {
+  sg_error_t error;
+  out->rows[0] = out->rows[1] = 0;
+  if (profiles) {
+    error = prepare_pipe_profiles(step, graph, index, visits);
+  } else {
+    size_t first_length = step->env_name_length;
+    size_t second_length = step->env_profile_lengths[1];
+    const sg_effect_clause_t *selector[] = {&step->rule.first,
+                                            &step->rule.second};
+    sg_effect_operand_bytes_t names[2] = {
+        {selector[0]->environment_name, first_length},
+        {selector[1]->environment_name, second_length},
+    };
+    out->rows[1] = !equal_operand_bytes(names[0], names[1]);
+    error = index_env_profile(graph, names, 1u + out->rows[1], index, visits);
+    if (error == SG_OK && (index->pipe_orders[0] || index->pipe_orders[1])) {
+      index->pipe_orders[0] = index->pipe_orders[1] = 0;
+      index->agreement_ready = false;
+    }
+    if (!agreement && error == SG_OK) {
+      for (unsigned j = 0; j < 2; ++j)
+        out->expected[j] = (sg_effect_operand_bytes_t){
+            names[j].data + names[j].length + 1u,
+            selector[j]->environment_assignment_length - names[j].length - 1u,
+        };
+      out->cache_role[0] = 0;
+      out->cache_role[1] =
+          out->rows[1] ||
+          !equal_operand_bytes(out->expected[0], out->expected[1]);
+      memset(out->literal[0], EFFECT_SUBJECT_UNTESTED, graph->node_count);
+      if (out->cache_role[1])
+        memset(out->literal[1], EFFECT_SUBJECT_UNTESTED, graph->node_count);
+    }
+  }
+  if (error == SG_OK)
+    prepare_pipe_env_compatibility(index, step);
+  return error;
+}
+
 /* Positive pipe edges already encode the descriptor endpoints. Cache
  * each endpoint test by owner and role; redirects can create fan-out. */
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
@@ -16716,46 +16769,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
       step->rule.action == SG_EFFECT_DENY_IF_PIPE_ENV_LITERAL_MISMATCH ||
       step->rule.action == SG_EFFECT_DENY_IF_PIPE_ENV_INCOMPATIBLE ||
       step->rule.action == SG_EFFECT_DENY_IF_PIPE_KEYS_INCOMPATIBLE;
-  const char *name = step->rule.first.environment_name;
-  size_t name_length = precedence ? 0 : step->env_name_length;
-  sg_effect_operand_bytes_t literals[2] = {{"", 0}, {"", 0}};
-  uint8_t rows[2] = {0, 0}, cache_role[2] = {0, 0};
-  sg_error_t error;
-  if (keys || precedence) {
-    error = prepare_pipe_profiles(step, graph, index, visits);
-  } else {
-    size_t second_length = step->env_profile_lengths[1];
-    sg_effect_operand_bytes_t names[2] = {
-        {name, name_length},
-        {step->rule.second.environment_name, second_length},
-    };
-    rows[1] = !equal_operand_bytes(names[0], names[1]);
-    size_t count = 1u + rows[1];
-    if (!agreement) {
-      literals[0] = (sg_effect_operand_bytes_t){
-          name + name_length + 1u,
-          step->rule.first.environment_assignment_length - name_length - 1u};
-      literals[1] = (sg_effect_operand_bytes_t){
-          names[1].data + second_length + 1u,
-          step->rule.second.environment_assignment_length - second_length - 1u};
-      cache_role[1] = rows[1] || !equal_operand_bytes(literals[0], literals[1]);
-    }
-    error = index_env_profile(graph, names, count, index, visits);
-    if (error == SG_OK && (index->pipe_orders[0] || index->pipe_orders[1])) {
-      index->pipe_orders[0] = index->pipe_orders[1] = 0;
-      index->agreement_ready = false;
-    }
-  }
-  if (error != SG_OK)
-    return error;
-  prepare_pipe_env_compatibility(index, step);
-
-  uint8_t literal[2][SHELL_DEP_MAX_NODES];
-  if (!agreement) {
-    memset(literal[0], EFFECT_SUBJECT_UNTESTED, graph->node_count);
-    if (cache_role[1])
-      memset(literal[1], EFFECT_SUBJECT_UNTESTED, graph->node_count);
-  }
+  pipe_property_projection_t properties;
+  bool prepared = false;
+  sg_error_t error = SG_OK;
   const st_policy_t *policies[2] = {step->rule.first.owner_policy,
                                     step->rule.second.owner_policy};
   unsigned lane = step->rule.first.pipe_producer_descriptor == 2;
@@ -16783,8 +16799,15 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
         pipe_owner_scope(graph, owner, policies, subjects, &error);
     if (error != SG_OK)
       return error;
-    if (scope == FACT_NO)
+    if (scope == FACT_NO || (proof_only && scope != FACT_YES))
       continue;
+    if (!prepared) {
+      error = prepare_pipe_comparison(step, graph, index, visits, &properties,
+                                      keys || precedence, agreement);
+      if (error != SG_OK)
+        return error;
+      prepared = true;
+    }
     fact_truth_t proof = FACT_YES;
     if (keys) {
       proof =
@@ -16804,24 +16827,23 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
                        : index->latest[0][owner[0]];
         const shell_dep_doc_t *right =
             precedence ? effective_env_prefix(index, owner[1], 1)
-                       : index->latest[rows[1]][owner[1]];
+                       : index->latest[properties.rows[1]][owner[1]];
         memo = (uint8_t)(literal_prefix_compatible(left, right, index) + 1u);
         index->agreement[i] = memo;
       }
       proof = (fact_truth_t)(memo - 1u);
     } else {
       for (unsigned j = 0; j < 2; ++j) {
-        uint8_t *memo = &literal[cache_role[j]][owner[j]];
+        uint8_t *memo = &properties.literal[properties.cache_role[j]][owner[j]];
         if (*memo == EFFECT_SUBJECT_UNTESTED)
-          *memo = (uint8_t)literal_prefix_test(index->latest[rows[j]][owner[j]],
-                                               literals[j].data,
-                                               literals[j].length);
+          *memo = (uint8_t)literal_prefix_test(
+              index->latest[properties.rows[j]][owner[j]],
+              properties.expected[j].data, properties.expected[j].length);
         if (*memo < proof)
           proof = (fact_truth_t)*memo;
       }
     }
-    if (proof == FACT_YES ||
-        (proof_only && (scope != FACT_YES || proof != FACT_NO)))
+    if (proof == FACT_YES || (proof_only && proof != FACT_NO))
       continue;
     fact_truth_t violation =
         scope == FACT_YES && proof == FACT_NO ? FACT_YES : FACT_UNKNOWN;
