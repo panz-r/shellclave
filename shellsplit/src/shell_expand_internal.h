@@ -55,6 +55,7 @@ enum {
   SHELL_WORD_PATHNAME_MATCHES_WITH_LITERALS,
   SHELL_WORD_PATHNAME_CLASSIFIED_FALLBACKS,
   SHELL_WORD_PATHNAME_LITERAL_FIELDS,
+  SHELL_WORD_PATHNAME_ERASED,
 };
 
 typedef struct {
@@ -99,9 +100,13 @@ typedef struct {
 #ifdef __cplusplus
 static_assert(SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES < (1u << 5),
               "whole-word abstract kind fits its packed field");
+static_assert(SHELL_WORD_PATHNAME_ERASED < (1u << 3),
+              "pathname evidence fits its packed field");
 #else
 _Static_assert(SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES < (1u << 5),
                "whole-word abstract kind fits its packed field");
+_Static_assert(SHELL_WORD_PATHNAME_ERASED < (1u << 3),
+               "pathname evidence fits its packed field");
 #endif
 
 static inline unsigned shell_pathname_mask_count(uint16_t mask) {

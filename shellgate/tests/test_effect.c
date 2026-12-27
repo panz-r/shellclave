@@ -42411,6 +42411,7 @@ static void test_mixed_glob_expansion_evidence(void) {
                                           ~SHELL_FEAT_GLOBS) == SG_OK);
   st_policy_t *shape = command_policy("collect_fixture -- * *");
   add_command_pattern(shape, "collect_fixture -- *");
+  add_command_pattern(shape, "collect_fixture --");
   CHECK(sg_gate_add_policy_borrowed(gate, shape, SG_VERDICT_ALLOW) == SG_OK);
   static const char source[] = "collect_fixture -- ./{a,missing}*.fixture";
   sg_effect_operand_model_t model = {
@@ -42500,6 +42501,26 @@ static void test_mixed_glob_expansion_evidence(void) {
   fields.fields = "11:./a.fixture,0:,";
   CHECK(sg_gate_evaluate(gate, source, sizeof source - 1u, buffer, size,
                          &result) == SG_ERR_EXPAND);
+  fields.fields = NULL;
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED;
+  check_source_fields(gate, source, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  rule.first.source_require_pathname_erasure = true;
+  rule.first.source_require_occurrence = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, source, buffer, size, SG_EFFECT_UNKNOWN, rule.id);
+  check_source_fields(gate, "collect_fixture --", buffer, size, SG_EFFECT_MATCH,
+                      rule.id);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_ERASED;
+  check_source_fields(gate, source, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  fields.fields = "0:,";
+  CHECK(sg_gate_evaluate(gate, source, sizeof source - 1u, buffer, size,
+                         &result) == SG_ERR_EXPAND);
+  fields.fields = NULL;
+  fields.pathname_match_mask = 1u;
+  CHECK(sg_gate_evaluate(gate, source, sizeof source - 1u, buffer, size,
+                         &result) == SG_ERR_EXPAND);
+  rule.first.source_require_pathname_evidence = false;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(shape);
@@ -43324,6 +43345,14 @@ static void test_helper_glob_fallback_respects_both_option_windows(void) {
   model.literal_fallback = (sg_effect_operand_bytes_t){0};
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_source_fields(gate, source, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  rule.first.source_require_pathname_erasure = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, source, buffer, size, SG_EFFECT_UNKNOWN, rule.id);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_ERASED;
+  check_source_fields(gate, source, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  rule.first.source_require_pathname_erasure = false;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED;
   fields.fields = "11:./a.fixture,";
   check_source_fields(gate, source, buffer, size, SG_EFFECT_UNKNOWN, rule.id);
   fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;

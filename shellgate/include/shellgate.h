@@ -2200,6 +2200,11 @@ typedef struct {
    * An exact erased
    * contribution is still admissible, distinct from a missing occurrence. */
   bool source_require_pathname_evidence;
+  /* Additionally require that a zero-width contribution be certified as
+   * pathname erasure. Otherwise a generic empty expansion is unknown.
+   * Only valid with source_require_pathname_evidence; does not by itself
+   * require that the selected source occurrence exists or that it matched. */
+  bool source_require_pathname_erasure;
   /* Helper source-word guards only: the admitted helper shape declares
    * a positional data suffix at helper_path_argument. No inner delimiter
    * or option scanning is implied. A suffix may start at exact argv end. */

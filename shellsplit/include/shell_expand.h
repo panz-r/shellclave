@@ -83,8 +83,8 @@ typedef enum {
    * MIXED certifies that all fields are nonempty NUL-free, that at least
    * one matched a pathname and at least one retained an unmatched pattern,
    * for every reaching state of this same occurrence. It does not identify
-   * which field is which. For zero fields or incomplete provenance, use
-   * ordinary RESOLVED or UNRESOLVED. This never establishes file identity,
+   * which field is which. For incomplete provenance use ordinary RESOLVED
+   * or UNRESOLVED. This never establishes file identity,
    * containment, or safety of the matched paths. */
   SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES = 2,
   SHELL_EXPAND_RESOLVED_PATHNAME_UNMATCHED = 3,
@@ -111,6 +111,12 @@ typedef enum {
    * states as the other pathname certificates. An empty field may be
    * literal; leave both masks and the count zero. */
   SHELL_EXPAND_RESOLVED_PATHNAME_LITERAL_FIELDS = 8,
+  /* The entire selected argument word contributed no fields because
+   * pathname expansion discarded its unmatched patterns under the effective
+   * options at every reaching state. This is not a generic zero-field
+   * contribution (such as empty parameter splitting) or expansion failure.
+   * Supply an empty span and leave all counts and masks zero. */
+  SHELL_EXPAND_RESOLVED_PATHNAME_ERASED = 9,
   SHELL_EXPAND_FAILED = -1,
 } shell_expand_status_t;
 

@@ -281,7 +281,9 @@ shell_expand_resolve(const shell_dep_expand_request_t *request, void *context) {
   }
   bool classified =
       status == SHELL_EXPAND_RESOLVED_PATHNAME_FALLBACKS_WITH_LITERALS;
-  if (classified || status == SHELL_EXPAND_RESOLVED_PATHNAME_LITERAL_FIELDS ||
+  bool erased = status == SHELL_EXPAND_RESOLVED_PATHNAME_ERASED;
+  if (classified || erased ||
+      status == SHELL_EXPAND_RESOLVED_PATHNAME_LITERAL_FIELDS ||
       status == SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES ||
       status == SHELL_EXPAND_RESOLVED_PATHNAME_UNMATCHED ||
       status == SHELL_EXPAND_RESOLVED_PATHNAME_MIXED ||
@@ -296,6 +298,9 @@ shell_expand_resolve(const shell_dep_expand_request_t *request, void *context) {
          !expand_pathname_named_fragment(request->word, request->word_length)))
       goto rejected;
     switch (status) {
+    case SHELL_EXPAND_RESOLVED_PATHNAME_ERASED:
+      entry->value.pathname_evidence = SHELL_WORD_PATHNAME_ERASED;
+      break;
     case SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES:
       entry->value.pathname_evidence = SHELL_WORD_PATHNAME_MATCHED;
       break;
@@ -337,12 +342,14 @@ shell_expand_resolve(const shell_dep_expand_request_t *request, void *context) {
                                  entry->value.pathname_evidence,
                              cache->measure_display))
     goto rejected;
-  if (entry->value.pathname_evidence &&
-      (!entry->value.count ||
-       (status == SHELL_EXPAND_RESOLVED_PATHNAME_UNMATCHED &&
-        entry->value.count != 1) ||
-       (shell_word_has_mixed_pathname_matches(entry->value.pathname_evidence) &&
-        entry->value.count < 2)))
+  if (erased ? entry->value.count != 0
+             : entry->value.pathname_evidence &&
+                   (!entry->value.count ||
+                    (status == SHELL_EXPAND_RESOLVED_PATHNAME_UNMATCHED &&
+                     entry->value.count != 1) ||
+                    (shell_word_has_mixed_pathname_matches(
+                         entry->value.pathname_evidence) &&
+                     entry->value.count < 2)))
     goto rejected;
   if (classified) {
     if (entry->value.count < 2 || entry->value.count > 16 ||
