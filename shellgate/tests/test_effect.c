@@ -46424,6 +46424,9 @@ static void test_fixed_toolchain_path_list_with_cwd_alternatives(void) {
   rule.first.environment_precedence_length =
       sizeof "TOOL_PATH:TOOL_PATH=13:/project/tool," - 1u;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.path_list_includes_executable_directory = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.path_list_includes_executable_directory = false;
   rule.first.path_list_binds_executable = true;
   rule.first.path_tail_common_root = true;
   rule.first.environment_precedence = profile;
@@ -46445,6 +46448,29 @@ static void test_fixed_toolchain_path_list_with_cwd_alternatives(void) {
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check_with_limits(gate, "TOOL_OVERRIDE=tool/bin worker", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  sg_effect_rule_t exact_directory = rule;
+  exact_directory.id++;
+  exact_directory.first.path_list_includes_executable_directory = true;
+  CHECK(sg_gate_set_effect_rules(gate, &exact_directory, 1) == SG_OK);
+  check_with_limits(gate,
+                    "TOOL_OVERRIDE=tool/lib:tool/bin /project/tool/bin/worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "TOOL_OVERRIDE=tool/lib /project/tool/bin/worker",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    exact_directory.id);
+  check_with_limits(gate, "TOOL_OVERRIDE=tool/bin/sub /project/tool/bin/worker",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    exact_directory.id);
+  check_with_limits(
+      gate, "cd \"$unknown\"; TOOL_OVERRIDE=bin /project/tool/bin/worker",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, exact_directory.id);
+  check_with_limits(gate,
+                    "if probe; then cd ./tool || exit 1; "
+                    "else cd ./vendor || exit 1; fi; "
+                    "TOOL_OVERRIDE=bin ./bin/worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
   check_with_limits(gate,
                     "if probe; then cd ./tool || exit 1; "
                     "else cd ./vendor || exit 1; fi; "

@@ -2308,6 +2308,11 @@ typedef struct {
    * descendant of the same approved root as the whole list on that lane.
    * This neither performs command lookup nor binds executable identity. */
   bool path_list_binds_executable;
+  /* Also require a list entry to equal the explicit executable request's
+   * lexical parent directory on that same launch lane. Requires
+   * path_list_binds_executable. This does not resolve a bare command name
+   * or assert that the search would find or execute that file. */
+  bool path_list_includes_executable_directory;
   /* On ENV_PATH_LIST_IN_TREES instead of path_tail_common_root:
    * classify each requested directory by its first containing approved
    * tree. Require the resulting indices to be nondecreasing. Overlapping
