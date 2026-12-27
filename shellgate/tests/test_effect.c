@@ -19876,6 +19876,7 @@ static void test_helper_scoped_original_setup_attributes(void) {
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *owner = command_policy("relay_fixture * *");
+  add_command_pattern(owner, "relay_fixture --directory * -- *");
   st_policy_t *helper = command_policy("publish_fixture");
   st_policy_t *inspect = command_policy("inspect_fixture");
   CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
@@ -19950,6 +19951,48 @@ static void test_helper_scoped_original_setup_attributes(void) {
   check_with_limits(gate, "umask 000; relay_fixture -- inspect_fixture >log",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "umask 077; relay_fixture -- publish_fixture >log",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  const sg_effect_operand_model_t directory_model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("relay_fixture"),
+      .argument = 1u,
+      .helper_window_marker = OPERAND_TEXT("--"),
+      .window_value_options = OPERAND_TEXT("11:--directory,"),
+  };
+  rule.second =
+      (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE,
+                           .owner_policy = owner,
+                           .peer_policy = helper,
+                           .operand_model = &directory_model,
+                           .helper_directory_argument = 2,
+                           .helper_directory_relative_to_wrapper = true,
+                           .path = "/project/jobs",
+                           .path_length = sizeof "/project/jobs" - 1u};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "umask 000; relay_fixture --directory jobs/a -- "
+                    "publish_fixture >log >other",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate, "umask 000; relay_fixture --directory away -- publish_fixture >log",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "umask 000; relay_fixture --directory jobs/a -- "
+                    "publish_fixture >jobs/a/log",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first = (sg_effect_clause_t){
+      .kind = SG_EFFECT_FILE_SETUP_NOFILE_SOFT_LIMIT,
+      .owner_policy = owner,
+      .maximum_open_descriptors = 24,
+      .setup_path_open_modes = 1u << SHELL_DEP_PATH_OPEN_READ};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "ulimit -S -n 32 && relay_fixture --directory jobs/a -- "
+                    "publish_fixture <in",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "ulimit -S -n 32 && relay_fixture --directory jobs/a -- "
+                    "publish_fixture >in",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   rule.join = 0;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);

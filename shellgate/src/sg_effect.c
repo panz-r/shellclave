@@ -3512,7 +3512,8 @@ static SHELL_NONNULL(1) bool helper_launch_umask_scope_rule(
 static SHELL_NONNULL(1) bool helper_open_scope_rule(
     const sg_effect_rule_t *rule) {
   return setup_attribute_kind(rule->first.kind) &&
-         rule->second.kind == SG_EFFECT_COMMAND_ARGV_TAIL;
+         (rule->second.kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
+          rule->second.kind == SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE);
 }
 
 static SHELL_NONNULL(1) bool valid_helper_launch_scope(
@@ -3657,7 +3658,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   bool helper_directory_scope =
       r->second.kind == SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE &&
       (helper_environment_scope_rule(r) || helper_launch_limit_scope_rule(r) ||
-       helper_launch_umask_scope_rule(r));
+       helper_launch_umask_scope_rule(r) || helper_open_scope_rule(r));
   directory_reader |= helper_directory_scope;
   if ((r->first.helper_directory_argument && !directory_writer &&
        ((r->action != SG_EFFECT_REQUIRE && r->action != SG_EFFECT_DENY_IF) ||
@@ -12558,7 +12559,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) fact_truth_t
       !node->cmd.token_count)
     return FACT_NO;
   operand_storage_t storage;
-  fact_truth_t helper = memoized_declared_helper_scope(
+  fact_truth_t helper = memoized_helper_launch_subject(
       memo, &rule->second, node, owner, &storage, error, subjects);
   return subject < helper ? subject : helper;
 }
