@@ -47108,6 +47108,35 @@ static void test_explicit_executable_request_under_effective_root_list(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "cd /workspace; TOOL_ROOTS=./else ./bin/tool",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60195);
+  rule.first.workspace_root_requires_command_assignment = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "TOOL_ROOTS=./release ./release/bin/tool", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "export TOOL_ROOTS=./release && ./release/bin/tool",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "cd /workspace; TOOL_ROOTS=./bin ./bin/tool", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export TOOL_ROOTS=./bin && (cd /workspace; ./bin/tool)",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.workspace_root_precedence = true;
+  rule.first.environment_precedence = "TOOL_ROOTS:BACKUP";
+  rule.first.environment_precedence_length = sizeof("TOOL_ROOTS:BACKUP") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "BACKUP=./release ./release/bin/tool", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "export TOOL_ROOTS=./release && "
+                    "BACKUP=./release ./release/bin/tool",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "export TOOL_ROOTS=./bad && "
+                    "TOOL_ROOTS=./release ./release/bin/tool",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.workspace_root_requires_command_assignment = false;
+  rule.first.workspace_root_precedence = false;
+  rule.first.environment_name = "TOOL_ROOTS";
+  rule.first.environment_name_length = sizeof("TOOL_ROOTS") - 1u;
   rule.action = SG_EFFECT_DENY_IF;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate, "TOOL_ROOTS=$unknown ./release/bin/tool", &limits,
@@ -47703,6 +47732,7 @@ static void test_helper_executable_under_effective_toolchain(void) {
   add_command_pattern(owner, "wrap_cli --tag * -- * *");
   st_policy_t *commands = command_policy("wrap_cli -- * *");
   add_command_pattern(commands, "wrap_cli --tag * -- * *");
+  add_command_pattern(commands, "export *");
   add_command_pattern(commands, "cd *");
   add_command_pattern(commands, "exit 1");
   st_policy_t *helper = command_policy("/native/cc task");
@@ -47754,6 +47784,17 @@ static void test_helper_executable_under_effective_toolchain(void) {
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check_with_limits(gate, "TOOLS=/project/native wrap_cli -- native/cc task",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.workspace_root_requires_command_assignment = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "TOOLS=/classic:/native wrap_cli -- /native/cc task",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export TOOLS=/classic:/native && "
+                    "wrap_cli -- /native/cc task",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "TOOLS=$unknown wrap_cli -- /native/cc task", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.workspace_root_requires_command_assignment = false;
   rule.first.executable_environment_root_position = 2;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate, "TOOLS=/classic:/native wrap_cli -- /native/cc task",

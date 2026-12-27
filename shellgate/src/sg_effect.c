@@ -3567,7 +3567,9 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
       !fixed_env_path_list_kind(c->kind))
     return false;
   if (c->workspace_root_requires_command_assignment &&
-      (!workspace_path_set_kind(c->kind) ||
+      ((!workspace_path_set_kind(c->kind) &&
+        !executable_environment_roots_kind(c->kind) &&
+        !helper_workspace_executable_kind(c->kind)) ||
        c->kind == SG_EFFECT_COMMAND_FILE_TAIL_OUTSIDE_ENV_PATH_LIST ||
        c->kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_OUTSIDE_ENV_PATH_LIST))
     return false;
@@ -16702,9 +16704,12 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
   fact_truth_t absence =
       protected_workspace_path_kind(clause->kind) ? FACT_UNKNOWN : FACT_NO;
   if (clause->workspace_root_precedence)
-    return effective_env_winners_test(ctx, index, owner, visits, error, test,
-                                      paths, true, absence, NULL);
+    return effective_env_winners_with_origin(
+        ctx, index, owner, visits, error, test, paths, true, absence, NULL,
+        clause->workspace_root_requires_command_assignment);
   const shell_dep_doc_t *local = index->latest[0][owner];
+  if (!local && clause->workspace_root_requires_command_assignment)
+    return FACT_NO;
   if (!local && ctx->flow) {
     *error = prepare_env_row(ctx, index, 0, visits);
     if (*error != SG_OK)
@@ -16929,10 +16934,10 @@ static SHELL_NONNULL(1, 2, 3, 8, 9, 10) fact_truth_t workspace_winners_test(
       test.other = &other;
     }
   }
-  return effective_env_winners_test(
+  return effective_env_winners_with_origin(
       ctx, index, owner, visits, error, test_workspace_winner, &test, true,
       protected_workspace_path_kind(clause->kind) ? FACT_UNKNOWN : FACT_NO,
-      NULL);
+      NULL, clause->workspace_root_requires_command_assignment);
 }
 
 /* Keep complete root alternatives separate. One root list may reject
@@ -17837,8 +17842,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
       continue;
     }
     fact_truth_t subject = FACT_UNKNOWN;
-    bool need_row = !presence_only && (need_absence || effective) && flow &&
-                    !inherited && (report || !index->latest[0][i]);
+    bool missing_local_root = c->workspace_root_requires_command_assignment &&
+                              !c->workspace_root_precedence &&
+                              !index->latest[0][i];
+    bool need_row = !missing_local_root && !presence_only &&
+                    (need_absence || effective) && flow && !inherited &&
+                    (report || !index->latest[0][i]);
     document_key_view_t path = {.length = FILE_KEY_UNKNOWN};
     document_key_view_t second_path;
     const document_key_view_t *other_path = NULL;
@@ -17955,7 +17964,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
       inherited = index->active_inherited[0];
     }
     fact_truth_t predicate;
-    if (path_disproved) {
+    if (path_disproved || missing_local_root) {
       predicate = FACT_NO;
     } else if (descriptor_cover) {
       predicate = descriptor_workspace_cover(
