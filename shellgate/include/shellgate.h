@@ -1727,10 +1727,13 @@ typedef enum {
   SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_WORKSPACE,
   /* Direct positional traversal contract. An exact admitted argv names the
    * root at operand_model->argument and targets in the following nonempty
-   * suffix, excluding any declared path_footer_fields. The root must be
-   * inside an effective workspace tree; each target must be lexically below
-   * the root. Resolve their relative requests in the invocation's own CWD.
-   * May also select paths for a file relation or an attempt budget. */
+   * suffix, excluding any declared path_footer_fields. A path_window_marker
+   * may instead locate the suffix independently, after the root. Optional
+   * traversal_root_prefix/traversal_target_prefix strip authored prefixes. The
+   * root must be inside an effective workspace tree; each target must be
+   * lexically below the root. Resolve their relative requests in the
+   * invocation's own CWD. May also select paths for a file relation or an
+   * attempt budget. */
   SG_EFFECT_COMMAND_TARGET_TAIL_BELOW_WORKSPACE,
 } sg_effect_kind_t;
 
@@ -1797,6 +1800,7 @@ typedef struct {
     /* Optional prefix on COMMAND_HELPER_KEY's selected helper field. */
     sg_effect_operand_bytes_t helper_key_prefix;
     sg_effect_operand_bytes_t helper_path_prefix;
+    sg_effect_operand_bytes_t traversal_root_prefix;
     sg_effect_operand_bytes_t helper_value_prefix;
     sg_effect_operand_bytes_t helper_accepting_marker;
     /* Optional exact parser word spelling for WORD_FIELDS, without
@@ -1855,6 +1859,7 @@ typedef struct {
     /* Optional distinct prefix for helper_second_path_argument in a paired
      * path clause. If absent, both fields use helper_path_prefix. */
     sg_effect_operand_bytes_t helper_second_path_prefix;
+    sg_effect_operand_bytes_t traversal_target_prefix;
     sg_effect_operand_bytes_t helper_rejecting_marker;
     /* COMMAND_HELPER_KEY only: require and remove this exact suffix
      * after the helper key's prefix. The remaining key must be nonempty. */

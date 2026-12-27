@@ -29779,6 +29779,41 @@ static void test_direct_traversal_root_in_workspace(void) {
       "WORK_ROOTS=./jobs prune_fixture jobs/stage jobs/other/b note "
       "&& inspect_fixture <jobs/other/b",
       &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  add_command_pattern(owner, "prune_fixture * * * * note");
+  sg_effect_operand_model_t marked = model;
+  marked.path_window_marker = (sg_effect_operand_bytes_t)OPERAND_TEXT("--");
+  marked.window_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("6:--note,");
+  marked.traversal_root_prefix =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("--root=");
+  marked.traversal_target_prefix =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("--target=");
+  rule.first = rule.second;
+  rule.first.operand_model = &marked;
+  rule.second = (sg_effect_clause_t){0};
+  rule.join = 0;
+  rule.action = SG_EFFECT_REQUIRE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "WORK_ROOTS=./jobs prune_fixture --root=jobs/stage -- "
+                    "--target=jobs/stage/a note",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "WORK_ROOTS=./jobs prune_fixture --root=jobs/stage -- "
+                    "--target=jobs/other/b note",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "WORK_ROOTS=./jobs prune_fixture --root=jobs/stage --note "
+                    "-- --target=jobs/stage/a note",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "WORK_ROOTS=./jobs prune_fixture -- --root=jobs/stage "
+                    "--target=jobs/stage/a note",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate,
+      "WORK_ROOTS=./jobs prune_fixture --root=jobs/stage -- jobs/stage/a note",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(inspect);
   st_policy_free(owner);

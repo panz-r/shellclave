@@ -2308,6 +2308,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
   }
   if (model->helper_second_path_prefix.length &&
       !helper_path_pair_kind(c->kind) &&
+      c->kind != SG_EFFECT_COMMAND_TARGET_TAIL_BELOW_WORKSPACE &&
       c->kind != SG_EFFECT_COMMAND_HELPER_KEY &&
       !helper_last_setting_kind(c->kind))
     return false;
@@ -2813,12 +2814,16 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
            valid_operand_bytes(value);
   }
   if (c->kind == SG_EFFECT_COMMAND_TARGET_TAIL_BELOW_WORKSPACE) {
-    if (!plain_file_model(model) || !model->argument ||
-        model->argument >= SHELL_DEP_MAX_TOKENS - 1u ||
-        model->path_window_marker.length ||
-        model->helper_window_marker.length || c->peer_policy)
+    if (!model->argument || model->argument >= SHELL_DEP_MAX_TOKENS - 1u ||
+        !valid_operand_bytes(model->traversal_root_prefix) || c->peer_policy ||
+        c->path_tail_allow_empty)
       return false;
-    return valid_environment_selector(c);
+    sg_effect_operand_model_t options = *model;
+    options.traversal_root_prefix = (sg_effect_operand_bytes_t){0};
+    return valid_environment_selector(c) &&
+           (model->path_window_marker.length
+                ? valid_tail_marker_option(&options, model->path_window_marker)
+                : plain_file_model(&options));
   }
   if (env_workspace_operand_kind(c->kind) || env_workspace_tail_kind(c->kind))
     return valid_environment_selector(c) &&
@@ -11948,7 +11953,9 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) fact_truth_t declared_root_at_launch(
       .directory = directory,
   };
   if (clause->kind == SG_EFFECT_COMMAND_TARGET_TAIL_BELOW_WORKSPACE) {
-    if (!spelling.length || spelling.length > SG_EFFECT_MAX_PATH) {
+    spelling = helper_path_operand(
+        spelling, clause->operand_model->traversal_root_prefix);
+    if (!spelling.data || spelling.length > SG_EFFECT_MAX_PATH) {
       *root = (sg_effect_operand_bytes_t){0};
       return FACT_UNKNOWN;
     }
@@ -19902,10 +19909,21 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
     if (!framed_operand_view((const char *)argv, cursor.used, model->argument,
                              &declaration, NULL))
       return FACT_UNKNOWN;
-    index = model->argument + 1u;
-    if (!framed_operand_view((const char *)argv, cursor.used, index, &field,
-                             NULL))
-      return FACT_UNKNOWN;
+    if (model->path_window_marker.length) {
+      /* Locate the delimiter using the full declared option window, not
+       * starting after the root: an earlier option may consume it. */
+      sg_effect_operand_model_t layout = *model;
+      layout.argument = 1u;
+      if (option_window_tail(&layout, argv, &cursor, &field,
+                             model->path_window_marker, &index) != FACT_YES ||
+          index <= model->argument + 1u)
+        return FACT_UNKNOWN;
+    } else {
+      index = model->argument + 1u;
+      if (!framed_operand_view((const char *)argv, cursor.used, index, &field,
+                               NULL))
+        return FACT_UNKNOWN;
+    }
     root = (sg_effect_operand_bytes_t){(const char *)declaration.payload,
                                        declaration.payload_length};
   } else if (model->path_window_marker.length) {
@@ -19932,6 +19950,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
     return FACT_UNKNOWN;
   path_tail_init(tail, &field, length);
   tail->declared_root = root;
+  if (selector->kind == SG_EFFECT_COMMAND_TARGET_TAIL_BELOW_WORKSPACE)
+    tail->prefix = model->traversal_target_prefix;
   tail->remaining = fields;
   return FACT_YES;
 }
