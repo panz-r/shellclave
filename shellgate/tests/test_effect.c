@@ -29689,6 +29689,8 @@ static void test_background_helpers_use_their_own_declared_directories(void) {
   add_command_pattern(wrapper, "submit --root * -- * * *");
   add_command_pattern(write, "save_fixture --files");
   add_command_pattern(write, "save_fixture --label --files");
+  add_command_pattern(wrapper, "submit --root * -- * * * *");
+  add_command_pattern(write, "save_fixture --files * *");
   CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
   CHECK(sg_gate_add_policy_borrowed(gate, inspect, SG_VERDICT_ALLOW) == SG_OK);
   const sg_effect_operand_model_t model = {
@@ -29837,6 +29839,16 @@ static void test_background_helpers_use_their_own_declared_directories(void) {
                     "submit --root jobs/a -- save_fixture --files out & "
                     "inspect_fixture <jobs/a/out &",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "cd /project/jobs || cd /project || exit 1; "
+                    "submit --root . -- save_fixture --files jobs/item item & "
+                    "inspect_fixture </project/jobs/item &",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "cd /project/jobs || cd /project || exit 1; "
+                    "submit --root . -- save_fixture --files jobs/item other & "
+                    "inspect_fixture </project/jobs/item &",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(wrapper);
   st_policy_free(write);
