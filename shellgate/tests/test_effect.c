@@ -48349,6 +48349,20 @@ static void test_pathname_matches_with_literal_siblings(void) {
   check_source_fields(gate, source, buffer, bytes, SG_EFFECT_MATCH, rule.id);
   fields.pathname_evidence =
       SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES_WITH_LITERALS;
+  sg_effect_rule_t strict = rule;
+  strict.first.source_require_pathname_matches = true;
+  sg_effect_rule_t modes[] = {rule, strict};
+  modes[0].outcome = SG_VERDICT_DENY_ESCALATE;
+  modes[1].id++;
+  CHECK(sg_gate_set_effect_rules(gate, modes, 2) == SG_OK);
+  check_source_fields(gate, source, buffer, bytes, SG_EFFECT_MATCH,
+                      modes[1].id);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+  check_source_fields(gate, source, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  fields.pathname_evidence =
+      SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES_WITH_LITERALS;
+  strict.first.source_require_pathname_evidence = false;
+  CHECK(sg_gate_set_effect_rules(gate, &strict, 1) == SG_ERR_INVALID);
   rule.first.kind = SG_EFFECT_COMMAND_SOURCE_TAIL_FIELDS;
   rule.first.source_require_pathname_evidence = false;
   rule.first.count_only_pathname_matches = true;
@@ -49207,6 +49221,23 @@ static void test_helper_glob_fallback_respects_both_option_windows(void) {
                       buffer, size, SG_EFFECT_NO_MATCH, 0);
   rule.action = SG_EFFECT_REQUIRE;
   rule.first.source_require_pathname_evidence = false;
+  sg_effect_rule_t matches_only = rule;
+  matches_only.first.source_require_pathname_evidence = true;
+  matches_only.first.source_require_pathname_matches = true;
+  CHECK(sg_gate_set_effect_rules(gate, &matches_only, 1) == SG_OK);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_LITERAL_FIELDS;
+  check_source_fields(gate, source, buffer, size, SG_EFFECT_MATCH, rule.id);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED;
+  check_source_fields(gate, source, buffer, size, SG_EFFECT_UNKNOWN, rule.id);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+  check_source_fields(gate, source, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  matches_only.first.source_require_pathname_erasure = true;
+  CHECK(sg_gate_set_effect_rules(gate, &matches_only, 1) == SG_OK);
+  fields.fields = NULL;
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED;
+  check_source_fields(gate, source, buffer, size, SG_EFFECT_UNKNOWN, rule.id);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_ERASED;
+  check_source_fields(gate, source, buffer, size, SG_EFFECT_NO_MATCH, 0);
   model.literal_fallback =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("11:./*.fixture,");
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);

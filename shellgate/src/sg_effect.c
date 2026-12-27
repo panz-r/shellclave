@@ -3129,7 +3129,8 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
         c->kind != SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE &&
         !helper_file_root_union(c->kind))))
     return false;
-  if (c->source_require_pathname_erasure &&
+  if ((c->source_require_pathname_erasure ||
+       c->source_require_pathname_matches) &&
       !c->source_require_pathname_evidence)
     return false;
   if (c->source_require_pathname_evidence &&
@@ -10831,11 +10832,12 @@ static SHELL_NONNULL(1, 4, 6) fact_truth_t
                    value->pathname_evidence == SHELL_WORD_PATHNAME_ERASED
                ? FACT_YES
                : FACT_UNKNOWN;
-  if (value &&
-      (value->pathname_evidence == SHELL_WORD_PATHNAME_MATCHED ||
-       value->pathname_evidence == SHELL_WORD_PATHNAME_MATCHES_WITH_LITERALS ||
-       value->pathname_evidence == SHELL_WORD_PATHNAME_LITERAL_FIELDS))
+  if (value && value->pathname_evidence == SHELL_WORD_PATHNAME_MATCHED)
     return FACT_YES;
+  if (value &&
+      (value->pathname_evidence == SHELL_WORD_PATHNAME_MATCHES_WITH_LITERALS ||
+       value->pathname_evidence == SHELL_WORD_PATHNAME_LITERAL_FIELDS))
+    return clause->source_require_pathname_matches ? FACT_NO : FACT_YES;
   if (admitted_source_excludes_pathname(value))
     return clause->source_require_pathname_evidence ? FACT_NO : FACT_YES;
   if (clause->source_require_pathname_evidence)
@@ -14050,6 +14052,8 @@ static SHELL_NONNULL(1,
            a->helper_glob_footer_fields == b->helper_glob_footer_fields &&
            a->source_require_pathname_evidence ==
                b->source_require_pathname_evidence &&
+           a->source_require_pathname_matches ==
+               b->source_require_pathname_matches &&
            a->source_require_pathname_erasure ==
                b->source_require_pathname_erasure &&
            a->helper_require_source_occurrence ==
@@ -14122,6 +14126,8 @@ static SHELL_NONNULL(1,
            a->source_require_occurrence == b->source_require_occurrence &&
            a->source_require_pathname_evidence ==
                b->source_require_pathname_evidence &&
+           a->source_require_pathname_matches ==
+               b->source_require_pathname_matches &&
            a->source_require_pathname_erasure ==
                b->source_require_pathname_erasure &&
            a->source_footer_fields == b->source_footer_fields;

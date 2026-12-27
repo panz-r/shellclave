@@ -2453,6 +2453,11 @@ typedef struct {
    * An exact erased
    * contribution is still admissible, distinct from a missing occurrence. */
   bool source_require_pathname_evidence;
+  /* In addition, every field of a selected nonempty source occurrence
+   * must be certified as a pathname match, with no literal siblings.
+   * Unclassified fields are unknown. The occurrence and erasure flags
+   * still independently decide whether empty contributions qualify. */
+  bool source_require_pathname_matches;
   /* Additionally require that a zero-width contribution be certified as
    * pathname erasure. Otherwise a generic empty expansion is unknown.
    * Only valid with source_require_pathname_evidence; does not by itself
