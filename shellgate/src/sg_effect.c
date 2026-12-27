@@ -2651,6 +2651,16 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
   if (c->kind == SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PROTECTED_PARAMETER &&
       !model->helper_data_marker.length)
     return false;
+  if (c->setting_value_origin &&
+      (c->setting_value_origin > SG_EFFECT_SETTING_ORIGIN_NAMED_PROFILE ||
+       (c->kind != SG_EFFECT_COMMAND_LAST_OPTION_IN_SET &&
+        c->kind != SG_EFFECT_COMMAND_LAST_SHORT_OPTION_IN_SET &&
+        c->kind != SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE &&
+        c->kind != SG_EFFECT_COMMAND_HELPER_LAST_OPTION_IN_SET &&
+        c->kind != SG_EFFECT_COMMAND_HELPER_LAST_OPTION_DECIMAL_RANGE) ||
+       (c->setting_value_origin == SG_EFFECT_SETTING_ORIGIN_NAMED_PROFILE &&
+        !model->setting_named_profile_values.length)))
+    return false;
   if (declared_setting_kind(c->kind) && !valid_setting_stop(c))
     return false;
   if (model->setting_empty_is_value && !setting_set_kind(c->kind) &&
@@ -3518,7 +3528,7 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
   if (c->operand_model)
     return operand_kind(c->kind) &&
            valid_operand_clause(c, c->operand_model, option_key);
-  if (operand_kind(c->kind))
+  if (operand_kind(c->kind) || c->setting_value_origin)
     return false;
   if (pipe_kind(c->kind))
     return !c->path && !c->path_length;
@@ -5301,7 +5311,8 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
        !pipe_key_action(r->action)))
     return false;
   if (layered_setting_rule(r))
-    return (declared_setting_kind(r->first.kind) ||
+    return !r->first.setting_value_origin &&
+           (declared_setting_kind(r->first.kind) ||
             helper_last_setting_kind(r->first.kind)) &&
            r->first.kind != SG_EFFECT_COMMAND_MARKER_ABSENT &&
            (r->first.kind == SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE ||
@@ -6099,6 +6110,7 @@ static SHELL_NONNULL(1,
          a->operand_model == b->operand_model &&
          a->helper_setting_require_literal_boundary ==
              b->helper_setting_require_literal_boundary &&
+         a->setting_value_origin == b->setting_value_origin &&
          a->pipe_key_require_source_literal ==
              b->pipe_key_require_source_literal &&
          a->pipe_producer_descriptor == b->pipe_producer_descriptor &&
@@ -12013,7 +12025,15 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
             (!selection.value && selection.last == SETTING_ABSENT)))) {
         if (!selection.opaque_value.data)
           return SETTING_UNPROVED;
+        if (clause->setting_value_origin == SG_EFFECT_SETTING_ORIGIN_EXPLICIT)
+          return SETTING_MISMATCH;
         value = selection.opaque_value;
+      } else if (clause->setting_value_origin &&
+                 selection.last != SETTING_UNPROVED &&
+                 (clause->setting_value_origin ==
+                      SG_EFFECT_SETTING_ORIGIN_NAMED_PROFILE ||
+                  (!value.data && selection.last == SETTING_ABSENT))) {
+        return SETTING_MISMATCH;
       }
       if (!value.data)
         return selection.last;
@@ -12509,6 +12529,7 @@ static SHELL_NONNULL(1, 2, 3) setting_evidence_t
     return SETTING_UNPROVED;
   if (start == cursor->fields)
     return clause->kind == SG_EFFECT_COMMAND_MARKER_ABSENT ? SETTING_MATCH
+           : clause->setting_value_origin                  ? SETTING_MISMATCH
                                                            : SETTING_ABSENT;
   shell_netstring_view_t first;
   if (!framed_modeled_tail(clause->operand_model, argv, cursor, &first, NULL))
@@ -14264,6 +14285,7 @@ static SHELL_NONNULL(1,
   if (a == b)
     return true;
   if (a->kind != b->kind || a->owner_policy != b->owner_policy ||
+      a->setting_value_origin != b->setting_value_origin ||
       a->helper_setting_require_literal_boundary !=
           b->helper_setting_require_literal_boundary ||
       !equal_operand_model(a->operand_model, b->operand_model))
@@ -14665,6 +14687,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) setting_projection_t
       (!old || old->kind != clause->kind ||
        old->owner_policy != clause->owner_policy ||
        old->peer_policy != clause->peer_policy ||
+       old->setting_value_origin != clause->setting_value_origin ||
        old->helper_setting_require_literal_boundary !=
            clause->helper_setting_require_literal_boundary ||
        !equal_operand_model(old->operand_model, clause->operand_model) ||

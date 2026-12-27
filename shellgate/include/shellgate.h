@@ -1769,6 +1769,12 @@ typedef struct {
   size_t length;
 } sg_effect_operand_bytes_t;
 
+typedef enum {
+  SG_EFFECT_SETTING_ORIGIN_ANY = 0,
+  SG_EFFECT_SETTING_ORIGIN_EXPLICIT,
+  SG_EFFECT_SETTING_ORIGIN_NAMED_PROFILE,
+} sg_effect_setting_origin_t;
+
 /* A policy-supplied interpretation of one operand. The caller must
  * choose a shape policy that matches only argv forms for which this
  * interpretation is correct, and bind actual executables separately.
@@ -2396,6 +2402,12 @@ typedef struct {
    * that invocation. This does not certify targets or replace the root's
    * separate lexical scope check. */
   bool traversal_root_requires_source_literal;
+  /* On direct/helper last-option set and range conditions, require the
+   * winning selection to come from this declared origin as well as pass
+   * the value comparison. A reset or shadowed selection is not evidence.
+   * Nonzero origins do not admit an environmental fallback. */
+  uint8_t setting_value_origin; /* sg_effect_setting_origin_t. */
+
   /* Unary helper pathname, file-binding or executable requirements and
    * helper pathname tails in background roles or total attempt budgets: a
    * nonzero exact wrapper argv index before the independently admitted

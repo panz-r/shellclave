@@ -6385,6 +6385,21 @@ static void test_pipe_effective_option_keys(void) {
   check(gate, "render_fixture --layout=bare | ingest_fixture -Cbare",
         SG_EFFECT_NO_MATCH, 0, 0);
   CHECK(sg_test_pipe_key_projections() - prior_projections == 4u);
+  sg_effect_operand_model_t equal_profiles = producer;
+  equal_profiles.setting_named_profile_values =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT(
+          "8:--config,7:managed,7:compact,8:--config,6:backup,7:compact,");
+  sg_effect_rule_t origins[] = {rule, rule};
+  origins[0].first.operand_model = origins[1].first.operand_model =
+      &equal_profiles;
+  origins[1].id++;
+  origins[1].first.setting_value_origin =
+      SG_EFFECT_SETTING_ORIGIN_NAMED_PROFILE;
+  CHECK(sg_gate_set_effect_rules(gate, origins, 2) == SG_OK);
+  check(gate, "render_fixture --layout=compact | ingest_fixture -Ccompact",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, origins[1].id);
+  check(gate, "render_fixture --config=managed | ingest_fixture -Ccompact",
+        SG_EFFECT_NO_MATCH, 0, 0);
   free(repeated);
 
   rule.first.environment_precedence = "OUT_LAYOUT:FORMAT";
@@ -41992,6 +42007,39 @@ static void test_present_empty_named_profile_setting(void) {
   model.setting_named_profile_values = (sg_effect_operand_bytes_t)OPERAND_TEXT(
       "9:=--config,5:empty,0:,8:--config,5:empty,0:,");
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  model.setting_named_profiles_overlay = false;
+  model.setting_named_profile_values = (sg_effect_operand_bytes_t)OPERAND_TEXT(
+      "8:--config,7:managed,6:strict,8:--config,5:clear,0:,");
+  rule.first.setting_value_origin = SG_EFFECT_SETTING_ORIGIN_NAMED_PROFILE;
+  rule.first.setting_value = "6:strict,";
+  rule.first.setting_value_length = 9u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.action = SG_EFFECT_REQUIRE;
+  rule.second = (sg_effect_clause_t){0};
+  sg_effect_rule_t command = rule;
+  command.action = SG_EFFECT_REQUIRE_NO_COMMAND_RETRY;
+  command.first =
+      (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND, .owner_policy = owner};
+  CHECK(sg_gate_set_effect_rules(gate, &command, 1) == SG_OK);
+  command.first.setting_value_origin = SG_EFFECT_SETTING_ORIGIN_EXPLICIT;
+  CHECK(sg_gate_set_effect_rules(gate, &command, 1) == SG_ERR_INVALID);
+  sg_effect_rule_t with_origin[] = {rule, rule};
+  with_origin[0].first.setting_value_origin = SG_EFFECT_SETTING_ORIGIN_ANY;
+  with_origin[1].id++;
+  CHECK(sg_gate_set_effect_rules(gate, with_origin, 2) == SG_OK);
+  check(gate, "transport --config=managed", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport --profile=strict", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        with_origin[1].id);
+  check(gate, "transport --config=managed --profile=strict", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, with_origin[1].id);
+  check(gate, "transport --config=unknown", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  rule.first.setting_value_origin = SG_EFFECT_SETTING_ORIGIN_EXPLICIT;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "transport --profile=strict --config=clear", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "transport --profile=strict --config=managed", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(owner);
 }
@@ -43145,6 +43193,31 @@ static void test_helper_setting_environment_fallback(void) {
         0);
   check(gate, "VERIFY=off inspect_fixture --load-config --reset",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  sg_effect_operand_model_t declared = model;
+  declared.setting_opaque_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("8:--config,");
+  declared.setting_named_profile_values =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT(
+          "8:--config,7:managed,8:internal,");
+  rule = (sg_effect_rule_t){
+      .id = 60293,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_HELPER_LAST_OPTION_IN_SET,
+                .owner_policy = wrapper,
+                .peer_policy = helper,
+                .operand_model = &declared,
+                .setting_value = "8:internal,",
+                .setting_value_length = 11u,
+                .setting_value_origin =
+                    SG_EFFECT_SETTING_ORIGIN_NAMED_PROFILE}};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "launcher_fixture -- inspect_fixture --config=managed",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "launcher_fixture -- inspect_fixture --registry=internal",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "launcher_fixture -- inspect_fixture", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(wrapper);
   st_policy_free(helper);
