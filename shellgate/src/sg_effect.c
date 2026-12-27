@@ -3622,10 +3622,17 @@ static SHELL_NONNULL(1) bool helper_launch_limit_scope_rule(
          soft_limit_kind(rule->first.kind);
 }
 
-static SHELL_NONNULL(1) bool helper_launch_umask_scope_rule(
+static SHELL_NONNULL(1) bool helper_workspace_umask_scope_rule(
     const sg_effect_rule_t *rule) {
   return rule->first.kind == SG_EFFECT_COMMAND_UMASK &&
-         helper_launch_property_scope_kind(rule->second.kind);
+         helper_workspace_directory_kind(rule->second.kind);
+}
+
+static SHELL_NONNULL(1) bool helper_launch_umask_scope_rule(
+    const sg_effect_rule_t *rule) {
+  return helper_workspace_umask_scope_rule(rule) ||
+         (rule->first.kind == SG_EFFECT_COMMAND_UMASK &&
+          helper_launch_property_scope_kind(rule->second.kind));
 }
 
 static SHELL_NONNULL(1) bool helper_open_scope_rule(
@@ -3838,7 +3845,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       directory_budget && (helper_attempt_path_kind(r->second.kind) ||
                            workspace_path_set_role(&r->second));
   bool helper_directory_scope =
-      r->second.kind == SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE &&
+      helper_directory_kind(r->second.kind) &&
       (helper_environment_scope_rule(r) || helper_launch_limit_scope_rule(r) ||
        helper_launch_umask_scope_rule(r) || helper_open_scope_rule(r));
   bool helper_cleanup_tail = open_scoped_cleanup_tail(r) ||
@@ -5811,7 +5818,9 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
         plan->launch_captures |= SG_CAPTURE_OUTPUT_OPENS;
     }
     bool layered = layered_setting_rule(&step->rule);
-    bool exact_env = layered || exact_env_kind(step->rule.first.kind) ||
+    bool workspace_scope = helper_workspace_umask_scope_rule(&step->rule);
+    bool exact_env = layered || workspace_scope ||
+                     exact_env_kind(step->rule.first.kind) ||
                      ((background_output_action(step->rule.action) ||
                        open_scoped_verify_tail(&step->rule) ||
                        open_scoped_cleanup_tail(&step->rule) ||
@@ -5821,14 +5830,15 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
                        scoped_path_total_rule(&step->rule)) &&
                       workspace_path_set_kind(step->rule.second.kind)) ||
                      open_workspace_invalidator(&step->rule);
-    if ((background_output_action(step->rule.action) ||
-         open_scoped_verify_tail(&step->rule) ||
-         open_scoped_cleanup_tail(&step->rule) ||
-         creator_scoped_cleanup_tail(&step->rule) ||
-         scoped_path_creator_cleanup(&step->rule) ||
-         batch_invocation_verification(&step->rule) ||
-         scoped_path_total_rule(&step->rule)) &&
-        workspace_path_set_kind(step->rule.second.kind) &&
+    if ((workspace_scope ||
+         ((background_output_action(step->rule.action) ||
+           open_scoped_verify_tail(&step->rule) ||
+           open_scoped_cleanup_tail(&step->rule) ||
+           creator_scoped_cleanup_tail(&step->rule) ||
+           scoped_path_creator_cleanup(&step->rule) ||
+           batch_invocation_verification(&step->rule) ||
+           scoped_path_total_rule(&step->rule)) &&
+          workspace_path_set_kind(step->rule.second.kind))) &&
         step->rule.second.workspace_root_precedence) {
       sg_effect_operand_bytes_t names[ENV_PREFIX_WIDTH];
       size_t n = split_env_profile(
@@ -13180,64 +13190,6 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11, 12) sg_error_t
 
 /* NULL evidence means a possible subject remains unproved. An entirely
  * unobserved launch in a successful CFG index is not a subject. */
-static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t
-    eval_required_umask(const sg_effect_step_t *step,
-                        const shell_dep_graph_t *graph,
-                        const shell_flow_command_index_t *reachable,
-                        const shell_flow_umask_index_t *umask,
-                        const shell_flow_umask_cover_t *covers,
-                        command_subject_index_t *subjects, uint32_t *visits,
-                        sg_effect_result_t *best, int *rank, bool *decided,
-                        argv_property_memo_t *memo) {
-  const sg_effect_clause_t *clause = &step->rule.first;
-  bool proof_only = step->rule.action == SG_EFFECT_DENY_IF;
-  bool helper_scope = helper_launch_umask_scope_rule(&step->rule);
-  operand_storage_t storage;
-  sg_error_t error = SG_OK;
-  uint32_t next = 0;
-  for (;;) {
-    uint32_t owner =
-        next_effect_owner(reachable, graph->node_count, &next, visits);
-    if (owner == EFFECT_OWNER_LIMIT)
-      return SG_ERR_TRUNC;
-    if (owner == EFFECT_OWNER_END)
-      return SG_OK;
-    const shell_dep_node_t *node = &graph->nodes[owner];
-    if (node->type != SHELL_NODE_CMD ||
-        node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
-      continue;
-    shell_flow_umask_bits_t bits =
-        umask ? umask->launch[owner] : (shell_flow_umask_bits_t){0};
-    shell_flow_umask_cover_t cover =
-        covers ? covers[owner] : (shell_flow_umask_cover_t){0};
-    if (!umask_can_contribute(bits, clause, cover, proof_only))
-      continue;
-    fact_truth_t subject =
-        memoized_command_test(subjects, node, clause->owner_policy, &error);
-    if (error != SG_OK)
-      return error;
-    if (subject == FACT_NO)
-      continue;
-    if (helper_scope) {
-      fact_truth_t scope = memoized_helper_launch_subject(
-          memo, &step->rule.second, node, owner, &storage, &error, subjects);
-      if (error != SG_OK)
-        return error;
-      if (scope == FACT_NO || (proof_only && scope == FACT_UNKNOWN))
-        continue;
-      if (scope < subject)
-        subject = scope;
-    }
-    fact_truth_t violation = umask_violation(bits, clause, cover, subject);
-    consider(best, rank, step, violation, UINT32_MAX, UINT32_MAX, owner,
-             UINT32_MAX);
-    if (violation == FACT_YES) {
-      *decided = true;
-      return SG_OK;
-    }
-  }
-}
-
 static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
     memoized_argv_property(argv_property_memo_t *memo,
                            const sg_effect_clause_t *clause,
@@ -20780,6 +20732,83 @@ static SHELL_NONNULL(1, 2, 3, 4) sg_error_t
   return index_env_profile(graph, names, count, environment, visits);
 }
 
+static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11, 12, 13) sg_error_t
+    eval_required_umask(const sg_effect_step_t *step,
+                        const shell_dep_graph_t *graph,
+                        const shell_flow_command_index_t *reachable,
+                        const shell_flow_umask_index_t *umask,
+                        const shell_flow_umask_cover_t *covers,
+                        command_subject_index_t *subjects, uint32_t *visits,
+                        sg_effect_result_t *best, int *rank, bool *decided,
+                        argv_property_memo_t *memo,
+                        const env_flow_context_t *context,
+                        env_prefix_index_t *environment) {
+  const sg_effect_clause_t *clause = &step->rule.first;
+  bool proof_only = step->rule.action == SG_EFFECT_DENY_IF;
+  bool helper_scope = helper_launch_umask_scope_rule(&step->rule);
+  bool workspace_scope = helper_workspace_umask_scope_rule(&step->rule);
+  bool names_ready = false;
+  operand_storage_t storage;
+  sg_error_t error = SG_OK;
+  uint32_t next = 0;
+  for (;;) {
+    uint32_t owner =
+        next_effect_owner(reachable, graph->node_count, &next, visits);
+    if (owner == EFFECT_OWNER_LIMIT)
+      return SG_ERR_TRUNC;
+    if (owner == EFFECT_OWNER_END)
+      return SG_OK;
+    const shell_dep_node_t *node = &graph->nodes[owner];
+    if (node->type != SHELL_NODE_CMD ||
+        node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
+      continue;
+    shell_flow_umask_bits_t bits =
+        umask ? umask->launch[owner] : (shell_flow_umask_bits_t){0};
+    shell_flow_umask_cover_t cover =
+        covers ? covers[owner] : (shell_flow_umask_cover_t){0};
+    if (!umask_can_contribute(bits, clause, cover, proof_only))
+      continue;
+    fact_truth_t subject =
+        memoized_command_test(subjects, node, clause->owner_policy, &error);
+    if (error != SG_OK)
+      return error;
+    if (subject == FACT_NO)
+      continue;
+    if (helper_scope) {
+      fact_truth_t scope;
+      if (workspace_scope) {
+        if (!names_ready) {
+          bind_env_flow(environment, context->flow);
+          error = prepare_workspace_path_names(graph, &step->rule.second,
+                                               environment, visits);
+          if (error != SG_OK)
+            return error;
+          names_ready = true;
+        }
+        scope = workspace_tail_grade(context, environment, &step->rule.second,
+                                     subjects, (uint8_t)owner, visits, &error,
+                                     true);
+      } else {
+        scope = memoized_helper_launch_subject(
+            memo, &step->rule.second, node, owner, &storage, &error, subjects);
+      }
+      if (error != SG_OK)
+        return error;
+      if (scope == FACT_NO || (proof_only && scope == FACT_UNKNOWN))
+        continue;
+      if (scope < subject)
+        subject = scope;
+    }
+    fact_truth_t violation = umask_violation(bits, clause, cover, subject);
+    consider(best, rank, step, violation, UINT32_MAX, UINT32_MAX, owner,
+             UINT32_MAX);
+    if (violation == FACT_YES) {
+      *decided = true;
+      return SG_OK;
+    }
+  }
+}
+
 /* Given at least one potential writer, compare each represented reader with
  * other owners only. An unresolved writer/read pair can prohibit a proof of
  * independence, but cannot provide a known lexical conflict. */
@@ -26727,11 +26756,15 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10) sg_error_t
             step, graph, modeled ? &commands : NULL,
             modeled ? &setup_umask : NULL, selected_covers, &setup_opens,
             &subjects, &visits, &best, &rank, &decided, &data_form);
-      else
+      else {
+        env_flow_context_t context = {graph, modeled ? &flow : NULL,
+                                      modeled ? &commands : NULL, &reached,
+                                      &schedule};
         error = eval_required_umask(step, graph, modeled ? &commands : NULL,
                                     modeled ? &umask : NULL, selected_covers,
                                     &subjects, &visits, &best, &rank, &decided,
-                                    &data_form);
+                                    &data_form, &context, &env_prefix);
+      }
       if (error != SG_OK)
         return error;
       if (decided)

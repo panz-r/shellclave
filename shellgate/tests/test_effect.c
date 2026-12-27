@@ -36829,6 +36829,58 @@ static void test_helper_directory_scopes_wrapper_launch_state(void) {
                     "PRIVATE_ARG=fixture sandbox_fixture --directory away -- "
                     "inspect_fixture run",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first = (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND_UMASK,
+                                    .owner_policy = wrapper,
+                                    .required_umask = 0077};
+  rule.second.kind = SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_ENV_PATH_LIST;
+  rule.second.path = NULL;
+  rule.second.path_length = 0;
+  rule.second.relative_environment_root = true;
+  rule.second.environment_name = "FIXTURE_ROOT";
+  rule.second.environment_name_length = sizeof "FIXTURE_ROOT" - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate,
+      "umask 022; FIXTURE_ROOT=jobs sandbox_fixture --directory jobs/a "
+      "-- inspect_fixture run",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate,
+      "umask 022; FIXTURE_ROOT=away sandbox_fixture --directory jobs/a "
+      "-- inspect_fixture run",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "umask 022; FIXTURE_ROOT=$unknown sandbox_fixture --directory jobs/a "
+      "-- inspect_fixture run",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate,
+      "umask 022; FIXTURE_ROOT=$unknown sandbox_fixture --directory jobs/a "
+      "-- different_fixture run",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "umask 077; FIXTURE_ROOT=$unknown sandbox_fixture --directory jobs/a "
+      "-- inspect_fixture run",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_DENY_IF;
+  rule.second.workspace_root_precedence = true;
+  rule.second.environment_name = NULL;
+  rule.second.environment_name_length = 0;
+  rule.second.environment_precedence = "FIXTURE_ROOT:FALLBACK_ROOT";
+  rule.second.environment_precedence_length =
+      sizeof "FIXTURE_ROOT:FALLBACK_ROOT" - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "umask 022; unset FIXTURE_ROOT || exit 1; "
+                    "export FALLBACK_ROOT=jobs || exit 1; "
+                    "sandbox_fixture --directory jobs/a -- inspect_fixture run",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "umask 022; FIXTURE_ROOT=$unknown FALLBACK_ROOT=jobs "
+                    "sandbox_fixture --directory jobs/a -- inspect_fixture run",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(helper);
   st_policy_free(wrapper);
