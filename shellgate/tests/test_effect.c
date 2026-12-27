@@ -45158,6 +45158,22 @@ static void test_approved_executable_request(void) {
   invalid.action = SG_EFFECT_DENY_IF;
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
   check(gate, "/toolchain/bin/worker", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.executable_request_wrappers =
+      (1u << SHELL_DEP_COMMAND_DIRECT) | (1u << SHELL_DEP_COMMAND_SEARCH);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "command -p /toolchain/bin/worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "/toolchain/bin/worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "exec /toolchain/bin/worker", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  rule.first.executable_request_wrappers = 1u << SHELL_DEP_COMMAND_EXEC;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "exec /toolchain/bin/worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "command /toolchain/bin/worker", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "command -v /toolchain/bin/worker", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  rule.first.executable_request_wrappers = 1u << SHELL_DEP_COMMAND_BUILTIN;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(owner);
 }
@@ -45869,6 +45885,11 @@ static void test_executable_request_under_effective_root(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "TOOL_ROOT=./bin/other ./bin/worker", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 60137);
+  rule.action = SG_EFFECT_REQUIRE;
+  rule.first.executable_request_wrappers = 1u << SHELL_DEP_COMMAND_SEARCH;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "TOOL_ROOT=/project/bin ./bin/worker", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(owner);

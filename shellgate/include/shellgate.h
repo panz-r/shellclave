@@ -2504,6 +2504,12 @@ typedef struct {
    * effective environment root must satisfy both suffix and depth.
    * Installed rules own these bytes; no executable lookup is inferred. */
   sg_effect_operand_bytes_t executable_root_suffix;
+  /* On direct executable request predicates or bound search directory
+   * lists, optional bits indexed by SHELL_DEP_COMMAND_{DIRECT,SEARCH,EXEC}.
+   * Select the final resolved Bash wrapper before the explicit pathname.
+   * Zero preserves the ordinary behavior. This is not a classification
+   * of earlier wrappers and does not identify a runtime executable. */
+  uint8_t executable_request_wrappers;
   /* On declared traversal policies only: independently bound the root
    * declaration relative to its containing approved root or workspace.
    * Zero places no root-depth bound. Target depth is measured from the
