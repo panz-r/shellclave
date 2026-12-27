@@ -1826,6 +1826,11 @@ typedef struct {
    * fixed path footer count. A source contribution that straddles the
    * terminal is not admitted as one data word. */
   sg_effect_operand_bytes_t path_window_end_marker;
+  /* Require both fields delimiting a terminated window to be static
+   * source words. Resolver-produced equal bytes or a first positional
+   * boundary do not prove this contract. For helpers this covers the
+   * independently admitted inner window, not the wrapper delimiter. */
+  bool path_window_require_literal_markers;
   /* Extra exact value-taking options for a marked argument window.
    * Up to eight nonempty netstrings spelling independent options, such
    * as 7:--label,7:--title,. Each exact field consumes the next argv

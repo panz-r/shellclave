@@ -34983,6 +34983,23 @@ static void test_empty_helper_path_window(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "wrap_fixture -- tidy_fixture --data", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, rules[0].id);
+  model.path_window_require_literal_markers = true;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  glob_fields_fixture_t closing = {.fields = "6:--meta,",
+                                   .spelling = "\"$TERM\""};
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_fixture_glob, &closing) ==
+        SG_OK);
+  size_t closing_size = sg_gate_evaluate_size_hint(120);
+  char *closing_buffer = malloc(closing_size);
+  CHECK(closing_buffer);
+  check_source_fields(
+      gate, "wrap_fixture -- tidy_fixture --data /jobs/a \"$TERM\"",
+      closing_buffer, closing_size, SG_EFFECT_UNKNOWN, rules[0].id);
+  check_source_fields(gate,
+                      "wrap_fixture -- tidy_fixture --data /jobs/a --meta",
+                      closing_buffer, closing_size, SG_EFFECT_NO_MATCH, 0);
+  free(closing_buffer);
+  model.path_window_require_literal_markers = false;
   model.path_window_end_marker = (sg_effect_operand_bytes_t){0};
   sg_effect_operand_model_t cert = model;
   cert.source_spelling =
@@ -39988,6 +40005,28 @@ static void test_explicit_end_to_direct_pathname_window(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "stage_files --files --meta /not/a/target", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, rule.id);
+  glob_fields_fixture_t terminal = {.fields = "6:--meta,",
+                                    .spelling = "\"$TERM\""};
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_fixture_glob,
+                                        &terminal) == SG_OK);
+  size_t size = sg_gate_evaluate_size_hint(120);
+  char *buffer = malloc(size);
+  CHECK(buffer);
+  static const char dynamic[] = "stage_files --files in/a \"$TERM\" /outside";
+  check_source_fields(gate, dynamic, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  model.path_window_require_literal_markers = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, dynamic, buffer, size, SG_EFFECT_UNKNOWN, rule.id);
+  check_source_fields(gate,
+                      "stage_files --files in/a \"$TERM\" --meta /outside",
+                      buffer, size, SG_EFFECT_UNKNOWN, rule.id);
+  check_source_fields(gate, "stage_files --files in/a \"--meta\" /outside",
+                      buffer, size, SG_EFFECT_NO_MATCH, 0);
+  terminal.spelling = "\"$START\"";
+  terminal.fields = "7:--files,";
+  check_source_fields(gate, "stage_files \"$START\" in/a --meta /outside",
+                      buffer, size, SG_EFFECT_UNKNOWN, rule.id);
+  free(buffer);
   rule.first.path_tail_allow_empty = true;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "stage_files --files --meta /not/a/target", SG_EFFECT_NO_MATCH, 0,
