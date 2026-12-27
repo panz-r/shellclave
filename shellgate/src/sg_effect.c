@@ -2775,9 +2775,13 @@ static bool valid_clause(const sg_effect_clause_t *c) {
        !c->operand_model || c->operand_model->literal_fallback.length))
     return false;
   if ((c->source_footer_fields && c->kind != SG_EFFECT_COMMAND_FILE_TAIL &&
+       !scoped_path_tail_kind(c->kind) &&
+       c->kind != SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE &&
+       !(env_workspace_tail_kind(c->kind) &&
+         !helper_workspace_executable_kind(c->kind)) &&
        !helper_file_tail_kind(c->kind) &&
        c->kind != SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT &&
-       !helper_workspace_tail_kind(c->kind) && !helper_glob_kind(c->kind) &&
+       !helper_glob_kind(c->kind) &&
        (!source_field_bounds(c->kind) || !c->operand_model ||
         !c->operand_model->data_window_marker.length)) ||
       c->source_footer_fields >= SHELL_DEP_MAX_TOKENS ||
@@ -10484,7 +10488,8 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
     scoped_path_tail_test(const shell_dep_graph_t *graph,
                           const shell_dep_cmd_t *cmd,
                           const sg_effect_clause_t *clause,
-                          const shell_netstring_view_t *first, size_t length) {
+                          const shell_netstring_view_t *first, size_t length,
+                          size_t fields) {
   sg_effect_operand_bytes_t roots[EFFECT_PATH_ROOT_LIMIT] = {
       {clause->path, clause->path_length}};
   size_t count =
@@ -10521,7 +10526,7 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
       graph, cmd, scope, first, length, clause->path_tail_strict,
       clause->maximum_path_tail_depth,
       clause->kind == SG_EFFECT_COMMAND_PATH_TAIL_OUTSIDE_TREES,
-      clause->path_tail_common_root, SIZE_MAX);
+      clause->path_tail_common_root, fields);
 }
 
 typedef enum {
@@ -11699,15 +11704,27 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
           proof = FACT_NO;
       }
       if (marked_path) {
-        if (proof == FACT_YES)
-          proof = scoped_path_tail_test(
-              subjects->graph, &node->cmd, clause, &first,
-              cursor.used - (size_t)(first.record - argv));
-        else if (proof == FACT_NO && index == cursor.fields &&
-                 clause->path_tail_allow_empty)
+        size_t footer = clause->path_footer_fields;
+        if (proof == FACT_YES) {
+          size_t fields =
+              declared_path_tail_count(cursor.fields, index, footer);
+          if (fields)
+            proof = scoped_path_tail_test(
+                subjects->graph, &node->cmd, clause, &first,
+                cursor.used - (size_t)(first.record - argv), fields);
+          else if (clause->path_tail_allow_empty &&
+                   footer == cursor.fields - index)
+            proof = positive_scope ? FACT_NO : FACT_YES;
+          else
+            proof = FACT_UNKNOWN;
+        } else if (proof == FACT_NO && index == cursor.fields) {
           /* A recognized final marker initialized the exact zero-width
            * span; a missing/consumed one did not publish an index. */
-          proof = positive_scope ? FACT_NO : FACT_YES;
+          if (footer)
+            proof = FACT_UNKNOWN;
+          else if (clause->path_tail_allow_empty)
+            proof = positive_scope ? FACT_NO : FACT_YES;
+        }
       } else if (proof == FACT_YES && marked_helper) {
         size_t tail = cursor.used - (size_t)(first.record - argv);
         proof = helper_argument_test(clause, &first, error, tail, node,
@@ -11751,10 +11768,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
                                                 clause->argument_marker_length})
                     ? FACT_YES
                     : FACT_NO;
-      else if (scoped_path_tail_kind(clause->kind))
-        proof = scoped_path_tail_test(subjects->graph, &node->cmd, clause,
-                                      &field, tail);
-      else if (helper_argument_kind(clause->kind)) {
+      else if (scoped_path_tail_kind(clause->kind)) {
+        size_t fields = declared_path_tail_count(cursor.fields, index,
+                                                 clause->path_footer_fields);
+        if (fields)
+          proof = scoped_path_tail_test(subjects->graph, &node->cmd, clause,
+                                        &field, tail, fields);
+      } else if (helper_argument_kind(clause->kind)) {
         proof = helper_argument_test(
             clause, &field, error, tail, node, subjects, storage,
             operand_slot_for_width(model, cursor.fields), proved_helper_only,
@@ -11937,6 +11957,7 @@ static SHELL_NONNULL(1,
                                            b->argument_marker_length});
   if (scoped_path_tail_kind(a->kind))
     return a->scope_path_at_command_cwd == b->scope_path_at_command_cwd &&
+           a->path_footer_fields == b->path_footer_fields &&
            a->path_tail_strict == b->path_tail_strict &&
            a->path_tail_allow_empty == b->path_tail_allow_empty &&
            a->path_tail_common_root == b->path_tail_common_root &&
@@ -17895,8 +17916,7 @@ static SHELL_NONNULL(1,
   if (helper_launch_subject_kind(a->kind) || helper_attempt_path_kind(a->kind))
     return same_argv_property(a, b);
   return a->kind == b->kind && a->owner_policy == b->owner_policy &&
-         (a->kind != SG_EFFECT_COMMAND_FILE_TAIL ||
-          a->path_footer_fields == b->path_footer_fields) &&
+         a->path_footer_fields == b->path_footer_fields &&
          a->path_length == b->path_length &&
          (!a->path_length || !memcmp(a->path, b->path, a->path_length)) &&
          (a->kind != SG_EFFECT_COMMAND_HELPER_KEY ||
@@ -18440,10 +18460,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
     return FACT_UNKNOWN;
   if (field_start)
     *field_start = index;
-  unsigned footer = selector->kind == SG_EFFECT_COMMAND_FILE_TAIL
-                        ? selector->path_footer_fields
-                        : 0;
-  size_t fields = declared_path_tail_count(cursor.fields, index, footer);
+  size_t fields = declared_path_tail_count(cursor.fields, index,
+                                           selector->path_footer_fields);
   if (!fields)
     return FACT_UNKNOWN;
   path_tail_init(tail, &field, cursor.used - (size_t)(field.record - argv));

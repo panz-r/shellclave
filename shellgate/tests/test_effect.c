@@ -29506,6 +29506,20 @@ static void test_background_relative_declared_role(void) {
         "cd /project/left || cd /project/right || exit 1; "
         "inspect_fixture /project/left/work/out work/log &",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.second.path_footer_fields = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "assemble_fixture work/out & inspect_fixture a ./work/out &",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "assemble_fixture work/out & inspect_fixture ./work/out a &",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  sg_effect_rule_t footer_rules[2] = {rule, rule};
+  footer_rules[1].first.path_footer_fields = 0u;
+  footer_rules[1].second.path_footer_fields = 0u;
+  footer_rules[1].id = rule.id + 1000u;
+  CHECK(sg_gate_set_effect_rules(gate, footer_rules, 2) == SG_OK);
+  check(gate, "assemble_fixture work/out & inspect_fixture a ./work/out &",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, footer_rules[1].id);
+  rule.second.path_footer_fields = 0u;
   sg_effect_clause_t single = rule.second;
   rule.second.path = "4:work,5:cache,";
   rule.second.path_length = sizeof("4:work,5:cache,") - 1u;
@@ -39592,6 +39606,20 @@ static void test_declared_target_paths_under_approved_trees(void) {
         SG_VERDICT_DENY, rule.id);
   check(gate, "stage_files -- a a/out", SG_EFFECT_MATCH, SG_VERDICT_DENY,
         rule.id);
+  rule.first.path_footer_fields = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "stage_files -- a/out /not/a/target", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "stage_files -- /not/a/target a/out", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "stage_files -- a/out", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "stage_files --", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.path_tail_allow_empty = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "stage_files -- /not/a/target", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "stage_files --", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.path_tail_allow_empty = false;
+  rule.first.path_footer_fields = 0u;
   rule.first.path = "2:..,";
   rule.first.path_length = sizeof("2:..,") - 1u;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
@@ -41439,6 +41467,13 @@ static void test_declared_file_tail_under_effective_workspace(void) {
       gate,
       "cd ./stage; JOB_ROOT=/project/stage clean_paths -- job/a job/sub/b",
       &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60144);
+  rule.first.path_footer_fields = 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "JOB_ROOT=/project/job clean_paths -- job/a /data",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "JOB_ROOT=/project/job clean_paths -- /data job/a",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.path_footer_fields = 0;
   sg_effect_rule_t layered = rule;
   layered.first.relative_environment_root = true;
   layered.first.workspace_root_precedence = true;
