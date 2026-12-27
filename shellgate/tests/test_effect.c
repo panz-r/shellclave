@@ -29210,6 +29210,54 @@ static void test_helper_traversal_erasure_guard(void) {
   fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MIXED;
   fields.pathname_match_mask = 1u;
   check_source_fields(gate, glob, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  sg_effect_rule_t paired = rule;
+  paired.first.kind = SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT;
+  paired.first.path = "/project/jobs";
+  paired.first.path_length = sizeof "/project/jobs" - 1u;
+  paired.first.relative_environment_root = false;
+  CHECK(sg_gate_set_effect_rules(gate, &paired, 1) == SG_OK);
+  fields.pathname_match_mask = 0;
+  fields.fields = NULL;
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_ERASED;
+  check_source_fields(gate, glob, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate,
+                      "relay_fixture --directory jobs -- prune_fixture "
+                      "--root=/outside --data --target=stage/*.fixture",
+                      buffer, size, SG_EFFECT_MATCH, rule.id);
+  check_source_fields(gate,
+                      "relay_fixture --directory jobs -- prune_fixture "
+                      "--root=stage --data",
+                      buffer, size, SG_EFFECT_UNKNOWN, rule.id);
+  paired.first.path_footer_fields = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &paired, 1) == SG_OK);
+  check_source_fields(gate,
+                      "relay_fixture --directory jobs -- prune_fixture "
+                      "--root=stage --data --target=stage/*.fixture note",
+                      buffer, size, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate, glob, buffer, size, SG_EFFECT_UNKNOWN, rule.id);
+  paired.first.path_footer_fields = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &paired, 1) == SG_OK);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED;
+  check_source_fields(gate, glob, buffer, size, SG_EFFECT_UNKNOWN, rule.id);
+  fields.fields = "24:--target=stage/*.fixture,";
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_UNMATCHED;
+  check_source_fields(gate, glob, buffer, size, SG_EFFECT_MATCH, rule.id);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+  check_source_fields(gate, glob, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  fields.fields = "17:--target=escape/a,";
+  check_source_fields(gate, glob, buffer, size, SG_EFFECT_MATCH, rule.id);
+  sg_effect_rule_t pair_of_rules[] = {paired, paired};
+  pair_of_rules[0].id = paired.id - 1u;
+  pair_of_rules[0].first.path_tail_requires_no_glob_fallback = false;
+  pair_of_rules[0].first.path_tail_empty_requires_glob_erasure = false;
+  CHECK(sg_gate_set_effect_rules(gate, pair_of_rules, 2) == SG_OK);
+  fields.fields = "16:--target=stage/a,";
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED;
+  check_source_fields(gate, glob, buffer, size, SG_EFFECT_UNKNOWN, paired.id);
+  fields.fields = NULL;
+  check_source_fields(gate, glob, buffer, size, SG_EFFECT_UNKNOWN, paired.id);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_ERASED;
+  check_source_fields(gate, glob, buffer, size, SG_EFFECT_NO_MATCH, 0);
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(helper);

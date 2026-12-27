@@ -3163,14 +3163,16 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
   if ((c->path_tail_requires_no_glob_fallback ||
        c->path_tail_empty_requires_glob_erasure) &&
       !workspace_traversal_kind(c->kind) && !scoped_path_tail_kind(c->kind) &&
-      !helper_file_tail_kind(c->kind))
+      !helper_file_tail_kind(c->kind) &&
+      c->kind != SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT)
     return false;
   if (c->path_tail_empty_requires_glob_erasure && !c->path_tail_allow_empty)
     return false;
   if (c->path_tail_allow_empty) {
     const sg_effect_operand_model_t *model = c->operand_model;
-    bool helper =
-        helper_file_tail_kind(c->kind) || helper_workspace_tail_kind(c->kind);
+    bool helper = helper_file_tail_kind(c->kind) ||
+                  helper_workspace_tail_kind(c->kind) ||
+                  c->kind == SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT;
     bool direct = c->kind == SG_EFFECT_COMMAND_FILE_TAIL ||
                   c->kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE ||
                   scoped_path_tail_kind(c->kind) ||
@@ -4128,7 +4130,16 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   bool unary_path =
       (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
       r->second.kind == SG_EFFECT_NONE;
-  if ((r->first.path_tail_requires_no_glob_fallback && !unary_path) ||
+  if (((r->first.path_tail_requires_no_glob_fallback ||
+        (r->first.kind == SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT &&
+         r->first.path_tail_allow_empty)) &&
+       !unary_path) ||
+      (r->second.kind == SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT &&
+       r->second.path_tail_allow_empty) ||
+      (r->invalidator &&
+       r->invalidator->kind ==
+           SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT &&
+       r->invalidator->path_tail_allow_empty) ||
       r->second.path_tail_requires_no_glob_fallback ||
       (r->invalidator && r->invalidator->path_tail_requires_no_glob_fallback))
     return false;
@@ -12570,7 +12581,7 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t helper_targets_below_root(
     const unsigned char *end, size_t remaining,
     sg_effect_operand_bytes_t prefix, helper_path_lane_t lane) {
   fact_truth_t root_grade = helper_declared_root_grade(clause, root);
-  if (root_grade != FACT_YES)
+  if (root_grade != FACT_YES || !remaining)
     return root_grade;
   shell_netstring_iter_t iter;
   shell_netstring_iter_init(&iter, first->record,
@@ -13127,17 +13138,20 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t
       model, head, tail_length,
       pair ? clause->helper_second_path_argument : clause->helper_path_argument,
       pair ? &other : &field, &path_index, empty);
+  bool root_tail =
+      clause->kind == SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT;
+  bool empty_end = empty && located == FACT_NO && path_index &&
+                   head_index + path_index == argv_fields;
   if (located != FACT_YES) {
-    if (empty && located == FACT_NO && path_index &&
-        head_index + path_index == argv_fields)
-      return clause->path_footer_fields ||
-                     model->path_window_end_marker.length ||
-                     !pathname_opening_proved(clause, node, subjects->arguments,
-                                              head_index + path_index)
-                 ? FACT_UNKNOWN
-                 : pathname_tail_origin(clause, node, subjects->arguments,
-                                        argv_fields, 0, argv_fields);
-    return proved_helper_only ? FACT_UNKNOWN : located;
+    if (!empty_end)
+      return proved_helper_only ? FACT_UNKNOWN : located;
+    if (clause->path_footer_fields || model->path_window_end_marker.length ||
+        !pathname_opening_proved(clause, node, subjects->arguments,
+                                 head_index + path_index))
+      return FACT_UNKNOWN;
+    if (!root_tail)
+      return pathname_tail_origin(clause, node, subjects->arguments,
+                                  argv_fields, 0, argv_fields);
   }
   if (helper_wrapper_file_operand_kind(clause->kind))
     return helper_descriptor_matches_path(subjects->graph, &node->cmd, clause,
@@ -13145,14 +13159,19 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t
                                           directory);
   if (pair) {
     const unsigned char *end = head->record + tail_length;
-    size_t target_count = 1u;
-    if (clause->kind == SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT &&
+    size_t target_count = empty_end ? 0u : 1u;
+    if (root_tail && !empty_end &&
         !pathname_window_count(clause, &other, (size_t)(end - other.record),
                                argv_fields, head_index + path_index,
                                &target_count, node, subjects->arguments))
       return FACT_UNKNOWN;
-    if (!target_count)
+    if (!target_count && !empty)
       return FACT_UNKNOWN;
+    fact_truth_t origin = pathname_tail_origin(
+        clause, node, subjects->arguments, head_index + path_index,
+        target_count, argv_fields);
+    if (origin == FACT_NO)
+      return FACT_NO;
     const shell_dep_cmd_t *cmd = &node->cmd;
     uint16_t alternate = use_wrapper_cwd ? cmd->cwd_alternate : 0u;
     fact_truth_t first = helper_path_relation_lane(
@@ -13162,15 +13181,16 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t
                                  (cmd->cwd_known && cmd->cwd_absolute) ||
                                  alternate,
                              .directory = directory});
-    if (!alternate || first == FACT_UNKNOWN)
-      return first;
-    return helper_path_relation_lane(
-               subjects->graph, clause, &field, &other, end, target_count,
-               (helper_path_lane_t){.offset = alternate - 1u,
-                                    .known_absolute = true,
-                                    .directory = directory}) == first
-               ? first
-               : FACT_UNKNOWN;
+    if (alternate && first != FACT_UNKNOWN &&
+        helper_path_relation_lane(
+            subjects->graph, clause, &field, &other, end, target_count,
+            (helper_path_lane_t){.offset = alternate - 1u,
+                                 .known_absolute = true,
+                                 .directory = directory}) != first)
+      first = FACT_UNKNOWN;
+    /* Even a certified zero-target batch must prove its declared root.
+     * A proved invalid root cannot borrow safety from unknown provenance. */
+    return combine_path_tail_truth(origin, first);
   }
   if (helper_typed_value_kind(clause->kind)) {
     sg_effect_operand_bytes_t prefix =

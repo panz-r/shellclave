@@ -2307,7 +2307,8 @@ typedef struct {
    * argv. Use only if this invocation does not have a default target.
    * Missing/consumed delimiters, missing offsets or missing footer fields
    * are not empty tails. Use an independent source-word policy to require
-   * proof of why an occurrence contributed no targets. */
+   * proof of why an occurrence contributed no targets. A declared
+   * traversal root still has to satisfy its own scope with zero targets. */
   bool path_tail_allow_empty;
   /* On an explicitly empty direct or admitted helper pathname window
    * with a fixed, invocation-relative or declared traversal root, require
