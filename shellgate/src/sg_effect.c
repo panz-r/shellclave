@@ -4339,8 +4339,10 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   bool unary_path =
       (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
       r->second.kind == SG_EFFECT_NONE;
-  bool temporal_helper =
-      prior_helper_file_rule(r) || creator_cleanup_action(r->action);
+  bool fresh_helper = r->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED &&
+                      r->join == SG_EFFECT_JOIN_FILE;
+  bool temporal_helper = prior_helper_file_rule(r) ||
+                         creator_cleanup_action(r->action) || fresh_helper;
   bool background_helper_writer =
       r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS ||
       r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_READS;
@@ -4357,7 +4359,7 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       (r->invalidator &&
        (r->invalidator->helper_binding_descriptor_argument ||
         helper_binding_open_origin(r->invalidator)) &&
-       !prior_return_action(r->action)))
+       !prior_return_action(r->action) && !fresh_helper))
     return false;
   if ((r->first.auxiliary_operand_open_origin && !unary_path) ||
       r->second.auxiliary_operand_open_origin ||

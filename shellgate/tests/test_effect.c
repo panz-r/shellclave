@@ -23305,7 +23305,79 @@ static void test_freshness_uses_the_producers_final_output_binding(void) {
                     "cd /project/left || cd /project/right || exit 1; "
                     "make_fixture a; inspect_fixture </project/private/a; }",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  add_command_pattern(wrapper, "relay_fixture -- * * *");
+  st_policy_t *numbered_build = command_policy("build_fixture * *");
+  st_policy_t *numbered_consume = command_policy("consume_fixture * *");
+  st_policy_t *numbered_update = command_policy("update_fixture * *");
+  rule.second = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_IS_FILE,
+      .owner_policy = wrapper,
+      .peer_policy = numbered_build,
+      .operand_model = &file_model,
+      .helper_binding_descriptor_argument = 1u,
+      .helper_path_argument = 2u,
+      .helper_binding_open_modes = 1u << SHELL_DEP_PATH_OPEN_TRUNCATE,
+      .helper_binding_open_origin = SG_EFFECT_AUX_OPEN_AT_COMMAND,
+  };
+  rule.invalidator = NULL;
+  limits.capture_launch_fds = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "relay_fixture -- build_fixture 4 /project/private/a "
+                    "5>private/a 4>&5 && inspect_fixture <private/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "relay_fixture -- build_fixture 4 /project/private/a "
+                    "4>private/a 4>&- && inspect_fixture <private/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "relay_fixture -- build_fixture 4 /project/private/a "
+                    "4>private/a; inspect_fixture <private/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.kind = SG_EFFECT_INPUT_OPEN;
+  rule.first.path = NULL;
+  rule.first.path_length = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "relay_fixture -- build_fixture 4 /project/private/a "
+                    "4>private/a && inspect_fixture <private/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "relay_fixture -- build_fixture 4 /project/private/a "
+                    "4>private/a && inspect_fixture <private/b <private/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_effect_clause_t reset = rule.second;
+  reset.peer_policy = numbered_update;
+  reset.helper_binding_open_modes = 1u << SHELL_DEP_PATH_OPEN_READ_WRITE;
+  /* Retained mutation effects use the admitted lexical key even when no
+   * truncating byte write is implied by the shell's opening mode. */
+  rule.invalidator = &reset;
+  rule.first = rule.second;
+  rule.first.peer_policy = numbered_consume;
+  rule.first.helper_binding_open_modes = 1u << SHELL_DEP_PATH_OPEN_READ;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "relay_fixture -- build_fixture 4 /project/private/a "
+                    "4>private/a && relay_fixture -- update_fixture 5 "
+                    "/project/private/b 5<>private/b; relay_fixture -- "
+                    "consume_fixture 7 /project/private/a 7<private/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "relay_fixture -- build_fixture 4 /project/private/a "
+                    "4>private/a && { relay_fixture -- update_fixture 5 "
+                    "/project/private/b 5<>private/b; relay_fixture -- "
+                    "consume_fixture 7 /project/private/a 7<private/a; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "relay_fixture -- build_fixture 4 /project/private/a "
+                    "4>private/a && { relay_fixture -- update_fixture 5 "
+                    "/project/private/a 5<>private/a; relay_fixture -- "
+                    "consume_fixture 7 /project/private/a 7<private/a; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
+  st_policy_free(numbered_build);
+  st_policy_free(numbered_consume);
+  st_policy_free(numbered_update);
   st_policy_free(make_file);
   st_policy_free(update_file);
   st_policy_free(consume);
