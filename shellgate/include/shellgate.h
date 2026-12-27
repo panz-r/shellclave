@@ -2481,6 +2481,11 @@ typedef struct {
    * that invocation. This does not certify targets or replace the root's
    * separate lexical scope check. */
   bool traversal_root_requires_source_literal;
+  /* Alternatively require the declared root to be the only field from
+   * one source word certified as a genuine pathname match. This excludes
+   * retained fallbacks, literals, and multiple fields from the same
+   * expansion. The root must still pass its lexical workspace check. */
+  bool traversal_root_requires_single_pathname_match;
   /* On direct/helper last-option set and range conditions, require the
    * winning selection to come from this declared origin as well as pass
    * the value comparison. A reset or shadowed selection is not evidence.

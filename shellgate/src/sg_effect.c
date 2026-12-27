@@ -129,6 +129,12 @@ static bool executable_environment_roots_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IS_ENV_PATH;
 }
 
+static SHELL_NONNULL(1) bool requires_traversal_root_origin(
+    const sg_effect_clause_t *clause) {
+  return clause->traversal_root_requires_source_literal ||
+         clause->traversal_root_requires_single_pathname_match;
+}
+
 static bool helper_workspace_traversal_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_WORKSPACE;
 }
@@ -3203,8 +3209,11 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
       (!helper_last_setting_kind(c->kind) || !c->operand_model ||
        !c->operand_model->helper_window_marker.length))
     return false;
-  if ((c->traversal_root_requires_source_literal ||
-       c->maximum_traversal_root_depth || c->traversal_root_strict) &&
+  if (c->traversal_root_requires_source_literal &&
+      c->traversal_root_requires_single_pathname_match)
+    return false;
+  if ((requires_traversal_root_origin(c) || c->maximum_traversal_root_depth ||
+       c->traversal_root_strict) &&
       !workspace_traversal_kind(c->kind) && !helper_root_target_kind(c->kind))
     return false;
   if ((c->maximum_traversal_root_depth || c->traversal_root_strict) &&
@@ -4503,12 +4512,11 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       r->second.auxiliary_operand_open_origin ||
       (r->invalidator && r->invalidator->auxiliary_operand_open_origin))
     return false;
-  if ((r->first.traversal_root_requires_source_literal && !unary_path &&
+  if ((requires_traversal_root_origin(&r->first) && !unary_path &&
        !(directory_budget && workspace_traversal_kind(r->first.kind))) ||
-      (r->second.traversal_root_requires_source_literal &&
+      (requires_traversal_root_origin(&r->second) &&
        !(directory_budget && workspace_traversal_kind(r->second.kind))) ||
-      (r->invalidator &&
-       r->invalidator->traversal_root_requires_source_literal))
+      (r->invalidator && requires_traversal_root_origin(r->invalidator)))
     return false;
   if (((r->first.path_tail_requires_no_glob_fallback ||
         r->first.path_tail_pathname_cap_kind) &&
@@ -12796,6 +12804,17 @@ static SHELL_NONNULL(1, 2) fact_truth_t
                           const shell_dep_node_t *node,
                           const shell_command_arguments_t *arguments,
                           size_t position) {
+  if (clause->traversal_root_requires_single_pathname_match) {
+    shell_command_field_cursor_t cursor = shell_command_field_cursor();
+    if (!position ||
+        !shell_command_seek_certified_field(node, arguments, position, &cursor))
+      return FACT_UNKNOWN;
+    if (cursor.end - cursor.first != 1u)
+      return FACT_NO;
+    source_field_count_t range =
+        source_window_pathname_count(cursor.value, 0, 1, false);
+    return range.lower ? FACT_YES : !range.upper ? FACT_NO : FACT_UNKNOWN;
+  }
   return clause->traversal_root_requires_source_literal
              ? source_literal_argv_field(node, arguments, position)
              : FACT_YES;
@@ -14481,6 +14500,8 @@ static SHELL_NONNULL(1, 2) bool same_pathname_window_contract(
              b->path_tail_requires_all_erasures_certified &&
          a->traversal_root_requires_source_literal ==
              b->traversal_root_requires_source_literal &&
+         a->traversal_root_requires_single_pathname_match ==
+             b->traversal_root_requires_single_pathname_match &&
          a->traversal_root_strict == b->traversal_root_strict &&
          a->maximum_traversal_root_depth == b->maximum_traversal_root_depth &&
          a->maximum_path_tail_depth == b->maximum_path_tail_depth;
@@ -17591,7 +17612,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 7) fact_truth_t
                          clause->path_tail_pathname_cap_kind)
           ? tail.target_origin
           : FACT_YES;
-  if (clause->traversal_root_requires_source_literal)
+  if (requires_traversal_root_origin(clause))
     origin = combine_path_tail_truth(origin, tail.root_origin);
   if (bindings)
     origin = combine_path_tail_truth(origin, bindings->binding_origin);
@@ -25311,7 +25332,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
         stream->unproved = OPEN_STREAM_INVOKE | owner;
         return SG_OK; /* An unresolved suffix can contain several attempts. */
       }
-      if (workspace && ((operand->traversal_root_requires_source_literal &&
+      if (workspace && ((requires_traversal_root_origin(operand) &&
                          tail.root_origin != FACT_YES) ||
                         (tail.remaining &&
                          (operand->path_tail_requires_no_glob_fallback ||
