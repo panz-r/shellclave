@@ -2053,15 +2053,36 @@ static SHELL_NONNULL(1, 2) bool read_setting_profile(
   return true;
 }
 
+/* Value-taking selectors have one-based slots; independent no-operand
+ * flags use the same compact profile rows with a disjoint slot range. */
+enum { SETTING_PROFILE_FLAG = 128u };
+_Static_assert(SETTING_PROFILE_FLAG + EFFECT_SETTING_SET_LIMIT <= UINT8_MAX,
+               "configuration selector slot width");
+
+static uint8_t setting_named_slot(sg_effect_operand_bytes_t names,
+                                  sg_effect_operand_bytes_t selector) {
+  shell_netstring_iter_t iter;
+  shell_netstring_iter_init(&iter, names.data, names.length);
+  shell_netstring_view_t field;
+  for (uint8_t slot = 1u;
+       shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK; ++slot)
+    if (equal_operand_bytes(
+            selector, (sg_effect_operand_bytes_t){(const char *)field.payload,
+                                                  field.payload_length}))
+      return slot;
+  return 0;
+}
+
 static SHELL_NONNULL(1, 2) bool valid_setting_named_profiles(
     const sg_effect_clause_t *clause, const sg_effect_operand_model_t *model) {
   sg_effect_operand_bytes_t options = model->setting_opaque_value_options;
+  sg_effect_operand_bytes_t flags = model->setting_opaque_markers;
   sg_effect_operand_bytes_t spec = model->setting_named_profile_values;
   if (!spec.length)
     return !spec.data && !model->setting_named_profile_require_literal &&
            !model->setting_named_profiles_overlay;
   if (clause->kind == SG_EFFECT_COMMAND_LAST_MARKER_IS ||
-      !valid_operand_bytes(spec) || !options.length)
+      !valid_operand_bytes(spec) || (!options.length && !flags.length))
     return false;
   shell_netstring_iter_t iter;
   shell_netstring_iter_init(&iter, spec.data, spec.length);
@@ -2075,27 +2096,16 @@ static SHELL_NONNULL(1, 2) bool valid_setting_named_profiles(
     setting_profile_value_t *row = &table[count];
     if (!read_setting_profile(&iter, row))
       return false;
-    shell_netstring_iter_t names;
-    shell_netstring_iter_init(&names, options.data, options.length);
-    shell_netstring_view_t name;
-    bool found = false;
-    size_t slot = 0;
-    for (; shell_netstring_iter_next(&names, &name) == SHELL_NETSTRING_OK;
-         ++slot)
-      if (equal_operand_bytes(row->option, (sg_effect_operand_bytes_t){
-                                               (const char *)name.payload,
-                                               name.payload_length})) {
-        found = true;
-        break;
-      }
-    if (!found)
-      return false;
-    if (!row->profile.length) {
+    uint8_t slot = setting_named_slot(options, row->option);
+    if (!slot) {
+      if (row->profile.length || !setting_named_slot(flags, row->option))
+        return false;
+    } else if (!row->profile.length) {
       if (!modes_known) {
         modes = compile_opaque_modes(model);
         modes_known = true;
       }
-      if (opaque_mode_at(modes, slot) != OPAQUE_GRAMMAR_OPTIONAL)
+      if (opaque_mode_at(modes, slot - 1u) != OPAQUE_GRAMMAR_OPTIONAL)
         return false;
     }
     for (size_t j = 0; j < count; ++j)
@@ -5894,22 +5904,23 @@ static SHELL_NONNULL(1, 2) void compile_named_profiles(
   installed->profiles = NULL;
   if (!spec.length)
     return;
-  window_option_view_t options;
-  window_option_view(model->setting_opaque_value_options, &options);
   shell_netstring_iter_t names;
   shell_netstring_iter_init(&names, spec.data, spec.length);
   setting_profile_value_t row;
   installed->profiles = *next_profile;
   while (read_setting_profile(&names, &row)) {
-    size_t i = 0;
-    while (!equal_operand_bytes(row.option, options.options[i]))
-      ++i; /* Clause validation established that the option exists. */
+    uint8_t slot =
+        setting_named_slot(model->setting_opaque_value_options, row.option);
+    if (!slot)
+      slot = (uint8_t)(SETTING_PROFILE_FLAG +
+                       setting_named_slot(model->setting_opaque_markers,
+                                          row.option));
     *(*next_profile)++ = (sg_installed_profile_t){
         .profile_offset = (uint16_t)(row.profile.data - spec.data),
         .profile_length = (uint16_t)row.profile.length,
         .value_offset = (uint16_t)(row.value.data - spec.data),
         .value_length = (uint16_t)row.value.length,
-        .option = (uint8_t)(i + 1u),
+        .option = slot,
     };
     ++installed->profile_count;
   }
@@ -11060,13 +11071,13 @@ setting_group_field(installed_setting_group_t group, size_t j) {
                                      group.fields[j].length};
 }
 
-static SHELL_NONNULL(2) bool setting_group_matches(
+static SHELL_NONNULL(2) unsigned setting_group_slot(
     installed_setting_group_t group, const shell_netstring_view_t *field) {
-  for (size_t j = 0; j < group.count; ++j)
+  for (unsigned j = 0; j < group.count; ++j)
     if (same_operand_word(field->payload, field->payload_length,
                           setting_group_field(group, j)))
-      return true;
-  return false;
+      return j + 1u;
+  return 0;
 }
 
 /* Both spellings share value admission, differing only in how their
@@ -11167,7 +11178,6 @@ enum {
   SETTING_SHORT_RESET = 1,
   SETTING_SHORT_RESET_OVERRIDE,
   SETTING_SHORT_RESET_OPAQUE,
-  SETTING_SHORT_OPAQUE,
   SETTING_SHORT_ACCEPT,
   SETTING_SHORT_REJECT,
   SETTING_SHORT_EXPLICIT,
@@ -11204,8 +11214,7 @@ static SHELL_NONNULL(1) void select_explicit_setting(
  * new precedence window regardless of the previous explicit value. */
 static SHELL_NONNULL(1) void apply_setting_marker(
     setting_selection_t *selection, unsigned action,
-    installed_setting_group_t values, bool explicit_over_opaque,
-    bool eligible) {
+    installed_setting_group_t values, bool eligible) {
   if (action == SETTING_SHORT_RESET) {
     *selection = (setting_selection_t){.last = SETTING_ABSENT};
   } else if (action == SETTING_SHORT_RESET_OVERRIDE) {
@@ -11215,10 +11224,6 @@ static SHELL_NONNULL(1) void apply_setting_marker(
   } else if (action == SETTING_SHORT_RESET_OPAQUE) {
     selection->opaque = selection->opaque_wins = false;
     selection->opaque_value = (sg_effect_operand_bytes_t){0};
-  } else if (action == SETTING_SHORT_OPAQUE) {
-    selection->opaque_value = (sg_effect_operand_bytes_t){0};
-    selection->opaque = true;
-    selection->opaque_wins = !explicit_over_opaque;
   } else if (!eligible) {
     select_explicit_setting(selection, NULL, 0, SETTING_UNPROVED);
   } else if (action == SETTING_SHORT_ACCEPT || action == SETTING_SHORT_REJECT) {
@@ -11316,8 +11321,6 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
   installed_setting_group_t marker_values = groups[SETTING_VALUE_FLAG];
   size_t marker_count = marker_values.count / 2u;
   uint8_t pending_profile = 0;
-  bool explicit_over_opaque =
-      clause->operand_model->setting_explicit_over_opaque;
   bool expect_value = false;
   bool empty_is_value = clause->operand_model->setting_empty_is_value;
   sg_effect_operand_bytes_t rejecting = clause->operand_model->rejecting_marker;
@@ -11353,11 +11356,15 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
       has_short_markers |=
           add_short_setting_marker(short_markers, prefix, SETTING_SHORT_REJECT);
     }
-    for (unsigned group = SETTING_RESET; group <= SETTING_OPAQUE_FLAG; ++group)
+    for (unsigned group = SETTING_RESET; group <= SETTING_OPAQUE_RESET; ++group)
       for (size_t j = 0; j < groups[group].count; ++j)
         has_short_markers |= add_short_setting_marker(
             short_markers, setting_group_field(groups[group], j),
             SETTING_SHORT_RESET + group - SETTING_RESET);
+    for (size_t j = 0; j < groups[SETTING_OPAQUE_FLAG].count; ++j)
+      has_short_markers |= add_short_setting_marker(
+          short_markers, setting_group_field(groups[SETTING_OPAQUE_FLAG], j),
+          SETTING_PROFILE_FLAG + j + 1u);
     for (size_t i = 0; i < marker_count; ++i)
       has_short_markers |= add_short_setting_marker(
           short_markers, setting_group_field(marker_values, 2u * i),
@@ -11425,7 +11432,7 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
       skip_value = false;
       continue;
     }
-    if (!expect_value && setting_group_matches(groups[SETTING_SKIP], &field)) {
+    if (!expect_value && setting_group_slot(groups[SETTING_SKIP], &field)) {
       if (!setting_source_literal(origin, position, literal_controls,
                                   &origin_cursor))
         return SETTING_UNPROVED;
@@ -11447,15 +11454,23 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
           if (absent_marker)
             return SETTING_MISMATCH;
           unsigned action = short_markers[code];
-          if (action < SETTING_SHORT_ACCEPT &&
+          if ((action < SETTING_SHORT_ACCEPT ||
+               action > SETTING_PROFILE_FLAG) &&
               !setting_source_literal(origin, position, literal_controls,
                                       &origin_cursor))
             return SETTING_UNPROVED;
-          apply_setting_marker(
-              &selection, action, marker_values, explicit_over_opaque,
-              action < SETTING_SHORT_ACCEPT ||
-                  setting_source_literal(origin, position, literal_explicit,
-                                         &origin_cursor));
+          if (action > SETTING_PROFILE_FLAG)
+            select_named_profile(&selection, installed, (uint8_t)action,
+                                 (sg_effect_operand_bytes_t){0},
+                                 setting_source_literal(origin, position,
+                                                        literal_profiles,
+                                                        &origin_cursor));
+          else
+            apply_setting_marker(&selection, action, marker_values,
+                                 action < SETTING_SHORT_ACCEPT ||
+                                     setting_source_literal(origin, position,
+                                                            literal_explicit,
+                                                            &origin_cursor));
         }
       }
       if (offset) {
@@ -11500,7 +11515,7 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
     if (!expect_value) {
       unsigned reset = SETTING_RESET;
       while (reset <= SETTING_OPAQUE_RESET &&
-             !setting_group_matches(groups[reset], &field))
+             !setting_group_slot(groups[reset], &field))
         ++reset;
       if (reset <= SETTING_OPAQUE_RESET) {
         if (!setting_source_literal(origin, position, literal_controls,
@@ -11508,7 +11523,7 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
           return SETTING_UNPROVED;
         apply_setting_marker(&selection,
                              SETTING_SHORT_RESET + reset - SETTING_RESET,
-                             marker_values, explicit_over_opaque, true);
+                             marker_values, true);
         continue;
       }
     }
@@ -11533,13 +11548,18 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
         continue;
       }
     }
-    if (!expect_value &&
-        setting_group_matches(groups[SETTING_OPAQUE_FLAG], &field)) {
+    unsigned flag =
+        !expect_value ? setting_group_slot(groups[SETTING_OPAQUE_FLAG], &field)
+                      : 0;
+    if (flag) {
       if (!setting_source_literal(origin, position, literal_controls,
                                   &origin_cursor))
         return SETTING_UNPROVED;
-      apply_setting_marker(&selection, SETTING_SHORT_OPAQUE, marker_values,
-                           explicit_over_opaque, true);
+      select_named_profile(
+          &selection, installed, (uint8_t)(SETTING_PROFILE_FLAG + flag),
+          (sg_effect_operand_bytes_t){0},
+          setting_source_literal(origin, position, literal_profiles,
+                                 &origin_cursor));
       continue;
     }
     if (!expect_value) {
@@ -11549,11 +11569,10 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
                                 setting_group_field(marker_values, 2u * j)))
         ++j;
       if (j != marker_count) {
-        apply_setting_marker(&selection, SETTING_SHORT_EXPLICIT + j,
-                             marker_values, explicit_over_opaque,
-                             setting_source_literal(origin, position,
-                                                    literal_explicit,
-                                                    &origin_cursor));
+        apply_setting_marker(
+            &selection, SETTING_SHORT_EXPLICIT + j, marker_values,
+            setting_source_literal(origin, position, literal_explicit,
+                                   &origin_cursor));
         continue;
       }
     }
@@ -11608,14 +11627,12 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
     if (whole_marker) {
       if (same_operand_word(field.payload, field.payload_length, prefix))
         apply_setting_marker(&selection, SETTING_SHORT_ACCEPT, marker_values,
-                             explicit_over_opaque,
                              setting_source_literal(origin, position,
                                                     literal_explicit,
                                                     &origin_cursor));
       else if (same_operand_word(field.payload, field.payload_length,
                                  rejecting))
         apply_setting_marker(&selection, SETTING_SHORT_REJECT, marker_values,
-                             explicit_over_opaque,
                              setting_source_literal(origin, position,
                                                     literal_explicit,
                                                     &origin_cursor));

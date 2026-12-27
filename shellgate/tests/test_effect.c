@@ -40548,6 +40548,44 @@ static void test_declared_named_setting_profiles(void) {
   check_source_fields(gate, "transport \"$PROFILE_NAME\" --profile=strict",
                       profile_buffer, profile_buffer_bytes, SG_EFFECT_UNKNOWN,
                       rule.id);
+  model.setting_opaque_reset_markers =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("14:--clear-config,");
+  model.setting_opaque_markers = (sg_effect_operand_bytes_t)OPERAND_TEXT(
+      "9:--managed,8:--compat,6:--base,7:--other,2:-M,2:-O,");
+  model.setting_named_profile_require_literal = true;
+  model.setting_controls_require_literal = false;
+  model.setting_named_profile_values = (sg_effect_operand_bytes_t)OPERAND_TEXT(
+      "9:--managed,0:,6:strict,8:--compat,0:,3:old,6:--base,0:,0:,"
+      "2:-M,0:,6:strict,2:-O,0:,3:old,8:--config,7:managed,6:strict,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "PROFILE=old transport --managed", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "PROFILE=strict transport --compat", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "PROFILE=strict transport --other", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "PROFILE=old transport -vOM", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "PROFILE=strict transport -vMO", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "PROFILE=strict transport --config --managed", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "PROFILE=strict transport --compat --base", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "PROFILE=old transport --managed --clear-config", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  profile_source.fields = "9:--managed,";
+  check_source_fields(gate, "PROFILE=strict transport \"$PROFILE_NAME\"",
+                      profile_buffer, profile_buffer_bytes, SG_EFFECT_UNKNOWN,
+                      rule.id);
+  model.setting_named_profiles_overlay = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "PROFILE=strict transport --compat --base", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  model.setting_named_profile_values =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("9:--managed,5:extra,6:strict,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  model.setting_named_profile_values = (sg_effect_operand_bytes_t)OPERAND_TEXT(
+      "9:--managed,0:,6:strict,9:--managed,0:,3:old,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   st_policy_t *wrapper = command_policy("relay_fixture * -- * *");
   add_command_pattern(wrapper, "relay_fixture * -- * * *");
   add_command_pattern(wrapper, "relay_fixture * -- * * * *");
@@ -40637,6 +40675,21 @@ static void test_declared_named_setting_profiles(void) {
         "relay_fixture ignored -- transport --profile=strict "
         "-- --profile=old",
         SG_EFFECT_NO_MATCH, 0, 0);
+  helper_model.setting_opaque_value_options = (sg_effect_operand_bytes_t){0};
+  helper_model.setting_opaque_markers =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("9:--managed,8:--compat,");
+  helper_model.setting_named_profile_values =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT(
+          "9:--managed,0:,6:strict,8:--compat,0:,3:old,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "relay_fixture --compat -- transport --managed",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "relay_fixture --managed -- transport --compat", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  profile_source.fields = "9:--managed,";
+  check_source_fields(
+      gate, "relay_fixture --managed -- transport \"$PROFILE_NAME\"",
+      profile_buffer, profile_buffer_bytes, SG_EFFECT_UNKNOWN, rule.id);
   free(profile_buffer);
   sg_gate_free(gate);
   st_policy_free(wrapper);

@@ -2080,14 +2080,15 @@ typedef struct {
    * options attachment uses '=', and for a short member it is the cluster
    * remainder. This doesn't interpret opaque configuration content. */
   sg_effect_operand_bytes_t setting_opaque_value_grammars;
-  /* Optional policy-declared values of named configuration profiles.
-   * Each consecutive triple of netstrings is (declared opaque option,
-   * exact profile selector, exact effective value). A zero-width selector
-   * applies only to the omitted value of an attached-optional option,
-   * never an explicitly empty operand. A zero-width effective value declares
-   * that this named profile contributes no value for the setting: only the
-   * configuration layer clears. An undeclared selector remains opaque.
-   * Uses the existing precedence and reset rules; no file is inspected. */
+  /* Optional policy-declared values of selected configuration profiles.
+   * Each consecutive triple of netstrings is (declared opaque selector,
+   * exact profile operand, exact effective value). A zero-width operand
+   * names a no-operand opaque flag or an omitted attached-optional value,
+   * never an explicitly empty operand. A zero-width effective value says
+   * this profile contributes no setting; only the configuration layer
+   * clears (or keeps its prior value in overlay mode). An undeclared
+   * profile remains opaque. Short flags in admitted clusters are evaluated
+   * in order. This does not inspect any file. */
   sg_effect_operand_bytes_t setting_named_profile_values;
   /* Use named profile declarations only when the option field and any
    * separate selector field are source literal, not expanded bytes.
