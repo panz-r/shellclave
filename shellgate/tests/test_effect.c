@@ -40870,6 +40870,24 @@ static void test_declared_named_setting_profiles(void) {
   check_source_fields(
       gate, "relay_fixture --managed -- transport \"$PROFILE_NAME\"",
       profile_buffer, profile_buffer_bytes, SG_EFFECT_UNKNOWN, rule.id);
+  rule.first.helper_setting_require_literal_boundary = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  profile_source.fields = "2:--,";
+  check_source_fields(
+      gate, "relay_fixture ignored \"$PROFILE_NAME\" transport --managed",
+      profile_buffer, profile_buffer_bytes, SG_EFFECT_UNKNOWN, rule.id);
+  check_source_fields(gate, "relay_fixture ignored '--' transport --managed",
+                      profile_buffer, profile_buffer_bytes, SG_EFFECT_NO_MATCH,
+                      0);
+  sg_effect_rule_t different_boundary[] = {rule, rule};
+  different_boundary[0].id = rule.id - 1u;
+  different_boundary[0].first.helper_setting_require_literal_boundary = false;
+  CHECK(sg_gate_set_effect_rules(gate, different_boundary, 2) == SG_OK);
+  check_source_fields(
+      gate, "relay_fixture ignored \"$PROFILE_NAME\" transport --managed",
+      profile_buffer, profile_buffer_bytes, SG_EFFECT_UNKNOWN, rule.id);
+  helper_model.helper_window_marker = (sg_effect_operand_bytes_t){0};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   free(profile_buffer);
   sg_gate_free(gate);
   st_policy_free(wrapper);

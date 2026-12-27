@@ -2344,6 +2344,11 @@ typedef struct {
    * bytes alone do not prove executable provenance, even if they name the
    * same allowed lexical path. This does not certify runtime lookup. */
   bool helper_executable_require_source_literal;
+  /* For a marked helper setting or helper option key, require the
+   * outer wrapper delimiter itself to be an independent source-literal
+   * field. The helper's setting controls have their own distinct origin
+   * rules. Expanded delimiter bytes do not prove this boundary. */
+  bool helper_setting_require_literal_boundary;
   /* On a command or helper key in a pipe compatibility rule, require the
    * selected key field itself to be a source-literal argv occurrence.
    * Expanded equal bytes do not establish this contract. */

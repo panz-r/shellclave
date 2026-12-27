@@ -3043,6 +3043,10 @@ static bool pathname_helper_window(sg_effect_kind_t kind) {
 /* For a pipe option key, validate the corresponding last-option grammar
  * without requiring the value predicate that the pipe comparison replaces. */
 static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
+  if (c->helper_setting_require_literal_boundary &&
+      (!helper_last_setting_kind(c->kind) || !c->operand_model ||
+       !c->operand_model->helper_window_marker.length))
+    return false;
   if (c->pipe_key_require_source_literal && !command_byte_key_kind(c->kind))
     return false;
   if (c->helper_executable_require_source_literal &&
@@ -5786,6 +5790,8 @@ static SHELL_NONNULL(1,
   return a->kind == b->kind && a->owner_policy == b->owner_policy &&
          a->peer_policy == b->peer_policy &&
          a->operand_model == b->operand_model &&
+         a->helper_setting_require_literal_boundary ==
+             b->helper_setting_require_literal_boundary &&
          a->pipe_key_require_source_literal ==
              b->pipe_key_require_source_literal &&
          a->pipe_producer_descriptor == b->pipe_producer_descriptor &&
@@ -12335,16 +12341,20 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
 
 /* A helper setting's stop rule belongs to the inner argv only. A
  * wrapper can still use a positional metadata field before its marker. */
-static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
-    setting_wrapper_window_tail(const sg_effect_operand_model_t *model,
-                                const unsigned char *argv,
-                                const effect_argv_cursor_t *cursor,
-                                shell_netstring_view_t *field,
-                                size_t *field_index) {
-  sg_effect_operand_model_t wrapper = *model;
+static SHELL_NONNULL(1, 2, 3, 4, 6) fact_truth_t setting_wrapper_window_tail(
+    const sg_effect_clause_t *clause, const unsigned char *argv,
+    const effect_argv_cursor_t *cursor, shell_netstring_view_t *field,
+    setting_origin_view_t origin, size_t *field_index) {
+  sg_effect_operand_model_t wrapper = *clause->operand_model;
   wrapper.setting_stop_at_operand = false;
-  return option_window_tail(&wrapper, argv, cursor, field,
-                            wrapper.helper_window_marker, field_index);
+  fact_truth_t scope = option_window_tail(
+      &wrapper, argv, cursor, field, wrapper.helper_window_marker, field_index);
+  if (scope == FACT_YES && clause->helper_setting_require_literal_boundary &&
+      (!*field_index ||
+       source_literal_argv_field(origin.node, origin.arguments,
+                                 *field_index - 1u) != FACT_YES))
+    return FACT_UNKNOWN;
+  return scope;
 }
 
 /* Only the fully framed logical fields participate, so quote removal
@@ -12792,10 +12802,11 @@ static SHELL_NONNULL(1, 2, 3, 4) setting_evidence_t
   const sg_effect_operand_model_t *model = clause->operand_model;
   shell_netstring_view_t field;
   origin.first = operand_slot_for_width(model, cursor->fields);
-  bool known = model->helper_window_marker.length
-                   ? setting_wrapper_window_tail(model, argv, cursor, &field,
-                                                 &origin.first) == FACT_YES
-                   : framed_modeled_tail(model, argv, cursor, &field, NULL);
+  bool known =
+      model->helper_window_marker.length
+          ? setting_wrapper_window_tail(clause, argv, cursor, &field, origin,
+                                        &origin.first) == FACT_YES
+          : framed_modeled_tail(model, argv, cursor, &field, NULL);
   if (!known || !field.payload_length)
     return SETTING_UNPROVED;
   size_t length = cursor->used - (size_t)(field.record - argv);
@@ -13447,8 +13458,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
       }
     } else {
       proof = helper_last_setting_kind(clause->kind)
-                  ? setting_wrapper_window_tail(model, argv, &cursor, &first,
-                                                &index)
+                  ? setting_wrapper_window_tail(
+                        clause, argv, &cursor, &first,
+                        (setting_origin_view_t){node, subjects->arguments, 0},
+                        &index)
                   : option_window_tail(model, argv, &cursor, &first, marker,
                                        &index);
       if (proved_helper_only && proof != FACT_YES)
@@ -13648,6 +13661,8 @@ static SHELL_NONNULL(1,
   if (a == b)
     return true;
   if (a->kind != b->kind || a->owner_policy != b->owner_policy ||
+      a->helper_setting_require_literal_boundary !=
+          b->helper_setting_require_literal_boundary ||
       !equal_operand_model(a->operand_model, b->operand_model))
     return false;
   if (a->kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_DESCRIPTOR_ROUTES)
@@ -14036,6 +14051,8 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) setting_projection_t
       (!old || old->kind != clause->kind ||
        old->owner_policy != clause->owner_policy ||
        old->peer_policy != clause->peer_policy ||
+       old->helper_setting_require_literal_boundary !=
+           clause->helper_setting_require_literal_boundary ||
        !equal_operand_model(old->operand_model, clause->operand_model) ||
        !same_setting_test(explicit_setting_test(old),
                           explicit_setting_test(clause)))) {
