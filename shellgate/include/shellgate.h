@@ -2321,8 +2321,9 @@ typedef struct {
    * selected auxiliary files, and descriptor membership under a declared
    * workspace operand. */
   bool path_tail_strict;
-  /* On positive fixed or effective root-list tail requirements, every path
-   * on one modeled route must share a containing root. Other routes may
+  /* On positive fixed or effective root-list tail requirements and
+   * AUX_FD_FILES_IN_ENV_PATH_LIST, every selected pathname on one modeled
+   * route must share a containing root. Other routes may
    * use a different approved root. Strict membership and depth still
    * apply to each request relative to that root. */
   bool path_tail_common_root;

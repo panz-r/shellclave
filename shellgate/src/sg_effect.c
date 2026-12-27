@@ -3400,7 +3400,8 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
       c->kind != SG_EFFECT_COMMAND_PATH_TAIL_IN_TREES &&
       c->kind != SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREES &&
       c->kind != SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST &&
-      c->kind != SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_ENV_PATH_LIST)
+      c->kind != SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_ENV_PATH_LIST &&
+      c->kind != SG_EFFECT_AUX_FD_FILES_IN_ENV_PATH_LIST)
     return false;
   if ((c->path_tail_strict || c->maximum_path_tail_depth) &&
       (c->kind == SG_EFFECT_COMMAND_PATH_TAIL_OUTSIDE_TREES ||
@@ -15904,6 +15905,32 @@ static SHELL_NONNULL(2) fact_truth_t
                                                        maximum_depth, NULL);
 }
 
+typedef struct {
+  uint8_t possible, proved;
+} workspace_root_masks_t;
+
+static SHELL_NONNULL(2, 3) workspace_root_masks_t
+    workspace_path_root_masks(document_key_view_t file,
+                              const launch_environment_root_list_t *roots,
+                              const sg_effect_clause_t *clause,
+                              uint8_t candidates) {
+  workspace_root_masks_t mask = {0, 0};
+  for (uint8_t i = 0; candidates; ++i, candidates >>= 1) {
+    if (!(candidates & 1u))
+      continue;
+    fact_truth_t member = launch_path_in_environment_scope(
+        file, roots->members[i],
+        clause->path_tail_strict ? LAUNCH_PATH_STRICT_TREE : LAUNCH_PATH_TREE,
+        clause->maximum_path_tail_depth);
+    uint8_t bit = (uint8_t)(1u << i);
+    if (member != FACT_NO)
+      mask.possible |= bit;
+    if (member == FACT_YES)
+      mask.proved |= bit;
+  }
+  return mask;
+}
+
 static bool env_workspace_single_path_list_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_FILE_IN_ENV_PATH_LIST ||
          kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_ENV_PATH_LIST ||
@@ -15975,15 +16002,21 @@ static SHELL_NONNULL(2) fact_truth_t
   launch_environment_root_list_t roots[2];
   fact_truth_t grade[2] = {FACT_UNKNOWN, FACT_UNKNOWN};
   unsigned known_roots = 0;
+  bool common = test->clause->path_tail_common_root;
+  workspace_root_masks_t shared[2];
   bool outside =
       test->clause->kind == SG_EFFECT_AUX_FD_FILES_OUTSIDE_ENV_PATH_LIST;
   for (unsigned lane = 0; lane < test->cwd_count; ++lane) {
     grade[lane] = project_environment_root_list(
         value, test->cwd[lane], test->clause->relative_environment_root, true,
         &roots[lane]);
-    if (grade[lane] == FACT_YES)
+    if (grade[lane] == FACT_YES) {
       known_roots |= 1u << lane;
-    else if (grade[lane] == FACT_NO)
+      if (common) {
+        uint8_t all = (uint8_t)((1u << roots[lane].count) - 1u);
+        shared[lane] = (workspace_root_masks_t){all, all};
+      }
+    } else if (grade[lane] == FACT_NO)
       grade[lane] = test->no_roots;
   }
   effect_file_key_t scratch[2];
@@ -16004,6 +16037,33 @@ static SHELL_NONNULL(2) fact_truth_t
     for (unsigned lane = 0; lane < test->cwd_count; ++lane) {
       if (!(known_roots & (1u << lane)))
         continue;
+      if (common) {
+        workspace_root_masks_t live = shared[lane];
+        workspace_root_masks_t slot_roots = {0u, live.proved};
+        for (unsigned j = 0; j < cover.count; ++j) {
+          if (same_phase &&
+              (cover.cwd[j] != test->cmd->cwd_offset) != (lane != 0))
+            continue;
+          workspace_root_masks_t path = workspace_path_root_masks(
+              cover.file[j], &roots[lane], test->clause, live.possible);
+          slot_roots.possible |= path.possible;
+          slot_roots.proved &= path.proved;
+        }
+        /* An uncertain selection might be absent, so it cannot exclude
+         * roots from the upper bound. An opaque binding proves none. */
+        if (!cover.count)
+          slot_roots = (workspace_root_masks_t){live.possible, 0u};
+        if (test->selected[slot] == FACT_YES)
+          live.possible &= slot_roots.possible;
+        live.proved &= slot_roots.proved;
+        shared[lane] = live;
+        grade[lane] = !live.possible ? FACT_NO
+                      : live.proved  ? FACT_YES
+                                     : FACT_UNKNOWN;
+        if (!live.possible)
+          known_roots &= ~(1u << lane);
+        continue;
+      }
       unsigned grades = 0;
       for (unsigned j = 0; j < cover.count; ++j) {
         if (same_phase &&
@@ -16612,20 +16672,10 @@ static SHELL_NONNULL(1, 3) fact_truth_t
     batch_workspace_common_root(batch_workspace_root_t *entry,
                                 document_key_view_t file,
                                 const sg_effect_clause_t *clause) {
-  uint8_t pending = entry->possible_roots;
-  for (uint8_t root = 0; pending; ++root, pending >>= 1) {
-    if (!(pending & 1u))
-      continue;
-    fact_truth_t member = launch_path_in_environment_scope(
-        file, entry->roots.members[root],
-        clause->path_tail_strict ? LAUNCH_PATH_STRICT_TREE : LAUNCH_PATH_TREE,
-        clause->maximum_path_tail_depth);
-    uint8_t bit = (uint8_t)(1u << root);
-    if (member == FACT_NO)
-      entry->possible_roots &= (uint8_t)~bit;
-    if (member != FACT_YES)
-      entry->proved_roots &= (uint8_t)~bit;
-  }
+  workspace_root_masks_t path = workspace_path_root_masks(
+      file, &entry->roots, clause, entry->possible_roots);
+  entry->possible_roots &= path.possible;
+  entry->proved_roots &= path.proved;
   return !entry->possible_roots ? FACT_NO
          : entry->proved_roots  ? FACT_YES
                                 : FACT_UNKNOWN;

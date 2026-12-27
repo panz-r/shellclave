@@ -19410,6 +19410,33 @@ static void test_auxiliary_environment_protected_roots(void) {
   check_with_limits(
       gate, "PRIVATE='' DEFAULT_PRIVATE=./cred worker_fixture 3<cred/in",
       &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.path_tail_strict = false;
+  rule.first.maximum_path_tail_depth = 0u;
+  rule.first.kind = SG_EFFECT_AUX_FD_FILES_IN_ENV_PATH_LIST;
+  rule.action = SG_EFFECT_REQUIRE;
+  rule.first.path_tail_common_root = false;
+  const char separate[] =
+      "PRIVATE=./left:./right worker_fixture 3<left/a 4<right/b";
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, separate, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.path_tail_common_root = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, separate, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    rule.id);
+  check_with_limits(
+      gate, "PRIVATE=./left:./right:. worker_fixture 3<left/a 4<right/b",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "PRIVATE=./left:./right worker_fixture 3<left/a 4>right/b",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "PRIVATE=./left:./right worker_fixture 3<left/a 4<\"$p\"",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate, "PRIVATE=./left:./right worker_fixture 3<left/a 4<right/b 5<\"$p\"",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.kind = SG_EFFECT_AUX_FD_FILES_OUTSIDE_ENV_PATH_LIST;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(owner);
