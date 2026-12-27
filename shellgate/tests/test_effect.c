@@ -23370,6 +23370,33 @@ static void test_admitted_helper_tail_verifies_original_open_keys(void) {
                     "-- update_fixture item spare || :; "
                     "inspect_fixture </project/jobs/sub/item; }",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  st_policy_t *consumer = command_policy("consume_fixture *");
+  CHECK(sg_gate_add_policy_borrowed(gate, consumer, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t consume = {
+      .shape_policy = consumer,
+      .command = OPERAND_TEXT("consume_fixture"),
+      .argument = 1u};
+  rule.first = (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                                    .owner_policy = consumer,
+                                    .operand_model = &consume};
+  rule.invalidator = NULL;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char consume_verified[] =
+      "relay_fixture --directory jobs/sub -- verify_fixture item other "
+      "&& consume_fixture jobs/sub/item";
+  check(gate, consume_verified, SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "relay_fixture --directory jobs/sub -- verify_fixture item other "
+        "|| consume_fixture jobs/sub/item",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, consume_verified, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "relay_fixture --directory jobs/sub "
+                    "-- verify_fixture item other && { : >jobs/sub/item; "
+                    "consume_fixture jobs/sub/item; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   rule.action = SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED;
   rule.first = (sg_effect_clause_t){.kind = SG_EFFECT_INPUT_OPEN,
                                     .owner_policy = inspector};
@@ -23401,6 +23428,7 @@ static void test_admitted_helper_tail_verifies_original_open_keys(void) {
                     "&& inspect_fixture <jobs/sub/item",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
+  st_policy_free(consumer);
   st_policy_free(updater);
   st_policy_free(verifier);
   st_policy_free(inspector);

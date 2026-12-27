@@ -3369,6 +3369,13 @@ static bool prior_return_action(sg_effect_action_t action) {
          action == SG_EFFECT_REQUIRE_PRIOR_RETURN;
 }
 
+/* A rooted helper target window contributes only the targets, never
+ * the independently declared root operand. */
+static bool temporal_helper_path_kind(sg_effect_kind_t kind) {
+  return helper_file_tail_kind(kind) ||
+         kind == SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT;
+}
+
 /* Both batch relations use sparse invocation observations. Freshness
  * gives producer attempts and captured output setup a separate stale lane;
  * a prior return considers only policy-declared invalidating effects. */
@@ -3382,7 +3389,8 @@ static SHELL_NONNULL(1) bool batch_invocation_verification(
       (r->invalidator->kind == SG_EFFECT_COMMAND_FILE_TAIL ||
        (fresh && helper_wrapper_file_operand_kind(r->invalidator->kind)));
   return r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
-         ((r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL || sparse_reset) &&
+         ((r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
+           temporal_helper_path_kind(r->second.kind) || sparse_reset) &&
           ((r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
             !r->first.path) ||
            launch_input_binding_kind(r->first.kind) ||
@@ -3717,13 +3725,6 @@ static SHELL_NONNULL(1) bool prior_helper_file_rule(const sg_effect_rule_t *r) {
           helper_wrapper_file_operand_kind(r->second.kind));
 }
 
-/* A rooted helper target window contributes only the targets, never
- * the independently declared root operand. */
-static bool temporal_helper_path_kind(sg_effect_kind_t kind) {
-  return helper_file_tail_kind(kind) ||
-         kind == SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT;
-}
-
 /* A helper pathname suffix is a positive cleanup role only in this
  * captured-open relation; a unary helper constraint is not a witness. */
 static SHELL_NONNULL(1) bool helper_open_cleanup_tail(
@@ -3792,7 +3793,9 @@ static bool valid_rule(const sg_effect_rule_t *r) {
        helper_launch_umask_scope_rule(r) || helper_open_scope_rule(r));
   bool helper_cleanup_tail =
       helper_open_cleanup_tail(r) || helper_creator_cleanup_tail(r);
-  bool helper_verifier_tail = helper_open_verify_tail(r);
+  bool helper_verifier_tail =
+      helper_open_verify_tail(r) || (batch_invocation_verification(r) &&
+                                     temporal_helper_path_kind(r->second.kind));
   bool helper_invalidator_tail = helper_open_invalidate_tail(r);
   directory_reader |=
       helper_directory_scope || helper_cleanup_tail || helper_verifier_tail;
@@ -4317,6 +4320,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            ((r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
              !r->second.path) ||
             r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
+            temporal_helper_path_kind(r->second.kind) ||
             launch_output_binding_kind(r->second.kind) ||
             auxiliary_route_binding_kind(r->second.kind) ||
             (prior_return_action(r->action) &&
