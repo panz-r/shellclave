@@ -2020,6 +2020,13 @@ typedef struct {
    * options attachment uses '=', and for a short member it is the cluster
    * remainder. This doesn't interpret opaque configuration content. */
   sg_effect_operand_bytes_t setting_opaque_value_grammars;
+  /* Optional policy-declared values of named configuration profiles.
+   * Each consecutive triple of netstrings is (declared opaque option,
+   * exact nonempty profile selector, exact nonempty effective value).
+   * A selector without an exact declaration, including an omitted optional
+   * value, stays opaque. No configuration is loaded or authenticated.
+   * Uses the existing explicit/config precedence and reset rules. */
+  sg_effect_operand_bytes_t setting_named_profile_values;
   /* Instead of last-wins between the explicit and opaque layers, declare
    * that any valid explicit value outranks opaque configuration regardless
    * of argv order. A selected opaque source still blocks environment

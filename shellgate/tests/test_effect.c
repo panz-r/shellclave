@@ -37868,6 +37868,122 @@ static void test_declared_marker_absence(void) {
   st_policy_free(owner);
 }
 
+static void test_declared_named_setting_profiles(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("transport *");
+  add_command_pattern(owner, "transport * *");
+  add_command_pattern(owner, "transport * * *");
+  add_command_pattern(owner, "transport * * * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  char profiles[] = "8:--config,7:managed,6:strict,8:--config,6:compat,3:old,"
+                    "2:-C,7:managed,6:strict,";
+  sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("transport"),
+      .argument = 1u,
+      .setting_option = OPERAND_TEXT("--profile"),
+      .setting_stop_marker = OPERAND_TEXT("--"),
+      .setting_opaque_value_options = OPERAND_TEXT("2:-C,8:--config,"),
+      .setting_named_profile_values = {profiles, sizeof profiles - 1u},
+      .setting_override_reset_markers = OPERAND_TEXT("16:--clear-explicit,"),
+      .setting_opaque_reset_markers = OPERAND_TEXT("14:--clear-config,"),
+      .window_short_option_clusters = true,
+  };
+  sg_effect_rule_t rule = {
+      .id = 62807,
+      .action = SG_EFFECT_REQUIRE_SETTING_WITH_ENV_FALLBACK,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_LAST_OPTION_IN_SET,
+                .owner_policy = owner,
+                .operand_model = &model,
+                .setting_value = "6:strict,",
+                .setting_value_length = sizeof "6:strict," - 1u},
+      .second = {.kind = SG_EFFECT_COMMAND_ENV_PRECEDENCE,
+                 .owner_policy = owner,
+                 .environment_precedence = "PROFILE",
+                 .environment_precedence_length = sizeof "PROFILE" - 1u},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  profiles[0] = '0'; /* The installed plan owns its independent map. */
+  check(gate, "transport --config=managed", SG_EFFECT_NO_MATCH, 0, 0);
+  profiles[0] = '8';
+  check(gate, "transport --config managed", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport -vCmanaged", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport -vC managed", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport --config=compat", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "PROFILE=strict transport -Ccompat", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "PROFILE=strict transport --config=undefined", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "transport --config=managed --profile=old", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "transport --profile=old --config=managed", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "transport --config=managed --profile=old --clear-explicit",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport --profile=old --config=managed --clear-config",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "PROFILE=strict transport --config=compat --clear-config",
+        SG_EFFECT_NO_MATCH, 0, 0);
+
+  model.setting_explicit_over_opaque = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "transport --profile=old --config=managed", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "transport --profile=old --config=managed --clear-explicit",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  model.setting_explicit_over_opaque = false;
+  model.setting_opaque_over_explicit = true;
+  model.setting_opaque_long_attached_optional = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "transport --config=managed --profile=old", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "PROFILE=strict transport --config managed", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  model.setting_named_profile_values = (sg_effect_operand_bytes_t)OPERAND_TEXT(
+      "8:--config,7:managed,6:strict,8:--config,7:managed,3:old,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  model.setting_named_profile_values = (sg_effect_operand_bytes_t)OPERAND_TEXT(
+      "9:--unknown,7:managed,6:strict,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+
+  st_policy_t *wrapper = command_policy("relay_fixture * -- * *");
+  add_command_pattern(wrapper, "relay_fixture * -- * * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t helper_model = {
+      .shape_policy = wrapper,
+      .command = OPERAND_TEXT("relay_fixture"),
+      .argument = 1u,
+      .helper_window_marker = OPERAND_TEXT("--"),
+      .helper_value_prefix = OPERAND_TEXT("--profile"),
+      .setting_opaque_value_options = OPERAND_TEXT("8:--config,"),
+      .setting_named_profile_values =
+          OPERAND_TEXT("8:--config,7:managed,6:strict,"),
+  };
+  rule.action = SG_EFFECT_REQUIRE;
+  rule.first.kind = SG_EFFECT_COMMAND_HELPER_LAST_OPTION_IN_SET;
+  rule.first.owner_policy = wrapper;
+  rule.first.peer_policy = owner;
+  rule.first.operand_model = &helper_model;
+  rule.second = (sg_effect_clause_t){0};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "relay_fixture --config=compat -- transport --config=managed",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "relay_fixture --config=managed -- transport --config compat",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "relay_fixture no-config -- transport --config managed",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "relay_fixture no-config -- transport --config=managed --profile=old",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(wrapper);
+  st_policy_free(owner);
+}
+
 static void test_helper_setting_environment_fallback(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -48881,6 +48997,7 @@ int main(void) {
   test_declared_last_setting_set();
   test_declared_marker_absence();
   test_opaque_config_short_clusters();
+  test_declared_named_setting_profiles();
   test_direct_typed_value_in_declared_data_tail();
   test_declared_deadline_operand();
   test_declared_source_fields();

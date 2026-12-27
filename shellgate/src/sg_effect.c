@@ -1538,6 +1538,7 @@ static SHELL_NONNULL(1) sg_effect_operand_model_t
       .setting_opaque_markers = model->setting_opaque_markers,
       .setting_opaque_value_options = model->setting_opaque_value_options,
       .setting_opaque_value_grammars = model->setting_opaque_value_grammars,
+      .setting_named_profile_values = model->setting_named_profile_values,
       .setting_opaque_long_attached_optional =
           model->setting_opaque_long_attached_optional,
       .setting_opaque_long_equals_only = model->setting_opaque_long_equals_only,
@@ -1957,6 +1958,65 @@ static bool valid_opaque_grammar_overrides(sg_effect_operand_bytes_t options,
   return true;
 }
 
+typedef struct {
+  sg_effect_operand_bytes_t option, profile, value;
+} setting_profile_value_t;
+
+static SHELL_NONNULL(1, 2) bool read_setting_profile(
+    shell_netstring_iter_t *iter, setting_profile_value_t *entry) {
+  shell_netstring_view_t option, profile, value;
+  if (shell_netstring_iter_next(iter, &option) != SHELL_NETSTRING_OK ||
+      shell_netstring_iter_next(iter, &profile) != SHELL_NETSTRING_OK ||
+      shell_netstring_iter_next(iter, &value) != SHELL_NETSTRING_OK)
+    return false;
+  *entry = (setting_profile_value_t){
+      .option = {(const char *)option.payload, option.payload_length},
+      .profile = {(const char *)profile.payload, profile.payload_length},
+      .value = {(const char *)value.payload, value.payload_length}};
+  return true;
+}
+
+static bool valid_setting_named_profiles(sg_effect_kind_t kind,
+                                         sg_effect_operand_bytes_t options,
+                                         sg_effect_operand_bytes_t spec) {
+  if (!spec.length)
+    return !spec.data;
+  if (kind == SG_EFFECT_COMMAND_LAST_MARKER_IS || !valid_operand_bytes(spec) ||
+      !options.length)
+    return false;
+  shell_netstring_iter_t iter;
+  shell_netstring_iter_init(&iter, spec.data, spec.length);
+  setting_profile_value_t table[EFFECT_SETTING_SET_LIMIT];
+  size_t count = 0;
+  while (iter.offset < iter.length) {
+    if (count == EFFECT_SETTING_SET_LIMIT)
+      return false;
+    setting_profile_value_t *row = &table[count];
+    if (!read_setting_profile(&iter, row) || !row->profile.length ||
+        !row->value.length)
+      return false;
+    shell_netstring_iter_t names;
+    shell_netstring_iter_init(&names, options.data, options.length);
+    shell_netstring_view_t name;
+    bool found = false;
+    while (shell_netstring_iter_next(&names, &name) == SHELL_NETSTRING_OK)
+      if (equal_operand_bytes(row->option, (sg_effect_operand_bytes_t){
+                                               (const char *)name.payload,
+                                               name.payload_length})) {
+        found = true;
+        break;
+      }
+    if (!found)
+      return false;
+    for (size_t j = 0; j < count; ++j)
+      if (equal_operand_bytes(row->option, table[j].option) &&
+          equal_operand_bytes(row->profile, table[j].profile))
+        return false;
+    ++count;
+  }
+  return count != 0;
+}
+
 static SHELL_NONNULL(1) bool valid_setting_opaque_value_options(
     const sg_effect_clause_t *clause) {
   const sg_effect_operand_model_t *model = clause->operand_model;
@@ -1989,7 +2049,9 @@ static SHELL_NONNULL(1) bool valid_setting_opaque_value_options(
                       valid_short_setting_option(option)))
       return false;
   }
-  return valid_opaque_grammar_overrides(options,
+  return valid_setting_named_profiles(clause->kind, options,
+                                      model->setting_named_profile_values) &&
+         valid_opaque_grammar_overrides(options,
                                         model->setting_opaque_value_grammars) &&
          !(model->setting_opaque_long_attached_optional &&
            model->setting_opaque_long_equals_only) &&
@@ -2217,6 +2279,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
        model->setting_opaque_value_options.length ||
        model->setting_opaque_value_grammars.data ||
        model->setting_opaque_value_grammars.length ||
+       model->setting_named_profile_values.data ||
+       model->setting_named_profile_values.length ||
        model->setting_opaque_long_attached_optional ||
        model->setting_opaque_long_equals_only ||
        model->setting_opaque_short_attached_optional) &&
@@ -4778,6 +4842,7 @@ static size_t operand_text_bytes(const sg_effect_operand_model_t *m) {
          m->setting_fallback_markers.length + m->setting_opaque_markers.length +
          m->setting_opaque_value_options.length +
          m->setting_opaque_value_grammars.length +
+         m->setting_named_profile_values.length +
          m->setting_override_reset_markers.length +
          m->setting_opaque_reset_markers.length;
 }
@@ -4849,7 +4914,9 @@ static SHELL_NONNULL(1, 2) bool equal_operand_model(
           equal_operand_bytes(a->setting_opaque_value_options,
                               b->setting_opaque_value_options) &&
           equal_operand_bytes(a->setting_opaque_value_grammars,
-                              b->setting_opaque_value_grammars));
+                              b->setting_opaque_value_grammars) &&
+          equal_operand_bytes(a->setting_named_profile_values,
+                              b->setting_named_profile_values));
 }
 
 static void copy_operand_bytes(sg_effect_operand_bytes_t *span, char **dst) {
@@ -5251,6 +5318,7 @@ static SHELL_NONNULL(1, 2, 3) void compile_clause(
     copy_operand_bytes(&model->setting_opaque_markers, next_text);
     copy_operand_bytes(&model->setting_opaque_value_options, next_text);
     copy_operand_bytes(&model->setting_opaque_value_grammars, next_text);
+    copy_operand_bytes(&model->setting_named_profile_values, next_text);
     installed->opaque_modes = setting_supports_state_sources(c->kind) ||
                                       helper_last_setting_kind(c->kind)
                                   ? compile_opaque_modes(model)
@@ -10216,7 +10284,12 @@ static opaque_option_t opaque_value_form(opaque_value_grammar_t grammar,
                                               : OPAQUE_OPTION_EXPECT_VALUE;
 }
 
-static SHELL_NONNULL(1, 2) opaque_option_t
+typedef struct {
+  opaque_option_t form;
+  sg_effect_operand_bytes_t option, profile;
+} opaque_option_selection_t;
+
+static SHELL_NONNULL(1, 2) opaque_option_selection_t
     opaque_setting_option(const opaque_window_t *options,
                           const shell_netstring_view_t *field) {
   for (size_t j = 0; j < options->names.count; ++j) {
@@ -10225,12 +10298,36 @@ static SHELL_NONNULL(1, 2) opaque_option_t
         memcmp(field->payload, name.data, name.length))
       continue;
     if (field->payload_length == name.length)
-      return opaque_value_form(opaque_mode_at(options->modes, j), false, false);
-    if (field->payload[name.length] == '=')
-      return opaque_value_form(opaque_mode_at(options->modes, j), true,
-                               field->payload_length > name.length + 1u);
+      return (opaque_option_selection_t){
+          .form = opaque_value_form(opaque_mode_at(options->modes, j), false,
+                                    false),
+          .option = name};
+    if (field->payload[name.length] == '=') {
+      size_t width = field->payload_length - name.length - 1u;
+      return (opaque_option_selection_t){
+          .form = opaque_value_form(opaque_mode_at(options->modes, j), true,
+                                    width != 0),
+          .option = name,
+          .profile = {(const char *)field->payload + name.length + 1u, width}};
+    }
   }
-  return OPAQUE_OPTION_NONE;
+  return (opaque_option_selection_t){0};
+}
+
+static sg_effect_operand_bytes_t
+find_named_profile_value(sg_effect_operand_bytes_t spec,
+                         sg_effect_operand_bytes_t option,
+                         sg_effect_operand_bytes_t profile) {
+  if (!spec.length || !profile.length)
+    return (sg_effect_operand_bytes_t){0};
+  shell_netstring_iter_t iter;
+  shell_netstring_iter_init(&iter, spec.data, spec.length);
+  setting_profile_value_t entry;
+  while (read_setting_profile(&iter, &entry))
+    if (equal_operand_bytes(option, entry.option) &&
+        equal_operand_bytes(profile, entry.profile))
+      return entry.value;
+  return (sg_effect_operand_bytes_t){0};
 }
 
 static SHELL_NONNULL(1) void add_window_short_option(
@@ -10283,6 +10380,7 @@ typedef struct {
   const unsigned char *value;
   size_t length;
   setting_evidence_t last;
+  sg_effect_operand_bytes_t opaque_value;
   bool opaque, opaque_wins;
 } setting_selection_t;
 
@@ -10303,10 +10401,13 @@ static SHELL_NONNULL(1, 3) void apply_setting_marker(
     *selection = (setting_selection_t){.last = SETTING_ABSENT};
   } else if (action == SETTING_SHORT_RESET_OVERRIDE) {
     *selection = (setting_selection_t){.last = SETTING_ABSENT,
+                                       .opaque_value = selection->opaque_value,
                                        .opaque = selection->opaque};
   } else if (action == SETTING_SHORT_RESET_OPAQUE) {
     selection->opaque = selection->opaque_wins = false;
+    selection->opaque_value = (sg_effect_operand_bytes_t){0};
   } else if (action == SETTING_SHORT_OPAQUE) {
+    selection->opaque_value = (sg_effect_operand_bytes_t){0};
     selection->opaque = true;
     selection->opaque_wins = !explicit_over_opaque;
   } else if (action == SETTING_SHORT_ACCEPT || action == SETTING_SHORT_REJECT) {
@@ -10354,7 +10455,9 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
   opaque_window_t opaque_options = {.modes = opaque_modes};
   window_option_view(clause->operand_model->setting_opaque_value_options,
                      &opaque_options.names);
-  bool expect_opaque_value = false;
+  sg_effect_operand_bytes_t pending_profile = {0};
+  sg_effect_operand_bytes_t profiles =
+      clause->operand_model->setting_named_profile_values;
   bool explicit_over_opaque =
       clause->operand_model->setting_explicit_over_opaque;
   setting_marker_value_t marker_values[EFFECT_SETTING_SET_LIMIT];
@@ -10390,8 +10493,7 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
       sg_effect_operand_bytes_t name = opaque_options.names.options[i];
       if (!long_window_marker(name)) {
         add_window_short_option(short_values, name);
-        short_opaque[(unsigned char)name.data[1]] =
-            opaque_mode_at(opaque_modes, i);
+        short_opaque[(unsigned char)name.data[1]] = (uint8_t)(i + 1u);
       }
     }
     if (whole_marker) {
@@ -10429,30 +10531,40 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
     shell_netstring_status_t status = shell_netstring_iter_next(&iter, &field);
     if (status == SHELL_NETSTRING_DONE ||
         (status == SHELL_NETSTRING_OK && !expect_value && !skip_value &&
-         !expect_opaque_value &&
+         !pending_profile.data &&
          ((stop.length &&
            same_operand_word(field.payload, field.payload_length, stop)) ||
           (clause->operand_model->window_stop_at_double_dash &&
            field.payload_length == 2u && field.payload[0] == '-' &&
            field.payload[1] == '-') ||
           (stop_at_operand &&
-           !setting_option_shaped(field.payload, field.payload_length)))))
-      return expect_value || skip_value || expect_opaque_value ||
-                     selection.opaque_wins ||
-                     (selection.opaque &&
-                      clause->operand_model->setting_opaque_over_explicit)
-                 ? SETTING_UNPROVED
-             : selection.value ? setting_value_evidence(clause, selection.value,
-                                                        selection.length)
-             : selection.last == SETTING_ABSENT && selection.opaque
-                 ? SETTING_UNPROVED
-                 : selection.last;
+           !setting_option_shaped(field.payload, field.payload_length))))) {
+      if (expect_value || skip_value || pending_profile.data)
+        return SETTING_UNPROVED;
+      if (selection.opaque_wins ||
+          (selection.opaque &&
+           (clause->operand_model->setting_opaque_over_explicit ||
+            (!selection.value && selection.last == SETTING_ABSENT))))
+        return selection.opaque_value.length
+                   ? setting_value_evidence(
+                         clause,
+                         (const unsigned char *)selection.opaque_value.data,
+                         selection.opaque_value.length)
+                   : SETTING_UNPROVED;
+      return selection.value ? setting_value_evidence(clause, selection.value,
+                                                      selection.length)
+                             : selection.last;
+    }
     if (status != SHELL_NETSTRING_OK)
       return SETTING_UNPROVED;
-    if (expect_opaque_value) {
+    if (pending_profile.data) {
       if (!field.payload_length)
         return SETTING_UNPROVED;
-      expect_opaque_value = false;
+      selection.opaque_value = find_named_profile_value(
+          profiles, pending_profile,
+          (sg_effect_operand_bytes_t){(const char *)field.payload,
+                                      field.payload_length});
+      pending_profile = (sg_effect_operand_bytes_t){0};
       continue;
     }
     if (skip_value) {
@@ -10463,7 +10575,7 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
       skip_value = true;
       continue;
     }
-    opaque_option_t option = OPAQUE_OPTION_NONE;
+    opaque_option_selection_t option = {0};
     if (clusters && !expect_value && field.payload_length > 1u &&
         field.payload[0] == '-' && field.payload[1] != '-') {
       /* Only bytes before the first value-taking member are flags. Its
@@ -10485,7 +10597,13 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
         unsigned code = field.payload[offset - 1u];
         if (code < sizeof short_opaque && short_opaque[code]) {
           bool attached = offset < field.payload_length;
-          option = opaque_value_form(short_opaque[code], attached, attached);
+          size_t slot = (size_t)short_opaque[code] - 1u;
+          option = (opaque_option_selection_t){
+              .form = opaque_value_form(opaque_mode_at(opaque_modes, slot),
+                                        attached, attached),
+              .option = opaque_options.names.options[slot],
+              .profile = {(const char *)field.payload + offset,
+                          field.payload_length - offset}};
         } else {
           bool selected = short_option.length &&
                           code == (unsigned char)short_option.data[1];
@@ -10522,14 +10640,18 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
       continue;
     }
     if (!expect_value) {
-      if (option == OPAQUE_OPTION_NONE)
+      if (option.form == OPAQUE_OPTION_NONE)
         option = opaque_setting_option(&opaque_options, &field);
-      if (option == OPAQUE_OPTION_MALFORMED)
+      if (option.form == OPAQUE_OPTION_MALFORMED)
         return SETTING_UNPROVED;
-      if (option != OPAQUE_OPTION_NONE) {
-        expect_opaque_value = option == OPAQUE_OPTION_EXPECT_VALUE;
+      if (option.form != OPAQUE_OPTION_NONE) {
         apply_setting_marker(&selection, SETTING_SHORT_OPAQUE, marker_values,
                              explicit_over_opaque);
+        if (option.form == OPAQUE_OPTION_EXPECT_VALUE)
+          pending_profile = option.option;
+        else
+          selection.opaque_value =
+              find_named_profile_value(profiles, option.option, option.profile);
         continue;
       }
     }
