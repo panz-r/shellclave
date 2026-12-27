@@ -23433,58 +23433,23 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
         source_labels[used++] = (uint8_t)labels;
       continue;
     }
-    if (helper_attempt_path_kind(creator->kind)) {
-      temporal_owner_paths_t paths;
-      error = project_owner_path_set(graph, &graph->nodes[owner], creator,
-                                     &keys, subjects, &storage, &fields, true,
-                                     &paths, NULL);
-      if (error != SG_OK)
-        return error;
-      if (paths.unknown_identity) {
-        *owner_out = owner;
-        return SG_OK;
-      }
-      uint16_t start = used;
-      if (!append_possible_temporal_labels(paths.may, source_labels,
-                                           SHELL_DEP_MAX_NODES, &used)) {
-        *owner_out = owner;
-        return SG_OK;
-      }
-      counts[owner] = (uint8_t)(used - start);
-      continue;
-    }
-    unsigned char argv[EFFECT_ARGV_CAPACITY];
-    path_tail_t tail;
-    const shell_dep_node_t *node = &graph->nodes[owner];
-    fact_truth_t role = select_file_tail(node, &step->rule.first, &storage,
-                                         subjects, argv, &tail, &error, NULL);
+    temporal_owner_paths_t paths;
+    error =
+        project_owner_path_set(graph, &graph->nodes[owner], creator, &keys,
+                               subjects, &storage, &fields, true, &paths, NULL);
     if (error != SG_OK)
       return error;
-    if (role == FACT_NO)
-      continue;
-    if (role != FACT_YES) {
+    if (paths.unknown_identity) {
       *owner_out = owner;
       return SG_OK;
     }
-    shell_dep_doc_t doc;
-    fact_truth_t field;
-    while ((field = path_tail_next(&tail, &node->cmd, &doc)) != FACT_NO) {
-      uint16_t labels =
-          field != FACT_YES ? UINT16_MAX
-          : node->cmd.cwd_alternate
-              ? operand_file_route_labels(graph, &doc, node->cmd.cwd_alternate,
-                                          &keys, true)
-              : classified_file_target(graph, &doc, &keys, true, true);
-      uint8_t count = labels >> 8 ? 2 : labels ? 1 : 0;
-      if (labels == UINT16_MAX || labels == ROUTE_KEY_UNRESOLVED ||
-          count > SHELL_DEP_MAX_NODES - used) {
-        *owner_out = owner;
-        return SG_OK;
-      }
-      counts[owner] += count;
-      for (; labels; labels >>= 8)
-        source_labels[used++] = (uint8_t)labels;
+    uint16_t start = used;
+    if (!append_possible_temporal_labels(paths.may, source_labels,
+                                         SHELL_DEP_MAX_NODES, &used)) {
+      *owner_out = owner;
+      return SG_OK;
     }
+    counts[owner] = (uint8_t)(used - start);
   }
   if (!used)
     return SG_OK;
