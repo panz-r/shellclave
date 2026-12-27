@@ -2297,6 +2297,11 @@ typedef struct {
    * directory, not the wrapper CWD. Values still come from the wrapper's
    * effective environment; absolute roots are unchanged. */
   bool helper_environment_root_at_declared_directory;
+  /* On positive effective workspace tail checks, require the winning
+   * root value to come from a command-local assignment. Earlier exports
+   * and ambient values cannot discharge the requirement. With precedence,
+   * a local assignment to a later name does not override an earlier one. */
+  bool workspace_root_requires_command_assignment;
 
   /* For *_IN_ENV_TREE launch predicates only. A canonical relative root
    * (or .) in the named effective value can be anchored at the invocation's

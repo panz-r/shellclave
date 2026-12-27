@@ -3561,6 +3561,11 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
   if (c->workspace_root_precedence && !env_workspace_kind(c->kind) &&
       !fixed_env_path_list_kind(c->kind))
     return false;
+  if (c->workspace_root_requires_command_assignment &&
+      (!workspace_path_set_kind(c->kind) ||
+       c->kind == SG_EFFECT_COMMAND_FILE_TAIL_OUTSIDE_ENV_PATH_LIST ||
+       c->kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_OUTSIDE_ENV_PATH_LIST))
+    return false;
   if (c->helper_environment_root_at_declared_directory &&
       (!c->relative_environment_root || !c->helper_directory_argument ||
        (!helper_workspace_executable_kind(c->kind) &&
@@ -4423,6 +4428,11 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   bool unary_path =
       (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
       r->second.kind == SG_EFFECT_NONE;
+  if ((r->first.workspace_root_requires_command_assignment && !unary_path) ||
+      r->second.workspace_root_requires_command_assignment ||
+      (r->invalidator &&
+       r->invalidator->workspace_root_requires_command_assignment))
+    return false;
   if ((r->first.helper_environment_root_at_declared_directory && !unary_path) ||
       r->second.helper_environment_root_at_declared_directory ||
       (r->invalidator &&
@@ -14403,6 +14413,8 @@ static SHELL_NONNULL(1, 2) bool same_pathname_window_contract(
     const sg_effect_clause_t *a, const sg_effect_clause_t *b) {
   return equal_operand_bytes(a->executable_root_suffix,
                              b->executable_root_suffix) &&
+         a->workspace_root_requires_command_assignment ==
+             b->workspace_root_requires_command_assignment &&
          a->helper_environment_root_at_declared_directory ==
              b->helper_environment_root_at_declared_directory &&
          a->helper_directory_require_source_literal ==
@@ -15661,13 +15673,11 @@ typedef fact_truth_t (*effective_env_value_test_t)(
  * bytes. An opaque winner cannot authorize a fallback on the same route.
  * Bindings across names are independently widened, never coalesced. */
 static inline SHELL_NONNULL(1, 2, 4, 5, 6, 7) fact_truth_t
-    effective_env_winners_test(const env_flow_context_t *ctx,
-                               env_prefix_index_t *index, uint8_t owner,
-                               uint32_t *visits, sg_error_t *error,
-                               effective_env_value_test_t test,
-                               const void *test_context, bool keeps_empty,
-                               fact_truth_t fallback_grade,
-                               bool *may_fallback) {
+    effective_env_winners_with_origin(
+        const env_flow_context_t *ctx, env_prefix_index_t *index, uint8_t owner,
+        uint32_t *visits, sg_error_t *error, effective_env_value_test_t test,
+        const void *test_context, bool keeps_empty, fact_truth_t fallback_grade,
+        bool *may_fallback, bool command_local_only) {
   char storage[SG_EFFECT_MAX_OPERAND_TEXT];
   bool fallback = true;
   unsigned grades = 0;
@@ -15689,8 +15699,11 @@ static inline SHELL_NONNULL(1, 2, 4, 5, 6, 7) fact_truth_t
         fallback = true;
         continue;
       }
-      fact_truth_t result = test(
-          (sg_effect_operand_bytes_t){value.data, value.length}, test_context);
+      fact_truth_t result =
+          command_local_only && !local
+              ? FACT_NO
+              : test((sg_effect_operand_bytes_t){value.data, value.length},
+                     test_context);
       if (result == FACT_UNKNOWN)
         return FACT_UNKNOWN;
       grades |= 1u << result;
@@ -15705,6 +15718,19 @@ static inline SHELL_NONNULL(1, 2, 4, 5, 6, 7) fact_truth_t
   return grades == (1u << FACT_YES)  ? FACT_YES
          : grades == (1u << FACT_NO) ? FACT_NO
                                      : FACT_UNKNOWN;
+}
+
+static inline SHELL_NONNULL(1, 2, 4, 5, 6, 7) fact_truth_t
+    effective_env_winners_test(const env_flow_context_t *ctx,
+                               env_prefix_index_t *index, uint8_t owner,
+                               uint32_t *visits, sg_error_t *error,
+                               effective_env_value_test_t test,
+                               const void *test_context, bool keeps_empty,
+                               fact_truth_t fallback_grade,
+                               bool *may_fallback) {
+  return effective_env_winners_with_origin(ctx, index, owner, visits, error,
+                                           test, test_context, keeps_empty,
+                                           fallback_grade, may_fallback, false);
 }
 
 static SHELL_NONNULL(2) fact_truth_t
@@ -17421,10 +17447,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 7, 8) fact_truth_t
   winners.count = 0;
   bool absent = false;
   collect_workspace_roots_t options = {&winners};
-  if (effective_env_winners_test(ctx, index, owner, visits, error,
-                                 collect_workspace_winner, &options, true,
-                                 FACT_YES, &absent) != FACT_YES)
-    return FACT_UNKNOWN;
+  bool local_only = clause->workspace_root_requires_command_assignment;
+  fact_truth_t origin = effective_env_winners_with_origin(
+      ctx, index, owner, visits, error, collect_workspace_winner, &options,
+      true, local_only ? FACT_NO : FACT_YES, &absent, local_only);
+  if (origin != FACT_YES)
+    return origin;
   return workspace_tail_values(ctx->graph, cmd, clause, winners.values, tail,
                                winners.count, absent, visits, error, aux);
 }
@@ -17519,16 +17547,20 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 7) fact_truth_t
                                      owner, visits, error, bindings);
   else {
     const shell_dep_doc_t *local = index->latest[0][owner];
-    if (!local && ctx->flow) {
-      *error = prepare_env_row(ctx, index, 0, visits);
-      if (*error != SG_OK)
-        return FACT_UNKNOWN;
+    if (!local && clause->workspace_root_requires_command_assignment) {
+      path = FACT_NO;
+    } else {
+      if (!local && ctx->flow) {
+        *error = prepare_env_row(ctx, index, 0, visits);
+        if (*error != SG_OK)
+          return FACT_UNKNOWN;
+      }
+      char storage[SG_EFFECT_MAX_OPERAND_TEXT];
+      shell_flow_env_alternatives_t roots = launch_env_alternatives(
+          local, index->active_inherited[0], owner, storage);
+      path = workspace_tail_predicate(ctx->graph, &node->cmd, &roots, &tail,
+                                      visits, error, clause, bindings);
     }
-    char storage[SG_EFFECT_MAX_OPERAND_TEXT];
-    shell_flow_env_alternatives_t roots = launch_env_alternatives(
-        local, index->active_inherited[0], owner, storage);
-    path = workspace_tail_predicate(ctx->graph, &node->cmd, &roots, &tail,
-                                    visits, error, clause, bindings);
   }
   if (!tail.remaining && !clause->path_tail_workspace_directories && bindings &&
       !bindings->definite && path == FACT_NO)

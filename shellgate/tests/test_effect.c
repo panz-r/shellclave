@@ -48071,6 +48071,9 @@ static void test_one_workspace_for_descriptors_and_declared_paths(void) {
   add_command_pattern(commands, "clean_paths --");
   add_command_pattern(commands, "exec");
   add_command_pattern(commands, "cd *");
+  add_command_pattern(commands, "export *");
+  add_command_pattern(commands, "unset -v *");
+  add_command_pattern(commands, "exit 1");
   st_policy_t *owner = command_policy("clean_paths -- *");
   add_command_pattern(owner, "clean_paths --");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
@@ -48217,6 +48220,34 @@ static void test_one_workspace_for_descriptors_and_declared_paths(void) {
       &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   rule.first.path_tail_workspace_stdio = 0u;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.path_tail_workspace_setup_modes = 0u;
+  rule.first.path_tail_workspace_binding_origin = 0u;
+  rule.first.workspace_root_requires_command_assignment = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "ROOTS=/project/a clean_paths -- a/out", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export ROOTS=/project/a || exit 1; clean_paths -- a/out",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "clean_paths --", &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.workspace_root_precedence = true;
+  rule.first.environment_precedence = "OVERRIDE:ROOTS";
+  rule.first.environment_precedence_length = sizeof "OVERRIDE:ROOTS" - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate,
+      "unset -v OVERRIDE || exit 1; ROOTS=/project/a clean_paths -- a/out",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export OVERRIDE=/project/a || exit 1; ROOTS=/project/a "
+                    "clean_paths -- a/out",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "OVERRIDE=/project/a ROOTS=/project/b clean_paths -- a/out",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "OVERRIDE=$opaque ROOTS=/project/a clean_paths -- a/out",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(owner);
