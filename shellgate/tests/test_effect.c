@@ -23243,6 +23243,23 @@ static void test_admitted_helper_tail_cleans_original_open_keys(void) {
         "relay_fixture --directory jobs -- clean_fixture ./item extra; "
         "create_fixture jobs/item jobs/extra",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first = (sg_effect_clause_t){.kind = SG_EFFECT_OUTPUT_OPEN};
+  rule.action = SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT;
+  rule.second.kind = SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT;
+  rule.second.helper_second_path_argument = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    ": >jobs/root/item; relay_fixture --directory jobs "
+                    "-- clean_fixture root root/item",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    ": >jobs/root; relay_fixture --directory jobs "
+                    "-- clean_fixture root root/item",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    ": >jobs/root/item; relay_fixture --directory jobs "
+                    "-- clean_fixture other root/item",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(creator);
   st_policy_free(cleaner);
@@ -23352,6 +23369,36 @@ static void test_admitted_helper_tail_verifies_original_open_keys(void) {
                     "relay_fixture --directory /project/jobs/sub "
                     "-- update_fixture item spare || :; "
                     "inspect_fixture </project/jobs/sub/item; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED;
+  rule.first = (sg_effect_clause_t){.kind = SG_EFFECT_INPUT_OPEN,
+                                    .owner_policy = inspector};
+  invalidator.kind = SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT;
+  invalidator.helper_second_path_argument = 2;
+  rule.invalidator = &invalidator;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "relay_fixture --directory jobs/sub "
+                    "-- verify_fixture item other && { "
+                    "relay_fixture --directory jobs/sub -- update_fixture "
+                    "../unresolved /project/jobs/sub/spare; "
+                    "inspect_fixture <jobs/sub/item; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "relay_fixture --directory jobs/sub "
+                    "-- verify_fixture item other && { "
+                    "relay_fixture --directory jobs/sub -- update_fixture "
+                    "../unresolved /project/jobs/sub/item; "
+                    "inspect_fixture <jobs/sub/item; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.invalidator = NULL;
+  rule.second = invalidator;
+  rule.second.peer_policy = verifier;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "relay_fixture --directory jobs/sub "
+                    "-- verify_fixture ../unresolved /project/jobs/sub/item "
+                    "&& inspect_fixture <jobs/sub/item",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(updater);

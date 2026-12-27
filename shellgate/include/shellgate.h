@@ -3292,6 +3292,11 @@ typedef struct {
    * invalidator requires a new observation after each possible mutation of the
    * checked pathname (either operand of a comparison). It does not guard
    * unmodeled filesystem effects.
+   * For same-file prerequisites, an independently admitted helper target
+   * window can also reset the matching lexical keys. Unknown root membership
+   * does not widen a resolved target to unrelated keys; an unresolved target
+   * identity may invalidate any key. A possible target cannot prove a return
+   * barrier. Phases belong to the wrapper, not to an inferred child.
    * NULL leaves the rule without an additional invalidator. */
   /* A byte-key prior-return prerequisite can also select an admitted
    * wrapper by its helper key as an invalidator. Only the matching key
