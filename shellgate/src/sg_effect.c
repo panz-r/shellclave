@@ -104,8 +104,13 @@ static bool executable_environment_roots_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IS_ENV_PATH;
 }
 
+static bool helper_workspace_traversal_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_WORKSPACE;
+}
+
 static bool helper_workspace_tail_kind(sg_effect_kind_t kind) {
-  return kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_ENV_PATH_LIST ||
+  return helper_workspace_traversal_kind(kind) ||
+         kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_ENV_PATH_LIST ||
          kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_OUTSIDE_ENV_PATH_LIST;
 }
 
@@ -138,7 +143,8 @@ static bool workspace_path_set_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_TREE ||
          kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST ||
          kind == SG_EFFECT_COMMAND_FILE_TAIL_OUTSIDE_ENV_PATH_LIST ||
-         helper_workspace_tail_kind(kind);
+         (helper_workspace_tail_kind(kind) &&
+          !helper_workspace_traversal_kind(kind));
 }
 
 static SHELL_NONNULL(1) bool workspace_path_set_role(
@@ -386,7 +392,7 @@ static bool helper_root_target_kind(sg_effect_kind_t kind) {
 
 static bool helper_path_pair_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_HELPER_SIBLING_FILES ||
-         helper_root_target_kind(kind);
+         helper_root_target_kind(kind) || helper_workspace_traversal_kind(kind);
 }
 
 static bool helper_file_root_union(sg_effect_kind_t kind) {
@@ -2678,14 +2684,17 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     if (helper_path_pair_kind(c->kind)) {
       if (!c->helper_second_path_argument ||
           c->helper_path_argument == c->helper_second_path_argument ||
-          (c->kind == SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT &&
+          c->helper_second_path_argument >= SHELL_DEP_MAX_TOKENS ||
+          ((c->kind == SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT ||
+            helper_workspace_traversal_kind(c->kind)) &&
            c->helper_path_argument > c->helper_second_path_argument))
         return false;
-      valid_constraint =
-          helper_root_target_kind(c->kind) && c->launch_root_union
-              ? valid_launch_tree_scope(c)
-          : c->path ? valid_path_components(c->path, c->path_length, true)
-                    : !c->path_length;
+      if (!helper_workspace_traversal_kind(c->kind))
+        valid_constraint =
+            helper_root_target_kind(c->kind) && c->launch_root_union
+                ? valid_launch_tree_scope(c)
+            : c->path ? valid_path_components(c->path, c->path_length, true)
+                      : !c->path_length;
     }
     if (!c->owner_policy || !c->peer_policy ||
         (origin ? c->helper_value_argument >= SHELL_DEP_MAX_TOKENS ||
@@ -11887,7 +11896,7 @@ helper_declared_target_grade(fact_truth_t root_grade,
                              sg_effect_operand_bytes_t target, unsigned depth) {
   if (root_grade == FACT_NO)
     return FACT_NO;
-  if (root_grade != FACT_YES || !target.data)
+  if (root_grade != FACT_YES || !root.data || !target.data)
     return FACT_UNKNOWN;
   return path_in_root_union(target.data, target.length, &root, 1, true, depth)
              ? FACT_YES
@@ -11908,6 +11917,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) fact_truth_t helper_declared_root_at_launch(
   *root = helper_file_lane_path(graph, clause, spelling,
                                 clause->operand_model->helper_path_prefix, cwd,
                                 scratch);
+  if (helper_workspace_traversal_kind(clause->kind))
+    return root->data ? FACT_YES : FACT_UNKNOWN;
   return helper_declared_root_grade(clause, *root);
 }
 
@@ -14997,13 +15008,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 7, 8, 9) fact_truth_t
                         const shell_dep_cmd_t *cmd, path_tail_t *tail,
                         batch_workspace_root_t *declared, uint8_t count,
                         bool absent, uint32_t *visits, sg_error_t *error,
-                        const sg_effect_clause_t *clause,
-                        uint32_t anchored_cwd) {
+                        const sg_effect_clause_t *clause, uint32_t anchored_cwd,
+                        sg_effect_operand_bytes_t traversal_root) {
   enum workspace_tail_relation relation = workspace_tail_relation(clause->kind);
   bool executable = helper_workspace_executable_kind(clause->kind);
+  bool traversal = helper_workspace_traversal_kind(clause->kind);
   uint8_t active = 0;
   for (uint8_t j = 0; j < count; ++j)
-    active += declared[j].validity == FACT_YES;
+    active += declared[j].validity == FACT_YES && declared[j].result != FACT_NO;
   shell_dep_doc_t doc;
   fact_truth_t field;
   while (active && (field = path_tail_next(tail, cmd, &doc)) != FACT_NO) {
@@ -15038,6 +15050,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 7, 8, 9) fact_truth_t
       }
       fact_truth_t contained =
           identity != FACT_YES ? identity
+          : traversal          ? helper_declared_target_grade(
+                            FACT_YES, traversal_root,
+                            (sg_effect_operand_bytes_t){
+                                file.parent ? NULL : file.path, file.length},
+                            clause->maximum_path_tail_depth)
           : relation == WORKSPACE_TAIL_EXACT
               ? launch_path_in_environment_scope(file, entry->roots.members[0],
                                                  LAUNCH_PATH_EXACT, 0)
@@ -15107,10 +15124,33 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 8, 9) fact_truth_t
     for (uint8_t j = 0; j < count; ++j)
       prepare_batch_workspace_root(&declared[j], roots[j], cwd, relative,
                                    lists);
+    sg_effect_operand_bytes_t traversal_root = {0};
+    effect_file_key_t root_scratch;
+    if (helper_workspace_traversal_kind(clause->kind)) {
+      if (++*visits > SG_EFFECT_MAX_VISITS) {
+        *error = SG_ERR_TRUNC;
+        return FACT_UNKNOWN;
+      }
+      fact_truth_t declared_root = helper_declared_root_at_launch(
+          graph, clause, cmd, tail->declared_root, lane, &root_scratch,
+          &traversal_root, tail->directory);
+      for (uint8_t j = 0; j < count; ++j) {
+        batch_workspace_root_t *entry = &declared[j];
+        if (entry->validity != FACT_YES)
+          continue;
+        entry->result =
+            declared_root != FACT_YES
+                ? declared_root
+                : path_in_environment_root_list(
+                      (document_key_view_t){traversal_root.data,
+                                            traversal_root.length, false},
+                      &entry->roots, false, 0);
+      }
+    }
     path_tail_t cursor = *tail;
     fact_truth_t proof =
         scan_workspace_tail(graph, cmd, &cursor, declared, count, absent,
-                            visits, error, clause, offset);
+                            visits, error, clause, offset, traversal_root);
     if (proof == FACT_UNKNOWN || !alternate)
       return proof;
     if (lane)
@@ -15200,7 +15240,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 7) fact_truth_t
     return FACT_YES;
   /* The admitted grammar supplies no pathname and no default target.
    * Neither missing nor opaque environment roots matter in this case. */
-  if (!tail.remaining)
+  if (!tail.remaining && !helper_workspace_traversal_kind(clause->kind))
     return FACT_NO;
   if (clause->workspace_root_precedence)
     return requirement_violation(
@@ -19734,7 +19774,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
   bool empty_suffix = empty && !selector->path_footer_fields &&
                       !model->path_window_end_marker.length;
   bool helper_paths = helper_attempt_path_kind(selector->kind);
-  bool paired = helper_root_target_kind(selector->kind);
+  bool paired = helper_root_target_kind(selector->kind) ||
+                helper_workspace_traversal_kind(selector->kind);
   bool single = selector->kind == SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE ||
                 selector->kind == SG_EFFECT_COMMAND_HELPER_TARGET_BELOW_ROOT;
   if (helper_workspace_selector_kind(selector->kind) || helper_paths) {
@@ -19796,10 +19837,15 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
                            : selector->helper_path_argument;
     fact_truth_t located = locate_helper_field(model, &head, length, target,
                                                &field, &position, empty);
+    bool traversal = helper_workspace_traversal_kind(selector->kind);
+    if (traversal && position <= selector->helper_path_argument)
+      return FACT_UNKNOWN;
     if (located != FACT_YES) {
       if (located == FACT_NO && empty_suffix && position &&
           index + position == cursor.fields) {
-        *tail = (path_tail_t){0};
+        *tail = traversal ? (path_tail_t){.declared_root = root,
+                                          .directory = directory}
+                          : (path_tail_t){0};
         return FACT_YES;
       }
       return FACT_UNKNOWN;

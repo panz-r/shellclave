@@ -1714,6 +1714,13 @@ typedef enum {
    * Relative roots (when enabled) and relative declared child directories
    * are anchored to the same wrapper CWD alternative. */
   SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_ENV_PATH_LIST,
+  /* REQUIRE or proof-only DENY_IF: an admitted helper names an explicit
+   * traversal root and a separate target suffix. The traversal root must
+   * be in the wrapper's effective workspace root list; each target must
+   * be a strict lexical descendant of that requested traversal root.
+   * Any depth limit is measured from the traversal root, not the workspace.
+   * This neither follows symlinks nor proves actual traversal. */
+  SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_WORKSPACE,
 } sg_effect_kind_t;
 
 typedef struct {

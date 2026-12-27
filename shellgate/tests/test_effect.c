@@ -28507,6 +28507,54 @@ static void check_source_fields(sg_gate_t *gate, const char *source,
   }
 }
 
+static void test_helper_traversal_empty_window(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("relay_fixture --directory * -- * * *");
+  st_policy_t *helper = command_policy("prune_fixture * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("relay_fixture"),
+      .argument = 1u,
+      .helper_window_marker = OPERAND_TEXT("--"),
+      .window_value_options = OPERAND_TEXT("11:--directory,"),
+      .helper_path_prefix = OPERAND_TEXT("--root="),
+      .helper_data_marker = OPERAND_TEXT("--data"),
+      .helper_second_path_prefix = OPERAND_TEXT("--target=")};
+  const sg_effect_rule_t rule = {
+      .id = 62856,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_WORKSPACE,
+                .owner_policy = owner,
+                .peer_policy = helper,
+                .operand_model = &model,
+                .helper_path_argument = 1u,
+                .helper_second_path_argument = 2u,
+                .helper_directory_argument = 2u,
+                .helper_directory_relative_to_wrapper = true,
+                .relative_environment_root = true,
+                .environment_name = "WORK_ROOTS",
+                .environment_name_length = sizeof "WORK_ROOTS" - 1u,
+                .path_tail_allow_empty = true}};
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "WORK_ROOTS=./jobs relay_fixture --directory jobs -- "
+                    "prune_fixture --root=stage --data",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "WORK_ROOTS=./jobs/aside relay_fixture --directory jobs -- "
+                    "prune_fixture --root=stage --data",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(helper);
+  st_policy_free(owner);
+}
+
 static void test_declared_code_literal_origin(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -29654,6 +29702,66 @@ static void test_background_declared_helper_paths(void) {
   st_policy_free(reader);
   st_policy_free(writer);
   st_policy_free(wrapper);
+}
+
+static void test_helper_traversal_root_in_workspace(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("relay_fixture --directory * -- * * *");
+  st_policy_t *helper = command_policy("prune_fixture * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("relay_fixture"),
+      .argument = 1u,
+      .helper_window_marker = OPERAND_TEXT("--"),
+      .window_value_options = OPERAND_TEXT("11:--directory,"),
+      .helper_path_prefix = OPERAND_TEXT("--root="),
+      .helper_second_path_prefix = OPERAND_TEXT("--target=")};
+  sg_effect_rule_t rule = {
+      .id = 62845,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_WORKSPACE,
+                .owner_policy = owner,
+                .peer_policy = helper,
+                .operand_model = &model,
+                .helper_path_argument = 1u,
+                .helper_second_path_argument = 2u,
+                .helper_directory_argument = 2u,
+                .helper_directory_relative_to_wrapper = true,
+                .relative_environment_root = true,
+                .environment_name = "WORK_ROOTS",
+                .environment_name_length = sizeof "WORK_ROOTS" - 1u,
+                .maximum_path_tail_depth = 1u}};
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "WORK_ROOTS=./jobs:/other relay_fixture --directory jobs "
+                    "-- prune_fixture --root=stage --target=stage/item",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "WORK_ROOTS=./jobs:/other relay_fixture --directory jobs "
+                    "-- prune_fixture --root=stage --target=another/item",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "WORK_ROOTS=./jobs:/other relay_fixture --directory jobs "
+                    "-- prune_fixture --root=stage --target=stage/sub/item",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "WORK_ROOTS=./jobs/another relay_fixture --directory jobs "
+                    "-- prune_fixture --root=stage --target=stage/item",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate,
+      "WORK_ROOTS=./jobs:/other relay_fixture --directory jobs "
+      "-- prune_fixture --root=../stage --target=/project/stage/item",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(helper);
+  st_policy_free(owner);
 }
 
 static void test_total_attempts_in_workspace_alternatives(void) {
@@ -50055,6 +50163,8 @@ int main(void) {
   test_background_declared_reader_and_writer_roles();
   test_background_declared_helper_paths();
   test_helper_budget_retains_incomplete_alternate_lane();
+  test_helper_traversal_root_in_workspace();
+  test_helper_traversal_empty_window();
   test_total_attempts_in_workspace_alternatives();
   test_attempt_budget_at_declared_helper_directory();
   test_background_helper_path_batches();
