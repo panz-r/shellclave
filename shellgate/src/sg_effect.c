@@ -15221,30 +15221,29 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 7, 8) fact_truth_t
 /* A suffix needs its own framing scratch only when this policy selects it.
  * Do not grow the stack frame of the usual unary environment checks. */
 static SHELL_NONNULL(1, 2, 3, 4, 6, 7) fact_truth_t
-    workspace_tail_violation(const env_flow_context_t *ctx,
-                             env_prefix_index_t *index,
-                             const sg_effect_clause_t *clause,
-                             command_subject_index_t *subjects, uint8_t owner,
-                             uint32_t *visits, sg_error_t *error) {
+    workspace_tail_grade(const env_flow_context_t *ctx,
+                         env_prefix_index_t *index,
+                         const sg_effect_clause_t *clause,
+                         command_subject_index_t *subjects, uint8_t owner,
+                         uint32_t *visits, sg_error_t *error, bool scope_only) {
   const shell_dep_node_t *node = &ctx->graph->nodes[owner];
   operand_storage_t operands;
   unsigned char argv[EFFECT_ARGV_CAPACITY];
   path_tail_t tail;
-  fact_truth_t subject =
-      select_file_tail(node, clause, &operands, subjects, argv, &tail, error,
-                       NULL, PATH_TAIL_REQUIRE_PEER);
+  fact_truth_t subject = select_file_tail(
+      node, clause, &operands, subjects, argv, &tail, error, NULL,
+      scope_only ? PATH_TAIL_SELECT_PEER : PATH_TAIL_REQUIRE_PEER);
   if (*error != SG_OK || subject != FACT_YES)
-    return subject;
+    return scope_only ? subject : subject == FACT_NO ? FACT_YES : FACT_UNKNOWN;
   if (tail.disproved_head_origin)
-    return FACT_YES;
+    return FACT_NO;
   /* The admitted grammar supplies no pathname and no default target.
    * Neither missing nor opaque environment roots matter in this case. */
   if (!tail.remaining && !helper_workspace_traversal_kind(clause->kind))
-    return FACT_NO;
+    return FACT_YES;
   if (clause->workspace_root_precedence)
-    return requirement_violation(
-        subject, workspace_tail_precedence(ctx, index, &node->cmd, clause,
-                                           &tail, owner, visits, error));
+    return workspace_tail_precedence(ctx, index, &node->cmd, clause, &tail,
+                                     owner, visits, error);
   const shell_dep_doc_t *local = index->latest[0][owner];
   if (!local && ctx->flow) {
     *error = prepare_env_row(ctx, index, 0, visits);
@@ -15254,9 +15253,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 7) fact_truth_t
   char storage[SG_EFFECT_MAX_OPERAND_TEXT];
   shell_flow_env_alternatives_t roots = launch_env_alternatives(
       local, index->active_inherited[0], owner, storage);
-  return requirement_violation(
-      subject, workspace_tail_predicate(ctx->graph, &node->cmd, &roots, &tail,
-                                        visits, error, clause));
+  return workspace_tail_predicate(ctx->graph, &node->cmd, &roots, &tail, visits,
+                                  error, clause);
 }
 /* Each candidate consumes one visit even when its peer proof is cached.
  * Select at most one witness per source, upgrading possible to certain.
@@ -15446,8 +15444,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
             subject, executable_workspace_alternatives(
                          ctx, index, c, (uint8_t)i, visits, &error));
       } else {
-        violation = workspace_tail_violation(ctx, index, c, subjects,
-                                             (uint8_t)i, visits, &error);
+        violation = requirement_violation(
+            FACT_YES, workspace_tail_grade(ctx, index, c, subjects, (uint8_t)i,
+                                           visits, &error, false));
       }
       if (error != SG_OK)
         return error;
