@@ -6357,6 +6357,36 @@ static void test_pipe_effective_option_keys(void) {
   check(gate, "render_fixture --layout=compact >out | ingest_fixture -Cpacked",
         SG_EFFECT_NO_MATCH, 0, 0);
 
+  enum { REPEATED_KEYS = 1024 };
+  sg_effect_rule_t *repeated = malloc(REPEATED_KEYS * sizeof *repeated);
+  CHECK(repeated);
+  for (unsigned j = 0; j < REPEATED_KEYS; ++j) {
+    repeated[j] = rule;
+    repeated[j].id = 81000u + j;
+  }
+  CHECK(sg_gate_set_effect_rules(gate, repeated, REPEATED_KEYS) == SG_OK);
+  size_t prior_projections = sg_test_pipe_key_projections();
+  check(gate, "render_fixture --layout=compact | ingest_fixture -Ccompact",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  /* One shared projection for each of the borrowed and source entry points. */
+  CHECK(sg_test_pipe_key_projections() - prior_projections == 2u);
+  repeated[REPEATED_KEYS - 1u].pipe_environment_pairs =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("7:compact,5:loose,");
+  CHECK(sg_gate_set_effect_rules(gate, repeated, REPEATED_KEYS) == SG_OK);
+  prior_projections = sg_test_pipe_key_projections();
+  check(gate, "render_fixture --layout=compact | ingest_fixture -Ccompact",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, repeated[REPEATED_KEYS - 1u].id);
+  CHECK(sg_test_pipe_key_projections() - prior_projections == 4u);
+  repeated[REPEATED_KEYS - 1u].pipe_environment_pairs =
+      (sg_effect_operand_bytes_t){0};
+  repeated[REPEATED_KEYS - 1u].pipe_key_lexical_directory = true;
+  CHECK(sg_gate_set_effect_rules(gate, repeated, REPEATED_KEYS) == SG_OK);
+  prior_projections = sg_test_pipe_key_projections();
+  check(gate, "render_fixture --layout=bare | ingest_fixture -Cbare",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_test_pipe_key_projections() - prior_projections == 4u);
+  free(repeated);
+
   rule.first.environment_precedence = "OUT_LAYOUT:FORMAT";
   rule.first.environment_precedence_length = sizeof "OUT_LAYOUT:FORMAT" - 1u;
   rule.second.environment_precedence = "IN_CODEC:FORMAT";

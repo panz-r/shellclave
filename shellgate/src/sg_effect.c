@@ -88,6 +88,7 @@ typedef struct {
   };
   uint8_t env_profile_count;
   uint8_t pipe_compat_count;
+  uint16_t pipe_key_group;
   union {
     uint16_t env_name_length;
     uint16_t pipeline_repeat;
@@ -5776,6 +5777,59 @@ static SHELL_NONNULL(1) void prepare_pipeline_runs(sg_effect_plan_t *plan) {
   plan->count = emitted;
 }
 
+/* Only install-time identities participate: a caller may release its
+ * models after compilation. Require the exact same source model rather
+ * than guessing equality of the grammar from a subset of its fields. */
+static SHELL_NONNULL(1,
+                     2) bool same_pipe_key_role(const sg_effect_clause_t *a,
+                                                const sg_effect_clause_t *b) {
+  return a->kind == b->kind && a->owner_policy == b->owner_policy &&
+         a->peer_policy == b->peer_policy &&
+         a->operand_model == b->operand_model &&
+         a->pipe_key_require_source_literal ==
+             b->pipe_key_require_source_literal &&
+         a->pipe_producer_descriptor == b->pipe_producer_descriptor &&
+         a->pipe_receiver_descriptor == b->pipe_receiver_descriptor &&
+         (a->kind != SG_EFFECT_COMMAND_HELPER_KEY ||
+          a->helper_key_argument == b->helper_key_argument) &&
+         equal_operand_bytes(
+             (sg_effect_operand_bytes_t){a->path, a->path_length},
+             (sg_effect_operand_bytes_t){b->path, b->path_length});
+}
+
+static SHELL_NONNULL(1, 2) bool same_pipe_key_projection(
+    const sg_effect_rule_t *a, const sg_effect_rule_t *b) {
+  return pipe_key_action(b->action) &&
+         a->pipe_key_lexical_directory == b->pipe_key_lexical_directory &&
+         same_pipe_key_role(&a->first, &b->first) &&
+         same_pipe_key_role(&a->second, &b->second) &&
+         equal_operand_bytes(a->pipe_environment_classes,
+                             b->pipe_environment_classes) &&
+         equal_operand_bytes(a->pipe_environment_pairs,
+                             b->pipe_environment_pairs);
+}
+
+/* Only repeated consecutive projections merit one live memo. Preserve
+ * every policy step and its verdict; the group covers evidence alone. */
+static SHELL_NONNULL(1, 2) void prepare_pipe_key_groups(
+    sg_effect_plan_t *plan, const sg_effect_rule_t *source) {
+  for (size_t first = 0; first < plan->count;) {
+    sg_effect_step_t *head = &plan->steps[first];
+    size_t end = first + 1u;
+    if (pipe_key_action(head->rule.action)) {
+      const sg_effect_rule_t *a = &source[head->pipe_key_group];
+      while (
+          end < plan->count &&
+          same_pipe_key_projection(a, &source[plan->steps[end].pipe_key_group]))
+        ++end;
+    }
+    uint16_t group = end - first == 1u ? 0u : (uint16_t)(first + 1u);
+    for (size_t i = first; i < end; ++i)
+      plan->steps[i].pipe_key_group = group;
+    first = end;
+  }
+}
+
 /* Only a step with SG_FLOW_ROUTE uses this selector. */
 static SHELL_NONNULL(1) route_query_t
     compiled_route_query(const sg_effect_rule_t *rule) {
@@ -6163,6 +6217,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
   for (size_t i = 0; i < count; ++i) {
     sg_effect_step_t *step = &plan->steps[i];
     step->rule = rules[i];
+    step->pipe_key_group = (uint16_t)i;
     plan->source_origins |= protected_parameter_kind(step->rule.first.kind) ||
                             literal_source_kind(step->rule.first.kind);
     plan->scalar_origins |= protected_parameter_kind(step->rule.first.kind);
@@ -6447,6 +6502,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     }
   }
   qsort(plan->steps, count, sizeof(plan->steps[0]), step_cmp);
+  prepare_pipe_key_groups(plan, rules);
   prepare_pipeline_runs(plan);
   *out = plan;
   return SG_OK;
@@ -9661,6 +9717,7 @@ typedef struct {
   /* Zero means untested; otherwise stores fact_truth_t plus one. */
   uint8_t agreement[SHELL_DEP_MAX_EDGES];
   bool agreement_ready;
+  uint16_t pipe_key_group;
   /* An active profile can share the last expected comparison across rules.
    * Zero is untested; otherwise stores fact_truth_t plus one. */
   setting_test_t expected_profile;
@@ -17077,8 +17134,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t
         memset(out->literal[1], EFFECT_SUBJECT_UNTESTED, graph->node_count);
     }
   }
-  if (error == SG_OK)
+  if (error == SG_OK) {
     prepare_pipe_env_compatibility(index, step);
+    if (index->pipe_key_group != step->pipe_key_group) {
+      index->pipe_key_group = step->pipe_key_group;
+      index->agreement_ready = false;
+    }
+  }
   return error;
 }
 
@@ -17138,7 +17200,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
       prepared = true;
     }
     fact_truth_t proof = FACT_YES;
-    if (keys) {
+    if (keys && !index->pipe_key_group) {
       proof =
           pipe_key_compatibility(&step->rule, owner, index, subjects, &error);
       if (error != SG_OK)
@@ -17151,13 +17213,21 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
       }
       uint8_t memo = index->agreement[i];
       if (!memo) {
-        const shell_dep_doc_t *left =
-            precedence ? effective_env_prefix(index, owner[0], 0)
-                       : index->latest[0][owner[0]];
-        const shell_dep_doc_t *right =
-            precedence ? effective_env_prefix(index, owner[1], 1)
-                       : index->latest[properties.rows[1]][owner[1]];
-        memo = (uint8_t)(literal_prefix_compatible(left, right, index) + 1u);
+        if (keys) {
+          proof = pipe_key_compatibility(&step->rule, owner, index, subjects,
+                                         &error);
+          if (error != SG_OK)
+            return error;
+        } else {
+          const shell_dep_doc_t *left =
+              precedence ? effective_env_prefix(index, owner[0], 0)
+                         : index->latest[0][owner[0]];
+          const shell_dep_doc_t *right =
+              precedence ? effective_env_prefix(index, owner[1], 1)
+                         : index->latest[properties.rows[1]][owner[1]];
+          proof = literal_prefix_compatible(left, right, index);
+        }
+        memo = (uint8_t)(proof + 1u);
         index->agreement[i] = memo;
       }
       proof = (fact_truth_t)(memo - 1u);
@@ -23920,11 +23990,20 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
   return resolve_route_grades(grades);
 }
 
+#ifdef SHELLGATE_TEST_ALLOCATOR
+static _Thread_local size_t test_pipe_key_projections;
+
+size_t sg_test_pipe_key_projections(void) { return test_pipe_key_projections; }
+#endif
+
 static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
     pipe_key_compatibility(const sg_effect_rule_t *rule, const uint32_t *owner,
                            env_prefix_index_t *index,
                            command_subject_index_t *subjects,
                            sg_error_t *error) {
+#ifdef SHELLGATE_TEST_ALLOCATOR
+  ++test_pipe_key_projections;
+#endif
   operand_storage_t storage[2];
   unsigned char argv[2][EFFECT_ARGV_CAPACITY];
   sg_effect_operand_bytes_t values[2];
@@ -27727,6 +27806,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10) sg_error_t
    * census. A changed census invalidates agreement, not the table itself. */
   env_prefix.pipe_orders[0] = env_prefix.pipe_orders[1] = 0;
   env_prefix.pipe_compatibility = NULL;
+  env_prefix.pipe_key_group = 0;
   env_prefix.agreement_ready = false;
   env_prefix.cache_width = plan->env_cache_width;
   env_prefix.inherited_storage = environment_rows;

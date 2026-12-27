@@ -32,6 +32,7 @@ void sg_test_set_background_parent_witness_limit(unsigned limit);
 void sg_test_set_aggregate_path_field_limit(unsigned limit);
 /* Count hits on operation-local exact invocation frames, not policy matches. */
 size_t sg_test_effect_argv_frame_hits(void);
+size_t sg_test_pipe_key_projections(void);
 
 /* Histogram bucket for a finite, non-negative anomaly score; scores at or
  * above the histogram range saturate into the last bucket. */
