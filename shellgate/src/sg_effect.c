@@ -3434,6 +3434,18 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
         c->kind != SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_ENV_PATH_LIST) ||
        !valid_auxiliary_selector(c)))
     return false;
+  if (c->path_tail_workspace_directories &&
+      ((c->path_tail_workspace_directories &
+        ~(SG_EFFECT_WORKSPACE_DIRECTORY_LAUNCH |
+          SG_EFFECT_WORKSPACE_DIRECTORY_HELPER)) ||
+       !c->path_tail_common_root ||
+       (c->kind != SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST &&
+        c->kind != SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_ENV_PATH_LIST) ||
+       ((c->path_tail_workspace_directories &
+         SG_EFFECT_WORKSPACE_DIRECTORY_HELPER) &&
+        (c->kind != SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_ENV_PATH_LIST ||
+         !c->helper_directory_argument))))
+    return false;
   if (c->path_tail_common_root &&
       c->kind != SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREES &&
       c->kind != SG_EFFECT_COMMAND_PATH_TAIL_IN_TREES &&
@@ -4389,9 +4401,13 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   bool unary_path =
       (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
       r->second.kind == SG_EFFECT_NONE;
-  if ((r->first.path_tail_include_auxiliary_files && !unary_path) ||
+  if (((r->first.path_tail_include_auxiliary_files ||
+        r->first.path_tail_workspace_directories) &&
+       !unary_path) ||
       r->second.path_tail_include_auxiliary_files ||
-      (r->invalidator && r->invalidator->path_tail_include_auxiliary_files))
+      r->second.path_tail_workspace_directories ||
+      (r->invalidator && (r->invalidator->path_tail_include_auxiliary_files ||
+                          r->invalidator->path_tail_workspace_directories)))
     return false;
   bool fresh_helper = r->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED &&
                       r->join == SG_EFFECT_JOIN_FILE;
@@ -14308,6 +14324,10 @@ static SHELL_NONNULL(1, 2) bool same_pathname_window_contract(
          a->path_footer_fields == b->path_footer_fields &&
          a->path_tail_strict == b->path_tail_strict &&
          a->path_tail_common_root == b->path_tail_common_root &&
+         a->path_tail_include_auxiliary_files ==
+             b->path_tail_include_auxiliary_files &&
+         a->path_tail_workspace_directories ==
+             b->path_tail_workspace_directories &&
          a->path_tail_allow_empty == b->path_tail_allow_empty &&
          a->path_tail_requires_no_glob_fallback ==
              b->path_tail_requires_no_glob_fallback &&
@@ -16971,6 +16991,47 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void seed_workspace_tail_bindings(
   }
 }
 
+/* Directories can equal the enclosing root even when the file tail
+ * restricts targets to strict descendants or a selected depth. */
+static SHELL_NONNULL(1, 2, 3, 5) void seed_workspace_tail_directories(
+    const shell_dep_graph_t *graph, const shell_dep_cmd_t *cmd,
+    const sg_effect_clause_t *clause, sg_effect_operand_bytes_t helper,
+    batch_workspace_root_t *declared, uint8_t count, uint32_t offset) {
+  sg_effect_clause_t directory_clause = *clause;
+  directory_clause.path_tail_strict = false;
+  directory_clause.maximum_path_tail_depth = 0u;
+  sg_effect_operand_bytes_t launch =
+      offset == UINT32_MAX ? canonical_command_cwd(graph, cmd)
+                           : helper_scope_anchor(graph, offset, true);
+  document_key_view_t file[2] = {
+      {launch.data, launch.data ? launch.length : FILE_KEY_UNKNOWN, false},
+      {helper.data, helper.data ? helper.length : FILE_KEY_UNKNOWN, false}};
+  effect_file_key_t scratch;
+  unsigned scope = clause->path_tail_workspace_directories;
+  if ((scope & SG_EFFECT_WORKSPACE_DIRECTORY_HELPER) && helper.data &&
+      helper.data[0] != '/') {
+    file[1].length = FILE_KEY_UNKNOWN;
+    if (launch.data) {
+      uint32_t anchor = offset == UINT32_MAX ? cmd->cwd_offset : offset;
+      shell_dep_doc_t request = operand_file_document_at(
+          helper.data, (uint32_t)helper.length, anchor, true, true);
+      scratch.length = FILE_KEY_UNREAD;
+      resolve_file_key(graph, &request, &scratch);
+      file[1] = (document_key_view_t){scratch.bytes, scratch.length,
+                                      scratch.has_parent_component};
+    }
+  }
+  for (uint8_t j = 0; j < count; ++j) {
+    batch_workspace_root_t *entry = &declared[j];
+    if (entry->validity != FACT_YES)
+      continue;
+    for (unsigned role = 0; role < 2 && entry->result != FACT_NO; ++role)
+      if (scope & (1u << role))
+        entry->result =
+            batch_workspace_common_root(entry, file[role], &directory_clause);
+  }
+}
+
 enum {
   WORKSPACE_WINNER_CAP = ENV_PREFIX_WIDTH * SHELL_FLOW_ENV_ALTERNATIVE_COUNT
 };
@@ -16995,7 +17056,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 8, 9) fact_truth_t workspace_tail_values(
    * documents in each wrapper lane. */
   bool alternate =
       cmd->cwd_alternate && (aux || relative || !tail->directory.data ||
-                             tail->directory.data[0] != '/');
+                             tail->directory.data[0] != '/' ||
+                             (clause->path_tail_workspace_directories &
+                              SG_EFFECT_WORKSPACE_DIRECTORY_LAUNCH));
   for (unsigned lane = 0; lane < 1u + alternate; lane++) {
     uint32_t offset = cmd->cwd_alternate
                           ? lane ? cmd->cwd_alternate - 1u : cmd->cwd_offset
@@ -17031,6 +17094,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 8, 9) fact_truth_t workspace_tail_values(
                       clause->maximum_traversal_root_depth);
       }
     }
+    if (clause->path_tail_workspace_directories)
+      seed_workspace_tail_directories(graph, cmd, clause, tail->directory,
+                                      declared, count, offset);
     if (aux)
       seed_workspace_tail_bindings(graph, cmd, clause, aux, declared, count,
                                    offset);
@@ -17151,7 +17217,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 7) fact_truth_t
       return FACT_UNKNOWN;
     }
   }
-  if (!tail.remaining && !bindings && !workspace_traversal_kind(clause->kind))
+  if (!tail.remaining && !bindings &&
+      !clause->path_tail_workspace_directories &&
+      !workspace_traversal_kind(clause->kind))
     return FACT_YES;
   fact_truth_t origin =
       tail.remaining && (clause->path_tail_requires_no_glob_fallback ||
@@ -17179,7 +17247,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 7) fact_truth_t
     path = workspace_tail_predicate(ctx->graph, &node->cmd, &roots, &tail,
                                     visits, error, clause, bindings);
   }
-  if (!tail.remaining && bindings && !definite_binding && path == FACT_NO)
+  if (!tail.remaining && !clause->path_tail_workspace_directories && bindings &&
+      !definite_binding && path == FACT_NO)
     path = FACT_UNKNOWN;
   return combine_path_tail_truth(origin, path);
 }
@@ -22129,7 +22198,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
         *tail = traversal ? (path_tail_t){.declared_root = root,
                                           .directory = directory,
                                           .root_origin = root_origin}
-                          : (path_tail_t){0};
+                          : (path_tail_t){.directory = directory};
         return FACT_YES;
       }
       return FACT_UNKNOWN;

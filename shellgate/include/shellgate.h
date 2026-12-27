@@ -1781,6 +1781,11 @@ typedef enum {
   SG_EFFECT_PATHNAME_WINDOW_CAP_FALLBACKS,
 } sg_effect_pathname_window_cap_t;
 
+typedef enum {
+  SG_EFFECT_WORKSPACE_DIRECTORY_LAUNCH = 1u,
+  SG_EFFECT_WORKSPACE_DIRECTORY_HELPER = 2u,
+} sg_effect_workspace_directory_scope_t;
+
 /* A policy-supplied interpretation of one operand. The caller must
  * choose a shape policy that matches only argv forms for which this
  * interpretation is correct, and bind actual executables separately.
@@ -2348,6 +2353,14 @@ typedef struct {
    * Their original opening directories are independent of argv and
    * helper execution directories. A missing capture is not an empty set. */
   bool path_tail_include_auxiliary_files;
+  /* On positive effective root-list tails with a common root, include
+   * the launch directory, the separate declared helper directory, or
+   * both in the same workspace proof. The helper selection requires its
+   * own directory operand. Target depth/strictness still applies only
+   * to path requests and selected files, not these directories. */
+  uint8_t
+      path_tail_workspace_directories; /* sg_effect_workspace_directory_scope_t
+                                          bits. */
 
   /* On an unscoped fixed ENV_PATH_LIST_IN_TREES common-root rule, require
    * the selected explicit executable request to be a strict lexical

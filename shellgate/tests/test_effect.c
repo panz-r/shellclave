@@ -47959,9 +47959,90 @@ static void test_one_workspace_for_descriptors_and_declared_paths(void) {
       &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   rule.first.path_tail_common_root = false;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.path_tail_common_root = true;
+  rule.first.path_tail_include_auxiliary_files = false;
+  rule.first.path_tail_workspace_directories =
+      SG_EFFECT_WORKSPACE_DIRECTORY_LAUNCH;
+  rule.first.path_tail_strict = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "ROOTS=/project/a:/project/b clean_paths -- a/out",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "cd ./a && ROOTS=/project/a:/project/b clean_paths -- out",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "cd ./a && ROOTS=/project/a:/project/b clean_paths -- /project/b/out",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "ROOTS=/project/a clean_paths --", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(owner);
+}
+
+static void test_helper_directory_shares_target_workspace(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("wrap_fixture * -- * -- *");
+  add_command_pattern(owner, "wrap_fixture * -- * --");
+  st_policy_t *helper = command_policy("worker_fixture -- *");
+  add_command_pattern(helper, "worker_fixture --");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("wrap_fixture"),
+      .argument = 1u,
+      .helper_window_marker = OPERAND_TEXT("--"),
+      .helper_data_marker = OPERAND_TEXT("--")};
+  sg_effect_rule_t rule = {
+      .id = 60146,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_ENV_PATH_LIST,
+                .owner_policy = owner,
+                .peer_policy = helper,
+                .operand_model = &model,
+                .helper_path_argument = 1u,
+                .helper_directory_argument = 1u,
+                .helper_directory_relative_to_wrapper = true,
+                .path_tail_allow_empty = true,
+                .path_tail_common_root = true,
+                .path_tail_strict = true,
+                .path_tail_workspace_directories =
+                    SG_EFFECT_WORKSPACE_DIRECTORY_HELPER,
+                .environment_name = "ROOTS",
+                .environment_name_length = 5u}};
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char same[] =
+      "ROOTS=/project/a:/project/b wrap_fixture a -- worker_fixture -- out";
+  check_with_limits(gate, same, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "ROOTS=/project/a:/project/b wrap_fixture /project/a -- "
+                    "worker_fixture -- /project/b/out",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "ROOTS=/project/b wrap_fixture a -- worker_fixture --",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "ROOTS=/project/a wrap_fixture a -- worker_fixture --",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.path_tail_workspace_directories |=
+      SG_EFFECT_WORKSPACE_DIRECTORY_LAUNCH;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, same, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    rule.id);
+  check_with_limits(gate,
+                    "ROOTS=/project wrap_fixture a -- worker_fixture -- out",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.helper_directory_argument = 0u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+  st_policy_free(helper);
 }
 
 static void test_declared_file_tail_under_effective_workspace(void) {
@@ -54702,6 +54783,7 @@ int main(void) {
   test_helper_executable_source_provenance();
   test_helper_file_tail_under_effective_workspace();
   test_one_workspace_for_descriptors_and_declared_paths();
+  test_helper_directory_shares_target_workspace();
   test_declared_file_tail_under_effective_workspace();
   test_declared_file_tail_depth_under_effective_workspace();
   test_inherited_environment_value_alternatives();
