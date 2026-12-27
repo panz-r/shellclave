@@ -30232,6 +30232,69 @@ static void test_background_helper_path_batches(void) {
   st_policy_free(wrapper);
 }
 
+static void test_background_workspace_local_root(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *writer = command_policy("assemble_fixture * *");
+  st_policy_t *reader = command_policy("inspect_fixture *");
+  CHECK(sg_gate_add_policy_borrowed(gate, writer, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, reader, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t writes = {
+      .shape_policy = writer,
+      .command = OPERAND_TEXT("assemble_fixture"),
+      .argument = 1u};
+  const sg_effect_operand_model_t reads = {.shape_policy = reader,
+                                           .command =
+                                               OPERAND_TEXT("inspect_fixture"),
+                                           .argument = 1u};
+  sg_effect_rule_t rule = {
+      .id = 62831,
+      .action = SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS,
+      .outcome = SG_VERDICT_DENY,
+      .join = SG_EFFECT_JOIN_FILE,
+      .first = {.kind = SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_TREE,
+                .owner_policy = writer,
+                .operand_model = &writes,
+                .environment_name = "WRITE_ROOT",
+                .environment_name_length = sizeof "WRITE_ROOT" - 1u,
+                .relative_environment_root = true},
+      .second = {.kind = SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST,
+                 .owner_policy = reader,
+                 .operand_model = &reads,
+                 .environment_name = "READ_ROOT",
+                 .environment_name_length = sizeof "READ_ROOT" - 1u},
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate,
+      "WRITE_ROOT=./tenant assemble_fixture tenant/item other & "
+      "READ_ROOT=/outside:/project/tenant inspect_fixture tenant/item &",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate,
+      "WRITE_ROOT=./tenant assemble_fixture tenant/item other & "
+      "READ_ROOT=/outside:/project/other inspect_fixture tenant/item &",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "assemble_fixture tenant/item other & "
+                    "READ_ROOT=/project/tenant inspect_fixture tenant/item &",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "assemble_fixture tenant/item other & "
+                    "READ_ROOT=/project/tenant inspect_fixture tenant/other &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "WRITE_ROOT=./tenant assemble_fixture tenant/item other & "
+                    "READ_ROOT=/project/tenant: inspect_fixture tenant/item &",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(reader);
+  st_policy_free(writer);
+}
+
 static void test_background_relative_declared_role(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -49601,6 +49664,7 @@ int main(void) {
   test_attempt_budget_at_declared_helper_directory();
   test_background_helper_path_batches();
   test_background_helpers_use_their_own_declared_directories();
+  test_background_workspace_local_root();
   test_background_relative_declared_role();
   test_background_declared_writes_against_setup_reads();
   test_background_setup_writes_against_declared_reads();

@@ -132,6 +132,20 @@ static bool env_workspace_tail_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_FILE_TAIL_IS_ENV_PATH;
 }
 
+/* A selected launch may declare pathname accesses inside its workspace.
+ * These background roles initially require a single captured local root
+ * name; an absent or opaque value does not exclude any pathname. */
+static bool background_workspace_path_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_TREE ||
+         kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST;
+}
+
+static SHELL_NONNULL(1) bool background_workspace_path_role(
+    const sg_effect_clause_t *clause) {
+  return background_workspace_path_kind(clause->kind) &&
+         !clause->workspace_root_precedence && !clause->path_tail_common_root;
+}
+
 static bool env_workspace_operand_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_FILE_IN_ENV_TREE ||
          kind == SG_EFFECT_COMMAND_FILE_IN_ENV_PATH_LIST ||
@@ -3833,14 +3847,14 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       r->action == SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS ||
       r->action == SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
   empty_first |=
-      ((direct_first ||
+      ((direct_first || background_workspace_path_role(&r->first) ||
         r->first.kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE) &&
        (declared_background ||
         r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_READS)) ||
       (direct_first && (creator_cleanup_action(r->action) ||
                         batch_invocation_verification(r) || direct_budget));
   empty_second |=
-      ((direct_second ||
+      ((direct_second || background_workspace_path_role(&r->second) ||
         r->second.kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE) &&
        (declared_background ||
         r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_WRITES)) ||
@@ -4298,6 +4312,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
       r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
       r->first.kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE ||
+      background_workspace_path_role(&r->first) ||
       helper_attempt_path_kind(r->first.kind) ||
       launch_output_binding_kind(r->first.kind) ||
       directional_helper_binding_role(&r->first, false) ||
@@ -4308,6 +4323,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
       r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
       r->second.kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE ||
+      background_workspace_path_role(&r->second) ||
       helper_attempt_path_kind(r->second.kind) ||
       launch_input_binding_kind(r->second.kind) ||
       directional_helper_binding_role(&r->second, true) ||
@@ -5752,7 +5768,9 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     bool layered = layered_setting_rule(&step->rule);
     bool exact_env = layered || exact_env_kind(step->rule.first.kind);
     plan->exact_environment |= exact_env;
-    if (env_absence_kind(step->rule.first.kind) || exact_env)
+    if (env_absence_kind(step->rule.first.kind) || exact_env ||
+        (background_output_action(step->rule.action) &&
+         background_workspace_path_kind(step->rule.second.kind)))
       plan->launch_captures |= SG_CAPTURE_LAUNCH_ENV;
     step->rank = sg_verdict_rank(step->rule.outcome);
     step->flow_queries = flow_queries(&step->rule);
@@ -18878,6 +18896,19 @@ static SHELL_NONNULL(1, 2) void prepare_route_labels(route_label_memo_t *memo,
 static SHELL_NONNULL(1,
                      2) bool equal_route_selector(const sg_effect_clause_t *a,
                                                   const sg_effect_clause_t *b) {
+  if (background_workspace_path_kind(a->kind))
+    return a->kind == b->kind && a->owner_policy == b->owner_policy &&
+           a->relative_environment_root == b->relative_environment_root &&
+           a->maximum_path_tail_depth == b->maximum_path_tail_depth &&
+           a->path_tail_strict == b->path_tail_strict &&
+           a->path_tail_allow_empty == b->path_tail_allow_empty &&
+           a->path_footer_fields == b->path_footer_fields &&
+           equal_operand_model(a->operand_model, b->operand_model) &&
+           equal_operand_bytes(
+               (sg_effect_operand_bytes_t){a->environment_name,
+                                           a->environment_name_length},
+               (sg_effect_operand_bytes_t){b->environment_name,
+                                           b->environment_name_length});
   if (helper_launch_subject_kind(a->kind) || helper_attempt_path_kind(a->kind))
     return same_argv_property(a, b);
   return a->kind == b->kind && a->owner_policy == b->owner_policy &&
@@ -19098,6 +19129,7 @@ typedef struct {
   background_parent_cache_t *parent;
   background_access_cohorts_t *cohorts;
   uint32_t *visits;
+  env_prefix_index_t *environment;
   /* Retain distinct lexical owner witnesses only for the parent-route
    * comparison. A bounded overflow is possible, never an exclusion. */
   uint16_t witness_head[SHELL_DEP_MAX_NODES], witness_count;
@@ -19106,6 +19138,11 @@ typedef struct {
   uint8_t hot_slot[SHELL_DEP_MAX_NODES], hot_count; /* one based by label */
   background_hot_key_t hot[BACKGROUND_HOT_KEYS];
 } background_paths_t;
+
+typedef struct {
+  launch_environment_root_list_t roots[2];
+  fact_truth_t validity[2];
+} background_owner_roots_t;
 
 typedef struct {
   uint64_t must[ROUTE_KEY_PLANES], may[ROUTE_KEY_PLANES];
@@ -19122,7 +19159,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9) sg_error_t project_owner_path_set(
     const sg_effect_clause_t *selector, route_keys_t *keys,
     command_subject_index_t *subjects, operand_storage_t *storage,
     unsigned *fields, bool intern, temporal_owner_paths_t *paths,
-    uint32_t *visits) {
+    uint32_t *visits, const background_owner_roots_t *workspace) {
   *paths = (temporal_owner_paths_t){0};
   uint64_t lane_keys[2][ROUTE_KEY_PLANES] = {{0}};
   unsigned char argv[EFFECT_ARGV_CAPACITY];
@@ -19196,6 +19233,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9) sg_error_t project_owner_path_set(
     }
     bool needs_two_paths =
         alternate && (paired || relative_scope ||
+                      (workspace && selector->relative_environment_root) ||
                       (doc.value[0] != '/' && (!tail.directory.data ||
                                                tail.directory.data[0] != '/')));
     if (needs_two_paths)
@@ -19220,6 +19258,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9) sg_error_t project_owner_path_set(
         else if (helper)
           scope = helper_scoped_path_grade(selector, file, roots, root_count,
                                            anchor[lane], NULL);
+        else if (workspace)
+          scope = workspace->validity[lane] != FACT_YES
+                      ? FACT_UNKNOWN
+                      : path_in_environment_root_list(
+                            file, &workspace->roots[lane],
+                            selector->path_tail_strict,
+                            selector->maximum_path_tail_depth);
         else if (direct_scoped)
           scope = !relative_scope ? test_file_identity(key.bytes, key.length,
                                                        false, selector)
@@ -20168,6 +20213,38 @@ static SHELL_NONNULL(1) sg_effect_clause_t
 
 /* Projection is identical for the two declared roles. Only the writer
  * inserts keys; the reader consults the writer arena without growing it. */
+/* Freeze the captured local launch scope only for a workspace path role.
+ * A local root overrides any inherited value. Unknown or invalid roots
+ * retain possible exact lexical keys but cannot prove a conflict. */
+static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8, 10, 11) sg_error_t
+    project_background_workspace(
+        const shell_dep_graph_t *graph, const shell_dep_node_t *node,
+        const sg_effect_clause_t *selector, const shell_dep_doc_t *local,
+        route_keys_t *keys, command_subject_index_t *subjects,
+        operand_storage_t *storage, unsigned *fields, bool intern,
+        temporal_owner_paths_t *projected, uint32_t *visits) {
+  char bytes[SG_EFFECT_MAX_OPERAND_TEXT];
+  size_t width;
+  background_owner_roots_t scope = {.validity = {FACT_UNKNOWN, FACT_UNKNOWN}};
+  if (local &&
+      shell_dep_doc_write_literal_prefix(local, bytes, sizeof bytes, &width)) {
+    const shell_dep_cmd_t *cmd = &node->cmd;
+    for (unsigned lane = 0; lane < 1u + !!cmd->cwd_alternate; ++lane) {
+      sg_effect_operand_bytes_t cwd =
+          cmd->cwd_alternate ? workspace_lane_cwd(graph, selector,
+                                                  lane ? cmd->cwd_alternate - 1u
+                                                       : cmd->cwd_offset)
+                             : canonical_command_cwd(graph, cmd);
+      scope.validity[lane] = project_environment_root_list(
+          (sg_effect_operand_bytes_t){bytes, width}, cwd,
+          selector->relative_environment_root,
+          workspace_tail_root_list(selector->kind), &scope.roots[lane]);
+    }
+  }
+  return project_owner_path_set(graph, node, selector, keys, subjects, storage,
+                                fields, intern, projected, visits, &scope);
+}
+
 static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 9, 10) fact_truth_t
     background_declared_role(const shell_dep_graph_t *graph,
                              const sg_effect_clause_t *selector, uint32_t owner,
@@ -20231,14 +20308,21 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 9, 10) fact_truth_t
   }
   operand_storage_t storage;
   if (helper_attempt_path_kind(selector->kind) ||
+      background_workspace_path_kind(selector->kind) ||
       selector->kind == SG_EFFECT_COMMAND_FILE_TAIL ||
       selector->kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE) {
     temporal_owner_paths_t projected;
     unsigned fields = 0;
     uint8_t before = paths->keys.count;
-    *error =
-        project_owner_path_set(graph, node, selector, &paths->keys, subjects,
-                               &storage, &fields, !read, &projected, visits);
+    if (background_workspace_path_kind(selector->kind)) {
+      *error = project_background_workspace(
+          graph, node, selector, paths->environment->latest[0][owner],
+          &paths->keys, subjects, &storage, &fields, !read, &projected, visits);
+    } else {
+      *error = project_owner_path_set(graph, node, selector, &paths->keys,
+                                      subjects, &storage, &fields, !read,
+                                      &projected, visits, NULL);
+    }
     if (*error != SG_OK)
       return FACT_UNKNOWN;
     *unresolved = projected.unknown_identity;
@@ -20409,6 +20493,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t background_declared_reads(
     command_subject_index_t *subjects, uint32_t *visits,
     background_paths_t *paths, background_output_memo_t *memo, uint32_t first,
     uint32_t second, uint32_t unknown, uint32_t next_unknown) {
+  if (background_workspace_path_kind(reader->kind)) {
+    sg_error_t prepared = index_env_prefixes(graph, reader->environment_name,
+                                             reader->environment_name_length,
+                                             paths->environment, visits);
+    if (prepared != SG_OK)
+      return prepared;
+  }
   for (uint32_t owner = 0; owner < graph->node_count; ++owner) {
     if (++*visits > SG_EFFECT_MAX_VISITS)
       return SG_ERR_TRUNC;
@@ -20513,11 +20604,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
 /* This is deliberately a represented-scope check. The foreground CFG
  * cannot certify async admission or ordering. Reuse its lexical identity
  * interner without building a conflicting model of background lifetimes. */
-static SHELL_NONNULL(1, 2, 5, 6, 7) sg_error_t background_output_conflict(
+static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
     const shell_dep_graph_t *graph, const sg_effect_clause_t *selector,
     const sg_effect_clause_t *reader, uint8_t captures,
     command_subject_index_t *subjects, uint32_t *visits,
-    background_output_memo_t *memo, background_parent_cache_t *parent) {
+    background_output_memo_t *memo, background_parent_cache_t *parent,
+    env_prefix_index_t *environment) {
   if (memo->selector && memo->captures == captures &&
       memo->uses_parent == (parent != NULL) &&
       equal_route_selector(memo->selector, selector) &&
@@ -20528,6 +20620,14 @@ static SHELL_NONNULL(1, 2, 5, 6, 7) sg_error_t background_output_conflict(
   paths.parent = parent;
   background_access_cohorts_t cohorts = {0};
   paths.visits = visits;
+  paths.environment = environment;
+  if (background_workspace_path_kind(selector->kind)) {
+    sg_error_t prepared = index_env_prefixes(graph, selector->environment_name,
+                                             selector->environment_name_length,
+                                             environment, visits);
+    if (prepared != SG_OK)
+      return prepared;
+  }
   route_keys_init(&paths.keys);
   paths.witness_count = paths.hot_count = 0;
   bool capture_only = background_captured_role_kind(selector->kind);
@@ -21269,7 +21369,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
         temporal_owner_paths_t paths;
         error = project_owner_path_set(graph, node, operand, &stream->keys,
                                        subjects, &storage, &temporal_fields,
-                                       true, &paths, NULL);
+                                       true, &paths, NULL, NULL);
         if (error != SG_OK)
           return error;
         uint16_t start = stream->count;
@@ -22239,7 +22339,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) sg_error_t project_open_tail_keys(
     const shell_dep_node_t *node = &graph->nodes[owner];
     sg_error_t error =
         project_owner_path_set(graph, node, selector, keys, subjects, &storage,
-                               &fields, false, &paths, NULL);
+                               &fields, false, &paths, NULL, NULL);
     if (error != SG_OK)
       return error;
     for (unsigned plane = 0; plane < ROUTE_KEY_PLANES; ++plane) {
@@ -23534,9 +23634,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
       continue;
     }
     temporal_owner_paths_t paths;
-    error =
-        project_owner_path_set(graph, &graph->nodes[owner], creator, &keys,
-                               subjects, &storage, &fields, true, &paths, NULL);
+    error = project_owner_path_set(graph, &graph->nodes[owner], creator, &keys,
+                                   subjects, &storage, &fields, true, &paths,
+                                   NULL, NULL);
     if (error != SG_OK)
       return error;
     if (paths.unknown_identity) {
@@ -26419,7 +26519,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10) sg_error_t
           &background_outputs,
           step->rule.background_use_parent_routes && background_parent.available
               ? &background_parent
-              : NULL);
+              : NULL,
+          &env_prefix);
       if (error != SG_OK)
         return error;
       if (step->rule.background_conflict_proof_only &&
