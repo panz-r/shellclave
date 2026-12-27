@@ -23577,6 +23577,7 @@ static void test_workspace_scoped_open_freshness(void) {
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *verify = command_policy("verify_fixture *");
   st_policy_t *inspect = command_policy("inspect_fixture");
+  add_command_pattern(inspect, "inspect_fixture *");
   CHECK(sg_gate_add_policy_borrowed(gate, verify, SG_VERDICT_ALLOW) == SG_OK);
   CHECK(sg_gate_add_policy_borrowed(gate, inspect, SG_VERDICT_ALLOW) == SG_OK);
   const sg_effect_operand_model_t model = {.shape_policy = verify,
@@ -23663,6 +23664,36 @@ static void test_workspace_scoped_open_freshness(void) {
       "ARTIFACT_ROOT=/project/artifacts verify_fixture artifacts/item "
       "&& { RESET_SCOPE=$unknown rewrite_fixture artifacts/item; "
       "inspect_fixture <artifacts/item; }",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  const sg_effect_operand_model_t reader_model = {
+      .shape_policy = inspect,
+      .command = OPERAND_TEXT("inspect_fixture"),
+      .argument = 1u};
+  rule.first = rule.second;
+  rule.first.owner_policy = inspect;
+  rule.first.operand_model = &reader_model;
+  rule.first.environment_name = "READ_SCOPE";
+  rule.first.environment_name_length = sizeof "READ_SCOPE" - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate,
+      "ARTIFACT_ROOT=/project/artifacts verify_fixture artifacts/item "
+      "&& READ_SCOPE=/project/artifacts inspect_fixture artifacts/item",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "ARTIFACT_ROOT=/project/artifacts verify_fixture artifacts/item "
+      "&& READ_SCOPE=/project/artifacts inspect_fixture artifacts/other",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "READ_SCOPE=/other inspect_fixture artifacts/item",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "READ_SCOPE=$unknown inspect_fixture artifacts/item",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate,
+      "ARTIFACT_ROOT=/project/artifacts verify_fixture artifacts/item "
+      "&& { RESET_SCOPE=/project/artifacts rewrite_fixture artifacts/item; "
+      "READ_SCOPE=/project/artifacts inspect_fixture artifacts/item; }",
       &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(rewrite);

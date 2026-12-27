@@ -3408,11 +3408,14 @@ static SHELL_NONNULL(1) bool batch_invocation_verification(
       r->invalidator &&
       (r->invalidator->kind == SG_EFFECT_COMMAND_FILE_TAIL ||
        helper_attempt_path_kind(r->invalidator->kind) ||
+       workspace_path_set_role(r->invalidator) ||
        (fresh && helper_wrapper_file_operand_kind(r->invalidator->kind)));
   return r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
          helper_attempt_path_kind(r->first.kind) ||
+         workspace_path_set_role(&r->first) ||
          ((r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
-           helper_attempt_path_kind(r->second.kind) || sparse_reset) &&
+           helper_attempt_path_kind(r->second.kind) ||
+           workspace_path_set_role(&r->second) || sparse_reset) &&
           ((r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
             !r->first.path) ||
            launch_input_binding_kind(r->first.kind) ||
@@ -3779,8 +3782,10 @@ static SHELL_NONNULL(1) bool open_scoped_verify_tail(
 static SHELL_NONNULL(1) bool open_workspace_invalidator(
     const sg_effect_rule_t *rule) {
   return rule->invalidator && workspace_path_set_role(rule->invalidator) &&
-         original_open_verification_scope(rule) &&
-         (open_verifier_role(&rule->second) || open_scoped_verify_tail(rule));
+         (batch_invocation_verification(rule) ||
+          (original_open_verification_scope(rule) &&
+           (open_verifier_role(&rule->second) ||
+            open_scoped_verify_tail(rule))));
 }
 
 static SHELL_NONNULL(1) bool helper_temporal_invalidate_tail(
@@ -3825,16 +3830,18 @@ static bool valid_rule(const sg_effect_rule_t *r) {
                              helper_creator_cleanup_tail(r) ||
                              (helper_path_creator_cleanup(r) &&
                               helper_attempt_path_kind(r->second.kind));
-  bool helper_verifier_tail =
-      open_scoped_verify_tail(r) || (batch_invocation_verification(r) &&
-                                     helper_attempt_path_kind(r->second.kind));
+  bool helper_verifier_tail = open_scoped_verify_tail(r) ||
+                              (batch_invocation_verification(r) &&
+                               (helper_attempt_path_kind(r->second.kind) ||
+                                workspace_path_set_role(&r->second)));
   bool helper_invalidator_tail =
       helper_temporal_invalidate_tail(r) || open_workspace_invalidator(r);
   directory_reader |=
       helper_directory_scope || helper_cleanup_tail || helper_verifier_tail;
   directory_writer |= helper_path_creator_cleanup(r) ||
                       (batch_invocation_verification(r) &&
-                       helper_attempt_path_kind(r->first.kind));
+                       (helper_attempt_path_kind(r->first.kind) ||
+                        workspace_path_set_role(&r->first)));
   if ((r->first.helper_directory_argument && !directory_writer &&
        ((r->action != SG_EFFECT_REQUIRE && r->action != SG_EFFECT_DENY_IF) ||
         r->second.kind != SG_EFFECT_NONE)) ||
@@ -4403,6 +4410,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
              !r->second.path) ||
             r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
             helper_attempt_path_kind(r->second.kind) ||
+            workspace_path_set_role(&r->second) ||
             launch_output_binding_kind(r->second.kind) ||
             auxiliary_route_binding_kind(r->second.kind) ||
             (prior_return_action(r->action) &&
@@ -5782,11 +5790,13 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     bool layered = layered_setting_rule(&step->rule);
     bool exact_env = layered || exact_env_kind(step->rule.first.kind) ||
                      ((background_output_action(step->rule.action) ||
-                       open_scoped_verify_tail(&step->rule)) &&
+                       open_scoped_verify_tail(&step->rule) ||
+                       batch_invocation_verification(&step->rule)) &&
                       workspace_path_set_kind(step->rule.second.kind)) ||
                      open_workspace_invalidator(&step->rule);
     if ((background_output_action(step->rule.action) ||
-         open_scoped_verify_tail(&step->rule)) &&
+         open_scoped_verify_tail(&step->rule) ||
+         batch_invocation_verification(&step->rule)) &&
         workspace_path_set_kind(step->rule.second.kind) &&
         step->rule.second.workspace_root_precedence) {
       sg_effect_operand_bytes_t names[ENV_PREFIX_WIDTH];
@@ -21373,6 +21383,12 @@ void sg_test_set_aggregate_path_field_limit(unsigned limit) {
  * when distinct redirects normalize to the same lexical key. When supplied,
  * field_visits meters actual tail decoding. Aggregate budgets supply
  * writable field_visits; other consumers precharge their bounded scan. */
+typedef struct {
+  env_flow_context_t context;
+  env_prefix_index_t *index;
+  uint32_t *visits;
+} workspace_path_scan_t;
+
 static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
     const shell_dep_graph_t *graph, const shell_flow_graph_t *flow,
     const shell_flow_command_index_t *phases, const sg_effect_clause_t *clause,
@@ -21380,7 +21396,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
     open_route_stream_t *stream, const sg_effect_clause_t *operand,
     open_stream_mode_t mode, bool distinct_invocation_paths,
     uint8_t command_phase, const shell_flow_point_set_t *completion_live,
-    uint32_t *field_visits) {
+    uint32_t *field_visits, const workspace_path_scan_t *workspace) {
   bool proof_only =
       mode == OPEN_STREAM_PROVED_TOTAL || mode == OPEN_STREAM_PROVED_PER_KEY;
   bool aggregate =
@@ -21526,6 +21542,13 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
       flow ? command_budget_span(phases, command_phase)
            : (command_phase_span_t){NULL, graph->node_count};
   if (operand) {
+    if (workspace) {
+      bind_env_flow(workspace->index, flow);
+      error = prepare_workspace_path_names(graph, operand, workspace->index,
+                                           workspace->visits);
+      if (error != SG_OK)
+        return error;
+    }
     bool helper_paths = helper_attempt_path_kind(operand->kind);
     bool multiple =
         operand->kind == SG_EFFECT_COMMAND_FILE_TAIL || helper_paths;
@@ -21558,11 +21581,16 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
       if (node->type != SHELL_NODE_CMD ||
           node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
         continue;
-      if (helper_paths && mode == OPEN_STREAM_VERIFY_BINDINGS) {
+      if ((helper_paths || workspace) && mode == OPEN_STREAM_VERIFY_BINDINGS) {
         temporal_owner_paths_t paths;
-        error = project_owner_path_set(graph, node, operand, &stream->keys,
-                                       subjects, &storage, &temporal_fields,
-                                       true, &paths, NULL);
+        error = workspace
+                    ? project_workspace_path_set(
+                          &workspace->context, node, operand, workspace->index,
+                          &stream->keys, subjects, &storage, &temporal_fields,
+                          true, &paths, workspace->visits)
+                    : project_owner_path_set(
+                          graph, node, operand, &stream->keys, subjects,
+                          &storage, &temporal_fields, true, &paths, NULL);
         if (error != SG_OK)
           return error;
         uint16_t start = stream->count;
@@ -21985,7 +22013,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t prepare_open_route_index(
     const sg_effect_clause_t *operand, open_stream_mode_t mode,
     bool distinct_invocation_paths, uint8_t command_phase,
     const shell_flow_point_set_t *completion_live, uint8_t completion_mask,
-    uint32_t *field_visits) {
+    uint32_t *field_visits, const workspace_path_scan_t *workspace) {
   if (memo->selector && memo->mode == mode &&
       memo->distinct_invocation_paths == distinct_invocation_paths &&
       memo->command_budget_phase == command_phase &&
@@ -21996,7 +22024,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t prepare_open_route_index(
   sg_error_t error = project_open_route_stream(
       graph, flow, commands, clause, opens, subjects, &memo->stream, operand,
       mode, distinct_invocation_paths, command_phase, completion_live,
-      field_visits);
+      field_visits, workspace);
   if (error != SG_OK)
     return error;
   memo->selector = clause;
@@ -22197,7 +22225,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
           : (total ? OPEN_STREAM_TOTAL : OPEN_STREAM_PER_KEY),
       step->rule.distinct_invocation_paths, step->rule.command_budget_phase,
       completion_live, completion_live ? step->rule.budget_exits : 0u,
-      total ? visits : NULL);
+      total ? visits : NULL, NULL);
   if (error != SG_OK)
     return error;
   uint16_t edge = memo->stream.unproved;
@@ -22508,12 +22536,6 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8) sg_error_t project_open_key_phases(
   return SG_OK;
 }
 
-typedef struct {
-  env_flow_context_t context;
-  env_prefix_index_t *index;
-  uint32_t *visits;
-} workspace_path_scan_t;
-
 /* Union known targets within each CWD lane before intersecting the
  * lanes: different fields can witness the same target on different
  * routes. A possible producer/reset uses the union of the lanes instead.
@@ -22723,7 +22745,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12, 13) sg_error_t
   *visits += graph->edge_count;
   sg_error_t error = prepare_open_route_index(
       graph, flow, commands, &step->rule.first, opens, subjects, memo, NULL,
-      OPEN_STREAM_PER_KEY, false, 0, NULL, 0, NULL);
+      OPEN_STREAM_PER_KEY, false, 0, NULL, 0, NULL, NULL);
   if (error != SG_OK)
     return error;
   uint16_t edge = memo->stream.unproved;
@@ -23049,11 +23071,15 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11) sg_error_t
   if (census_charge > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
   *visits += census_charge;
+  workspace_path_scan_t workspace = {
+      {graph, flow, commands, reached, schedule}, environment, visits};
   sg_error_t error = prepare_open_route_index(
       graph, flow, commands, &step->rule.first, opens, subjects, memo,
       invocation ? &step->rule.first : NULL,
       invocation ? OPEN_STREAM_VERIFY_BINDINGS : OPEN_STREAM_PER_KEY, false, 0,
-      NULL, 0, NULL);
+      NULL, 0, NULL,
+      invocation && workspace_path_set_kind(step->rule.first.kind) ? &workspace
+                                                                   : NULL);
   if (error != SG_OK)
     return error;
   uint16_t edge = memo->stream.unproved;
@@ -23628,7 +23654,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14) sg_error_t
       sg_error_t error = prepare_open_route_index(
           graph, flow, commands, selector, opens, subjects, open_memo, selector,
           OPEN_STREAM_VERIFY_BINDINGS, false, 0, completion_live,
-          completion_mask, NULL);
+          completion_mask, NULL, NULL);
       if (error != SG_OK)
         return error;
       uint16_t edge = open_memo->stream.unproved;
