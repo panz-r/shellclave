@@ -3000,10 +3000,13 @@ static bool valid_clause(const sg_effect_clause_t *c) {
        !c->operand_model || c->operand_model->literal_fallback.length))
     return false;
   if (c->count_only_pathname_matches &&
-      (!(helper_field_cardinality(c->kind) ||
+      (!(workspace_traversal_kind(c->kind) ||
+         helper_field_cardinality(c->kind) ||
          (source_field_bounds(c->kind) &&
           c->kind != SG_EFFECT_COMMAND_SOURCE_TAIL_NO_GLOB_FALLBACK)) ||
-       !c->operand_model || c->operand_model->literal_fallback.length))
+       !c->operand_model ||
+       (!workspace_traversal_kind(c->kind) &&
+        c->operand_model->literal_fallback.length)))
     return false;
   if ((c->source_footer_fields && c->kind != SG_EFFECT_COMMAND_FILE_TAIL &&
        !scoped_path_tail_kind(c->kind) &&
@@ -3868,6 +3871,15 @@ static bool valid_rule(const sg_effect_rule_t *r) {
        (helper_workspace_tail_kind(r->second.kind) &&
         workspace_path_set_role(&r->second)));
   bool directory_budget = scoped_path_total_rule(r);
+  if (!directory_budget && ((workspace_traversal_kind(r->first.kind) &&
+                             r->first.count_only_pathname_matches) ||
+                            (workspace_traversal_kind(r->second.kind) &&
+                             r->second.count_only_pathname_matches)))
+    return false;
+  if (r->invalidator && workspace_traversal_kind(r->invalidator->kind) &&
+      r->invalidator->count_only_pathname_matches)
+    return false;
+
   directory_writer |=
       directory_budget && (helper_attempt_path_kind(r->first.kind) ||
                            workspace_path_set_role(&r->first));
@@ -19151,6 +19163,7 @@ static SHELL_NONNULL(1,
            a->maximum_path_tail_depth == b->maximum_path_tail_depth &&
            a->path_tail_strict == b->path_tail_strict &&
            a->path_tail_allow_empty == b->path_tail_allow_empty &&
+           a->count_only_pathname_matches == b->count_only_pathname_matches &&
            a->path_tail_empty_requires_glob_erasure ==
                b->path_tail_empty_requires_glob_erasure &&
            a->path_footer_fields == b->path_footer_fields &&
@@ -19978,6 +19991,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
       }
       return FACT_UNKNOWN;
     }
+    if (field_start)
+      *field_start = start;
     size_t fields = 1u, available = cursor.used - (size_t)(field.record - argv);
     if ((!single &&
          !pathname_window_count(selector, &field, available, cursor.fields,
@@ -21609,6 +21624,53 @@ static SHELL_NONNULL(1) bool distinct_invocation_key(route_keys_t *keys,
   return key ? key > before : !proof_only;
 }
 
+/* Borrow the same certified argument journal as argv selection. Rewind
+ * with the path tail for each CWD/root world, without a new table. */
+typedef struct {
+  const shell_dep_node_t *node;
+  const shell_command_arguments_t *arguments;
+  size_t base, position;
+  uint32_t token;
+} pathname_match_cursor_t;
+
+static SHELL_NONNULL(1, 2) fact_truth_t
+    next_pathname_match(pathname_match_cursor_t *cursor, uint32_t *visits) {
+  size_t position = cursor->position++;
+  while (cursor->token < cursor->node->cmd.token_count) {
+    const shell_dep_word_value_t *value = shell_command_argument_value(
+        cursor->node, cursor->arguments, cursor->token);
+    size_t width = shell_command_certified_field_count(value);
+    if (position >= cursor->base + width) {
+      if (++*visits > SG_EFFECT_MAX_VISITS)
+        return FACT_UNKNOWN;
+      cursor->base += width;
+      ++cursor->token;
+      continue;
+    }
+    if (admitted_source_excludes_pathname(value))
+      return FACT_NO;
+    switch (value->pathname_evidence) {
+    case SHELL_WORD_PATHNAME_MATCHED:
+      return FACT_YES;
+    case SHELL_WORD_PATHNAME_UNMATCHED:
+    case SHELL_WORD_PATHNAME_LITERAL_FIELDS:
+      return FACT_NO;
+    case SHELL_WORD_PATHNAME_MIXED:
+    case SHELL_WORD_PATHNAME_MATCHES_WITH_LITERALS:
+    case SHELL_WORD_PATHNAME_CLASSIFIED_FALLBACKS: {
+      size_t local = position - cursor->base;
+      if (value->pathname_positions_known && local < 16u)
+        return (value->pathname_match_mask & (1u << local)) ? FACT_YES
+                                                            : FACT_NO;
+      return FACT_UNKNOWN;
+    }
+    default:
+      return FACT_UNKNOWN;
+    }
+  }
+  return FACT_UNKNOWN;
+}
+
 typedef struct {
   uint16_t count, examined;
   bool complete;
@@ -21627,7 +21689,8 @@ static SHELL_NONNULL(1, 2, 6, 7, 11) sg_error_t
                             unsigned field_limit, bool proof_only,
                             bool distinct, distinct_lane_tally_t *summary,
                             const sg_effect_clause_t *workspace_selector,
-                            const workspace_owner_roots_t *workspace) {
+                            const workspace_owner_roots_t *workspace,
+                            const pathname_match_cursor_t *matches) {
   sg_effect_operand_bytes_t roots[EFFECT_PATH_ROOT_LIMIT];
   size_t root_count = 0;
   bool traversal =
@@ -21683,6 +21746,8 @@ static SHELL_NONNULL(1, 2, 6, 7, 11) sg_error_t
             (document_key_view_t){declared.data, declared.length, false});
       }
       path_tail_t remaining = tail;
+      pathname_match_cursor_t match_cursor =
+          matches ? *matches : (pathname_match_cursor_t){0};
       if (distinct)
         route_keys_init(keys);
       distinct_lane_tally_t tally = {.complete = true};
@@ -21697,6 +21762,12 @@ static SHELL_NONNULL(1, 2, 6, 7, 11) sg_error_t
         if (++*visits > SG_EFFECT_MAX_VISITS)
           return SG_ERR_TRUNC;
         ++tally.examined;
+        fact_truth_t source_match =
+            matches ? next_pathname_match(&match_cursor, visits) : FACT_YES;
+        if (*visits > SG_EFFECT_MAX_VISITS)
+          return SG_ERR_TRUNC;
+        if (source_match == FACT_NO)
+          continue;
         fact_truth_t member = FACT_UNKNOWN;
         effect_file_key_t key;
         document_key_view_t view = {.length = FILE_KEY_UNKNOWN};
@@ -21748,6 +21819,8 @@ static SHELL_NONNULL(1, 2, 6, 7, 11) sg_error_t
           if (admitted < member)
             member = admitted;
         }
+        if (source_match < member)
+          member = source_match;
         if ((member == FACT_YES || (!proof_only && member != FACT_NO)) &&
             (!distinct || distinct_invocation_key(keys, view, proof_only)))
           ++tally.count;
@@ -22145,6 +22218,9 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
         continue;
       }
       path_tail_t tail;
+      size_t field_start = 0;
+      bool matches_only = multiple && operand->count_only_pathname_matches &&
+                          workspace_traversal_kind(operand->kind);
       unsigned char argv[EFFECT_ARGV_CAPACITY];
       const shell_dep_doc_t *doc = NULL;
       effect_file_key_t scratch;
@@ -22153,7 +22229,8 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
       fact_truth_t match =
           multiple
               ? select_file_tail(node, operand, &storage, subjects, argv, &tail,
-                                 &error, NULL, PATH_TAIL_REQUIRE_PEER)
+                                 &error, matches_only ? &field_start : NULL,
+                                 PATH_TAIL_REQUIRE_PEER)
           : binding ? bound_route_view(graph, owner, operand, subjects, &error,
                                        &scratch, &view)
                     : selected_file_operand(graph, owner, operand, &storage,
@@ -22184,12 +22261,18 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
             return error;
         }
         distinct_lane_tally_t tally;
+        pathname_match_cursor_t matches = {.node = node,
+                                           .arguments = subjects->arguments,
+                                           .base = 1u,
+                                           .position = field_start,
+                                           .token = 1u};
         error = covered_path_tail_tally(
             graph, &node->cmd, clause == operand ? NULL : clause,
             helper_paths ? operand : NULL, tail, &stream->keys, field_visits,
             field_limit - fields, proof_only, distinct_invocation_paths, &tally,
             workspace ? operand : NULL,
-            workspace && tail.remaining ? &scope_view : NULL);
+            workspace && tail.remaining ? &scope_view : NULL,
+            matches_only && tail.remaining ? &matches : NULL);
         if (error != SG_OK)
           return error;
         if (!proof_only && !tally.complete) {
