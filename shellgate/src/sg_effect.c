@@ -3139,10 +3139,12 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
        !c->operand_model || c->operand_model->literal_fallback.length))
     return false;
   if (c->count_only_pathname_fallbacks &&
-      (!(helper_field_cardinality(c->kind) ||
+      (!(workspace_traversal_kind(c->kind) ||
+         helper_field_cardinality(c->kind) ||
          (source_field_bounds(c->kind) &&
           c->kind != SG_EFFECT_COMMAND_SOURCE_TAIL_NO_GLOB_FALLBACK)) ||
-       c->count_only_pathname_matches || !c->operand_model ||
+       c->count_only_pathname_matches ||
+       c->path_tail_requires_no_glob_fallback || !c->operand_model ||
        c->operand_model->literal_fallback.length))
     return false;
   if (c->count_only_pathname_matches &&
@@ -4166,14 +4168,15 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
        r->invalidator->pipe_receiver_descriptor))
     return false;
   bool directory_budget = scoped_path_total_rule(r);
-  if (!directory_budget && ((workspace_traversal_kind(r->first.kind) &&
-                             r->first.count_only_pathname_matches) ||
-                            (workspace_traversal_kind(r->second.kind) &&
-                             r->second.count_only_pathname_matches)))
-    return false;
-  if (r->invalidator && workspace_traversal_kind(r->invalidator->kind) &&
-      r->invalidator->count_only_pathname_matches)
-    return false;
+  const sg_effect_clause_t *counted[] = {&r->first, &r->second, r->invalidator};
+  for (unsigned j = 0; j < sizeof counted / sizeof *counted; ++j) {
+    const sg_effect_clause_t *role = counted[j];
+    if (role && workspace_traversal_kind(role->kind) &&
+        (role->count_only_pathname_matches ||
+         role->count_only_pathname_fallbacks) &&
+        (!directory_budget || role == r->invalidator))
+      return false;
+  }
 
   directory_writer |=
       directory_budget && (helper_attempt_path_kind(r->first.kind) ||
@@ -20642,6 +20645,8 @@ static SHELL_NONNULL(1,
            a->relative_environment_root == b->relative_environment_root &&
            same_pathname_window_contract(a, b) &&
            a->count_only_pathname_matches == b->count_only_pathname_matches &&
+           a->count_only_pathname_fallbacks ==
+               b->count_only_pathname_fallbacks &&
            equal_operand_model(a->operand_model, b->operand_model) &&
            equal_operand_bytes(
                (sg_effect_operand_bytes_t){a->environment_precedence,
@@ -23471,10 +23476,12 @@ typedef struct {
   const shell_command_arguments_t *arguments;
   size_t base, position;
   uint32_t token;
-} pathname_match_cursor_t;
+  bool fallbacks_only;
+} pathname_count_cursor_t;
 
 static SHELL_NONNULL(1, 2) fact_truth_t
-    next_pathname_match(pathname_match_cursor_t *cursor, uint32_t *visits) {
+    next_counted_pathname_field(pathname_count_cursor_t *cursor,
+                                uint32_t *visits) {
   size_t position = cursor->position++;
   while (cursor->token < cursor->node->cmd.token_count) {
     const shell_dep_word_value_t *value = shell_command_argument_value(
@@ -23487,26 +23494,21 @@ static SHELL_NONNULL(1, 2) fact_truth_t
       ++cursor->token;
       continue;
     }
-    if (admitted_source_excludes_pathname(value))
+    if (!cursor->fallbacks_only)
+      return traversal_target_origin(value, position - cursor->base, 1, true);
+    source_field_count_t range = source_word_pathname_fallbacks(value, width);
+    if (!range.upper)
       return FACT_NO;
-    switch (value->pathname_evidence) {
-    case SHELL_WORD_PATHNAME_MATCHED:
+    if (range.lower == width)
       return FACT_YES;
-    case SHELL_WORD_PATHNAME_UNMATCHED:
-    case SHELL_WORD_PATHNAME_LITERAL_FIELDS:
-      return FACT_NO;
-    case SHELL_WORD_PATHNAME_MIXED:
-    case SHELL_WORD_PATHNAME_MATCHES_WITH_LITERALS:
-    case SHELL_WORD_PATHNAME_CLASSIFIED_FALLBACKS: {
-      size_t local = position - cursor->base;
-      if (value->pathname_positions_known && local < 16u)
-        return (value->pathname_match_mask & (1u << local)) ? FACT_YES
-                                                            : FACT_NO;
-      return FACT_UNKNOWN;
+    size_t local = position - cursor->base;
+    if (value->pathname_positions_known && local < 16u) {
+      unsigned mask = value->pathname_evidence == SHELL_WORD_PATHNAME_MIXED
+                          ? ~(unsigned)value->pathname_match_mask
+                          : value->pathname_unmatched_mask;
+      return (mask & (1u << local)) ? FACT_YES : FACT_NO;
     }
-    default:
-      return FACT_UNKNOWN;
-    }
+    return FACT_UNKNOWN;
   }
   return FACT_UNKNOWN;
 }
@@ -23530,7 +23532,7 @@ static SHELL_NONNULL(1, 2, 6, 7, 11) sg_error_t
                             bool distinct, distinct_lane_tally_t *summary,
                             const sg_effect_clause_t *workspace_selector,
                             const workspace_owner_roots_t *workspace,
-                            const pathname_match_cursor_t *matches) {
+                            const pathname_count_cursor_t *matches) {
   sg_effect_operand_bytes_t roots[EFFECT_PATH_ROOT_LIMIT];
   size_t root_count = 0;
   bool traversal =
@@ -23586,8 +23588,8 @@ static SHELL_NONNULL(1, 2, 6, 7, 11) sg_error_t
             (document_key_view_t){declared.data, declared.length, false});
       }
       path_tail_t remaining = tail;
-      pathname_match_cursor_t match_cursor =
-          matches ? *matches : (pathname_match_cursor_t){0};
+      pathname_count_cursor_t match_cursor =
+          matches ? *matches : (pathname_count_cursor_t){0};
       if (distinct)
         route_keys_init(keys);
       distinct_lane_tally_t tally = {.complete = true};
@@ -23603,7 +23605,8 @@ static SHELL_NONNULL(1, 2, 6, 7, 11) sg_error_t
           return SG_ERR_TRUNC;
         ++tally.examined;
         fact_truth_t source_match =
-            matches ? next_pathname_match(&match_cursor, visits) : FACT_YES;
+            matches ? next_counted_pathname_field(&match_cursor, visits)
+                    : FACT_YES;
         if (*visits > SG_EFFECT_MAX_VISITS)
           return SG_ERR_TRUNC;
         if (source_match == FACT_NO)
@@ -24059,8 +24062,10 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
       }
       path_tail_t tail;
       size_t field_start = 0;
-      bool matches_only = multiple && operand->count_only_pathname_matches &&
-                          workspace_traversal_kind(operand->kind);
+      bool filter_pathname_fields = multiple &&
+                                    workspace_traversal_kind(operand->kind) &&
+                                    (operand->count_only_pathname_matches ||
+                                     operand->count_only_pathname_fallbacks);
       unsigned char argv[EFFECT_ARGV_CAPACITY];
       const shell_dep_doc_t *doc = NULL;
       effect_file_key_t scratch;
@@ -24069,7 +24074,8 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
       fact_truth_t match =
           multiple
               ? select_file_tail(node, operand, &storage, subjects, argv, &tail,
-                                 &error, matches_only ? &field_start : NULL,
+                                 &error,
+                                 filter_pathname_fields ? &field_start : NULL,
                                  PATH_TAIL_REQUIRE_PEER)
           : binding ? bound_route_view(graph, owner, operand, subjects, &error,
                                        &scratch, &view)
@@ -24113,18 +24119,20 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
             return error;
         }
         distinct_lane_tally_t tally;
-        pathname_match_cursor_t matches = {.node = node,
-                                           .arguments = subjects->arguments,
-                                           .base = 1u,
-                                           .position = field_start,
-                                           .token = 1u};
+        pathname_count_cursor_t matches = {
+            .node = node,
+            .arguments = subjects->arguments,
+            .base = 1u,
+            .position = field_start,
+            .token = 1u,
+            .fallbacks_only = operand->count_only_pathname_fallbacks};
         error = covered_path_tail_tally(
             graph, &node->cmd, clause == operand ? NULL : clause,
             helper_paths ? operand : NULL, tail, &stream->keys, field_visits,
             field_limit - fields, proof_only, distinct_invocation_paths, &tally,
             workspace ? operand : NULL,
             workspace && tail.remaining ? &scope_view : NULL,
-            matches_only && tail.remaining ? &matches : NULL);
+            filter_pathname_fields && tail.remaining ? &matches : NULL);
         if (error != SG_OK)
           return error;
         if (!proof_only && !tally.complete) {
