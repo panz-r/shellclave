@@ -1511,10 +1511,10 @@ static SHELL_NONNULL(1) void parent_enqueue_origin(parent_distinct_walk_t *walk,
   walk->pending[walk->count++] = (uint16_t)(2u * at + slot);
 }
 
-static SHELL_NONNULL(1, 2, 3, 4, 5) bool parent_distinct_in_order(
+static SHELL_NONNULL(1, 2, 3, 4, 6) bool parent_distinct_in_order(
     const shell_flow_graph_t *graph, const shell_flow_point_set_t *reached,
     const shell_flow_owner_set_t *starts, const shell_flow_owner_set_t *targets,
-    uint8_t witness[2]) {
+    const shell_flow_edge_cuts_t *cuts, uint8_t witness[2]) {
   parent_distinct_walk_t walk;
   walk.count = 0;
   memset(walk.origins, SHELL_FLOW_NO_OWNER,
@@ -1538,7 +1538,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool parent_distinct_in_order(
       return true;
     }
     for (unsigned j = 0; j < point->successor_count; ++j)
-      parent_enqueue_origin(&walk, point->successor[j], origin);
+      if (!cuts || !shell_flow_point_contains(&cuts->edge[j], at))
+        parent_enqueue_origin(&walk, point->successor[j], origin);
   }
   return false;
 }
@@ -1547,9 +1548,18 @@ bool shell_flow_parent_distinct_route_witness(
     const shell_flow_graph_t *graph, const shell_flow_point_set_t *reached,
     const shell_flow_owner_set_t *first, const shell_flow_owner_set_t *second,
     uint8_t witness[2]) {
-  return parent_distinct_in_order(graph, reached, first, second, witness) ||
-         (first != second &&
-          parent_distinct_in_order(graph, reached, second, first, witness));
+  return shell_flow_parent_distinct_route_witness_cut(graph, reached, first,
+                                                      second, NULL, witness);
+}
+
+bool shell_flow_parent_distinct_route_witness_cut(
+    const shell_flow_graph_t *graph, const shell_flow_point_set_t *reached,
+    const shell_flow_owner_set_t *first, const shell_flow_owner_set_t *second,
+    const shell_flow_edge_cuts_t *cuts, uint8_t witness[2]) {
+  return parent_distinct_in_order(graph, reached, first, second, cuts,
+                                  witness) ||
+         (first != second && parent_distinct_in_order(graph, reached, second,
+                                                      first, cuts, witness));
 }
 
 bool shell_flow_parent_access_witness(const shell_flow_graph_t *graph,

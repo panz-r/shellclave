@@ -7809,35 +7809,62 @@ static void parent_distinct_owner_routes(void) {
   bool reach[5][SHELL_FLOW_MAX_POINTS];
   shell_flow_point_set_t entry;
   shell_flow_forward_index(&graph, 0, &entry);
-  for (unsigned a = 0; a < 5; ++a)
-    closure(&graph, point_of[a], SHELL_FLOW_NO_POINT, reach[a]);
-  for (unsigned a = 0; a < 32; ++a) {
-    for (unsigned b = 0; b < 32; ++b) {
-      shell_flow_owner_set_t first = {0}, second = {0};
-      bool expected = false;
-      for (unsigned x = 0; x < 5; ++x) {
-        if (a & (1u << x))
-          shell_flow_owner_insert(&first, (uint8_t)(x + 2u));
-        if (b & (1u << x))
-          shell_flow_owner_insert(&second, (uint8_t)(x + 2u));
-        for (unsigned y = 0; x < 4 && y < 4; ++y)
-          if (x != y && (a & (1u << x)) && (b & (1u << y)))
-            expected |= reach[x][point_of[y]] || reach[y][point_of[x]];
+  /* Exhaust combinations of disjoint and overlapping cuts, including
+   * an unreachable edge and a cut between entry and a new pair seed. */
+  static const struct {
+    uint16_t at;
+    uint8_t edge;
+  } choices[] = {
+      {0, 0}, {1, 1}, {2, 0}, {3, 0}, {4, 0}, {6, 0},
+  };
+  for (unsigned cut = 0; cut < (1u << (sizeof choices / sizeof *choices));
+       ++cut) {
+    shell_flow_edge_cuts_t cuts = {0};
+    for (unsigned j = 0; j < sizeof choices / sizeof *choices; ++j)
+      if (cut & (1u << j))
+        shell_flow_point_insert(&cuts.edge[choices[j].edge], choices[j].at);
+    shell_flow_graph_t pruned = graph;
+    for (uint16_t at = 0; at < graph.point_count; ++at) {
+      pruned.points[at].successor_count = 0;
+      for (unsigned lane = 0; lane < graph.points[at].successor_count; ++lane)
+        if (!shell_flow_point_contains(&cuts.edge[lane], at))
+          pruned.points[at].successor[pruned.points[at].successor_count++] =
+              graph.points[at].successor[lane];
+    }
+    for (unsigned a = 0; a < 5; ++a)
+      closure(&pruned, point_of[a], SHELL_FLOW_NO_POINT, reach[a]);
+    for (unsigned a = 0; a < 32; ++a) {
+      for (unsigned b = 0; b < 32; ++b) {
+        shell_flow_owner_set_t first = {0}, second = {0};
+        bool expected = false;
+        for (unsigned x = 0; x < 5; ++x) {
+          if (a & (1u << x))
+            shell_flow_owner_insert(&first, (uint8_t)(x + 2u));
+          if (b & (1u << x))
+            shell_flow_owner_insert(&second, (uint8_t)(x + 2u));
+          for (unsigned y = 0; x < 4 && y < 4; ++y)
+            if (x != y && (a & (1u << x)) && (b & (1u << y)))
+              expected |= reach[x][point_of[y]] || reach[y][point_of[x]];
+        }
+        uint8_t witness[2] = {135, 136};
+        bool got = cut ? shell_flow_parent_distinct_route_witness_cut(
+                             &graph, &entry, &first, a == b ? &first : &second,
+                             &cuts, witness)
+                       : shell_flow_parent_distinct_route_witness(
+                             &graph, &entry, &first, a == b ? &first : &second,
+                             witness);
+        CHECK(got == expected);
+        if (!got) {
+          CHECK(witness[0] == 135 && witness[1] == 136);
+          continue;
+        }
+        CHECK(witness[0] >= 2 && witness[0] <= 5 && witness[1] >= 2 &&
+              witness[1] <= 5 && witness[0] != witness[1]);
+        unsigned x = witness[0] - 2u, y = witness[1] - 2u;
+        CHECK(reach[x][point_of[y]]);
+        CHECK(((a & (1u << x)) && (b & (1u << y))) ||
+              ((b & (1u << x)) && (a & (1u << y))));
       }
-      uint8_t witness[2] = {135, 136};
-      bool got = shell_flow_parent_distinct_route_witness(
-          &graph, &entry, &first, a == b ? &first : &second, witness);
-      CHECK(got == expected);
-      if (!got) {
-        CHECK(witness[0] == 135 && witness[1] == 136);
-        continue;
-      }
-      CHECK(witness[0] >= 2 && witness[0] <= 5 && witness[1] >= 2 &&
-            witness[1] <= 5 && witness[0] != witness[1]);
-      unsigned x = witness[0] - 2u, y = witness[1] - 2u;
-      CHECK(reach[x][point_of[y]]);
-      CHECK(((a & (1u << x)) && (b & (1u << y))) ||
-            ((b & (1u << x)) && (a & (1u << y))));
     }
   }
 }

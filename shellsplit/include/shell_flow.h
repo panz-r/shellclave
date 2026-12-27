@@ -1490,6 +1490,16 @@ bool shell_flow_pipeline_passive_tail_roots(
     const shell_flow_owner_set_t *owners, uint8_t body_status,
     shell_flow_point_set_t *out) SHELL_NONNULL(1, 2, 3, 4, 5, 7);
 
+/* As parent_distinct_route_witness, but the portion between the two
+ * launches must avoid all cut edges. Use the original uncut entry closure:
+ * a launch after a cut can still seed a later pair. cuts describes the
+ * same unchanged graph and does not overlap witness. NULL means no cuts. */
+bool shell_flow_parent_distinct_route_witness_cut(
+    const shell_flow_graph_t *graph, const shell_flow_point_set_t *reached,
+    const shell_flow_owner_set_t *first, const shell_flow_owner_set_t *second,
+    const shell_flow_edge_cuts_t *cuts, uint8_t witness[2])
+    SHELL_NONNULL(1, 2, 3, 4, 6);
+
 /* Same graph, initialized sets, non-overlap and bounds as point cuts above.
  * All roots remain initially reachable, regardless of outgoing cuts. */
 void shell_flow_forward_edge_cut_index(const shell_flow_graph_t *graph,
