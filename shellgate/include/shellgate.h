@@ -2425,6 +2425,15 @@ typedef struct {
    * target. Zero is unbounded, a root itself has depth zero, and an immediate
    * child has depth one. This does not constrain on-disk traversal. */
   uint16_t maximum_path_tail_depth;
+  /* On declared traversal policies only: independently bound the root
+   * declaration relative to its containing approved root or workspace.
+   * Zero places no root-depth bound. Target depth is measured from the
+   * declared traversal root, never from the approved containing root. */
+  uint16_t maximum_traversal_root_depth;
+  /* Disallow selecting the containing approved root itself. Another
+   * approved ancestor may prove strict containment. Lexical only. */
+  bool traversal_root_strict;
+
   union {
     /* Receiving fd (3 through SHELL_DEP_FD_MAX) for PIPE_OUTPUT_TO_AUXILIARY.
      */

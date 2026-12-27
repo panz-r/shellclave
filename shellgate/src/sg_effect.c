@@ -3047,8 +3047,12 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
       (!helper_last_setting_kind(c->kind) || !c->operand_model ||
        !c->operand_model->helper_window_marker.length))
     return false;
-  if (c->traversal_root_requires_source_literal &&
+  if ((c->traversal_root_requires_source_literal ||
+       c->maximum_traversal_root_depth || c->traversal_root_strict) &&
       !workspace_traversal_kind(c->kind) && !helper_root_target_kind(c->kind))
+    return false;
+  if ((c->maximum_traversal_root_depth || c->traversal_root_strict) &&
+      helper_root_target_kind(c->kind) && !c->path)
     return false;
   if (c->pipe_key_require_source_literal && !command_byte_key_kind(c->kind))
     return false;
@@ -12605,13 +12609,15 @@ static SHELL_NONNULL(1) fact_truth_t
     return FACT_UNKNOWN;
   if (!clause->path)
     return FACT_YES;
-  if (clause->launch_root_union)
-    return path_in_framed_trees(root.data, root.length, clause->path,
-                                clause->path_length, false)
-               ? FACT_YES
-               : FACT_NO;
-  sg_effect_operand_bytes_t allowed = {clause->path, clause->path_length};
-  return path_in_root_union(root.data, root.length, &allowed, 1, false, 0)
+  sg_effect_operand_bytes_t allowed[EFFECT_PATH_ROOT_LIMIT] = {
+      {clause->path, clause->path_length}};
+  size_t count =
+      clause->launch_root_union
+          ? read_framed_path_roots(clause->path, clause->path_length, allowed)
+          : 1u;
+  return path_in_root_union(root.data, root.length, allowed, count,
+                            clause->traversal_root_strict,
+                            clause->maximum_traversal_root_depth)
              ? FACT_YES
              : FACT_NO;
 }
@@ -13677,6 +13683,8 @@ static SHELL_NONNULL(1, 2) bool same_pathname_window_contract(
              b->path_tail_empty_requires_glob_erasure &&
          a->traversal_root_requires_source_literal ==
              b->traversal_root_requires_source_literal &&
+         a->traversal_root_strict == b->traversal_root_strict &&
+         a->maximum_traversal_root_depth == b->maximum_traversal_root_depth &&
          a->maximum_path_tail_depth == b->maximum_path_tail_depth;
 }
 
@@ -16142,7 +16150,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 8, 9) fact_truth_t
                 : path_in_environment_root_list(
                       (document_key_view_t){traversal_root.data,
                                             traversal_root.length, false},
-                      &entry->roots, false, 0);
+                      &entry->roots, clause->traversal_root_strict,
+                      clause->maximum_traversal_root_depth);
       }
     }
     path_tail_t cursor = *tail;
@@ -20509,8 +20518,9 @@ static SHELL_NONNULL(1, 2) fact_truth_t
   bool traversal = workspace_traversal_kind(selector->kind);
   fact_truth_t member = path_in_environment_root_list(
       file, &workspace->roots[lane][world],
-      !traversal && selector->path_tail_strict,
-      traversal ? 0u : selector->maximum_path_tail_depth);
+      traversal ? selector->traversal_root_strict : selector->path_tail_strict,
+      traversal ? selector->maximum_traversal_root_depth
+                : selector->maximum_path_tail_depth);
   if (workspace->outside && member != FACT_UNKNOWN)
     member = member == FACT_YES ? FACT_NO : FACT_YES;
   return member;
@@ -20605,7 +20615,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 8) sg_error_t reduce_owner_path_set(
           graph, selector, cmd, tail.declared_root, lane, &root_scratch[lane],
           &declared[lane], tail.directory);
       if (traversal && root_grade[lane] == FACT_YES) {
-        /* Depth is relative to the declared root, not the workspace. */
+        /* Root and target depth have independent anchors. */
         root_grade[lane] = workspace_path_set_member(
             workspace, selector, lane,
             (document_key_view_t){declared[lane].data, declared[lane].length,

@@ -29224,6 +29224,37 @@ static void test_direct_traversal_erasure_guard(void) {
   check_source_fields(gate,
                       "WORK_ROOTS=./jobs prune_fixture --root=jobs/stage --",
                       buffer, size, SG_EFFECT_NO_MATCH, 0);
+  rule.first.traversal_root_strict = true;
+  rule.first.maximum_traversal_root_depth = 1u;
+  rule.first.maximum_path_tail_depth = 2u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, "WORK_ROOTS=./jobs prune_fixture --root=jobs --",
+                      buffer, size, SG_EFFECT_MATCH, rule.id);
+  check_source_fields(
+      gate,
+      "WORK_ROOTS=./jobs prune_fixture --root=jobs/stage -- jobs/stage/a/b",
+      buffer, size, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(
+      gate,
+      "WORK_ROOTS=./jobs prune_fixture --root=jobs/stage -- jobs/stage/a/b/c",
+      buffer, size, SG_EFFECT_MATCH, rule.id);
+  check_source_fields(gate,
+                      "WORK_ROOTS=./jobs prune_fixture --root=jobs/stage/deep "
+                      "-- jobs/stage/deep/a",
+                      buffer, size, SG_EFFECT_MATCH, rule.id);
+  rule.action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
+  rule.max_attempts = 1u;
+  rule.first.traversal_root_requires_source_literal = false;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate,
+                      "WORK_ROOTS=./jobs prune_fixture --root=jobs/stage -- "
+                      "jobs/stage/a jobs/stage/b",
+                      buffer, size, SG_EFFECT_MATCH, rule.id);
+  check_source_fields(
+      gate,
+      "WORK_ROOTS=./jobs prune_fixture --root=jobs/stage/deep -- "
+      "jobs/stage/deep/a jobs/stage/deep/b",
+      buffer, size, SG_EFFECT_NO_MATCH, 0);
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(owner);
@@ -29385,6 +29416,26 @@ static void test_helper_traversal_erasure_guard(void) {
                       "relay_fixture --directory jobs -- "
                       "prune_fixture \"$ROOT_WORD\" --data --target=stage/a",
                       buffer, size, SG_EFFECT_MATCH, rule.id);
+  paired.first.traversal_root_strict = true;
+  paired.first.maximum_traversal_root_depth = 1u;
+  paired.first.maximum_path_tail_depth = 2u;
+  CHECK(sg_gate_set_effect_rules(gate, &paired, 1) == SG_OK);
+  check_source_fields(gate,
+                      "relay_fixture --directory jobs -- "
+                      "prune_fixture --root=stage --data --target=stage/a/b",
+                      buffer, size, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate,
+                      "relay_fixture --directory jobs -- "
+                      "prune_fixture --root=. --data --target=stage/a",
+                      buffer, size, SG_EFFECT_MATCH, rule.id);
+  check_source_fields(
+      gate,
+      "relay_fixture --directory jobs -- "
+      "prune_fixture --root=stage/deep --data --target=stage/deep/a",
+      buffer, size, SG_EFFECT_MATCH, rule.id);
+  paired.first.path = NULL;
+  paired.first.path_length = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &paired, 1) == SG_ERR_INVALID);
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(helper);
