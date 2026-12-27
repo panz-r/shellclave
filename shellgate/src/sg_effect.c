@@ -3664,16 +3664,25 @@ static bool helper_launch_property_scope_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE;
 }
 
+static SHELL_NONNULL(1) bool helper_workspace_environment_scope_rule(
+    const sg_effect_rule_t *rule) {
+  return (rule->first.kind == SG_EFFECT_COMMAND_ENV_ABSENT ||
+          rule->first.kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_LITERAL) &&
+         (helper_workspace_directory_kind(rule->second.kind) ||
+          helper_workspace_executable_kind(rule->second.kind));
+}
+
 static SHELL_NONNULL(1) bool helper_environment_scope_rule(
     const sg_effect_rule_t *rule) {
-  return helper_launch_property_scope_kind(rule->second.kind) &&
-         (rule->first.kind == SG_EFFECT_COMMAND_ENV_ABSENT ||
-          rule->first.kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_LITERAL ||
-          env_workspace_cwd_kind(rule->first.kind) ||
-          env_workspace_input_kind(rule->first.kind) ||
-          env_workspace_output_kind(rule->first.kind) ||
-          env_workspace_auxiliary_list_kind(rule->first.kind) ||
-          rule->first.kind == SG_EFFECT_COMMAND_AUX_FILE_IS_ENV_PATH);
+  return helper_workspace_environment_scope_rule(rule) ||
+         (helper_launch_property_scope_kind(rule->second.kind) &&
+          (rule->first.kind == SG_EFFECT_COMMAND_ENV_ABSENT ||
+           rule->first.kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_LITERAL ||
+           env_workspace_cwd_kind(rule->first.kind) ||
+           env_workspace_input_kind(rule->first.kind) ||
+           env_workspace_output_kind(rule->first.kind) ||
+           env_workspace_auxiliary_list_kind(rule->first.kind) ||
+           rule->first.kind == SG_EFFECT_COMMAND_AUX_FILE_IS_ENV_PATH));
 }
 
 static SHELL_NONNULL(1) bool helper_workspace_launch_scope_rule(
@@ -3928,6 +3937,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       directory_budget && (helper_attempt_path_kind(r->second.kind) ||
                            workspace_path_set_role(&r->second));
   bool helper_directory_scope =
+      helper_workspace_environment_scope_rule(r) ||
       helper_workspace_launch_scope_rule(r) ||
       (helper_directory_kind(r->second.kind) &&
        (helper_environment_scope_rule(r) || helper_launch_limit_scope_rule(r) ||
@@ -5018,7 +5028,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return r->first.kind == SG_EFFECT_COMMAND_ENV_LITERAL &&
            r->second.kind == SG_EFFECT_COMMAND_ENV_LITERAL && !r->join &&
            valid_clause(&r->second);
-  if (unary_env_kind(r->second.kind))
+  if (unary_env_kind(r->second.kind) &&
+      !helper_workspace_environment_scope_rule(r))
     return false;
   if (helper_environment_scope_rule(r))
     return valid_helper_launch_scope(r);
@@ -5926,7 +5937,8 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
         plan->launch_captures |= SG_CAPTURE_OUTPUT_OPENS;
     }
     bool layered = layered_setting_rule(&step->rule);
-    bool workspace_scope = helper_workspace_launch_scope_rule(&step->rule);
+    bool workspace_scope = helper_workspace_launch_scope_rule(&step->rule) ||
+                           helper_workspace_environment_scope_rule(&step->rule);
     bool exact_env = layered || workspace_scope ||
                      exact_env_kind(step->rule.first.kind) ||
                      ((background_output_action(step->rule.action) ||
@@ -15528,6 +15540,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
   sg_error_t error;
   bool pipe_scope = environment_pipe_kind(step->rule.second.kind);
   bool helper_scope = helper_environment_scope_rule(&step->rule);
+  bool workspace_scope = helper_workspace_environment_scope_rule(&step->rule);
+  uint8_t candidates[SHELL_DEP_MAX_NODES];
+  if (workspace_scope)
+    memset(candidates, 0, graph->node_count);
+  shell_flow_owner_set_t selected = {0};
   if (pipe_scope) {
     error = prepare_environment_pipe(ctx, &step->rule.second, pipes, subjects,
                                      visits);
@@ -15588,7 +15605,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
     if (i == EFFECT_OWNER_LIMIT)
       return SG_ERR_TRUNC;
     if (i == EFFECT_OWNER_END)
-      return SG_OK;
+      break;
     const shell_dep_node_t *node = &graph->nodes[i];
     if (node->type != SHELL_NODE_CMD ||
         node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count ||
@@ -15606,12 +15623,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
       peer = pipes->environment_reverse ? graph->edges[edge].from
                                         : graph->edges[edge].to;
     } else if (helper_scope) {
-      scope = memoized_helper_launch_subject(forms, &step->rule.second, node, i,
-                                             &operands, &error, subjects);
-      if (error != SG_OK)
-        return error;
-      if (scope == FACT_NO || (proof_only && scope == FACT_UNKNOWN))
-        continue;
+      if (!workspace_scope) {
+        scope = memoized_helper_launch_subject(forms, &step->rule.second, node,
+                                               i, &operands, &error, subjects);
+        if (error != SG_OK)
+          return error;
+        if (scope == FACT_NO || (proof_only && scope == FACT_UNKNOWN))
+          continue;
+      }
     } else if (need_absence && step->rule.second.kind != SG_EFFECT_NONE) {
       scope =
           property_test(graph, &step->rule.second, i, subjects->document_keys);
@@ -15855,10 +15874,38 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
         subject == FACT_YES && predicate == FACT_NO && scope == FACT_YES
             ? FACT_YES
             : FACT_UNKNOWN;
+    if (workspace_scope) {
+      candidates[i] = (uint8_t)violation;
+      shell_flow_owner_insert(&selected, (uint8_t)i);
+      continue;
+    }
     consider(best, rank, step, violation, edge, UINT32_MAX, i, peer);
     if (violation == FACT_YES) {
       *decided = true;
       return SG_OK;
+    }
+  }
+  /* Reuse the same prefix census and inherited rows. Only an owner with
+   * an environment violation (or unresolved value) needs its scope checked. */
+  if (workspace_scope) {
+    workspace_launch_scope_t project = {ctx, index, false};
+    for (uint8_t i = shell_flow_owner_next(&selected, 0); i < graph->node_count;
+         i = shell_flow_owner_next(&selected, (uint8_t)(i + 1u))) {
+      fact_truth_t scope = workspace_launch_scope_grade(
+          &project, &step->rule.second, subjects, i, visits, &error);
+      if (error != SG_OK)
+        return error;
+      fact_truth_t violation = (fact_truth_t)candidates[i];
+      if (scope < violation)
+        violation = scope;
+      if (proof_only && violation != FACT_YES)
+        continue;
+      consider(best, rank, step, violation, UINT32_MAX, UINT32_MAX, i,
+               UINT32_MAX);
+      if (violation == FACT_YES) {
+        *decided = true;
+        break;
+      }
     }
   }
   return SG_OK;

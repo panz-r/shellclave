@@ -37458,6 +37458,50 @@ static void test_helper_directory_scopes_wrapper_launch_state(void) {
                     "ulimit -St 7 && FIXTURE_ROOT=$unknown FALLBACK_ROOT=jobs "
                     "sandbox_fixture --directory jobs/a -- inspect_fixture run",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first = (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND_ENV_ABSENT,
+                                    .owner_policy = wrapper,
+                                    .environment_name = "PRIVATE_ARG",
+                                    .environment_name_length =
+                                        sizeof "PRIVATE_ARG" - 1u};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "FIXTURE_ROOT=jobs PRIVATE_ARG=secret "
+                    "sandbox_fixture --directory jobs/a -- inspect_fixture run",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "FIXTURE_ROOT=away FALLBACK_ROOT=jobs PRIVATE_ARG=secret "
+                    "sandbox_fixture --directory jobs/a -- inspect_fixture run",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "unset FIXTURE_ROOT && export FALLBACK_ROOT=jobs && "
+                    "export PRIVATE_ARG=secret && "
+                    "sandbox_fixture --directory jobs/a -- inspect_fixture run",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate,
+      "FIXTURE_ROOT=$unknown FALLBACK_ROOT=jobs PRIVATE_ARG=secret "
+      "sandbox_fixture --directory jobs/a -- inspect_fixture run",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate,
+      "FIXTURE_ROOT=$unknown FALLBACK_ROOT=jobs PRIVATE_ARG=secret "
+      "sandbox_fixture --directory jobs/a -- inspect_fixture run",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_REQUIRE;
+  rule.first.kind = SG_EFFECT_COMMAND_ENV_EFFECTIVE_LITERAL;
+  rule.first.environment_assignment = "RUN_FORMAT=safe";
+  rule.first.environment_assignment_length = sizeof "RUN_FORMAT=safe" - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "FIXTURE_ROOT=jobs RUN_FORMAT=other "
+                    "sandbox_fixture --directory jobs/a -- inspect_fixture run",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "FIXTURE_ROOT=$unknown RUN_FORMAT=safe "
+                    "sandbox_fixture --directory jobs/a -- inspect_fixture run",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(helper);
   st_policy_free(wrapper);
