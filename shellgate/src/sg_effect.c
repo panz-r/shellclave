@@ -3248,7 +3248,8 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
        !(helper_directory_kind(c->kind) ||
          helper_workspace_directory_kind(c->kind) ||
          helper_executable_kind(c->kind) ||
-         helper_workspace_executable_kind(c->kind))))
+         helper_workspace_executable_kind(c->kind) ||
+         helper_workspace_tail_kind(c->kind))))
     return false;
   if (c->helper_executable_require_source_literal &&
       !helper_executable_kind(c->kind))
@@ -4428,6 +4429,14 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   bool unary_path =
       (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
       r->second.kind == SG_EFFECT_NONE;
+  if ((r->first.helper_directory_require_source_literal &&
+       helper_workspace_tail_kind(r->first.kind) && !unary_path) ||
+      (r->second.helper_directory_require_source_literal &&
+       helper_workspace_tail_kind(r->second.kind)) ||
+      (r->invalidator &&
+       r->invalidator->helper_directory_require_source_literal &&
+       helper_workspace_tail_kind(r->invalidator->kind)))
+    return false;
   if ((r->first.workspace_root_requires_command_assignment && !unary_path) ||
       r->second.workspace_root_requires_command_assignment ||
       (r->invalidator &&
@@ -22486,6 +22495,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
       tail->disproved_launch_origin = origin == FACT_NO;
       return origin == FACT_UNKNOWN ? FACT_UNKNOWN : FACT_YES;
     }
+    if (directory_origin == FACT_UNKNOWN)
+      return FACT_UNKNOWN;
     sg_effect_operand_bytes_t root = {0};
     fact_truth_t root_origin = FACT_YES;
     if (paired) {
@@ -22521,6 +22532,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
                                           .directory = directory,
                                           .root_origin = root_origin}
                           : (path_tail_t){.directory = directory};
+        tail->disproved_launch_origin = directory_origin == FACT_NO;
         return FACT_YES;
       }
       return FACT_UNKNOWN;
@@ -22542,6 +22554,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
     tail->remaining = fields;
     tail->declared_root = root;
     tail->root_origin = root_origin;
+    tail->disproved_launch_origin = directory_origin == FACT_NO;
     tail->prefix = paired && model->helper_second_path_prefix.length
                        ? model->helper_second_path_prefix
                        : model->helper_path_prefix;

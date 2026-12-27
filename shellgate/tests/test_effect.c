@@ -48367,6 +48367,34 @@ static void test_helper_directory_shares_target_workspace(void) {
   CHECK(sg_gate_set_effect_rules(gate, both_roots, 2) == SG_OK);
   check_with_limits(gate, child_relative, &limits, SG_EFFECT_MATCH,
                     SG_VERDICT_DENY, both_roots[1].id);
+  rule.first.helper_directory_require_source_literal = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  glob_fields_fixture_t directory = {.spelling = "\"$DIR\"",
+                                     .distinct_word_offset = SIZE_MAX,
+                                     .fields = "1:a,"};
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_fixture_glob,
+                                        &directory) == SG_OK);
+  size_t size = sg_gate_evaluate_size_hint(192u);
+  char *buffer = malloc(size);
+  CHECK(buffer);
+  check_source_fields(gate, child_relative, buffer, size, SG_EFFECT_NO_MATCH,
+                      0);
+  check_source_fields(
+      gate, "ROOTS=private wrap_fixture 'a' -- worker_fixture -- private/out",
+      buffer, size, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(
+      gate,
+      "ROOTS=private wrap_fixture \"$DIR\" -- worker_fixture -- private/out",
+      buffer, size, SG_EFFECT_MATCH, rule.id);
+  check_source_fields(
+      gate, "ROOTS=private wrap_fixture \"$DIR\" -- worker_fixture --", buffer,
+      size, SG_EFFECT_MATCH, rule.id);
+  directory.unresolved = true;
+  check_source_fields(
+      gate,
+      "ROOTS=private wrap_fixture \"$DIR\" -- worker_fixture -- private/out",
+      buffer, size, SG_EFFECT_UNKNOWN, rule.id);
+  free(buffer);
   sg_gate_free(gate);
   st_policy_free(owner);
   st_policy_free(helper);

@@ -2495,8 +2495,9 @@ typedef struct {
    * exclusive with helper_file_relative_to_invocation. This is lexical
    * evidence, not proof of runtime behavior or executable lookup. */
   uint8_t helper_directory_argument;
-  /* On helper directory and executable selectors, require the directory
-   * declaration itself to be an independent source-literal argv field.
+  /* On helper directory and executable selectors, and unary effective
+   * helper pathname tails, require the directory declaration itself to
+   * be an independent source-literal argv field.
    * Equal bytes from expansion do not establish this provenance. */
   bool helper_directory_require_source_literal;
   /* Also admit a canonical relative directory operand, including for
