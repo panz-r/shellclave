@@ -33239,6 +33239,38 @@ static void test_declared_background_completion_boundary(void) {
   invalid.background_completion_policy = NULL;
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
   free(buffer);
+  add_command_pattern(commands, "cd *");
+  add_command_pattern(commands, "exit 1");
+  sg_effect_rule_t scoped = rule;
+  scoped.background_completion_literal_argument = 0;
+  char cwd_trees[] = "13:/project/left,14:/project/right,";
+  scoped.background_completion_cwd_trees =
+      (sg_effect_operand_bytes_t){cwd_trees, sizeof cwd_trees - 1u};
+  CHECK(sg_gate_set_effect_rules(gate, &scoped, 1) == SG_OK);
+  cwd_trees[12] = 'X'; /* Running plans own the installed roots. */
+  check(gate,
+        "emit_fixture /project/a & cd ./left || exit 1; "
+        "if finish_jobs_fixture; then read_fixture /project/a & fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  cwd_trees[12] = 'l';
+  check(gate,
+        "emit_fixture /project/a & cd ./other || exit 1; "
+        "if finish_jobs_fixture; then read_fixture /project/a & fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "emit_fixture /project/a & if probe; then cd ./left || exit 1; "
+        "else cd ./right || exit 1; fi; "
+        "if finish_jobs_fixture; then read_fixture /project/a & fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "emit_fixture /project/a & if probe; then cd ./left || exit 1; "
+        "else cd ./other || exit 1; fi; "
+        "if finish_jobs_fixture; then read_fixture /project/a & fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  invalid = scoped;
+  invalid.background_completion_cwd_trees =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("6:./left,");
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
   rule.background_use_parent_routes = false;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);

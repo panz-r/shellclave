@@ -3608,6 +3608,11 @@ typedef struct {
    * for example a literal completion-mode switch. An equally spelled
    * expanded or missing field cannot certify completion. */
   uint8_t background_completion_literal_argument;
+  /* Optional netstring union of canonical absolute lexical CWD trees.
+   * A completion can cut a route only if every represented launch CWD
+   * belongs to this union. Unknown or partially covered CWDs are not
+   * completion evidence. The list is copied at installation. */
+  sg_effect_operand_bytes_t background_completion_cwd_trees;
   /* For the two pipeline normal-completion actions only. Select the
    * original stage's raw return or descriptor setup outcome; the
    * compared status is still its enclosing pipeline's normal result.
