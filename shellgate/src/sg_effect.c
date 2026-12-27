@@ -3717,6 +3717,19 @@ static SHELL_NONNULL(1) bool prior_helper_file_rule(const sg_effect_rule_t *r) {
           helper_wrapper_file_operand_kind(r->second.kind));
 }
 
+/* A helper pathname suffix is a positive cleanup role only in this
+ * captured-open relation; a unary helper constraint is not a witness. */
+static SHELL_NONNULL(1) bool helper_open_cleanup_tail(
+    const sg_effect_rule_t *rule) {
+  return rule->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT &&
+         setup_path_selector_kind(rule->first.kind) &&
+         helper_file_tail_kind(rule->second.kind);
+}
+
+static bool temporal_path_tail_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_FILE_TAIL || helper_file_tail_kind(kind);
+}
+
 static bool valid_rule(const sg_effect_rule_t *r) {
   bool declared_background =
       r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS;
@@ -3737,7 +3750,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       r->second.kind == SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE &&
       (helper_environment_scope_rule(r) || helper_launch_limit_scope_rule(r) ||
        helper_launch_umask_scope_rule(r) || helper_open_scope_rule(r));
-  directory_reader |= helper_directory_scope;
+  bool helper_cleanup_tail = helper_open_cleanup_tail(r);
+  directory_reader |= helper_directory_scope || helper_cleanup_tail;
   if ((r->first.helper_directory_argument && !directory_writer &&
        ((r->action != SG_EFFECT_REQUIRE && r->action != SG_EFFECT_DENY_IF) ||
         r->second.kind != SG_EFFECT_NONE)) ||
@@ -3764,7 +3778,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
         r->action != SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_READS &&
         (!unary_effect_rule(r) ||
          (r->action != SG_EFFECT_REQUIRE && r->action != SG_EFFECT_DENY_IF))) ||
-       (anchored_helper_reader && !bg_declared &&
+       (anchored_helper_reader && !bg_declared && !helper_cleanup_tail &&
         r->action != SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_WRITES)))
     return false;
   if (r->invalidator && helper_file_root_union(r->invalidator->kind) &&
@@ -3819,7 +3833,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
        !(nonpipe_file_route_kind(r->second.kind) && scoped_origin_rule(r)) &&
        !pipeline_open_stage_kind(r->second.kind) &&
        !background_file_scope_kind(&r->second) && !helper_path_total_rule(r) &&
-       !helper_directory_scope &&
+       !helper_directory_scope && !helper_cleanup_tail &&
        !((r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS ||
           r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_WRITES) &&
          background_helper_tail_role(&r->second))) ||
@@ -4315,7 +4329,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   if (setup_path_selector_kind(r->first.kind) &&
       r->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT) {
     if (route_binding_kind(r->second.kind) ||
-        r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL)
+        temporal_path_tail_kind(r->second.kind))
       return r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second);
     return r->second.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
            r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second) &&
@@ -5016,6 +5030,8 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   if (setup_path_selector_kind(rule->first.kind) &&
       rule->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED)
     return SG_FLOW_OPEN_KEY_PRIOR;
+  if (helper_open_cleanup_tail(rule))
+    return SG_FLOW_CLEANUP;
   if (input_open || output_open_kind(rule->first.kind)) {
     if (open_budget_action(rule->action))
       return SG_FLOW_OPEN_BUDGET;
@@ -21867,6 +21883,13 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) sg_error_t project_open_tail_keys(
   if (unknown)
     *unknown = (shell_flow_owner_set_t){0};
   operand_storage_t storage;
+  bool helper = helper_file_tail_kind(selector->kind);
+  sg_effect_operand_bytes_t roots[EFFECT_PATH_ROOT_LIMIT] = {
+      {selector->path, selector->path_length}};
+  size_t root_count =
+      helper && lexical_tree_union_mode(scope_path_match(selector))
+          ? read_framed_path_roots(selector->path, selector->path_length, roots)
+          : 1u;
   unsigned fields = 0;
   for (uint16_t j = 0; j < count; ++j) {
     uint8_t owner = flow->points[points[j]].owner;
@@ -21881,7 +21904,17 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) sg_error_t project_open_tail_keys(
     if (subject == FACT_NO)
       continue;
     bool unresolved = subject != FACT_YES;
-    uint16_t alternate = node->cmd.cwd_alternate;
+    const shell_dep_cmd_t *cmd = &node->cmd;
+    uint16_t alternate = cmd->cwd_alternate;
+    bool relative_scope = helper && selector->scope_path_at_command_cwd;
+    sg_effect_operand_bytes_t anchor[2] = {{0}, {0}};
+    if (relative_scope) {
+      anchor[0] = helper_scope_anchor(
+          graph, cmd->cwd_offset,
+          alternate || (cmd->cwd_known && cmd->cwd_absolute));
+      if (alternate)
+        anchor[1] = helper_scope_anchor(graph, alternate - 1u, true);
+    }
     uint64_t lane_keys[2][ROUTE_KEY_PLANES] = {{0}};
     while (subject == FACT_YES) {
       shell_dep_doc_t doc;
@@ -21894,13 +21927,31 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) sg_error_t project_open_tail_keys(
         unresolved = true;
         continue;
       }
-      bool needs_two_paths = alternate && doc.value[0] != '/';
+      bool needs_two_paths =
+          alternate && (relative_scope || (doc.value[0] != '/' &&
+                                           (!tail.directory.data ||
+                                            tail.directory.data[0] != '/')));
       if (needs_two_paths)
         doc.cwd_known = doc.cwd_absolute = true;
       for (unsigned lane = 0; lane < 1u + !!needs_two_paths; ++lane) {
         if (lane)
           doc.cwd_offset = alternate - 1u;
-        uint8_t label = classified_file_target(graph, &doc, keys, false, true);
+        uint8_t label = ROUTE_KEY_UNRESOLVED;
+        if (helper) {
+          effect_file_key_t key;
+          helper_path_document_key(graph, &doc, tail.directory, &key);
+          if (key.length != FILE_KEY_UNKNOWN && !key.has_parent_component) {
+            document_key_view_t file = {key.bytes, key.length, false};
+            fact_truth_t scope = helper_scoped_path_grade(
+                selector, file, roots, root_count, anchor[lane], NULL);
+            if (scope != FACT_UNKNOWN)
+              label = scope == FACT_YES ? route_key_lookup(keys, key.bytes,
+                                                           (uint16_t)key.length)
+                                        : 0u;
+          }
+        } else {
+          label = classified_file_target(graph, &doc, keys, false, true);
+        }
         if (label == ROUTE_KEY_UNRESOLVED) {
           unresolved = true;
           continue;
@@ -21943,7 +21994,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8, 10, 11, 12) sg_error_t
                          const uint16_t *offsets, const uint8_t *labels,
                          command_subject_index_t *subjects, uint16_t *witness,
                          bool observe_after_stop) {
-  bool multiple = clean->kind == SG_EFFECT_COMMAND_FILE_TAIL;
+  bool multiple = temporal_path_tail_kind(clean->kind);
   union {
     uint64_t tail[ROUTE_KEY_PLANES][SHELL_DEP_MAX_NODES];
     uint8_t single[SHELL_FLOW_MAX_POINTS];
@@ -21995,7 +22046,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
         flow_schedule_cache_t *schedule, open_route_stream_t *stream,
         command_subject_index_t *subjects, uint16_t *edge_out) {
   uint16_t at;
-  if (clean->kind == SG_EFFECT_COMMAND_FILE_TAIL) {
+  if (temporal_path_tail_kind(clean->kind)) {
     sg_error_t error = batch_cleanup_bypass(
         graph, flow, reached, stop, clean, exits, schedule, &stream->keys,
         stream->offsets, stream->labels, subjects, &at, false);
@@ -22093,7 +22144,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12, 13) sg_error_t
   if (flow && edge == UINT16_MAX && memo->stream.count) {
     const sg_effect_clause_t *clean = &step->rule.second;
     unsigned charge = flow->point_count;
-    if (clean->kind == SG_EFFECT_COMMAND_FILE_TAIL)
+    if (temporal_path_tail_kind(clean->kind))
       charge += SHELL_DEP_MAX_NODES;
     if (charge > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;

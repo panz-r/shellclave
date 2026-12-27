@@ -23145,6 +23145,75 @@ static void test_batch_cleanup_of_captured_paths(void) {
   st_policy_free(clean);
 }
 
+static void test_admitted_helper_tail_cleans_original_open_keys(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("relay_fixture --directory * -- * * *");
+  st_policy_t *cleaner = command_policy("clean_fixture * *");
+  add_command_pattern(owner, ":");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("relay_fixture"),
+      .argument = 1u,
+      .helper_window_marker = OPERAND_TEXT("--"),
+      .window_value_options = OPERAND_TEXT("11:--directory,"),
+  };
+  sg_effect_rule_t rule = {
+      .id = 62812,
+      .action = SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT,
+      .outcome = SG_VERDICT_DENY,
+      .join = SG_EFFECT_JOIN_FILE,
+      .first = {.kind = SG_EFFECT_OUTPUT_OPEN},
+      .second = {.kind = SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREE,
+                 .owner_policy = owner,
+                 .peer_policy = cleaner,
+                 .operand_model = &model,
+                 .helper_path_argument = 1,
+                 .helper_directory_argument = 2,
+                 .path = "/project/jobs",
+                 .path_length = sizeof "/project/jobs" - 1u},
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_output_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    ": >jobs/item; relay_fixture --directory /project/jobs "
+                    "-- clean_fixture not-item item",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    ": >jobs/item; relay_fixture --directory /project/jobs "
+                    "-- other_fixture not-item item",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    ": >jobs/item; relay_fixture --directory /away "
+                    "-- clean_fixture not-item item",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.second.helper_directory_relative_to_wrapper = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate,
+      ": >jobs/sub/item; cd /project/jobs/sub; "
+      "relay_fixture --directory . -- clean_fixture jobs/sub/item item",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      ": >jobs/sub/item; cd /project/jobs/sub; "
+      "relay_fixture --directory . -- clean_fixture jobs/sub/item other",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.second.path = "/away";
+  rule.second.path_length = sizeof "/away" - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    ": >jobs/item; relay_fixture --directory /project/jobs "
+                    "-- clean_fixture not-item item",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(cleaner);
+  st_policy_free(owner);
+}
+
 static void test_fresh_input_open(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -49291,6 +49360,7 @@ int main(void) {
   test_cleanup_covers_each_member_of_declared_batch_creation();
   test_batch_cleanup_after_declared_creator_returns();
   test_batch_cleanup_of_captured_paths();
+  test_admitted_helper_tail_cleans_original_open_keys();
   test_fresh_input_open();
   test_fresh_input_opens_from_batch_producer();
   test_batch_freshness_of_invocation_input_keys();
