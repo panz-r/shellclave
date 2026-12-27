@@ -4461,6 +4461,10 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   if ((r->background_conflict_proof_only || r->background_use_parent_routes) &&
       !background_output_action(r->action))
     return false;
+  if (r->background_completion_literal_argument &&
+      (!r->background_completion_policy ||
+       r->background_completion_literal_argument >= SHELL_DEP_MAX_TOKENS))
+    return false;
   if (r->background_completion_phases &&
       (!r->background_completion_policy ||
        (r->background_completion_phases &
@@ -20468,7 +20472,7 @@ typedef struct {
   const st_policy_t *writer, *reader, *completion_policy;
   shell_flow_edge_cuts_t completion_cuts;
   bool has_completion_cuts;
-  uint8_t completion_phases;
+  uint8_t completion_phases, completion_literal_argument;
   bool checked, available, all_excluded, role_checked, role_excluded;
   bool complete_launch_index, ordered, reverse_indexed;
   bool owner_forward_ready, owner_reverse_ready;
@@ -20636,7 +20640,7 @@ typedef struct {
   const st_policy_t *completion_policy;
   fact_truth_t conflict;
   uint32_t first, second;
-  uint8_t captures, completion_phases;
+  uint8_t captures, completion_phases, completion_literal_argument;
   bool uses_parent;
 } background_output_memo_t;
 
@@ -22198,7 +22202,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t background_check_launch_pair(
       }
     cache->anchor_owner = SHELL_FLOW_NO_OWNER;
     cache->completion_policy = NULL;
-    cache->completion_phases = 0;
+    cache->completion_phases = cache->completion_literal_argument = 0;
     cache->has_completion_cuts = false;
     cache->cold_walks = 0;
     cache->schedule.ready = false;
@@ -22255,14 +22259,16 @@ static SHELL_NONNULL(1, 2, 3, 4) sg_error_t
                                   background_parent_cache_t *parent,
                                   command_subject_index_t *subjects,
                                   uint32_t *visits, const st_policy_t *policy,
-                                  uint8_t phases) {
+                                  uint8_t phases, uint8_t literal_argument) {
   if (policy && !phases)
     phases = SG_EFFECT_BACKGROUND_COMPLETION_RAW_SUCCESS;
   if (parent->completion_policy == policy &&
-      parent->completion_phases == phases)
+      parent->completion_phases == phases &&
+      parent->completion_literal_argument == literal_argument)
     return SG_OK;
   parent->completion_policy = policy;
   parent->completion_phases = phases;
+  parent->completion_literal_argument = literal_argument;
   parent->has_completion_cuts = false;
   parent->owner_forward_ready = parent->owner_reverse_ready = false;
   if (!policy || !parent->complete_launch_index)
@@ -22288,7 +22294,10 @@ static SHELL_NONNULL(1, 2, 3, 4) sg_error_t
     fact_truth_t scope = memoized_command_test(subjects, node, policy, &error);
     if (error != SG_OK)
       return error;
-    if (scope != FACT_YES)
+    if (scope != FACT_YES ||
+        (literal_argument &&
+         source_literal_argv_field(node, subjects->arguments,
+                                   literal_argument) != FACT_YES))
       continue;
     for (unsigned j = 0; j < point->successor_count; ++j) {
       shell_flow_point_insert(&parent->completion_cuts.edge[j], at);
@@ -22523,9 +22532,12 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
   const st_policy_t *completion =
       parent && parent->has_completion_cuts ? parent->completion_policy : NULL;
   uint8_t phases = completion ? parent->completion_phases : 0;
+  uint8_t literal_argument =
+      completion ? parent->completion_literal_argument : 0;
   if (memo->selector && memo->captures == captures &&
       memo->completion_policy == completion &&
       memo->completion_phases == phases &&
+      memo->completion_literal_argument == literal_argument &&
       memo->uses_parent == (parent != NULL) &&
       equal_route_selector(memo->selector, selector) &&
       (memo->reader == reader ||
@@ -22586,6 +22598,8 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
                                      .reader = reader,
                                      .completion_policy = completion,
                                      .completion_phases = phases,
+                                     .completion_literal_argument =
+                                         literal_argument,
                                      .captures = captures,
                                      .uses_parent = parent != NULL};
   sg_error_t error = SG_OK;
@@ -28808,7 +28822,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10) sg_error_t
         error = prepare_background_completion(
             graph, parent, &subjects, &visits,
             step->rule.background_completion_policy,
-            step->rule.background_completion_phases);
+            step->rule.background_completion_phases,
+            step->rule.background_completion_literal_argument);
         if (error != SG_OK)
           return error;
       }

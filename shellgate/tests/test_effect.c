@@ -33206,6 +33206,39 @@ static void test_declared_background_completion_boundary(void) {
   invalid = rule;
   invalid.background_completion_phases = 4u;
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  add_command_pattern(commands, "finish_jobs_fixture --all");
+  add_command_pattern(completion, "finish_jobs_fixture --all");
+  rule.background_completion_phases = 0;
+  rule.background_completion_literal_argument = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(
+      gate,
+      "emit_fixture a & if finish_jobs_fixture --all; then read_fixture a & fi",
+      SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, guarded, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  glob_fields_fixture_t argument = {.spelling = "\"$MODE\"",
+                                    .fields = "5:--all,",
+                                    .distinct_word_offset = SIZE_MAX};
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_fixture_glob,
+                                        &argument) == SG_OK);
+  const char mixed[] =
+      "emit_fixture b & if finish_jobs_fixture --all; then "
+      "emit_fixture a & if finish_jobs_fixture \"$MODE\"; then "
+      "read_fixture a & fi; fi";
+  size_t bytes = sg_gate_evaluate_size_hint(sizeof mixed);
+  char *buffer = malloc(bytes);
+  CHECK(buffer);
+  check_source_fields(gate, mixed, buffer, bytes, SG_EFFECT_MATCH, rule.id);
+  both[0] = both[1] = rule;
+  both[0].background_completion_literal_argument = 0;
+  both[0].outcome = SG_VERDICT_DENY_ESCALATE;
+  both[1].id++;
+  CHECK(sg_gate_set_effect_rules(gate, both, 2) == SG_OK);
+  check_source_fields(gate, mixed, buffer, bytes, SG_EFFECT_MATCH, both[1].id);
+  invalid = rule;
+  invalid.background_completion_policy = NULL;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  free(buffer);
   rule.background_use_parent_routes = false;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);

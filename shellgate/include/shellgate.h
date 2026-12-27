@@ -3603,6 +3603,11 @@ typedef struct {
    * the declared invocation reports failure after joining; setup failures
    * and the result of compound negation are not raw command results. */
   uint8_t background_completion_phases;
+  /* Optional nonzero logical argv position at the independently admitted
+   * completion invocation. Cut only when that field is source literal,
+   * for example a literal completion-mode switch. An equally spelled
+   * expanded or missing field cannot certify completion. */
+  uint8_t background_completion_literal_argument;
   /* For the two pipeline normal-completion actions only. Select the
    * original stage's raw return or descriptor setup outcome; the
    * compared status is still its enclosing pipeline's normal result.
