@@ -3440,7 +3440,7 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
         !c->path_tail_empty_requires_no_source_words)))
     return false;
   if (c->path_tail_pathname_cap_kind >
-          SG_EFFECT_PATHNAME_WINDOW_CAP_ERASED_WORDS ||
+          SG_EFFECT_PATHNAME_WINDOW_CAP_MATCHING_WORDS ||
       (c->path_tail_pathname_cap && !c->path_tail_pathname_cap_kind) ||
       (c->path_tail_pathname_cap_kind ==
            SG_EFFECT_PATHNAME_WINDOW_CAP_MATCHES &&
@@ -15355,6 +15355,7 @@ static SHELL_NONNULL(1, 2) fact_truth_t
       fields ? clause->path_tail_minimum_pathname_matches : 0u;
   unsigned cap_kind = fields ? clause->path_tail_pathname_cap_kind : 0u;
   bool cap_erasures = cap_kind == SG_EFFECT_PATHNAME_WINDOW_CAP_ERASED_WORDS;
+  bool cap_words = cap_kind == SG_EFFECT_PATHNAME_WINDOW_CAP_MATCHING_WORDS;
   unsigned maximum = clause->path_tail_pathname_cap;
   size_t field = 1u, end = first + fields;
   fact_truth_t result = FACT_YES;
@@ -15403,7 +15404,7 @@ static SHELL_NONNULL(1, 2) fact_truth_t
         if (proof < result)
           result = proof;
       }
-      if (minimum_matches ||
+      if (minimum_matches || cap_words ||
           cap_kind == SG_EFFECT_PATHNAME_WINDOW_CAP_MATCHES || allowed.length) {
         source_field_count_t local =
             source_window_pathname_count(value, low - field, high - low, false);
@@ -15415,6 +15416,10 @@ static SHELL_NONNULL(1, 2) fact_truth_t
           if (local.lower)
             return FACT_NO;
           result = FACT_UNKNOWN;
+        }
+        if (cap_words) {
+          capped.lower += local.lower != 0u;
+          capped.upper += local.upper != 0u;
         }
         matched.lower += local.lower;
         matched.upper += local.upper;

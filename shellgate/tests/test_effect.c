@@ -30415,6 +30415,8 @@ static void test_fixed_pathname_tails_require_glob_evidence(void) {
   st_policy_t *wrapper = command_policy("relay_fixture -- prune_fixture *");
   add_command_pattern(wrapper, "relay_fixture -- prune_fixture * *");
   add_command_pattern(wrapper, "relay_fixture -- prune_fixture * * *");
+  add_command_pattern(prune, "prune_fixture --data * * *");
+  add_command_pattern(wrapper, "relay_fixture -- prune_fixture * * * *");
   CHECK(sg_gate_add_policy_borrowed(gate, prune, SG_VERDICT_ALLOW) == SG_OK);
   CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
   const sg_effect_operand_model_t direct = {
@@ -30609,6 +30611,26 @@ static void test_fixed_pathname_tails_require_glob_evidence(void) {
     fields.pathname_match_count = 0u;
     fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
     check_source_fields(gate, script[j], buffer, size, SG_EFFECT_MATCH,
+                        rule.id);
+    sg_effect_rule_t matching_words = cap;
+    matching_words.first.path_tail_pathname_cap_kind =
+        SG_EFFECT_PATHNAME_WINDOW_CAP_MATCHING_WORDS;
+    CHECK(sg_gate_set_effect_rules(gate, &matching_words, 1) == SG_OK);
+    /* One selected word supplies two fields. Two words supplying one
+     * each are different even when their resulting names are identical. */
+    fields.fields = "16:/jobs/in.fixture,17:/jobs/out.fixture,";
+    check_source_fields(gate, script[j], buffer, size, SG_EFFECT_NO_MATCH, 0);
+    fields.fields = "16:/jobs/in.fixture,";
+    check_source_fields(gate, two_erased[j], buffer, size, SG_EFFECT_MATCH,
+                        rule.id);
+    matching_words.first.path_footer_fields = 1u;
+    CHECK(sg_gate_set_effect_rules(gate, &matching_words, 1) == SG_OK);
+    check_source_fields(gate, two_erased[j], buffer, size, SG_EFFECT_NO_MATCH,
+                        0);
+    matching_words.first.path_footer_fields = 0u;
+    CHECK(sg_gate_set_effect_rules(gate, &matching_words, 1) == SG_OK);
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED;
+    check_source_fields(gate, two_erased[j], buffer, size, SG_EFFECT_UNKNOWN,
                         rule.id);
     sg_effect_rule_t erasures = rule;
     erasures.first.path_tail_pathname_cap_kind =
