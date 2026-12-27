@@ -1546,6 +1546,8 @@ static SHELL_NONNULL(1) sg_effect_operand_model_t
       .setting_opaque_value_options = model->setting_opaque_value_options,
       .setting_opaque_value_grammars = model->setting_opaque_value_grammars,
       .setting_named_profile_values = model->setting_named_profile_values,
+      .setting_named_profile_require_literal =
+          model->setting_named_profile_require_literal,
       .setting_opaque_long_attached_optional =
           model->setting_opaque_long_attached_optional,
       .setting_opaque_long_equals_only = model->setting_opaque_long_equals_only,
@@ -1988,7 +1990,7 @@ static SHELL_NONNULL(1, 2) bool valid_setting_named_profiles(
   sg_effect_operand_bytes_t options = model->setting_opaque_value_options;
   sg_effect_operand_bytes_t spec = model->setting_named_profile_values;
   if (!spec.length)
-    return !spec.data;
+    return !spec.data && !model->setting_named_profile_require_literal;
   if (clause->kind == SG_EFFECT_COMMAND_LAST_MARKER_IS ||
       !valid_operand_bytes(spec) || !options.length)
     return false;
@@ -2299,6 +2301,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
        model->setting_opaque_value_grammars.length ||
        model->setting_named_profile_values.data ||
        model->setting_named_profile_values.length ||
+       model->setting_named_profile_require_literal ||
        model->setting_opaque_long_attached_optional ||
        model->setting_opaque_long_equals_only ||
        model->setting_opaque_short_attached_optional) &&
@@ -5001,6 +5004,8 @@ static SHELL_NONNULL(1, 2) bool equal_operand_model(
               b->setting_opaque_short_attached_optional &&
           a->setting_explicit_over_opaque == b->setting_explicit_over_opaque &&
           a->setting_opaque_over_explicit == b->setting_opaque_over_explicit &&
+          a->setting_named_profile_require_literal ==
+              b->setting_named_profile_require_literal &&
           a->setting_stop_at_operand == b->setting_stop_at_operand &&
           a->window_positional_data == b->window_positional_data &&
           a->window_stop_at_double_dash == b->window_stop_at_double_dash &&
@@ -10620,12 +10625,27 @@ static SHELL_NONNULL(1, 2) void select_named_profile(
   selection->opaque_value = value;
 }
 
+typedef struct {
+  const shell_dep_node_t *node;
+  const shell_command_arguments_t *arguments;
+  size_t first;
+} setting_origin_view_t;
+
+static SHELL_NONNULL(1) fact_truth_t
+    source_literal_argv_field(const shell_dep_node_t *node,
+                              const shell_command_arguments_t *arguments,
+                              size_t position);
+
 /* The admitted shape declares the option grammar and precedence. Scan
  * exact frames, never lexical spellings and never a guessed default. */
 static SHELL_NONNULL(1, 2, 4) setting_evidence_t
     scan_explicit_setting(const sg_effect_clause_t *clause,
                           const unsigned char *frames, size_t length,
-                          const sg_installed_operand_model_t *installed) {
+                          const sg_installed_operand_model_t *installed,
+                          setting_origin_view_t origin) {
+  bool literal_profiles = installed->spec.setting_named_profile_require_literal;
+  size_t field_index = origin.first;
+  bool pending_literal = false;
   uint32_t opaque_modes = installed->opaque_modes;
   sg_effect_operand_bytes_t prefix = clause->operand_model->operand_prefix;
   bool whole_marker = clause->kind == SG_EFFECT_COMMAND_LAST_MARKER_IS;
@@ -10725,6 +10745,7 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
   for (;;) {
     shell_netstring_view_t field;
     shell_netstring_status_t status = shell_netstring_iter_next(&iter, &field);
+    size_t position = field_index++;
     if (status == SHELL_NETSTRING_DONE ||
         (status == SHELL_NETSTRING_OK && !expect_value && !skip_value &&
          !pending_profile &&
@@ -10756,10 +10777,14 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
     if (pending_profile) {
       if (!field.payload_length)
         return SETTING_UNPROVED;
-      select_named_profile(
-          &selection, installed, pending_profile,
-          (sg_effect_operand_bytes_t){(const char *)field.payload,
-                                      field.payload_length});
+      if (pending_literal &&
+          (!literal_profiles ||
+           source_literal_argv_field(origin.node, origin.arguments, position) ==
+               FACT_YES))
+        select_named_profile(
+            &selection, installed, pending_profile,
+            (sg_effect_operand_bytes_t){(const char *)field.payload,
+                                        field.payload_length});
       pending_profile = 0;
       continue;
     }
@@ -10843,9 +10868,13 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
       if (option.form != OPAQUE_OPTION_NONE) {
         apply_setting_marker(&selection, SETTING_SHORT_OPAQUE, marker_values,
                              explicit_over_opaque);
-        if (option.form == OPAQUE_OPTION_EXPECT_VALUE)
+        bool literal = !literal_profiles ||
+                       source_literal_argv_field(origin.node, origin.arguments,
+                                                 position) == FACT_YES;
+        if (option.form == OPAQUE_OPTION_EXPECT_VALUE) {
           pending_profile = option.slot;
-        else
+          pending_literal = literal;
+        } else if (literal)
           select_named_profile(&selection, installed, option.slot,
                                option.profile);
         continue;
@@ -11158,7 +11187,8 @@ static SHELL_NONNULL(1, 2, 3, 4) bool framed_modeled_tail(
 static SHELL_NONNULL(1, 2, 3) setting_evidence_t
     framed_setting_evidence(const sg_effect_clause_t *clause,
                             const unsigned char *argv,
-                            const effect_argv_cursor_t *cursor) {
+                            const effect_argv_cursor_t *cursor,
+                            setting_origin_view_t origin) {
   size_t start = clause->operand_model->argument;
   if (start > cursor->fields)
     return SETTING_UNPROVED;
@@ -11168,9 +11198,10 @@ static SHELL_NONNULL(1, 2, 3) setting_evidence_t
   shell_netstring_view_t first;
   if (!framed_modeled_tail(clause->operand_model, argv, cursor, &first, NULL))
     return SETTING_UNPROVED;
+  origin.first = start;
   return scan_explicit_setting(
       clause, first.record, cursor->used - (size_t)(first.record - argv),
-      (const sg_installed_operand_model_t *)clause->operand_model);
+      (const sg_installed_operand_model_t *)clause->operand_model, origin);
 }
 
 /* Both consumers already located the same logical start in exact argv.
@@ -11288,8 +11319,8 @@ typedef struct {
 static SHELL_NONNULL(1, 2, 3, 4) setting_evidence_t
     framed_helper_setting(const sg_effect_clause_t *clause,
                           const unsigned char *argv,
-                          const effect_argv_cursor_t *cursor,
-                          sg_error_t *error);
+                          const effect_argv_cursor_t *cursor, sg_error_t *error,
+                          setting_origin_view_t origin);
 
 static SHELL_NONNULL(1, 2, 3, 4, 5) setting_projection_t
     observe_declared_setting(const shell_dep_node_t *node,
@@ -11313,11 +11344,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) setting_projection_t
                                            cursor.used, subjects, error);
   if (*error != SG_OK)
     return (setting_projection_t){SETTING_UNPROVED, FACT_UNKNOWN};
+  setting_origin_view_t origin = {node, subjects->arguments, 0};
   setting_evidence_t evidence =
       shape != FACT_YES ? SETTING_UNPROVED
       : helper_last_setting_kind(clause->kind)
-          ? framed_helper_setting(clause, argv, &cursor, error)
-          : framed_setting_evidence(clause, argv, &cursor);
+          ? framed_helper_setting(clause, argv, &cursor, error, origin)
+          : framed_setting_evidence(clause, argv, &cursor, origin);
   if (evidence == SETTING_MATCH)
     return (setting_projection_t){evidence, FACT_UNKNOWN};
   fact_truth_t subject =
@@ -11917,7 +11949,9 @@ static SHELL_NONNULL(1, 2, 5) fact_truth_t
  * separately from a missing value so only true absence enables fallback. */
 static SHELL_NONNULL(1, 2) setting_evidence_t
     helper_setting_evidence(const sg_effect_clause_t *clause,
-                            const shell_netstring_view_t *head, size_t length) {
+                            const shell_netstring_view_t *head, size_t length,
+                            setting_origin_view_t origin) {
+  ++origin.first; /* The scan begins just after the admitted executable. */
   sg_effect_operand_model_t inner =
       normalized_helper_setting(clause->operand_model);
   sg_effect_clause_t setting = *clause;
@@ -11926,26 +11960,28 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
   return scan_explicit_setting(
       &setting, head->record + head->record_length,
       length - head->record_length,
-      (const sg_installed_operand_model_t *)clause->operand_model);
+      (const sg_installed_operand_model_t *)clause->operand_model, origin);
 }
 
 static SHELL_NONNULL(1, 2, 3, 4) setting_evidence_t
     framed_helper_setting(const sg_effect_clause_t *clause,
                           const unsigned char *argv,
-                          const effect_argv_cursor_t *cursor,
-                          sg_error_t *error) {
+                          const effect_argv_cursor_t *cursor, sg_error_t *error,
+                          setting_origin_view_t origin) {
   const sg_effect_operand_model_t *model = clause->operand_model;
   shell_netstring_view_t field;
+  origin.first = operand_slot_for_width(model, cursor->fields);
   bool known = model->helper_window_marker.length
                    ? setting_wrapper_window_tail(model, argv, cursor, &field,
-                                                 NULL) == FACT_YES
+                                                 &origin.first) == FACT_YES
                    : framed_modeled_tail(model, argv, cursor, &field, NULL);
   if (!known || !field.payload_length)
     return SETTING_UNPROVED;
   size_t length = cursor->used - (size_t)(field.record - argv);
   fact_truth_t peer =
       match_effect_argv(clause->peer_policy, field.record, length, error);
-  return peer == FACT_YES  ? helper_setting_evidence(clause, &field, length)
+  return peer == FACT_YES
+             ? helper_setting_evidence(clause, &field, length, origin)
          : peer == FACT_NO ? SETTING_WRONG_HELPER
                            : SETTING_UNPROVED;
 }
@@ -12241,8 +12277,9 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t
                                    storage, head_index, proved_helper_only,
                                    argv_fields);
   if (helper_last_setting_kind(clause->kind))
-    return setting_satisfies(
-        helper_setting_evidence(clause, head, tail_length));
+    return setting_satisfies(helper_setting_evidence(
+        clause, head, tail_length,
+        (setting_origin_view_t){node, subjects->arguments, head_index}));
   bool marked_field =
       clause->kind == SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL;
   if (marked_field ||

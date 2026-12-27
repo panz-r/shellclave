@@ -38535,6 +38535,35 @@ static void test_declared_named_setting_profiles(void) {
         SG_VERDICT_DENY, rule.id);
   check(gate, "transport -vCmanaged", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
         rule.id);
+  glob_fields_fixture_t profile_source = {.fields = "7:managed,",
+                                          .spelling = "\"$PROFILE_NAME\""};
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_fixture_glob,
+                                        &profile_source) == SG_OK);
+  size_t profile_buffer_bytes = sg_gate_evaluate_size_hint(128);
+  char *profile_buffer = malloc(profile_buffer_bytes);
+  CHECK(profile_buffer);
+  model.setting_named_profile_values =
+      (sg_effect_operand_bytes_t){profiles, sizeof profiles - 1u};
+  model.setting_opaque_long_attached_optional = false;
+  model.setting_opaque_value_grammars = (sg_effect_operand_bytes_t){0};
+  model.setting_override_reset_markers = (sg_effect_operand_bytes_t){0};
+  model.setting_opaque_reset_markers = (sg_effect_operand_bytes_t){0};
+  model.setting_named_profile_require_literal = true;
+  rule.action = SG_EFFECT_REQUIRE;
+  rule.second = (sg_effect_clause_t){0};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, "transport --config 'managed'", profile_buffer,
+                      profile_buffer_bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate, "transport --config \"$PROFILE_NAME\"",
+                      profile_buffer, profile_buffer_bytes, SG_EFFECT_UNKNOWN,
+                      rule.id);
+  profile_source.fields = "16:--config=managed,";
+  check_source_fields(gate, "transport \"$PROFILE_NAME\"", profile_buffer,
+                      profile_buffer_bytes, SG_EFFECT_UNKNOWN, rule.id);
+  profile_source.fields = "2:-C,";
+  check_source_fields(gate, "transport \"$PROFILE_NAME\" managed",
+                      profile_buffer, profile_buffer_bytes, SG_EFFECT_UNKNOWN,
+                      rule.id);
   st_policy_t *wrapper = command_policy("relay_fixture * -- * *");
   add_command_pattern(wrapper, "relay_fixture * -- * * *");
   CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
@@ -38572,6 +38601,19 @@ static void test_declared_named_setting_profiles(void) {
         0, 0);
   check(gate, "relay_fixture ignored -- transport --config=", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, rule.id);
+  helper_model.setting_opaque_long_attached_optional = false;
+  helper_model.setting_named_profile_values =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("8:--config,7:managed,6:strict,");
+  helper_model.setting_named_profile_require_literal = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  profile_source.fields = "7:managed,";
+  check_source_fields(
+      gate, "relay_fixture \"$PROFILE_NAME\" -- transport --config managed",
+      profile_buffer, profile_buffer_bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(
+      gate, "relay_fixture managed -- transport --config \"$PROFILE_NAME\"",
+      profile_buffer, profile_buffer_bytes, SG_EFFECT_UNKNOWN, rule.id);
+  free(profile_buffer);
   sg_gate_free(gate);
   st_policy_free(wrapper);
   st_policy_free(owner);

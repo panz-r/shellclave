@@ -2038,6 +2038,10 @@ typedef struct {
    * configuration layer clears. An undeclared selector remains opaque.
    * Uses the existing precedence and reset rules; no file is inspected. */
   sg_effect_operand_bytes_t setting_named_profile_values;
+  /* Use named profile declarations only when the option field and any
+   * separate selector field are source literal, not expanded bytes.
+   * Otherwise the selected configuration layer stays opaque. */
+  bool setting_named_profile_require_literal;
   /* Instead of last-wins between the explicit and opaque layers, declare
    * that any valid explicit value outranks opaque configuration regardless
    * of argv order. A selected opaque source still blocks environment
