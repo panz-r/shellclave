@@ -1936,6 +1936,8 @@ typedef enum {
   OPAQUE_GRAMMAR_ATTACHED,
   OPAQUE_GRAMMAR_OPTIONAL,
   OPAQUE_GRAMMAR_NEXT,
+  OPAQUE_GRAMMAR_OPTIONAL_NEXT,
+  OPAQUE_GRAMMAR_OPTIONAL_EITHER,
 } opaque_value_grammar_t;
 
 /* Installation and the exact argv window interpret the same names. */
@@ -1949,17 +1951,28 @@ opaque_value_grammar(sg_effect_operand_bytes_t s) {
     return OPAQUE_GRAMMAR_OPTIONAL;
   if (equal_operand_bytes(s, (sg_effect_operand_bytes_t){"next", 4}))
     return OPAQUE_GRAMMAR_NEXT;
+  if (equal_operand_bytes(s, (sg_effect_operand_bytes_t){"optional-next", 13}))
+    return OPAQUE_GRAMMAR_OPTIONAL_NEXT;
+  if (equal_operand_bytes(s,
+                          (sg_effect_operand_bytes_t){"optional-either", 15}))
+    return OPAQUE_GRAMMAR_OPTIONAL_EITHER;
   return OPAQUE_GRAMMAR_NONE;
 }
 
 enum { OPAQUE_GRAMMAR_BITS = 3, OPAQUE_GRAMMAR_MASK = 7 };
 _Static_assert(OPAQUE_GRAMMAR_BITS *EFFECT_SETTING_SET_LIMIT <= 32 &&
-                   (unsigned)OPAQUE_GRAMMAR_NEXT <= OPAQUE_GRAMMAR_MASK,
+                   (unsigned)OPAQUE_GRAMMAR_OPTIONAL_EITHER <=
+                       OPAQUE_GRAMMAR_MASK,
                "opaque grammar slots fit the compiled word");
 
 static opaque_value_grammar_t opaque_mode_at(uint32_t modes, size_t slot) {
   return (opaque_value_grammar_t)((modes >> (OPAQUE_GRAMMAR_BITS * slot)) &
                                   OPAQUE_GRAMMAR_MASK);
+}
+
+static bool opaque_next_is_optional(opaque_value_grammar_t grammar) {
+  return grammar == OPAQUE_GRAMMAR_OPTIONAL_NEXT ||
+         grammar == OPAQUE_GRAMMAR_OPTIONAL_EITHER;
 }
 
 /* Both helper and direct grammars retain the same declared option order.
@@ -2133,7 +2146,9 @@ static SHELL_NONNULL(1, 2) bool valid_setting_named_profiles(
         modes = compile_opaque_modes(model);
         modes_known = true;
       }
-      if (opaque_mode_at(modes, slot - 1u) != OPAQUE_GRAMMAR_OPTIONAL)
+      opaque_value_grammar_t grammar = opaque_mode_at(modes, slot - 1u);
+      if (grammar != OPAQUE_GRAMMAR_OPTIONAL &&
+          !opaque_next_is_optional(grammar))
         return false;
     }
     for (size_t j = 0; j < count; ++j)
@@ -11470,6 +11485,7 @@ static SHELL_NONNULL(1, 2) bool window_takes_value(
 typedef enum {
   OPAQUE_OPTION_NONE,
   OPAQUE_OPTION_EXPECT_VALUE,
+  OPAQUE_OPTION_OPTIONAL_NEXT,
   OPAQUE_OPTION_WITH_VALUE,
   OPAQUE_OPTION_MALFORMED,
 } opaque_option_t;
@@ -11514,11 +11530,16 @@ static SHELL_NONNULL(2) unsigned setting_group_slot(
 static opaque_option_t opaque_value_form(opaque_value_grammar_t grammar,
                                          bool attached) {
   if (attached)
-    return grammar != OPAQUE_GRAMMAR_NEXT ? OPAQUE_OPTION_WITH_VALUE
-                                          : OPAQUE_OPTION_MALFORMED;
-  return grammar == OPAQUE_GRAMMAR_ATTACHED   ? OPAQUE_OPTION_MALFORMED
-         : grammar == OPAQUE_GRAMMAR_OPTIONAL ? OPAQUE_OPTION_WITH_VALUE
-                                              : OPAQUE_OPTION_EXPECT_VALUE;
+    return grammar == OPAQUE_GRAMMAR_NEXT ||
+                   grammar == OPAQUE_GRAMMAR_OPTIONAL_NEXT
+               ? OPAQUE_OPTION_MALFORMED
+               : OPAQUE_OPTION_WITH_VALUE;
+  if (grammar == OPAQUE_GRAMMAR_ATTACHED)
+    return OPAQUE_OPTION_MALFORMED;
+  if (grammar == OPAQUE_GRAMMAR_OPTIONAL)
+    return OPAQUE_OPTION_WITH_VALUE;
+  return opaque_next_is_optional(grammar) ? OPAQUE_OPTION_OPTIONAL_NEXT
+                                          : OPAQUE_OPTION_EXPECT_VALUE;
 }
 
 typedef struct {
@@ -11754,6 +11775,7 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
   installed_setting_group_t marker_values = groups[SETTING_VALUE_FLAG];
   size_t marker_count = marker_values.count / 2u;
   uint8_t pending_profile = 0;
+  bool optional_profile_next = false;
   bool expect_value = false;
   bool empty_is_value = clause->operand_model->setting_empty_is_value;
   sg_effect_operand_bytes_t rejecting = clause->operand_model->rejecting_marker;
@@ -11811,16 +11833,29 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
     shell_netstring_view_t field;
     shell_netstring_status_t status = shell_netstring_iter_next(&iter, &field);
     size_t position = field_index++;
+    bool at_field = status == SHELL_NETSTRING_OK;
+    bool stop_marker =
+        at_field &&
+        ((stop.length &&
+          same_operand_word(field.payload, field.payload_length, stop)) ||
+         (clause->operand_model->window_stop_at_double_dash &&
+          field.payload_length == 2u && field.payload[0] == '-' &&
+          field.payload[1] == '-'));
+    bool option_shaped =
+        at_field && (optional_profile_next || stop_at_operand) &&
+        setting_option_shaped(field.payload, field.payload_length);
+    /* Resolve omission before visiting the delimiter, next option or end.
+     * A non-option field is still owned by the pending selector. */
+    if (pending_profile && optional_profile_next &&
+        (status == SHELL_NETSTRING_DONE || stop_marker || option_shaped)) {
+      select_named_profile(&selection, installed, pending_profile,
+                           (sg_effect_operand_bytes_t){0}, pending_literal);
+      pending_profile = 0;
+      optional_profile_next = false;
+    }
     if (status == SHELL_NETSTRING_DONE ||
-        (status == SHELL_NETSTRING_OK && !expect_value && !skip_value &&
-         !pending_profile &&
-         ((stop.length &&
-           same_operand_word(field.payload, field.payload_length, stop)) ||
-          (clause->operand_model->window_stop_at_double_dash &&
-           field.payload_length == 2u && field.payload[0] == '-' &&
-           field.payload[1] == '-') ||
-          (stop_at_operand &&
-           !setting_option_shaped(field.payload, field.payload_length))))) {
+        (at_field && !expect_value && !skip_value && !pending_profile &&
+         (stop_marker || (stop_at_operand && !option_shaped)))) {
       if (expect_value || skip_value || pending_profile ||
           (status == SHELL_NETSTRING_OK &&
            !setting_source_literal(origin, position, literal_controls,
@@ -11860,6 +11895,7 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
               eligible))
         return SETTING_UNPROVED;
       pending_profile = 0;
+      optional_profile_next = false;
       continue;
     }
     if (skip_value) {
@@ -11973,9 +12009,11 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
           return SETTING_UNPROVED;
         bool literal = setting_source_literal(origin, position,
                                               literal_profiles, &origin_cursor);
-        if (option.form == OPAQUE_OPTION_EXPECT_VALUE) {
+        if (option.form == OPAQUE_OPTION_EXPECT_VALUE ||
+            option.form == OPAQUE_OPTION_OPTIONAL_NEXT) {
           pending_profile = option.slot;
           pending_literal = literal;
+          optional_profile_next = option.form == OPAQUE_OPTION_OPTIONAL_NEXT;
         } else if (!select_named_profile(&selection, installed, option.slot,
                                          option.profile, literal))
           return SETTING_UNPROVED;

@@ -41682,6 +41682,40 @@ static void test_declared_named_setting_profiles(void) {
   model.setting_named_profile_values = (sg_effect_operand_bytes_t)OPERAND_TEXT(
       "8:--config,0:,6:strict,2:-C,0:,3:old,");
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  model.setting_opaque_value_grammars = (sg_effect_operand_bytes_t)OPERAND_TEXT(
+      "8:--config,13:optional-next,2:-C,13:optional-next,");
+  model.setting_named_profile_values = (sg_effect_operand_bytes_t)OPERAND_TEXT(
+      "8:--config,0:,3:old,8:--config,7:managed,6:strict,"
+      "9:--config=,0:,6:strict,2:-C,0:,6:strict,2:-C,6:compat,3:old,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "transport --config managed", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport --config ''", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport --config", SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "transport --config --profile=strict", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "transport -vC -- --profile=old", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport -vC compat", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "transport -vCcompat", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "transport --config=managed", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  model.setting_opaque_over_explicit = false;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "transport --config --profile=strict", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport --config -- --profile=strict", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  model.setting_opaque_value_grammars = (sg_effect_operand_bytes_t)OPERAND_TEXT(
+      "8:--config,15:optional-either,2:-C,15:optional-either,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "transport --config=managed", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport --config=", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport -vCcompat", SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "transport -vC --profile=old", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  model.setting_opaque_over_explicit = true;
+  model.setting_named_profile_values = (sg_effect_operand_bytes_t)OPERAND_TEXT(
+      "8:--config,0:,6:strict,2:-C,0:,3:old,");
   model.setting_opaque_value_grammars =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("2:-C,8:optional,");
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
@@ -41912,6 +41946,21 @@ static void test_declared_named_setting_profiles(void) {
         0, 0);
   check(gate, "relay_fixture ignored -- transport --config=", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, rule.id);
+  helper_model.setting_opaque_value_grammars =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("8:--config,13:optional-next,");
+  helper_model.setting_named_profile_values =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT(
+          "8:--config,0:,3:old,8:--config,7:managed,6:strict,");
+  helper_model.helper_data_stop_at_double_dash = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "relay_fixture ignored -- transport --config managed",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "relay_fixture ignored -- transport --config --profile=strict",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "relay_fixture ignored -- transport --config -- --profile=strict",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  helper_model.helper_data_stop_at_double_dash = false;
+  helper_model.setting_opaque_value_grammars = (sg_effect_operand_bytes_t){0};
   helper_model.setting_opaque_long_attached_optional = false;
   helper_model.setting_named_profile_values =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("8:--config,7:managed,6:strict,");

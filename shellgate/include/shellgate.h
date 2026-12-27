@@ -2076,22 +2076,25 @@ typedef struct {
    * above. Encode consecutive pairs of netstrings: declared option spelling
    * and one of "either" (attached or next field), "attached" (required,
    * attached only), "optional" (attached or opaque default), or "next"
-   * (required separate field). Each spelling may appear once. For long
+   * (required separate field), or "optional-next" (consume the next
+   * non-option field unless it is a configured stop marker; otherwise use
+   * the opaque default), or "optional-either" (the same, also admitting
+   * attached values). Each spelling may appear once. For long
    * options attachment uses '=', and for a short member it is the cluster
    * remainder. This doesn't interpret opaque configuration content. */
   sg_effect_operand_bytes_t setting_opaque_value_grammars;
   /* Optional policy-declared values of selected configuration profiles.
    * Each consecutive triple of netstrings is (declared opaque selector,
    * exact profile operand, exact effective value). A zero-width operand
-   * normally names a no-operand opaque flag or an omitted attached-optional
-   * value. To declare an explicitly empty operand instead, suffix the
-   * value-taking selector in the triple with '=' and use a zero-width
-   * operand. This applies only to argument forms admitted by the selector's
-   * grammar and never matches an omission. A zero-width effective value says
-   * this profile contributes no setting; only the configuration layer
-   * clears (or keeps its prior value in overlay mode). An undeclared
-   * profile remains opaque. Short flags in admitted clusters are evaluated
-   * in order. This does not inspect any file. */
+   * normally names a no-operand opaque flag or an omitted optional value. To
+   * declare an explicitly empty operand instead, suffix the value-taking
+   * selector in the triple with '=' and use a zero-width operand. This applies
+   * only to argument forms admitted by the selector's grammar and never matches
+   * an omission. A zero-width effective value says this profile contributes no
+   * setting; only the configuration layer clears (or keeps its prior value in
+   * overlay mode). An undeclared profile remains opaque. Short flags in
+   * admitted clusters are evaluated in order. This does not inspect any file.
+   */
   sg_effect_operand_bytes_t setting_named_profile_values;
   /* Use named profile declarations only when the option field and any
    * separate selector field are source literal, not expanded bytes.
