@@ -3512,10 +3512,20 @@ static SHELL_NONNULL(1) bool prior_helper_file_rule(const sg_effect_rule_t *r) {
 }
 
 static bool valid_rule(const sg_effect_rule_t *r) {
-  if ((r->first.helper_directory_argument &&
+  bool declared_background =
+      r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS;
+  bool directory_writer =
+      (declared_background ||
+       r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_READS) &&
+      background_helper_tail_role(&r->first);
+  bool directory_reader =
+      (declared_background ||
+       r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_WRITES) &&
+      background_helper_tail_role(&r->second);
+  if ((r->first.helper_directory_argument && !directory_writer &&
        ((r->action != SG_EFFECT_REQUIRE && r->action != SG_EFFECT_DENY_IF) ||
         r->second.kind != SG_EFFECT_NONE)) ||
-      r->second.helper_directory_argument ||
+      (r->second.helper_directory_argument && !directory_reader) ||
       (r->invalidator && r->invalidator->helper_directory_argument))
     return false;
 
@@ -11081,17 +11091,16 @@ helper_declared_target_grade(fact_truth_t root_grade,
              : FACT_NO;
 }
 
-static SHELL_NONNULL(1, 2, 3, 6, 7) fact_truth_t
-    helper_declared_root_at_launch(const shell_dep_graph_t *graph,
-                                   const sg_effect_clause_t *clause,
-                                   const shell_dep_cmd_t *cmd,
-                                   sg_effect_operand_bytes_t spelling,
-                                   unsigned lane, effect_file_key_t *scratch,
-                                   sg_effect_operand_bytes_t *root) {
+static SHELL_NONNULL(1, 2, 3, 6, 7) fact_truth_t helper_declared_root_at_launch(
+    const shell_dep_graph_t *graph, const sg_effect_clause_t *clause,
+    const shell_dep_cmd_t *cmd, sg_effect_operand_bytes_t spelling,
+    unsigned lane, effect_file_key_t *scratch, sg_effect_operand_bytes_t *root,
+    sg_effect_operand_bytes_t directory) {
   helper_path_lane_t cwd = {
       .offset = lane ? cmd->cwd_alternate - 1u : cmd->cwd_offset,
       .known_absolute =
           cmd->cwd_alternate || (cmd->cwd_known && cmd->cwd_absolute),
+      .directory = directory,
   };
   *root = helper_file_lane_path(graph, clause, spelling,
                                 clause->operand_model->helper_path_prefix, cwd,
@@ -18691,6 +18700,7 @@ typedef struct {
   fact_truth_t declared_grade[2];
   unsigned declared_depth;
   bool paired;
+  sg_effect_operand_bytes_t directory; /* Only declared child path roles. */
 } background_path_scope_t;
 
 /* Prepare a scope once for all fields with the same represented CWD.
@@ -18701,6 +18711,7 @@ static SHELL_NONNULL(1, 2, 7) void background_path_scope(
     bool relative, bool cwd_absolute, uint32_t offset, uint16_t alternate,
     background_path_scope_t *scope) {
   scope->paired = false;
+  scope->directory = (sg_effect_operand_bytes_t){0};
   sg_effect_path_match_t mode = scope_path_match(selector);
   scope->relative_root_count =
       relative && selector->path && lexical_tree_union_mode(mode)
@@ -18752,8 +18763,17 @@ static SHELL_NONNULL(1, 6, 7, 8, 9) bool background_record_covered_document(
         doc->cwd_offset = alternate - 1u;
     }
     effect_file_key_t *key = &keys[lane];
-    key->length = FILE_KEY_UNREAD;
-    resolve_file_key(graph, doc, key);
+    if (scope && scope->directory.data && doc->value[0] != '/') {
+      sg_effect_operand_bytes_t path = helper_file_in_declared_directory(
+          graph, doc->value, doc->value_len, scope->directory, key);
+      if (!path.data) {
+        key->length = FILE_KEY_UNKNOWN;
+        key->has_parent_component = false;
+      }
+    } else {
+      key->length = FILE_KEY_UNREAD;
+      resolve_file_key(graph, doc, key);
+    }
     members[lane] =
         !scope ? FACT_YES
         : scope->paired
@@ -19269,7 +19289,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 9, 10) fact_truth_t
   if (selected == FACT_YES) {
     const shell_dep_cmd_t *cmd = &node->cmd;
     background_path_scope_t scope;
-    unsigned lanes = 1u + !!cmd->cwd_alternate;
+    uint16_t alternate = tail.directory.data ? 0u : cmd->cwd_alternate;
+    unsigned lanes = 1u + !!alternate;
     effect_file_key_t root_keys[2];
     if (paired) {
       if (*visits > SG_EFFECT_MAX_VISITS - lanes) {
@@ -19283,7 +19304,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 9, 10) fact_truth_t
       for (unsigned lane = 0; lane < lanes; ++lane) {
         scope.declared_grade[lane] = helper_declared_root_at_launch(
             graph, selector, cmd, tail.declared_root, lane, &root_keys[lane],
-            &scope.declared[lane]);
+            &scope.declared[lane], tail.directory);
         possible_root |= scope.declared_grade[lane] != FACT_NO;
       }
       if (!possible_root)
@@ -19292,7 +19313,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 9, 10) fact_truth_t
       background_path_scope(graph, selector,
                             selector->scope_path_at_command_cwd,
                             cmd->cwd_known && cmd->cwd_absolute,
-                            cmd->cwd_offset, cmd->cwd_alternate, &scope);
+                            cmd->cwd_offset, alternate, &scope);
+    scope.directory = tail.directory;
     bool any = false;
     shell_dep_doc_t doc;
     fact_truth_t field;
@@ -19304,8 +19326,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 9, 10) fact_truth_t
       *visits += lanes;
       if (field == FACT_YES) {
         any |= background_record_covered_document(
-            graph, cmd->cwd_alternate, scoped ? &scope : NULL, owner, read,
-            &doc, paths, memo, unresolved);
+            graph, alternate, scoped ? &scope : NULL, owner, read, &doc, paths,
+            memo, unresolved);
         if (memo->conflict == FACT_YES)
           break;
       } else {
@@ -20007,7 +20029,8 @@ static SHELL_NONNULL(1, 2, 6, 7, 11) sg_error_t
       if (++*visits > SG_EFFECT_MAX_VISITS)
         return SG_ERR_TRUNC;
       root_grade = helper_declared_root_at_launch(
-          graph, helper, cmd, tail.declared_root, lane, &root_key, &declared);
+          graph, helper, cmd, tail.declared_root, lane, &root_key, &declared,
+          (sg_effect_operand_bytes_t){0});
     }
     shell_dep_doc_t doc;
     fact_truth_t field;

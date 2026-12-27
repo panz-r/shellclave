@@ -29062,6 +29062,92 @@ static void test_helper_budget_retains_incomplete_alternate_lane(void) {
   st_policy_free(wrapper);
 }
 
+static void test_background_helpers_use_their_own_declared_directories(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *wrapper = command_policy("submit --root * -- * --files *");
+  add_command_pattern(wrapper, "submit --root * -- * * --files *");
+  add_command_pattern(wrapper, "probe");
+  st_policy_t *write = command_policy("save_fixture --files *");
+  add_command_pattern(write, "save_fixture * --files *");
+  st_policy_t *read = command_policy("load_fixture --files *");
+  st_policy_t *inspect = command_policy("inspect_fixture");
+  CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, inspect, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = wrapper,
+      .command = OPERAND_TEXT("submit"),
+      .argument = 1,
+      .helper_window_marker = OPERAND_TEXT("--"),
+      .window_value_options = OPERAND_TEXT("6:--root,"),
+      .helper_data_marker = OPERAND_TEXT("--files"),
+  };
+  sg_effect_rule_t rule = {
+      .id = 62712,
+      .action = SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS,
+      .outcome = SG_VERDICT_DENY,
+      .join = SG_EFFECT_JOIN_FILE,
+      .background_use_parent_routes = true,
+      .first = {.kind = SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREE,
+                .owner_policy = wrapper,
+                .peer_policy = write,
+                .operand_model = &model,
+                .helper_path_argument = 1,
+                .helper_directory_argument = 2,
+                .path = "/jobs",
+                .path_length = sizeof "/jobs" - 1u},
+  };
+  rule.second = rule.first;
+  rule.second.peer_policy = read;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "submit --root /jobs/a -- save_fixture --files out & "
+        "submit --root /jobs/b -- load_fixture --files out &",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "submit --root /jobs/a -- save_fixture --files out & "
+        "submit --root /jobs/a -- load_fixture --files ./out &",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "if probe; then submit --root /jobs/a -- save_fixture --files out & "
+        "else submit --root /jobs/a -- load_fixture --files out & fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.kind = SG_EFFECT_COMMAND_HELPER_TARGET_BELOW_ROOT;
+  rule.first.helper_path_argument = 1;
+  rule.first.helper_second_path_argument = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "submit --root /jobs/a -- save_fixture group --files group/out & "
+        "submit --root /jobs/a/group -- load_fixture --files out &",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "submit --root /jobs/a -- save_fixture group --files outside & "
+        "submit --root /jobs/a -- load_fixture --files outside &",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_READS;
+  rule.second =
+      (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND, .owner_policy = inspect};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_input_opens = true;
+  check_with_limits(
+      gate,
+      "submit --root /jobs/a -- save_fixture group --files group/out & "
+      "inspect_fixture </jobs/a/group/out &",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate,
+      "submit --root /jobs/a -- save_fixture group --files group/out & "
+      "inspect_fixture <group/out &",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(wrapper);
+  st_policy_free(write);
+  st_policy_free(read);
+  st_policy_free(inspect);
+}
+
 static void test_background_helper_path_batches(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -47804,6 +47890,7 @@ int main(void) {
   test_background_declared_helper_paths();
   test_helper_budget_retains_incomplete_alternate_lane();
   test_background_helper_path_batches();
+  test_background_helpers_use_their_own_declared_directories();
   test_background_relative_declared_role();
   test_background_declared_writes_against_setup_reads();
   test_background_setup_writes_against_declared_reads();
