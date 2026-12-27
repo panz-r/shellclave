@@ -37950,6 +37950,21 @@ static void test_declared_named_setting_profiles(void) {
       "9:--unknown,7:managed,6:strict,");
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
 
+  model.setting_named_profile_values = (sg_effect_operand_bytes_t)OPERAND_TEXT(
+      "8:--config,0:,6:strict,2:-C,0:,3:old,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  model.setting_opaque_value_grammars =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("2:-C,8:optional,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "transport --config", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport --config=", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "transport --config=managed", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "transport -vC --profile=strict", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "transport -vCmanaged", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
   st_policy_t *wrapper = command_policy("relay_fixture * -- * *");
   add_command_pattern(wrapper, "relay_fixture * -- * * *");
   CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
@@ -37979,6 +37994,14 @@ static void test_declared_named_setting_profiles(void) {
   check(gate,
         "relay_fixture no-config -- transport --config=managed --profile=old",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  helper_model.setting_opaque_long_attached_optional = true;
+  helper_model.setting_named_profile_values =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("8:--config,0:,6:strict,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "relay_fixture ignored -- transport --config", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "relay_fixture ignored -- transport --config=", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(wrapper);
   st_policy_free(owner);

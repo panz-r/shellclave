@@ -1976,30 +1976,34 @@ static SHELL_NONNULL(1, 2) bool read_setting_profile(
   return true;
 }
 
-static bool valid_setting_named_profiles(sg_effect_kind_t kind,
-                                         sg_effect_operand_bytes_t options,
-                                         sg_effect_operand_bytes_t spec) {
+static SHELL_NONNULL(1, 2) bool valid_setting_named_profiles(
+    const sg_effect_clause_t *clause, const sg_effect_operand_model_t *model) {
+  sg_effect_operand_bytes_t options = model->setting_opaque_value_options;
+  sg_effect_operand_bytes_t spec = model->setting_named_profile_values;
   if (!spec.length)
     return !spec.data;
-  if (kind == SG_EFFECT_COMMAND_LAST_MARKER_IS || !valid_operand_bytes(spec) ||
-      !options.length)
+  if (clause->kind == SG_EFFECT_COMMAND_LAST_MARKER_IS ||
+      !valid_operand_bytes(spec) || !options.length)
     return false;
   shell_netstring_iter_t iter;
   shell_netstring_iter_init(&iter, spec.data, spec.length);
   setting_profile_value_t table[EFFECT_SETTING_SET_LIMIT];
   size_t count = 0;
+  bool modes_known = false;
+  uint32_t modes = 0;
   while (iter.offset < iter.length) {
     if (count == EFFECT_SETTING_SET_LIMIT)
       return false;
     setting_profile_value_t *row = &table[count];
-    if (!read_setting_profile(&iter, row) || !row->profile.length ||
-        !row->value.length)
+    if (!read_setting_profile(&iter, row) || !row->value.length)
       return false;
     shell_netstring_iter_t names;
     shell_netstring_iter_init(&names, options.data, options.length);
     shell_netstring_view_t name;
     bool found = false;
-    while (shell_netstring_iter_next(&names, &name) == SHELL_NETSTRING_OK)
+    size_t slot = 0;
+    for (; shell_netstring_iter_next(&names, &name) == SHELL_NETSTRING_OK;
+         ++slot)
       if (equal_operand_bytes(row->option, (sg_effect_operand_bytes_t){
                                                (const char *)name.payload,
                                                name.payload_length})) {
@@ -2008,6 +2012,14 @@ static bool valid_setting_named_profiles(sg_effect_kind_t kind,
       }
     if (!found)
       return false;
+    if (!row->profile.length) {
+      if (!modes_known) {
+        modes = compile_opaque_modes(model);
+        modes_known = true;
+      }
+      if (opaque_mode_at(modes, slot) != OPAQUE_GRAMMAR_OPTIONAL)
+        return false;
+    }
     for (size_t j = 0; j < count; ++j)
       if (equal_operand_bytes(row->option, table[j].option) &&
           equal_operand_bytes(row->profile, table[j].profile))
@@ -2049,10 +2061,9 @@ static SHELL_NONNULL(1) bool valid_setting_opaque_value_options(
                       valid_short_setting_option(option)))
       return false;
   }
-  return valid_setting_named_profiles(clause->kind, options,
-                                      model->setting_named_profile_values) &&
-         valid_opaque_grammar_overrides(options,
+  return valid_opaque_grammar_overrides(options,
                                         model->setting_opaque_value_grammars) &&
+         valid_setting_named_profiles(clause, model) &&
          !(model->setting_opaque_long_attached_optional &&
            model->setting_opaque_long_equals_only) &&
          (!(model->setting_opaque_long_attached_optional ||
@@ -10318,7 +10329,7 @@ static sg_effect_operand_bytes_t
 find_named_profile_value(sg_effect_operand_bytes_t spec,
                          sg_effect_operand_bytes_t option,
                          sg_effect_operand_bytes_t profile) {
-  if (!spec.length || !profile.length)
+  if (!spec.length)
     return (sg_effect_operand_bytes_t){0};
   shell_netstring_iter_t iter;
   shell_netstring_iter_init(&iter, spec.data, spec.length);
