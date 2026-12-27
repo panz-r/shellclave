@@ -73,7 +73,13 @@ typedef struct {
 } sg_installed_operand_model_t;
 
 typedef struct {
+  uint16_t left_offset, left_length, right_offset, right_length;
+  uint8_t class_id;
+} sg_pipe_compat_entry_t;
+
+typedef struct {
   sg_effect_rule_t rule;
+  const sg_pipe_compat_entry_t *pipe_compat;
   int rank;
   uint16_t flow_queries;
   union {
@@ -81,6 +87,7 @@ typedef struct {
     uint8_t pipeline_query;
   };
   uint8_t env_profile_count;
+  uint8_t pipe_compat_count;
   union {
     uint16_t env_name_length;
     uint16_t pipeline_repeat;
@@ -1478,9 +1485,8 @@ static SHELL_NONNULL(2) uint8_t
   }
 }
 
-/* The small install-time grammar is also the projection for a cold
- * comparison. Only installation needs width and disjointness checks;
- * no names, options or collation equivalence are built into the engine. */
+/* Validate and compile the authored class grammar at installation.
+ * No names, options or collation equivalence are built into the engine. */
 static SHELL_NONNULL(2) uint8_t
     pipe_env_classes(sg_effect_operand_bytes_t spec,
                      pipe_env_value_t out[PIPE_ENV_VALUE_LIMIT], bool validate,
@@ -3971,7 +3977,8 @@ static bool temporal_path_tail_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_FILE_TAIL || helper_attempt_path_kind(kind);
 }
 
-static bool valid_rule(const sg_effect_rule_t *r) {
+static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
+                                           uint8_t *pipe_rows) {
   if (((r->first.pipe_key_require_source_literal ||
         r->second.pipe_key_require_source_literal ||
         option_key_kind(r->first.kind) || option_key_kind(r->second.kind)) &&
@@ -4226,9 +4233,12 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   sg_effect_operand_bytes_t classes = r->pipe_environment_classes;
   if (classes.length) {
     pipe_env_value_t members[PIPE_ENV_VALUE_LIMIT];
-    if ((!pipe_env_precedence_rule(r) && !pipe_env_equality_action(r->action) &&
-         !pipe_key_action(r->action)) ||
-        !pipe_env_classes(classes, members, true, pipe_empty_roles(r) != 0))
+    if (!pipe_env_precedence_rule(r) && !pipe_env_equality_action(r->action) &&
+        !pipe_key_action(r->action))
+      return false;
+    *pipe_rows =
+        pipe_env_classes(classes, members, true, pipe_empty_roles(r) != 0);
+    if (!*pipe_rows)
       return false;
   } else if (classes.data) {
     return false;
@@ -4238,8 +4248,10 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     pipe_env_pair_t members[PIPE_ENV_PAIR_LIMIT];
     if (classes.length ||
         (!pipe_env_precedence_rule(r) && !pipe_env_equality_action(r->action) &&
-         !pipe_key_action(r->action)) ||
-        !pipe_env_pairs(pairs, members, true, pipe_empty_roles(r)))
+         !pipe_key_action(r->action)))
+      return false;
+    *pipe_rows = pipe_env_pairs(pairs, members, true, pipe_empty_roles(r));
+    if (!*pipe_rows)
       return false;
   } else if (pairs.data) {
     return false;
@@ -5913,6 +5925,72 @@ static SHELL_NONNULL(1) bool cleanup_shares_exact_path(
          exact_open_scope(&rule->first);
 }
 
+static int pipe_env_value_order(sg_effect_operand_bytes_t a,
+                                sg_effect_operand_bytes_t b) {
+  if (a.length != b.length)
+    return a.length < b.length ? -1 : 1;
+  return a.length ? memcmp(a.data, b.data, a.length) : 0;
+}
+
+static SHELL_NONNULL(1, 2) int pipe_env_member_order(const void *a,
+                                                     const void *b) {
+  const pipe_env_value_t *left = a, *right = b;
+  return pipe_env_value_order(left->bytes, right->bytes);
+}
+
+static SHELL_NONNULL(1, 2) int pipe_env_pair_order(const void *a,
+                                                   const void *b) {
+  const pipe_env_pair_t *left = a, *right = b;
+  int order = pipe_env_value_order(left->left, right->left);
+  return order ? order : pipe_env_value_order(left->right, right->right);
+}
+
+/* The selector tables refer only to the immutable copies owned by the
+ * installed step. Sorting the temporary views never duplicates their bytes. */
+_Static_assert(PIPE_ENV_CLASS_LIMIT *(
+                   EFFECT_SETTING_SET_LIMIT *(SG_EFFECT_MAX_OPERAND_TEXT + 5u) +
+                   8u) <= UINT16_MAX &&
+                   2u * PIPE_ENV_PAIR_LIMIT *
+                           (SG_EFFECT_MAX_OPERAND_TEXT + 5u) <=
+                       UINT16_MAX,
+               "pipe compatibility field offset width");
+
+static SHELL_NONNULL(1, 2) void compile_pipe_compatibility(
+    sg_effect_step_t *step, sg_pipe_compat_entry_t **next) {
+  sg_effect_operand_bytes_t spec = step->rule.pipe_environment_pairs;
+  step->pipe_compat = *next;
+  if (spec.length) {
+    pipe_env_pair_t pairs[PIPE_ENV_PAIR_LIMIT];
+    step->pipe_compat_count = pipe_env_pairs(spec, pairs, false, 0u);
+    qsort(pairs, step->pipe_compat_count, sizeof *pairs, pipe_env_pair_order);
+    for (unsigned j = 0; j < step->pipe_compat_count; ++j) {
+      *(*next)++ = (sg_pipe_compat_entry_t){
+          .left_offset = (uint16_t)(pairs[j].left.data - spec.data),
+          .left_length = (uint16_t)pairs[j].left.length,
+          .right_offset = (uint16_t)(pairs[j].right.data - spec.data),
+          .right_length = (uint16_t)pairs[j].right.length,
+          .class_id = 1u,
+      };
+    }
+  } else {
+    spec = step->rule.pipe_environment_classes;
+    step->pipe_compat_count = 0;
+    if (!spec.length)
+      return;
+    pipe_env_value_t members[PIPE_ENV_VALUE_LIMIT];
+    step->pipe_compat_count = pipe_env_classes(spec, members, false, false);
+    qsort(members, step->pipe_compat_count, sizeof *members,
+          pipe_env_member_order);
+    for (unsigned j = 0; j < step->pipe_compat_count; ++j) {
+      *(*next)++ = (sg_pipe_compat_entry_t){
+          .left_offset = (uint16_t)(members[j].bytes.data - spec.data),
+          .left_length = (uint16_t)members[j].bytes.length,
+          .class_id = members[j].class_id,
+      };
+    }
+  }
+}
+
 sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
                              sg_effect_plan_t **out) {
   *out = NULL;
@@ -5923,8 +6001,10 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     return SG_ERR_INVALID;
   size_t bytes = sizeof(sg_effect_plan_t) + count * sizeof(sg_effect_step_t);
   size_t models = 0, invalidators = 0, profiles = 0, settings = 0;
+  size_t pipe_rows = 0;
   for (size_t i = 0; i < count; ++i) {
-    if (!valid_rule(&rules[i]) ||
+    uint8_t rows = 0;
+    if (!valid_rule(&rules[i], &rows) ||
         (rules[i].first.operand_model &&
          (rules[i].first.operand_model->setting_fallback_markers.length ||
           rules[i].first.operand_model->setting_override_reset_markers.length ||
@@ -5933,10 +6013,12 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
          !(pipe_key_action(rules[i].action) &&
            option_key_kind(rules[i].first.kind))))
       return SG_ERR_INVALID;
+    pipe_rows += rows;
     size_t n =
         compiled_clause_bytes(&rules[i].first, &models, &profiles, &settings) +
         rules[i].pipe_environment_classes.length +
-        rules[i].pipe_environment_pairs.length;
+        rules[i].pipe_environment_pairs.length +
+        rows * sizeof(sg_pipe_compat_entry_t);
     sg_effect_clause_t second = rules[i].second;
     if (cleanup_shares_exact_path(&rules[i])) {
       second.path = NULL;
@@ -5976,7 +6058,9 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
       (sg_installed_profile_t *)(extra + invalidators);
   sg_installed_setting_field_t *setting =
       (sg_installed_setting_field_t *)(profile + profiles);
-  char *paths = (char *)(setting + settings);
+  sg_pipe_compat_entry_t *pipe_compat =
+      (sg_pipe_compat_entry_t *)(setting + settings);
+  char *paths = (char *)(pipe_compat + pipe_rows);
   for (size_t i = 0; i < count; ++i) {
     sg_effect_step_t *step = &plan->steps[i];
     step->rule = rules[i];
@@ -6229,6 +6313,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     compile_clause(&step->rule.first, &model, &profile, &setting, &paths);
     copy_operand_bytes(&step->rule.pipe_environment_classes, &paths);
     copy_operand_bytes(&step->rule.pipe_environment_pairs, &paths);
+    compile_pipe_compatibility(step, &pipe_compat);
     if (cleanup_shares_exact_path(&step->rule)) {
       /* Installation validates any explicitly repeated key, so all exact
        * cleanup forms can borrow the one installed key from the selector. */
@@ -9465,13 +9550,7 @@ typedef struct {
   /* Three bits per row, one-based indices. A zero order compares raw
    * explicit values; it never reuses a precedence winner. */
   uint16_t pipe_orders[2];
-  sg_effect_operand_bytes_t pipe_compatibility_spec;
-  union {
-    pipe_env_value_t pipe_classes[PIPE_ENV_VALUE_LIMIT];
-    pipe_env_pair_t pipe_pairs[PIPE_ENV_PAIR_LIMIT];
-  };
-  uint8_t pipe_compatibility_count;
-  bool directed_pipe_compatibility;
+  const sg_effect_step_t *pipe_compatibility;
   /* Zero means untested; otherwise stores fact_truth_t plus one. */
   uint8_t agreement[SHELL_DEP_MAX_EDGES];
   bool agreement_ready;
@@ -16302,85 +16381,63 @@ static SHELL_NONNULL(1) const shell_dep_doc_t *effective_env_prefix(
   return row == UINT8_MAX ? NULL : index->latest[row - 1u][owner];
 }
 
-static int pipe_env_value_order(sg_effect_operand_bytes_t a,
-                                sg_effect_operand_bytes_t b) {
-  if (a.length != b.length)
-    return a.length < b.length ? -1 : 1;
-  return memcmp(a.data, b.data, a.length);
+/* Keep cached edge comparisons when the installed byte relation is the
+ * same, even across distinct policy steps. The active table is plan-owned. */
+static SHELL_NONNULL(1, 2) void prepare_pipe_env_compatibility(
+    env_prefix_index_t *index, const sg_effect_step_t *step) {
+  const sg_effect_step_t *active = index->pipe_compatibility;
+  if (active == step ||
+      (active &&
+       equal_operand_bytes(active->rule.pipe_environment_classes,
+                           step->rule.pipe_environment_classes) &&
+       equal_operand_bytes(active->rule.pipe_environment_pairs,
+                           step->rule.pipe_environment_pairs)))
+    return;
+  index->pipe_compatibility = step;
+  index->agreement_ready = false;
 }
 
-static SHELL_NONNULL(1, 2) int pipe_env_member_order(const void *a,
-                                                     const void *b) {
-  const pipe_env_value_t *left = a, *right = b;
-  return pipe_env_value_order(left->bytes, right->bytes);
-}
-
-static SHELL_NONNULL(1) uint8_t
-    pipe_env_class_id(const env_prefix_index_t *index,
-                      sg_effect_operand_bytes_t value) {
-  uint8_t lo = 0, hi = index->pipe_compatibility_count;
+static SHELL_NONNULL(1) unsigned pipe_compat_lookup(
+    const sg_effect_step_t *step, sg_effect_operand_bytes_t left,
+    sg_effect_operand_bytes_t right) {
+  sg_effect_operand_bytes_t pairs = step->rule.pipe_environment_pairs;
+  const char *base =
+      pairs.length ? pairs.data : step->rule.pipe_environment_classes.data;
+  size_t lo = 0, hi = step->pipe_compat_count;
   while (lo < hi) {
-    uint8_t mid = (uint8_t)(lo + (hi - lo) / 2u);
-    int order = pipe_env_value_order(value, index->pipe_classes[mid].bytes);
+    size_t mid = lo + (hi - lo) / 2u;
+    const sg_pipe_compat_entry_t *entry = &step->pipe_compat[mid];
+    int order = pipe_env_value_order(
+        left, (sg_effect_operand_bytes_t){base + entry->left_offset,
+                                          entry->left_length});
+    if (!order && pairs.length)
+      order = pipe_env_value_order(
+          right, (sg_effect_operand_bytes_t){base + entry->right_offset,
+                                             entry->right_length});
     if (!order)
-      return index->pipe_classes[mid].class_id;
+      return entry->class_id;
     if (order < 0)
       hi = mid;
     else
-      lo = (uint8_t)(mid + 1u);
+      lo = mid + 1u;
   }
   return 0;
-}
-
-static SHELL_NONNULL(1, 2) int pipe_env_pair_order(const void *a,
-                                                   const void *b) {
-  const pipe_env_pair_t *left = a, *right = b;
-  int order = pipe_env_value_order(left->left, right->left);
-  return order ? order : pipe_env_value_order(left->right, right->right);
-}
-
-/* Both table modes share one bounded cold projection; switching either
- * mode or configured bytes invalidates edge comparison memoization. */
-static SHELL_NONNULL(1) void prepare_pipe_env_compatibility(
-    env_prefix_index_t *index, sg_effect_operand_bytes_t classes,
-    sg_effect_operand_bytes_t pairs) {
-  bool directed = pairs.length != 0;
-  sg_effect_operand_bytes_t spec = directed ? pairs : classes;
-  if (directed == index->directed_pipe_compatibility &&
-      equal_operand_bytes(index->pipe_compatibility_spec, spec))
-    return;
-  index->pipe_compatibility_spec = spec;
-  index->directed_pipe_compatibility = directed;
-  if (directed) {
-    index->pipe_compatibility_count =
-        pipe_env_pairs(spec, index->pipe_pairs, false, 0u);
-    qsort(index->pipe_pairs, index->pipe_compatibility_count,
-          sizeof(*index->pipe_pairs), pipe_env_pair_order);
-  } else {
-    index->pipe_compatibility_count =
-        spec.length ? pipe_env_classes(spec, index->pipe_classes, false, false)
-                    : 0;
-    qsort(index->pipe_classes, index->pipe_compatibility_count,
-          sizeof(*index->pipe_classes), pipe_env_member_order);
-  }
-  index->agreement_ready = false;
 }
 
 static SHELL_NONNULL(3) fact_truth_t
     pipe_values_compatible(sg_effect_operand_bytes_t left,
                            sg_effect_operand_bytes_t right,
                            const env_prefix_index_t *index) {
-  if (!index->pipe_compatibility_count)
+  const sg_effect_step_t *step = index->pipe_compatibility;
+  if (!step->pipe_compat_count)
     return equal_operand_bytes(left, right) ? FACT_YES : FACT_NO;
-  pipe_env_pair_t pair = {left, right};
-  if (index->directed_pipe_compatibility)
-    return bsearch(&pair, index->pipe_pairs, index->pipe_compatibility_count,
-                   sizeof(*index->pipe_pairs), pipe_env_pair_order)
-               ? FACT_YES
-               : FACT_NO;
-  uint8_t class_id = pipe_env_class_id(index, left);
-  return class_id && class_id == pipe_env_class_id(index, right) ? FACT_YES
-                                                                 : FACT_NO;
+  unsigned id = pipe_compat_lookup(step, left, right);
+  if (step->rule.pipe_environment_pairs.length)
+    return id ? FACT_YES : FACT_NO;
+  return id && id == pipe_compat_lookup(step, right,
+                                        (sg_effect_operand_bytes_t){0})
+             ? FACT_YES
+             : FACT_NO;
 }
 
 /* Either document may be NULL when that endpoint has no proven value. */
@@ -16649,8 +16706,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
   }
   if (error != SG_OK)
     return error;
-  prepare_pipe_env_compatibility(index, step->rule.pipe_environment_classes,
-                                 step->rule.pipe_environment_pairs);
+  prepare_pipe_env_compatibility(index, step);
 
   uint8_t literal[2][SHELL_DEP_MAX_NODES];
   if (!agreement) {
@@ -27132,9 +27188,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10) sg_error_t
   /* Key-only pipe rules need this table without preparing an environment
    * census. A changed census invalidates agreement, not the table itself. */
   env_prefix.pipe_orders[0] = env_prefix.pipe_orders[1] = 0;
-  env_prefix.pipe_compatibility_spec = (sg_effect_operand_bytes_t){0};
-  env_prefix.pipe_compatibility_count = 0;
-  env_prefix.directed_pipe_compatibility = false;
+  env_prefix.pipe_compatibility = NULL;
   env_prefix.agreement_ready = false;
   env_prefix.cache_width = plan->env_cache_width;
   env_prefix.inherited_storage = environment_rows;

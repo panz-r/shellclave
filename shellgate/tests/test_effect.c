@@ -6354,6 +6354,27 @@ static void test_pipe_effective_option_keys(void) {
   check(gate, "render_fixture --layout=compact >out | ingest_fixture -Cpacked",
         SG_EFFECT_NO_MATCH, 0, 0);
 
+  char directed[] = "7:verbose,6:packed,7:compact,6:packed,7:compact,5:loose,";
+  rule.pipe_environment_pairs =
+      (sg_effect_operand_bytes_t){directed, sizeof directed - 1u};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  size_t changed = sizeof "7:verbose,6:packed,7:" - 1u;
+  directed[changed] = 'X'; /* Caller bytes cannot change the installed key. */
+  check(gate, "render_fixture --layout=compact | ingest_fixture -Cpacked",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "render_fixture --layout=compact | ingest_fixture -Cloose",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "render_fixture --layout=packed | ingest_fixture -Ccompact",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  directed[changed] = 'c';
+  sg_effect_rule_t stacked[] = {rule, rule};
+  stacked[0].outcome = SG_VERDICT_DENY_ESCALATE;
+  stacked[1].id = rule.id + 1u;
+  stacked[1].pipe_environment_pairs =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("7:compact,5:loose,");
+  CHECK(sg_gate_set_effect_rules(gate, stacked, 2) == SG_OK);
+  check(gate, "render_fixture --layout=compact | ingest_fixture -Cpacked",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, stacked[1].id);
   rule.pipe_environment_pairs =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("0:,6:packed,");
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
