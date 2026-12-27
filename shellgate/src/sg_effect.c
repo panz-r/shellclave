@@ -1568,6 +1568,7 @@ static SHELL_NONNULL(1) sg_effect_operand_model_t
       .setting_named_profile_values = model->setting_named_profile_values,
       .setting_named_profile_require_literal =
           model->setting_named_profile_require_literal,
+      .setting_named_profiles_overlay = model->setting_named_profiles_overlay,
       .setting_opaque_long_attached_optional =
           model->setting_opaque_long_attached_optional,
       .setting_opaque_long_equals_only = model->setting_opaque_long_equals_only,
@@ -2010,7 +2011,8 @@ static SHELL_NONNULL(1, 2) bool valid_setting_named_profiles(
   sg_effect_operand_bytes_t options = model->setting_opaque_value_options;
   sg_effect_operand_bytes_t spec = model->setting_named_profile_values;
   if (!spec.length)
-    return !spec.data && !model->setting_named_profile_require_literal;
+    return !spec.data && !model->setting_named_profile_require_literal &&
+           !model->setting_named_profiles_overlay;
   if (clause->kind == SG_EFFECT_COMMAND_LAST_MARKER_IS ||
       !valid_operand_bytes(spec) || !options.length)
     return false;
@@ -2322,6 +2324,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
        model->setting_named_profile_values.data ||
        model->setting_named_profile_values.length ||
        model->setting_named_profile_require_literal ||
+       model->setting_named_profiles_overlay ||
        model->setting_opaque_long_attached_optional ||
        model->setting_opaque_long_equals_only ||
        model->setting_opaque_short_attached_optional) &&
@@ -5076,6 +5079,8 @@ static SHELL_NONNULL(1, 2) bool equal_operand_model(
           a->setting_opaque_over_explicit == b->setting_opaque_over_explicit &&
           a->setting_named_profile_require_literal ==
               b->setting_named_profile_require_literal &&
+          a->setting_named_profiles_overlay ==
+              b->setting_named_profiles_overlay &&
           a->setting_stop_at_operand == b->setting_stop_at_operand &&
           a->window_positional_data == b->window_positional_data &&
           a->window_stop_at_double_dash == b->window_stop_at_double_dash &&
@@ -10724,16 +10729,19 @@ static SHELL_NONNULL(1, 3) void apply_setting_marker(
   }
 }
 
-/* A selected profile may explicitly omit this setting. That is a
- * proved absence of the configuration layer, not a missing profile
- * match, and it does not discard an independently provided override. */
+/* Apply a configuration selection only after decoding the full operand.
+ * A declared empty overlay is a no-op, not an unknown selection or reset. */
 static SHELL_NONNULL(1, 2) void select_named_profile(
     setting_selection_t *selection, const sg_installed_operand_model_t *model,
-    uint8_t slot, sg_effect_operand_bytes_t profile) {
+    uint8_t slot, sg_effect_operand_bytes_t profile, bool eligible) {
   sg_effect_operand_bytes_t value =
-      find_named_profile_value(model, slot, profile);
-  if (value.data && !value.length)
-    selection->opaque = selection->opaque_wins = false;
+      eligible ? find_named_profile_value(model, slot, profile)
+               : (sg_effect_operand_bytes_t){0};
+  bool absent = value.data && !value.length;
+  if (absent && model->spec.setting_named_profiles_overlay)
+    return;
+  selection->opaque = !absent;
+  selection->opaque_wins = !absent && !model->spec.setting_explicit_over_opaque;
   selection->opaque_value = value;
 }
 
@@ -10889,14 +10897,15 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
     if (pending_profile) {
       if (!field.payload_length)
         return SETTING_UNPROVED;
-      if (pending_literal &&
-          (!literal_profiles ||
-           source_literal_argv_field(origin.node, origin.arguments, position) ==
-               FACT_YES))
-        select_named_profile(
-            &selection, installed, pending_profile,
-            (sg_effect_operand_bytes_t){(const char *)field.payload,
-                                        field.payload_length});
+      bool eligible = pending_literal &&
+                      (!literal_profiles ||
+                       source_literal_argv_field(origin.node, origin.arguments,
+                                                 position) == FACT_YES);
+      select_named_profile(
+          &selection, installed, pending_profile,
+          (sg_effect_operand_bytes_t){(const char *)field.payload,
+                                      field.payload_length},
+          eligible);
       pending_profile = 0;
       continue;
     }
@@ -10978,17 +10987,15 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
       if (option.form == OPAQUE_OPTION_MALFORMED)
         return SETTING_UNPROVED;
       if (option.form != OPAQUE_OPTION_NONE) {
-        apply_setting_marker(&selection, SETTING_SHORT_OPAQUE, marker_values,
-                             explicit_over_opaque);
         bool literal = !literal_profiles ||
                        source_literal_argv_field(origin.node, origin.arguments,
                                                  position) == FACT_YES;
         if (option.form == OPAQUE_OPTION_EXPECT_VALUE) {
           pending_profile = option.slot;
           pending_literal = literal;
-        } else if (literal)
+        } else
           select_named_profile(&selection, installed, option.slot,
-                               option.profile);
+                               option.profile, literal);
         continue;
       }
     }

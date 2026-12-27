@@ -2066,6 +2066,11 @@ typedef struct {
    * is inferred for an opaque source. Mutually exclusive with the flag
    * above; only for an admitted model declaring an opaque selector. */
   bool setting_opaque_over_explicit;
+  /* In an overlay-style configuration grammar, a declared profile that
+   * contributes no value leaves the preceding configuration selection
+   * untouched. Without this flag it clears that layer. An unknown profile
+   * is not a no-op; explicit reset markers still clear what they declare. */
+  bool setting_named_profiles_overlay;
 } sg_effect_operand_model_t;
 
 typedef enum {
