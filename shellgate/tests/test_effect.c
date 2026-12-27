@@ -45767,6 +45767,73 @@ static void test_fixed_toolchain_path_list_with_cwd_alternatives(void) {
   st_policy_free(owner);
 }
 
+static void test_toolchain_path_list_with_independent_launch_scope(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *wrapper = command_policy("relay_fixture -- *");
+  st_policy_t *helper = command_policy("/project/tools/helper");
+  CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t wrapper_model = {
+      .shape_policy = wrapper,
+      .command = OPERAND_TEXT("relay_fixture"),
+      .argument = 1u,
+      .helper_window_marker = OPERAND_TEXT("--"),
+  };
+  sg_effect_operand_model_t outer = wrapper_model;
+  outer.helper_window_marker = (sg_effect_operand_bytes_t){0};
+  sg_effect_rule_t rule = {
+      .id = 62902,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .join = SG_EFFECT_JOIN_OWNER,
+      .first = {.kind = SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREE,
+                .owner_policy = wrapper,
+                .environment_assignment = "TOOL_PATH=/project/tools",
+                .environment_assignment_length =
+                    sizeof "TOOL_PATH=/project/tools" - 1u,
+                .relative_environment_root = true},
+      .second = {.kind = SG_EFFECT_COMMAND_ARGV_TAIL,
+                 .owner_policy = wrapper,
+                 .peer_policy = helper,
+                 .operand_model = &outer,
+                 .argument_marker = "--",
+                 .argument_marker_length = 2u},
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate, "TOOL_PATH=./tools/bin relay_fixture -- /project/tools/helper",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "TOOL_PATH=/outside relay_fixture -- /project/tools/helper",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "TOOL_PATH=/outside relay_fixture -- other_helper",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+
+  rule.second.kind = SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_ENV_PATH_LIST;
+  rule.second.operand_model = &wrapper_model;
+  rule.second.environment_name = "HELPER_TREE";
+  rule.second.environment_name_length = sizeof "HELPER_TREE" - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "TOOL_PATH=/outside HELPER_TREE=/project "
+                    "relay_fixture -- /project/tools/helper",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "TOOL_PATH=/outside HELPER_TREE=/elsewhere "
+                    "relay_fixture -- /project/tools/helper",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "TOOL_PATH=/outside HELPER_TREE=$unknown "
+                    "relay_fixture -- /project/tools/helper",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(helper);
+  st_policy_free(wrapper);
+}
+
 static void test_workspace_relative_path_environment(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -51729,6 +51796,7 @@ int main(void) {
   test_inherited_environment_value_alternatives();
   test_workspace_relative_path_environment();
   test_fixed_toolchain_path_list_with_cwd_alternatives();
+  test_toolchain_path_list_with_independent_launch_scope();
   test_launch_path_environment_tree();
   test_declared_traversal_roots();
   test_declared_target_paths_under_approved_trees();

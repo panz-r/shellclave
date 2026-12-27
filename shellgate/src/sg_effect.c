@@ -3781,7 +3781,8 @@ static bool helper_launch_property_scope_kind(sg_effect_kind_t kind) {
 static SHELL_NONNULL(1) bool helper_workspace_environment_scope_rule(
     const sg_effect_rule_t *rule) {
   return (rule->first.kind == SG_EFFECT_COMMAND_ENV_ABSENT ||
-          rule->first.kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_LITERAL) &&
+          rule->first.kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_LITERAL ||
+          env_path_list_kind(rule->first.kind)) &&
          (helper_workspace_directory_kind(rule->second.kind) ||
           helper_workspace_executable_kind(rule->second.kind));
 }
@@ -3792,6 +3793,7 @@ static SHELL_NONNULL(1) bool helper_environment_scope_rule(
          (helper_launch_property_scope_kind(rule->second.kind) &&
           (rule->first.kind == SG_EFFECT_COMMAND_ENV_ABSENT ||
            rule->first.kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_LITERAL ||
+           env_path_list_kind(rule->first.kind) ||
            env_workspace_cwd_kind(rule->first.kind) ||
            env_workspace_input_kind(rule->first.kind) ||
            env_workspace_output_kind(rule->first.kind) ||

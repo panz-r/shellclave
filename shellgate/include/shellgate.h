@@ -597,7 +597,10 @@ typedef enum {
    * directory spelling in that lexical tree, including the root. Reject
    * empty entries; no implicit launch CWD, executable identity or command
    * lookup behavior is inferred. An opaque local assignment still shadows
-   * inheritance. The policy author owns the meaning of the named variable. */
+   * inheritance. The policy author owns the meaning of the named variable.
+   * Path-list requirements can scope the wrapper's launch environment to an
+   * independently admitted helper with
+   * JOIN_OWNER. The check is not a claim about a child's later environment. */
   SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREE,
   /* Unary REQUIRE or DENY_IF, or the explicit half of a
    * setting-with-environment fallback. In the admitted shape, the last
