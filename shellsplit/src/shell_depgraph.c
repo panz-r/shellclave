@@ -7903,7 +7903,7 @@ static SHELL_NONNULL(1, 3, 4) const dep_token_t *dep_effective_static_builtin(
     const dep_token_list_t *tokens, uint32_t command,
     uint32_t *effective_command, bool *dynamic_target, bool *exec_persistent,
     shell_dep_command_wrapper_t *wrapper_kind, bool *current_redirects,
-    bool *nonexecuting);
+    bool *nonexecuting, bool *standard_path);
 
 /* Under Bash's default varredir_close behavior, current-shell builtins and
  * brace groups retain their named allocations. External commands allocate in
@@ -8476,8 +8476,10 @@ static SHELL_NONNULL(1, 3, 4) const dep_token_t *dep_effective_static_builtin(
     const dep_token_list_t *tokens, uint32_t command,
     uint32_t *effective_command, bool *dynamic_target, bool *exec_persistent,
     shell_dep_command_wrapper_t *wrapper_kind, bool *current_redirects,
-    bool *nonexecuting) {
+    bool *nonexecuting, bool *standard_path) {
   *dynamic_target = false;
+  if (standard_path)
+    *standard_path = false;
   if (nonexecuting)
     *nonexecuting = false;
   *effective_command = command;
@@ -8547,6 +8549,8 @@ static SHELL_NONNULL(1, 3, 4) const dep_token_t *dep_effective_static_builtin(
     *effective_command = i;
     if (exec_persistent)
       *exec_persistent = wrapper.exec_persistent;
+    if (standard_path)
+      *standard_path = wrapper.standard_path_requested;
     if (wrapper_kind)
       *wrapper_kind = final_wrapper == SHELL_SOURCE_WRAPPER_BUILTIN
                           ? SHELL_DEP_COMMAND_BUILTIN
@@ -8588,7 +8592,7 @@ static SHELL_NONNULL(1) dep_bash_exec_startup_t
   uint32_t effective = 0;
   bool dynamic = false;
   const dep_token_t *word = dep_effective_static_builtin(
-      tokens, first, &effective, &dynamic, NULL, NULL, NULL, NULL);
+      tokens, first, &effective, &dynamic, NULL, NULL, NULL, NULL, NULL);
   if (!word || effective >= command || !dep_token_static_equals(word, "exec"))
     return result;
 
@@ -8768,7 +8772,7 @@ static SHELL_NONNULL(1, 2, 3, 4) void dep_read_prepare(
   uint32_t effective = command;
   shell_dep_command_wrapper_t wrapper;
   const dep_token_t *builtin = dep_effective_static_builtin(
-      tokens, command, &effective, &dynamic, NULL, &wrapper, NULL, NULL);
+      tokens, command, &effective, &dynamic, NULL, &wrapper, NULL, NULL, NULL);
   if (!builtin || dynamic ||
       shell_source_static_builtin_kind(builtin->start, builtin->len) !=
           SHELL_SOURCE_BUILTIN_READ)
@@ -8972,7 +8976,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) void dep_prepare_named_mutations(
   shell_dep_command_wrapper_t wrapper;
   const dep_token_t *builtin = dep_effective_static_builtin(
       tokens, command, &effective_command, &dynamic_builtin, NULL, &wrapper,
-      NULL, NULL);
+      NULL, NULL, NULL);
   if (dynamic_builtin) {
     mutations->effects[mutations->count++] =
         (dep_named_effect_t){.token = tokens->tokens[command],
@@ -35660,6 +35664,7 @@ typedef struct {
   int8_t builtin_file_test_polarity;
   uint64_t builtin_metadata_lanes;
   bool search_external, builtin_export_listing;
+  bool standard_path;
   shell_dep_command_wrapper_t effective_wrapper;
   dep_cd_target_t cd_target_kind;
   bool isolated_setup, dynamic_command, exec_persistent, current_redirects;
@@ -37188,14 +37193,15 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     bool dynamic_command = false;
     bool exec_persistent = false;
     bool current_redirects = false;
+    bool standard_path = false;
     shell_dep_command_wrapper_t effective_wrapper = SHELL_DEP_COMMAND_DIRECT;
     const dep_token_t *effective_builtin =
         command == UINT32_MAX
             ? NULL
-            : dep_effective_static_builtin(tokens, command, &effective_command,
-                                           &dynamic_command, &exec_persistent,
-                                           &effective_wrapper,
-                                           &current_redirects, NULL);
+            : dep_effective_static_builtin(
+                  tokens, command, &effective_command, &dynamic_command,
+                  &exec_persistent, &effective_wrapper, &current_redirects,
+                  NULL, &standard_path);
     bool is_cd =
         effective_builtin && dep_token_static_equals(effective_builtin, "cd");
     bool is_exit =
@@ -37563,6 +37569,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     node->cmd.abstract_predicate_truth = SHELL_CONDITIONAL_UNKNOWN;
     node->cmd.effective_command_token = 0;
     node->cmd.effective_command_known = false;
+    node->cmd.effective_command_standard_path_requested = false;
     node->cmd.effective_command_wrapper = SHELL_DEP_COMMAND_DIRECT;
     owner_assignment_stop[cmd_node_idx] = assignment_stop;
     /* Install each inline document once before expanding later redirect
@@ -37949,6 +37956,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         .editor_transfer = command_resume->editor_transfer,
         .search_external = command_resume->search_external,
         .effective_wrapper = effective_wrapper,
+        .standard_path = standard_path,
         .cd_target_kind = cd_target_kind,
         .isolated_setup = isolated_setup,
         .dynamic_command = dynamic_command,
@@ -38843,6 +38851,9 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           node->cmd.effective_command_token = token;
           node->cmd.effective_command_known = true;
           node->cmd.effective_command_wrapper = execution_wrapper;
+          node->cmd.effective_command_standard_path_requested =
+              execution_wrapper == SHELL_DEP_COMMAND_SEARCH &&
+              command_resume->standard_path;
           break;
         }
     {
@@ -39794,6 +39805,7 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
       if (node->cmd.effective_command_known &&
           node->cmd.effective_command_token >= node->cmd.token_count) {
         node->cmd.effective_command_known = false;
+        node->cmd.effective_command_standard_path_requested = false;
         node->cmd.effective_command_token = 0;
         node->cmd.effective_command_wrapper = SHELL_DEP_COMMAND_DIRECT;
       }
@@ -48267,7 +48279,7 @@ static SHELL_NONNULL(1, 2) bool dep_validation_retained_builtin(
   uint32_t effective = 0;
   bool dynamic = false;
   const dep_token_t *word = dep_effective_static_builtin(
-      &argv, 0, &effective, &dynamic, NULL, NULL, NULL, NULL);
+      &argv, 0, &effective, &dynamic, NULL, NULL, NULL, NULL, NULL);
   if (!word)
     return false;
   *target = *word;
@@ -48332,6 +48344,9 @@ static SHELL_NONNULL(1, 2) bool dep_pure_test_body(const shell_dep_node_t *node,
  * wrapper scanner does. A known command/builtin target must agree with the
  * wrapper steps that actually reach it. Exec has a separate option grammar. */
 static bool dep_validation_wrapper_matches(const shell_dep_cmd_t *cmd) {
+  if (cmd->effective_command_standard_path_requested &&
+      cmd->effective_command_wrapper != SHELL_DEP_COMMAND_SEARCH)
+    return false;
   if (!cmd->effective_command_known)
     return true;
   if (!cmd->token_count || cmd->token_count > SHELL_DEP_MAX_TOKENS ||
@@ -48348,7 +48363,7 @@ static bool dep_validation_wrapper_matches(const shell_dep_cmd_t *cmd) {
     uint32_t effective = 0;
     bool dynamic = false, persistent = false;
     const dep_token_t *word = dep_effective_static_builtin(
-        &argv, 0, &effective, &dynamic, &persistent, NULL, NULL, NULL);
+        &argv, 0, &effective, &dynamic, &persistent, NULL, NULL, NULL, NULL);
     if (!word || !dep_token_static_equals(word, "exec"))
       return false;
     dep_exec_analysis_t exec = dep_analyze_exec(&argv, effective, persistent);
@@ -48371,6 +48386,8 @@ static bool dep_validation_wrapper_matches(const shell_dep_cmd_t *cmd) {
                                         cmd->token_lens[token]);
     if (step == SHELL_SOURCE_WRAPPER_STATIC_TARGET)
       return token == cmd->effective_command_token &&
+             cmd->effective_command_standard_path_requested ==
+                 state.standard_path_requested &&
              (wrapper != SHELL_SOURCE_WRAPPER_BUILTIN ||
               shell_source_word_is_builtin(cmd->tokens[token],
                                            cmd->token_lens[token])) &&
@@ -48399,7 +48416,7 @@ static bool dep_validation_truncated_stdin_code(const shell_dep_cmd_t *cmd) {
   shell_dep_command_wrapper_t wrapper = SHELL_DEP_COMMAND_DIRECT;
   const dep_token_t *word =
       dep_effective_static_builtin(&argv, 0, &effective, &dynamic, &persistent,
-                                   &wrapper, NULL, &nonexecuting);
+                                   &wrapper, NULL, &nonexecuting, NULL);
   if (dynamic)
     return false; /* A reached dynamic target cannot prove a definite mode. */
   if (!word)
@@ -48462,7 +48479,7 @@ static bool dep_validation_descriptor_exec(const shell_dep_cmd_t *cmd,
   uint32_t effective = 0;
   bool dynamic = false, persistent = false;
   const dep_token_t *word = dep_effective_static_builtin(
-      &argv, 0, &effective, &dynamic, &persistent, NULL, NULL, NULL);
+      &argv, 0, &effective, &dynamic, &persistent, NULL, NULL, NULL, NULL);
   return word && (!require_persistent || persistent) &&
          dep_token_static_equals(word, "exec") &&
          dep_analyze_exec(&argv, effective, persistent).kind ==
@@ -48494,7 +48511,7 @@ static bool dep_validation_possible_persistent_exec(const shell_dep_cmd_t *cmd,
   uint32_t effective = 0;
   bool dynamic = false, persistent = false;
   const dep_token_t *word = dep_effective_static_builtin(
-      &argv, 0, &effective, &dynamic, &persistent, NULL, NULL, NULL);
+      &argv, 0, &effective, &dynamic, &persistent, NULL, NULL, NULL, NULL);
   if (!word)
     return true;
   if (!dep_token_static_equals(word, "exec") || !persistent)
@@ -55676,6 +55693,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
                         SHELL_DEP_COMMAND_DIRECT) !=
                        (n->cmd.effective_command_token == 0))
                 : n->cmd.effective_command_token != 0 ||
+                      n->cmd.effective_command_standard_path_requested ||
                       n->cmd.effective_command_wrapper !=
                           SHELL_DEP_COMMAND_DIRECT) ||
            n->cmd.effective_command_wrapper > SHELL_DEP_COMMAND_EXEC)) {
@@ -55731,9 +55749,9 @@ dep_validate_graph(const shell_dep_graph_t *g) {
           uint32_t effective = 0;
           bool dynamic = false, persistent = false;
           shell_dep_command_wrapper_t wrapper = SHELL_DEP_COMMAND_DIRECT;
-          const dep_token_t *word =
-              dep_effective_static_builtin(&argv, 0, &effective, &dynamic,
-                                           &persistent, &wrapper, NULL, NULL);
+          const dep_token_t *word = dep_effective_static_builtin(
+              &argv, 0, &effective, &dynamic, &persistent, &wrapper, NULL, NULL,
+              NULL);
           if (word && dep_token_static_equals(word, "exec")) {
             dep_exec_analysis_t exec =
                 dep_analyze_exec(&argv, effective, persistent);

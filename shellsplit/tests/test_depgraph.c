@@ -9080,6 +9080,28 @@ TEST(validation_rejects_close_without_redirect_metadata) {
   pass_count++;
 }
 
+TEST(resolved_command_standard_path_request) {
+  shell_dep_graph_t graph;
+  const char *scripts[] = {
+      "command '-pp' -- /toolchain/bin/worker",
+      "builtin command -p /toolchain/bin/worker",
+      "command -p command -- /toolchain/bin/worker",
+      "command -pv /toolchain/bin/worker",
+      "command -p exec /toolchain/bin/worker",
+  };
+  for (size_t i = 0; i < sizeof scripts / sizeof *scripts; ++i) {
+    ASSERT(parse(scripts[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int index = find_first_cmd(&graph);
+    ASSERT(index >= 0);
+    shell_dep_cmd_t *cmd = &graph.nodes[index].cmd;
+    ASSERT(cmd->effective_command_standard_path_requested == (i < 2));
+    cmd->effective_command_standard_path_requested = (i >= 2);
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
 TEST(validation_rejects_inconsistent_effective_command_position) {
   shell_dep_graph_t graph;
   ASSERT(parse("echo x", &graph) == SHELL_DEP_OK);
@@ -42589,6 +42611,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_empty_measured_command_span);
   RUN(validation_rejects_close_without_redirect_metadata);
   RUN(validation_rejects_inconsistent_effective_command_position);
+  RUN(resolved_command_standard_path_request);
   RUN(validation_rejects_duplicate_single_primary_observations);
   RUN(validation_rejects_invalid_terminal_pipe_reader);
   RUN(validation_rejects_contradictory_conditional_summaries);

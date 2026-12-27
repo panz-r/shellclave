@@ -9586,6 +9586,8 @@ typedef struct {
    * every wrapper in its chain is `command`. `builtin exec` scopes it to the
    * wrapper invocation instead. */
   bool exec_persistent;
+  /* The currently selected command wrapper has a literal -p option. */
+  bool standard_path_requested;
 } shell_source_wrapper_state_t;
 
 static inline SHELL_NONNULL(1) shell_source_wrapper_kind_t
@@ -9659,8 +9661,11 @@ static inline SHELL_NONNULL(1, 2) shell_source_wrapper_step_t
         shell_source_classify_command_option(word, word_length);
     if (shell_source_resource_error() != SHELL_OK)
       return shell_source_wrapper_unresolved(state);
-    if (option == SHELL_SOURCE_COMMAND_OPTION_EXECUTES)
+    if (option == SHELL_SOURCE_COMMAND_OPTION_EXECUTES) {
+      /* -p is the executing namespace's only admitted named option. */
+      state->standard_path_requested = true;
       return SHELL_SOURCE_WRAPPER_MORE;
+    }
     state->kind = SHELL_SOURCE_WRAPPER_NONE;
     return SHELL_SOURCE_WRAPPER_NONEXECUTING;
   }
@@ -9672,6 +9677,7 @@ static inline SHELL_NONNULL(1, 2) shell_source_wrapper_step_t
   if (nested != SHELL_SOURCE_WRAPPER_NONE) {
     state->kind = nested;
     state->options = true;
+    state->standard_path_requested = false;
     state->exec_persistent =
         state->exec_persistent && nested == SHELL_SOURCE_WRAPPER_COMMAND;
     return SHELL_SOURCE_WRAPPER_MORE;

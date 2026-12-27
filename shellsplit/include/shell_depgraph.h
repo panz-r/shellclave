@@ -1032,6 +1032,10 @@ typedef struct {
    * When unknown, the token index is zero and the wrapper is DIRECT. */
   uint32_t effective_command_token;
   bool effective_command_known;
+  /* The final resolved `command` wrapper explicitly requests the standard
+   * search path via -p. False for other, unknown or inspection-only forms.
+   * This says nothing about which executable is found. */
+  bool effective_command_standard_path_requested;
   /* A certified external target of a resolved command wrapper or a direct
    * lookup in a subshell, with literal argv and supported local setup. This
    * does not identify a runtime executable. If invoked it can return either
