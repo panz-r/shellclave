@@ -3434,11 +3434,13 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
       (c->kind != SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREES ||
        !c->path_tail_common_root))
     return false;
-  if ((c->path_tail_include_auxiliary_files || c->path_tail_workspace_stdio) &&
+  if ((c->path_tail_include_auxiliary_files || c->path_tail_workspace_stdio ||
+       c->path_tail_workspace_setup_modes) &&
       (!c->path_tail_common_root ||
        (c->kind != SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST &&
         c->kind != SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_ENV_PATH_LIST) ||
        (c->path_tail_workspace_stdio & ~7u) ||
+       !valid_auxiliary_open_modes(c->path_tail_workspace_setup_modes) ||
        (c->path_tail_include_auxiliary_files && !valid_auxiliary_selector(c))))
     return false;
   if (c->path_tail_workspace_directories &&
@@ -4410,12 +4412,15 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       r->second.kind == SG_EFFECT_NONE;
   if (((r->first.path_tail_include_auxiliary_files ||
         r->first.path_tail_workspace_stdio ||
+        r->first.path_tail_workspace_setup_modes ||
         r->first.path_tail_workspace_directories) &&
        !unary_path) ||
       r->second.path_tail_include_auxiliary_files ||
       r->second.path_tail_workspace_stdio ||
+      r->second.path_tail_workspace_setup_modes ||
       r->second.path_tail_workspace_directories ||
       (r->invalidator && (r->invalidator->path_tail_include_auxiliary_files ||
+                          r->invalidator->path_tail_workspace_setup_modes ||
                           r->invalidator->path_tail_workspace_directories)))
     return false;
   bool fresh_helper = r->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED &&
@@ -6733,6 +6738,14 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
             SG_EFFECT_COMMAND_STDIN_OUTPUT_FILES_DISTINCT ||
         step->rule.first.kind == SG_EFFECT_COMMAND_STDOUT_STDERR_FILES_DISTINCT)
       plan->launch_captures |= SG_CAPTURE_LAUNCH_OUTPUT_FILES;
+    uint8_t workspace_setup = step->rule.first.path_tail_workspace_setup_modes;
+    if (workspace_setup & ((1u << SHELL_DEP_PATH_OPEN_READ) |
+                           (1u << SHELL_DEP_PATH_OPEN_READ_WRITE)))
+      plan->launch_captures |= SG_CAPTURE_INPUT_OPENS;
+    if (workspace_setup & ((1u << SHELL_DEP_PATH_OPEN_APPEND) |
+                           (1u << SHELL_DEP_PATH_OPEN_TRUNCATE) |
+                           (1u << SHELL_DEP_PATH_OPEN_READ_WRITE)))
+      plan->launch_captures |= SG_CAPTURE_OUTPUT_OPENS;
     if (step->rule.first.path_tail_workspace_stdio & 1u)
       plan->launch_captures |= SG_CAPTURE_LAUNCH_STDIN | SG_CAPTURE_INPUT_OPENS;
     if (step->rule.first.path_tail_workspace_stdio & 6u)
@@ -10422,6 +10435,9 @@ typedef struct {
   /* Zero means a missing witness, 255 conflicting setup owners. */
   /* Zero means no eligible witness of the indicated class can be proved. */
   uint8_t proved_classes, scope_proved_classes;
+  /* Optional owner lists of slots in the same setup census. */
+  uint16_t owner_head[SHELL_DEP_MAX_NODES], owner_next[SHELL_DEP_MAX_EDGES];
+  bool owners_ready;
   bool scope_proof_ready;
 } setup_open_index_t;
 
@@ -10687,6 +10703,26 @@ static SHELL_NONNULL(1, 3) void index_input_opens(
     }
   }
   index->input_ready = true;
+}
+
+static SHELL_NONNULL(1, 2, 3) bool prepare_setup_owner_lists(
+    const shell_dep_graph_t *graph, setup_open_index_t *index,
+    uint32_t *visits) {
+  if (index->owners_ready)
+    return true;
+  uint16_t total = index->count + index->input_count;
+  if (total > SG_EFFECT_MAX_VISITS - *visits)
+    return false;
+  *visits += total;
+  memset(index->owner_head, 0, graph->node_count * sizeof(*index->owner_head));
+  for (uint16_t slot = 0; slot < total; ++slot) {
+    const shell_dep_edge_t *edge = &graph->edges[index->edges[slot]];
+    uint32_t owner = slot < index->count ? edge->from : edge->to;
+    index->owner_next[slot] = index->owner_head[owner];
+    index->owner_head[owner] = slot + 1u;
+  }
+  index->owners_ready = true;
+  return true;
 }
 
 /* Use the same reached setup census and lexical document projection
@@ -14347,6 +14383,8 @@ static SHELL_NONNULL(1, 2) bool same_pathname_window_contract(
          a->path_tail_common_root == b->path_tail_common_root &&
          a->path_tail_include_auxiliary_files ==
              b->path_tail_include_auxiliary_files &&
+         a->path_tail_workspace_setup_modes ==
+             b->path_tail_workspace_setup_modes &&
          a->path_tail_workspace_stdio == b->path_tail_workspace_stdio &&
          a->path_tail_workspace_directories ==
              b->path_tail_workspace_directories &&
@@ -16983,6 +17021,9 @@ typedef struct {
 
 typedef struct {
   document_key_context_t *keys;
+  const setup_open_index_t *setup;
+  unsigned setup_modes;
+  bool missing_setup;
   workspace_tail_binding_t binding[3u + SHELL_DEP_LAUNCH_FD_COUNT];
   uint8_t owner, count;
   bool definite;
@@ -17038,48 +17079,92 @@ static SHELL_NONNULL(1, 2, 3, 4) workspace_tail_bindings_t
   return result;
 }
 
+static SHELL_NONNULL(1, 2, 3) workspace_tail_binding_t
+    select_workspace_setup_binding(const shell_dep_graph_t *graph,
+                                   const setup_open_index_t *index,
+                                   const workspace_tail_bindings_t *bindings,
+                                   uint16_t slot) {
+  bool input = slot >= index->count;
+  unsigned eligible = (1u << SHELL_DEP_PATH_OPEN_READ_WRITE) |
+                      (input ? 1u << SHELL_DEP_PATH_OPEN_READ
+                             : (1u << SHELL_DEP_PATH_OPEN_TRUNCATE) |
+                                   (1u << SHELL_DEP_PATH_OPEN_APPEND));
+  if (!(bindings->setup_modes & eligible) ||
+      !(input ? graph->input_opens_captured : graph->output_opens_captured))
+    return (workspace_tail_binding_t){0, FACT_NO};
+  const shell_dep_edge_t *edge = &graph->edges[index->edges[slot]];
+  uint32_t document = slot < index->count ? edge->to : edge->from;
+  unsigned mode = graph->nodes[document].doc.path_open_mode;
+  if (mode && !(bindings->setup_modes & (1u << mode)))
+    return (workspace_tail_binding_t){0, FACT_NO};
+  return (workspace_tail_binding_t){
+      (uint16_t)(document + 1u),
+      mode ? (fact_truth_t)index->phase_truth[slot] : FACT_UNKNOWN};
+}
+
+static SHELL_NONNULL(1, 2, 3, 4, 5) void intersect_workspace_tail_binding(
+    const shell_dep_graph_t *graph, const shell_dep_cmd_t *cmd,
+    const sg_effect_clause_t *clause, document_key_context_t *keys,
+    batch_workspace_root_t *declared, uint8_t count, uint32_t offset,
+    uint8_t owner, workspace_tail_binding_t binding) {
+  effect_file_key_t scratch[4];
+  original_file_cover_t covers[2] = {0};
+  bool same_phase[2] = {false};
+  unsigned alternatives = 1u;
+  if (binding.documents != UINT16_MAX) {
+    alternatives += (binding.documents >> 8) != 0u;
+    for (unsigned k = 0; k < alternatives; ++k) {
+      uint32_t doc = (uint8_t)(binding.documents >> (8u * k)) - 1u;
+      covers[k] = original_file_cover(graph, doc, keys, &scratch[2u * k]);
+      same_phase[k] = offset != UINT32_MAX && covers[k].count == 2 &&
+                      original_cover_matches_launch(
+                          &covers[k], cmd, keys->original_owner, doc, owner);
+    }
+  }
+  for (unsigned j = 0; j < count; ++j) {
+    batch_workspace_root_t *entry = &declared[j];
+    if (entry->validity != FACT_YES || entry->result == FACT_NO)
+      continue;
+    workspace_root_masks_t live = {entry->possible_roots, entry->proved_roots};
+    workspace_root_masks_t combined = {0u, live.proved};
+    /* Alternative original documents are one selected capability,
+     * not several simultaneous filters on possible roots. */
+    for (unsigned k = 0; k < alternatives; ++k) {
+      workspace_root_masks_t one =
+          intersect_workspace_binding(&covers[k], &entry->roots, clause, live,
+                                      binding.selected, same_phase[k], offset);
+      combined.possible |= one.possible;
+      combined.proved &= one.proved;
+    }
+    entry->possible_roots = combined.possible;
+    entry->proved_roots = combined.proved;
+    entry->result = workspace_root_mask_grade(combined);
+  }
+}
+
 static SHELL_NONNULL(1, 2, 3, 4, 5) void seed_workspace_tail_bindings(
     const shell_dep_graph_t *graph, const shell_dep_cmd_t *cmd,
     const sg_effect_clause_t *clause, const workspace_tail_bindings_t *bindings,
     batch_workspace_root_t *declared, uint8_t count, uint32_t offset) {
-  effect_file_key_t scratch[4];
-  for (unsigned slot = 0; slot < bindings->count; ++slot) {
-    workspace_tail_binding_t binding = bindings->binding[slot];
-    original_file_cover_t covers[2] = {0};
-    bool same_phase[2] = {false};
-    unsigned alternatives = 1u;
-    if (binding.documents != UINT16_MAX) {
-      alternatives += (binding.documents >> 8) != 0u;
-      for (unsigned k = 0; k < alternatives; ++k) {
-        uint32_t doc = (uint8_t)(binding.documents >> (8u * k)) - 1u;
-        covers[k] =
-            original_file_cover(graph, doc, bindings->keys, &scratch[2u * k]);
-        same_phase[k] = offset != UINT32_MAX && covers[k].count == 2 &&
-                        original_cover_matches_launch(
-                            &covers[k], cmd, bindings->keys->original_owner,
-                            doc, bindings->owner);
-      }
-    }
-    for (unsigned j = 0; j < count; ++j) {
-      batch_workspace_root_t *entry = &declared[j];
-      if (entry->validity != FACT_YES || entry->result == FACT_NO)
-        continue;
-      workspace_root_masks_t live = {entry->possible_roots,
-                                     entry->proved_roots};
-      workspace_root_masks_t combined = {0u, live.proved};
-      /* Alternative original documents are one selected capability,
-       * not several simultaneous filters on possible roots. */
-      for (unsigned k = 0; k < alternatives; ++k) {
-        workspace_root_masks_t one = intersect_workspace_binding(
-            &covers[k], &entry->roots, clause, live, binding.selected,
-            same_phase[k], offset);
-        combined.possible |= one.possible;
-        combined.proved &= one.proved;
-      }
-      entry->possible_roots = combined.possible;
-      entry->proved_roots = combined.proved;
-      entry->result = workspace_root_mask_grade(combined);
-    }
+  for (unsigned k = 0; k < bindings->count; ++k)
+    intersect_workspace_tail_binding(graph, cmd, clause, bindings->keys,
+                                     declared, count, offset, bindings->owner,
+                                     bindings->binding[k]);
+  if (bindings->missing_setup)
+    intersect_workspace_tail_binding(
+        graph, cmd, clause, bindings->keys, declared, count, offset,
+        bindings->owner, (workspace_tail_binding_t){UINT16_MAX, FACT_UNKNOWN});
+  if (!bindings->setup)
+    return;
+  for (uint16_t link = bindings->setup->owner_head[bindings->owner]; link;) {
+    uint16_t slot = link - 1u;
+    workspace_tail_binding_t binding =
+        select_workspace_setup_binding(graph, bindings->setup, bindings, slot);
+    if (binding.selected != FACT_NO)
+      intersect_workspace_tail_binding(graph, cmd, clause, bindings->keys,
+                                       declared, count, offset, bindings->owner,
+                                       binding);
+    link = bindings->setup->owner_next[slot];
   }
 }
 
@@ -17292,18 +17377,48 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 7) fact_truth_t
    * Neither missing nor opaque environment roots matter in this case. */
   workspace_tail_bindings_t live;
   const workspace_tail_bindings_t *bindings = NULL;
+  unsigned modes = clause->path_tail_workspace_setup_modes;
   if (opens && (clause->path_tail_include_auxiliary_files ||
-                clause->path_tail_workspace_stdio)) {
+                clause->path_tail_workspace_stdio || modes)) {
     live = collect_workspace_tail_bindings(ctx->graph, &node->cmd, clause,
                                            subjects->document_keys, owner);
-    if (live.count) {
-      bindings = &live;
-      if (node->cmd.cwd_alternate &&
-          !prepare_workspace_phase_owners(ctx, opens, true, true, visits)) {
-        *error = SG_ERR_TRUNC;
-        return FACT_UNKNOWN;
+    if ((modes || (live.count && node->cmd.cwd_alternate)) &&
+        !prepare_workspace_phase_owners(ctx, opens, true, true, visits)) {
+      *error = SG_ERR_TRUNC;
+      return FACT_UNKNOWN;
+    }
+    if (modes) {
+      bool read = modes & ((1u << SHELL_DEP_PATH_OPEN_READ) |
+                           (1u << SHELL_DEP_PATH_OPEN_READ_WRITE));
+      bool write = modes & ((1u << SHELL_DEP_PATH_OPEN_TRUNCATE) |
+                            (1u << SHELL_DEP_PATH_OPEN_APPEND) |
+                            (1u << SHELL_DEP_PATH_OPEN_READ_WRITE));
+      live.missing_setup = !ctx->reachable ||
+                           (read && !ctx->graph->input_opens_captured) ||
+                           (write && !ctx->graph->output_opens_captured);
+      if (ctx->reachable && ((read && ctx->graph->input_opens_captured) ||
+                             (write && ctx->graph->output_opens_captured))) {
+        if (!prepare_setup_owner_lists(ctx->graph, opens, visits)) {
+          *error = SG_ERR_TRUNC;
+          return FACT_UNKNOWN;
+        }
+        live.setup_modes = modes;
+        for (uint16_t link = opens->owner_head[owner]; link;) {
+          uint16_t slot = link - 1u;
+          workspace_tail_binding_t binding =
+              select_workspace_setup_binding(ctx->graph, opens, &live, slot);
+          if (binding.selected != FACT_NO)
+            live.setup = opens;
+          if (binding.selected == FACT_YES) {
+            live.definite = true;
+            break;
+          }
+          link = opens->owner_next[slot];
+        }
       }
     }
+    if (live.count || live.setup || live.missing_setup)
+      bindings = &live;
   }
   if (!tail.remaining && !bindings &&
       !clause->path_tail_workspace_directories &&
@@ -29452,7 +29567,9 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10) sg_error_t
   bool launch_cover_checked = false, launch_has_cover = false;
   setup_open_index_t setup_opens;
   pipeline_open_scope_memo_t pipeline_open_scopes = {0};
-  setup_opens.ready = setup_opens.input_ready = false;
+  setup_opens.ready = setup_opens.input_ready = setup_opens.owners_ready =
+      false;
+  setup_opens.input_count = 0u;
   setup_opens.scope = NULL;
   setup_opens.keys = document_keys;
   shell_flow_point_set_t reached;

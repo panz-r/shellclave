@@ -2361,6 +2361,11 @@ typedef struct {
    * for descriptors selected by bits 0–2. Proved local non-file routes
    * add no pathname. Unknown or ambient bindings do not prove containment. */
   uint8_t path_tail_workspace_stdio;
+  /* Add selected local pathname setup attempts to the common-root proof,
+   * even when a later redirection replaces or closes the binding. Mask
+   * uses 1u << SHELL_DEP_PATH_OPEN_*; zero adds no attempts. This selects
+   * the invocation's own shell setup, not an external helper's opens. */
+  uint8_t path_tail_workspace_setup_modes;
 
   /* On positive effective root-list tails with a common root, include
    * the launch directory, the separate declared helper directory, or

@@ -48072,6 +48072,27 @@ static void test_one_workspace_for_descriptors_and_declared_paths(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   rule.first.path_tail_workspace_stdio = 8u;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.path_tail_workspace_stdio = 0u;
+  rule.first.path_tail_workspace_setup_modes = 1u
+                                               << SHELL_DEP_PATH_OPEN_TRUNCATE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate, "ROOTS=/project/a:/project/b clean_paths -- a/out >b/side >a/log",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate, "ROOTS=/project/a:/project/b clean_paths -- a/out >>b/side >a/log",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "ROOTS=/project/a clean_paths -- >b/side >&-",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.path_tail_workspace_setup_modes = 1u << SHELL_DEP_PATH_OPEN_READ;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate,
+      "ROOTS=/project/a:/project/b clean_paths -- a/out <b/input <a/input",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate, "ROOTS=/project/a:/project/b clean_paths -- a/out <a/input >b/side",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(owner);
@@ -48125,6 +48146,33 @@ static void test_helper_directory_shares_target_workspace(void) {
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check_with_limits(gate,
                     "ROOTS=/project/a wrap_fixture a -- worker_fixture --",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  /* An absolute child directory does not make the wrapper's relative
+   * redirection independent of the wrapper's covered launch directories. */
+  sg_effect_rule_t with_inputs = rule;
+  with_inputs.first.path_tail_workspace_setup_modes =
+      1u << SHELL_DEP_PATH_OPEN_READ;
+  limits.capture_input_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, &with_inputs, 1) == SG_OK);
+  check_with_limits(gate,
+                    "cd /project/a || cd /project/b || exit 1; "
+                    "ROOTS=/project/a wrap_fixture /project/a -- "
+                    "worker_fixture -- out <in",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "cd /project/b || cd /project/a || exit 1; "
+                    "ROOTS=/project/a wrap_fixture /project/a -- "
+                    "worker_fixture -- out <in",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "cd /project/a || cd /project/b || exit 1; "
+                    "ROOTS=/project wrap_fixture /project/a -- "
+                    "worker_fixture -- out <in",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd /project/a || cd /project/b || exit 1; "
+                    "ROOTS=/project/a wrap_fixture /project/a -- "
+                    "worker_fixture -- out </project/a/in",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   rule.first.path_tail_workspace_directories |=
       SG_EFFECT_WORKSPACE_DIRECTORY_LAUNCH;
