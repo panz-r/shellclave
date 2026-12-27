@@ -3121,6 +3121,13 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
                                   executable_suffix.length) ||
        (executable_suffix.length == 1u && executable_suffix.data[0] == '.')))
     return false;
+  if (c->helper_directory_require_source_literal &&
+      (!c->helper_directory_argument ||
+       !(helper_directory_kind(c->kind) ||
+         helper_workspace_directory_kind(c->kind) ||
+         helper_executable_kind(c->kind) ||
+         helper_workspace_executable_kind(c->kind))))
+    return false;
   if (c->helper_executable_require_source_literal &&
       !helper_executable_kind(c->kind))
     return false;
@@ -12060,7 +12067,7 @@ typedef struct {
   shell_netstring_iter_t remainder;
   size_t remaining;
   sg_effect_operand_bytes_t prefix, declared_root, directory;
-  bool absolute_only, disproved_head_origin;
+  bool absolute_only, disproved_launch_origin;
   fact_truth_t target_origin, root_origin;
 } path_tail_t;
 
@@ -13507,6 +13514,12 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t
       (clause->helper_directory_argument ||
        clause->kind == SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE))
     return FACT_UNKNOWN;
+  if (clause->helper_directory_require_source_literal) {
+    fact_truth_t source = source_literal_argv_field(
+        node, subjects->arguments, clause->helper_directory_argument);
+    if (source != FACT_YES)
+      return source;
+  }
   if (clause->kind == SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE)
     return helper_directory_covered(subjects->graph, &node->cmd, clause,
                                     directory);
@@ -14001,6 +14014,8 @@ static SHELL_NONNULL(1, 2) bool same_pathname_window_contract(
     const sg_effect_clause_t *a, const sg_effect_clause_t *b) {
   return equal_operand_bytes(a->executable_root_suffix,
                              b->executable_root_suffix) &&
+         a->helper_directory_require_source_literal ==
+             b->helper_directory_require_source_literal &&
          a->path_footer_fields == b->path_footer_fields &&
          a->path_tail_strict == b->path_tail_strict &&
          a->path_tail_common_root == b->path_tail_common_root &&
@@ -16695,7 +16710,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 7) fact_truth_t
       scope_only ? PATH_TAIL_SELECT_PEER : PATH_TAIL_REQUIRE_PEER);
   if (*error != SG_OK || subject != FACT_YES)
     return scope_only ? subject : subject == FACT_NO ? FACT_YES : FACT_UNKNOWN;
-  if (tail.disproved_head_origin)
+  if (tail.disproved_launch_origin)
     return FACT_NO;
   /* The admitted grammar supplies no pathname and no default target.
    * Neither missing nor opaque environment roots matter in this case. */
@@ -21560,25 +21575,30 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
     if (!directory.data && (selector->helper_directory_argument ||
                             helper_workspace_directory_kind(selector->kind)))
       return FACT_UNKNOWN;
+    fact_truth_t directory_origin =
+        selector->helper_directory_require_source_literal
+            ? source_literal_argv_field(node, subjects->arguments,
+                                        selector->helper_directory_argument)
+            : FACT_YES;
     if (helper_workspace_directory_kind(selector->kind)) {
       /* Grade the directory as the whole requested path, not as the
        * prefix of an operand in the independently admitted suffix. */
       path_tail_init(tail, &directory_field, directory_field.record_length);
-      return FACT_YES;
+      tail->disproved_launch_origin = directory_origin == FACT_NO;
+      return directory_origin == FACT_UNKNOWN ? FACT_UNKNOWN : FACT_YES;
     }
     if (helper_workspace_executable_kind(selector->kind)) {
       /* Only argv[0] is the request. The rest of the admitted suffix
        * constrains the helper grammar but supplies no competing path. */
       path_tail_init(tail, &head, head.record_length);
       tail->directory = directory;
-      if (selector->helper_executable_require_source_literal) {
-        fact_truth_t origin =
-            source_literal_argv_field(node, subjects->arguments, index);
-        if (origin == FACT_UNKNOWN)
-          return FACT_UNKNOWN;
-        tail->disproved_head_origin = origin == FACT_NO;
-      }
-      return FACT_YES;
+      fact_truth_t origin =
+          selector->helper_executable_require_source_literal
+              ? source_literal_argv_field(node, subjects->arguments, index)
+              : FACT_YES;
+      origin = combine_path_tail_truth(directory_origin, origin);
+      tail->disproved_launch_origin = origin == FACT_NO;
+      return origin == FACT_UNKNOWN ? FACT_UNKNOWN : FACT_YES;
     }
     sg_effect_operand_bytes_t root = {0};
     fact_truth_t root_origin = FACT_YES;

@@ -46301,6 +46301,80 @@ static void test_helper_executable_source_provenance(void) {
   st_policy_free(owner);
 }
 
+static void test_helper_directory_source_provenance(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("wrap_cli --directory * -- * *");
+  st_policy_t *worker = command_policy("./bin/tool task");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("wrap_cli"),
+      .argument = 1u,
+      .helper_window_marker = OPERAND_TEXT("--"),
+      .window_value_options = OPERAND_TEXT("11:--directory,"),
+  };
+  sg_effect_rule_t rule = {
+      .id = 62762,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE,
+                .path = "/project/native",
+                .path_length = sizeof "/project/native" - 1u,
+                .owner_policy = owner,
+                .peer_policy = worker,
+                .operand_model = &model,
+                .helper_directory_argument = 2,
+                .helper_directory_require_source_literal = true},
+  };
+  const char literal[] = "TOOLS=/project/native wrap_cli --directory "
+                         "'/project/native' -- ./bin/tool task";
+  const char expanded[] =
+      "TOOLS=/project/native wrap_cli --directory \"$DIR\" -- ./bin/tool task";
+  glob_fields_fixture_t directory = {
+      .spelling = "\"$DIR\"",
+      .fields = "15:/project/native,",
+      .distinct_word_offset = SIZE_MAX,
+  };
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_fixture_glob,
+                                        &directory) == SG_OK);
+  size_t size = sg_gate_evaluate_size_hint(sizeof literal);
+  char *buffer = malloc(size);
+  CHECK(buffer);
+  const sg_effect_kind_t kinds[] = {
+      SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE,
+      SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE,
+      SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_ENV_PATH_LIST,
+      SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_ENV_PATH_LIST,
+  };
+  for (unsigned j = 0; j < sizeof kinds / sizeof *kinds; ++j) {
+    rule.first.kind = kinds[j];
+    if (j >= 2) {
+      rule.first.path = NULL;
+      rule.first.path_length = 0;
+      rule.first.environment_name = "TOOLS";
+      rule.first.environment_name_length = sizeof "TOOLS" - 1u;
+    }
+    CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+    check_source_fields(gate, literal, buffer, size, SG_EFFECT_NO_MATCH, 0);
+    check_source_fields(gate, expanded, buffer, size, SG_EFFECT_MATCH, rule.id);
+    sg_effect_rule_t alternatives[] = {rule, rule};
+    alternatives[0].outcome = SG_VERDICT_DENY_ESCALATE;
+    alternatives[0].first.helper_directory_require_source_literal = false;
+    alternatives[1].id++;
+    CHECK(sg_gate_set_effect_rules(gate, alternatives, 2) == SG_OK);
+    check_source_fields(gate, expanded, buffer, size, SG_EFFECT_MATCH,
+                        alternatives[1].id);
+  }
+  rule.first.helper_directory_argument = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  free(buffer);
+  sg_gate_free(gate);
+  st_policy_free(worker);
+  st_policy_free(owner);
+}
+
 static void test_helper_executable_under_effective_toolchain(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -53401,6 +53475,7 @@ int main(void) {
   test_executable_request_under_effective_root();
   test_launch_files_under_effective_workspace();
   test_helper_executable_under_effective_toolchain();
+  test_helper_directory_source_provenance();
   test_helper_executable_source_provenance();
   test_helper_file_tail_under_effective_workspace();
   test_declared_file_tail_under_effective_workspace();
