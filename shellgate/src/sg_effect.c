@@ -6283,15 +6283,17 @@ static SHELL_NONNULL(1) void prepare_pipeline_runs(sg_effect_plan_t *plan) {
   plan->count = emitted;
 }
 
-/* Only install-time identities participate: a caller may release its
- * models after compilation. Require the exact same source model rather
- * than guessing equality of the grammar from a subset of its fields. */
+/* Compare the complete endpoint projection at installation. The policy
+ * identities remain borrowed; independently authored copies of the same
+ * normalized grammar can share evidence without borrowing source memory. */
 static SHELL_NONNULL(1,
                      2) bool same_pipe_key_role(const sg_effect_clause_t *a,
                                                 const sg_effect_clause_t *b) {
   return a->kind == b->kind && a->owner_policy == b->owner_policy &&
          a->peer_policy == b->peer_policy &&
-         a->operand_model == b->operand_model &&
+         (a->operand_model == b->operand_model ||
+          (a->operand_model && b->operand_model &&
+           equal_operand_model(a->operand_model, b->operand_model))) &&
          a->helper_setting_require_literal_boundary ==
              b->helper_setting_require_literal_boundary &&
          a->setting_value_origin == b->setting_value_origin &&

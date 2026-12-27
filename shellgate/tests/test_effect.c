@@ -6360,8 +6360,11 @@ static void test_pipe_effective_option_keys(void) {
   enum { REPEATED_KEYS = 1024 };
   sg_effect_rule_t *repeated = malloc(REPEATED_KEYS * sizeof *repeated);
   CHECK(repeated);
+  const sg_effect_operand_model_t independent = producer;
   for (unsigned j = 0; j < REPEATED_KEYS; ++j) {
     repeated[j] = rule;
+    if (j & 1u)
+      repeated[j].first.operand_model = &independent;
     repeated[j].id = 81000u + j;
   }
   CHECK(sg_gate_set_effect_rules(gate, repeated, REPEATED_KEYS) == SG_OK);
