@@ -22827,6 +22827,35 @@ static void test_prior_success_uses_verifiers_final_binding(void) {
                     "/project/private/a <private/a",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, dynamic.id);
   dynamic = rule;
+  dynamic.second = numbered_writer;
+  dynamic.second.peer_policy = fd_helper;
+  dynamic.second.helper_binding_open_modes = 1u << SHELL_DEP_PATH_OPEN_READ;
+  dynamic.second.helper_binding_open_origin = SG_EFFECT_AUX_OPEN_ELSEWHERE;
+  CHECK(sg_gate_set_effect_rules(gate, &dynamic, 1) == SG_OK);
+  const char inherited[] =
+      "exec 4<private/a && relay_fixture -- check_fixture 4 "
+      "/project/private/a && inspect_fixture <private/a";
+  const char opened_here[] =
+      "relay_fixture -- check_fixture 4 /project/private/a "
+      "5<private/a 4<&5 && inspect_fixture <private/a";
+  check_with_limits(gate, inherited, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, opened_here, &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, dynamic.id);
+  dynamic.second.helper_binding_open_origin = SG_EFFECT_AUX_OPEN_AT_COMMAND;
+  CHECK(sg_gate_set_effect_rules(gate, &dynamic, 1) == SG_OK);
+  check_with_limits(gate, opened_here, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, inherited, &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, dynamic.id);
+  /* The capture happens before the inspector invocation, but uses the
+   * same verified identity of the wrapper's retained path. */
+  dynamic.first.kind = SG_EFFECT_INPUT_OPEN;
+  dynamic.first.path = NULL;
+  dynamic.first.path_length = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &dynamic, 1) == SG_OK);
+  check_with_limits(gate, opened_here, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, inherited, &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, dynamic.id);
+  dynamic = rule;
   sg_effect_operand_model_t relative_numbered = file_model;
   relative_numbered.helper_file_relative_to_invocation = true;
   dynamic.first = numbered_writer;

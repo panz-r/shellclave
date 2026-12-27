@@ -4242,15 +4242,17 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   bool unary_path =
       (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
       r->second.kind == SG_EFFECT_NONE;
-  if ((r->first.helper_binding_descriptor_argument && !unary_effect_rule(r) &&
-       !prior_helper_file_rule(r)) ||
-      (helper_binding_open_origin(&r->first) && !unary_effect_rule(r)) ||
-      (r->second.helper_binding_descriptor_argument &&
-       !prior_helper_file_rule(r)) ||
-      helper_binding_open_origin(&r->second) ||
-      (r->invalidator && ((r->invalidator->helper_binding_descriptor_argument &&
-                           !prior_return_action(r->action)) ||
-                          helper_binding_open_origin(r->invalidator))))
+  bool prior_helper = prior_helper_file_rule(r);
+  if (((r->first.helper_binding_descriptor_argument ||
+        helper_binding_open_origin(&r->first)) &&
+       !unary_effect_rule(r) && !prior_helper) ||
+      ((r->second.helper_binding_descriptor_argument ||
+        helper_binding_open_origin(&r->second)) &&
+       !prior_helper) ||
+      (r->invalidator &&
+       (r->invalidator->helper_binding_descriptor_argument ||
+        helper_binding_open_origin(r->invalidator)) &&
+       !prior_return_action(r->action)))
     return false;
   if ((r->first.auxiliary_operand_open_origin && !unary_path) ||
       r->second.auxiliary_operand_open_origin ||

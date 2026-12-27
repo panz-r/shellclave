@@ -2402,15 +2402,16 @@ typedef struct {
    * roles and supported completion selectors use the wrapper's retained
    * capability, not a presumed read, remapping or child behavior. */
   uint8_t helper_binding_descriptor_argument;
-  /* Unary HELPER_WRAPPER_AUX_IS_FILE may also require the selected
+  /* HELPER_WRAPPER_AUX_IS_FILE may also require the selected
    * retained pathname open to belong to the wrapper itself. An alias
    * of its own open qualifies; an inherited open does not. This says
    * nothing about a new inode, child use or the effects of setup. */
   bool helper_binding_require_local_open;
-  /* sg_effect_aux_open_origin_t for unary helper standard or auxiliary
-   * pathname bindings. ELSEWHERE requires a pre-opened capability from
-   * another represented setup; AT_COMMAND requires the wrapper's own
-   * open. Mutually exclusive with helper_binding_require_local_open. */
+  /* sg_effect_aux_open_origin_t for helper standard or auxiliary pathname
+   * bindings, including keyed prior-return roles. ELSEWHERE requires a
+   * pre-opened capability from another represented setup; AT_COMMAND
+   * requires the wrapper's own open. Mutually exclusive with
+   * helper_binding_require_local_open. */
   uint8_t helper_binding_open_origin;
   /* sg_effect_aux_open_origin_t for unary descriptor-to-operand policy.
    * Match pathname, original mode and origin together. A descriptor copy
