@@ -4339,7 +4339,8 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   bool unary_path =
       (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
       r->second.kind == SG_EFFECT_NONE;
-  bool prior_helper = prior_helper_file_rule(r);
+  bool temporal_helper =
+      prior_helper_file_rule(r) || creator_cleanup_action(r->action);
   bool background_helper_writer =
       r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS ||
       r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_READS;
@@ -4348,10 +4349,11 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_WRITES;
   if (((r->first.helper_binding_descriptor_argument ||
         helper_binding_open_origin(&r->first)) &&
-       !unary_effect_rule(r) && !prior_helper && !background_helper_writer) ||
+       !unary_effect_rule(r) && !temporal_helper &&
+       !background_helper_writer) ||
       ((r->second.helper_binding_descriptor_argument ||
         helper_binding_open_origin(&r->second)) &&
-       !prior_helper && !background_helper_reader) ||
+       !temporal_helper && !background_helper_reader) ||
       (r->invalidator &&
        (r->invalidator->helper_binding_descriptor_argument ||
         helper_binding_open_origin(r->invalidator)) &&
@@ -26138,6 +26140,12 @@ static SHELL_NONNULL(1, 2) bool has_retained_binding_choices(
 static SHELL_NONNULL(1, 2, 3) bool retained_binding_path_cover_available(
     const shell_dep_graph_t *graph, const shell_dep_node_t *node,
     const sg_effect_clause_t *selector) {
+  /* A numbered helper can have a complete original-open cover even
+   * when its scalar key is ambiguous. The sparse projector still has to
+   * resolve the independently admitted slot; opacity remains unproved. */
+  if (node->type == SHELL_NODE_CMD &&
+      selector->helper_binding_descriptor_argument)
+    return true;
   if (has_retained_binding_choices(node, selector))
     return true;
   if (node->type != SHELL_NODE_CMD || !route_binding_kind(selector->kind))
@@ -27286,12 +27294,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
     if (error != SG_OK)
       return error;
     if (key == ROUTE_KEY_UNRESOLVED) {
-      /* A numbered helper can have a complete original-open cover even
-       * if its scalar key is ambiguous. Only the sparse projector may
-       * resolve the admitted slot and enumerate the observed keys. */
       if (flow &&
-          (step->rule.first.helper_binding_descriptor_argument ||
-           retained_binding_path_cover_available(graph, &graph->nodes[owner],
+          (retained_binding_path_cover_available(graph, &graph->nodes[owner],
                                                  &step->rule.first) ||
            (prior_return_action(step->rule.action) &&
             step->rule.first.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&

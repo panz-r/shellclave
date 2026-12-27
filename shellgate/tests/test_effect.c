@@ -21711,7 +21711,68 @@ static void test_cleanup_of_selected_launch_binding(void) {
                     "cleanup_path /project/left/result; "
                     "cleanup_path /project/right/result",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  add_command_pattern(wrapper, "relay_fixture -- * * *");
+  st_policy_t *numbered_creator = command_policy("write_fixture * *");
+  st_policy_t *numbered_cleaner = command_policy("clean_fixture * *");
+  sg_effect_operand_model_t numbered_model = file_model;
+  numbered_model.helper_file_relative_to_invocation = true;
+  rule.first = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_IS_FILE,
+      .owner_policy = wrapper,
+      .peer_policy = numbered_creator,
+      .operand_model = &numbered_model,
+      .helper_binding_descriptor_argument = 1u,
+      .helper_path_argument = 2u,
+      .helper_binding_open_modes = 1u << SHELL_DEP_PATH_OPEN_APPEND,
+      .helper_binding_open_origin = SG_EFFECT_AUX_OPEN_AT_COMMAND,
+  };
+  rule.second = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+      .owner_policy = clean,
+      .operand_model = &model,
+  };
+  rule.cleanup_requires_success = false;
+  rule.cleanup_exits = 0;
+  rule.action = SG_EFFECT_REQUIRE_CLEANUP_AFTER_CREATOR_RETURN;
+  limits.capture_launch_fds = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "relay_fixture -- write_fixture 4 result 4>>result; "
+                    "cleanup_path /project/left/result; "
+                    "cleanup_path /project/right/result",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "relay_fixture -- write_fixture 4 result 4>>result; "
+                    "cleanup_path /project/left/result",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "relay_fixture -- write_fixture 4 session/a "
+                    "4>>session/a 4>&-",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.second = rule.first;
+  rule.second.peer_policy = numbered_cleaner;
+  rule.second.helper_binding_open_modes = 1u << SHELL_DEP_PATH_OPEN_READ;
+  rule.second.helper_binding_open_origin = SG_EFFECT_AUX_OPEN_ELSEWHERE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "exec 7<session/a || exit 1; relay_fixture -- "
+                    "write_fixture 4 session/a 4>>session/a; relay_fixture "
+                    "-- clean_fixture 7 session/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "exec 7<session/b || exit 1; relay_fixture -- "
+                    "write_fixture 4 session/a 4>>session/a; relay_fixture "
+                    "-- clean_fixture 7 session/b",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "relay_fixture -- write_fixture 4 session/a 4>>session/a; "
+                    "relay_fixture -- clean_fixture 7 session/a 7<session/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
+  st_policy_free(numbered_creator);
+  st_policy_free(numbered_cleaner);
   st_policy_free(wrapper);
   st_policy_free(helper);
   st_policy_free(file_clean);
