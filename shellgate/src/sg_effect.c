@@ -19177,9 +19177,33 @@ typedef struct {
 } background_paths_t;
 
 typedef struct {
-  launch_environment_root_list_t roots[2];
-  fact_truth_t validity[2];
+  uint8_t count;
+  bool opaque, outside;
+  launch_environment_root_list_t roots[2][SHELL_FLOW_ENV_ALTERNATIVE_COUNT];
+  fact_truth_t validity[2][SHELL_FLOW_ENV_ALTERNATIVE_COUNT];
 } background_owner_roots_t;
+
+/* A path has the same lexical key in all environment alternatives on
+ * its directory lane. Grade its membership against every possible root
+ * value, not just against a flattened union of those values. */
+static SHELL_NONNULL(1, 2) fact_truth_t
+    background_workspace_member(const background_owner_roots_t *workspace,
+                                const sg_effect_clause_t *selector,
+                                unsigned lane, document_key_view_t file) {
+  unsigned grades = workspace->opaque ? 1u << FACT_UNKNOWN : 0u;
+  for (uint8_t j = 0; j < workspace->count; ++j) {
+    fact_truth_t member =
+        workspace->validity[lane][j] == FACT_YES
+            ? path_in_environment_root_list(file, &workspace->roots[lane][j],
+                                            selector->path_tail_strict,
+                                            selector->maximum_path_tail_depth)
+            : FACT_UNKNOWN;
+    if (workspace->outside && member != FACT_UNKNOWN)
+      member = member == FACT_YES ? FACT_NO : FACT_YES;
+    grades |= 1u << member;
+  }
+  return resolve_route_grades(grades);
+}
 
 typedef struct {
   uint64_t must[ROUTE_KEY_PLANES], may[ROUTE_KEY_PLANES];
@@ -19260,6 +19284,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 8) sg_error_t reduce_owner_path_set(
       break;
     if (visits) {
       unsigned lanes = 1u + !!alternate;
+      if (workspace && workspace->count > 1u)
+        lanes *= workspace->count;
       if (lanes > SG_EFFECT_MAX_VISITS - *visits)
         return SG_ERR_TRUNC;
       *visits += lanes;
@@ -19297,21 +19323,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 8) sg_error_t reduce_owner_path_set(
         else if (helper)
           scope = helper_scoped_path_grade(selector, file, roots, root_count,
                                            anchor[lane], NULL);
-        else if (workspace) {
-          scope = workspace->validity[lane] != FACT_YES
-                      ? FACT_UNKNOWN
-                      : path_in_environment_root_list(
-                            file, &workspace->roots[lane],
-                            selector->path_tail_strict,
-                            selector->maximum_path_tail_depth);
-          bool outside =
-              selector->kind ==
-                  SG_EFFECT_COMMAND_FILE_TAIL_OUTSIDE_ENV_PATH_LIST ||
-              selector->kind ==
-                  SG_EFFECT_COMMAND_HELPER_FILE_TAIL_OUTSIDE_ENV_PATH_LIST;
-          if (outside && scope != FACT_UNKNOWN)
-            scope = scope == FACT_YES ? FACT_NO : FACT_YES;
-        } else if (direct_scoped)
+        else if (workspace)
+          scope = background_workspace_member(workspace, selector, lane, file);
+        else if (direct_scoped)
           scope = !relative_scope ? test_file_identity(key.bytes, key.length,
                                                        false, selector)
                   : framed_scope
@@ -20305,20 +20319,31 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8, 10, 11) sg_error_t
   char bytes[SG_EFFECT_MAX_OPERAND_TEXT];
   shell_flow_env_alternatives_t values = launch_env_alternatives(
       local, environment->active_inherited[0], owner, bytes);
-  background_owner_roots_t scope = {.validity = {FACT_UNKNOWN, FACT_UNKNOWN}};
-  if (!values.opaque_value && !values.may_be_absent && values.count == 1u) {
-    const shell_dep_cmd_t *cmd = &node->cmd;
-    for (unsigned lane = 0; lane < 1u + !!cmd->cwd_alternate; ++lane) {
-      sg_effect_operand_bytes_t cwd =
-          cmd->cwd_alternate ? workspace_lane_cwd(graph, selector,
-                                                  lane ? cmd->cwd_alternate - 1u
-                                                       : cmd->cwd_offset)
-                             : canonical_command_cwd(graph, cmd);
-      scope.validity[lane] = project_environment_root_list(
-          (sg_effect_operand_bytes_t){values.literals[0].data,
-                                      values.literals[0].length},
-          cwd, selector->relative_environment_root,
-          workspace_tail_root_list(selector->kind), &scope.roots[lane]);
+  background_owner_roots_t scope = {
+      .count = values.count,
+      .opaque = values.opaque_value || values.may_be_absent,
+      .outside =
+          selector->kind == SG_EFFECT_COMMAND_FILE_TAIL_OUTSIDE_ENV_PATH_LIST ||
+          selector->kind ==
+              SG_EFFECT_COMMAND_HELPER_FILE_TAIL_OUTSIDE_ENV_PATH_LIST};
+  const shell_dep_cmd_t *cmd = &node->cmd;
+  unsigned lanes = 1u + !!cmd->cwd_alternate;
+  unsigned root_work = lanes * values.count;
+  if (root_work > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += root_work;
+  for (unsigned lane = 0; lane < lanes && values.count; ++lane) {
+    sg_effect_operand_bytes_t cwd =
+        cmd->cwd_alternate ? workspace_lane_cwd(graph, selector,
+                                                lane ? cmd->cwd_alternate - 1u
+                                                     : cmd->cwd_offset)
+                           : canonical_command_cwd(graph, cmd);
+    for (uint8_t j = 0; j < values.count; ++j) {
+      shell_flow_env_literal_t value = values.literals[j];
+      scope.validity[lane][j] = project_environment_root_list(
+          (sg_effect_operand_bytes_t){value.data, value.length}, cwd,
+          selector->relative_environment_root,
+          workspace_tail_root_list(selector->kind), &scope.roots[lane][j]);
     }
   }
   return reduce_owner_path_set(graph, node, selector, keys, tail, fields,

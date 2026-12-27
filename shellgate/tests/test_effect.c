@@ -30348,6 +30348,27 @@ static void test_background_workspace_local_root(void) {
       "assemble_fixture tenant/item other & "
       "relay_fixture --directory /project/tenant -- inspect_fixture item &",
       &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate,
+      "if probe; then export READ_ROOT=/project/tenant || exit 1; "
+      "else export READ_ROOT=/outside:/project/tenant || exit 1; fi; "
+      "WRITE_ROOT=./tenant assemble_fixture tenant/item other & "
+      "relay_fixture --directory /project/tenant -- inspect_fixture item &",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate,
+      "if probe; then export READ_ROOT=/outside || exit 1; "
+      "else export READ_ROOT=/other || exit 1; fi; "
+      "WRITE_ROOT=./tenant assemble_fixture tenant/item other & "
+      "relay_fixture --directory /project/tenant -- inspect_fixture item &",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "if probe; then export READ_ROOT=/outside || exit 1; "
+      "else export READ_ROOT=/project/tenant || exit 1; fi; "
+      "WRITE_ROOT=./tenant assemble_fixture tenant/item other & "
+      "relay_fixture --directory /project/tenant -- inspect_fixture item &",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   const sg_effect_operand_model_t optional_writes = {
       .shape_policy = writer,
       .command = OPERAND_TEXT("assemble_fixture"),
