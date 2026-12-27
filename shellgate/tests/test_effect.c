@@ -34583,6 +34583,21 @@ static void test_pending_background_budget_between_join_barriers(void) {
   CHECK(sg_test_background_reset_schedule_builds() - builds == 2u);
   CHECK(sg_test_background_pending_sweeps() - sweeps == 4u);
   CHECK(sg_test_background_pending_censuses() - censuses == 2u);
+  /* These different contracts select exactly the same raw return edge
+   * on this graph. No extra retained schedule or budget sweep is needed. */
+  for (unsigned j = REPEATED_LIMITS / 2u; j < REPEATED_LIMITS; ++j)
+    limits[j].background_completion_literal_argument = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, limits, REPEATED_LIMITS) == SG_OK);
+  builds = sg_test_background_reset_schedule_builds();
+  sweeps = sg_test_background_pending_sweeps();
+  check(gate,
+        "worker_fixture first & if wait -f; then worker_fixture second & fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_test_background_reset_schedule_builds() - builds == 2u);
+  CHECK(sg_test_background_pending_sweeps() - sweeps == 4u);
+  for (unsigned j = REPEATED_LIMITS / 2u; j < REPEATED_LIMITS; ++j)
+    limits[j].background_completion_literal_argument = 0u;
+
   add_command_pattern(done, "wait * *");
   limits[REPEATED_LIMITS - 1u].max_attempts = 1u;
   limits[REPEATED_LIMITS - 1u].background_completion_literal_argument = 2u;

@@ -24010,18 +24010,17 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
   parent->completion_workspace_precedence = workspace_precedence;
   parent->completion_workspace_local = workspace_local;
   parent->completion_requires_wait_all = wait_all;
-  parent->reset_schedule->ready = false;
-  memset(parent->reset_schedule->pending, 0,
-         sizeof(parent->reset_schedule->pending));
-  parent->join_ready = false;
+  shell_flow_edge_cuts_t prior_cuts = parent->has_completion_cuts
+                                          ? parent->completion_cuts
+                                          : (shell_flow_edge_cuts_t){0};
+  parent->completion_cuts = (shell_flow_edge_cuts_t){0};
   parent->has_completion_cuts = false;
   parent->owner_forward_ready = parent->owner_reverse_ready = false;
   if ((!policy && !helper) || !parent->complete_launch_index)
-    return SG_OK;
+    goto qualify_reuse;
   if (parent->graph.point_count > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
   *visits += parent->graph.point_count;
-  parent->completion_cuts = (shell_flow_edge_cuts_t){0};
   const sg_effect_clause_t cwd_scope = {.kind = SG_EFFECT_CWD_IN_TREES,
                                         .path = cwd_trees.data,
                                         .path_length = cwd_trees.length};
@@ -24079,6 +24078,16 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
       shell_flow_point_insert(&parent->completion_cuts.edge[j], at);
       parent->has_completion_cuts = true;
     }
+  }
+qualify_reuse:
+  /* Policy identity is not part of a graph topology. Once the new
+   * contract is evaluated, retain graph-only results if its reached
+   * cuts are identical; binding-specific answers were invalidated above. */
+  if (memcmp(&prior_cuts, &parent->completion_cuts, sizeof prior_cuts)) {
+    parent->reset_schedule->ready = false;
+    memset(parent->reset_schedule->pending, 0,
+           sizeof(parent->reset_schedule->pending));
+    parent->join_ready = false;
   }
   return SG_OK;
 }
