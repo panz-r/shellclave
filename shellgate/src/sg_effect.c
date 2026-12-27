@@ -21919,9 +21919,16 @@ typedef struct {
 } background_pending_frontiers_t;
 
 typedef struct {
+  const sg_effect_clause_t *selector;
+  shell_flow_owner_set_t known, possible;
+  bool any, conditional;
+} background_pending_census_t;
+
+typedef struct {
   shell_flow_schedule_t *value;
   background_pending_frontiers_t *frontiers;
   background_pending_key_t pending[2];
+  background_pending_census_t census;
   bool attempted, ready, frontiers_attempted;
 } background_reset_schedule_t;
 
@@ -24227,6 +24234,10 @@ static _Thread_local size_t test_background_pending_sweeps;
 size_t sg_test_background_pending_sweeps(void) {
   return test_background_pending_sweeps;
 }
+static _Thread_local size_t test_background_pending_censuses;
+size_t sg_test_background_pending_censuses(void) {
+  return test_background_pending_censuses;
+}
 #endif
 
 /* Optional operation-local schedule. Allocation failure cannot change
@@ -24336,6 +24347,22 @@ static SHELL_NONNULL(1, 2) uint8_t
   return witness == SHELL_FLOW_NO_POINT ? SHELL_FLOW_NO_OWNER : owner[witness];
 }
 
+/* Only selectors with no additional flow/value query are memoized here.
+ * Inherited workspace rows have their own operation-local cost and cache. */
+static SHELL_NONNULL(1, 2) bool same_pending_launch_selector(
+    const sg_effect_clause_t *a, const sg_effect_clause_t *b) {
+  if (a->kind != b->kind || a->owner_policy != b->owner_policy)
+    return false;
+  if (a->kind == SG_EFFECT_COMMAND)
+    return true;
+  if (cwd_kind(a->kind))
+    return equal_operand_bytes(
+        (sg_effect_operand_bytes_t){a->path, a->path_length},
+        (sg_effect_operand_bytes_t){b->path, b->path_length});
+  return a->kind == SG_EFFECT_COMMAND_ARGV_TAIL &&
+         a->peer_policy == b->peer_policy && same_argv_property(a, b);
+}
+
 /* Sparse counts are derived from the same supported launch census as
  * completion checks. Run the optimistic bound first; only insist on
  * possible admissions if the proved ones cannot already witness excess. */
@@ -24350,38 +24377,51 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
   sg_error_t error = prepare_background_parent(graph, 1, visits, parent);
   if (error != SG_OK || !parent->candidates)
     return error;
-  background_workspace_scope_t workspace = {.flow = {.graph = graph},
-                                            .environment = environment};
+  const sg_effect_clause_t *selector = &step->rule.first;
   bool modeled = parent->available && parent->complete_launch_index;
-  shell_flow_owner_set_t known = {0}, possible = {0};
-  bool any = false, conditional = false;
-  for (uint32_t i = 0; i < graph->node_count; ++i) {
-    if (++*visits > SG_EFFECT_MAX_VISITS)
-      return SG_ERR_TRUNC;
-    const shell_dep_node_t *node = &graph->nodes[i];
-    if (!background_simple_invocation(node) ||
-        (modeled &&
-         !shell_flow_point_contains(&parent->reached, parent->launch_point[i])))
-      continue;
-    fact_truth_t subject = background_whole_launch_subject(
-        graph, &step->rule.first, i, modeled, subjects, parent, &workspace,
-        visits, &error);
-    if (error != SG_OK)
-      return error;
-    if (subject == FACT_NO)
-      continue;
-    if (!modeled) {
-      consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, i,
-               UINT32_MAX);
-      return SG_OK;
+  background_pending_census_t *memo = &parent->reset_schedule->census;
+  background_pending_census_t selected = {0};
+  if (modeled && memo->selector &&
+      same_pending_launch_selector(memo->selector, selector)) {
+    selected = *memo;
+  } else {
+#ifdef SHELLGATE_TEST_ALLOCATOR
+    ++test_background_pending_censuses;
+#endif
+    background_workspace_scope_t workspace = {.flow = {.graph = graph},
+                                              .environment = environment};
+    for (uint32_t i = 0; i < graph->node_count; ++i) {
+      if (++*visits > SG_EFFECT_MAX_VISITS)
+        return SG_ERR_TRUNC;
+      const shell_dep_node_t *node = &graph->nodes[i];
+      if (!background_simple_invocation(node) ||
+          (modeled && !shell_flow_point_contains(&parent->reached,
+                                                 parent->launch_point[i])))
+        continue;
+      fact_truth_t subject =
+          background_whole_launch_subject(graph, selector, i, modeled, subjects,
+                                          parent, &workspace, visits, &error);
+      if (error != SG_OK)
+        return error;
+      if (subject == FACT_NO)
+        continue;
+      if (!modeled) {
+        consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, i,
+                 UINT32_MAX);
+        return SG_OK;
+      }
+      selected.any = true;
+      selected.conditional |= subject == FACT_UNKNOWN;
+      shell_flow_owner_insert(&selected.possible, (uint8_t)i);
+      if (subject == FACT_YES)
+        shell_flow_owner_insert(&selected.known, (uint8_t)i);
     }
-    any = true;
-    conditional |= subject == FACT_UNKNOWN;
-    shell_flow_owner_insert(&possible, (uint8_t)i);
-    if (subject == FACT_YES)
-      shell_flow_owner_insert(&known, (uint8_t)i);
+    if (modeled && !env_workspace_cwd_kind(selector->kind)) {
+      selected.selector = selector;
+      *memo = selected;
+    }
   }
-  if (!any)
+  if (!selected.any)
     return SG_OK;
   error = prepare_background_rule_completion(&step->rule, graph, parent,
                                              subjects, environment, visits);
@@ -24406,13 +24446,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
   }
   uint16_t points = parent->graph.point_count;
   uint8_t limit = (uint8_t)step->rule.max_attempts;
-  for (unsigned pass = 0; pass <= (unsigned)conditional; ++pass) {
+  for (unsigned pass = 0; pass <= (unsigned)selected.conditional; ++pass) {
     uint32_t charge = points * (parent->has_completion_cuts ? 8u : 3u);
     if (charge > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
     *visits += charge;
-    const shell_flow_owner_set_t *selected = pass ? &possible : &known;
-    uint8_t owner = background_pending_witness(parent, selected, pass, limit,
+    const shell_flow_owner_set_t *owners =
+        pass ? &selected.possible : &selected.known;
+    uint8_t owner = background_pending_witness(parent, owners, pass, limit,
                                                exits, completion_live);
     if (owner != SHELL_FLOW_NO_OWNER) {
       consider(best, rank, step, pass ? FACT_UNKNOWN : FACT_YES, UINT32_MAX,

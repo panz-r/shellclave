@@ -34363,6 +34363,25 @@ static void test_background_launch_selection_by_admitted_helper(void) {
   check(gate,
         "relay_fixture -- worker_fixture & relay_fixture -- \"$helper\" &",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  st_policy_t *other = command_policy("other");
+  sg_effect_rule_t different[] = {rule, rule};
+  different[0].max_attempts = 2u;
+  different[1].id++;
+  different[1].first.peer_policy = other;
+  CHECK(sg_gate_set_effect_rules(gate, different, 2) == SG_OK);
+  size_t scans = sg_test_background_pending_censuses();
+  check(gate,
+        "relay_fixture -- worker_fixture & relay_fixture -- worker_fixture &",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_test_background_pending_censuses() - scans == 4u);
+  different[1].first.peer_policy = job;
+  CHECK(sg_gate_set_effect_rules(gate, different, 2) == SG_OK);
+  scans = sg_test_background_pending_censuses();
+  check(gate,
+        "relay_fixture -- worker_fixture & relay_fixture -- worker_fixture &",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, different[1].id);
+  CHECK(sg_test_background_pending_censuses() - scans == 2u);
+  st_policy_free(other);
   rule.action = SG_EFFECT_REQUIRE_BACKGROUND_JOIN_AT_COMPLETION;
   rule.background_completion_policy = done;
   rule.background_completion_requires_wait_all = true;
@@ -34557,11 +34576,13 @@ static void test_pending_background_budget_between_join_barriers(void) {
   CHECK(sg_gate_set_effect_rules(gate, limits, REPEATED_LIMITS) == SG_OK);
   size_t builds = sg_test_background_reset_schedule_builds();
   size_t sweeps = sg_test_background_pending_sweeps();
+  size_t censuses = sg_test_background_pending_censuses();
   check(gate,
         "worker_fixture first & if wait -f; then worker_fixture second & fi",
         SG_EFFECT_NO_MATCH, 0, 0);
   CHECK(sg_test_background_reset_schedule_builds() - builds == 2u);
   CHECK(sg_test_background_pending_sweeps() - sweeps == 4u);
+  CHECK(sg_test_background_pending_censuses() - censuses == 2u);
   add_command_pattern(done, "wait * *");
   limits[REPEATED_LIMITS - 1u].max_attempts = 1u;
   limits[REPEATED_LIMITS - 1u].background_completion_literal_argument = 2u;
