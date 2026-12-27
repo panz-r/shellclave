@@ -2176,12 +2176,13 @@ typedef struct {
    * use a different approved root. Strict membership and depth still
    * apply to each request relative to that root. */
   bool path_tail_common_root;
-  /* On direct scoped pathname tails with an authored path_window_marker,
-   * permit exactly zero target fields after the located delimiter of an
-   * admitted argv. Use only if this invocation form has no default target.
-   * A missing or consumed delimiter is not an empty tail. This does not
-   * prove why a source word erased; use a separate source-word policy
-   * when that distinction matters. */
+  /* On unary direct scoped tails with a declared path_window_marker, or
+   * on fixed helper trees with a separately admitted helper_data_marker,
+   * permit exactly zero targets in the located data window of an admitted
+   * argv. Use only if this invocation does not have a default target.
+   * Missing/consumed delimiters, missing offsets or missing footer fields
+   * are not empty tails. Use an independent source-word policy to require
+   * proof of why an occurrence contributed no targets. */
   bool path_tail_allow_empty;
   /* Unary fixed helper pathname or executable requirements only: a
    * nonzero exact wrapper argv index before the independently admitted

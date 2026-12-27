@@ -2102,7 +2102,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
             : (helper_origin_kind(c->kind) ||
                c->kind == SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PREFIX ||
                c->kind == SG_EFFECT_COMMAND_HELPER_KEY ||
-               helper_glob_kind(c->kind) || helper_typed_value_kind(c->kind)) &&
+               helper_glob_kind(c->kind) || helper_file_tail_kind(c->kind) ||
+               helper_typed_value_kind(c->kind)) &&
                   model->helper_data_marker.length != 0;
     if (!marker || model->data_window_offset >= SHELL_DEP_MAX_TOKENS)
       return false;
@@ -2837,8 +2838,11 @@ static bool valid_clause(const sg_effect_clause_t *c) {
            !c->path_length && !c->operand_model && !c->peer_policy;
   }
   if (c->path_tail_allow_empty &&
-      (!scoped_path_tail_kind(c->kind) || !c->operand_model ||
-       !c->operand_model->path_window_marker.length))
+      (!c->operand_model ||
+       !(scoped_path_tail_kind(c->kind)
+             ? c->operand_model->path_window_marker.length
+             : helper_file_tail_kind(c->kind) &&
+                   c->operand_model->helper_data_marker.length)))
     return false;
   if (c->path_tail_common_root &&
       c->kind != SG_EFFECT_COMMAND_PATH_TAIL_IN_TREES &&
@@ -3512,11 +3516,12 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       (r->invalidator && r->invalidator->helper_directory_argument))
     return false;
 
-  if ((r->first.path_tail_common_root &&
+  if (((r->first.path_tail_common_root || r->first.path_tail_allow_empty) &&
        ((r->action != SG_EFFECT_REQUIRE && r->action != SG_EFFECT_DENY_IF) ||
         r->second.kind != SG_EFFECT_NONE)) ||
-      r->second.path_tail_common_root ||
-      (r->invalidator && r->invalidator->path_tail_common_root))
+      r->second.path_tail_common_root || r->second.path_tail_allow_empty ||
+      (r->invalidator && (r->invalidator->path_tail_common_root ||
+                          r->invalidator->path_tail_allow_empty)))
     return false;
 
   bool anchored_helper_writer = helper_file_root_union(r->first.kind) &&
@@ -11554,12 +11559,17 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t
                                    clause->helper_path_argument, &field, NULL))
     return FACT_UNKNOWN;
   size_t path_index = 0;
+  bool empty = clause->path_tail_allow_empty;
   fact_truth_t located = locate_helper_field(
       model, head, tail_length,
       pair ? clause->helper_second_path_argument : clause->helper_path_argument,
-      pair ? &other : &field, &path_index, false);
-  if (located != FACT_YES)
+      pair ? &other : &field, &path_index, empty);
+  if (located != FACT_YES) {
+    if (empty && located == FACT_NO && path_index &&
+        head_index + path_index == argv_fields)
+      return clause->path_footer_fields ? FACT_UNKNOWN : FACT_YES;
     return proved_helper_only ? FACT_UNKNOWN : located;
+  }
   if (helper_wrapper_file_operand_kind(clause->kind))
     return helper_descriptor_matches_path(subjects->graph, &node->cmd, clause,
                                           &field, subjects->document_keys);
@@ -11613,10 +11623,12 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t
         clause->minimum_decimal, clause->maximum_decimal, model->decimal_units,
         model->maximum_fraction_digits, model->decimal_unbounded_values);
   }
+  size_t available = argv_fields - head_index - path_index;
   size_t remaining = declared_path_tail_count(
       argv_fields, head_index + path_index, clause->path_footer_fields);
   if (!remaining)
-    return FACT_UNKNOWN;
+    return empty && clause->path_footer_fields == available ? FACT_YES
+                                                            : FACT_UNKNOWN;
   shell_netstring_iter_t iter;
   shell_netstring_iter_init(
       &iter, field.record + field.record_length,
@@ -12020,6 +12032,7 @@ static SHELL_NONNULL(1,
            a->path_footer_fields == b->path_footer_fields &&
            a->path_tail_strict == b->path_tail_strict &&
            a->path_tail_common_root == b->path_tail_common_root &&
+           a->path_tail_allow_empty == b->path_tail_allow_empty &&
            a->maximum_path_tail_depth == b->maximum_path_tail_depth &&
            a->helper_path_argument == b->helper_path_argument &&
            a->helper_directory_argument == b->helper_directory_argument &&

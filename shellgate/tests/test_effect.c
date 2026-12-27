@@ -34741,6 +34741,97 @@ static void test_wrapper_scoped_file_or_explicit_routes(void) {
   st_policy_free(owner);
 }
 
+static void test_empty_helper_path_window(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/caller") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_GLOBS) == SG_OK);
+  st_policy_t *owner = command_policy("wrap_fixture -- tidy_fixture *");
+  st_policy_t *helper = command_policy("tidy_fixture *");
+  add_command_pattern(owner, "wrap_fixture -- tidy_fixture * *");
+  add_command_pattern(owner, "wrap_fixture -- tidy_fixture * * *");
+  add_command_pattern(helper, "tidy_fixture * *");
+  add_command_pattern(helper, "tidy_fixture * * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("wrap_fixture"),
+      .argument = 1,
+      .helper_window_marker = OPERAND_TEXT("--"),
+      .helper_data_marker = OPERAND_TEXT("--data"),
+      .helper_data_value_options = OPERAND_TEXT("7:--label,"),
+  };
+  sg_effect_rule_t rules[] = {
+      {.id = 62710,
+       .action = SG_EFFECT_REQUIRE,
+       .outcome = SG_VERDICT_DENY,
+       .first = {.kind = SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREE,
+                 .owner_policy = owner,
+                 .peer_policy = helper,
+                 .operand_model = &model,
+                 .path = "/jobs",
+                 .path_length = sizeof "/jobs" - 1u,
+                 .helper_path_argument = 1,
+                 .path_tail_allow_empty = true}},
+      {.id = 62711,
+       .action = SG_EFFECT_REQUIRE,
+       .outcome = SG_VERDICT_DENY,
+       .first = {.kind = SG_EFFECT_COMMAND_HELPER_TAIL_NO_GLOB_FALLBACK,
+                 .owner_policy = owner,
+                 .peer_policy = helper,
+                 .helper_path_argument = 1,
+                 .helper_require_source_occurrence = true,
+                 .source_require_pathname_evidence = true,
+                 .source_require_pathname_erasure = true}},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check(gate, "wrap_fixture -- tidy_fixture --data", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "wrap_fixture -- tidy_fixture --label --data", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rules[0].id);
+  check(gate, "wrap_fixture -- tidy_fixture --data /outside", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rules[0].id);
+  rules[0].first.path_footer_fields = 1;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check(gate, "wrap_fixture -- tidy_fixture --data /outside",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "wrap_fixture -- tidy_fixture --data", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rules[0].id);
+  rules[0].first.path_footer_fields = 0;
+  model.helper_data_window_offset = 1;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check(gate, "wrap_fixture -- tidy_fixture --data note", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "wrap_fixture -- tidy_fixture --data", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rules[0].id);
+
+  model.helper_data_window_offset = 0;
+  sg_effect_operand_model_t cert = model;
+  cert.source_spelling =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("11:./*.fixture,");
+  rules[1].first.operand_model = &cert;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  glob_fields_fixture_t fields = {0};
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_fixture_glob, &fields) ==
+        SG_OK);
+  static const char script[] =
+      "wrap_fixture -- tidy_fixture --data ./*.fixture";
+  size_t size = sg_gate_evaluate_size_hint(sizeof script);
+  char *buffer = malloc(size);
+  CHECK(buffer);
+  check_source_fields(gate, script, buffer, size, SG_EFFECT_UNKNOWN,
+                      rules[1].id);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_ERASED;
+  check_source_fields(gate, script, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  fields.fields = "9:/outside!,";
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+  check_source_fields(gate, script, buffer, size, SG_EFFECT_MATCH, rules[0].id);
+  free(buffer);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+  st_policy_free(helper);
+}
+
 static void test_helper_requests_under_declared_directory(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/caller") == SG_OK);
@@ -47685,6 +47776,7 @@ int main(void) {
   test_declared_helper_after_option_window();
   test_declared_helper_output_scope();
   test_helper_requests_under_declared_directory();
+  test_empty_helper_path_window();
   test_admitted_helper_constrains_wrapper_descriptor_routes();
   test_admitted_helper_excludes_wrapper_auxiliary_file();
   test_wrapper_scoped_file_or_explicit_routes();
