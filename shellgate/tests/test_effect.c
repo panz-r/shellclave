@@ -23717,6 +23717,34 @@ static void test_relative_environment_roots_at_original_open(void) {
   check_with_limits(
       gate, "exec 3<data/a && cd ./work && ROOTS=./data/b worker_fixture",
       &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.workspace_descriptor_open_origin = SG_EFFECT_AUX_OPEN_ELSEWHERE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "exec 3<data/a && ROOTS=./data/a worker_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "ROOTS=./data/a worker_fixture 3<data/a", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.kind = SG_EFFECT_COMMAND_OUTPUT_FILE_MODE_IN_ENV_PATH_LIST;
+  rule.first.output_descriptor = 2u;
+  rule.first.required_output_file_modes = SHELL_DEP_LAUNCH_WRITE_APPEND;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate, "exec 3>>data/a && cd ./work && ROOTS=./data worker_fixture 2>&3",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "ROOTS=./data worker_fixture 2>>data/a", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.kind = SG_EFFECT_COMMAND_STDIN_FILE_IN_ENV_PATH_LIST;
+  rule.first.output_descriptor = 0u;
+  rule.first.required_output_file_modes = 0u;
+  rule.first.workspace_descriptor_open_origin = SG_EFFECT_AUX_OPEN_AT_COMMAND;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "ROOTS=./data worker_fixture 3<data/a <&3", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, retained, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    rule.id);
+  rule.first.workspace_descriptor_open_origin = 0;
+  rule.first.kind = SG_EFFECT_COMMAND_AUX_FILE_IS_ENV_PATH;
+  rule.first.auxiliary_descriptor = 3u;
+  rule.first.auxiliary_open_modes = 1u << SHELL_DEP_PATH_OPEN_READ;
   rule.first.relative_environment_root = false;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   rule.first.relative_environment_root = true;

@@ -3210,7 +3210,10 @@ static SHELL_NONNULL(1) unsigned helper_binding_open_origin(
 static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
   if (c->auxiliary_operand_open_origin &&
       ((c->kind != SG_EFFECT_AUX_FD_FILE_IS_OPERAND &&
-        c->kind != SG_EFFECT_COMMAND_DESCRIPTOR_FILE_IN_OPERAND_TREE) ||
+        c->kind != SG_EFFECT_COMMAND_DESCRIPTOR_FILE_IN_OPERAND_TREE &&
+        !env_workspace_input_kind(c->kind) &&
+        !env_workspace_output_kind(c->kind) &&
+        c->kind != SG_EFFECT_COMMAND_AUX_FILE_IS_ENV_PATH) ||
        c->auxiliary_operand_open_origin > SG_EFFECT_AUX_OPEN_ELSEWHERE))
     return false;
   if (c->helper_setting_require_literal_boundary &&
@@ -18152,6 +18155,16 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
         mode = FACT_YES; /* the cover below tests modes per path */
       }
     }
+    fact_truth_t open_origin = FACT_YES;
+    if (c->workspace_descriptor_open_origin) {
+      unsigned fd = input_workspace ? 0u
+                    : env_workspace_output_kind(c->kind)
+                        ? c->output_descriptor
+                        : c->auxiliary_descriptor;
+      open_origin = binding_file_open_origin(
+          &node->cmd, fd, c->workspace_descriptor_open_origin);
+      path_disproved |= open_origin == FACT_NO;
+    }
     if (path_disproved)
       need_row = false;
     if (!has_operand && (profile || need_row ||
@@ -18255,6 +18268,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
                 : launch_environment_predicate(c, &actual, path, other_path,
                                                wanted.data, wanted.length);
     }
+    if (open_origin < mode)
+      mode = open_origin;
     if (mode < predicate)
       predicate = mode;
     if (predicate == FACT_YES || (proof_only && predicate != FACT_NO))
