@@ -35098,6 +35098,31 @@ static void test_helper_requests_under_declared_directory(void) {
   model.helper_file_relative_to_invocation = true;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   model.helper_file_relative_to_invocation = false;
+  CHECK(sg_gate_set_cwd(gate, "/project") == SG_OK);
+  rule.first.helper_directory_relative_to_wrapper = true;
+  rule.first.path = "/project/jobs";
+  rule.first.path_length = sizeof "/project/jobs" - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "launch_fixture --root jobs -- edit_fixture -- data footer",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "launch_fixture --root j -- edit_fixture -- data footer",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "launch_fixture --root . -- edit_fixture -- jobs/data footer",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "launch_fixture --root ../jobs -- edit_fixture -- data footer",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "cd /away; launch_fixture --root jobs -- edit_fixture -- data footer",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "cd /project/jobs/left || cd /project/jobs/right || exit 1; "
+        "launch_fixture --root child -- edit_fixture -- data footer",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "cd /project/jobs/left || cd /away || exit 1; "
+        "launch_fixture --root child -- edit_fixture -- data footer",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.helper_directory_relative_to_wrapper = false;
   model.helper_data_marker = (sg_effect_operand_bytes_t){0};
   st_policy_t *tool = command_policy("./edit_fixture -- data footer");
   add_command_pattern(tool, "edit_fixture -- data footer");
@@ -35168,6 +35193,17 @@ static void test_helper_requests_under_declared_directory(void) {
   check(gate, "launch_fixture --root /jobs -- edit_fixture -- src sibling/out",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
 
+  rule.first.helper_directory_relative_to_wrapper = true;
+  rule.first.path = "/project/jobs";
+  rule.first.path_length = sizeof "/project/jobs" - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "launch_fixture --root jobs -- edit_fixture -- src src/out",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "cd /project || cd /away || exit 1; "
+        "launch_fixture --root jobs -- edit_fixture -- src src/out",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+
   rule.first.kind = SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_IS_FILE;
   rule.first.helper_second_path_argument = 0;
   rule.first.path = NULL;
@@ -35176,6 +35212,8 @@ static void test_helper_requests_under_declared_directory(void) {
   rule.first.helper_binding_output_modes = SHELL_DEP_LAUNCH_WRITE_APPEND;
   limits.capture_launch_output_files = true;
   limits.capture_output_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.helper_directory_relative_to_wrapper = false;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate,
                     "launch_fixture --root /jobs -- edit_fixture -- out note "

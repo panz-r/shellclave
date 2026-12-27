@@ -2207,6 +2207,11 @@ typedef struct {
    * exclusive with helper_file_relative_to_invocation. This is lexical
    * evidence, not proof of runtime behavior or executable lookup. */
   uint8_t helper_directory_argument;
+  /* For unary fixed-tree and paired pathname checks, also admit a
+   * canonical relative directory operand. Project relative requests in
+   * each known wrapper CWD lane before joining the verdicts. This does
+   * not change the process directory and is not a filesystem proof. */
+  bool helper_directory_relative_to_wrapper;
   /* On modeled COMMAND_*_SOFT_LIMIT kinds select the inherited hard cap
    * instead. Same resource and interval units, but a soft limit within
    * the requested interval does not establish a matching hard cap.
