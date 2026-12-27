@@ -45797,6 +45797,12 @@ static void test_fixed_toolchain_path_list_with_cwd_alternatives(void) {
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *owner = command_policy("worker");
   st_policy_t *commands = command_policy("worker");
+  const char *requests[] = {"/project/tool/bin/worker", "./bin/worker",
+                            "/outside/worker"};
+  for (size_t j = 0; j < sizeof(requests) / sizeof(*requests); ++j) {
+    add_command_pattern(owner, requests[j]);
+    add_command_pattern(commands, requests[j]);
+  }
   add_command_pattern(commands, "cd *");
   add_command_pattern(commands, "probe");
   add_command_pattern(commands, "export *");
@@ -45916,6 +45922,50 @@ static void test_fixed_toolchain_path_list_with_cwd_alternatives(void) {
   rule.first.environment_precedence_length =
       sizeof "TOOL_PATH:TOOL_PATH=13:/project/tool," - 1u;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.path_list_binds_executable = true;
+  rule.first.path_tail_common_root = true;
+  rule.first.environment_precedence = profile;
+  rule.first.environment_precedence_length = sizeof profile - 1u;
+  rule.second.path_list_binds_executable = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.second.path_list_binds_executable = false;
+  rule.first.path_tail_common_root = false;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.path_tail_common_root = true;
+  rule.first.environment_precedence = profile;
+  rule.first.environment_precedence_length = sizeof profile - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "TOOL_OVERRIDE=tool/bin /project/tool/bin/worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "TOOL_OVERRIDE=vendor/bin /project/tool/bin/worker",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "TOOL_OVERRIDE=tool/bin /outside/worker", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "TOOL_OVERRIDE=tool/bin worker", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "if probe; then cd ./tool || exit 1; "
+                    "else cd ./vendor || exit 1; fi; "
+                    "TOOL_OVERRIDE=bin ./bin/worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then cd ./tool || exit 1; "
+                    "else cd ./vendor || exit 1; fi; "
+                    "TOOL_OVERRIDE=/project/tool/bin ./bin/worker",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.workspace_root_precedence = false;
+  rule.first.environment_assignment = roots;
+  rule.first.environment_assignment_length = sizeof roots - 1u;
+  rule.first.relative_environment_root = false;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "if probe; then cd ./tool || exit 1; "
+                    "else cd ./vendor || exit 1; fi; "
+                    "TOOL_PATH=/project/tool/bin ./bin/worker",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "TOOL_PATH=/project/tool/bin /project/tool/bin/worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(owner);

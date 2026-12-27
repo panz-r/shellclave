@@ -3170,6 +3170,10 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
                            : direct && model->path_window_marker.length))
       return false;
   }
+  if (c->path_list_binds_executable &&
+      (c->kind != SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREES ||
+       !c->path_tail_common_root))
+    return false;
   if (c->path_tail_common_root &&
       c->kind != SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREES &&
       c->kind != SG_EFFECT_COMMAND_PATH_TAIL_IN_TREES &&
@@ -4158,7 +4162,10 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       (r->invalidator && r->invalidator->kind == SG_EFFECT_COMMAND_FILE_TAIL &&
        (batch_invocation_verification(r) ||
         original_open_verification_scope(r)));
-  if ((r->first.path_tail_common_root && !unary_path) ||
+  if ((r->first.path_list_binds_executable && !unary_effect_rule(r)) ||
+      r->second.path_list_binds_executable ||
+      (r->invalidator && r->invalidator->path_list_binds_executable) ||
+      (r->first.path_tail_common_root && !unary_path) ||
       (r->first.path_tail_allow_empty && !empty_first) ||
       r->second.path_tail_common_root ||
       (r->second.path_tail_allow_empty && !empty_second) ||
@@ -14889,7 +14896,10 @@ static bool projected_environment_path_in_tree(launch_environment_root_t path,
 static SHELL_NONNULL(2) fact_truth_t
     env_path_list_test(sg_effect_operand_bytes_t value,
                        const sg_effect_clause_t *clause, const char *root,
-                       size_t root_length, sg_effect_operand_bytes_t cwd) {
+                       size_t root_length, sg_effect_operand_bytes_t cwd,
+                       uint8_t seed, fact_truth_t request) {
+  if (request == FACT_NO)
+    return FACT_NO;
   if (!root)
     return FACT_UNKNOWN;
   if (!value.length)
@@ -14902,8 +14912,8 @@ static SHELL_NONNULL(2) fact_truth_t
     roots[count++] = (sg_effect_operand_bytes_t){root, root_length};
   size_t start = 0;
   const uint8_t all = (uint8_t)((1u << count) - 1u);
-  uint8_t common = all;
-  fact_truth_t verdict = FACT_YES;
+  uint8_t common = all & seed;
+  fact_truth_t verdict = request;
   for (size_t i = 0; i <= value.length; ++i) {
     if (i < value.length && value.data[i] != ':')
       continue;
@@ -15353,7 +15363,8 @@ static SHELL_NONNULL(1) fact_truth_t
         clause->maximum_path_tail_depth);
   if (env_path_list_kind(kind))
     return env_path_list_test(bytes, clause, wanted, wanted_length,
-                              (sg_effect_operand_bytes_t){0});
+                              (sg_effect_operand_bytes_t){0}, UINT8_MAX,
+                              FACT_YES);
   return equal_operand_bytes(bytes, cwd) ? FACT_YES : FACT_NO;
 }
 
@@ -15378,6 +15389,8 @@ typedef struct {
   const sg_effect_clause_t *clause;
   sg_effect_operand_bytes_t root;
   sg_effect_operand_bytes_t cwd[2];
+  uint8_t mask[2];
+  fact_truth_t request[2];
   bool alternate;
 } fixed_env_path_cover_t;
 
@@ -15386,13 +15399,51 @@ static SHELL_NONNULL(2) fact_truth_t
                                       const void *context) {
   const fixed_env_path_cover_t *test = context;
   fact_truth_t first = env_path_list_test(bytes, test->clause, test->root.data,
-                                          test->root.length, test->cwd[0]);
+                                          test->root.length, test->cwd[0],
+                                          test->mask[0], test->request[0]);
   return test->alternate && first != FACT_UNKNOWN &&
                  first != env_path_list_test(bytes, test->clause,
                                              test->root.data, test->root.length,
-                                             test->cwd[1])
+                                             test->cwd[1], test->mask[1],
+                                             test->request[1])
              ? FACT_UNKNOWN
              : first;
+}
+
+/* The executable and relative list entries borrow the same CWD lane.
+ * Seed the existing list reducer, rather than proving each requirement
+ * independently and accidentally allowing different approved roots. */
+static SHELL_NONNULL(1, 2, 3) void seed_fixed_path_cover(
+    const shell_dep_graph_t *graph, const shell_dep_cmd_t *cmd,
+    fixed_env_path_cover_t *test) {
+  sg_effect_operand_bytes_t roots[EFFECT_PATH_ROOT_LIMIT];
+  size_t count =
+      read_framed_path_roots(test->root.data, test->root.length, roots);
+  char word[SG_EFFECT_MAX_PATH + 1u];
+  size_t word_length;
+  fact_truth_t literal =
+      executable_request_word(cmd, false, word, &word_length);
+  for (unsigned j = 0; j <= (unsigned)test->alternate; ++j) {
+    char path[SG_EFFECT_MAX_PATH + 1u];
+    size_t length;
+    fact_truth_t grade = literal;
+    if (grade == FACT_YES)
+      grade = executable_request_path(
+          graph, word, word_length,
+          j ? cmd->cwd_alternate - 1u : cmd->cwd_offset,
+          j != 0 || cmd->cwd_absolute || cmd->cwd_alternate != 0, path,
+          &length);
+    if (grade == FACT_YES) {
+      uint8_t mask = 0;
+      for (size_t i = 0; i < count; ++i)
+        if (file_tree_membership(path, length, false, roots[i].data,
+                                 roots[i].length, true) == FACT_YES)
+          mask |= (uint8_t)(1u << i);
+      test->mask[j] = mask;
+      grade = mask ? FACT_YES : FACT_NO;
+    }
+    test->request[j] = grade;
+  }
 }
 
 /* Alternative launch directories are not interchangeable. Reduce each
@@ -15402,21 +15453,27 @@ static SHELL_NONNULL(1, 2, 3) fixed_env_path_cover_t
                              const shell_dep_cmd_t *cmd,
                              const sg_effect_clause_t *clause,
                              sg_effect_operand_bytes_t root) {
-  fixed_env_path_cover_t test = {.clause = clause, .root = root};
-  if (!clause->relative_environment_root)
-    return test;
-  if (cmd->cwd_alternate) {
-    test.alternate = true;
-    const char *path[] = {graph->cwd_buf.data + cmd->cwd_offset,
-                          graph->cwd_buf.data + cmd->cwd_alternate - 1u};
-    for (unsigned j = 0; j < 2; ++j) {
-      size_t length = strlen(path[j]);
-      if (valid_path_components(path[j], length, true))
-        test.cwd[j] = (sg_effect_operand_bytes_t){path[j], length};
+  fixed_env_path_cover_t test = {.clause = clause,
+                                 .root = root,
+                                 .mask = {UINT8_MAX, UINT8_MAX},
+                                 .request = {FACT_YES, FACT_YES}};
+  test.alternate = cmd->cwd_alternate && (clause->relative_environment_root ||
+                                          clause->path_list_binds_executable);
+  if (clause->relative_environment_root) {
+    if (test.alternate) {
+      const char *path[] = {graph->cwd_buf.data + cmd->cwd_offset,
+                            graph->cwd_buf.data + cmd->cwd_alternate - 1u};
+      for (unsigned j = 0; j < 2; ++j) {
+        size_t length = strlen(path[j]);
+        if (valid_path_components(path[j], length, true))
+          test.cwd[j] = (sg_effect_operand_bytes_t){path[j], length};
+      }
+    } else {
+      test.cwd[0] = canonical_command_cwd(graph, cmd);
     }
-  } else {
-    test.cwd[0] = canonical_command_cwd(graph, cmd);
   }
+  if (clause->path_list_binds_executable)
+    seed_fixed_path_cover(graph, cmd, &test);
   return test;
 }
 

@@ -2295,6 +2295,11 @@ typedef struct {
    * use a different approved root. Strict membership and depth still
    * apply to each request relative to that root. */
   bool path_tail_common_root;
+  /* On an unscoped fixed ENV_PATH_LIST_IN_TREES common-root rule, require
+   * the selected explicit executable request to be a strict lexical
+   * descendant of the same approved root as the whole list on that lane.
+   * This neither performs command lookup nor binds executable identity. */
+  bool path_list_binds_executable;
   /* On unary scoped pathname tails with a declared path_window_marker, or
    * with a separately admitted helper_data_marker,
    * permit exactly zero targets in the located data window of an admitted
