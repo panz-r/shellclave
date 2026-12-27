@@ -29923,6 +29923,34 @@ static void test_direct_traversal_erasure_guard(void) {
                       buffer, size, SG_EFFECT_NO_MATCH, 0);
   check_source_fields(gate, "WORK_ROOTS=./jobs prune_fixture \"$ROOT_WORD\" --",
                       buffer, size, SG_EFFECT_UNKNOWN, rule.id);
+  sg_effect_rule_t unexpanded = {
+      .id = rule.id + 3u,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_TARGET_TAIL_BELOW_WORKSPACE,
+                .owner_policy = owner,
+                .operand_model = &model,
+                .relative_environment_root = true,
+                .environment_name = "WORK_ROOTS",
+                .environment_name_length = 10u,
+                .path_tail_pathname_cap_kind =
+                    SG_EFFECT_PATHNAME_WINDOW_CAP_MATCHES}};
+  fields.spelling = "jobs/stage/*.fixture";
+  fields.fields = "12:jobs/stage/a,12:jobs/stage/b,";
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+  CHECK(sg_gate_set_effect_rules(gate, &unexpanded, 1) == SG_OK);
+  check_source_fields(gate, glob, buffer, size, SG_EFFECT_MATCH, unexpanded.id);
+  unexpanded.action = SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS;
+  unexpanded.max_attempts = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &unexpanded, 1) == SG_OK);
+  check_source_fields(gate, glob, buffer, size, SG_EFFECT_UNKNOWN,
+                      unexpanded.id);
+  unexpanded.action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
+  CHECK(sg_gate_set_effect_rules(gate, &unexpanded, 1) == SG_OK);
+  check_source_fields(gate, glob, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  unexpanded.first.path_tail_pathname_cap = 2u;
+  CHECK(sg_gate_set_effect_rules(gate, &unexpanded, 1) == SG_OK);
+  check_source_fields(gate, glob, buffer, size, SG_EFFECT_MATCH, unexpanded.id);
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(owner);
@@ -30307,6 +30335,44 @@ static void test_fixed_pathname_tails_require_glob_evidence(void) {
     fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_ERASED;
     check_source_fields(gate, script[j], buffer, size, SG_EFFECT_NO_MATCH, 0);
     check_source_fields(gate, no_targets[j], buffer, size, SG_EFFECT_UNKNOWN,
+                        rule.id);
+    sg_effect_rule_t cap = rule;
+    cap.first.path_tail_requires_no_glob_fallback = false;
+    cap.first.path_tail_pathname_cap_kind =
+        SG_EFFECT_PATHNAME_WINDOW_CAP_MATCHES;
+    CHECK(sg_gate_set_effect_rules(gate, &cap, 1) == SG_OK);
+    fields.fields = "15:/jobs/*.fixture,17:/jobs/out.fixture,";
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MIXED;
+    fields.pathname_match_count = 1u;
+    check_source_fields(gate, script[j], buffer, size, SG_EFFECT_MATCH,
+                        rule.id);
+    cap.first.path_footer_fields = 1u;
+    CHECK(sg_gate_set_effect_rules(gate, &cap, 1) == SG_OK);
+    check_source_fields(gate, script[j], buffer, size, SG_EFFECT_UNKNOWN,
+                        rule.id);
+    fields.pathname_match_mask = 2u; /* the actual match is a footer */
+    check_source_fields(gate, script[j], buffer, size, SG_EFFECT_NO_MATCH, 0);
+    sg_effect_rule_t classes[] = {cap, cap};
+    classes[0].outcome = SG_VERDICT_DENY_ESCALATE;
+    classes[1].id++;
+    classes[1].first.path_tail_pathname_cap_kind =
+        SG_EFFECT_PATHNAME_WINDOW_CAP_FALLBACKS;
+    CHECK(sg_gate_set_effect_rules(gate, classes, 2) == SG_OK);
+    check_source_fields(gate, script[j], buffer, size, SG_EFFECT_MATCH,
+                        classes[1].id);
+    fields.pathname_match_mask = 1u; /* now the fallback is the footer */
+    CHECK(sg_gate_set_effect_rules(gate, &cap, 1) == SG_OK);
+    check_source_fields(gate, script[j], buffer, size, SG_EFFECT_MATCH,
+                        classes[0].id);
+    fields.pathname_match_mask = fields.pathname_match_count = 0u;
+    cap.first.path_tail_pathname_cap = 1u;
+    cap.first.path_footer_fields = 0u;
+    CHECK(sg_gate_set_effect_rules(gate, &cap, 1) == SG_OK);
+    fields.pathname_match_count = 1u;
+    check_source_fields(gate, script[j], buffer, size, SG_EFFECT_NO_MATCH, 0);
+    fields.pathname_match_count = 0u;
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+    check_source_fields(gate, script[j], buffer, size, SG_EFFECT_MATCH,
                         rule.id);
     rule.first.kind = SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREE;
     rule.first.owner_policy = wrapper;

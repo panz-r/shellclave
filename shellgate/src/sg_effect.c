@@ -3377,8 +3377,16 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
       (!c->path_tail_requires_no_glob_fallback ||
        (c->path_tail_allow_empty && !c->path_tail_empty_requires_glob_erasure)))
     return false;
+  if (c->path_tail_pathname_cap_kind >
+          SG_EFFECT_PATHNAME_WINDOW_CAP_FALLBACKS ||
+      (c->path_tail_pathname_cap && !c->path_tail_pathname_cap_kind) ||
+      (c->path_tail_pathname_cap_kind ==
+           SG_EFFECT_PATHNAME_WINDOW_CAP_MATCHES &&
+       c->path_tail_pathname_cap < c->path_tail_minimum_pathname_matches))
+    return false;
   if ((c->path_tail_requires_no_glob_fallback ||
-       c->path_tail_empty_requires_glob_erasure) &&
+       c->path_tail_empty_requires_glob_erasure ||
+       c->path_tail_pathname_cap_kind) &&
       !workspace_traversal_kind(c->kind) && !scoped_path_tail_kind(c->kind) &&
       !helper_file_tail_kind(c->kind) &&
       c->kind != SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT)
@@ -4404,7 +4412,9 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       (r->invalidator &&
        r->invalidator->traversal_root_requires_source_literal))
     return false;
-  if ((r->first.path_tail_requires_no_glob_fallback && !unary_path &&
+  if (((r->first.path_tail_requires_no_glob_fallback ||
+        r->first.path_tail_pathname_cap_kind) &&
+       !unary_path &&
        !(directory_budget && workspace_traversal_kind(r->first.kind))) ||
       (r->first.kind == SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT &&
        r->first.path_tail_allow_empty && !unary_path) ||
@@ -4414,9 +4424,11 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
        r->invalidator->kind ==
            SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT &&
        r->invalidator->path_tail_allow_empty) ||
-      (r->second.path_tail_requires_no_glob_fallback &&
+      ((r->second.path_tail_requires_no_glob_fallback ||
+        r->second.path_tail_pathname_cap_kind) &&
        !(directory_budget && workspace_traversal_kind(r->second.kind))) ||
-      (r->invalidator && r->invalidator->path_tail_requires_no_glob_fallback))
+      (r->invalidator && (r->invalidator->path_tail_requires_no_glob_fallback ||
+                          r->invalidator->path_tail_pathname_cap_kind)))
     return false;
   /* Only observers backed by the shared pathname window may treat its
    * explicitly admitted empty span as no requests. A missing grammar
@@ -10951,18 +10963,23 @@ source_word_pathname_matches(const shell_dep_word_value_t *value,
  * Without positions, at most the omitted fields can hold the matches
  * outside that window. Both bounds concern the same projected argv. */
 static source_field_count_t
-source_window_pathname_matches(const shell_dep_word_value_t *value,
-                               size_t offset, size_t count) {
+source_window_pathname_count(const shell_dep_word_value_t *value, size_t offset,
+                             size_t count, bool fallbacks) {
   if (admitted_source_excludes_pathname(value))
     return (source_field_count_t){0, 0};
   if (value->pathname_positions_known) {
     unsigned mask = ((1u << count) - 1u) << offset;
-    size_t matches =
-        shell_pathname_mask_count(value->pathname_match_mask & mask);
-    return (source_field_count_t){matches, matches};
+    unsigned classified =
+        !fallbacks ? value->pathname_match_mask
+        : value->pathname_evidence == SHELL_WORD_PATHNAME_MIXED
+            ? ~(unsigned)value->pathname_match_mask
+            : value->pathname_unmatched_mask;
+    size_t selected = shell_pathname_mask_count((uint16_t)(classified & mask));
+    return (source_field_count_t){selected, selected};
   }
   source_field_count_t whole =
-      source_word_pathname_matches(value, value->count);
+      fallbacks ? source_word_pathname_fallbacks(value, value->count)
+                : source_word_pathname_matches(value, value->count);
   size_t omitted = value->count - count;
   return (source_field_count_t){whole.lower > omitted ? whole.lower - omitted
                                                       : 0u,
@@ -12581,11 +12598,11 @@ static SHELL_NONNULL(1, 2) bool pathname_opening_proved(
              FACT_YES;
 }
 
-static SHELL_NONNULL(1) fact_truth_t
-    traversal_window_origin(const shell_dep_node_t *node,
+static SHELL_NONNULL(1, 2) fact_truth_t
+    traversal_window_origin(const sg_effect_clause_t *clause,
+                            const shell_dep_node_t *node,
                             const shell_command_arguments_t *arguments,
-                            size_t first, size_t fields, bool all_erasures,
-                            bool matches_only, unsigned minimum_matches);
+                            size_t first, size_t fields);
 
 /* The window selector already proved the exact field span. Its optional
  * source contract is independent of lexical containment of those fields. */
@@ -12594,14 +12611,12 @@ static SHELL_NONNULL(1, 2) fact_truth_t
                          const shell_dep_node_t *node,
                          const shell_command_arguments_t *arguments,
                          size_t first, size_t fields, size_t width) {
-  if (fields ? !clause->path_tail_requires_no_glob_fallback
+  if (fields ? !(clause->path_tail_requires_no_glob_fallback ||
+                 clause->path_tail_pathname_cap_kind)
              : !clause->path_tail_empty_requires_glob_erasure)
     return FACT_YES;
-  return traversal_window_origin(
-      node, arguments, first, fields == SIZE_MAX ? width - first : fields,
-      clause->path_tail_requires_all_erasures_certified,
-      clause->path_tail_requires_pathname_matches,
-      fields ? clause->path_tail_minimum_pathname_matches : 0u);
+  return traversal_window_origin(clause, node, arguments, first,
+                                 fields == SIZE_MAX ? width - first : fields);
 }
 
 /* Root declarations are fixed logical slots in a proved invocation,
@@ -14271,6 +14286,8 @@ static SHELL_NONNULL(1, 2) bool same_pathname_window_contract(
              b->path_tail_requires_pathname_matches &&
          a->path_tail_minimum_pathname_matches ==
              b->path_tail_minimum_pathname_matches &&
+         a->path_tail_pathname_cap == b->path_tail_pathname_cap &&
+         a->path_tail_pathname_cap_kind == b->path_tail_pathname_cap_kind &&
          a->path_tail_empty_requires_glob_erasure ==
              b->path_tail_empty_requires_glob_erasure &&
          a->path_tail_requires_all_erasures_certified ==
@@ -14951,49 +14968,33 @@ typedef enum {
 static fact_truth_t traversal_target_origin(const shell_dep_word_value_t *value,
                                             size_t offset, size_t count,
                                             bool matches_only) {
-  if (admitted_source_excludes_pathname(value))
-    return matches_only ? FACT_NO : FACT_YES;
-  if (matches_only) {
-    source_field_count_t matches =
-        source_window_pathname_matches(value, offset, count);
-    return matches.lower == count  ? FACT_YES
-           : matches.upper < count ? FACT_NO
-                                   : FACT_UNKNOWN;
-  }
-  switch (value->pathname_evidence) {
-  case SHELL_WORD_PATHNAME_MATCHED:
-  case SHELL_WORD_PATHNAME_MATCHES_WITH_LITERALS:
-  case SHELL_WORD_PATHNAME_LITERAL_FIELDS:
-    return FACT_YES;
-  case SHELL_WORD_PATHNAME_UNMATCHED:
-    return FACT_NO;
-  case SHELL_WORD_PATHNAME_CLASSIFIED_FALLBACKS:
-  case SHELL_WORD_PATHNAME_MIXED:
-    if (value->pathname_positions_known && offset + count <= 16u) {
-      unsigned mask = value->pathname_evidence == SHELL_WORD_PATHNAME_MIXED
-                          ? ~(unsigned)value->pathname_match_mask
-                          : value->pathname_unmatched_mask;
-      unsigned window = ((1u << count) - 1u) << offset;
-      return (mask & window) ? FACT_NO : FACT_YES;
-    }
-    size_t falls = source_word_pathname_fallbacks(value, value->count).lower;
-    return count > value->count - falls ? FACT_NO : FACT_UNKNOWN;
-  default:
-    return FACT_UNKNOWN;
-  }
+  source_field_count_t selected =
+      source_window_pathname_count(value, offset, count, !matches_only);
+  if (matches_only)
+    return selected.lower == count  ? FACT_YES
+           : selected.upper < count ? FACT_NO
+                                    : FACT_UNKNOWN;
+  return selected.upper == 0u ? FACT_YES
+         : selected.lower     ? FACT_NO
+                              : FACT_UNKNOWN;
 }
 
 /* With the exact argv already admitted, walk the sorted source spans once.
  * An erased word can prove only its own insertion boundary. */
-static SHELL_NONNULL(1) fact_truth_t
-    traversal_window_origin(const shell_dep_node_t *node,
+static SHELL_NONNULL(1, 2) fact_truth_t
+    traversal_window_origin(const sg_effect_clause_t *clause,
+                            const shell_dep_node_t *node,
                             const shell_command_arguments_t *arguments,
-                            size_t first, size_t fields, bool all_erasures,
-                            bool matches_only, unsigned minimum_matches) {
+                            size_t first, size_t fields) {
+  bool all_erasures = clause->path_tail_requires_all_erasures_certified;
+  unsigned minimum_matches =
+      fields ? clause->path_tail_minimum_pathname_matches : 0u;
+  unsigned cap_kind = clause->path_tail_pathname_cap_kind;
+  unsigned maximum = clause->path_tail_pathname_cap;
   size_t field = 1u, end = first + fields;
   fact_truth_t result = FACT_YES;
   bool saw_erasure = false;
-  source_field_count_t matched = {0, 0};
+  source_field_count_t matched = {0, 0}, capped = {0, 0};
   for (uint32_t token = 1u;
        token < node->cmd.token_count &&
        (field < end || ((!fields || all_erasures) && field == end));
@@ -15015,24 +15016,36 @@ static SHELL_NONNULL(1) fact_truth_t
     if (fields && field < end && width && last > first) {
       size_t low = field > first ? field : first;
       size_t high = last < end ? last : end;
-      fact_truth_t proof =
-          traversal_target_origin(value, low - field, high - low, matches_only);
-      if (proof == FACT_NO)
-        return FACT_NO;
-      if (proof < result)
-        result = proof;
-      if (minimum_matches && matched.lower < minimum_matches) {
+      if (clause->path_tail_requires_no_glob_fallback) {
+        fact_truth_t proof = traversal_target_origin(
+            value, low - field, high - low,
+            clause->path_tail_requires_pathname_matches);
+        if (proof == FACT_NO)
+          return FACT_NO;
+        if (proof < result)
+          result = proof;
+      }
+      if (minimum_matches ||
+          cap_kind == SG_EFFECT_PATHNAME_WINDOW_CAP_MATCHES) {
         source_field_count_t local =
-            source_window_pathname_matches(value, low - field, high - low);
+            source_window_pathname_count(value, low - field, high - low, false);
         matched.lower += local.lower;
         matched.upper += local.upper;
+      }
+      if (cap_kind == SG_EFFECT_PATHNAME_WINDOW_CAP_FALLBACKS) {
+        source_field_count_t local =
+            source_window_pathname_count(value, low - field, high - low, true);
+        capped.lower += local.lower;
+        capped.upper += local.upper;
       }
     }
     field = last;
   }
-  if (matched.upper < minimum_matches)
+  if (cap_kind == SG_EFFECT_PATHNAME_WINDOW_CAP_MATCHES)
+    capped = matched;
+  if (matched.upper < minimum_matches || (cap_kind && capped.lower > maximum))
     return FACT_NO;
-  if (matched.lower < minimum_matches)
+  if (matched.lower < minimum_matches || (cap_kind && capped.upper > maximum))
     return FACT_UNKNOWN;
   return fields || saw_erasure ? result : FACT_UNKNOWN;
 }
@@ -17024,7 +17037,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 7) fact_truth_t
   if (!tail.remaining && !workspace_traversal_kind(clause->kind))
     return FACT_YES;
   fact_truth_t origin =
-      tail.remaining && clause->path_tail_requires_no_glob_fallback
+      tail.remaining && (clause->path_tail_requires_no_glob_fallback ||
+                         clause->path_tail_pathname_cap_kind)
           ? tail.target_origin
           : FACT_YES;
   if (clause->traversal_root_requires_source_literal)
@@ -23905,21 +23919,9 @@ static SHELL_NONNULL(1, 2) fact_truth_t
       continue;
     }
     cursor->field_word = value;
-    if (!cursor->fallbacks_only)
-      return traversal_target_origin(value, position - cursor->base, 1, true);
-    source_field_count_t range = source_word_pathname_fallbacks(value, width);
-    if (!range.upper)
-      return FACT_NO;
-    if (range.lower == width)
-      return FACT_YES;
-    size_t local = position - cursor->base;
-    if (value->pathname_positions_known && local < 16u) {
-      unsigned mask = value->pathname_evidence == SHELL_WORD_PATHNAME_MIXED
-                          ? ~(unsigned)value->pathname_match_mask
-                          : value->pathname_unmatched_mask;
-      return (mask & (1u << local)) ? FACT_YES : FACT_NO;
-    }
-    return FACT_UNKNOWN;
+    source_field_count_t range = source_window_pathname_count(
+        value, position - cursor->base, 1u, cursor->fallbacks_only);
+    return range.lower ? FACT_YES : range.upper ? FACT_UNKNOWN : FACT_NO;
   }
   return FACT_UNKNOWN;
 }
@@ -24553,11 +24555,12 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
         stream->unproved = OPEN_STREAM_INVOKE | owner;
         return SG_OK; /* An unresolved suffix can contain several attempts. */
       }
-      if (workspace &&
-          ((operand->traversal_root_requires_source_literal &&
-            tail.root_origin != FACT_YES) ||
-           (tail.remaining && operand->path_tail_requires_no_glob_fallback &&
-            tail.target_origin != FACT_YES))) {
+      if (workspace && ((operand->traversal_root_requires_source_literal &&
+                         tail.root_origin != FACT_YES) ||
+                        (tail.remaining &&
+                         (operand->path_tail_requires_no_glob_fallback ||
+                          operand->path_tail_pathname_cap_kind) &&
+                         tail.target_origin != FACT_YES))) {
         /* A lower-bound query cannot count an unqualified window. An
          * upper-bound query cannot silently drop the same invocation. */
         if (proof_only)

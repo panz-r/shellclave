@@ -1775,6 +1775,12 @@ typedef enum {
   SG_EFFECT_SETTING_ORIGIN_NAMED_PROFILE,
 } sg_effect_setting_origin_t;
 
+typedef enum {
+  SG_EFFECT_PATHNAME_WINDOW_CAP_NONE = 0,
+  SG_EFFECT_PATHNAME_WINDOW_CAP_MATCHES,
+  SG_EFFECT_PATHNAME_WINDOW_CAP_FALLBACKS,
+} sg_effect_pathname_window_cap_t;
+
 /* A policy-supplied interpretation of one operand. The caller must
  * choose a shape policy that matches only argv forms for which this
  * interpretation is correct, and bind actual executables separately.
@@ -2395,6 +2401,13 @@ typedef struct {
    * minimum. Positions outside the window do not count. If empty windows
    * are admitted, they must instead have certified pathname erasure. */
   uint16_t path_tail_minimum_pathname_matches;
+  /* Cap one class of fields in the same declared window. A cap of zero
+   * excludes that class without excluding source-literal siblings.
+   * Incomplete classification remains unknown unless the certified
+   * bounds decide the cap. This does not cap distinct files over routes. */
+  uint16_t path_tail_pathname_cap;
+  uint8_t path_tail_pathname_cap_kind; /* sg_effect_pathname_window_cap_t. */
+
   /* On unary declared traversal policies or workspace traversal budgets,
    * require the root itself to be an independent source-literal argv
    * field, including for a proved zero-target window. An unproved root
