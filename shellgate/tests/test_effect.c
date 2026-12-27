@@ -29737,6 +29737,19 @@ static void test_direct_traversal_erasure_guard(void) {
   fields.pathname_match_mask = 0;
   check_source_fields(gate, glob, buffer, size, SG_EFFECT_UNKNOWN, rule.id);
   rule.first.path_footer_fields = 0;
+  sg_effect_operand_model_t allowed = model;
+  allowed.pathname_window_allowed_expansions =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("20:jobs/stage/?.fixture,");
+  sg_effect_rule_t spelling = rule;
+  spelling.first.operand_model = &allowed;
+  fields.fields = NULL;
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_ERASED;
+  CHECK(sg_gate_set_effect_rules(gate, &spelling, 1) == SG_OK);
+  check_source_fields(gate, glob, buffer, size, SG_EFFECT_MATCH, rule.id);
+  allowed.pathname_window_allowed_expansions =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("20:jobs/stage/*.fixture,");
+  CHECK(sg_gate_set_effect_rules(gate, &spelling, 1) == SG_OK);
+  check_source_fields(gate, glob, buffer, size, SG_EFFECT_NO_MATCH, 0);
   sg_effect_rule_t strict[2] = {rule, rule};
   strict[1].id++;
   strict[1].first.path_tail_requires_all_erasures_certified = true;
@@ -30502,6 +30515,39 @@ static void test_fixed_pathname_tails_require_glob_evidence(void) {
     CHECK(sg_gate_set_effect_rules(gate, &erasures, 1) == SG_OK);
     check_source_fields(gate, outside_erased[j], buffer, size,
                         SG_EFFECT_NO_MATCH, 0);
+    sg_effect_operand_model_t spelled = *rule.first.operand_model;
+    spelled.pathname_window_allowed_expansions =
+        (sg_effect_operand_bytes_t)OPERAND_TEXT("15:/jobs/*.fixture,");
+    sg_effect_rule_t restricted = rule;
+    restricted.first.operand_model = &spelled;
+    CHECK(sg_gate_set_effect_rules(gate, &restricted, 1) == SG_OK);
+    fields.fields = "16:/jobs/in.fixture,";
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+    check_source_fields(gate, script[j], buffer, size, SG_EFFECT_NO_MATCH, 0);
+    spelled.pathname_window_allowed_expansions =
+        (sg_effect_operand_bytes_t)OPERAND_TEXT("15:/jobs/?.fixture,");
+    CHECK(sg_gate_set_effect_rules(gate, &restricted, 1) == SG_OK);
+    check_source_fields(gate, script[j], buffer, size, SG_EFFECT_MATCH,
+                        rule.id);
+    check_source_fields(gate, one_erased[j], buffer, size, SG_EFFECT_MATCH,
+                        rule.id);
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_LITERAL_FIELDS;
+    check_source_fields(gate, script[j], buffer, size, SG_EFFECT_NO_MATCH, 0);
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED;
+    check_source_fields(gate, script[j], buffer, size, SG_EFFECT_UNKNOWN,
+                        rule.id);
+    fields.fields = NULL;
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_ERASED;
+    check_source_fields(gate, one_erased[j], buffer, size, SG_EFFECT_MATCH,
+                        rule.id);
+    check_source_fields(gate, script[j], buffer, size, SG_EFFECT_MATCH,
+                        rule.id);
+    restricted.first.path_footer_fields = 1u;
+    CHECK(sg_gate_set_effect_rules(gate, &restricted, 1) == SG_OK);
+    check_source_fields(gate, outside_erased[j], buffer, size,
+                        SG_EFFECT_NO_MATCH, 0);
+    restricted.first.path_tail_requires_no_glob_fallback = false;
+    CHECK(sg_gate_set_effect_rules(gate, &restricted, 1) == SG_ERR_INVALID);
     sg_effect_rule_t omitted = rule;
     omitted.first.path_tail_empty_requires_no_source_words = true;
     CHECK(sg_gate_set_effect_rules(gate, &omitted, 1) == SG_ERR_INVALID);

@@ -3402,6 +3402,17 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
         !valid_operand_bytes(model->path_window_end_marker) || !marked)
       return false;
   }
+  if (c->operand_model) {
+    sg_effect_operand_bytes_t allowed =
+        c->operand_model->pathname_window_allowed_expansions;
+    if ((allowed.data || allowed.length) &&
+        (!c->path_tail_requires_no_glob_fallback ||
+         !valid_setting_set(allowed) ||
+         (c->path_tail_allow_empty &&
+          !c->path_tail_empty_requires_glob_erasure &&
+          !c->path_tail_empty_requires_no_source_words)))
+      return false;
+  }
   if (c->path_tail_requires_pathname_matches &&
       !c->path_tail_requires_no_glob_fallback)
     return false;
@@ -5845,6 +5856,7 @@ static size_t operand_text_bytes(const sg_effect_operand_model_t *m) {
   return m->command.length + m->file_prefix.length + m->no_file.length +
          m->unresolved_prefix.length + m->helper_window_marker.length +
          m->path_window_end_marker.length +
+         m->pathname_window_allowed_expansions.length +
          m->helper_second_path_prefix.length + m->window_value_options.length +
          m->helper_data_marker.length + m->helper_data_value_options.length +
          m->decimal_units.length + m->setting_marker_values.length +
@@ -5908,6 +5920,8 @@ static SHELL_NONNULL(1, 2) bool equal_operand_model(
                               b->helper_window_marker) &&
           a->path_window_require_literal_markers ==
               b->path_window_require_literal_markers &&
+          equal_operand_bytes(a->pathname_window_allowed_expansions,
+                              b->pathname_window_allowed_expansions) &&
           equal_operand_bytes(a->path_window_end_marker,
                               b->path_window_end_marker) &&
           equal_operand_bytes(a->helper_second_path_prefix,
@@ -6525,6 +6539,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void compile_clause(
     copy_operand_bytes(&model->no_file, next_text);
     copy_operand_bytes(&model->unresolved_prefix, next_text);
     copy_operand_bytes(&model->helper_window_marker, next_text);
+    copy_operand_bytes(&model->pathname_window_allowed_expansions, next_text);
     copy_operand_bytes(&model->path_window_end_marker, next_text);
     copy_operand_bytes(&model->helper_second_path_prefix, next_text);
     copy_operand_bytes(&model->window_value_options, next_text);
@@ -15229,7 +15244,11 @@ static SHELL_NONNULL(1, 2) fact_truth_t
                             const shell_dep_node_t *node,
                             const shell_command_arguments_t *arguments,
                             size_t first, size_t fields) {
-  bool all_erasures = clause->path_tail_requires_all_erasures_certified;
+  sg_effect_operand_bytes_t allowed =
+      clause->operand_model->pathname_window_allowed_expansions;
+  const setting_test_t spellings = {.kind = SETTING_SET, .bytes = allowed};
+  bool all_erasures =
+      clause->path_tail_requires_all_erasures_certified || allowed.length;
   unsigned minimum_matches =
       fields ? clause->path_tail_minimum_pathname_matches : 0u;
   unsigned cap_kind = fields ? clause->path_tail_pathname_cap_kind : 0u;
@@ -15257,6 +15276,12 @@ static SHELL_NONNULL(1, 2) fact_truth_t
         capped.lower += certified;
       }
       if (certified) {
+        if (allowed.length &&
+            compare_setting_value(
+                (sg_effect_operand_bytes_t){node->cmd.tokens[token],
+                                            node->cmd.token_lens[token]},
+                spellings) != FACT_YES)
+          return FACT_NO;
         saw_erasure = true;
         if (!fields && !all_erasures)
           return FACT_YES;
@@ -15277,9 +15302,18 @@ static SHELL_NONNULL(1, 2) fact_truth_t
           result = proof;
       }
       if (minimum_matches ||
-          cap_kind == SG_EFFECT_PATHNAME_WINDOW_CAP_MATCHES) {
+          cap_kind == SG_EFFECT_PATHNAME_WINDOW_CAP_MATCHES || allowed.length) {
         source_field_count_t local =
             source_window_pathname_count(value, low - field, high - low, false);
+        if (allowed.length && local.upper &&
+            compare_setting_value(
+                (sg_effect_operand_bytes_t){node->cmd.tokens[token],
+                                            node->cmd.token_lens[token]},
+                spellings) != FACT_YES) {
+          if (local.lower)
+            return FACT_NO;
+          result = FACT_UNKNOWN;
+        }
         matched.lower += local.lower;
         matched.upper += local.upper;
       }
@@ -22516,6 +22550,18 @@ static SHELL_NONNULL(1, 2, 5, 6) fact_truth_t
       owner, read, paths, memo);
 }
 
+/* Keep a proved disallowed erasure distinct from an ambiguous empty
+ * argv. Existing empty-window contracts retain their coverage rule. */
+static SHELL_NONNULL(1, 3) fact_truth_t
+    record_empty_pathname_origin(const sg_effect_operand_model_t *model,
+                                 fact_truth_t origin, path_tail_t *tail) {
+  if (origin != FACT_YES &&
+      !(origin == FACT_NO && model->pathname_window_allowed_expansions.length))
+    return FACT_UNKNOWN;
+  tail->disproved_launch_origin |= origin == FACT_NO;
+  return FACT_YES;
+}
+
 /* YES initializes a nonempty tail borrowing argv. NO excludes the owner;
  * UNKNOWN keeps it as a possible owner with an unproved output set. */
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
@@ -22631,16 +22677,16 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
       if (located == FACT_NO && empty_suffix && position &&
           start == cursor.fields) {
         if (!pathname_opening_proved(selector, node, subjects->arguments,
-                                     start) ||
-            pathname_tail_origin(selector, node, subjects->arguments, start, 0,
-                                 cursor.fields) != FACT_YES)
+                                     start))
           return FACT_UNKNOWN;
+        fact_truth_t origin = pathname_tail_origin(
+            selector, node, subjects->arguments, start, 0, cursor.fields);
         *tail = traversal ? (path_tail_t){.declared_root = root,
                                           .directory = directory,
                                           .root_origin = root_origin}
                           : (path_tail_t){.directory = directory};
         tail->disproved_launch_origin = directory_origin == FACT_NO;
-        return FACT_YES;
+        return record_empty_pathname_origin(model, origin, tail);
       }
       return FACT_UNKNOWN;
     }
@@ -22654,8 +22700,6 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
       return FACT_UNKNOWN;
     fact_truth_t origin = pathname_tail_origin(
         selector, node, subjects->arguments, start, fields, cursor.fields);
-    if (!fields && origin != FACT_YES)
-      return FACT_UNKNOWN;
     path_tail_init(tail, &field, available);
     tail->target_origin = origin;
     tail->remaining = fields;
@@ -22668,7 +22712,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
     tail->directory = directory;
     tail->absolute_only =
         !directory.data && !model->helper_file_relative_to_invocation;
-    return FACT_YES;
+    return fields ? FACT_YES
+                  : record_empty_pathname_origin(model, origin, tail);
   }
   size_t index = 0;
   sg_effect_operand_bytes_t root = {0};
@@ -22693,13 +22738,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
         return FACT_UNKNOWN;
       if (located == FACT_NO && empty_suffix && index == cursor.fields) {
         if (!pathname_opening_proved(selector, node, subjects->arguments,
-                                     index) ||
-            pathname_tail_origin(selector, node, subjects->arguments, index, 0,
-                                 cursor.fields) != FACT_YES)
+                                     index))
           return FACT_UNKNOWN;
+        fact_truth_t origin = pathname_tail_origin(
+            selector, node, subjects->arguments, index, 0, cursor.fields);
         *tail =
             (path_tail_t){.declared_root = root, .root_origin = root_origin};
-        return FACT_YES;
+        return record_empty_pathname_origin(model, origin, tail);
       }
       if (located != FACT_YES)
         return FACT_UNKNOWN;
@@ -22714,11 +22759,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
         model, argv, &cursor, &field, model->path_window_marker, &index);
     if (located != FACT_YES) {
       if (located == FACT_NO && empty_suffix && index == cursor.fields &&
-          pathname_opening_proved(selector, node, subjects->arguments, index) &&
-          pathname_tail_origin(selector, node, subjects->arguments, index, 0,
-                               cursor.fields) == FACT_YES) {
+          pathname_opening_proved(selector, node, subjects->arguments, index)) {
+        fact_truth_t origin = pathname_tail_origin(
+            selector, node, subjects->arguments, index, 0, cursor.fields);
         *tail = (path_tail_t){0};
-        return FACT_YES;
+        return record_empty_pathname_origin(model, origin, tail);
       }
       return FACT_UNKNOWN;
     }
@@ -22736,8 +22781,6 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
     return FACT_UNKNOWN;
   fact_truth_t origin = pathname_tail_origin(
       selector, node, subjects->arguments, index, fields, cursor.fields);
-  if (!fields && origin != FACT_YES)
-    return FACT_UNKNOWN;
   path_tail_init(tail, &field, length);
   tail->declared_root = root;
   tail->root_origin = root_origin;
@@ -22745,7 +22788,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
     tail->prefix = model->traversal_target_prefix;
   tail->remaining = fields;
   tail->target_origin = origin;
-  return FACT_YES;
+  return fields ? FACT_YES : record_empty_pathname_origin(model, origin, tail);
 }
 
 static SHELL_NONNULL(1) void background_open_unproved(

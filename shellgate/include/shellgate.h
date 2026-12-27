@@ -1924,6 +1924,13 @@ typedef struct {
    * prove this contract. For helpers this covers the admitted inner
    * window, not the wrapper delimiter. */
   bool path_window_require_literal_markers;
+  /* On a pathname window that excludes glob fallback, optionally list the
+   * allowed exact source spellings (netstrings) for certified pathname
+   * matches or erasures. Literal contributions need not appear. This
+   * checks the source occurrence, not the bytes produced by expansion;
+   * a partial classification does not bless an unlisted pattern. */
+  sg_effect_operand_bytes_t pathname_window_allowed_expansions;
+
   /* Extra exact value-taking options for a marked argument window.
    * Up to eight nonempty netstrings spelling independent options, such
    * as 7:--label,7:--title,. Each exact field consumes the next argv
