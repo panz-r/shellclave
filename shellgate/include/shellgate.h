@@ -1775,7 +1775,8 @@ typedef enum {
   SG_EFFECT_SETTING_ORIGIN_NAMED_PROFILE,
   /* Either a modeled explicit value or a declared named-profile value. */
   SG_EFFECT_SETTING_ORIGIN_EXPLICIT_OR_NAMED,
-  /* On a layered rule, require the admitted environment fallback. */
+  /* Require the admitted environment fallback on a layered rule or
+   * an option-key endpoint with a declared command-local profile. */
   SG_EFFECT_SETTING_ORIGIN_ENVIRONMENT,
   /* The winning environment row must be assigned by this invocation. */
   SG_EFFECT_SETTING_ORIGIN_LOCAL_ENVIRONMENT,
@@ -2510,7 +2511,10 @@ typedef struct {
   /* On direct/helper last-option set and range conditions, require the
    * winning selection to come from this declared origin as well as pass
    * the value comparison. A reset or shadowed selection is not evidence.
-   * Nonzero origins do not admit an environmental fallback. */
+   * On a layered rule the environment origins require a value from the
+   * stated profile, without a modeled default. ENVIRONMENT also applies to
+   * an option-key endpoint with a declared command-local fallback profile.
+   * Other nonzero origins do not admit environment fallback. */
   uint8_t setting_value_origin; /* sg_effect_setting_origin_t. */
   /* With a named-profile accepting origin, optionally require this
    * one-based row if a named profile supplies the winning value. Aliases name

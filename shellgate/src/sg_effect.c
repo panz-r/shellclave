@@ -3870,6 +3870,9 @@ static bool valid_clause(const sg_effect_clause_t *c) {
   if (!option_key_kind(c->kind))
     return valid_clause_layout(c, false);
   if (!c->operand_model || c->operand_model->setting_allowed_prefixes ||
+      (c->setting_value_origin == SG_EFFECT_SETTING_ORIGIN_ENVIRONMENT &&
+       !c->environment_precedence) ||
+      c->setting_value_origin == SG_EFFECT_SETTING_ORIGIN_LOCAL_ENVIRONMENT ||
       (c->pipe_option_key_named_profile && c->environment_precedence) ||
       c->operand_model->lexical_absolute_route_key ||
       (c->environment_precedence
