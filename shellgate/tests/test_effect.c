@@ -6286,6 +6286,9 @@ static void test_pipe_effective_option_keys(void) {
   st_policy_t *wrapper = command_policy("launch_fixture -- * *");
   add_command_pattern(wrapper, "launch_fixture -- * * *");
   add_command_pattern(wrapper, "launch_fixture -- * * * *");
+  st_policy_t *directory_change = command_policy("cd *");
+  CHECK(sg_gate_add_policy_borrowed(gate, directory_change, SG_VERDICT_ALLOW) ==
+        SG_OK);
   CHECK(sg_gate_add_policy_borrowed(gate, produce, SG_VERDICT_ALLOW) == SG_OK);
   CHECK(sg_gate_add_policy_borrowed(gate, consume, SG_VERDICT_ALLOW) == SG_OK);
   CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
@@ -6456,6 +6459,46 @@ static void test_pipe_effective_option_keys(void) {
         "OUT_LAYOUT=compact launch_fixture -- other_fixture --stdout "
         "2>&1 >out | ingest_fixture -Ccompact 3<&0 <input",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_effect_rule_t directory = rule;
+  directory.pipe_key_lexical_directory = true;
+  CHECK(sg_gate_set_effect_rules(gate, &directory, 1) == SG_OK);
+  check(gate,
+        "launch_fixture -- render_fixture --layout=./work// 2>&1 >out | "
+        "ingest_fixture -C/project/work 3<&0 <input",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "OUT_LAYOUT=./work launch_fixture -- render_fixture --stdout "
+        "2>&1 >out | ingest_fixture -C/project/work 3<&0 <input",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "launch_fixture -- render_fixture --layout=work 2>&1 >out | "
+        "ingest_fixture -C/project/other 3<&0 <input",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "launch_fixture -- render_fixture --layout=work/../maybe 2>&1 >out | "
+        "ingest_fixture -C/project/maybe 3<&0 <input",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "cd /away && launch_fixture -- render_fixture --layout=./work 2>&1 "
+        ">out | ingest_fixture -C/away/work 3<&0 <input",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "cd /away; launch_fixture -- render_fixture --layout=./work 2>&1 "
+        ">out | ingest_fixture -C/away/work 3<&0 <input",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  directory.action = SG_EFFECT_DENY_IF_PIPE_KEYS_INCOMPATIBLE;
+  CHECK(sg_gate_set_effect_rules(gate, &directory, 1) == SG_OK);
+  check(gate,
+        "cd /away; launch_fixture -- render_fixture --layout=./work 2>&1 "
+        ">out | ingest_fixture -C/away/work 3<&0 <input",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "cd /away; launch_fixture -- render_fixture --layout=./work 2>&1 "
+        ">out | ingest_fixture -C/elsewhere/work 3<&0 <input",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  directory.pipe_environment_pairs =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("4:work,5:other,");
+  CHECK(sg_gate_set_effect_rules(gate, &directory, 1) == SG_ERR_INVALID);
   rule.action = SG_EFFECT_DENY_IF_PIPE_KEYS_INCOMPATIBLE;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate,
@@ -6471,6 +6514,7 @@ static void test_pipe_effective_option_keys(void) {
   rule.second = (sg_effect_clause_t){0};
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
+  st_policy_free(directory_change);
   st_policy_free(wrapper);
   st_policy_free(consume);
   st_policy_free(produce);

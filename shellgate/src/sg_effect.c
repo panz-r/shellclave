@@ -4310,6 +4310,10 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       (r->invalidator && r->invalidator->kind == SG_EFFECT_COMMAND_FILE_TAIL &&
        r->invalidator->path))
     return false;
+  if (r->pipe_key_lexical_directory &&
+      (!pipe_key_action(r->action) || r->pipe_environment_classes.length ||
+       r->pipe_environment_pairs.length))
+    return false;
   sg_effect_operand_bytes_t classes = r->pipe_environment_classes;
   if (classes.length) {
     pipe_env_value_t members[PIPE_ENV_VALUE_LIMIT];
@@ -23877,6 +23881,45 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) setting_evidence_t
              : framed_setting_evidence(clause, argv, &cursor, origin, key);
 }
 
+/* Launch directory lanes describe requests, not runtime aliases. Compare
+ * the conservative product across independent endpoints; equally sized
+ * covers are not evidence that the two commands observed the same lane. */
+static SHELL_NONNULL(1, 2, 3) fact_truth_t
+    pipe_lexical_directories(const shell_dep_graph_t *graph,
+                             const uint32_t *owner,
+                             const sg_effect_operand_bytes_t *values) {
+  effect_file_key_t key[2][2];
+  unsigned count[2];
+  for (unsigned j = 0; j < 2; ++j) {
+    const shell_dep_cmd_t *cmd = &graph->nodes[owner[j]].cmd;
+    sg_effect_operand_bytes_t value = values[j];
+    if (!value.length)
+      return FACT_UNKNOWN;
+    bool relative = value.data[0] != '/';
+    uint16_t alternate = relative ? cmd->cwd_alternate : 0u;
+    if (relative && !alternate && (!cmd->cwd_known || !cmd->cwd_absolute))
+      return FACT_UNKNOWN;
+    count[j] = alternate ? 2u : 1u;
+    if (!lexical_operand_key_at(graph, value, relative ? cmd->cwd_offset : 0u,
+                                &key[j][0]) ||
+        (alternate &&
+         !lexical_operand_key_at(graph, value, alternate - 1u, &key[j][1])))
+      return FACT_UNKNOWN;
+  }
+  unsigned grades = 0;
+  for (unsigned i = 0; i < count[0]; ++i)
+    for (unsigned j = 0; j < count[1]; ++j) {
+      effect_file_key_t *left = &key[0][i], *right = &key[1][j];
+      fact_truth_t same =
+          left->length == right->length &&
+                  !memcmp(left->bytes, right->bytes, left->length)
+              ? FACT_YES
+              : FACT_NO;
+      grades |= 1u << same;
+    }
+  return resolve_route_grades(grades);
+}
+
 static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
     pipe_key_compatibility(const sg_effect_rule_t *rule, const uint32_t *owner,
                            env_prefix_index_t *index,
@@ -23915,7 +23958,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
       return FACT_UNKNOWN;
     values[role] = (sg_effect_operand_bytes_t){storage[role].data, length};
   }
-  return pipe_values_compatible(values[0], values[1], index);
+  return rule->pipe_key_lexical_directory
+             ? pipe_lexical_directories(subjects->graph, owner, values)
+             : pipe_values_compatible(values[0], values[1], index);
 }
 
 /* Exact projection still requires one identity. For a finite may-reset

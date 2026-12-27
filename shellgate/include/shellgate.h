@@ -3499,6 +3499,13 @@ typedef struct {
    * Values are the selected literal prefixes, not runtime collation semantics.
    */
   sg_effect_operand_bytes_t pipe_environment_pairs;
+  /* On pipe-key compatibility, compare directory requests after lexical
+   * normalization rather than opaque bytes or a relation table. Relative
+   * requests use that endpoint's represented launch CWD; on a helper
+   * selector the author adopts the wrapper's launch directory. Every
+   * covered pairing must agree. Parent components, empty keys or an
+   * unknown relative base supply no proof. No file identity is asserted. */
+  bool pipe_key_lexical_directory;
 
   /* For a background independence action, restrict only on proved
    * same-path evidence from two distinct owners. Unresolved roles and
