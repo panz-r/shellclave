@@ -6565,6 +6565,63 @@ static void test_pipe_effective_option_keys(void) {
   rule.action = SG_EFFECT_REQUIRE;
   rule.second = (sg_effect_clause_t){0};
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  producer.setting_named_profile_values =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT(
+          "8:--config,7:managed,7:compact,8:--config,4:team,7:compact,");
+  consumer.setting_opaque_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("8:--config,");
+  consumer.setting_named_profile_values =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT(
+          "8:--config,7:managed,7:compact,8:--config,4:team,7:compact,");
+  sg_effect_rule_t profiles = {
+      .id = rule.id + 100,
+      .action = SG_EFFECT_REQUIRE_PIPE_KEY_COMPATIBILITY,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_OPTION_KEY,
+                .owner_policy = produce,
+                .operand_model = &producer,
+                .pipe_option_key_named_profile = true},
+      .second = {.kind = SG_EFFECT_COMMAND_OPTION_KEY,
+                 .owner_policy = consume,
+                 .operand_model = &consumer,
+                 .pipe_option_key_named_profile = true}};
+  CHECK(sg_gate_set_effect_rules(gate, &profiles, 1) == SG_OK);
+  check(gate,
+        "render_fixture --config managed | ingest_fixture --config=managed",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "render_fixture --config=managed | ingest_fixture --config=team",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, profiles.id);
+  check(gate,
+        "render_fixture --layout=managed | ingest_fixture --config=managed",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, profiles.id);
+  sg_effect_rule_t labels[] = {profiles, profiles};
+  labels[0].outcome = SG_VERDICT_DENY_ESCALATE;
+  labels[0].first.pipe_option_key_named_profile = false;
+  labels[0].second.pipe_option_key_named_profile = false;
+  labels[1].id++;
+  CHECK(sg_gate_set_effect_rules(gate, labels, 2) == SG_OK);
+  check(gate, "render_fixture --config=managed | ingest_fixture --config=team",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, labels[1].id);
+  sg_effect_operand_model_t helper_profiles = helper;
+  helper_profiles.setting_opaque_value_options =
+      producer.setting_opaque_value_options;
+  helper_profiles.setting_named_profile_values =
+      producer.setting_named_profile_values;
+  profiles.first.kind = SG_EFFECT_COMMAND_HELPER_OPTION_KEY;
+  profiles.first.owner_policy = wrapper;
+  profiles.first.peer_policy = produce;
+  profiles.first.operand_model = &helper_profiles;
+  CHECK(sg_gate_set_effect_rules(gate, &profiles, 1) == SG_OK);
+  check(gate,
+        "launch_fixture -- render_fixture --config=team | ingest_fixture "
+        "--config=team",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "launch_fixture -- render_fixture --config=managed | ingest_fixture "
+        "--config=team",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, profiles.id);
+  profiles.pipe_key_lexical_directory = true;
+  CHECK(sg_gate_set_effect_rules(gate, &profiles, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(directory_change);
   st_policy_free(wrapper);

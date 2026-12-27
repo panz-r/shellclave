@@ -2573,6 +2573,13 @@ typedef struct {
    * selected key field itself to be a source-literal argv occurrence.
    * Expanded equal bytes do not establish this contract. */
   bool pipe_key_require_source_literal;
+  /* On an option key endpoint, compare the nonempty name of the winning
+   * declared configuration profile instead of its projected setting value.
+   * An explicit option, opaque profile, anonymous flag or empty selector
+   * supplies no name. Cannot use fallback or lexical-directory comparison.
+   * Matching policy labels say nothing about actual configuration files. */
+  bool pipe_option_key_named_profile;
+
   /* On modeled COMMAND_*_SOFT_LIMIT kinds select the inherited hard cap
    * instead. Same resource and interval units, but a soft limit within
    * the requested interval does not establish a matching hard cap.

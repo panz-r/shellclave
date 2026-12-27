@@ -3234,6 +3234,10 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
   if (c->helper_binding_open_origin &&
       !helper_wrapper_file_operand_kind(c->kind))
     return false;
+  if (c->pipe_option_key_named_profile &&
+      (!option_key || !c->operand_model ||
+       !c->operand_model->setting_named_profile_values.length))
+    return false;
   if (c->pipe_key_require_source_literal && !command_byte_key_kind(c->kind))
     return false;
   if ((c->executable_request_wrappers || c->executable_standard_path_request) &&
@@ -3842,6 +3846,7 @@ static bool valid_clause(const sg_effect_clause_t *c) {
   if (!option_key_kind(c->kind))
     return valid_clause_layout(c, false);
   if (!c->operand_model || c->operand_model->setting_allowed_prefixes ||
+      (c->pipe_option_key_named_profile && c->environment_precedence) ||
       c->operand_model->lexical_absolute_route_key ||
       (c->environment_precedence
            ? !valid_env_profile(c->environment_precedence,
@@ -4738,7 +4743,9 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
     return false;
   if (r->pipe_key_lexical_directory &&
       (!pipe_key_action(r->action) || r->pipe_environment_classes.length ||
-       r->pipe_environment_pairs.length))
+       r->pipe_environment_pairs.length ||
+       r->first.pipe_option_key_named_profile ||
+       r->second.pipe_option_key_named_profile))
     return false;
   sg_effect_operand_bytes_t classes = r->pipe_environment_classes;
   if (classes.length) {
@@ -6289,6 +6296,7 @@ static SHELL_NONNULL(1,
              b->helper_setting_require_literal_boundary &&
          a->setting_value_origin == b->setting_value_origin &&
          a->setting_required_named_row == b->setting_required_named_row &&
+         a->pipe_option_key_named_profile == b->pipe_option_key_named_profile &&
          a->pipe_key_require_source_literal ==
              b->pipe_key_require_source_literal &&
          a->pipe_producer_descriptor == b->pipe_producer_descriptor &&
@@ -12257,10 +12265,12 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
         return SETTING_UNPROVED;
       sg_effect_operand_bytes_t value = {(const char *)selection.value,
                                          selection.length};
-      if (selection.opaque_wins ||
+      bool using_profile =
+          selection.opaque_wins ||
           (selection.opaque &&
            (clause->operand_model->setting_opaque_over_explicit ||
-            (!selection.value && selection.last == SETTING_ABSENT)))) {
+            (!selection.value && selection.last == SETTING_ABSENT)));
+      if (using_profile) {
         if (!selection.opaque_value.data)
           return SETTING_UNPROVED;
         if (clause->setting_value_origin == SG_EFFECT_SETTING_ORIGIN_EXPLICIT ||
@@ -12274,6 +12284,19 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
                       SG_EFFECT_SETTING_ORIGIN_NAMED_PROFILE ||
                   (!value.data && selection.last == SETTING_ABSENT))) {
         return SETTING_MISMATCH;
+      }
+      if (key && clause->pipe_option_key_named_profile) {
+        if (!using_profile || !selection.named_row)
+          return SETTING_UNPROVED;
+        const sg_installed_profile_t *row =
+            &installed->profiles[selection.named_row - 1u];
+        if (!row->profile_length)
+          return SETTING_UNPROVED;
+        *key = (sg_effect_operand_bytes_t){
+            installed->spec.setting_named_profile_values.data +
+                row->profile_offset,
+            row->profile_length};
+        return SETTING_MATCH;
       }
       if (!value.data)
         return selection.last;
