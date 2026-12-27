@@ -23283,7 +23283,43 @@ static void test_admitted_helper_tail_verifies_original_open_keys(void) {
       "-- verify_fixture item other && { : >/project/jobs/sub/item; "
       "inspect_fixture </project/jobs/sub/item; }",
       &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  st_policy_t *updater = command_policy("update_fixture * *");
+  sg_effect_clause_t invalidator = rule.second;
+  invalidator.peer_policy = updater;
+  rule.invalidator = &invalidator;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "relay_fixture --directory /project/jobs/sub "
+                    "-- verify_fixture item other && { "
+                    "relay_fixture --directory /project/jobs/sub "
+                    "-- update_fixture spare elsewhere || :; "
+                    "inspect_fixture </project/jobs/sub/item; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "relay_fixture --directory /project/jobs/sub "
+      "-- verify_fixture item other && { cd /project/jobs/sub; "
+      "relay_fixture --directory . -- update_fixture item elsewhere || :; "
+      "inspect_fixture </project/jobs/sub/item; }",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate,
+      "relay_fixture --directory /project/jobs/sub "
+      "-- verify_fixture item other && { "
+      "relay_fixture --directory /different -- update_fixture item elsewhere; "
+      "inspect_fixture </project/jobs/sub/item; }",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "relay_fixture --directory /project/jobs/sub "
+                    "-- verify_fixture item other && { "
+                    "relay_fixture --directory /project/jobs/sub "
+                    "-- update_fixture item spare || :; "
+                    "inspect_fixture </project/jobs/sub/item; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
+  st_policy_free(updater);
   st_policy_free(verifier);
   st_policy_free(inspector);
   st_policy_free(owner);

@@ -3726,14 +3726,27 @@ static SHELL_NONNULL(1) bool helper_open_cleanup_tail(
          helper_file_tail_kind(rule->second.kind);
 }
 
-static SHELL_NONNULL(1) bool helper_open_verify_tail(
+static SHELL_NONNULL(1) bool original_open_verification_scope(
     const sg_effect_rule_t *rule) {
   return setup_path_selector_kind(rule->first.kind) &&
-         helper_file_tail_kind(rule->second.kind) &&
          (prior_return_action(rule->action) ||
           (rule->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED &&
            (rule->first.kind == SG_EFFECT_INPUT_OPEN ||
             rule->first.path_open_modes == OPEN_BUDGET_READ)));
+}
+
+static SHELL_NONNULL(1) bool helper_open_verify_tail(
+    const sg_effect_rule_t *rule) {
+  return original_open_verification_scope(rule) &&
+         helper_file_tail_kind(rule->second.kind);
+}
+
+static SHELL_NONNULL(1) bool helper_open_invalidate_tail(
+    const sg_effect_rule_t *rule) {
+  return rule->invalidator && helper_file_tail_kind(rule->invalidator->kind) &&
+         original_open_verification_scope(rule) &&
+         (open_verifier_role(&rule->second) ||
+          helper_file_tail_kind(rule->second.kind));
 }
 
 static bool temporal_path_tail_kind(sg_effect_kind_t kind) {
@@ -3762,13 +3775,15 @@ static bool valid_rule(const sg_effect_rule_t *r) {
        helper_launch_umask_scope_rule(r) || helper_open_scope_rule(r));
   bool helper_cleanup_tail = helper_open_cleanup_tail(r);
   bool helper_verifier_tail = helper_open_verify_tail(r);
+  bool helper_invalidator_tail = helper_open_invalidate_tail(r);
   directory_reader |=
       helper_directory_scope || helper_cleanup_tail || helper_verifier_tail;
   if ((r->first.helper_directory_argument && !directory_writer &&
        ((r->action != SG_EFFECT_REQUIRE && r->action != SG_EFFECT_DENY_IF) ||
         r->second.kind != SG_EFFECT_NONE)) ||
       (r->second.helper_directory_argument && !directory_reader) ||
-      (r->invalidator && r->invalidator->helper_directory_argument))
+      (r->invalidator && r->invalidator->helper_directory_argument &&
+       !helper_invalidator_tail))
     return false;
 
   if (((r->first.path_tail_common_root || r->first.path_tail_allow_empty) &&
@@ -3795,7 +3810,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
         r->action != SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_WRITES)))
     return false;
   if (r->invalidator && helper_file_root_union(r->invalidator->kind) &&
-      r->invalidator->scope_path_at_command_cwd)
+      r->invalidator->scope_path_at_command_cwd && !helper_invalidator_tail)
     return false;
 
   bool lexical_key = lexical_absolute_route_key(&r->first);
@@ -3851,7 +3866,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
        !((r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS ||
           r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_WRITES) &&
          background_helper_tail_role(&r->second))) ||
-      (r->invalidator &&
+      (r->invalidator && !helper_invalidator_tail &&
        lexical_tree_union_mode(scope_path_match(r->invalidator))))
     return false;
   if (launch_tree_union_kind(r->first.kind) && r->first.launch_root_union &&
@@ -4054,8 +4069,10 @@ static bool valid_rule(const sg_effect_rule_t *r) {
            batch_invocation_verification(r) ||
            directional_helper_binding_role(&r->first, true)))) &&
         directional_helper_binding_role(c, false);
-    if ((!file && !key && !output && !tail && !helper_reset) ||
-        (!output && (c->path || c->path_length)) || !valid_clause(c))
+    if ((!file && !key && !output && !tail && !helper_reset &&
+         !helper_invalidator_tail) ||
+        (!output && !helper_invalidator_tail && (c->path || c->path_length)) ||
+        !valid_clause(c))
       return false;
   }
   switch (r->outcome) {
@@ -4341,8 +4358,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
              valid_clause(&r->second)));
   }
   if (helper_verifier_tail)
-    return r->join == SG_EFFECT_JOIN_FILE && !r->invalidator &&
-           valid_clause(&r->second);
+    return r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second);
   if (setup_path_selector_kind(r->first.kind) &&
       r->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT) {
     if (route_binding_kind(r->second.kind) ||
@@ -22332,9 +22348,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
       invalidator && (route_binding_kind(invalidator->kind) ||
                       helper_wrapper_file_operand_kind(invalidator->kind) ||
                       invalidator->kind == SG_EFFECT_COMMAND_FILE_OPERAND);
-  bool multi =
-      binding_reset ||
-      (invalidator && invalidator->kind == SG_EFFECT_COMMAND_FILE_TAIL);
+  bool multi = binding_reset ||
+               (invalidator && temporal_path_tail_kind(invalidator->kind));
   if (invalidator) {
     error =
         binding_reset ? project_open_lexical_resets(graph, flow, commands,
@@ -22495,7 +22510,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11) sg_error_t
       charge += SHELL_DEP_MAX_NODES;
     if (invalidator) {
       charge += commands->invocation_count;
-      if (invalidator->kind == SG_EFFECT_COMMAND_FILE_TAIL)
+      if (temporal_path_tail_kind(invalidator->kind))
         charge += SHELL_DEP_MAX_NODES;
     }
     if (fresh)
