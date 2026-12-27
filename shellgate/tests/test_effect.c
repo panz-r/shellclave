@@ -31761,6 +31761,33 @@ static void test_background_workspace_local_root(void) {
       "WRITE_ROOT=./tenant assemble_fixture tenant/item other & "
       "relay_fixture --directory /project/tenant -- inspect_fixture item &",
       &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_effect_rule_t variants[] = {rule, rule, rule};
+  variants[0].id = rule.id - 2u;
+  variants[0].second.environment_name = "OUTSIDE_A";
+  variants[0].second.environment_name_length = sizeof "OUTSIDE_A" - 1u;
+  variants[1].id = rule.id - 1u;
+  variants[1].second.environment_name = "OUTSIDE_B";
+  variants[1].second.environment_name_length = sizeof "OUTSIDE_B" - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, variants, 3) == SG_OK);
+  sg_test_set_background_parent_pair_budget(0);
+  check_with_limits(
+      gate,
+      "export OUTSIDE_A=/elsewhere OUTSIDE_B=/outside "
+      "WRITE_ROOT=/project/tenant READ_ROOT=/project/tenant || exit 1; "
+      "assemble_fixture tenant/item other & "
+      "relay_fixture --directory /project/tenant -- inspect_fixture item &",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  CHECK(sg_test_background_parent_censuses() == 2);
+  sg_test_set_background_parent_pair_budget(0);
+  check_with_limits(
+      gate,
+      "export OUTSIDE_A=/elsewhere OUTSIDE_B=/outside "
+      "WRITE_ROOT=/project/tenant READ_ROOT=/project/tenant || exit 1; "
+      "assemble_fixture tenant/item other & "
+      "relay_fixture --directory /project/tenant -- inspect_fixture separate &",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  /* No early verdict: each evaluation shares one census for all three. */
+  CHECK(sg_test_background_parent_censuses() == 2);
   rule.second.workspace_root_precedence = true;
   rule.second.environment_precedence = "PRIMARY:SECONDARY:THIRD:READ_ROOT";
   rule.second.environment_precedence_length =

@@ -20116,8 +20116,11 @@ typedef struct {
   shell_flow_graph_t graph;
   shell_flow_reverse_t reverse;
   shell_flow_point_set_t reached, owner_forward, owner_reverse;
+  flow_schedule_cache_t schedule;
+  shell_flow_command_index_t commands;
+  bool commands_ready;
   uint16_t launch_point[SHELL_DEP_MAX_NODES];
-  uint16_t launch_component[SHELL_DEP_MAX_NODES];
+  uint16_t launch_dag_rank[SHELL_DEP_MAX_NODES];
   uint8_t anchor_owner, cold_walks;
   const st_policy_t *writer, *reader, *completion_policy;
   shell_flow_edge_cuts_t completion_cuts;
@@ -20134,14 +20137,20 @@ typedef struct {
 static _Thread_local uint32_t test_background_parent_pair_budget;
 static _Thread_local unsigned test_background_parent_order_builds;
 static _Thread_local unsigned test_background_parent_hot_keys;
+static _Thread_local unsigned test_background_parent_censuses;
 
 void sg_test_set_background_parent_pair_budget(unsigned budget) {
   test_background_parent_pair_budget = budget;
   test_background_parent_order_builds = test_background_parent_hot_keys = 0;
+  test_background_parent_censuses = 0;
 }
 
 unsigned sg_test_background_parent_order_builds(void) {
   return test_background_parent_order_builds;
+}
+
+unsigned sg_test_background_parent_censuses(void) {
+  return test_background_parent_censuses;
 }
 
 unsigned sg_test_background_parent_hot_keys(void) {
@@ -20160,18 +20169,21 @@ static uint32_t background_parent_search_limit(void) {
   return SG_EFFECT_MAX_VISITS;
 }
 
-/* Use the shared sink-first SCC order, but retain only the IDs queried by
- * this consumer. The parent graph and entry reachability remain the sole
- * topology and reachability authority. Build this only after repeated
- * closure misses; two-command scripts need neither it nor its scratch. */
+/* Share the uncut parent schedule with inherited environment projection.
+ * A cyclic schedule already maps points to sink-first components. On
+ * DAGs derive only the inverse ranks queried by async pair comparisons.
+ * Neither order alone proves reachability across a completion cut. */
 static SHELL_NONNULL(1) void background_parent_order(
     background_parent_cache_t *cache) {
-  shell_flow_components_t index;
-  shell_flow_components_build(&cache->graph, &cache->reached, &index);
-  for (uint16_t at = 0; at < cache->graph.point_count; ++at) {
-    const shell_flow_point_t *point = &cache->graph.points[at];
-    if (point->kind == SHELL_FLOW_ASYNC_LAUNCH)
-      cache->launch_component[point->owner] = index.component[at];
+  ensure_flow_schedule(&cache->graph, &cache->reached, &cache->schedule);
+  const shell_flow_schedule_t *schedule = &cache->schedule.value;
+  if (schedule->acyclic) {
+    for (uint16_t pos = 0; pos < schedule->order.count; ++pos) {
+      uint16_t at = schedule->order.points[pos];
+      const shell_flow_point_t *point = &cache->graph.points[at];
+      if (point->kind == SHELL_FLOW_ASYNC_LAUNCH)
+        cache->launch_dag_rank[point->owner] = schedule->order.count - pos;
+    }
   }
   cache->ordered = true;
 #ifdef SHELLGATE_TEST_ALLOCATOR
@@ -20241,7 +20253,8 @@ static SHELL_NONNULL(1, 4) fact_truth_t
   unsigned points = cache->graph.point_count;
   uint32_t limit = background_parent_search_limit();
   if (!cache->ordered &&
-      cache->cold_walks == BACKGROUND_PARENT_ORDER_PROMOTION &&
+      (cache->schedule.ready ||
+       cache->cold_walks == BACKGROUND_PARENT_ORDER_PROMOTION) &&
       *visits < limit && 4u * points <= limit - *visits) {
     *visits += points;
     background_parent_order(cache);
@@ -20251,7 +20264,15 @@ static SHELL_NONNULL(1, 4) fact_truth_t
     cache->owner_forward_ready = cache->owner_reverse_ready = false;
   }
   if (cache->ordered) {
-    uint16_t c = cache->launch_component[a], other = cache->launch_component[b];
+    const shell_flow_schedule_t *schedule = &cache->schedule.value;
+    uint16_t c, other;
+    if (schedule->acyclic) {
+      c = cache->launch_dag_rank[a];
+      other = cache->launch_dag_rank[b];
+    } else {
+      c = schedule->components.component[first];
+      other = schedule->components.component[second];
+    }
     if (c != other)
       return background_parent_direction(cache, first, second, c > other,
                                          visits, limit);
@@ -21823,6 +21844,10 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t background_check_launch_pair(
     cache->completion_policy = NULL;
     cache->has_completion_cuts = false;
     cache->cold_walks = 0;
+    cache->schedule.ready = false;
+    cache->schedule.singleton_count = cache->schedule.singleton_cyclic =
+        cache->schedule.cold_route_misses = 0;
+    cache->commands_ready = false;
     cache->ordered = cache->reverse_indexed = false;
     cache->owner_forward_ready = cache->owner_reverse_ready = false;
     cache->all_excluded =
@@ -22143,22 +22168,26 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
   background_access_cohorts_t cohorts = {0};
   paths.visits = visits;
   paths.environment = environment;
-  shell_flow_command_index_t parent_commands;
-  flow_schedule_cache_t parent_schedule = {0};
   env_flow_context_t parent_environment = {.graph = graph};
   bool workspace = workspace_path_set_kind(selector->kind) ||
                    (reader && workspace_path_set_kind(reader->kind));
   if (workspace) {
     if (parent) {
-      if (parent->graph.point_count > SG_EFFECT_MAX_VISITS - *visits)
-        return SG_ERR_TRUNC;
-      *visits += parent->graph.point_count;
-      shell_flow_command_index_build(&parent->graph, &parent->reached,
-                                     &parent_commands);
+      if (!parent->commands_ready) {
+        if (parent->graph.point_count > SG_EFFECT_MAX_VISITS - *visits)
+          return SG_ERR_TRUNC;
+        *visits += parent->graph.point_count;
+        shell_flow_command_index_build(&parent->graph, &parent->reached,
+                                       &parent->commands);
+        parent->commands_ready = true;
+#ifdef SHELLGATE_TEST_ALLOCATOR
+        ++test_background_parent_censuses;
+#endif
+      }
       parent_environment.flow = &parent->graph;
-      parent_environment.reachable = &parent_commands;
+      parent_environment.reachable = &parent->commands;
       parent_environment.reached = &parent->reached;
-      parent_environment.schedule = &parent_schedule;
+      parent_environment.schedule = &parent->schedule;
     }
     bind_env_flow(environment, parent_environment.flow);
   }
