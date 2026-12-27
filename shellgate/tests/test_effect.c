@@ -34075,7 +34075,70 @@ static void test_background_roles_with_surviving_file_bindings(void) {
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   rule.second.auxiliary_open_modes = 1u << SHELL_DEP_PATH_OPEN_TRUNCATE;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  st_policy_t *wrapper = command_policy("relay_fixture -- * * *");
+  st_policy_t *writer_helper = command_policy("append_fixture * *");
+  st_policy_t *reader_helper = command_policy("inspect_fixture * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t wrapper_model = {
+      .shape_policy = wrapper,
+      .command = OPERAND_TEXT("relay_fixture"),
+      .argument = 1u,
+      .helper_window_marker = OPERAND_TEXT("--"),
+  };
+  rule.first = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_IS_FILE,
+      .owner_policy = wrapper,
+      .peer_policy = writer_helper,
+      .operand_model = &wrapper_model,
+      .helper_binding_descriptor_argument = 1u,
+      .helper_path_argument = 2u,
+      .helper_binding_open_modes = 1u << SHELL_DEP_PATH_OPEN_APPEND,
+  };
+  rule.second = rule.first;
+  rule.second.peer_policy = reader_helper;
+  rule.second.helper_binding_open_modes = 1u << SHELL_DEP_PATH_OPEN_READ;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "relay_fixture -- append_fixture 4 /project/work/a "
+                    "5>>work/a 4>&5 & relay_fixture -- inspect_fixture 8 "
+                    "/project/work/a 8<work/a &",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "relay_fixture -- append_fixture 4 /project/work/a "
+                    "4>>work/a & relay_fixture -- inspect_fixture 8 "
+                    "/project/work/b 7<work/a 8<work/b &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "relay_fixture -- append_fixture 4 /project/work/a "
+                    "4>>work/a & relay_fixture -- inspect_fixture 8 "
+                    "/project/work/a 8<work/a 8>&- &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.second.helper_binding_open_origin = SG_EFFECT_AUX_OPEN_ELSEWHERE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "relay_fixture -- append_fixture 4 /project/work/a "
+                    "4>>work/a & relay_fixture -- inspect_fixture 8 "
+                    "/project/work/a 8<work/a &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "exec 8<work/a || exit 1; relay_fixture -- append_fixture 4 "
+      "/project/work/a 4>>work/a & relay_fixture -- "
+      "inspect_fixture 8 /project/work/a &",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.second.helper_binding_open_origin = SG_EFFECT_AUX_OPEN_AT_COMMAND;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "relay_fixture -- append_fixture 4 /project/work/a "
+                    "4>>work/a & relay_fixture -- inspect_fixture 8 "
+                    "/project/work/a 7<work/a 8<&7 &",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.second.helper_binding_open_modes = 1u << SHELL_DEP_PATH_OPEN_APPEND;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
+  st_policy_free(wrapper);
+  st_policy_free(writer_helper);
+  st_policy_free(reader_helper);
   st_policy_free(commands);
   st_policy_free(writer);
   st_policy_free(reader);

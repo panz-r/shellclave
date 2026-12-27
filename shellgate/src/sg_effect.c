@@ -4340,12 +4340,18 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
       r->second.kind == SG_EFFECT_NONE;
   bool prior_helper = prior_helper_file_rule(r);
+  bool background_helper_writer =
+      r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS ||
+      r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_READS;
+  bool background_helper_reader =
+      r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS ||
+      r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_WRITES;
   if (((r->first.helper_binding_descriptor_argument ||
         helper_binding_open_origin(&r->first)) &&
-       !unary_effect_rule(r) && !prior_helper) ||
+       !unary_effect_rule(r) && !prior_helper && !background_helper_writer) ||
       ((r->second.helper_binding_descriptor_argument ||
         helper_binding_open_origin(&r->second)) &&
-       !prior_helper) ||
+       !prior_helper && !background_helper_reader) ||
       (r->invalidator &&
        (r->invalidator->helper_binding_descriptor_argument ||
         helper_binding_open_origin(r->invalidator)) &&
@@ -22522,15 +22528,15 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 9, 10) fact_truth_t
   sg_effect_clause_t bound;
   if (helper_wrapper_file_operand_kind(selector->kind)) {
     operand_storage_t operands;
-    fact_truth_t subject =
-        selected_wrapper_subject(node, selector, &operands, subjects, error);
+    unsigned fd = 0;
+    fact_truth_t subject = selected_wrapper_subject_with_fd(
+        node, selector, &operands, subjects, error, &fd);
     *unresolved = subject == FACT_UNKNOWN;
     if (subject != FACT_YES || *error != SG_OK)
       return subject;
     /* The helper request selects the binding. Join the original captured
      * lexical identity, not a second file inferred from the helper argv. */
-    bound = helper_retained_route_clause(selector,
-                                         selector->helper_binding_descriptor);
+    bound = helper_retained_route_clause(selector, fd);
     selector = &bound;
   }
   uint16_t choices = read && launch_input_binding_kind(selector->kind)

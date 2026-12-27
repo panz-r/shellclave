@@ -2411,7 +2411,9 @@ typedef struct {
    * field in the admitted helper argv as one decimal fd 3–9. Set
    * helper_binding_descriptor to zero. Unary checks, keyed prior-return
    * roles and supported completion selectors use the wrapper's retained
-   * capability, not a presumed read, remapping or child behavior. */
+   * capability, not a presumed read, remapping or child behavior. Numbered
+   * read or write roles can also join distinct background owners when the
+   * policy declares compatible original open modes. */
   uint8_t helper_binding_descriptor_argument;
   /* HELPER_WRAPPER_AUX_IS_FILE may also require the selected
    * retained pathname open to belong to the wrapper itself. An alias
