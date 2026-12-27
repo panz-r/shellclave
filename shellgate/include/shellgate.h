@@ -1775,6 +1775,8 @@ typedef enum {
   SG_EFFECT_SETTING_ORIGIN_NAMED_PROFILE,
   /* Either a modeled explicit value or a declared named-profile value. */
   SG_EFFECT_SETTING_ORIGIN_EXPLICIT_OR_NAMED,
+  /* On a layered rule, require the admitted environment fallback. */
+  SG_EFFECT_SETTING_ORIGIN_ENVIRONMENT,
 } sg_effect_setting_origin_t;
 
 typedef enum {

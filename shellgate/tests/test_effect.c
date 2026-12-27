@@ -43374,6 +43374,34 @@ static void test_declared_named_setting_profiles(void) {
                  .environment_precedence_length = sizeof "PROFILE" - 1u},
   };
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  sg_effect_rule_t environment_only = rule;
+  environment_only.id += 101;
+  environment_only.first.setting_value_origin =
+      SG_EFFECT_SETTING_ORIGIN_ENVIRONMENT;
+  CHECK(sg_gate_set_effect_rules(gate, &environment_only, 1) == SG_OK);
+  st_policy_t *unset_profile = command_policy("unset -v PROFILE");
+  CHECK(sg_gate_add_policy_borrowed(gate, unset_profile, SG_VERDICT_ALLOW) ==
+        SG_OK);
+  shell_dep_limits_t origins_limits = SHELL_DEP_LIMITS_DEFAULT;
+  origins_limits.capture_launch_env = true;
+  check_with_limits(gate, "unset -v PROFILE && transport --", &origins_limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, environment_only.id);
+
+  check(gate, "PROFILE=strict transport --", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "PROFILE=old transport --", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        environment_only.id);
+  check(gate, "PROFILE=strict transport --profile=strict", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, environment_only.id);
+  check(gate, "PROFILE=strict transport --config=managed", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, environment_only.id);
+  check(gate, "PROFILE=strict transport --config=unknown", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, environment_only.id);
+  check(gate, "PROFILE=strict transport --profile=strict --clear-explicit",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  environment_only.action = SG_EFFECT_REQUIRE;
+  environment_only.second = (sg_effect_clause_t){0};
+  CHECK(sg_gate_set_effect_rules(gate, &environment_only, 1) == SG_ERR_INVALID);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   profiles[0] = '0'; /* The installed plan owns its independent map. */
   check(gate, "transport --config=managed", SG_EFFECT_NO_MATCH, 0, 0);
   profiles[0] = '8';
@@ -43909,6 +43937,7 @@ static void test_declared_named_setting_profiles(void) {
   free(profile_buffer);
   sg_gate_free(gate);
   st_policy_free(wrapper);
+  st_policy_free(unset_profile);
   st_policy_free(owner);
 }
 

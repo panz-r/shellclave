@@ -2676,7 +2676,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
       c->setting_value_origin == SG_EFFECT_SETTING_ORIGIN_NAMED_PROFILE ||
       c->setting_value_origin == SG_EFFECT_SETTING_ORIGIN_EXPLICIT_OR_NAMED;
   if (c->setting_value_origin &&
-      (c->setting_value_origin > SG_EFFECT_SETTING_ORIGIN_EXPLICIT_OR_NAMED ||
+      (c->setting_value_origin > SG_EFFECT_SETTING_ORIGIN_ENVIRONMENT ||
        (c->kind != SG_EFFECT_COMMAND_LAST_OPTION_IN_SET &&
         c->kind != SG_EFFECT_COMMAND_LAST_SHORT_OPTION_IN_SET &&
         c->kind != SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE &&
@@ -5538,8 +5538,14 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
        !layered_setting_rule(r) && !pipe_env_precedence_rule(r) &&
        !pipe_key_action(r->action)))
     return false;
+  bool environment_origin =
+      r->first.setting_value_origin == SG_EFFECT_SETTING_ORIGIN_ENVIRONMENT;
+  if (environment_origin && !layered_setting_rule(r))
+    return false;
   if (layered_setting_rule(r))
-    return !r->first.setting_value_origin &&
+    return (!r->first.setting_value_origin ||
+            (environment_origin &&
+             !setting_env_default_kind(r->second.kind))) &&
            (declared_setting_kind(r->first.kind) ||
             helper_last_setting_kind(r->first.kind)) &&
            r->first.kind != SG_EFFECT_COMMAND_MARKER_ABSENT &&
@@ -12340,10 +12346,16 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
         if (!selection.opaque_value.data)
           return SETTING_UNPROVED;
         if (clause->setting_value_origin == SG_EFFECT_SETTING_ORIGIN_EXPLICIT ||
+            clause->setting_value_origin ==
+                SG_EFFECT_SETTING_ORIGIN_ENVIRONMENT ||
             (clause->setting_required_named_row &&
              clause->setting_required_named_row != selection.named_row))
           return SETTING_MISMATCH;
         value = selection.opaque_value;
+      } else if (clause->setting_value_origin ==
+                 SG_EFFECT_SETTING_ORIGIN_ENVIRONMENT) {
+        if (value.data)
+          return SETTING_MISMATCH;
       } else if (clause->setting_value_origin &&
                  selection.last != SETTING_UNPROVED &&
                  (clause->setting_value_origin ==
@@ -12858,8 +12870,11 @@ static SHELL_NONNULL(1, 2, 3) setting_evidence_t
     return SETTING_UNPROVED;
   if (start == cursor->fields)
     return clause->kind == SG_EFFECT_COMMAND_MARKER_ABSENT ? SETTING_MATCH
-           : clause->setting_value_origin                  ? SETTING_MISMATCH
-                                                           : SETTING_ABSENT;
+           : clause->setting_value_origin &&
+                   clause->setting_value_origin !=
+                       SG_EFFECT_SETTING_ORIGIN_ENVIRONMENT
+               ? SETTING_MISMATCH
+               : SETTING_ABSENT;
   shell_netstring_view_t first;
   if (!framed_modeled_tail(clause->operand_model, argv, cursor, &first, NULL))
     return SETTING_UNPROVED;
@@ -18385,7 +18400,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
         const char *end =
             compiled_env_profile(step, profile->environment_precedence, names);
         setting_test_t expected = explicit_setting_test(clause);
-        fact_truth_t fallback = FACT_UNKNOWN;
+        fact_truth_t fallback =
+            clause->setting_value_origin == SG_EFFECT_SETTING_ORIGIN_ENVIRONMENT
+                ? FACT_NO
+                : FACT_UNKNOWN;
         if (setting_env_default_kind(profile->kind)) {
           size_t prefix = (size_t)(end + 1u - profile->environment_precedence);
           sg_effect_operand_bytes_t value = {
