@@ -30111,6 +30111,24 @@ static void test_traversal_root_requires_single_certified_match(void) {
     fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
     check_source_fields(gate, selected[j], buffer, size, SG_EFFECT_MATCH,
                         rule.id);
+    fields.fields = "11:/jobs/stage,";
+    char allowed[] = "9:/jobs/st*,";
+    rule.first.traversal_root_allowed_expansions =
+        (sg_effect_operand_bytes_t){allowed, sizeof allowed - 1u};
+    CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+    allowed[8] = 'x'; /* The installed rule retains its own original bytes. */
+    check_source_fields(gate, selected[j], buffer, size, SG_EFFECT_NO_MATCH, 0);
+    CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+    check_source_fields(gate, selected[j], buffer, size, SG_EFFECT_MATCH,
+                        rule.id);
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED;
+    check_source_fields(gate, selected[j], buffer, size, SG_EFFECT_UNKNOWN,
+                        rule.id);
+    rule.first.traversal_root_requires_single_pathname_match = false;
+    CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+    rule.first.traversal_root_requires_single_pathname_match = true;
+    rule.first.traversal_root_allowed_expansions =
+        (sg_effect_operand_bytes_t){0};
     rule.first.traversal_root_requires_source_literal = true;
     CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
     rule.first.traversal_root_requires_source_literal = false;

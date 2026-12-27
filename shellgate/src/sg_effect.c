@@ -3220,6 +3220,12 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
   if (c->traversal_root_requires_source_literal &&
       c->traversal_root_requires_single_pathname_match)
     return false;
+  sg_effect_operand_bytes_t root_expansions =
+      c->traversal_root_allowed_expansions;
+  if ((root_expansions.data || root_expansions.length) &&
+      (!c->traversal_root_requires_single_pathname_match ||
+       !valid_setting_set(root_expansions)))
+    return false;
   if ((requires_traversal_root_origin(c) || c->maximum_traversal_root_depth ||
        c->traversal_root_strict) &&
       !workspace_traversal_kind(c->kind) && !helper_root_target_kind(c->kind))
@@ -6563,6 +6569,7 @@ static SHELL_NONNULL(1, 2, 3, 4) size_t
           ? 0
           : clause->path_length;
   text += clause->executable_root_suffix.length;
+  text += clause->traversal_root_allowed_expansions.length;
   if (!clause->operand_model)
     return text;
   ++*models;
@@ -6584,6 +6591,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void compile_clause(
     sg_installed_profile_t **next_profile,
     sg_installed_setting_field_t **next_setting, char **next_text) {
   copy_operand_bytes(&c->executable_root_suffix, next_text);
+  copy_operand_bytes(&c->traversal_root_allowed_expansions, next_text);
   if (c->operand_model) {
     sg_installed_operand_model_t *installed = (*next_model)++;
     sg_effect_operand_model_t *model = &installed->spec;
@@ -12929,7 +12937,17 @@ static SHELL_NONNULL(1, 2) fact_truth_t
       return FACT_NO;
     source_field_count_t range =
         source_window_pathname_count(cursor.value, 0, 1, false);
-    return range.lower ? FACT_YES : !range.upper ? FACT_NO : FACT_UNKNOWN;
+    if (!range.lower)
+      return range.upper ? FACT_UNKNOWN : FACT_NO;
+    sg_effect_operand_bytes_t allowed =
+        clause->traversal_root_allowed_expansions;
+    return !allowed.length
+               ? FACT_YES
+               : compare_setting_value(
+                     (sg_effect_operand_bytes_t){
+                         node->cmd.tokens[cursor.token],
+                         node->cmd.token_lens[cursor.token]},
+                     (setting_test_t){.kind = SETTING_SET, .bytes = allowed});
   }
   return clause->traversal_root_requires_source_literal
              ? source_literal_argv_field(node, arguments, position)
@@ -14623,6 +14641,8 @@ static SHELL_NONNULL(1, 2) bool same_pathname_window_contract(
              b->traversal_root_requires_source_literal &&
          a->traversal_root_requires_single_pathname_match ==
              b->traversal_root_requires_single_pathname_match &&
+         equal_operand_bytes(a->traversal_root_allowed_expansions,
+                             b->traversal_root_allowed_expansions) &&
          a->traversal_root_strict == b->traversal_root_strict &&
          a->maximum_traversal_root_depth == b->maximum_traversal_root_depth &&
          a->maximum_path_tail_depth == b->maximum_path_tail_depth;

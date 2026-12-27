@@ -2493,6 +2493,10 @@ typedef struct {
    * retained fallbacks, literals, and multiple fields from the same
    * expansion. The root must still pass its lexical workspace check. */
   bool traversal_root_requires_single_pathname_match;
+  /* Optional framed exact source spellings for that certified root match,
+   * distinct from the allowlist on target-window source words. The plan
+   * owns the bytes; matching expanded pathname text does not qualify. */
+  sg_effect_operand_bytes_t traversal_root_allowed_expansions;
   /* On direct/helper last-option set and range conditions, require the
    * winning selection to come from this declared origin as well as pass
    * the value comparison. A reset or shadowed selection is not evidence.
