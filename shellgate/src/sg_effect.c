@@ -3387,6 +3387,7 @@ static SHELL_NONNULL(1) bool batch_invocation_verification(
   bool sparse_reset =
       r->invalidator &&
       (r->invalidator->kind == SG_EFFECT_COMMAND_FILE_TAIL ||
+       temporal_helper_path_kind(r->invalidator->kind) ||
        (fresh && helper_wrapper_file_operand_kind(r->invalidator->kind)));
   return r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
          ((r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
@@ -3764,13 +3765,14 @@ static SHELL_NONNULL(1) bool helper_open_verify_tail(
          temporal_helper_path_kind(rule->second.kind);
 }
 
-static SHELL_NONNULL(1) bool helper_open_invalidate_tail(
+static SHELL_NONNULL(1) bool helper_temporal_invalidate_tail(
     const sg_effect_rule_t *rule) {
   return rule->invalidator &&
          temporal_helper_path_kind(rule->invalidator->kind) &&
-         original_open_verification_scope(rule) &&
-         (open_verifier_role(&rule->second) ||
-          temporal_helper_path_kind(rule->second.kind));
+         (batch_invocation_verification(rule) ||
+          (original_open_verification_scope(rule) &&
+           (open_verifier_role(&rule->second) ||
+            temporal_helper_path_kind(rule->second.kind))));
 }
 
 static bool temporal_path_tail_kind(sg_effect_kind_t kind) {
@@ -3804,7 +3806,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   bool helper_verifier_tail =
       helper_open_verify_tail(r) || (batch_invocation_verification(r) &&
                                      temporal_helper_path_kind(r->second.kind));
-  bool helper_invalidator_tail = helper_open_invalidate_tail(r);
+  bool helper_invalidator_tail = helper_temporal_invalidate_tail(r);
   directory_reader |=
       helper_directory_scope || helper_cleanup_tail || helper_verifier_tail;
   directory_writer |= helper_path_creator_cleanup(r);

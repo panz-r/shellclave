@@ -23429,6 +23429,32 @@ static void test_admitted_helper_tail_verifies_original_open_keys(void) {
                     "-- verify_fixture item other && { : >jobs/sub/item; "
                     "consume_fixture jobs/sub/item; }",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.invalidator = &invalidator;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "relay_fixture --directory jobs/sub "
+                    "-- verify_fixture item other && { "
+                    "relay_fixture --directory jobs -- update_fixture "
+                    "item spare; consume_fixture jobs/sub/item; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "relay_fixture --directory jobs/sub "
+                    "-- verify_fixture item other && { "
+                    "relay_fixture --directory jobs/sub -- update_fixture "
+                    "item spare || :; consume_fixture jobs/sub/item; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "relay_fixture --directory jobs/sub -- update_fixture item spare; "
+        "relay_fixture --directory jobs/sub -- verify_fixture item other "
+        "&& consume_fixture jobs/sub/item",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "relay_fixture --directory jobs/sub -- verify_fixture item other "
+        "&& { relay_fixture --directory jobs/sub -- update_fixture item "
+        "spare; consume_fixture jobs/sub/item; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   rule.action = SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED;
   rule.first = (sg_effect_clause_t){.kind = SG_EFFECT_INPUT_OPEN,
                                     .owner_policy = inspector};
