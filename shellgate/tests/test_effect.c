@@ -34299,6 +34299,25 @@ static void test_pending_background_budget_between_join_barriers(void) {
         SG_EFFECT_MATCH, SG_VERDICT_DENY, limits[REPEATED_LIMITS - 1u].id);
   CHECK(sg_test_background_reset_schedule_builds() - builds == 4u);
   CHECK(sg_test_background_pending_sweeps() - sweeps == 6u);
+  const char *qualified =
+      "if probe_fixture; then worker_fixture first & worker_fixture second & "
+      "if wait -f; then false; else false; fi; else true; fi";
+  for (unsigned j = 0; j < REPEATED_LIMITS; ++j) {
+    limits[j] = rule;
+    limits[j].id += j;
+    limits[j].attempt_exits = SG_EFFECT_CLEANUP_EXIT_SUCCESS;
+  }
+  CHECK(sg_gate_set_effect_rules(gate, limits, REPEATED_LIMITS) == SG_OK);
+  check(gate, qualified, SG_EFFECT_NO_MATCH, 0, 0);
+  limits[REPEATED_LIMITS - 1u].attempt_exits = SG_EFFECT_CLEANUP_EXIT_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, limits, REPEATED_LIMITS) == SG_OK);
+  check(gate, qualified, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        limits[REPEATED_LIMITS - 1u].id);
+  limits[0].attempt_exits = SG_EFFECT_CLEANUP_EXIT_TERMINATED;
+  CHECK(sg_gate_set_effect_rules(gate, limits, 1) == SG_OK);
+  check(gate, qualified, SG_EFFECT_NO_MATCH, 0, 0);
+  limits[0].attempt_exits = 0x80u;
+  CHECK(sg_gate_set_effect_rules(gate, limits, 1) == SG_ERR_INVALID);
   free(limits);
   rule.background_completion_policy = NULL;
   rule.background_completion_requires_wait_all = false;

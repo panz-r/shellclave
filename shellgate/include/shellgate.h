@@ -3570,7 +3570,8 @@ typedef enum {
   SG_EFFECT_REQUIRE_BACKGROUND_JOIN_AT_COMPLETION,
   /* Unary COMMAND: cap selected asynchronous launches since entry or
    * the last whole-launch completion barrier. max_attempts is 1..255.
-   * Without a barrier clause this caps total selected launches.
+   * Without a barrier clause this caps total selected launches. Optional
+   * attempt_exits bounds only prefixes extendible to those modeled exits.
    * This is a conservative interval count, not measured concurrency. */
   SG_EFFECT_REQUIRE_BACKGROUND_PENDING_LIMIT,
 
@@ -3733,7 +3734,8 @@ typedef struct {
   union {
     uint8_t cleanup_exits;
     /* Optional completion classes for BOUNDED_ATTEMPTS, TOTAL_PATH_ATTEMPTS
-     * or TOTAL_COMMAND_ATTEMPTS, using sg_effect_cleanup_exit_t bits. Zero
+     * TOTAL_COMMAND_ATTEMPTS or BACKGROUND_PENDING_LIMIT, using
+     * sg_effect_cleanup_exit_t bits. Zero
      * still bounds every prefix, including paths that cannot complete. */
     uint8_t attempt_exits;
     /* Optional completion classes for same-route exclusion of command

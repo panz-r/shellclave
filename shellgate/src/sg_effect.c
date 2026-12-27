@@ -4801,7 +4801,8 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   if (r->cleanup_exits &&
       ((!creator_cleanup_action(r->action) && !open_budget_action(r->action) &&
         !route_exclusion_action(r->action) &&
-        r->action != SG_EFFECT_REQUIRE_BACKGROUND_JOIN_AT_COMPLETION) ||
+        r->action != SG_EFFECT_REQUIRE_BACKGROUND_JOIN_AT_COMPLETION &&
+        r->action != SG_EFFECT_REQUIRE_BACKGROUND_PENDING_LIMIT) ||
        (r->cleanup_exits & ~SG_EFFECT_CLEANUP_EXIT_ALL)))
     return false;
   if (attempt_budget_action(r->action)) {
@@ -21142,25 +21143,32 @@ static inline uint16_t cleanup_seed_at(cleanup_seed_view_t seeds, uint16_t j) {
  * cut sets still require the existing reverse worklist. */
 enum { CLEANUP_POSTDOM_THRESHOLD = 8 };
 
-static SHELL_NONNULL(1, 2) void ensure_cleanup_exits(
-    const shell_flow_graph_t *flow, cleanup_flow_index_t *index) {
-  if (index->exits_ready)
-    return;
-  uint16_t roots[3];
+static SHELL_NONNULL(1, 3) uint16_t
+    select_flow_exit_roots(const shell_flow_graph_t *flow, uint8_t mask,
+                           uint16_t selected[3]) {
+  uint16_t roots[3], used = 0;
   uint16_t count = shell_flow_completion_roots(flow, roots);
-  index->root_count = 0;
-  index->exit_points = (shell_flow_point_set_t){0};
   for (uint16_t j = 0; j < count; ++j) {
     uint16_t at = roots[j];
     unsigned bit =
         at == SHELL_FLOW_EXIT_SUCCESS_ID   ? SG_EFFECT_CLEANUP_EXIT_SUCCESS
         : at == SHELL_FLOW_EXIT_FAILURE_ID ? SG_EFFECT_CLEANUP_EXIT_FAILURE
                                            : SG_EFFECT_CLEANUP_EXIT_TERMINATED;
-    if (index->exit_mask & bit) {
-      index->roots[index->root_count++] = at;
-      shell_flow_point_insert(&index->exit_points, at);
-    }
+    if (mask & bit)
+      selected[used++] = at;
   }
+  return used;
+}
+
+static SHELL_NONNULL(1, 2) void ensure_cleanup_exits(
+    const shell_flow_graph_t *flow, cleanup_flow_index_t *index) {
+  if (index->exits_ready)
+    return;
+  index->root_count =
+      select_flow_exit_roots(flow, index->exit_mask, index->roots);
+  index->exit_points = (shell_flow_point_set_t){0};
+  for (uint16_t j = 0; j < index->root_count; ++j)
+    shell_flow_point_insert(&index->exit_points, index->roots[j]);
   index->exits_ready = true;
 }
 
@@ -21832,6 +21840,7 @@ enum {
 
 typedef struct {
   shell_flow_owner_set_t selected;
+  uint8_t exits;
   bool seen, ready;
 } background_pending_key_t;
 
@@ -21872,9 +21881,9 @@ typedef struct {
   uint8_t completion_phases, completion_literal_argument;
   bool checked, available, all_excluded, role_checked, role_excluded;
   uint8_t candidates; /* Count capped at two; UINT8_MAX until examined. */
-  uint8_t join_exits;
+  uint8_t join_exits, pending_exits;
   bool join_ready;
-  shell_flow_point_set_t unjoined_completion;
+  shell_flow_point_set_t unjoined_completion, pending_completion;
   bool complete_launch_index, ordered, reverse_indexed;
   bool owner_forward_ready, owner_reverse_ready;
   shell_flow_owner_set_t enclosing_setup;
@@ -23737,6 +23746,7 @@ static SHELL_NONNULL(1, 3, 4) sg_error_t
   cache->all_excluded =
       !shell_flow_parent_may_launch_pair(&cache->graph, &cache->reached);
   cache->join_ready = false;
+  cache->pending_exits = 0;
   return SG_OK;
 }
 
@@ -24002,6 +24012,21 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
       rule->background_completion_requires_wait_all);
 }
 
+static SHELL_NONNULL(1, 2) sg_error_t
+    background_completion_reverse(background_parent_cache_t *parent,
+                                  uint32_t *visits) {
+  uint32_t charge =
+      parent->graph.point_count * (parent->reverse_indexed ? 1u : 2u);
+  if (charge > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += charge;
+  if (!parent->reverse_indexed) {
+    shell_flow_reverse_build(&parent->graph, &parent->reverse);
+    parent->reverse_indexed = true;
+  }
+  return SG_OK;
+}
+
 /* Test from completion back to each launch using the same parent graph
  * and original raw-return cuts as path disjointness. A wait before a
  * launch cannot clear an obligation created by that later launch. */
@@ -24046,21 +24071,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
       if (error != SG_OK)
         return error;
       if (!parent->join_ready || parent->join_exits != exits) {
-        uint32_t charge =
-            parent->graph.point_count * (parent->reverse_indexed ? 1u : 2u);
-        if (charge > SG_EFFECT_MAX_VISITS - *visits)
-          return SG_ERR_TRUNC;
-        *visits += charge;
-        if (!parent->reverse_indexed) {
-          shell_flow_reverse_build(&parent->graph, &parent->reverse);
-          parent->reverse_indexed = true;
-        }
-        uint16_t roots[3], selected[3];
-        uint16_t count = shell_flow_completion_roots(&parent->graph, roots);
-        uint16_t used = 0;
-        for (uint16_t j = 0; j < count; ++j)
-          if (exits & (1u << j))
-            selected[used++] = roots[j];
+        error = background_completion_reverse(parent, visits);
+        if (error != SG_OK)
+          return error;
+        uint16_t selected[3];
+        uint16_t used = select_flow_exit_roots(&parent->graph, exits, selected);
         const shell_flow_edge_cuts_t empty = {0};
         shell_flow_reverse_edge_cut_index(
             &parent->graph, &parent->reverse, selected, used,
@@ -24112,21 +24127,37 @@ static SHELL_NONNULL(1) const shell_flow_schedule_t *background_reset_schedule(
   return memo->value;
 }
 
+/* Keep the optional retained schedule an optimization even for a
+ * completion-qualified query. Allocation failure uses the same kernel. */
+static SHELL_NONNULL(1, 2) uint16_t background_pending_without_memo(
+    const background_parent_cache_t *parent, const uint16_t *offsets,
+    uint8_t limit, const shell_flow_point_set_t *completion_live) {
+  shell_flow_schedule_t schedule;
+  shell_flow_schedule_build_between_resets(&parent->graph, &parent->reached,
+                                           &parent->completion_cuts, &schedule);
+  return shell_flow_sparse_total_attempt_limit_on_schedule(
+      &parent->graph, &schedule, &parent->completion_cuts, offsets, limit,
+      completion_live);
+}
+
 /* A second demand for the same observations and cuts earns a frontier.
  * Cache the projected owner, not the scratch layout or another CFG. Separate
  * admission lanes preserve both verdict grade and original witness order. */
 static SHELL_NONNULL(1, 2) uint8_t
     background_pending_witness(background_parent_cache_t *parent,
                                const shell_flow_owner_set_t *selected,
-                               unsigned pass, uint8_t limit) {
+                               unsigned pass, uint8_t limit, uint8_t exits,
+                               const shell_flow_point_set_t *completion_live) {
   background_reset_schedule_t *memo = parent->reset_schedule;
   background_pending_key_t *key = &memo->pending[pass];
-  bool same = key->seen && !memcmp(key->selected.bits, selected->bits,
-                                   sizeof(selected->bits));
+  bool same =
+      key->seen && key->exits == exits &&
+      !memcmp(key->selected.bits, selected->bits, sizeof(selected->bits));
   if (same && key->ready)
     return memo->frontiers->owner[pass][limit];
   if (!same)
-    *key = (background_pending_key_t){.selected = *selected, .seen = true};
+    *key = (background_pending_key_t){
+        .selected = *selected, .exits = exits, .seen = true};
 
   uint16_t offsets[SHELL_FLOW_MAX_POINTS + 1u];
   uint8_t owner[SHELL_DEP_MAX_NODES];
@@ -24162,8 +24193,8 @@ static SHELL_NONNULL(1, 2) uint8_t
     }
     if (memo->frontiers) {
       uint16_t frontier[UINT8_MAX + 1u];
-      shell_flow_sparse_total_attempt_frontier(&parent->graph, schedule, resets,
-                                               offsets, NULL, frontier);
+      shell_flow_sparse_total_attempt_frontier(
+          &parent->graph, schedule, resets, offsets, completion_live, frontier);
       uint8_t *saved = memo->frontiers->owner[pass];
       for (unsigned cap = 0; cap <= UINT8_MAX; ++cap)
         saved[cap] = frontier[cap] == SHELL_FLOW_NO_POINT
@@ -24174,13 +24205,11 @@ static SHELL_NONNULL(1, 2) uint8_t
     }
   }
   uint16_t witness =
-      !resets ? shell_flow_sparse_total_attempt_limit(&parent->graph, schedule,
-                                                      offsets, limit)
-      : schedule
-          ? shell_flow_sparse_total_attempt_limit_with_reset_schedule(
-                &parent->graph, schedule, resets, offsets, limit)
-          : shell_flow_sparse_total_attempt_limit_between_resets(
-                &parent->graph, &parent->reached, resets, offsets, limit);
+      schedule ? shell_flow_sparse_total_attempt_limit_on_schedule(
+                     &parent->graph, schedule, resets, offsets, limit,
+                     completion_live)
+               : background_pending_without_memo(parent, offsets, limit,
+                                                 completion_live);
   return witness == SHELL_FLOW_NO_POINT ? SHELL_FLOW_NO_OWNER : owner[witness];
 }
 
@@ -24232,6 +24261,23 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
                                              subjects, environment, visits);
   if (error != SG_OK)
     return error;
+  const shell_flow_point_set_t *completion_live = NULL;
+  uint8_t exits = step->rule.attempt_exits;
+  if (exits) {
+    if (exits != parent->pending_exits) {
+      error = background_completion_reverse(parent, visits);
+      if (error != SG_OK)
+        return error;
+      uint16_t roots[3];
+      uint16_t count = select_flow_exit_roots(&parent->graph, exits, roots);
+      shell_flow_reverse_index(&parent->graph, &parent->reverse, roots, count,
+                               &parent->pending_completion);
+      parent->pending_exits = exits;
+    }
+    completion_live = &parent->pending_completion;
+    if (!shell_flow_point_contains(completion_live, SHELL_FLOW_ENTRY_ID))
+      return SG_OK;
+  }
   uint16_t points = parent->graph.point_count;
   uint8_t limit = (uint8_t)step->rule.max_attempts;
   for (unsigned pass = 0; pass <= (unsigned)conditional; ++pass) {
@@ -24240,7 +24286,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
       return SG_ERR_TRUNC;
     *visits += charge;
     const shell_flow_owner_set_t *selected = pass ? &possible : &known;
-    uint8_t owner = background_pending_witness(parent, selected, pass, limit);
+    uint8_t owner = background_pending_witness(parent, selected, pass, limit,
+                                               exits, completion_live);
     if (owner != SHELL_FLOW_NO_OWNER) {
       consider(best, rank, step, pass ? FACT_UNKNOWN : FACT_YES, UINT32_MAX,
                UINT32_MAX, owner, UINT32_MAX);
