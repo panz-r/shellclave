@@ -3561,20 +3561,20 @@ typedef enum {
   SG_EFFECT_REQUIRE_PIPE_KEY_COMPATIBILITY,
   SG_EFFECT_DENY_IF_PIPE_KEYS_INCOMPATIBLE,
 
-  /* Unary COMMAND or CWD selector with owner policy: every selected
-   * asynchronous launch that can reach a
-   * selected parent completion must cross an authored completion barrier
-   * after the launch. cleanup_exits selects modeled sinks; zero selects all.
-   * File-specific barriers cannot discharge this whole-launch obligation.
-   * Unsupported parent coverage remains unknown; this proves neither
-   * termination nor the behavior of descendants. */
+  /* Unary COMMAND, lexical or workspace CWD selector with owner policy: every
+   * selected asynchronous launch that can reach a selected parent completion
+   * must cross an authored completion barrier after the launch. cleanup_exits
+   * selects modeled sinks; zero selects all. File-specific barriers cannot
+   * discharge this whole-launch obligation. Unsupported parent coverage remains
+   * unknown; this proves neither termination nor the behavior of descendants.
+   */
   SG_EFFECT_REQUIRE_BACKGROUND_JOIN_AT_COMPLETION,
-  /* Unary COMMAND or CWD selector with owner policy: cap selected
-   * asynchronous launches since entry or
-   * the last whole-launch completion barrier. max_attempts is 1..255.
-   * Without a barrier clause this caps total selected launches. Optional
-   * attempt_exits bounds only prefixes extendible to those modeled exits.
-   * This is a conservative interval count, not measured concurrency. */
+  /* Unary COMMAND, lexical or workspace CWD selector with owner policy: cap
+   * selected asynchronous launches since entry or the last whole-launch
+   * completion barrier. max_attempts is 1..255. Without a barrier clause this
+   * caps total selected launches. Optional attempt_exits bounds only prefixes
+   * extendible to those modeled exits. This is a conservative interval count,
+   * not measured concurrency. */
   SG_EFFECT_REQUIRE_BACKGROUND_PENDING_LIMIT,
 
   /* A COMMAND_HELPER_KEY labels a wrapper invocation for the same

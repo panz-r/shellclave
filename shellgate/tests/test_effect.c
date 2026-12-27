@@ -34280,6 +34280,86 @@ static void test_wait_barrier_from_inherited_workspace(void) {
   st_policy_free(job);
 }
 
+static void test_background_launch_selection_by_workspace(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *job = command_policy("worker_fixture *");
+  st_policy_t *done = command_policy("finish_fixture");
+  st_policy_t *flow = command_policy("export *");
+  add_command_pattern(flow, "probe_fixture");
+  add_command_pattern(flow, "true");
+  add_command_pattern(flow, "exit *");
+  CHECK(sg_gate_add_policy_borrowed(gate, job, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, done, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, flow, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t rule = {.id = 62764,
+                           .outcome = SG_VERDICT_DENY,
+                           .action = SG_EFFECT_REQUIRE_BACKGROUND_PENDING_LIMIT,
+                           .first = {.kind = SG_EFFECT_COMMAND_CWD_IN_ENV_TREE,
+                                     .environment_name = "WORK",
+                                     .environment_name_length = 4,
+                                     .owner_policy = job},
+                           .max_attempts = 1u};
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate,
+      "if export WORK=/project; then worker_fixture one & worker_fixture two "
+      "& fi",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate,
+      "export WORK=/project || exit 1; WORK=/other worker_fixture one & "
+      "worker_fixture two &",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe_fixture; then export WORK=/project || exit 1; "
+                    "else export WORK=/other || exit 1; "
+                    "fi; worker_fixture one & worker_fixture two &",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.workspace_root_requires_command_assignment = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate,
+      "if export WORK=/project; then worker_fixture one & worker_fixture two "
+      "& fi",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "WORK=/project worker_fixture one & WORK=/project worker_fixture two &",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+
+  rule.action = SG_EFFECT_REQUIRE_BACKGROUND_JOIN_AT_COMPLETION;
+  rule.background_completion_policy = done;
+  rule.background_completion_workspace_name =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("BARRIER");
+  rule.max_attempts = 0;
+  rule.cleanup_exits = SG_EFFECT_CLEANUP_EXIT_SUCCESS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "WORK=/project worker_fixture one & "
+                    "if BARRIER=/project finish_fixture; then WORK=/other "
+                    "worker_fixture two & true; "
+                    "else exit 1; fi",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "WORK=/project worker_fixture one & "
+                    "if BARRIER=/project finish_fixture; then WORK=/project "
+                    "worker_fixture two & true; "
+                    "else exit 1; fi",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "export BARRIER=/other; WORK=/other worker_fixture one & "
+                    "WORK=/other worker_fixture two & true",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(flow);
+  st_policy_free(done);
+  st_policy_free(job);
+}
+
 static void test_pending_background_budget_between_join_barriers(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -55871,6 +55951,7 @@ int main(void) {
   test_background_parent_writer_reader_roles();
   test_await_selected_background_launches_at_exit();
   test_background_launch_selection_by_cwd();
+  test_background_launch_selection_by_workspace();
   test_wait_barrier_from_inherited_workspace();
   test_pending_background_budget_between_join_barriers();
   test_declared_background_completion_boundary();

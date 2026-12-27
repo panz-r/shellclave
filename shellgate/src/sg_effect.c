@@ -223,6 +223,11 @@ static bool env_workspace_output_kind(sg_effect_kind_t kind) {
          env_workspace_output_mode_kind(kind);
 }
 
+static bool whole_background_action(sg_effect_action_t action) {
+  return action == SG_EFFECT_REQUIRE_BACKGROUND_JOIN_AT_COMPLETION ||
+         action == SG_EFFECT_REQUIRE_BACKGROUND_PENDING_LIMIT;
+}
+
 static bool env_workspace_cwd_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_CWD_IN_ENV_TREE ||
          kind == SG_EFFECT_COMMAND_CWD_IN_ENV_PATH_LIST;
@@ -3603,7 +3608,7 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
       !fixed_env_path_list_kind(c->kind))
     return false;
   if (c->workspace_root_requires_command_assignment &&
-      ((!workspace_path_set_kind(c->kind) &&
+      ((!workspace_path_set_kind(c->kind) && !env_workspace_cwd_kind(c->kind) &&
         !executable_environment_roots_kind(c->kind) &&
         !helper_workspace_executable_kind(c->kind)) ||
        c->kind == SG_EFFECT_COMMAND_FILE_TAIL_OUTSIDE_ENV_PATH_LIST ||
@@ -4481,7 +4486,11 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
        r->invalidator->helper_directory_require_source_literal &&
        helper_workspace_tail_kind(r->invalidator->kind)))
     return false;
-  if ((r->first.workspace_root_requires_command_assignment && !unary_path) ||
+  bool workspace_background = whole_background_action(r->action) &&
+                              env_workspace_cwd_kind(r->first.kind);
+  if ((r->first.workspace_root_requires_command_assignment &&
+       (env_workspace_cwd_kind(r->first.kind) ? !workspace_background
+                                              : !unary_path)) ||
       r->second.workspace_root_requires_command_assignment ||
       (r->invalidator &&
        r->invalidator->workspace_root_requires_command_assignment))
@@ -4907,7 +4916,8 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
        (pending_background &&
         (!r->max_attempts || r->max_attempts > UINT8_MAX)) ||
        !unary_effect_rule(r) ||
-       (r->first.kind != SG_EFFECT_COMMAND && !cwd_kind(r->first.kind)) ||
+       (r->first.kind != SG_EFFECT_COMMAND && !cwd_kind(r->first.kind) &&
+        !env_workspace_cwd_kind(r->first.kind)) ||
        !r->first.owner_policy ||
        (r->first.kind == SG_EFFECT_COMMAND && r->first.path) ||
        completion_file.length || r->background_completion_bound_file ||
@@ -6004,6 +6014,8 @@ static SHELL_NONNULL(1) bool unary_cwd_match_rule(
 /* A step is immutable after installation. Choose its analysis queries
  * once; evaluating the policy still builds each needed index lazily. */
 static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
+  if (whole_background_action(rule->action))
+    return 0; /* Workspace selection must use the parent continuation. */
   if (rule->first.kind == SG_EFFECT_EDITOR_OPTION_WRITE ||
       rule->first.kind == SG_EFFECT_COMMAND_EDITOR_OPTION_STATE)
     return SG_FLOW_UNARY_COMMAND;
@@ -23850,6 +23862,48 @@ background_workspace_clause(sg_effect_operand_bytes_t name, bool precedence,
                                   local};
 }
 
+typedef struct {
+  env_flow_context_t flow;
+  env_prefix_index_t *environment;
+  bool names_ready;
+} background_workspace_scope_t;
+
+/* A workspace selector uses the environment and CWD at this parent
+ * occurrence. Uncertainty can select a possible launch, never a proved
+ * launch or a barrier. A local override needs no inherited environment row. */
+static SHELL_NONNULL(1, 2, 3, 5, 6) fact_truth_t
+    background_workspace_member(background_parent_cache_t *parent,
+                                background_workspace_scope_t *scope,
+                                const sg_effect_clause_t *clause, uint8_t owner,
+                                uint32_t *visits, sg_error_t *error) {
+  const shell_dep_graph_t *graph = scope->flow.graph;
+  const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
+  document_key_view_t cwd, alternate;
+  if (!command_workspace_cwd_paths(graph, cmd, &cwd, &alternate))
+    return FACT_UNKNOWN;
+  env_prefix_index_t *environment = scope->environment;
+  if (!scope->names_ready) {
+    bind_env_flow(environment, parent->commands_ready ? &parent->graph : NULL);
+    *error = prepare_workspace_path_names(graph, clause, environment, visits);
+    if (*error != SG_OK)
+      return FACT_UNKNOWN;
+    scope->names_ready = true;
+  }
+  if (!scope->flow.flow && !environment->latest[0][owner] &&
+      (clause->workspace_root_precedence ||
+       !clause->workspace_root_requires_command_assignment)) {
+    *error = prepare_background_environment(parent, &scope->flow, environment,
+                                            visits);
+    if (*error != SG_OK)
+      return FACT_UNKNOWN;
+  }
+  workspace_winner_t test = {
+      clause, cwd, cmd->cwd_alternate ? &alternate : NULL,
+      workspace_lane_cwd(graph, clause, cmd->cwd_offset)};
+  return workspace_values_test(&scope->flow, environment, clause, owner, visits,
+                               error, test_workspace_winner, &test);
+}
+
 /* Contract selection is policy-owned. Build cuts only for reached,
  * ordinary raw outcomes of this parent shell. Failed setup, a compound's
  * result or a child/pipeline return does not certify the cut. */
@@ -23910,8 +23964,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
                                         .path_length = cwd_trees.length};
   const sg_effect_clause_t workspace_scope = background_workspace_clause(
       workspace_name, workspace_precedence, workspace_local);
-  env_flow_context_t context = {.graph = graph};
-  bool workspace_indexed = false;
+  background_workspace_scope_t workspace = {.flow = {.graph = graph},
+                                            .environment = environment};
   sg_error_t error = SG_OK;
   for (uint16_t at = 0; at < parent->graph.point_count; ++at) {
     const shell_flow_point_t *point = &parent->graph.points[at];
@@ -23949,31 +24003,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
       continue;
     if (workspace_name.length &&
         completion_tree_scope != BACKGROUND_TREE_WORKSPACE) {
-      document_key_view_t cwd, alternate;
-      if (!command_workspace_cwd_paths(graph, &node->cmd, &cwd, &alternate))
-        continue;
-      if (!workspace_indexed) {
-        error = prepare_workspace_path_names(graph, &workspace_scope,
-                                             environment, visits);
-        if (error != SG_OK)
-          return error;
-        workspace_indexed = true;
-      }
-      /* A command-local root can be graded without an inherited census. */
-      if (!context.flow && !environment->latest[0][point->owner] &&
-          (workspace_precedence || !workspace_local)) {
-        error = prepare_background_environment(parent, &context, environment,
-                                               visits);
-        if (error != SG_OK)
-          return error;
-      }
-      workspace_winner_t test = {&workspace_scope,
-                                 cwd,
-                                 node->cmd.cwd_alternate ? &alternate : NULL,
-                                 {0}};
-      fact_truth_t proof = workspace_values_test(
-          &context, environment, &workspace_scope, point->owner, visits, &error,
-          test_workspace_winner, &test);
+      fact_truth_t proof = background_workspace_member(
+          parent, &workspace, &workspace_scope, point->owner, visits, &error);
       if (error != SG_OK)
         return error;
       if (proof != FACT_YES)
@@ -24031,18 +24062,27 @@ static SHELL_NONNULL(1, 2) sg_error_t
 
 /* Use represented launch CWD, not the current directory at a later
  * barrier. Mixed directory alternatives affect only the possible grade. */
-static SHELL_NONNULL(1, 2, 5, 6) fact_truth_t
+static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9) fact_truth_t
     background_whole_launch_subject(const shell_dep_graph_t *graph,
                                     const sg_effect_clause_t *selector,
                                     uint32_t owner, bool modeled,
                                     command_subject_index_t *subjects,
-                                    sg_error_t *error) {
-  if (!modeled || selector->kind == SG_EFFECT_COMMAND)
-    return memoized_command_test(subjects, &graph->nodes[owner],
-                                 selector->owner_policy, error);
-  effect_fact_t launch = {.owner = owner, .certainty = FACT_YES};
-  effect_file_key_t key = {.length = FILE_KEY_UNREAD};
-  return clause_test(graph, selector, &launch, &key, error, subjects);
+                                    background_parent_cache_t *parent,
+                                    background_workspace_scope_t *workspace,
+                                    uint32_t *visits, sg_error_t *error) {
+  if (modeled && cwd_kind(selector->kind)) {
+    effect_fact_t launch = {.owner = owner, .certainty = FACT_YES};
+    effect_file_key_t key = {.length = FILE_KEY_UNREAD};
+    return clause_test(graph, selector, &launch, &key, error, subjects);
+  }
+  fact_truth_t subject = memoized_command_test(subjects, &graph->nodes[owner],
+                                               selector->owner_policy, error);
+  if (!modeled || !env_workspace_cwd_kind(selector->kind) ||
+      subject == FACT_NO || *error != SG_OK)
+    return subject;
+  fact_truth_t in_scope = background_workspace_member(
+      parent, workspace, selector, (uint8_t)owner, visits, error);
+  return subject < in_scope ? subject : in_scope;
 }
 
 /* Test from completion back to each launch using the same parent graph
@@ -24061,6 +24101,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
   const sg_effect_rule_t *rule = &step->rule;
   uint8_t exits =
       rule->cleanup_exits ? rule->cleanup_exits : SG_EFFECT_CLEANUP_EXIT_ALL;
+  background_workspace_scope_t workspace = {.flow = {.graph = graph},
+                                            .environment = environment};
   bool modeled = parent->available && parent->complete_launch_index;
   bool prepared = false;
   for (uint32_t i = 0; i < graph->node_count; ++i) {
@@ -24073,7 +24115,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
     if (modeled && !shell_flow_point_contains(&parent->reached, launch))
       continue;
     fact_truth_t subject = background_whole_launch_subject(
-        graph, &rule->first, i, modeled, subjects, &error);
+        graph, &rule->first, i, modeled, subjects, parent, &workspace, visits,
+        &error);
     if (error != SG_OK)
       return error;
     if (subject == FACT_NO)
@@ -24088,6 +24131,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
                                                  environment, visits);
       if (error != SG_OK)
         return error;
+      workspace.names_ready = false;
       if (!parent->join_ready || parent->join_exits != exits) {
         error = background_completion_reverse(parent, visits);
         if (error != SG_OK)
@@ -24245,6 +24289,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
   sg_error_t error = prepare_background_parent(graph, 1, visits, parent);
   if (error != SG_OK || !parent->candidates)
     return error;
+  background_workspace_scope_t workspace = {.flow = {.graph = graph},
+                                            .environment = environment};
   bool modeled = parent->available && parent->complete_launch_index;
   shell_flow_owner_set_t known = {0}, possible = {0};
   bool any = false, conditional = false;
@@ -24257,7 +24303,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
          !shell_flow_point_contains(&parent->reached, parent->launch_point[i])))
       continue;
     fact_truth_t subject = background_whole_launch_subject(
-        graph, &step->rule.first, i, modeled, subjects, &error);
+        graph, &step->rule.first, i, modeled, subjects, parent, &workspace,
+        visits, &error);
     if (error != SG_OK)
       return error;
     if (subject == FACT_NO)
