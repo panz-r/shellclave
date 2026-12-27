@@ -4863,7 +4863,7 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   bool pending_background =
       r->action == SG_EFFECT_REQUIRE_BACKGROUND_PENDING_LIMIT;
   bool whole_background = joins_background || pending_background;
-  if ((r->background_conflict_proof_only ||
+  if (((r->background_conflict_proof_only && !pending_background) ||
        (r->background_use_parent_routes && !whole_background)) &&
       !background_output_action(r->action))
     return false;
@@ -24566,8 +24566,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
     if (projected != SG_OK)
       return projected;
     if (unmodeled != UINT8_MAX) {
-      consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX,
-               unmodeled, UINT32_MAX);
+      if (!step->rule.background_pending_proof_only)
+        consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX,
+                 unmodeled, UINT32_MAX);
       return SG_OK;
     }
   }
@@ -24602,7 +24603,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
   uint8_t labels[2u * SHELL_DEP_MAX_NODES], owners[2u * SHELL_DEP_MAX_NODES];
   uint16_t points = parent->graph.point_count;
   uint8_t limit = (uint8_t)step->rule.max_attempts;
-  for (unsigned pass = 0; pass <= (unsigned)census->conditional; ++pass) {
+  bool possible =
+      census->conditional && !step->rule.background_pending_proof_only;
+  for (unsigned pass = 0; pass <= (unsigned)possible; ++pass) {
     uint32_t charge = points * (3u + limit) * ROUTE_KEY_PLANES;
     if (charge > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
@@ -24685,8 +24688,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
       if (subject == FACT_NO)
         continue;
       if (!modeled) {
-        consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, i,
-                 UINT32_MAX);
+        if (!step->rule.background_pending_proof_only)
+          consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, i,
+                   UINT32_MAX);
         return SG_OK;
       }
       selected.any = true;
@@ -24717,7 +24721,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
     return error;
   uint16_t points = parent->graph.point_count;
   uint8_t limit = (uint8_t)step->rule.max_attempts;
-  for (unsigned pass = 0; pass <= (unsigned)selected.conditional; ++pass) {
+  bool possible =
+      selected.conditional && !step->rule.background_pending_proof_only;
+  for (unsigned pass = 0; pass <= (unsigned)possible; ++pass) {
     uint32_t charge = points * (parent->has_completion_cuts ? 8u : 3u);
     if (charge > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;

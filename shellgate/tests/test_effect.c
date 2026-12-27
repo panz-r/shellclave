@@ -34630,6 +34630,18 @@ static void test_keyed_background_budget_between_joins(void) {
         "if probe_fixture; then worker_fixture blue & "
         "else worker_fixture blue & fi",
         SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t dual[] = {rule, rule};
+  dual[0].background_pending_proof_only = true;
+  dual[0].outcome = SG_VERDICT_DENY_ESCALATE;
+  dual[1].id++;
+  CHECK(sg_gate_set_effect_rules(gate, dual, 1) == SG_OK);
+  check(gate, "worker_fixture blue & worker_fixture \"$team\" &",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_effect_rules(gate, dual, 2) == SG_OK);
+  check(gate, "worker_fixture blue & worker_fixture \"$team\" &",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, dual[1].id);
+  check(gate, "worker_fixture blue & worker_fixture blue &", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY_ESCALATE, dual[0].id);
   enum { KEY_REPEATS = 64 };
   sg_effect_rule_t *repeats = malloc(KEY_REPEATS * sizeof(*repeats));
   CHECK(repeats);

@@ -3819,11 +3819,15 @@ typedef struct {
    * unknown relative base supply no proof. No file identity is asserted. */
   bool pipe_key_lexical_directory;
 
-  /* For a background independence action, restrict only on proved
-   * same-path evidence from two distinct owners. Unresolved roles and
-   * incomplete captures may prevent proving independence but do not
-   * trigger this form. No claim of actual concurrency is made. */
-  bool background_conflict_proof_only;
+  /* A proof-only background rule restricts only on a modeled, proved
+   * crossing: same-path conflict for independence, or a pending limit
+   * exceeded by admitted launches with proved keys when applicable.
+   * Incomplete coverage or a possible crossing does not trigger it.
+   * No claim of actual concurrency is made. */
+  union {
+    bool background_conflict_proof_only;
+    bool background_pending_proof_only;
+  };
   /* Background disjointness rules only. Exclude a conflict when the
    * supported parent continuation excludes a pair of selected owners
    * (at least one writer) on every modeled route. Unsupported
