@@ -2357,6 +2357,11 @@ typedef struct {
    * Their original opening directories are independent of argv and
    * helper execution directories. A missing capture is not an empty set. */
   bool path_tail_include_auxiliary_files;
+  /* Add surviving standard file bindings to the same common-root proof,
+   * for descriptors selected by bits 0–2. Proved local non-file routes
+   * add no pathname. Unknown or ambient bindings do not prove containment. */
+  uint8_t path_tail_workspace_stdio;
+
   /* On positive effective root-list tails with a common root, include
    * the launch directory, the separate declared helper directory, or
    * both in the same workspace proof. The helper selection requires its

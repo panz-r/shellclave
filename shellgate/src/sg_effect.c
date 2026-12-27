@@ -3434,11 +3434,12 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
       (c->kind != SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREES ||
        !c->path_tail_common_root))
     return false;
-  if (c->path_tail_include_auxiliary_files &&
+  if ((c->path_tail_include_auxiliary_files || c->path_tail_workspace_stdio) &&
       (!c->path_tail_common_root ||
        (c->kind != SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST &&
         c->kind != SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_ENV_PATH_LIST) ||
-       !valid_auxiliary_selector(c)))
+       (c->path_tail_workspace_stdio & ~7u) ||
+       (c->path_tail_include_auxiliary_files && !valid_auxiliary_selector(c))))
     return false;
   if (c->path_tail_workspace_directories &&
       ((c->path_tail_workspace_directories &
@@ -4408,9 +4409,11 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
       r->second.kind == SG_EFFECT_NONE;
   if (((r->first.path_tail_include_auxiliary_files ||
+        r->first.path_tail_workspace_stdio ||
         r->first.path_tail_workspace_directories) &&
        !unary_path) ||
       r->second.path_tail_include_auxiliary_files ||
+      r->second.path_tail_workspace_stdio ||
       r->second.path_tail_workspace_directories ||
       (r->invalidator && (r->invalidator->path_tail_include_auxiliary_files ||
                           r->invalidator->path_tail_workspace_directories)))
@@ -6730,6 +6733,11 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
             SG_EFFECT_COMMAND_STDIN_OUTPUT_FILES_DISTINCT ||
         step->rule.first.kind == SG_EFFECT_COMMAND_STDOUT_STDERR_FILES_DISTINCT)
       plan->launch_captures |= SG_CAPTURE_LAUNCH_OUTPUT_FILES;
+    if (step->rule.first.path_tail_workspace_stdio & 1u)
+      plan->launch_captures |= SG_CAPTURE_LAUNCH_STDIN | SG_CAPTURE_INPUT_OPENS;
+    if (step->rule.first.path_tail_workspace_stdio & 6u)
+      plan->launch_captures |=
+          SG_CAPTURE_LAUNCH_OUTPUT_FILES | SG_CAPTURE_OUTPUT_OPENS;
     if (step->rule.first.relative_environment_root ||
         step->rule.first.path_tail_include_auxiliary_files) {
       sg_effect_kind_t kind = step->rule.first.kind;
@@ -14339,6 +14347,7 @@ static SHELL_NONNULL(1, 2) bool same_pathname_window_contract(
          a->path_tail_common_root == b->path_tail_common_root &&
          a->path_tail_include_auxiliary_files ==
              b->path_tail_include_auxiliary_files &&
+         a->path_tail_workspace_stdio == b->path_tail_workspace_stdio &&
          a->path_tail_workspace_directories ==
              b->path_tail_workspace_directories &&
          a->path_tail_allow_empty == b->path_tail_allow_empty &&
@@ -16968,38 +16977,108 @@ static SHELL_NONNULL(1) void prepare_batch_workspace_root(
 }
 
 typedef struct {
+  uint16_t documents; /* 0 is absent; UINT16_MAX lacks a complete cover. */
+  fact_truth_t selected;
+} workspace_tail_binding_t;
+
+typedef struct {
   document_key_context_t *keys;
-  fact_truth_t selected[SHELL_DEP_LAUNCH_FD_COUNT];
-  uint8_t owner;
-} workspace_tail_aux_t;
+  workspace_tail_binding_t binding[3u + SHELL_DEP_LAUNCH_FD_COUNT];
+  uint8_t owner, count;
+  bool definite;
+} workspace_tail_bindings_t;
+
+static SHELL_NONNULL(1) workspace_tail_binding_t
+    select_workspace_standard_binding(const shell_dep_cmd_t *cmd, unsigned fd) {
+  uint16_t common = fd ? cmd->launch_output_files[fd - 1u]
+                       : common_launch_input_document(cmd);
+  uint8_t routes =
+      fd ? cmd->launch_output_modes[fd - 1u] : cmd->launch_stdin_routes;
+  uint8_t possible =
+      fd ? SHELL_DEP_LAUNCH_WRITE_INHERITED | SHELL_DEP_LAUNCH_WRITE_UNKNOWN
+         : SHELL_DEP_LAUNCH_STDIN_INHERITED | SHELL_DEP_LAUNCH_STDIN_UNKNOWN;
+  uint8_t file = fd ? SHELL_DEP_LAUNCH_WRITE_FILE : SHELL_DEP_LAUNCH_STDIN_FILE;
+  if (common == SHELL_DEP_LAUNCH_FILE_NONE)
+    return routes & possible
+               ? (workspace_tail_binding_t){UINT16_MAX, FACT_UNKNOWN}
+               : (workspace_tail_binding_t){0, FACT_NO};
+  uint16_t pair = fd ? whole_launch_output_pair(cmd, fd - 1u)
+                     : whole_launch_stdin_pair(cmd);
+  return (workspace_tail_binding_t){launch_binding_documents(common, pair),
+                                    routes && !(routes & ~file) ? FACT_YES
+                                                                : FACT_UNKNOWN};
+}
+
+static SHELL_NONNULL(1, 2, 3, 4) workspace_tail_bindings_t
+    collect_workspace_tail_bindings(const shell_dep_graph_t *graph,
+                                    const shell_dep_cmd_t *cmd,
+                                    const sg_effect_clause_t *clause,
+                                    document_key_context_t *keys,
+                                    uint8_t owner) {
+  workspace_tail_bindings_t result = {.keys = keys, .owner = owner};
+  for (unsigned fd = 0; fd < 3u; ++fd) {
+    if (!(clause->path_tail_workspace_stdio & (1u << fd)))
+      continue;
+    workspace_tail_binding_t binding =
+        select_workspace_standard_binding(cmd, fd);
+    if (binding.selected != FACT_NO)
+      result.binding[result.count++] = binding;
+    result.definite |= binding.selected == FACT_YES;
+  }
+  for (unsigned slot = 0; clause->path_tail_include_auxiliary_files &&
+                          slot < SHELL_DEP_LAUNCH_FD_COUNT;
+       ++slot) {
+    uint16_t file = cmd->launch_files[slot];
+    fact_truth_t selected = select_auxiliary_file(graph, file, clause, slot);
+    if (selected != FACT_NO)
+      result.binding[result.count++] = (workspace_tail_binding_t){
+          launch_binding_documents(file, 0), selected};
+    result.definite |= selected == FACT_YES;
+  }
+  return result;
+}
 
 static SHELL_NONNULL(1, 2, 3, 4, 5) void seed_workspace_tail_bindings(
     const shell_dep_graph_t *graph, const shell_dep_cmd_t *cmd,
-    const sg_effect_clause_t *clause, const workspace_tail_aux_t *aux,
+    const sg_effect_clause_t *clause, const workspace_tail_bindings_t *bindings,
     batch_workspace_root_t *declared, uint8_t count, uint32_t offset) {
-  effect_file_key_t scratch[2];
-  for (unsigned slot = 0; slot < SHELL_DEP_LAUNCH_FD_COUNT; ++slot) {
-    if (aux->selected[slot] == FACT_NO)
-      continue;
-    uint16_t file = cmd->launch_files[slot];
-    original_file_cover_t cover = {0};
-    if (file != SHELL_DEP_LAUNCH_FILE_UNKNOWN)
-      cover = original_file_cover(graph, file - 1u, aux->keys, scratch);
-    bool same_phase =
-        offset != UINT32_MAX && cover.count == 2 &&
-        original_cover_matches_launch(&cover, cmd, aux->keys->original_owner,
-                                      file - 1u, aux->owner);
+  effect_file_key_t scratch[4];
+  for (unsigned slot = 0; slot < bindings->count; ++slot) {
+    workspace_tail_binding_t binding = bindings->binding[slot];
+    original_file_cover_t covers[2] = {0};
+    bool same_phase[2] = {false};
+    unsigned alternatives = 1u;
+    if (binding.documents != UINT16_MAX) {
+      alternatives += (binding.documents >> 8) != 0u;
+      for (unsigned k = 0; k < alternatives; ++k) {
+        uint32_t doc = (uint8_t)(binding.documents >> (8u * k)) - 1u;
+        covers[k] =
+            original_file_cover(graph, doc, bindings->keys, &scratch[2u * k]);
+        same_phase[k] = offset != UINT32_MAX && covers[k].count == 2 &&
+                        original_cover_matches_launch(
+                            &covers[k], cmd, bindings->keys->original_owner,
+                            doc, bindings->owner);
+      }
+    }
     for (unsigned j = 0; j < count; ++j) {
       batch_workspace_root_t *entry = &declared[j];
       if (entry->validity != FACT_YES || entry->result == FACT_NO)
         continue;
-      workspace_root_masks_t live = intersect_workspace_binding(
-          &cover, &entry->roots, clause,
-          (workspace_root_masks_t){entry->possible_roots, entry->proved_roots},
-          aux->selected[slot], same_phase, offset);
-      entry->possible_roots = live.possible;
-      entry->proved_roots = live.proved;
-      entry->result = workspace_root_mask_grade(live);
+      workspace_root_masks_t live = {entry->possible_roots,
+                                     entry->proved_roots};
+      workspace_root_masks_t combined = {0u, live.proved};
+      /* Alternative original documents are one selected capability,
+       * not several simultaneous filters on possible roots. */
+      for (unsigned k = 0; k < alternatives; ++k) {
+        workspace_root_masks_t one = intersect_workspace_binding(
+            &covers[k], &entry->roots, clause, live, binding.selected,
+            same_phase[k], offset);
+        combined.possible |= one.possible;
+        combined.proved &= one.proved;
+      }
+      entry->possible_roots = combined.possible;
+      entry->proved_roots = combined.proved;
+      entry->result = workspace_root_mask_grade(combined);
     }
   }
 }
@@ -17059,7 +17138,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 8, 9) fact_truth_t workspace_tail_values(
     const shell_dep_graph_t *graph, const shell_dep_cmd_t *cmd,
     const sg_effect_clause_t *clause, const sg_effect_operand_bytes_t *roots,
     const path_tail_t *tail, uint8_t count, bool absent, uint32_t *visits,
-    sg_error_t *error, const workspace_tail_aux_t *aux) {
+    sg_error_t *error, const workspace_tail_bindings_t *aux) {
   batch_workspace_root_t declared[WORKSPACE_WINNER_CAP];
   bool relative = clause->relative_environment_root;
   bool lists = workspace_tail_root_list(clause->kind);
@@ -17130,7 +17209,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t workspace_tail_predicate(
     const shell_dep_graph_t *graph, const shell_dep_cmd_t *cmd,
     const shell_flow_env_alternatives_t *roots, const path_tail_t *tail,
     uint32_t *visits, sg_error_t *error, const sg_effect_clause_t *clause,
-    const workspace_tail_aux_t *aux) {
+    const workspace_tail_bindings_t *aux) {
   if (roots->opaque_value)
     return FACT_UNKNOWN;
   sg_effect_operand_bytes_t values[SHELL_FLOW_ENV_ALTERNATIVE_COUNT];
@@ -17174,7 +17253,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 7, 8) fact_truth_t
                               const sg_effect_clause_t *clause,
                               const path_tail_t *tail, uint8_t owner,
                               uint32_t *visits, sg_error_t *error,
-                              const workspace_tail_aux_t *aux) {
+                              const workspace_tail_bindings_t *aux) {
   workspace_tail_winners_t winners;
   winners.count = 0;
   bool absent = false;
@@ -17211,23 +17290,19 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 7) fact_truth_t
     return FACT_NO;
   /* The admitted grammar supplies no pathname and no default target.
    * Neither missing nor opaque environment roots matter in this case. */
-  workspace_tail_aux_t aux;
-  const workspace_tail_aux_t *bindings = NULL;
-  bool definite_binding = false;
-  if (opens && (clause->path_tail_include_auxiliary_files)) {
-    aux.keys = subjects->document_keys;
-    aux.owner = owner;
-    for (unsigned slot = 0; slot < SHELL_DEP_LAUNCH_FD_COUNT; ++slot) {
-      aux.selected[slot] = select_auxiliary_file(
-          ctx->graph, node->cmd.launch_files[slot], clause, slot);
-      if (aux.selected[slot] != FACT_NO)
-        bindings = &aux;
-      definite_binding |= aux.selected[slot] == FACT_YES;
-    }
-    if (bindings && node->cmd.cwd_alternate &&
-        !prepare_workspace_phase_owners(ctx, opens, true, true, visits)) {
-      *error = SG_ERR_TRUNC;
-      return FACT_UNKNOWN;
+  workspace_tail_bindings_t live;
+  const workspace_tail_bindings_t *bindings = NULL;
+  if (opens && (clause->path_tail_include_auxiliary_files ||
+                clause->path_tail_workspace_stdio)) {
+    live = collect_workspace_tail_bindings(ctx->graph, &node->cmd, clause,
+                                           subjects->document_keys, owner);
+    if (live.count) {
+      bindings = &live;
+      if (node->cmd.cwd_alternate &&
+          !prepare_workspace_phase_owners(ctx, opens, true, true, visits)) {
+        *error = SG_ERR_TRUNC;
+        return FACT_UNKNOWN;
+      }
     }
   }
   if (!tail.remaining && !bindings &&
@@ -17261,7 +17336,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 7) fact_truth_t
                                     visits, error, clause, bindings);
   }
   if (!tail.remaining && !clause->path_tail_workspace_directories && bindings &&
-      !definite_binding && path == FACT_NO)
+      !bindings->definite && path == FACT_NO)
     path = FACT_UNKNOWN;
   return combine_path_tail_truth(origin, path);
 }

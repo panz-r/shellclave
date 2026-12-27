@@ -48048,6 +48048,30 @@ static void test_one_workspace_for_descriptors_and_declared_paths(void) {
       &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check_with_limits(gate, "ROOTS=/project/a clean_paths --", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.path_tail_workspace_directories = 0u;
+  rule.first.path_tail_workspace_stdio = 5u; /* stdin and stderr */
+  limits.capture_launch_stdin = true;
+  limits.capture_launch_output_files = true;
+  limits.capture_output_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate, "ROOTS=/project/a:/project/b clean_paths -- a/out <a/in 2>a/log",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "ROOTS=/project/a:/project/b clean_paths -- a/out <a/in 2>b/log",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate, "ROOTS=/project/a:/project/b clean_paths -- a/out <a/in 2>&-",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "ROOTS=/project/a clean_paths -- a/out <a/in",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "ROOTS=/project/a:/project/b clean_paths -- <a/in 2>b/log",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "clean_paths -- <&- 2>&-", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.path_tail_workspace_stdio = 8u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(owner);
