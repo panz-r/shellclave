@@ -34586,6 +34586,70 @@ static void test_background_launch_selection_by_workspace(void) {
   st_policy_free(job);
 }
 
+static void test_keyed_background_budget_between_joins(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *job = command_policy("worker_fixture *");
+  st_policy_t *done = command_policy("wait *");
+  st_policy_t *flow = command_policy("probe_fixture");
+  add_command_pattern(flow, "true");
+  add_command_pattern(flow, "false");
+  CHECK(sg_gate_add_policy_borrowed(gate, job, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, done, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, flow, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = job,
+      .command = OPERAND_TEXT("worker_fixture"),
+      .argument = 1u,
+  };
+  sg_effect_rule_t rule = {
+      .id = 62767,
+      .action = SG_EFFECT_REQUIRE_BACKGROUND_PENDING_LIMIT,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_KEY,
+                .owner_policy = job,
+                .operand_model = &model},
+      .background_completion_policy = done,
+      .background_completion_requires_wait_all = true,
+      .max_attempts = 1u,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "worker_fixture blue & worker_fixture green &",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "worker_fixture blue & worker_fixture green & worker_fixture blue &",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "worker_fixture blue & if wait -f; then worker_fixture blue & fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "worker_fixture blue & if wait -n; then worker_fixture blue & fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "worker_fixture blue & worker_fixture \"$team\" &",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "if probe_fixture; then worker_fixture blue & "
+        "else worker_fixture blue & fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.attempt_exits = SG_EFFECT_CLEANUP_EXIT_SUCCESS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "if probe_fixture; then worker_fixture blue & worker_fixture blue & "
+        "false; else true; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.attempt_exits = SG_EFFECT_CLEANUP_EXIT_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "if probe_fixture; then worker_fixture blue & worker_fixture blue & "
+        "false; else true; fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.max_attempts = SG_EFFECT_MAX_ATTEMPTS + 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(flow);
+  st_policy_free(done);
+  st_policy_free(job);
+}
+
 static void test_pending_background_budget_between_join_barriers(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -56292,6 +56356,7 @@ int main(void) {
   test_wait_barrier_from_inherited_workspace();
   test_background_launch_selection_by_admitted_helper();
   test_pending_background_budget_between_join_barriers();
+  test_keyed_background_budget_between_joins();
   test_declared_background_completion_boundary();
   test_background_finite_stdio_choices();
   test_disjoint_captured_background_outputs();

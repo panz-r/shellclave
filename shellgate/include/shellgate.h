@@ -3594,7 +3594,9 @@ typedef enum {
    * completion barrier. max_attempts is 1..255. Without a barrier clause this
    * caps total selected launches. Optional attempt_exits bounds only prefixes
    * extendible to those modeled exits. This is a conservative interval count,
-   * not measured concurrency. */
+   * not measured concurrency. COMMAND_KEY and COMMAND_HELPER_KEY instead
+   * apply max_attempts (1..8) independently per declared key between joins.
+   * Unresolved identities cannot prove a cap satisfied or identify a job. */
   SG_EFFECT_REQUIRE_BACKGROUND_PENDING_LIMIT,
 
   /* A COMMAND_HELPER_KEY labels a wrapper invocation for the same

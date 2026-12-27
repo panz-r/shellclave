@@ -4954,7 +4954,10 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
         !(background_launch_scope_rule(r) && valid_clause(&r->second))) ||
        (r->first.kind != SG_EFFECT_COMMAND && !cwd_kind(r->first.kind) &&
         !env_workspace_cwd_kind(r->first.kind) &&
-        r->first.kind != SG_EFFECT_COMMAND_ARGV_TAIL) ||
+        r->first.kind != SG_EFFECT_COMMAND_ARGV_TAIL &&
+        !(pending_background && command_byte_key_kind(r->first.kind))) ||
+       (pending_background && command_byte_key_kind(r->first.kind) &&
+        r->max_attempts > SG_EFFECT_MAX_ATTEMPTS) ||
        (r->first.kind == SG_EFFECT_COMMAND_ARGV_TAIL &&
         (!r->first.peer_policy || !r->first.operand_model)) ||
        !r->first.owner_policy ||
@@ -24435,6 +24438,146 @@ static SHELL_NONNULL(1, 2) bool same_pending_launch_selector(
          a->peer_policy == b->peer_policy && same_argv_property(a, b);
 }
 
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) uint16_t
+    possible_command_cover_keys(const shell_dep_graph_t *graph,
+                                const shell_dep_node_t *node,
+                                const sg_effect_clause_t *selector,
+                                route_keys_t *keys, operand_storage_t *storage,
+                                sg_error_t *error,
+                                command_subject_index_t *subjects, bool create);
+
+/* No second CFG is needed for either total or keyed counts. A cap can
+ * optionally ignore prefixes that cannot extend to the selected exits. */
+static SHELL_NONNULL(1, 3, 4) sg_error_t
+    background_pending_completion(background_parent_cache_t *parent,
+                                  uint8_t exits, uint32_t *visits,
+                                  const shell_flow_point_set_t **live) {
+  *live = NULL;
+  if (!exits)
+    return SG_OK;
+  if (exits != parent->pending_exits) {
+    sg_error_t error = background_completion_reverse(parent, visits);
+    if (error != SG_OK)
+      return error;
+    uint16_t roots[3];
+    uint16_t count = select_flow_exit_roots(&parent->graph, exits, roots);
+    shell_flow_reverse_index(&parent->graph, &parent->reverse, roots, count,
+                             &parent->pending_completion);
+    parent->pending_exits = exits;
+  }
+  *live = &parent->pending_completion;
+  return SG_OK;
+}
+
+/* A finite ambiguous identity contributes each possible key at most once
+ * to its own lane. No lane treats a wildcard as a proved identity. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
+    eval_background_keyed_pending_limit(const sg_effect_step_t *step,
+                                        const shell_dep_graph_t *graph,
+                                        background_parent_cache_t *parent,
+                                        command_subject_index_t *subjects,
+                                        env_prefix_index_t *environment,
+                                        uint32_t *visits,
+                                        sg_effect_result_t *best, int *rank) {
+  route_keys_t keys;
+  route_keys_init(&keys);
+  uint16_t cover[SHELL_DEP_MAX_NODES] = {0};
+  bool any = false, conditional = false;
+  bool modeled = parent->available && parent->complete_launch_index;
+  for (uint32_t i = 0; i < graph->node_count; ++i) {
+    if (++*visits > SG_EFFECT_MAX_VISITS)
+      return SG_ERR_TRUNC;
+    const shell_dep_node_t *node = &graph->nodes[i];
+    if (!background_simple_invocation(node) ||
+        (modeled &&
+         !shell_flow_point_contains(&parent->reached, parent->launch_point[i])))
+      continue;
+    operand_storage_t scratch;
+    sg_error_t error = SG_OK;
+    uint16_t packed =
+        possible_command_cover_keys(graph, node, &step->rule.first, &keys,
+                                    &scratch, &error, subjects, true);
+    if (error != SG_OK)
+      return error;
+    if (!packed)
+      continue;
+    if (!modeled) {
+      consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, i,
+               UINT32_MAX);
+      return SG_OK;
+    }
+    cover[i] = packed;
+    any = true;
+    conditional |= packed > UINT8_MAX;
+  }
+  if (!any)
+    return SG_OK;
+  sg_error_t error = prepare_background_rule_completion(
+      &step->rule, graph, parent, subjects, environment, visits);
+  if (error != SG_OK)
+    return error;
+  const shell_flow_point_set_t *live;
+  error = background_pending_completion(parent, step->rule.attempt_exits,
+                                        visits, &live);
+  if (error != SG_OK ||
+      (live && !shell_flow_point_contains(live, SHELL_FLOW_ENTRY_ID)))
+    return error;
+  const shell_flow_edge_cuts_t *resets = NULL;
+  const shell_flow_schedule_t *schedule;
+  shell_flow_schedule_t cold;
+  if (parent->has_completion_cuts) {
+    resets = &parent->completion_cuts;
+    schedule = background_reset_schedule(parent);
+    if (!schedule) {
+      shell_flow_schedule_build_between_resets(&parent->graph, &parent->reached,
+                                               resets, &cold);
+      schedule = &cold;
+    }
+  } else {
+    ensure_flow_schedule(&parent->graph, &parent->reached, &parent->schedule);
+    schedule = &parent->schedule.value;
+  }
+  uint16_t offsets[SHELL_FLOW_MAX_POINTS + 1u];
+  uint8_t labels[2u * SHELL_DEP_MAX_NODES], owners[2u * SHELL_DEP_MAX_NODES];
+  uint16_t points = parent->graph.point_count;
+  uint8_t limit = (uint8_t)step->rule.max_attempts;
+  for (unsigned pass = 0; pass <= (unsigned)conditional; ++pass) {
+    uint32_t charge = points * (3u + limit) * ROUTE_KEY_PLANES;
+    if (charge > SG_EFFECT_MAX_VISITS - *visits)
+      return SG_ERR_TRUNC;
+    *visits += charge;
+    uint16_t used = 0;
+    for (uint16_t at = 0; at < points; ++at) {
+      offsets[at] = used;
+      const shell_flow_point_t *point = &parent->graph.points[at];
+      if (point->kind != SHELL_FLOW_ASYNC_LAUNCH ||
+          (live && !shell_flow_point_contains(live, at)))
+        continue;
+      uint16_t packed = cover[point->owner];
+      if (!packed || (!pass && packed > UINT8_MAX))
+        continue;
+      owners[used] = point->owner;
+      labels[used++] =
+          packed == UINT16_MAX ? SHELL_FLOW_ANY_ATTEMPT_KEY : (uint8_t)packed;
+      if (packed != UINT16_MAX && packed > UINT8_MAX) {
+        owners[used] = point->owner;
+        labels[used++] = (uint8_t)(packed >> 8);
+      }
+    }
+    offsets[points] = used;
+    if (!used)
+      continue;
+    uint16_t witness = shell_flow_sparse_key_attempt_limit_with_reset_schedule(
+        &parent->graph, schedule, resets, offsets, labels, limit);
+    if (witness != SHELL_FLOW_NO_POINT) {
+      consider(best, rank, step, pass ? FACT_UNKNOWN : FACT_YES, UINT32_MAX,
+               UINT32_MAX, owners[witness], UINT32_MAX);
+      return SG_OK;
+    }
+  }
+  return SG_OK;
+}
+
 /* Sparse counts are derived from the same supported launch census as
  * completion checks. Run the optimistic bound first; only insist on
  * possible admissions if the proved ones cannot already witness excess. */
@@ -24449,6 +24592,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
   sg_error_t error = prepare_background_parent(graph, 1, visits, parent);
   if (error != SG_OK || !parent->candidates)
     return error;
+  if (command_byte_key_kind(step->rule.first.kind))
+    return eval_background_keyed_pending_limit(step, graph, parent, subjects,
+                                               environment, visits, best, rank);
   const sg_effect_clause_t *selector = &step->rule.first;
   bool modeled = parent->available && parent->complete_launch_index;
   background_pending_census_t *memo = &parent->reset_schedule->census;
@@ -24500,23 +24646,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
                                              subjects, environment, visits);
   if (error != SG_OK)
     return error;
-  const shell_flow_point_set_t *completion_live = NULL;
+  const shell_flow_point_set_t *completion_live;
   uint8_t exits = step->rule.attempt_exits;
-  if (exits) {
-    if (exits != parent->pending_exits) {
-      error = background_completion_reverse(parent, visits);
-      if (error != SG_OK)
-        return error;
-      uint16_t roots[3];
-      uint16_t count = select_flow_exit_roots(&parent->graph, exits, roots);
-      shell_flow_reverse_index(&parent->graph, &parent->reverse, roots, count,
-                               &parent->pending_completion);
-      parent->pending_exits = exits;
-    }
-    completion_live = &parent->pending_completion;
-    if (!shell_flow_point_contains(completion_live, SHELL_FLOW_ENTRY_ID))
-      return SG_OK;
-  }
+  error =
+      background_pending_completion(parent, exits, visits, &completion_live);
+  if (error != SG_OK ||
+      (completion_live &&
+       !shell_flow_point_contains(completion_live, SHELL_FLOW_ENTRY_ID)))
+    return error;
   uint16_t points = parent->graph.point_count;
   uint8_t limit = (uint8_t)step->rule.max_attempts;
   for (unsigned pass = 0; pass <= (unsigned)selected.conditional; ++pass) {
@@ -25417,14 +25554,6 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) uint8_t
                            route_keys_t *keys, operand_storage_t *storage,
                            sg_error_t *error, command_subject_index_t *subjects,
                            bool create);
-
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) uint16_t
-    possible_command_cover_keys(const shell_dep_graph_t *graph,
-                                const shell_dep_node_t *node,
-                                const sg_effect_clause_t *selector,
-                                route_keys_t *keys, operand_storage_t *storage,
-                                sg_error_t *error,
-                                command_subject_index_t *subjects, bool create);
 
 static SHELL_NONNULL(1) command_phase_span_t
     command_budget_span(const shell_flow_command_index_t *phases,
