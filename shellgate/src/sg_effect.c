@@ -3265,7 +3265,8 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
       !(launch_tree_union_kind(c->kind) && c->launch_root_union) &&
       !stdio_file_disjoint_kind(c->kind))
     return false;
-  if (c->workspace_root_precedence && !env_workspace_kind(c->kind))
+  if (c->workspace_root_precedence && !env_workspace_kind(c->kind) &&
+      !fixed_env_path_list_kind(c->kind))
     return false;
   if (c->relative_environment_root && !env_workspace_kind(c->kind) &&
       !fixed_env_path_list_kind(c->kind) && !launch_tree_union_kind(c->kind) &&
@@ -3303,12 +3304,19 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
     return c->owner_policy &&
            valid_environment_name(c->environment_name,
                                   c->environment_name_length);
-  if (env_path_list_kind(c->kind)) {
+  if (fixed_env_path_list_kind(c->kind)) {
     const char *name = c->environment_assignment;
     size_t length = c->environment_assignment_length;
-    if (!c->owner_policy || !valid_env_assignment(name, length))
+    if (!c->owner_policy || !name ||
+        length > (ENV_PREFIX_WIDTH + 1u) * (SG_EFFECT_MAX_OPERAND_TEXT + 1u))
       return false;
-    const char *root = (const char *)memchr(name, '=', length) + 1u;
+    const char *separator = memchr(name, '=', length);
+    if (!separator ||
+        (c->workspace_root_precedence
+             ? !valid_env_profile(name, (size_t)(separator - name))
+             : !valid_env_assignment(name, length)))
+      return false;
+    const char *root = separator + 1u;
     size_t root_length = length - (size_t)(root - name);
     return c->kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREES
                ? valid_path_root_frames(root, root_length)
@@ -6335,7 +6343,9 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
       const char *profile = clause->environment_precedence;
       size_t length = clause->environment_precedence_length;
       if (effective_env_profile_kind(clause->kind) ||
-          setting_env_default_kind(clause->kind))
+          setting_env_default_kind(clause->kind) ||
+          (clause->workspace_root_precedence &&
+           fixed_env_path_list_kind(clause->kind)))
         length = (size_t)((const char *)memchr(profile, '=', length) - profile);
       size_t n = split_env_profile(profile, length, names);
       step->env_profile_count = (uint8_t)n;
@@ -15387,13 +15397,14 @@ static SHELL_NONNULL(2) fact_truth_t
 
 /* Alternative launch directories are not interchangeable. Reduce each
  * complete list and directory pairing before joining the verdict. */
-static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
-    fixed_environment_path_cover(const shell_dep_graph_t *graph,
-                                 const shell_dep_cmd_t *cmd,
-                                 const sg_effect_clause_t *clause,
-                                 sg_effect_operand_bytes_t root,
-                                 const shell_flow_env_alternatives_t *actual) {
+static SHELL_NONNULL(1, 2, 3) fixed_env_path_cover_t
+    prepare_fixed_path_cover(const shell_dep_graph_t *graph,
+                             const shell_dep_cmd_t *cmd,
+                             const sg_effect_clause_t *clause,
+                             sg_effect_operand_bytes_t root) {
   fixed_env_path_cover_t test = {.clause = clause, .root = root};
+  if (!clause->relative_environment_root)
+    return test;
   if (cmd->cwd_alternate) {
     test.alternate = true;
     const char *path[] = {graph->cwd_buf.data + cmd->cwd_offset,
@@ -15406,8 +15417,7 @@ static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
   } else {
     test.cwd[0] = canonical_command_cwd(graph, cmd);
   }
-  return launch_env_values_test(actual, test_fixed_environment_path_cover,
-                                &test, FACT_NO);
+  return test;
 }
 
 typedef struct {
@@ -16127,6 +16137,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
   bool need_absence = env_absence_kind(c->kind);
   bool workspace = env_workspace_kind(c->kind);
   bool cwd_path_list = cwd_env_path_list_kind(c->kind);
+  bool fixed_list = fixed_env_path_list_kind(c->kind);
+  bool fixed_precedence = fixed_list && c->workspace_root_precedence;
   bool has_operand = env_workspace_operand_kind(c->kind);
   operand_storage_t operands;
   bool proof_only = step->rule.action == SG_EFFECT_DENY_IF;
@@ -16147,19 +16159,25 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
     if (error != SG_OK)
       return error;
   }
-  if (profile) {
+  if (profile || fixed_precedence) {
     sg_effect_operand_bytes_t names[ENV_PREFIX_WIDTH];
     value = compiled_env_profile(step, c->environment_precedence, names) + 1u;
     value_length = c->environment_precedence_length -
                    (size_t)(value - c->environment_precedence);
-    error = prepare_effective_profile(
-        step, graph, names, index,
-        (setting_test_t){
-            .kind = c->kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_PRECEDENCE_IN_SET
-                        ? SETTING_SET
-                        : SETTING_LITERAL,
-            .bytes = {value, value_length}},
-        visits, FACT_UNKNOWN, false);
+    error =
+        fixed_precedence
+            ? index_env_profile(graph, names, step->env_profile_count, index,
+                                visits)
+            : prepare_effective_profile(
+                  step, graph, names, index,
+                  (setting_test_t){
+                      .kind =
+                          c->kind ==
+                                  SG_EFFECT_COMMAND_ENV_EFFECTIVE_PRECEDENCE_IN_SET
+                              ? SETTING_SET
+                              : SETTING_LITERAL,
+                      .bytes = {value, value_length}},
+                  visits, FACT_UNKNOWN, false);
   } else if (c->workspace_root_precedence) {
     sg_effect_operand_bytes_t names[ENV_PREFIX_WIDTH];
     compiled_env_profile(step, c->environment_precedence, names);
@@ -16420,6 +16438,15 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
       predicate = state == SHELL_FLOW_ENV_ABSENT    ? FACT_YES
                   : state == SHELL_FLOW_ENV_PRESENT ? FACT_NO
                                                     : FACT_UNKNOWN;
+    } else if (fixed_precedence) {
+      fixed_env_path_cover_t test = prepare_fixed_path_cover(
+          graph, &node->cmd, c,
+          (sg_effect_operand_bytes_t){value, value_length});
+      predicate = effective_env_winners_test(
+          ctx, index, (uint8_t)i, visits, &error,
+          test_fixed_environment_path_cover, &test, true, FACT_NO, NULL);
+      if (error != SG_OK)
+        return error;
     } else if (c->workspace_root_precedence) {
       sg_effect_operand_bytes_t cwd =
           c->relative_environment_root
@@ -16441,23 +16468,26 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
       shell_flow_env_alternatives_t actual = launch_env_alternatives(
           index->latest[0][i], inherited, (uint8_t)i, storage);
       sg_effect_operand_bytes_t wanted = {value, value_length};
-      bool fixed_relative =
-          c->relative_environment_root && fixed_env_path_list_kind(c->kind);
-      if (cwd_path_list || (c->relative_environment_root && !fixed_relative))
+      if (cwd_path_list || (c->relative_environment_root && !fixed_list))
         wanted = canonical_command_cwd(graph, &node->cmd);
-      predicate =
-          fixed_relative ? fixed_environment_path_cover(graph, &node->cmd, c,
-                                                        wanted, &actual)
-          : env_workspace_auxiliary_list_kind(c->kind)
-              ? workspace_auxiliary_predicate(
-                    ctx, index, &node->cmd, c, &actual, subjects->document_keys,
-                    (uint8_t)i, visits, &error, wanted, opens)
-          : path_alternatives && path_alternatives != UINT16_MAX
-              ? workspace_binding_alternatives(graph, c, &actual,
-                                               path_alternatives,
-                                               subjects->document_keys, wanted)
-              : launch_environment_predicate(c, &actual, path, other_path,
-                                             wanted.data, wanted.length);
+      if (fixed_list) {
+        fixed_env_path_cover_t test =
+            prepare_fixed_path_cover(graph, &node->cmd, c, wanted);
+        predicate = launch_env_values_test(
+            &actual, test_fixed_environment_path_cover, &test, FACT_NO);
+      } else
+        predicate =
+            env_workspace_auxiliary_list_kind(c->kind)
+                ? workspace_auxiliary_predicate(
+                      ctx, index, &node->cmd, c, &actual,
+                      subjects->document_keys, (uint8_t)i, visits, &error,
+                      wanted, opens)
+            : path_alternatives && path_alternatives != UINT16_MAX
+                ? workspace_binding_alternatives(
+                      graph, c, &actual, path_alternatives,
+                      subjects->document_keys, wanted)
+                : launch_environment_predicate(c, &actual, path, other_path,
+                                               wanted.data, wanted.length);
     }
     if (mode < predicate)
       predicate = mode;

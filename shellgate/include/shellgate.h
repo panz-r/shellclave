@@ -598,6 +598,10 @@ typedef enum {
    * empty entries; no implicit launch CWD, executable identity or command
    * lookup behavior is inferred. An opaque local assignment still shadows
    * inheritance. The policy author owns the meaning of the named variable.
+   * For a fixed-root list, workspace_root_precedence selects
+   * environment_precedence as NAME:NAME=roots. The first present
+   * value supplies the whole list; empty or malformed values do not fall
+   * through, and an opaque higher-priority winner stays unknown.
    * Path-list requirements can scope the wrapper's launch environment to an
    * independently admitted helper or a retained direct pipe endpoint with
    * JOIN_OWNER. The check is not a claim about a child's later environment. */

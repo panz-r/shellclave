@@ -45800,6 +45800,8 @@ static void test_fixed_toolchain_path_list_with_cwd_alternatives(void) {
   add_command_pattern(commands, "cd *");
   add_command_pattern(commands, "probe");
   add_command_pattern(commands, "export *");
+  add_command_pattern(commands, "unset * *");
+  add_command_pattern(commands, "exit 1");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   const char roots[] = "TOOL_PATH=13:/project/tool,15:/project/vendor,";
   sg_effect_rule_t rule = {
@@ -45884,6 +45886,36 @@ static void test_fixed_toolchain_path_list_with_cwd_alternatives(void) {
                     "else cd ./vendor || exit 1; fi; "
                     "TOOL_PATH=bin:/project/tool/lib worker",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  static const char profile[] =
+      "TOOL_OVERRIDE:TOOL_PATH=13:/project/tool,15:/project/vendor,";
+  rule.first.workspace_root_precedence = true;
+  rule.first.environment_precedence = profile;
+  rule.first.environment_precedence_length = sizeof profile - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "TOOL_OVERRIDE=tool/bin TOOL_PATH=/outside worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "TOOL_OVERRIDE= TOOL_PATH=tool/bin worker", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "TOOL_OVERRIDE=$unknown TOOL_PATH=tool/bin worker",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "unset -v TOOL_OVERRIDE && TOOL_PATH=tool/bin worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "export TOOL_PATH=/project/tool/bin || exit 1; "
+      "if probe; then export TOOL_OVERRIDE=/project/vendor/bin "
+      "|| exit 1; else unset -v TOOL_OVERRIDE || exit 1; fi; worker",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "export TOOL_PATH=/project/tool/bin || exit 1; "
+      "if probe; then export TOOL_OVERRIDE=/outside "
+      "|| exit 1; else unset -v TOOL_OVERRIDE || exit 1; fi; worker",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.environment_precedence = "TOOL_PATH:TOOL_PATH=13:/project/tool,";
+  rule.first.environment_precedence_length =
+      sizeof "TOOL_PATH:TOOL_PATH=13:/project/tool," - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(owner);
