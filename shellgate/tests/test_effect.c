@@ -30290,7 +30290,67 @@ static void test_background_workspace_local_root(void) {
                     "WRITE_ROOT=./tenant assemble_fixture tenant/item other & "
                     "READ_ROOT=/project/tenant: inspect_fixture tenant/item &",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  st_policy_t *wrapper = command_policy("relay_fixture --directory * -- * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t helper = {
+      .shape_policy = wrapper,
+      .command = OPERAND_TEXT("relay_fixture"),
+      .argument = 1u,
+      .helper_window_marker = OPERAND_TEXT("--"),
+      .window_value_options = OPERAND_TEXT("11:--directory,")};
+  rule.second.kind = SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_ENV_PATH_LIST;
+  rule.second.owner_policy = wrapper;
+  rule.second.peer_policy = reader;
+  rule.second.operand_model = &helper;
+  rule.second.helper_path_argument = 1u;
+  rule.second.helper_directory_argument = 2u;
+  rule.second.relative_environment_root = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char selected_helper[] =
+      "WRITE_ROOT=./tenant assemble_fixture tenant/item other & "
+      "READ_ROOT=./tenant relay_fixture --directory /project/tenant "
+      "-- inspect_fixture item &";
+  const char different_scope[] =
+      "WRITE_ROOT=./tenant assemble_fixture tenant/item other & "
+      "READ_ROOT=./elsewhere relay_fixture --directory /project/tenant "
+      "-- inspect_fixture item &";
+  check_with_limits(gate, selected_helper, &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, different_scope, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.second.kind = SG_EFFECT_COMMAND_HELPER_FILE_TAIL_OUTSIDE_ENV_PATH_LIST;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, selected_helper, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, different_scope, &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "WRITE_ROOT=./tenant assemble_fixture tenant/item other & "
+                    "READ_ROOT=./elsewhere: relay_fixture --directory "
+                    "/project/tenant -- inspect_fixture item &",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.second.kind = SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_ENV_PATH_LIST;
+  st_policy_t *helper_writer = command_policy("record_fixture *");
+  rule.second.environment_name = "READ_ROOT";
+  rule.second.environment_name_length = sizeof "READ_ROOT" - 1u;
+  rule.first = rule.second;
+  rule.first.peer_policy = helper_writer;
+  rule.first.environment_name = "WRITE_ROOT";
+  rule.first.environment_name_length = sizeof "WRITE_ROOT" - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate,
+      "WRITE_ROOT=/project/tenant relay_fixture --directory /project/tenant "
+      "-- record_fixture item & READ_ROOT=/project/tenant relay_fixture "
+      "--directory /project/tenant -- inspect_fixture other &",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "WRITE_ROOT=/project/tenant relay_fixture --directory /project/tenant "
+      "-- record_fixture item & READ_ROOT=/project/tenant relay_fixture "
+      "--directory /project/tenant -- inspect_fixture item &",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
+  st_policy_free(helper_writer);
+  st_policy_free(wrapper);
   st_policy_free(reader);
   st_policy_free(writer);
 }

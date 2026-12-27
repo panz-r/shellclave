@@ -137,7 +137,9 @@ static bool env_workspace_tail_kind(sg_effect_kind_t kind) {
  * name; an absent or opaque value does not exclude any pathname. */
 static bool background_workspace_path_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_TREE ||
-         kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST;
+         kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST ||
+         kind == SG_EFFECT_COMMAND_FILE_TAIL_OUTSIDE_ENV_PATH_LIST ||
+         helper_workspace_tail_kind(kind);
 }
 
 static SHELL_NONNULL(1) bool background_workspace_path_role(
@@ -3794,11 +3796,15 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   bool directory_writer =
       (declared_background ||
        r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_READS) &&
-      helper_attempt_path_kind(r->first.kind);
+      (helper_attempt_path_kind(r->first.kind) ||
+       (helper_workspace_tail_kind(r->first.kind) &&
+        background_workspace_path_role(&r->first)));
   bool directory_reader =
       (declared_background ||
        r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_WRITES) &&
-      helper_attempt_path_kind(r->second.kind);
+      (helper_attempt_path_kind(r->second.kind) ||
+       (helper_workspace_tail_kind(r->second.kind) &&
+        background_workspace_path_role(&r->second)));
   bool directory_budget = helper_path_total_rule(r);
   directory_writer |=
       directory_budget && helper_attempt_path_kind(r->first.kind);
@@ -13488,13 +13494,16 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11) sg_error_t
   return SG_OK;
 }
 
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
-    select_file_tail(const shell_dep_node_t *node,
-                     const sg_effect_clause_t *selector,
-                     operand_storage_t *storage,
-                     command_subject_index_t *subjects,
-                     unsigned char argv[EFFECT_ARGV_CAPACITY],
-                     path_tail_t *tail, sg_error_t *error, size_t *field_start);
+typedef enum {
+  PATH_TAIL_REQUIRE_PEER,
+  PATH_TAIL_SELECT_PEER,
+} path_tail_peer_mode_t;
+
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
+    const shell_dep_node_t *node, const sg_effect_clause_t *selector,
+    operand_storage_t *storage, command_subject_index_t *subjects,
+    unsigned char argv[EFFECT_ARGV_CAPACITY], path_tail_t *tail,
+    sg_error_t *error, size_t *field_start, path_tail_peer_mode_t peer_mode);
 
 /* Keep the existential target test inside each covered directory route.
  * A different selected target can witness a protected path in each lane. */
@@ -13505,8 +13514,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) fact_truth_t selected_file_tail_scope(
   const shell_dep_node_t *node = &graph->nodes[owner];
   unsigned char argv[EFFECT_ARGV_CAPACITY];
   path_tail_t tail;
-  fact_truth_t selected = select_file_tail(node, selector, storage, subjects,
-                                           argv, &tail, error, field_start);
+  fact_truth_t selected =
+      select_file_tail(node, selector, storage, subjects, argv, &tail, error,
+                       field_start, PATH_TAIL_REQUIRE_PEER);
   if (selected != FACT_YES || *error != SG_OK)
     return selected;
   uint16_t alternate = node->cmd.cwd_alternate;
@@ -15099,8 +15109,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 7) fact_truth_t
   operand_storage_t operands;
   unsigned char argv[EFFECT_ARGV_CAPACITY];
   path_tail_t tail;
-  fact_truth_t subject = select_file_tail(node, clause, &operands, subjects,
-                                          argv, &tail, error, NULL);
+  fact_truth_t subject =
+      select_file_tail(node, clause, &operands, subjects, argv, &tail, error,
+                       NULL, PATH_TAIL_REQUIRE_PEER);
   if (*error != SG_OK || subject != FACT_YES)
     return subject;
   if (tail.disproved_head_origin)
@@ -17215,7 +17226,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 8) bool metadata_writer_touches(
   path_tail_t tail;
   fact_truth_t role =
       select_file_tail(node, query->selector, storage, query->subjects, argv,
-                       &tail, error, NULL);
+                       &tail, error, NULL, PATH_TAIL_REQUIRE_PEER);
   if (role != FACT_YES || *error != SG_OK)
     return role != FACT_NO;
   shell_dep_doc_t doc;
@@ -17579,8 +17590,9 @@ static SHELL_NONNULL(1, 2, 5, 6, 9, 11, 12, 13) sg_error_t prior_operand_tail(
   operand_storage_t storage;
   path_tail_t tail;
   sg_error_t error = SG_OK;
-  fact_truth_t subject = select_file_tail(node, target, &storage, subjects,
-                                          argv, &tail, &error, NULL);
+  fact_truth_t subject =
+      select_file_tail(node, target, &storage, subjects, argv, &tail, &error,
+                       NULL, PATH_TAIL_REQUIRE_PEER);
   if (error != SG_OK)
     return error;
   *uncovered = subject != FACT_NO;
@@ -18097,8 +18109,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) fact_truth_t
     return FACT_UNKNOWN;
   path_tail_t tail;
   unsigned char argv[EFFECT_ARGV_CAPACITY];
-  fact_truth_t selected = select_file_tail(node, input, storage, subjects, argv,
-                                           &tail, error, NULL);
+  fact_truth_t selected =
+      select_file_tail(node, input, storage, subjects, argv, &tail, error, NULL,
+                       PATH_TAIL_REQUIRE_PEER);
   if (selected != FACT_YES)
     return selected;
   resolve_file_key(graph, &graph->nodes[edge->to].doc, open_key);
@@ -18898,6 +18911,11 @@ static SHELL_NONNULL(1,
                                                   const sg_effect_clause_t *b) {
   if (background_workspace_path_kind(a->kind))
     return a->kind == b->kind && a->owner_policy == b->owner_policy &&
+           a->peer_policy == b->peer_policy &&
+           a->helper_path_argument == b->helper_path_argument &&
+           a->helper_directory_argument == b->helper_directory_argument &&
+           a->helper_directory_relative_to_wrapper ==
+               b->helper_directory_relative_to_wrapper &&
            a->relative_environment_root == b->relative_environment_root &&
            a->maximum_path_tail_depth == b->maximum_path_tail_depth &&
            a->path_tail_strict == b->path_tail_strict &&
@@ -19165,8 +19183,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9) sg_error_t project_owner_path_set(
   unsigned char argv[EFFECT_ARGV_CAPACITY];
   path_tail_t tail;
   sg_error_t error = SG_OK;
-  fact_truth_t subject = select_file_tail(node, selector, storage, subjects,
-                                          argv, &tail, &error, NULL);
+  fact_truth_t subject =
+      select_file_tail(node, selector, storage, subjects, argv, &tail, &error,
+                       NULL, PATH_TAIL_SELECT_PEER);
   if (error != SG_OK)
     return error;
   paths->subject = subject;
@@ -19258,14 +19277,21 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9) sg_error_t project_owner_path_set(
         else if (helper)
           scope = helper_scoped_path_grade(selector, file, roots, root_count,
                                            anchor[lane], NULL);
-        else if (workspace)
+        else if (workspace) {
           scope = workspace->validity[lane] != FACT_YES
                       ? FACT_UNKNOWN
                       : path_in_environment_root_list(
                             file, &workspace->roots[lane],
                             selector->path_tail_strict,
                             selector->maximum_path_tail_depth);
-        else if (direct_scoped)
+          bool outside =
+              selector->kind ==
+                  SG_EFFECT_COMMAND_FILE_TAIL_OUTSIDE_ENV_PATH_LIST ||
+              selector->kind ==
+                  SG_EFFECT_COMMAND_HELPER_FILE_TAIL_OUTSIDE_ENV_PATH_LIST;
+          if (outside && scope != FACT_UNKNOWN)
+            scope = scope == FACT_YES ? FACT_NO : FACT_YES;
+        } else if (direct_scoped)
           scope = !relative_scope ? test_file_identity(key.bytes, key.length,
                                                        false, selector)
                   : framed_scope
@@ -19550,7 +19576,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
     const shell_dep_node_t *node, const sg_effect_clause_t *selector,
     operand_storage_t *storage, command_subject_index_t *subjects,
     unsigned char argv[EFFECT_ARGV_CAPACITY], path_tail_t *tail,
-    sg_error_t *error, size_t *field_start) {
+    sg_error_t *error, size_t *field_start, path_tail_peer_mode_t peer_mode) {
   const sg_effect_operand_model_t *model = selector->operand_model;
   effect_argv_cursor_t cursor = {0};
   effect_argv_scope_t scope =
@@ -19594,7 +19620,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
     fact_truth_t peer =
         match_effect_argv(selector->peer_policy, head.record, length, error);
     if (peer != FACT_YES)
-      return helper_paths && peer == FACT_NO ? FACT_NO : FACT_UNKNOWN;
+      return (helper_paths || peer_mode == PATH_TAIL_SELECT_PEER) &&
+                     peer == FACT_NO
+                 ? FACT_NO
+                 : FACT_UNKNOWN;
     shell_netstring_view_t directory_field;
     sg_effect_operand_bytes_t directory = helper_declared_directory_operand(
         selector, argv, &head, index, &directory_field);
@@ -21532,8 +21561,9 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
       document_key_view_t view = {.path = scratch.bytes,
                                   .length = FILE_KEY_UNKNOWN};
       fact_truth_t match =
-          multiple  ? select_file_tail(node, operand, &storage, subjects, argv,
-                                       &tail, &error, NULL)
+          multiple
+              ? select_file_tail(node, operand, &storage, subjects, argv, &tail,
+                                 &error, NULL, PATH_TAIL_REQUIRE_PEER)
           : binding ? bound_route_view(graph, owner, operand, subjects, &error,
                                        &scratch, &view)
                     : selected_file_operand(graph, owner, operand, &storage,
@@ -23577,7 +23607,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
               ? route_occurrence(graph, (uint8_t)owner, creator, &storage,
                                  &error, subjects)
               : select_file_tail(&graph->nodes[owner], &step->rule.first,
-                                 &storage, subjects, argv, &tail, &error, NULL);
+                                 &storage, subjects, argv, &tail, &error, NULL,
+                                 PATH_TAIL_REQUIRE_PEER);
       if (error != SG_OK)
         return error;
       if (subject != FACT_NO) {
@@ -24655,8 +24686,9 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_batch_exclusion_role(
     if (selector->kind == SG_EFFECT_COMMAND_FILE_TAIL) {
       unsigned char argv[EFFECT_ARGV_CAPACITY];
       path_tail_t tail;
-      fact_truth_t subject = select_file_tail(
-          node, selector, &storage, subjects, argv, &tail, &error, NULL);
+      fact_truth_t subject =
+          select_file_tail(node, selector, &storage, subjects, argv, &tail,
+                           &error, NULL, PATH_TAIL_REQUIRE_PEER);
       if (error != SG_OK)
         return error;
       if (subject == FACT_UNKNOWN && !proof_only) {
