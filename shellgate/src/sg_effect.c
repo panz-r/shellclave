@@ -3390,6 +3390,7 @@ static SHELL_NONNULL(1) bool batch_invocation_verification(
        temporal_helper_path_kind(r->invalidator->kind) ||
        (fresh && helper_wrapper_file_operand_kind(r->invalidator->kind)));
   return r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
+         temporal_helper_path_kind(r->first.kind) ||
          ((r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
            temporal_helper_path_kind(r->second.kind) || sparse_reset) &&
           ((r->first.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
@@ -3809,7 +3810,9 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   bool helper_invalidator_tail = helper_temporal_invalidate_tail(r);
   directory_reader |=
       helper_directory_scope || helper_cleanup_tail || helper_verifier_tail;
-  directory_writer |= helper_path_creator_cleanup(r);
+  directory_writer |= helper_path_creator_cleanup(r) ||
+                      (batch_invocation_verification(r) &&
+                       temporal_helper_path_kind(r->first.kind));
   if ((r->first.helper_directory_argument && !directory_writer &&
        ((r->action != SG_EFFECT_REQUIRE && r->action != SG_EFFECT_DENY_IF) ||
         r->second.kind != SG_EFFECT_NONE)) ||
@@ -20743,6 +20746,20 @@ static SHELL_NONNULL(1, 3, 4) uint8_t
   return label ? label : ROUTE_KEY_UNRESOLVED;
 }
 
+/* Copy the union of possible keys by visiting occupied bits only. The
+ * caller owns the bounded label arena and treats overflow as unresolved. */
+static SHELL_NONNULL(1, 2, 4) bool append_possible_temporal_labels(
+    const uint64_t keys[ROUTE_KEY_PLANES], uint8_t *labels, uint16_t capacity,
+    uint16_t *used) {
+  for (unsigned k = 0; k < ROUTE_KEY_PLANES; ++k)
+    for (uint64_t selected = keys[k]; selected; selected &= selected - 1u) {
+      if (*used == capacity)
+        return false;
+      labels[(*used)++] = (uint8_t)(1u + 64u * k + shell_ctz64(selected));
+    }
+  return true;
+}
+
 typedef enum {
   OPEN_STREAM_PER_KEY,
   OPEN_STREAM_TOTAL,
@@ -21126,6 +21143,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
     bool aux_slots = operand->kind == SG_EFFECT_AUX_FD_FILE_SLOT;
     bool key_subject = command_byte_key_kind(operand->kind);
     operand_storage_t storage;
+    unsigned temporal_fields = 0;
     uint16_t fields = 0;
     for (uint16_t j = 0; j < invocation_points.count; ++j) {
       /* A lower-bound query can still use the represented prefix.
@@ -21144,6 +21162,26 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
       if (node->type != SHELL_NODE_CMD ||
           node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
         continue;
+      if (helper_paths && mode == OPEN_STREAM_VERIFY_BINDINGS) {
+        temporal_owner_paths_t paths;
+        error = project_temporal_owner_paths(graph, node, operand,
+                                             &stream->keys, subjects, &storage,
+                                             &temporal_fields, true, &paths);
+        if (error != SG_OK)
+          return error;
+        uint16_t start = stream->count;
+        if (paths.unknown_identity ||
+            !append_possible_temporal_labels(paths.may, source_labels,
+                                             SHELL_DEP_MAX_NODES,
+                                             &stream->count) ||
+            (!flow && start != stream->count)) {
+          stream->unproved = OPEN_STREAM_INVOKE | owner;
+          return SG_OK;
+        }
+        invocation_start[owner] = (uint8_t)start;
+        invocation_count[owner] = stream->count - start;
+        continue;
+      }
       if (command || aux_slots || key_subject) {
         uint8_t label = 1, slots = 1, alternate = 0;
         if (key_subject) {
@@ -22585,7 +22623,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11) sg_error_t
   uint32_t census_charge =
       invocation ? (flow ? commands->invocation_count : graph->node_count)
                  : graph->edge_count;
-  if (invocation && step->rule.first.kind == SG_EFFECT_COMMAND_FILE_TAIL)
+  if (invocation && temporal_path_tail_kind(step->rule.first.kind))
     census_charge += SHELL_DEP_MAX_NODES;
   if (census_charge > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
@@ -23403,17 +23441,13 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
         *owner_out = owner;
         return SG_OK;
       }
-      for (unsigned k = 0; k < (keys.count + 63u) / 64u; ++k)
-        for (uint64_t selected = paths.may[k]; selected;
-             selected &= selected - 1u) {
-          if (used == SHELL_DEP_MAX_NODES) {
-            *owner_out = owner;
-            return SG_OK;
-          }
-          ++counts[owner];
-          source_labels[used++] =
-              (uint8_t)(1u + 64u * k + shell_ctz64(selected));
-        }
+      uint16_t start = used;
+      if (!append_possible_temporal_labels(paths.may, source_labels,
+                                           SHELL_DEP_MAX_NODES, &used)) {
+        *owner_out = owner;
+        return SG_OK;
+      }
+      counts[owner] = (uint8_t)(used - start);
       continue;
     }
     unsigned char argv[EFFECT_ARGV_CAPACITY];

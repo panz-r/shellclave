@@ -23455,7 +23455,34 @@ static void test_admitted_helper_tail_verifies_original_open_keys(void) {
         "&& { relay_fixture --directory jobs/sub -- update_fixture item "
         "spare; consume_fixture jobs/sub/item; }",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  st_policy_t *helper_consumer = command_policy("use_fixture * *");
+  rule.first = rule.second;
+  rule.first.kind = SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT;
+  rule.first.helper_second_path_argument = 2;
+  rule.first.peer_policy = helper_consumer;
+  rule.invalidator = NULL;
   rule.action = SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "relay_fixture --directory jobs -- verify_fixture "
+                    "sub/item spare && relay_fixture --directory jobs "
+                    "-- use_fixture sub sub/item",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "relay_fixture --directory jobs -- verify_fixture "
+                    "sub/item spare || relay_fixture --directory jobs "
+                    "-- use_fixture sub sub/item",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "relay_fixture --directory jobs -- verify_fixture "
+                    "sub/item spare && relay_fixture --directory jobs "
+                    "-- use_fixture sub sub/not-verified",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "relay_fixture --directory jobs -- verify_fixture "
+                    "sub/item spare && relay_fixture --directory jobs "
+                    "-- use_fixture sub unrelated",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   rule.first = (sg_effect_clause_t){.kind = SG_EFFECT_INPUT_OPEN,
                                     .owner_policy = inspector};
   invalidator.kind = SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT;
@@ -23486,6 +23513,7 @@ static void test_admitted_helper_tail_verifies_original_open_keys(void) {
                     "&& inspect_fixture <jobs/sub/item",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
+  st_policy_free(helper_consumer);
   st_policy_free(consumer);
   st_policy_free(updater);
   st_policy_free(verifier);
