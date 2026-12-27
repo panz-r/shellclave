@@ -4197,17 +4197,18 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       (r->invalidator &&
        r->invalidator->traversal_root_requires_source_literal))
     return false;
-  if (((r->first.path_tail_requires_no_glob_fallback ||
-        (r->first.kind == SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT &&
-         r->first.path_tail_allow_empty)) &&
-       !unary_path) ||
+  if ((r->first.path_tail_requires_no_glob_fallback && !unary_path &&
+       !(directory_budget && workspace_traversal_kind(r->first.kind))) ||
+      (r->first.kind == SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT &&
+       r->first.path_tail_allow_empty && !unary_path) ||
       (r->second.kind == SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT &&
        r->second.path_tail_allow_empty) ||
       (r->invalidator &&
        r->invalidator->kind ==
            SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT &&
        r->invalidator->path_tail_allow_empty) ||
-      r->second.path_tail_requires_no_glob_fallback ||
+      (r->second.path_tail_requires_no_glob_fallback &&
+       !(directory_budget && workspace_traversal_kind(r->second.kind))) ||
       (r->invalidator && r->invalidator->path_tail_requires_no_glob_fallback))
     return false;
   /* Only observers backed by the shared pathname window may treat its
@@ -23563,8 +23564,13 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
         stream->unproved = OPEN_STREAM_INVOKE | owner;
         return SG_OK; /* An unresolved suffix can contain several attempts. */
       }
-      if (workspace && operand->traversal_root_requires_source_literal &&
-          tail.root_origin != FACT_YES) {
+      if (workspace &&
+          ((operand->traversal_root_requires_source_literal &&
+            tail.root_origin != FACT_YES) ||
+           (tail.remaining && operand->path_tail_requires_no_glob_fallback &&
+            tail.target_origin != FACT_YES))) {
+        /* A lower-bound query cannot count an unqualified window. An
+         * upper-bound query cannot silently drop the same invocation. */
         if (proof_only)
           continue;
         stream->unproved = OPEN_STREAM_INVOKE | owner;

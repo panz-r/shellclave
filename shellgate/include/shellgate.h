@@ -2339,10 +2339,12 @@ typedef struct {
    * Merely omitting the target or supplying ordinary empty expansion
    * bytes leaves the role unproved. It says nothing about matched paths. */
   bool path_tail_empty_requires_glob_erasure;
-  /* On unary pathname-tail checks with those roots, require targets
-   * to be source literals, quote-protected, or certified free of retained
-   * pathname fallbacks. Only fields in the declared data window contribute.
-   * May be combined with the separate certified empty-window requirement. */
+  /* On unary pathname-tail checks or workspace traversal budgets, require
+   * targets to be source literals, quote-protected, or certified free of
+   * retained pathname fallbacks. Only the declared data window contributes.
+   * A budget counts no definite attempts from an unproved window and
+   * cannot treat it as a complete upper bound. May be combined with the
+   * separate certified empty-window requirement. */
   bool path_tail_requires_no_glob_fallback;
   /* Also require every zero-field expansion in the selected window to
    * carry an exact pathname-erasure certificate, even when other words
