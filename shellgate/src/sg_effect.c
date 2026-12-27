@@ -4420,6 +4420,7 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       r->second.path_tail_workspace_setup_modes ||
       r->second.path_tail_workspace_directories ||
       (r->invalidator && (r->invalidator->path_tail_include_auxiliary_files ||
+                          r->invalidator->path_tail_workspace_stdio ||
                           r->invalidator->path_tail_workspace_setup_modes ||
                           r->invalidator->path_tail_workspace_directories)))
     return false;
@@ -4762,6 +4763,9 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
        r->background_completion_at_cwd_tree))
     return false;
   if (r->background_completion_file_tree && !completion_file.length)
+    return false;
+  if (r->background_completion_bound_subtree &&
+      (!r->background_completion_bound_file || !completion_operand))
     return false;
   if (r->background_completion_bound_file &&
       (completion_file.length || !completion_selector ||
@@ -21473,7 +21477,12 @@ static SHELL_NONNULL(1,
                      equal_operand_model(a->operand_model, b->operand_model)));
 }
 
-enum { BACKGROUND_TREE_NONE, BACKGROUND_TREE_CWD, BACKGROUND_TREE_WORKSPACE };
+enum {
+  BACKGROUND_TREE_NONE,
+  BACKGROUND_TREE_CWD,
+  BACKGROUND_TREE_WORKSPACE,
+  BACKGROUND_TREE_BOUND
+};
 
 typedef struct {
   shell_flow_graph_t graph;
@@ -23842,6 +23851,23 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) uint8_t
              : 0u;
 }
 
+/* A finite direct operand cover of nested lexical roots supports the
+ * intersection. It still cannot certify anything for unknown roots. */
+static SHELL_NONNULL(1) uint8_t
+    background_bound_subtree_label(const route_keys_t *keys, uint16_t packed) {
+  if (packed == UINT16_MAX)
+    return 0u;
+  if (packed <= SHELL_DEP_MAX_NODES)
+    return (uint8_t)packed;
+  uint8_t lo = (uint8_t)packed, hi = (uint8_t)(packed >> 8);
+  const route_key_slot_t *left = &keys->slots[keys->slot_by_label[lo - 1u]],
+                         *right = &keys->slots[keys->slot_by_label[hi - 1u]];
+  const char *a = keys->bytes + left->offset, *b = keys->bytes + right->offset;
+  return path_in_lexical_tree(a, left->length, b, right->length)   ? lo
+         : path_in_lexical_tree(b, right->length, a, left->length) ? hi
+                                                                   : 0u;
+}
+
 /* Collect only the positively admitted barrier phases already found by
  * the parent analysis, using the existing retained-binding projection.
  * Sharing the access interner keeps matching lexical and leaves missing
@@ -23888,7 +23914,8 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
           &error);
       if (error != SG_OK)
         return error;
-    } else if (label == ROUTE_KEY_UNRESOLVED && parent->completion_tree_scope) {
+    } else if (label == ROUTE_KEY_UNRESOLVED &&
+               parent->completion_tree_scope == BACKGROUND_TREE_CWD) {
       label = owners[owner] =
           background_completion_cwd_label(subjects->graph, owner, &paths->keys);
     } else if (label == ROUTE_KEY_UNRESOLVED) {
@@ -23906,7 +23933,11 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
                                              subjects->document_keys, true);
       if (error != SG_OK)
         return error;
-      label = owners[owner] = packed <= SHELL_DEP_MAX_NODES ? packed : 0;
+      label = owners[owner] =
+          parent->completion_tree_scope == BACKGROUND_TREE_BOUND
+              ? background_bound_subtree_label(&paths->keys, packed)
+          : packed <= SHELL_DEP_MAX_NODES ? packed
+                                          : 0;
     }
     if (!label)
       continue;
@@ -30327,8 +30358,9 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10) sg_error_t
             step->rule.background_completion_file_tree,
             step->rule.background_completion_at_workspace_tree
                 ? BACKGROUND_TREE_WORKSPACE
-            : step->rule.background_completion_at_cwd_tree
-                ? BACKGROUND_TREE_CWD
+            : step->rule.background_completion_at_cwd_tree ? BACKGROUND_TREE_CWD
+            : step->rule.background_completion_bound_subtree
+                ? BACKGROUND_TREE_BOUND
                 : BACKGROUND_TREE_NONE);
         if (error != SG_OK)
           return error;

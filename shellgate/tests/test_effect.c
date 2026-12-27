@@ -34445,6 +34445,34 @@ static void test_declared_background_completion_boundary(void) {
   invalid = file_operand_cut;
   invalid.background_completion_bound_file = false;
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  sg_effect_rule_t bound_tree = file_operand_cut;
+  bound_tree.background_completion_bound_subtree = true;
+  CHECK(sg_gate_set_effect_rules(gate, &bound_tree, 1) == SG_OK);
+  const char joindescendant[] = "emit_fixture a/out & if finish_file_fixture a "
+                                "b; then read_fixture a/out & fi";
+  check(gate, joindescendant, SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, join_operand, SG_EFFECT_MATCH, SG_VERDICT_DENY, bound_tree.id);
+  check(gate,
+        "emit_fixture a-next/out & if finish_file_fixture a b; then "
+        "read_fixture a-next/out & fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, bound_tree.id);
+  check(gate,
+        "emit_fixture a/a/out & if probe; then cd ./a || exit 1; fi; "
+        "if finish_file_fixture a b; then read_fixture /project/a/a/out & fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "emit_fixture a/out & if probe; then cd ./a || exit 1; fi; "
+        "if finish_file_fixture a b; then read_fixture /project/a/out & fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, bound_tree.id);
+  both[0] = bound_tree;
+  both[0].outcome = SG_VERDICT_DENY_ESCALATE;
+  both[1] = file_operand_cut;
+  both[1].id++;
+  CHECK(sg_gate_set_effect_rules(gate, both, 2) == SG_OK);
+  check(gate, joindescendant, SG_EFFECT_MATCH, SG_VERDICT_DENY, both[1].id);
+  invalid = bound_tree;
+  invalid.background_completion_selector = &descriptor;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
   st_policy_t *fd_joiner = command_policy("join_fixture * *");
   sg_effect_clause_t numbered = descriptor;
   numbered.kind = SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_IS_FILE;

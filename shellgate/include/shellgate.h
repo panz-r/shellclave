@@ -3790,6 +3790,12 @@ typedef struct {
    * or retained helper file binding, including a declared descriptor operand.
    * A missing, ambiguous or unknown original pathname certifies no cut. */
   bool background_completion_bound_file;
+  /* Use the independently admitted direct pathname operand as a lexical
+   * directory request rather than an exact completion key. Requires the
+   * bound-file selector; nested alternatives contribute only their
+   * shared subtree. This asserts neither a real directory nor file state. */
+  bool background_completion_bound_subtree;
+
   /* For the two pipeline normal-completion actions only. Select the
    * original stage's raw return or descriptor setup outcome; the
    * compared status is still its enclosing pipeline's normal result.
