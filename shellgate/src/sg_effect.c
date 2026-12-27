@@ -41,11 +41,18 @@ typedef enum {
 
 enum { ENV_PREFIX_WIDTH = 4 };
 
+typedef struct {
+  uint16_t profile_offset, profile_length, value_offset, value_length;
+  uint8_t option;
+} sg_installed_profile_t;
+
 /* Public declarations remain caller-owned inputs. An installed model's
  * first member is the retained copy and the trailer holds compiled flags. */
 typedef struct {
   sg_effect_operand_model_t spec;
+  const sg_installed_profile_t *profiles;
   uint32_t opaque_modes;
+  uint8_t profile_count;
 } sg_installed_operand_model_t;
 
 typedef struct {
@@ -5379,10 +5386,74 @@ static SHELL_NONNULL(1) uint16_t
              : 0;
 }
 
+typedef struct {
+  sg_effect_operand_bytes_t options[EFFECT_SETTING_SET_LIMIT];
+  size_t count;
+} window_option_view_t;
+
+static SHELL_NONNULL(2) void window_option_view(
+    sg_effect_operand_bytes_t options, window_option_view_t *out) {
+  out->count = 0;
+  if (!options.length)
+    return;
+  shell_netstring_iter_t iter;
+  shell_netstring_iter_init(&iter, (const unsigned char *)options.data,
+                            options.length);
+  shell_netstring_view_t field;
+  while (shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK)
+    out->options[out->count++] = (sg_effect_operand_bytes_t){
+        (const char *)field.payload, field.payload_length};
+}
+
+/* Profile rows are kept only for models with declarations. Offsets
+ * reference the one plan-owned byte copy, not duplicated selector text. */
+static size_t installed_profile_count(sg_effect_operand_bytes_t spec) {
+  if (!spec.length)
+    return 0;
+  size_t count = 0;
+  shell_netstring_iter_t iter;
+  shell_netstring_iter_init(&iter, spec.data, spec.length);
+  setting_profile_value_t row;
+  while (read_setting_profile(&iter, &row))
+    ++count;
+  return count;
+}
+
+static SHELL_NONNULL(1, 2) void compile_named_profiles(
+    sg_installed_operand_model_t *installed,
+    sg_installed_profile_t **next_profile) {
+  const sg_effect_operand_model_t *model = &installed->spec;
+  sg_effect_operand_bytes_t spec = model->setting_named_profile_values;
+  installed->profile_count = 0;
+  installed->profiles = NULL;
+  if (!spec.length)
+    return;
+  window_option_view_t options;
+  window_option_view(model->setting_opaque_value_options, &options);
+  shell_netstring_iter_t names;
+  shell_netstring_iter_init(&names, spec.data, spec.length);
+  setting_profile_value_t row;
+  installed->profiles = *next_profile;
+  while (read_setting_profile(&names, &row)) {
+    size_t i = 0;
+    while (!equal_operand_bytes(row.option, options.options[i]))
+      ++i; /* Clause validation established that the option exists. */
+    *(*next_profile)++ = (sg_installed_profile_t){
+        .profile_offset = (uint16_t)(row.profile.data - spec.data),
+        .profile_length = (uint16_t)row.profile.length,
+        .value_offset = (uint16_t)(row.value.data - spec.data),
+        .value_length = (uint16_t)row.value.length,
+        .option = (uint8_t)(i + 1u),
+    };
+    ++installed->profile_count;
+  }
+}
+
 /* Bounded individually by clause validation; aggregation checks overflow
  * against the plan byte count before allocation. */
-static SHELL_NONNULL(1, 2) size_t
-    compiled_clause_bytes(const sg_effect_clause_t *clause, size_t *models) {
+static SHELL_NONNULL(1, 2, 3) size_t
+    compiled_clause_bytes(const sg_effect_clause_t *clause, size_t *models,
+                          size_t *profiles) {
   size_t text =
       numeric_argv_bounds(clause->kind) || soft_limit_kind(clause->kind)
           ? 0
@@ -5390,15 +5461,19 @@ static SHELL_NONNULL(1, 2) size_t
   if (!clause->operand_model)
     return text;
   ++*models;
+  size_t named = installed_profile_count(
+      clause->operand_model->setting_named_profile_values);
+  *profiles += named;
   return text + sizeof(sg_installed_operand_model_t) +
+         named * sizeof(sg_installed_profile_t) +
          operand_text_bytes(clause->operand_model);
 }
 
 /* Copy one validated clause into the immutable plan's shared pools. The
  * command policies remain borrowed; all declarative text is plan-owned. */
-static SHELL_NONNULL(1, 2, 3) void compile_clause(
+static SHELL_NONNULL(1, 2, 3, 4) void compile_clause(
     sg_effect_clause_t *c, sg_installed_operand_model_t **next_model,
-    char **next_text) {
+    sg_installed_profile_t **next_profile, char **next_text) {
   if (c->operand_model) {
     sg_installed_operand_model_t *installed = (*next_model)++;
     sg_effect_operand_model_t *model = &installed->spec;
@@ -5427,6 +5502,7 @@ static SHELL_NONNULL(1, 2, 3) void compile_clause(
                                       helper_last_setting_kind(c->kind)
                                   ? compile_opaque_modes(model)
                                   : 0u;
+    compile_named_profiles(installed, next_profile);
     c->operand_model = model;
   }
   if (!numeric_argv_bounds(c->kind) && c->path) {
@@ -5455,7 +5531,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
       count > (SIZE_MAX - sizeof(sg_effect_plan_t)) / sizeof(sg_effect_step_t))
     return SG_ERR_INVALID;
   size_t bytes = sizeof(sg_effect_plan_t) + count * sizeof(sg_effect_step_t);
-  size_t models = 0, invalidators = 0;
+  size_t models = 0, invalidators = 0, profiles = 0;
   for (size_t i = 0; i < count; ++i) {
     if (!valid_rule(&rules[i]) ||
         (rules[i].first.operand_model &&
@@ -5464,7 +5540,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
           rules[i].first.operand_model->setting_opaque_reset_markers.length) &&
          !layered_setting_rule(&rules[i])))
       return SG_ERR_INVALID;
-    size_t n = compiled_clause_bytes(&rules[i].first, &models) +
+    size_t n = compiled_clause_bytes(&rules[i].first, &models, &profiles) +
                rules[i].pipe_environment_classes.length +
                rules[i].pipe_environment_pairs.length;
     sg_effect_clause_t second = rules[i].second;
@@ -5472,11 +5548,11 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
       second.path = NULL;
       second.path_length = 0;
     }
-    n += compiled_clause_bytes(&second, &models);
+    n += compiled_clause_bytes(&second, &models, &profiles);
     if (rules[i].invalidator) {
       ++invalidators;
       n += sizeof(sg_effect_clause_t) +
-           compiled_clause_bytes(rules[i].invalidator, &models);
+           compiled_clause_bytes(rules[i].invalidator, &models, &profiles);
     }
     if (n > SIZE_MAX - bytes)
       return SG_ERR_INVALID;
@@ -5501,7 +5577,9 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
   sg_installed_operand_model_t *model =
       (sg_installed_operand_model_t *)(plan->steps + count);
   sg_effect_clause_t *extra = (sg_effect_clause_t *)(model + models);
-  char *paths = (char *)(extra + invalidators);
+  sg_installed_profile_t *profile =
+      (sg_installed_profile_t *)(extra + invalidators);
+  char *paths = (char *)(profile + profiles);
   for (size_t i = 0; i < count; ++i) {
     sg_effect_step_t *step = &plan->steps[i];
     step->rule = rules[i];
@@ -5694,7 +5772,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
         step->env_profile_lengths[1] =
             compiled_environment_name_length(&step->rule.second);
     }
-    compile_clause(&step->rule.first, &model, &paths);
+    compile_clause(&step->rule.first, &model, &profile, &paths);
     copy_operand_bytes(&step->rule.pipe_environment_classes, &paths);
     copy_operand_bytes(&step->rule.pipe_environment_pairs, &paths);
     if (cleanup_shares_exact_path(&step->rule)) {
@@ -5702,15 +5780,15 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
        * cleanup forms can borrow the one installed key from the selector. */
       step->rule.second.path = NULL;
       step->rule.second.path_length = 0;
-      compile_clause(&step->rule.second, &model, &paths);
+      compile_clause(&step->rule.second, &model, &profile, &paths);
       step->rule.second.path = step->rule.first.path;
       step->rule.second.path_length = step->rule.first.path_length;
     } else {
-      compile_clause(&step->rule.second, &model, &paths);
+      compile_clause(&step->rule.second, &model, &profile, &paths);
     }
     if (step->rule.invalidator) {
       *extra = *step->rule.invalidator;
-      compile_clause(extra, &model, &paths);
+      compile_clause(extra, &model, &profile, &paths);
       /* A fixed freshness consumer provides an exact path. A pre-open
        * verifier's first clause instead scopes a set of lexical paths: the
        * invalidator must keep its own path-free operand projection. */
@@ -10329,25 +10407,6 @@ static SHELL_NONNULL(1) bool option_takes_next_value(
          same_operand_word(field->payload, field->payload_length, alias);
 }
 
-typedef struct {
-  sg_effect_operand_bytes_t options[EFFECT_SETTING_SET_LIMIT];
-  size_t count;
-} window_option_view_t;
-
-static SHELL_NONNULL(2) void window_option_view(
-    sg_effect_operand_bytes_t options, window_option_view_t *out) {
-  out->count = 0;
-  if (!options.length)
-    return;
-  shell_netstring_iter_t iter;
-  shell_netstring_iter_init(&iter, (const unsigned char *)options.data,
-                            options.length);
-  shell_netstring_view_t field;
-  while (shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK)
-    out->options[out->count++] = (sg_effect_operand_bytes_t){
-        (const char *)field.payload, field.payload_length};
-}
-
 static SHELL_NONNULL(1, 2) bool window_takes_value(
     const window_option_view_t *extra, const shell_netstring_view_t *field) {
   for (size_t j = 0; j < extra->count; ++j)
@@ -10369,13 +10428,6 @@ typedef struct {
   uint32_t modes;
 } opaque_window_t;
 
-/* The caller supplies the original installed model, never a helper
- * normalization copied onto the stack. */
-static SHELL_NONNULL(1) uint32_t
-    installed_opaque_modes(const sg_effect_operand_model_t *model) {
-  return ((const sg_installed_operand_model_t *)model)->opaque_modes;
-}
-
 /* Both spellings share value admission, differing only in how their
  * exact frames delimit the attached source. */
 static opaque_option_t opaque_value_form(opaque_value_grammar_t grammar,
@@ -10390,7 +10442,8 @@ static opaque_option_t opaque_value_form(opaque_value_grammar_t grammar,
 
 typedef struct {
   opaque_option_t form;
-  sg_effect_operand_bytes_t option, profile;
+  sg_effect_operand_bytes_t profile;
+  uint8_t slot;
 } opaque_option_selection_t;
 
 static SHELL_NONNULL(1, 2) opaque_option_selection_t
@@ -10405,32 +10458,31 @@ static SHELL_NONNULL(1, 2) opaque_option_selection_t
       return (opaque_option_selection_t){
           .form = opaque_value_form(opaque_mode_at(options->modes, j), false,
                                     false),
-          .option = name};
+          .slot = (uint8_t)(j + 1u)};
     if (field->payload[name.length] == '=') {
       size_t width = field->payload_length - name.length - 1u;
       return (opaque_option_selection_t){
           .form = opaque_value_form(opaque_mode_at(options->modes, j), true,
                                     width != 0),
-          .option = name,
+          .slot = (uint8_t)(j + 1u),
           .profile = {(const char *)field->payload + name.length + 1u, width}};
     }
   }
   return (opaque_option_selection_t){0};
 }
 
-static sg_effect_operand_bytes_t
-find_named_profile_value(sg_effect_operand_bytes_t spec,
-                         sg_effect_operand_bytes_t option,
-                         sg_effect_operand_bytes_t profile) {
-  if (!spec.length)
-    return (sg_effect_operand_bytes_t){0};
-  shell_netstring_iter_t iter;
-  shell_netstring_iter_init(&iter, spec.data, spec.length);
-  setting_profile_value_t entry;
-  while (read_setting_profile(&iter, &entry))
-    if (equal_operand_bytes(option, entry.option) &&
-        equal_operand_bytes(profile, entry.profile))
-      return entry.value;
+static SHELL_NONNULL(1) sg_effect_operand_bytes_t
+    find_named_profile_value(const sg_installed_operand_model_t *installed,
+                             uint8_t slot, sg_effect_operand_bytes_t profile) {
+  const char *base = installed->spec.setting_named_profile_values.data;
+  for (unsigned j = 0; j < installed->profile_count; ++j) {
+    const sg_installed_profile_t *row = &installed->profiles[j];
+    if (row->option == slot && row->profile_length == profile.length &&
+        (!profile.length ||
+         !memcmp(base + row->profile_offset, profile.data, profile.length)))
+      return (sg_effect_operand_bytes_t){base + row->value_offset,
+                                         row->value_length};
+  }
   return (sg_effect_operand_bytes_t){0};
 }
 
@@ -10529,10 +10581,11 @@ static SHELL_NONNULL(1, 3) void apply_setting_marker(
 
 /* The admitted shape declares the option grammar and precedence. Scan
  * exact frames, never lexical spellings and never a guessed default. */
-static SHELL_NONNULL(1, 2) setting_evidence_t
+static SHELL_NONNULL(1, 2, 4) setting_evidence_t
     scan_explicit_setting(const sg_effect_clause_t *clause,
                           const unsigned char *frames, size_t length,
-                          uint32_t opaque_modes) {
+                          const sg_installed_operand_model_t *installed) {
+  uint32_t opaque_modes = installed->opaque_modes;
   sg_effect_operand_bytes_t prefix = clause->operand_model->operand_prefix;
   bool whole_marker = clause->kind == SG_EFFECT_COMMAND_LAST_MARKER_IS;
   bool absent_marker = clause->kind == SG_EFFECT_COMMAND_MARKER_ABSENT;
@@ -10559,9 +10612,7 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
   opaque_window_t opaque_options = {.modes = opaque_modes};
   window_option_view(clause->operand_model->setting_opaque_value_options,
                      &opaque_options.names);
-  sg_effect_operand_bytes_t pending_profile = {0};
-  sg_effect_operand_bytes_t profiles =
-      clause->operand_model->setting_named_profile_values;
+  uint8_t pending_profile = 0;
   bool explicit_over_opaque =
       clause->operand_model->setting_explicit_over_opaque;
   setting_marker_value_t marker_values[EFFECT_SETTING_SET_LIMIT];
@@ -10635,7 +10686,7 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
     shell_netstring_status_t status = shell_netstring_iter_next(&iter, &field);
     if (status == SHELL_NETSTRING_DONE ||
         (status == SHELL_NETSTRING_OK && !expect_value && !skip_value &&
-         !pending_profile.data &&
+         !pending_profile &&
          ((stop.length &&
            same_operand_word(field.payload, field.payload_length, stop)) ||
           (clause->operand_model->window_stop_at_double_dash &&
@@ -10643,7 +10694,7 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
            field.payload[1] == '-') ||
           (stop_at_operand &&
            !setting_option_shaped(field.payload, field.payload_length))))) {
-      if (expect_value || skip_value || pending_profile.data)
+      if (expect_value || skip_value || pending_profile)
         return SETTING_UNPROVED;
       if (selection.opaque_wins ||
           (selection.opaque &&
@@ -10661,14 +10712,14 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
     }
     if (status != SHELL_NETSTRING_OK)
       return SETTING_UNPROVED;
-    if (pending_profile.data) {
+    if (pending_profile) {
       if (!field.payload_length)
         return SETTING_UNPROVED;
       selection.opaque_value = find_named_profile_value(
-          profiles, pending_profile,
+          installed, pending_profile,
           (sg_effect_operand_bytes_t){(const char *)field.payload,
                                       field.payload_length});
-      pending_profile = (sg_effect_operand_bytes_t){0};
+      pending_profile = 0;
       continue;
     }
     if (skip_value) {
@@ -10705,7 +10756,7 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
           option = (opaque_option_selection_t){
               .form = opaque_value_form(opaque_mode_at(opaque_modes, slot),
                                         attached, attached),
-              .option = opaque_options.names.options[slot],
+              .slot = (uint8_t)(slot + 1u),
               .profile = {(const char *)field.payload + offset,
                           field.payload_length - offset}};
         } else {
@@ -10752,10 +10803,10 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
         apply_setting_marker(&selection, SETTING_SHORT_OPAQUE, marker_values,
                              explicit_over_opaque);
         if (option.form == OPAQUE_OPTION_EXPECT_VALUE)
-          pending_profile = option.option;
+          pending_profile = option.slot;
         else
           selection.opaque_value =
-              find_named_profile_value(profiles, option.option, option.profile);
+              find_named_profile_value(installed, option.slot, option.profile);
         continue;
       }
     }
@@ -11076,9 +11127,9 @@ static SHELL_NONNULL(1, 2, 3) setting_evidence_t
   shell_netstring_view_t first;
   if (!framed_modeled_tail(clause->operand_model, argv, cursor, &first, NULL))
     return SETTING_UNPROVED;
-  return scan_explicit_setting(clause, first.record,
-                               cursor->used - (size_t)(first.record - argv),
-                               installed_opaque_modes(clause->operand_model));
+  return scan_explicit_setting(
+      clause, first.record, cursor->used - (size_t)(first.record - argv),
+      (const sg_installed_operand_model_t *)clause->operand_model);
 }
 
 /* Both consumers already located the same logical start in exact argv.
@@ -11831,9 +11882,10 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
   sg_effect_clause_t setting = *clause;
   setting.kind = helper_setting_projection_kind(clause);
   setting.operand_model = &inner;
-  return scan_explicit_setting(&setting, head->record + head->record_length,
-                               length - head->record_length,
-                               installed_opaque_modes(clause->operand_model));
+  return scan_explicit_setting(
+      &setting, head->record + head->record_length,
+      length - head->record_length,
+      (const sg_installed_operand_model_t *)clause->operand_model);
 }
 
 static SHELL_NONNULL(1, 2, 3, 4) setting_evidence_t

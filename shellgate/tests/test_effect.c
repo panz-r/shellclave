@@ -38453,6 +38453,18 @@ static void test_declared_named_setting_profiles(void) {
   check(gate, "PROFILE=strict transport --config=compat --clear-config",
         SG_EFFECT_NO_MATCH, 0, 0);
 
+  model.setting_named_profile_values = (sg_effect_operand_bytes_t)OPERAND_TEXT(
+      "2:-C,7:managed,3:old,8:--config,7:managed,6:strict,"
+      "2:-C,8:managed2,6:strict,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "transport --config=managed", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport -vCmanaged", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "transport -C managed2", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport --config=managed2", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  model.setting_named_profile_values =
+      (sg_effect_operand_bytes_t){profiles, sizeof profiles - 1u};
   model.setting_explicit_over_opaque = true;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "transport --profile=old --config=managed", SG_EFFECT_MATCH,
