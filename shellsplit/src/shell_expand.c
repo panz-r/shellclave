@@ -149,14 +149,25 @@ static bool expand_pathname_inert_byte(unsigned char byte) {
 }
 
 /* Literal intervals are deliberately narrower than the shell grammar:
- * a different expansion mechanism needs its own admissible proof. */
-static SHELL_NONNULL(1) bool expand_pathname_inert_span(const char *text,
-                                                        size_t length) {
-  if (!shell_source_work_charge(length))
-    return false;
-  for (size_t i = 0; i < length; ++i)
-    if (!expand_pathname_inert_byte((unsigned char)text[i]))
-      return false;
+ * protect whole quoted literals, but don't admit another active expansion.
+ * The outer fragment scan separately rejects dynamic fragments in quotes. */
+static SHELL_NONNULL(1) bool expand_pathname_literal_span(const char *text,
+                                                          size_t length) {
+  size_t position = 0;
+  while (position < length) {
+    unsigned char byte = (unsigned char)text[position];
+    if (byte == '\'' || byte == '"') {
+      size_t after;
+      if (!shell_source_skip_complete_quoted_text(text, length, position,
+                                                  (char)byte, &after))
+        return false;
+      position = after;
+    } else {
+      if (!expand_pathname_inert_byte(byte) || !shell_source_work_charge(1))
+        return false;
+      ++position;
+    }
+  }
   return true;
 }
 
@@ -173,14 +184,14 @@ static SHELL_NONNULL(1) bool expand_pathname_named_fragments(const char *word,
     const char *name;
     size_t name_length;
     if (fragment.quote || fragment.kind != SHELL_WORD_FRAGMENT_PARAMETER ||
-        !expand_pathname_inert_span(word + end, fragment.start - end) ||
+        !expand_pathname_literal_span(word + end, fragment.start - end) ||
         !shell_word_bare_named_parameter(word + fragment.start,
                                          fragment.after - fragment.start, &name,
                                          &name_length))
       return false;
     end = fragment.after;
   }
-  return end && expand_pathname_inert_span(word + end, length - end);
+  return end && expand_pathname_literal_span(word + end, length - end);
 }
 
 /* Quoted fragments may be joined with inert literal bytes without

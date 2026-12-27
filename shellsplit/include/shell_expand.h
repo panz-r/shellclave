@@ -75,7 +75,8 @@ typedef enum {
    * syntax, including a supported unquoted parameter's value operand.
    * Matching patterns and error-message operands do not supply glob
    * syntax to the enclosing word. A composition of unquoted ordinary named
-   * parameters and inert literal bytes is also eligible. The application
+   * parameters and inert or fully quoted literal spans is also eligible.
+   * The application
    * certifies this exact expansion at every reaching state under the effective
    * pathname-expansion options. MATCHES requires
    * only nonempty NUL-free matched paths and at least one result. UNMATCHED

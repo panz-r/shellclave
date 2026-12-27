@@ -44246,6 +44246,8 @@ static void test_glob_evidence_from_unquoted_parameter(void) {
       (sg_effect_operand_bytes_t)OPERAND_TEXT("20:${PATTERN}$other/end,");
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   fields.spelling = "${PATTERN}$other/end";
+  /* A filesystem match can have the same bytes as retained fallback. */
+  fields.fields = "14:./missing*/end,";
   check_source_fields(gate, multiple, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
   fields.pathname_evidence = SHELL_EXPAND_RESOLVED;
   check_source_fields(gate, multiple, buffer, bytes, SG_EFFECT_UNKNOWN,
@@ -44253,6 +44255,29 @@ static void test_glob_evidence_from_unquoted_parameter(void) {
   fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_UNMATCHED;
   fields.fields = "14:./missing*/end,";
   check_source_fields(gate, multiple, buffer, bytes, SG_EFFECT_MATCH, rule.id);
+  static const char single_prefix[] = "collect_fixture -- 'prefix'$PATTERN";
+  static const char double_prefix[] = "collect_fixture -- \"prefix\"$PATTERN";
+  model.source_spelling = (sg_effect_operand_bytes_t)OPERAND_TEXT(
+      "16:'prefix'$PATTERN,16:\"prefix\"$PATTERN,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  fields.spelling = "'prefix'$PATTERN";
+  fields.fields = "7:prefix*,";
+  check_source_fields(gate, single_prefix, buffer, bytes, SG_EFFECT_MATCH,
+                      rule.id);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+  check_source_fields(gate, single_prefix, buffer, bytes, SG_EFFECT_NO_MATCH,
+                      0);
+  fields.spelling = "\"prefix\"$PATTERN";
+  check_source_fields(gate, double_prefix, buffer, bytes, SG_EFFECT_NO_MATCH,
+                      0);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED;
+  check_source_fields(gate, double_prefix, buffer, bytes, SG_EFFECT_UNKNOWN,
+                      rule.id);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+  static const char dynamic_prefix[] = "collect_fixture -- \"$prefix\"$PATTERN";
+  fields.spelling = "\"$prefix\"$PATTERN";
+  CHECK(sg_gate_evaluate(gate, dynamic_prefix, sizeof dynamic_prefix - 1u,
+                         buffer, bytes, &result) == SG_ERR_EXPAND);
   static const char unsupported[] = "collect_fixture -- ${PATTERN}$1/end";
   fields.spelling = "${PATTERN}$1/end";
   CHECK(sg_gate_evaluate(gate, unsupported, sizeof unsupported - 1u, buffer,
