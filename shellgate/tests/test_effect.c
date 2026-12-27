@@ -34271,6 +34271,31 @@ static void test_pending_background_budget_between_join_barriers(void) {
         "worker_fixture first & if wait -f; then worker_fixture second & "
         "worker_fixture third & fi",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  enum { REPEATED_LIMITS = 192 };
+  sg_effect_rule_t *limits = malloc(REPEATED_LIMITS * sizeof(*limits));
+  CHECK(limits);
+  for (unsigned j = 0; j < REPEATED_LIMITS; ++j) {
+    limits[j] = rule;
+    limits[j].id += j;
+    limits[j].max_attempts += j & 1u;
+  }
+  CHECK(sg_gate_set_effect_rules(gate, limits, REPEATED_LIMITS) == SG_OK);
+  size_t builds = sg_test_background_reset_schedule_builds();
+  check(gate,
+        "worker_fixture first & if wait -f; then worker_fixture second & fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_test_background_reset_schedule_builds() - builds == 2u);
+  add_command_pattern(done, "wait * *");
+  limits[REPEATED_LIMITS - 1u].max_attempts = 1u;
+  limits[REPEATED_LIMITS - 1u].background_completion_literal_argument = 2u;
+  CHECK(sg_gate_set_effect_rules(gate, limits, REPEATED_LIMITS) == SG_OK);
+  builds = sg_test_background_reset_schedule_builds();
+  check(gate,
+        "worker_fixture first & if wait -f; then worker_fixture second & "
+        "if wait -f --; then worker_fixture third & fi; fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, limits[REPEATED_LIMITS - 1u].id);
+  CHECK(sg_test_background_reset_schedule_builds() - builds == 4u);
+  free(limits);
   rule.background_completion_policy = NULL;
   rule.background_completion_requires_wait_all = false;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);

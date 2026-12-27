@@ -21831,9 +21831,15 @@ enum {
 };
 
 typedef struct {
+  shell_flow_schedule_t *value;
+  bool attempted, ready;
+} background_reset_schedule_t;
+
+typedef struct {
   shell_flow_graph_t graph;
   shell_flow_reverse_t reverse;
   shell_flow_point_set_t reached, owner_forward, owner_reverse;
+  background_reset_schedule_t *reset_schedule;
   flow_schedule_cache_t schedule;
   shell_flow_command_index_t commands;
   bool commands_ready;
@@ -23864,6 +23870,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
   parent->completion_workspace_precedence = workspace_precedence;
   parent->completion_workspace_local = workspace_local;
   parent->completion_requires_wait_all = wait_all;
+  parent->reset_schedule->ready = false;
   parent->join_ready = false;
   parent->has_completion_cuts = false;
   parent->owner_forward_ready = parent->owner_reverse_ready = false;
@@ -24060,6 +24067,34 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
   return SG_OK;
 }
 
+#ifdef SHELLGATE_TEST_ALLOCATOR
+static _Thread_local size_t test_background_reset_schedule_builds;
+size_t sg_test_background_reset_schedule_builds(void) {
+  return test_background_reset_schedule_builds;
+}
+#endif
+
+/* Optional operation-local schedule. Allocation failure cannot change
+ * a verdict; an uncached query still uses the shared bounded analysis. */
+static SHELL_NONNULL(1) const shell_flow_schedule_t *background_reset_schedule(
+    background_parent_cache_t *parent) {
+  background_reset_schedule_t *memo = parent->reset_schedule;
+  if (!memo->attempted) {
+    memo->attempted = true;
+    memo->value = malloc(sizeof(*memo->value));
+  }
+  if (memo->value && !memo->ready) {
+    shell_flow_schedule_build_between_resets(&parent->graph, &parent->reached,
+                                             &parent->completion_cuts,
+                                             memo->value);
+    memo->ready = true;
+#ifdef SHELLGATE_TEST_ALLOCATOR
+    ++test_background_reset_schedule_builds;
+#endif
+  }
+  return memo->value;
+}
+
 /* Sparse counts are derived from the same supported launch census as
  * completion checks. Run the optimistic bound first; only insist on
  * possible admissions if the proved ones cannot already witness excess. */
@@ -24131,11 +24166,16 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
     if (!used)
       continue;
     uint16_t witness;
-    if (parent->has_completion_cuts)
-      witness = shell_flow_sparse_total_attempt_limit_between_resets(
-          &parent->graph, &parent->reached, &parent->completion_cuts, offsets,
-          limit);
-    else {
+    if (parent->has_completion_cuts) {
+      const shell_flow_schedule_t *schedule = background_reset_schedule(parent);
+      witness = schedule
+                    ? shell_flow_sparse_total_attempt_limit_with_reset_schedule(
+                          &parent->graph, schedule, &parent->completion_cuts,
+                          offsets, limit)
+                    : shell_flow_sparse_total_attempt_limit_between_resets(
+                          &parent->graph, &parent->reached,
+                          &parent->completion_cuts, offsets, limit);
+    } else {
       ensure_flow_schedule(&parent->graph, &parent->reached, &parent->schedule);
       witness = shell_flow_sparse_total_attempt_limit(
           &parent->graph, &parent->schedule.value, offsets, limit);
@@ -30158,7 +30198,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9) sg_error_t
   }
 }
 
-static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10) sg_error_t
+static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10, 11) sg_error_t
     effect_eval(const sg_effect_plan_t *plan, const shell_dep_graph_t *graph,
                 sg_effect_result_t *out,
                 const shell_command_arguments_t *arguments,
@@ -30166,7 +30206,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10) sg_error_t
                 document_key_context_t *document_keys, void **environment_rows,
                 limit_rows_t *limit_rows,
                 shell_flow_umask_cover_index_t *covers,
-                effect_argv_cache_status_t *argv_cache) {
+                effect_argv_cache_status_t *argv_cache,
+                background_reset_schedule_t *reset_schedule) {
   sg_effect_result_t best = {.status = SG_EFFECT_NO_MATCH};
   int rank = -1;
   uint32_t visits = 0;
@@ -30252,6 +30293,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10) sg_error_t
                                       .argv_cache = argv_cache};
   background_output_memo_t background_outputs = {0};
   background_parent_cache_t background_parent;
+  background_parent.reset_schedule = reset_schedule;
   background_parent.checked = false;
   background_parent.available = false;
   background_parent.candidates = UINT8_MAX;
@@ -31101,9 +31143,11 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   if (plan->umask_cover_violations && !covers)
     return SG_ERR_MEMORY;
   effect_argv_cache_status_t argv_cache = {.attempted = plan->count < 2u};
-  sg_error_t error =
-      effect_eval(plan, graph, out, arguments, can_trace ? &context : NULL,
-                  &keys, &environment_rows, &limit_rows, covers, &argv_cache);
+  background_reset_schedule_t reset_schedule = {0};
+  sg_error_t error = effect_eval(
+      plan, graph, out, arguments, can_trace ? &context : NULL, &keys,
+      &environment_rows, &limit_rows, covers, &argv_cache, &reset_schedule);
+  free(reset_schedule.value);
   free(argv_cache.arena);
   free(covers);
   free(limit_rows.extra);
