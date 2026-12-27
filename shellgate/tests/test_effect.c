@@ -32688,6 +32688,82 @@ static void test_background_parent_writer_reader_roles(void) {
   st_policy_free(reader);
 }
 
+static void test_declared_background_completion_boundary(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("emit_fixture *");
+  add_command_pattern(commands, "read_fixture *");
+  add_command_pattern(commands, "read_fixture");
+  add_command_pattern(commands, "finish_jobs_fixture");
+  add_command_pattern(commands, "probe");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *writer = command_policy("emit_fixture *");
+  st_policy_t *reader = command_policy("read_fixture *");
+  add_command_pattern(reader, "read_fixture");
+  st_policy_t *completion = command_policy("finish_jobs_fixture");
+  const sg_effect_operand_model_t output = {.shape_policy = writer,
+                                            .command =
+                                                OPERAND_TEXT("emit_fixture"),
+                                            .argument = 1u};
+  const sg_effect_operand_model_t input = {.shape_policy = reader,
+                                           .command =
+                                               OPERAND_TEXT("read_fixture"),
+                                           .argument = 1u};
+  sg_effect_rule_t rule = {
+      .id = 62746,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS,
+      .join = SG_EFFECT_JOIN_FILE,
+      .background_use_parent_routes = true,
+      .background_completion_policy = completion,
+      .first = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                .owner_policy = writer,
+                .operand_model = &output},
+      .second = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                 .owner_policy = reader,
+                 .operand_model = &input},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char guarded[] =
+      "emit_fixture a & if finish_jobs_fixture; then read_fixture a & fi";
+  check(gate, guarded, SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "emit_fixture a & if finish_jobs_fixture; then read_fixture & fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "emit_fixture a & finish_jobs_fixture; read_fixture a &",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "emit_fixture a & if ! finish_jobs_fixture; then read_fixture a & fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "emit_fixture a & if (finish_jobs_fixture); then read_fixture a & fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "emit_fixture a & finish_jobs_fixture & read_fixture a &",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "emit_fixture a & if finish_jobs_fixture; "
+        "then emit_fixture b & read_fixture b & fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "emit_fixture a & if finish_jobs_fixture; "
+        "then emit_fixture b & read_fixture & fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+
+  sg_effect_rule_t both[] = {rule, rule};
+  both[0].outcome = SG_VERDICT_DENY_ESCALATE;
+  both[1].id = rule.id + 1u;
+  both[1].background_completion_policy = NULL;
+  CHECK(sg_gate_set_effect_rules(gate, both, 2) == SG_OK);
+  check(gate, guarded, SG_EFFECT_MATCH, SG_VERDICT_DENY, both[1].id);
+  rule.background_use_parent_routes = false;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(completion);
+  st_policy_free(reader);
+  st_policy_free(writer);
+  st_policy_free(commands);
+}
+
 static void test_background_roles_with_surviving_file_bindings(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -51782,6 +51858,7 @@ int main(void) {
   test_background_captured_access_for_independent_roles();
   test_background_roles_with_surviving_file_bindings();
   test_background_parent_writer_reader_roles();
+  test_declared_background_completion_boundary();
   test_background_finite_stdio_choices();
   test_disjoint_captured_background_outputs();
   test_protected_argv_parameter();

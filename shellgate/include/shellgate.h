@@ -3494,6 +3494,14 @@ typedef struct {
    * graphs keep represented-scope comparisons.
    * Neither conclusion establishes runtime job lifetime. */
   bool background_use_parent_routes;
+  /* Optional borrowed parent-scope completion policy for declared
+   * background access rules using parent routes. The policy author asserts
+   * that a successful selected synchronous invocation completes all
+   * preceding selected background accesses in that parent. Only proved
+   * raw-success continuation edges separate cohorts; failed, skipped,
+   * isolated, unrepresented and possibly selected invocations do not.
+   * No Bash job-control or external-program behavior is inferred. */
+  const st_policy_t *background_completion_policy;
   /* For the two pipeline normal-completion actions only. Select the
    * original stage's raw return or descriptor setup outcome; the
    * compared status is still its enclosing pipeline's normal result.

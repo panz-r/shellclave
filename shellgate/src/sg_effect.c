@@ -4342,6 +4342,10 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   if ((r->background_conflict_proof_only || r->background_use_parent_routes) &&
       !background_output_action(r->action))
     return false;
+  if (r->background_completion_policy &&
+      (!r->background_use_parent_routes ||
+       r->action != SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS))
+    return false;
   if (r->command_budget_phase != SG_EFFECT_COMMAND_BUDGET_INVOCATION) {
     sg_effect_kind_t path_kind =
         combined_open_budget(r) ? r->second.kind : r->first.kind;
@@ -20008,7 +20012,9 @@ typedef struct {
   uint16_t launch_point[SHELL_DEP_MAX_NODES];
   uint16_t launch_component[SHELL_DEP_MAX_NODES];
   uint8_t anchor_owner, cold_walks;
-  const st_policy_t *writer, *reader;
+  const st_policy_t *writer, *reader, *completion_policy;
+  shell_flow_edge_cuts_t completion_cuts;
+  bool has_completion_cuts;
   bool checked, available, all_excluded, role_checked, role_excluded;
   bool complete_launch_index, ordered, reverse_indexed;
   bool owner_forward_ready, owner_reverse_ready;
@@ -20114,6 +20120,21 @@ static SHELL_NONNULL(1, 4) fact_truth_t
     return FACT_NO;
   unsigned points = cache->graph.point_count;
   uint32_t limit = background_parent_search_limit();
+  if (cache->has_completion_cuts) {
+    unsigned cost = 4u * points;
+    if (*visits >= limit || cost > limit - *visits)
+      return FACT_UNKNOWN;
+    *visits += cost;
+    shell_flow_owner_set_t from = {0}, to = {0};
+    shell_flow_owner_insert(&from, a);
+    shell_flow_owner_insert(&to, b);
+    uint8_t witness[2];
+    return shell_flow_parent_distinct_route_witness_cut(
+               &cache->graph, &cache->reached, &from, &to,
+               &cache->completion_cuts, witness)
+               ? FACT_YES
+               : FACT_NO;
+  }
   if (!cache->ordered &&
       cache->cold_walks == BACKGROUND_PARENT_ORDER_PROMOTION &&
       *visits < limit && 4u * points <= limit - *visits) {
@@ -20141,6 +20162,7 @@ static SHELL_NONNULL(1, 4) fact_truth_t
 typedef struct {
   const sg_effect_clause_t *selector;
   const sg_effect_clause_t *reader;
+  const st_policy_t *completion_policy;
   fact_truth_t conflict;
   uint32_t first, second;
   uint8_t captures;
@@ -20539,8 +20561,10 @@ static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
   if (*paths->visits >= limit || cost > limit - *paths->visits)
     return FACT_UNKNOWN;
   *paths->visits += cost;
-  return shell_flow_parent_distinct_route_witness(
-             &parent->graph, &parent->reached, writers, other, witness)
+  return shell_flow_parent_distinct_route_witness_cut(
+             &parent->graph, &parent->reached, writers, other,
+             parent->has_completion_cuts ? &parent->completion_cuts : NULL,
+             witness)
              ? FACT_YES
              : FACT_NO;
 }
@@ -21690,6 +21714,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t background_check_launch_pair(
         break;
       }
     cache->anchor_owner = SHELL_FLOW_NO_OWNER;
+    cache->completion_policy = NULL;
+    cache->has_completion_cuts = false;
     cache->cold_walks = 0;
     cache->ordered = cache->reverse_indexed = false;
     cache->owner_forward_ready = cache->owner_reverse_ready = false;
@@ -21730,6 +21756,47 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t background_check_launch_pair(
     cache->role_checked = true;
   }
   *excluded = cache->role_excluded;
+  return SG_OK;
+}
+
+/* Contract selection is policy-owned. Build cuts only for reached,
+ * ordinary raw successes in this parent shell. A compound's success,
+ * negated failure, or a child/pipeline return does not certify the cut. */
+static SHELL_NONNULL(1, 2, 3, 4) sg_error_t
+    prepare_background_completion(const shell_dep_graph_t *graph,
+                                  background_parent_cache_t *parent,
+                                  command_subject_index_t *subjects,
+                                  uint32_t *visits, const st_policy_t *policy) {
+  if (parent->completion_policy == policy)
+    return SG_OK;
+  parent->completion_policy = policy;
+  parent->has_completion_cuts = false;
+  if (!policy || !parent->complete_launch_index)
+    return SG_OK;
+  if (parent->graph.point_count > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += parent->graph.point_count;
+  parent->completion_cuts = (shell_flow_edge_cuts_t){0};
+  sg_error_t error = SG_OK;
+  for (uint16_t at = 0; at < parent->graph.point_count; ++at) {
+    const shell_flow_point_t *point = &parent->graph.points[at];
+    if (point->kind != SHELL_FLOW_RETURN_SUCCESS ||
+        !shell_flow_point_contains(&parent->reached, at))
+      continue;
+    const shell_dep_node_t *node = &graph->nodes[point->owner];
+    if (node->cmd.backgrounded || node->cmd.status_pipeline ||
+        (node->cmd.group_kinds & SHELL_GROUP_SUBSHELL))
+      continue;
+    fact_truth_t scope = memoized_command_test(subjects, node, policy, &error);
+    if (error != SG_OK)
+      return error;
+    if (scope != FACT_YES)
+      continue;
+    for (unsigned j = 0; j < point->successor_count; ++j) {
+      shell_flow_point_insert(&parent->completion_cuts.edge[j], at);
+      parent->has_completion_cuts = true;
+    }
+  }
   return SG_OK;
 }
 
@@ -21883,21 +21950,23 @@ static SHELL_NONNULL(1, 2, 3, 4) sg_error_t background_access_route_uncertainty(
   if (memo->conflict != FACT_NO)
     return SG_OK;
   bool hit = false;
+  const shell_flow_edge_cuts_t *cuts =
+      parent->has_completion_cuts ? &parent->completion_cuts : NULL;
   if (cohorts->any_opaque_writer) {
     if (parent->graph.point_count > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
     *visits += parent->graph.point_count;
-    hit = shell_flow_parent_distinct_route_witness(
+    hit = shell_flow_parent_distinct_route_witness_cut(
         &parent->graph, &parent->reached, &cohorts->opaque_writers,
-        &cohorts->all, witness);
+        &cohorts->all, cuts, witness);
   }
   if (!hit && cohorts->any_opaque_reader) {
     if (parent->graph.point_count > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
     *visits += parent->graph.point_count;
-    hit = shell_flow_parent_distinct_route_witness(
+    hit = shell_flow_parent_distinct_route_witness_cut(
         &parent->graph, &parent->reached, &cohorts->opaque_readers,
-        &cohorts->writers, witness);
+        &cohorts->writers, cuts, witness);
   }
   if (hit)
     background_open_unproved(memo, witness[1], witness[0]);
@@ -21953,7 +22022,10 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
     command_subject_index_t *subjects, uint32_t *visits,
     background_output_memo_t *memo, background_parent_cache_t *parent,
     env_prefix_index_t *environment) {
+  const st_policy_t *completion =
+      parent && parent->has_completion_cuts ? parent->completion_policy : NULL;
   if (memo->selector && memo->captures == captures &&
+      memo->completion_policy == completion &&
       memo->uses_parent == (parent != NULL) &&
       equal_route_selector(memo->selector, selector) &&
       (memo->reader == reader ||
@@ -22008,6 +22080,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
   shell_flow_owner_set_t selected = {0};
   *memo = (background_output_memo_t){.selector = selector,
                                      .reader = reader,
+                                     .completion_policy = completion,
                                      .captures = captures,
                                      .uses_parent = parent != NULL};
   sg_error_t error = SG_OK;
@@ -28159,13 +28232,20 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10) sg_error_t
         if (excluded)
           continue;
       }
-      error = background_output_conflict(
-          graph, &step->rule.first, reader, captures, &subjects, &visits,
-          &background_outputs,
+      background_parent_cache_t *parent =
           step->rule.background_use_parent_routes && background_parent.available
               ? &background_parent
-              : NULL,
-          &env_prefix);
+              : NULL;
+      if (parent) {
+        error = prepare_background_completion(
+            graph, parent, &subjects, &visits,
+            step->rule.background_completion_policy);
+        if (error != SG_OK)
+          return error;
+      }
+      error = background_output_conflict(
+          graph, &step->rule.first, reader, captures, &subjects, &visits,
+          &background_outputs, parent, &env_prefix);
       if (error != SG_OK)
         return error;
       if (step->rule.background_conflict_proof_only &&
