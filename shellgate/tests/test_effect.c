@@ -34185,6 +34185,54 @@ static void test_await_selected_background_launches_at_exit(void) {
   st_policy_free(job);
 }
 
+static void test_background_launch_selection_by_cwd(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *job = command_policy("worker_fixture *");
+  st_policy_t *done = command_policy("wait *");
+  st_policy_t *flow = command_policy("cd *");
+  add_command_pattern(flow, "true");
+  CHECK(sg_gate_add_policy_borrowed(gate, job, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, done, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, flow, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t rule = {
+      .id = 62763,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE_BACKGROUND_PENDING_LIMIT,
+      .first = {.kind = SG_EFFECT_CWD_IN_TREE,
+                .path = "/project/build",
+                .path_length = sizeof("/project/build") - 1u,
+                .owner_policy = job},
+      .max_attempts = 1u};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "worker_fixture outside & if cd /project/build; then worker_fixture "
+        "inside & fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(
+      gate,
+      "if cd /project/build; then worker_fixture one & worker_fixture two & fi",
+      SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "cd /project/build; worker_fixture one & worker_fixture two &",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+
+  rule.action = SG_EFFECT_REQUIRE_BACKGROUND_JOIN_AT_COMPLETION;
+  rule.background_completion_policy = done;
+  rule.background_completion_requires_wait_all = true;
+  rule.max_attempts = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "worker_fixture outside & true", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "if cd /project/build; then worker_fixture inside & true; fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "cd /project/build; worker_fixture one & true", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(flow);
+  st_policy_free(done);
+  st_policy_free(job);
+}
+
 static void test_wait_barrier_from_inherited_workspace(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -55822,6 +55870,7 @@ int main(void) {
   test_background_roles_with_surviving_file_bindings();
   test_background_parent_writer_reader_roles();
   test_await_selected_background_launches_at_exit();
+  test_background_launch_selection_by_cwd();
   test_wait_barrier_from_inherited_workspace();
   test_pending_background_budget_between_join_barriers();
   test_declared_background_completion_boundary();

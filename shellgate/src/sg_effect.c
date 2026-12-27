@@ -4906,9 +4906,11 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       ((joins_background && !completion) ||
        (pending_background &&
         (!r->max_attempts || r->max_attempts > UINT8_MAX)) ||
-       !unary_effect_rule(r) || r->first.kind != SG_EFFECT_COMMAND ||
-       !r->first.owner_policy || r->first.path || completion_file.length ||
-       r->background_completion_bound_file ||
+       !unary_effect_rule(r) ||
+       (r->first.kind != SG_EFFECT_COMMAND && !cwd_kind(r->first.kind)) ||
+       !r->first.owner_policy ||
+       (r->first.kind == SG_EFFECT_COMMAND && r->first.path) ||
+       completion_file.length || r->background_completion_bound_file ||
        r->background_completion_at_cwd_tree ||
        r->background_completion_at_workspace_tree))
     return false;
@@ -24027,6 +24029,22 @@ static SHELL_NONNULL(1, 2) sg_error_t
   return SG_OK;
 }
 
+/* Use represented launch CWD, not the current directory at a later
+ * barrier. Mixed directory alternatives affect only the possible grade. */
+static SHELL_NONNULL(1, 2, 5, 6) fact_truth_t
+    background_whole_launch_subject(const shell_dep_graph_t *graph,
+                                    const sg_effect_clause_t *selector,
+                                    uint32_t owner, bool modeled,
+                                    command_subject_index_t *subjects,
+                                    sg_error_t *error) {
+  if (!modeled || selector->kind == SG_EFFECT_COMMAND)
+    return memoized_command_test(subjects, &graph->nodes[owner],
+                                 selector->owner_policy, error);
+  effect_fact_t launch = {.owner = owner, .certainty = FACT_YES};
+  effect_file_key_t key = {.length = FILE_KEY_UNREAD};
+  return clause_test(graph, selector, &launch, &key, error, subjects);
+}
+
 /* Test from completion back to each launch using the same parent graph
  * and original raw-return cuts as path disjointness. A wait before a
  * launch cannot clear an obligation created by that later launch. */
@@ -24054,8 +24072,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
     uint16_t launch = modeled ? parent->launch_point[i] : SHELL_FLOW_NO_POINT;
     if (modeled && !shell_flow_point_contains(&parent->reached, launch))
       continue;
-    fact_truth_t subject =
-        memoized_command_test(subjects, node, rule->first.owner_policy, &error);
+    fact_truth_t subject = background_whole_launch_subject(
+        graph, &rule->first, i, modeled, subjects, &error);
     if (error != SG_OK)
       return error;
     if (subject == FACT_NO)
@@ -24238,8 +24256,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
         (modeled &&
          !shell_flow_point_contains(&parent->reached, parent->launch_point[i])))
       continue;
-    fact_truth_t subject = memoized_command_test(
-        subjects, node, step->rule.first.owner_policy, &error);
+    fact_truth_t subject = background_whole_launch_subject(
+        graph, &step->rule.first, i, modeled, subjects, &error);
     if (error != SG_OK)
       return error;
     if (subject == FACT_NO)
