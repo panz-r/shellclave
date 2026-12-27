@@ -31847,6 +31847,27 @@ static void test_helper_traversal_root_in_workspace(void) {
       "WORK_ROOTS=./jobs:/other relay_fixture --directory jobs "
       "-- prune_fixture --root=../stage --target=/project/stage/item",
       &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  const char helper_relative_root[] =
+      "WORK_ROOTS=stage:/other relay_fixture --directory jobs "
+      "-- prune_fixture --root=stage --target=stage/item";
+  check_with_limits(gate, helper_relative_root, &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, rule.id);
+  sg_effect_rule_t child_root = rule;
+  child_root.id++;
+  child_root.first.helper_environment_root_at_declared_directory = true;
+  CHECK(sg_gate_set_effect_rules(gate, &child_root, 1) == SG_OK);
+  check_with_limits(gate, helper_relative_root, &limits, SG_EFFECT_NO_MATCH, 0,
+                    0);
+  check_with_limits(gate,
+                    "WORK_ROOTS=stage:/other relay_fixture --directory jobs "
+                    "-- prune_fixture --root=stage --target=other/item",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, child_root.id);
+  check_with_limits(gate,
+                    "WORK_ROOTS=/project/jobs/stage relay_fixture --directory "
+                    "jobs -- prune_fixture --root=stage --target=stage/item",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  child_root.first.relative_environment_root = false;
+  CHECK(sg_gate_set_effect_rules(gate, &child_root, 1) == SG_ERR_INVALID);
   st_policy_t *inspect = command_policy("inspect_fixture");
   CHECK(sg_gate_add_policy_borrowed(gate, inspect, SG_VERDICT_ALLOW) == SG_OK);
   rule.action = SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED;
@@ -48287,6 +48308,34 @@ static void test_helper_directory_shares_target_workspace(void) {
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   rule.first.helper_directory_argument = 0u;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.helper_directory_argument = 1u;
+  rule.first.path_tail_workspace_directories = 0u;
+  rule.first.helper_environment_root_at_declared_directory = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.relative_environment_root = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char child_relative[] =
+      "ROOTS=private wrap_fixture a -- worker_fixture -- private/out";
+  check_with_limits(gate, child_relative, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "ROOTS=private wrap_fixture /project/a -- worker_fixture -- private/out",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "ROOTS=/project/a/private wrap_fixture a -- worker_fixture "
+                    "-- private/out",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "ROOTS=private wrap_fixture a -- worker_fixture -- /project/private/out",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  sg_effect_rule_t both_roots[] = {rule, rule};
+  both_roots[0].outcome = SG_VERDICT_DENY_ESCALATE;
+  both_roots[1].id++;
+  both_roots[1].first.helper_environment_root_at_declared_directory = false;
+  CHECK(sg_gate_set_effect_rules(gate, both_roots, 2) == SG_OK);
+  check_with_limits(gate, child_relative, &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, both_roots[1].id);
   sg_gate_free(gate);
   st_policy_free(owner);
   st_policy_free(helper);

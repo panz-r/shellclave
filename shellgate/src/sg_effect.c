@@ -3561,6 +3561,12 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
   if (c->workspace_root_precedence && !env_workspace_kind(c->kind) &&
       !fixed_env_path_list_kind(c->kind))
     return false;
+  if (c->helper_environment_root_at_declared_directory &&
+      (!c->relative_environment_root || !c->helper_directory_argument ||
+       (!helper_workspace_executable_kind(c->kind) &&
+        !helper_workspace_tail_kind(c->kind) &&
+        c->kind != SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_WORKSPACE)))
+    return false;
   if (c->workspace_root_at_original_open &&
       (!c->relative_environment_root ||
        (!env_workspace_input_kind(c->kind) &&
@@ -4417,6 +4423,11 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   bool unary_path =
       (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
       r->second.kind == SG_EFFECT_NONE;
+  if ((r->first.helper_environment_root_at_declared_directory && !unary_path) ||
+      r->second.helper_environment_root_at_declared_directory ||
+      (r->invalidator &&
+       r->invalidator->helper_environment_root_at_declared_directory))
+    return false;
   if (((r->first.path_tail_include_auxiliary_files ||
         r->first.path_tail_workspace_stdio ||
         r->first.path_tail_workspace_setup_modes ||
@@ -14392,6 +14403,8 @@ static SHELL_NONNULL(1, 2) bool same_pathname_window_contract(
     const sg_effect_clause_t *a, const sg_effect_clause_t *b) {
   return equal_operand_bytes(a->executable_root_suffix,
                              b->executable_root_suffix) &&
+         a->helper_environment_root_at_declared_directory ==
+             b->helper_environment_root_at_declared_directory &&
          a->helper_directory_require_source_literal ==
              b->helper_directory_require_source_literal &&
          a->path_footer_fields == b->path_footer_fields &&
@@ -17214,6 +17227,29 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void seed_workspace_tail_bindings(
   }
 }
 
+/* A helper directory was already validated as an absolute lexical
+ * directory or a permitted relative request from the wrapper. Resolve
+ * only the latter, in the same represented wrapper lane as its operands. */
+static SHELL_NONNULL(1, 2, 5) document_key_view_t
+    workspace_helper_directory(const shell_dep_graph_t *graph,
+                               const shell_dep_cmd_t *cmd,
+                               sg_effect_operand_bytes_t helper,
+                               uint32_t offset, effect_file_key_t *scratch) {
+  if (!helper.data)
+    return (document_key_view_t){.length = FILE_KEY_UNKNOWN};
+  if (helper.data[0] == '/')
+    return (document_key_view_t){helper.data, helper.length, false};
+  if (offset == UINT32_MAX && !(cmd->cwd_known && cmd->cwd_absolute))
+    return (document_key_view_t){.length = FILE_KEY_UNKNOWN};
+  uint32_t anchor = offset == UINT32_MAX ? cmd->cwd_offset : offset;
+  shell_dep_doc_t request = operand_file_document_at(
+      helper.data, (uint32_t)helper.length, anchor, true, true);
+  scratch->length = FILE_KEY_UNREAD;
+  resolve_file_key(graph, &request, scratch);
+  return (document_key_view_t){scratch->bytes, scratch->length,
+                               scratch->has_parent_component};
+}
+
 /* Directories can equal the enclosing root even when the file tail
  * restricts targets to strict descendants or a selected depth. */
 static SHELL_NONNULL(1, 2, 3, 5) void seed_workspace_tail_directories(
@@ -17228,22 +17264,11 @@ static SHELL_NONNULL(1, 2, 3, 5) void seed_workspace_tail_directories(
                            : helper_scope_anchor(graph, offset, true);
   document_key_view_t file[2] = {
       {launch.data, launch.data ? launch.length : FILE_KEY_UNKNOWN, false},
-      {helper.data, helper.data ? helper.length : FILE_KEY_UNKNOWN, false}};
+      {0}};
   effect_file_key_t scratch;
   unsigned scope = clause->path_tail_workspace_directories;
-  if ((scope & SG_EFFECT_WORKSPACE_DIRECTORY_HELPER) && helper.data &&
-      helper.data[0] != '/') {
-    file[1].length = FILE_KEY_UNKNOWN;
-    if (launch.data) {
-      uint32_t anchor = offset == UINT32_MAX ? cmd->cwd_offset : offset;
-      shell_dep_doc_t request = operand_file_document_at(
-          helper.data, (uint32_t)helper.length, anchor, true, true);
-      scratch.length = FILE_KEY_UNREAD;
-      resolve_file_key(graph, &request, &scratch);
-      file[1] = (document_key_view_t){scratch.bytes, scratch.length,
-                                      scratch.has_parent_component};
-    }
-  }
+  if (scope & SG_EFFECT_WORKSPACE_DIRECTORY_HELPER)
+    file[1] = workspace_helper_directory(graph, cmd, helper, offset, &scratch);
   for (uint8_t j = 0; j < count; ++j) {
     batch_workspace_root_t *entry = &declared[j];
     if (entry->validity != FACT_YES)
@@ -17287,9 +17312,16 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 8, 9) fact_truth_t workspace_tail_values(
                           ? lane ? cmd->cwd_alternate - 1u : cmd->cwd_offset
                           : UINT32_MAX;
     sg_effect_operand_bytes_t cwd = {0};
-    if (relative)
+    effect_file_key_t directory_scratch;
+    if (clause->helper_environment_root_at_declared_directory) {
+      document_key_view_t directory = workspace_helper_directory(
+          graph, cmd, tail->directory, offset, &directory_scratch);
+      if (directory.length != FILE_KEY_UNKNOWN && !directory.parent)
+        cwd = (sg_effect_operand_bytes_t){directory.path, directory.length};
+    } else if (relative) {
       cwd = offset == UINT32_MAX ? canonical_command_cwd(graph, cmd)
                                  : workspace_lane_cwd(graph, clause, offset);
+    }
     for (uint8_t j = 0; j < count; ++j)
       prepare_batch_workspace_root(&declared[j], roots[j], cwd, relative,
                                    lists);

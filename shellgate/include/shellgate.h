@@ -2292,6 +2292,12 @@ typedef struct {
    * relative_environment_root. The effective value still belongs to
    * the launch; it need not have been set at the original open. */
   bool workspace_root_at_original_open;
+  /* In an effective helper pathname or executable check, anchor relative
+   * environment root entries at the independently declared helper
+   * directory, not the wrapper CWD. Values still come from the wrapper's
+   * effective environment; absolute roots are unchanged. */
+  bool helper_environment_root_at_declared_directory;
+
   /* For *_IN_ENV_TREE launch predicates only. A canonical relative root
    * (or .) in the named effective value can be anchored at the invocation's
    * proved CWD. A missing CWD leaves that comparison unknown; unresolved
