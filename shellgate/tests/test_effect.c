@@ -34741,6 +34741,78 @@ static void test_wrapper_scoped_file_or_explicit_routes(void) {
   st_policy_free(owner);
 }
 
+static void test_helper_requests_under_declared_directory(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/caller") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("launch_fixture --root * -- * -- * *");
+  st_policy_t *helper = command_policy("edit_fixture -- * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("launch_fixture"),
+      .argument = 1,
+      .helper_window_marker = OPERAND_TEXT("--"),
+      .window_value_options = OPERAND_TEXT("6:--root,"),
+      .helper_data_marker = OPERAND_TEXT("--"),
+  };
+  sg_effect_rule_t rule = {
+      .id = 62709,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREE,
+                .owner_policy = owner,
+                .peer_policy = helper,
+                .operand_model = &model,
+                .path = "/jobs",
+                .path_length = sizeof "/jobs" - 1u,
+                .helper_path_argument = 1,
+                .helper_directory_argument = 2,
+                .path_footer_fields = 1},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "launch_fixture --root /jobs/id -- edit_fixture -- ./data footer",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "launch_fixture --root /away -- edit_fixture -- ./data footer",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "launch_fixture --root /away -- edit_fixture -- /jobs/id/data footer",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "launch_fixture --root /jobs/id -- edit_fixture -- a/../b footer",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "launch_fixture --root ./jobs -- edit_fixture -- data footer",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "launch_fixture --root /jobs -- other_fixture -- data footer",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.helper_directory_argument = 4;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "launch_fixture --root /jobs -- edit_fixture -- data footer",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.helper_directory_argument = 2;
+  model.helper_file_relative_to_invocation = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  model.helper_file_relative_to_invocation = false;
+  model.helper_data_marker = (sg_effect_operand_bytes_t){0};
+  st_policy_t *tool = command_policy("./edit_fixture -- data footer");
+  add_command_pattern(tool, "edit_fixture -- data footer");
+  rule.first.kind = SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IS;
+  rule.first.peer_policy = tool;
+  rule.first.path = "/jobs/edit_fixture";
+  rule.first.path_length = sizeof "/jobs/edit_fixture" - 1u;
+  rule.first.helper_path_argument = rule.first.path_footer_fields = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "launch_fixture --root /jobs -- ./edit_fixture -- data footer",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "launch_fixture --root /away -- ./edit_fixture -- data footer",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "launch_fixture --root /jobs -- edit_fixture -- data footer",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+  st_policy_free(helper);
+  st_policy_free(tool);
+}
+
 static void test_declared_helper_output_scope(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -47612,6 +47684,7 @@ int main(void) {
   test_declared_helper_argv_tail();
   test_declared_helper_after_option_window();
   test_declared_helper_output_scope();
+  test_helper_requests_under_declared_directory();
   test_admitted_helper_constrains_wrapper_descriptor_routes();
   test_admitted_helper_excludes_wrapper_auxiliary_file();
   test_wrapper_scoped_file_or_explicit_routes();

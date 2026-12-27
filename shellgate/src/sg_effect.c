@@ -2760,6 +2760,16 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
 }
 
 static bool valid_clause(const sg_effect_clause_t *c) {
+  if (c->helper_directory_argument &&
+      ((!helper_file_tail_kind(c->kind) &&
+        c->kind != SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE &&
+        c->kind != SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE &&
+        c->kind != SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IS) ||
+       c->helper_directory_argument >= SHELL_DEP_MAX_TOKENS ||
+       !c->operand_model ||
+       c->operand_model->helper_file_relative_to_invocation ||
+       c->scope_path_at_command_cwd))
+    return false;
   if (c->source_require_pathname_erasure &&
       !c->source_require_pathname_evidence)
     return false;
@@ -3495,6 +3505,13 @@ static SHELL_NONNULL(1) bool prior_helper_file_rule(const sg_effect_rule_t *r) {
 }
 
 static bool valid_rule(const sg_effect_rule_t *r) {
+  if ((r->first.helper_directory_argument &&
+       ((r->action != SG_EFFECT_REQUIRE && r->action != SG_EFFECT_DENY_IF) ||
+        r->second.kind != SG_EFFECT_NONE)) ||
+      r->second.helper_directory_argument ||
+      (r->invalidator && r->invalidator->helper_directory_argument))
+    return false;
+
   if ((r->first.path_tail_common_root &&
        ((r->action != SG_EFFECT_REQUIRE && r->action != SG_EFFECT_DENY_IF) ||
         r->second.kind != SG_EFFECT_NONE)) ||
@@ -11320,17 +11337,56 @@ static SHELL_NONNULL(1, 3) fact_truth_t
   return member != outside ? FACT_YES : FACT_NO;
 }
 
-static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
-    helper_file_tree_lane(const shell_dep_graph_t *graph,
-                          const sg_effect_clause_t *clause, const char *path,
-                          size_t length, const sg_effect_operand_bytes_t *roots,
-                          size_t root_count, uint32_t cwd_offset,
-                          bool cwd_absolute, uint8_t *common_roots) {
+/* A directory carried by the wrapper grammar is not in the Bash CWD
+ * pool. Join only the already-decoded relative pathname to that absolute
+ * operand, then use Shellsplit's normal identity projection, including its
+ * treatment of dot and parent components. */
+static SHELL_NONNULL(1, 4) size_t
+    helper_directory_request(const char *path, size_t length,
+                             sg_effect_operand_bytes_t directory,
+                             char combined[2u * SG_EFFECT_MAX_PATH + 2u]) {
+  if (length > SG_EFFECT_MAX_PATH || memchr(path, 0, length))
+    return 0;
+  size_t at = directory.length;
+  memcpy(combined, directory.data, at);
+  if (at != 1u)
+    combined[at++] = '/';
+  memcpy(combined + at, path, length);
+  return at + length;
+}
+
+static SHELL_NONNULL(1, 2, 5) sg_effect_operand_bytes_t
+    helper_file_in_declared_directory(const shell_dep_graph_t *graph,
+                                      const char *path, size_t length,
+                                      sg_effect_operand_bytes_t directory,
+                                      effect_file_key_t *key) {
+  char combined[2u * SG_EFFECT_MAX_PATH + 2u];
+  size_t width = helper_directory_request(path, length, directory, combined);
+  if (!width)
+    return (sg_effect_operand_bytes_t){0};
+  shell_dep_doc_t doc =
+      operand_file_document_at(combined, (uint32_t)width, 0, false, false);
+  key->length = FILE_KEY_UNREAD;
+  resolve_file_key(graph, &doc, key);
+  return key->length == FILE_KEY_UNKNOWN || key->has_parent_component
+             ? (sg_effect_operand_bytes_t){0}
+             : (sg_effect_operand_bytes_t){key->bytes, key->length};
+}
+
+static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t helper_file_tree_lane(
+    const shell_dep_graph_t *graph, const sg_effect_clause_t *clause,
+    const char *path, size_t length, const sg_effect_operand_bytes_t *roots,
+    size_t root_count, uint32_t cwd_offset, bool cwd_absolute,
+    sg_effect_operand_bytes_t directory, uint8_t *common_roots) {
   effect_file_key_t key;
-  sg_effect_operand_bytes_t projected = helper_file_lane_path(
-      graph, clause, (sg_effect_operand_bytes_t){path, length},
-      (sg_effect_operand_bytes_t){0},
-      (helper_path_lane_t){cwd_offset, cwd_absolute}, &key);
+  sg_effect_operand_bytes_t projected =
+      directory.data && path[0] != '/'
+          ? helper_file_in_declared_directory(graph, path, length, directory,
+                                              &key)
+          : helper_file_lane_path(
+                graph, clause, (sg_effect_operand_bytes_t){path, length},
+                (sg_effect_operand_bytes_t){0},
+                (helper_path_lane_t){cwd_offset, cwd_absolute}, &key);
   if (!projected.data)
     return FACT_UNKNOWN;
   sg_effect_operand_bytes_t cwd =
@@ -11345,13 +11401,14 @@ static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
 /* A helper command policy must admit the exact logical suffix before any
  * selected operand bears its declared role. The default admits only canonical
  * absolute filenames because helper CWD is not inferred from wrapper argv. */
-static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
+static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t
     helper_argument_test(const sg_effect_clause_t *clause,
                          const shell_netstring_view_t *head, sg_error_t *error,
                          size_t tail_length, const shell_dep_node_t *node,
                          command_subject_index_t *subjects,
                          operand_storage_t *storage, size_t head_index,
-                         bool proved_helper_only, size_t argv_fields) {
+                         bool proved_helper_only, size_t argv_fields,
+                         const unsigned char *argv) {
   if (!head->payload_length)
     return proved_helper_only ? FACT_UNKNOWN : FACT_NO;
   fact_truth_t policy =
@@ -11456,15 +11513,37 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
     return origin_tail_proof(node, selected.source_token, clause, subjects,
                              error, prove_nonliteral, selected.source_field);
   }
+  sg_effect_operand_bytes_t directory = {0};
+  if (clause->helper_directory_argument) {
+    shell_netstring_view_t field;
+    if (clause->helper_directory_argument >= head_index ||
+        !framed_operand_view((const char *)argv, (size_t)(head->record - argv),
+                             clause->helper_directory_argument, &field, NULL) ||
+        field.payload_length > SG_EFFECT_MAX_PATH ||
+        !valid_path_components((const char *)field.payload,
+                               field.payload_length, true))
+      return FACT_UNKNOWN;
+    directory = (sg_effect_operand_bytes_t){(const char *)field.payload,
+                                            field.payload_length};
+  }
   if (helper_executable_kind(clause->kind)) {
     const char *path = (const char *)head->payload;
     size_t length = head->payload_length;
-    bool relative = clause->operand_model->helper_file_relative_to_invocation;
+    bool relative = directory.data ||
+                    clause->operand_model->helper_file_relative_to_invocation;
     if (!length ||
         (path[0] != '/' && (!relative || !memchr(path, '/', length))))
       return FACT_NO;
     if (length > SG_EFFECT_MAX_PATH || memchr(path, 0, length))
       return FACT_UNKNOWN;
+    if (directory.data && path[0] != '/') {
+      char combined[2u * SG_EFFECT_MAX_PATH + 2u];
+      size_t width =
+          helper_directory_request(path, length, directory, combined);
+      return width ? executable_request_covered(subjects->graph, &node->cmd,
+                                                combined, width, clause)
+                   : FACT_UNKNOWN;
+    }
     return executable_request_covered(subjects->graph, &node->cmd, path, length,
                                       clause);
   }
@@ -11571,7 +11650,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
                       subjects->graph, clause, path + prefix.length,
                       field.payload_length - prefix.length, roots, root_count,
                       lane ? alternate - 1u : cmd->cwd_offset,
-                      cmd->cwd_absolute || alternate,
+                      cmd->cwd_absolute || alternate, directory,
                       clause->path_tail_common_root ? &candidates[lane] : NULL)
                 : FACT_UNKNOWN;
       if (grade < proof[lane])
@@ -11729,7 +11808,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
         size_t tail = cursor.used - (size_t)(first.record - argv);
         proof = helper_argument_test(clause, &first, error, tail, node,
                                      subjects, storage, index,
-                                     proved_helper_only, cursor.fields);
+                                     proved_helper_only, cursor.fields, argv);
       }
     }
   } else if (shape == FACT_YES &&
@@ -11778,7 +11857,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
         proof = helper_argument_test(
             clause, &field, error, tail, node, subjects, storage,
             operand_slot_for_width(model, cursor.fields), proved_helper_only,
-            cursor.fields);
+            cursor.fields, argv);
       }
     }
   }
@@ -11943,6 +12022,7 @@ static SHELL_NONNULL(1,
            a->path_tail_common_root == b->path_tail_common_root &&
            a->maximum_path_tail_depth == b->maximum_path_tail_depth &&
            a->helper_path_argument == b->helper_path_argument &&
+           a->helper_directory_argument == b->helper_directory_argument &&
            (!helper_path_pair_kind(a->kind) ||
             a->helper_second_path_argument == b->helper_second_path_argument) &&
            equal_operand_bytes(

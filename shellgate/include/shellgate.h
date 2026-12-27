@@ -2183,6 +2183,14 @@ typedef struct {
    * prove why a source word erased; use a separate source-word policy
    * when that distinction matters. */
   bool path_tail_allow_empty;
+  /* Unary fixed helper pathname or executable requirements only: a
+   * nonzero exact wrapper argv index before the independently admitted
+   * helper head. The policy author declares that this operand is the
+   * helper's canonical absolute directory. Resolve its relative requests
+   * there without changing the wrapper's CWD or opens. Mutually exclusive
+   * with helper_file_relative_to_invocation. This is lexical evidence,
+   * not proof of runtime behavior or executable lookup. */
+  uint8_t helper_directory_argument;
   /* On modeled COMMAND_*_SOFT_LIMIT kinds select the inherited hard cap
    * instead. Same resource and interval units, but a soft limit within
    * the requested interval does not establish a matching hard cap.
