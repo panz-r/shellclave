@@ -3047,6 +3047,9 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
       (!helper_last_setting_kind(c->kind) || !c->operand_model ||
        !c->operand_model->helper_window_marker.length))
     return false;
+  if (c->traversal_root_requires_source_literal &&
+      !workspace_traversal_kind(c->kind) && !helper_root_target_kind(c->kind))
+    return false;
   if (c->pipe_key_require_source_literal && !command_byte_key_kind(c->kind))
     return false;
   if (c->helper_executable_require_source_literal &&
@@ -4135,6 +4138,11 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   bool unary_path =
       (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
       r->second.kind == SG_EFFECT_NONE;
+  if ((r->first.traversal_root_requires_source_literal && !unary_path) ||
+      r->second.traversal_root_requires_source_literal ||
+      (r->invalidator &&
+       r->invalidator->traversal_root_requires_source_literal))
+    return false;
   if (((r->first.path_tail_requires_no_glob_fallback ||
         (r->first.kind == SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT &&
          r->first.path_tail_allow_empty)) &&
@@ -11742,7 +11750,7 @@ typedef struct {
   size_t remaining;
   sg_effect_operand_bytes_t prefix, declared_root, directory;
   bool absolute_only, disproved_head_origin;
-  fact_truth_t target_origin;
+  fact_truth_t target_origin, root_origin;
 } path_tail_t;
 
 /* The first record was already decoded during selection. The remaining
@@ -12041,6 +12049,18 @@ static SHELL_NONNULL(1, 2) fact_truth_t
     return FACT_YES;
   return traversal_window_origin(node, arguments, first,
                                  fields == SIZE_MAX ? width - first : fields);
+}
+
+/* Root declarations are fixed logical slots in a proved invocation,
+ * never the operand immediately preceding a delimiter by coincidence. */
+static SHELL_NONNULL(1, 2) fact_truth_t
+    traversal_root_origin(const sg_effect_clause_t *clause,
+                          const shell_dep_node_t *node,
+                          const shell_command_arguments_t *arguments,
+                          size_t position) {
+  return clause->traversal_root_requires_source_literal
+             ? source_literal_argv_field(node, arguments, position)
+             : FACT_YES;
 }
 
 static fact_truth_t combine_path_tail_truth(fact_truth_t origin,
@@ -13244,9 +13264,12 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t
       return FACT_UNKNOWN;
     if (!target_count && !empty)
       return FACT_UNKNOWN;
-    fact_truth_t origin = pathname_tail_origin(
-        clause, node, subjects->arguments, head_index + path_index,
-        target_count, argv_fields);
+    fact_truth_t origin = combine_path_tail_truth(
+        pathname_tail_origin(clause, node, subjects->arguments,
+                             head_index + path_index, target_count,
+                             argv_fields),
+        traversal_root_origin(clause, node, subjects->arguments,
+                              head_index + clause->helper_path_argument));
     if (origin == FACT_NO)
       return FACT_NO;
     const shell_dep_cmd_t *cmd = &node->cmd;
@@ -13652,6 +13675,8 @@ static SHELL_NONNULL(1, 2) bool same_pathname_window_contract(
              b->path_tail_requires_no_glob_fallback &&
          a->path_tail_empty_requires_glob_erasure ==
              b->path_tail_empty_requires_glob_erasure &&
+         a->traversal_root_requires_source_literal ==
+             b->traversal_root_requires_source_literal &&
          a->maximum_path_tail_depth == b->maximum_path_tail_depth;
 }
 
@@ -16219,6 +16244,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 7) fact_truth_t
       tail.remaining && clause->path_tail_requires_no_glob_fallback
           ? tail.target_origin
           : FACT_YES;
+  if (clause->traversal_root_requires_source_literal)
+    origin = combine_path_tail_truth(origin, tail.root_origin);
   if (origin == FACT_NO)
     return FACT_NO;
   fact_truth_t path;
@@ -21015,6 +21042,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
       return FACT_YES;
     }
     sg_effect_operand_bytes_t root = {0};
+    fact_truth_t root_origin = FACT_YES;
     if (paired) {
       shell_netstring_view_t declaration;
       if (!framed_operand_view((const char *)head.record, length,
@@ -21023,6 +21051,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
         return FACT_UNKNOWN;
       root = (sg_effect_operand_bytes_t){(const char *)declaration.payload,
                                          declaration.payload_length};
+      root_origin =
+          traversal_root_origin(selector, node, subjects->arguments,
+                                index + selector->helper_path_argument);
     }
     size_t position = 0;
     size_t target = paired ? selector->helper_second_path_argument
@@ -21042,7 +21073,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
                                  cursor.fields) != FACT_YES)
           return FACT_UNKNOWN;
         *tail = traversal ? (path_tail_t){.declared_root = root,
-                                          .directory = directory}
+                                          .directory = directory,
+                                          .root_origin = root_origin}
                           : (path_tail_t){0};
         return FACT_YES;
       }
@@ -21064,6 +21096,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
     tail->target_origin = origin;
     tail->remaining = fields;
     tail->declared_root = root;
+    tail->root_origin = root_origin;
     tail->prefix = paired && model->helper_second_path_prefix.length
                        ? model->helper_second_path_prefix
                        : model->helper_path_prefix;
@@ -21074,6 +21107,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
   }
   size_t index = 0;
   sg_effect_operand_bytes_t root = {0};
+  fact_truth_t root_origin = FACT_YES;
   if (selector->kind == SG_EFFECT_COMMAND_TARGET_TAIL_BELOW_WORKSPACE) {
     shell_netstring_view_t declaration;
     if (!framed_operand_view((const char *)argv, cursor.used, model->argument,
@@ -21081,6 +21115,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
       return FACT_UNKNOWN;
     root = (sg_effect_operand_bytes_t){(const char *)declaration.payload,
                                        declaration.payload_length};
+    root_origin = traversal_root_origin(selector, node, subjects->arguments,
+                                        model->argument);
     if (model->path_window_marker.length) {
       /* Locate the delimiter using the full declared option window, not
        * starting after the root: an earlier option may consume it. */
@@ -21096,7 +21132,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
             pathname_tail_origin(selector, node, subjects->arguments, index, 0,
                                  cursor.fields) != FACT_YES)
           return FACT_UNKNOWN;
-        *tail = (path_tail_t){.declared_root = root};
+        *tail =
+            (path_tail_t){.declared_root = root, .root_origin = root_origin};
         return FACT_YES;
       }
       if (located != FACT_YES)
@@ -21138,6 +21175,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
     return FACT_UNKNOWN;
   path_tail_init(tail, &field, length);
   tail->declared_root = root;
+  tail->root_origin = root_origin;
   if (selector->kind == SG_EFFECT_COMMAND_TARGET_TAIL_BELOW_WORKSPACE)
     tail->prefix = model->traversal_target_prefix;
   tail->remaining = fields;

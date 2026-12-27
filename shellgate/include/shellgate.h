@@ -2321,6 +2321,11 @@ typedef struct {
    * pathname fallbacks. Only fields in the declared data window contribute.
    * May be combined with the separate certified empty-window requirement. */
   bool path_tail_requires_no_glob_fallback;
+  /* On unary declared traversal policies, require the root operand
+   * itself to be an independent source-literal argv field, including for
+   * a proved zero-target window. This does not certify target provenance
+   * or replace the separate lexical test of the requested root. */
+  bool traversal_root_requires_source_literal;
   /* Unary helper pathname, file-binding or executable requirements and
    * helper pathname tails in background roles or total attempt budgets: a
    * nonzero exact wrapper argv index before the independently admitted
