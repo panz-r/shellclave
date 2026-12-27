@@ -21835,6 +21835,7 @@ typedef struct {
   bool completion_requires_wait_all;
   uint8_t completion_phases, completion_literal_argument;
   bool checked, available, all_excluded, role_checked, role_excluded;
+  uint8_t candidates; /* Count capped at two; UINT8_MAX until examined. */
   bool complete_launch_index, ordered, reverse_indexed;
   bool owner_forward_ready, owner_reverse_ready;
   shell_flow_owner_set_t enclosing_setup;
@@ -23628,18 +23629,13 @@ background_unreachable_launch(const background_parent_cache_t *parent,
          !shell_flow_point_contains(&parent->reached, at);
 }
 
-/* The parent-only graph contains no child status or effects. Keep one
- * graph and one last role result across opted-in background rules. A
- * positive or unknown command admission stays possible; an exact policy
- * rejection can exclude a launch without evaluating its pathname effects. */
-static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t background_check_launch_pair(
-    const shell_dep_graph_t *graph, const st_policy_t *writer,
-    const st_policy_t *reader, command_subject_index_t *subjects,
-    uint32_t *visits, background_parent_cache_t *cache, bool *excluded) {
-  *excluded = false;
-  if (!cache->checked) {
-    cache->checked = true;
-    cache->available = cache->role_checked = false;
+/* Share the unchanged parent graph. Pair-only queries can still avoid
+ * building it for a singleton without starving a later exit obligation. */
+static SHELL_NONNULL(1, 3, 4) sg_error_t
+    prepare_background_parent(const shell_dep_graph_t *graph, unsigned minimum,
+                              uint32_t *visits,
+                              background_parent_cache_t *cache) {
+  if (cache->candidates == UINT8_MAX) {
     unsigned candidates = 0;
     for (uint32_t i = 0; i < graph->node_count; ++i) {
       if (++*visits > SG_EFFECT_MAX_VISITS)
@@ -23647,58 +23643,73 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t background_check_launch_pair(
       if (background_simple_invocation(&graph->nodes[i]) && ++candidates == 2)
         break;
     }
-    if (candidates < 2)
-      return SG_OK;
-    if (graph->edge_count + graph->node_count > SG_EFFECT_MAX_VISITS - *visits)
-      return SG_ERR_TRUNC;
-    *visits += graph->edge_count + graph->node_count;
-    cache->available = shell_flow_parent_graph_build_scoped(
-        graph, &cache->graph, &cache->enclosing_setup);
-    if (!cache->available)
-      return SG_OK;
-    if (cache->graph.point_count > SG_EFFECT_MAX_VISITS - *visits)
-      return SG_ERR_TRUNC;
-    *visits += cache->graph.point_count;
-    shell_flow_forward_index(&cache->graph, SHELL_FLOW_ENTRY_ID,
-                             &cache->reached);
-    for (uint32_t i = 0; i < graph->node_count; ++i)
-      cache->launch_point[i] = SHELL_FLOW_NO_POINT;
-    for (uint16_t i = 0; i < cache->graph.point_count; ++i) {
-      const shell_flow_point_t *point = &cache->graph.points[i];
-      if (point->kind == SHELL_FLOW_ASYNC_LAUNCH)
-        cache->launch_point[point->owner] = i;
-    }
-    cache->complete_launch_index = true;
-    for (uint32_t i = 0; i < graph->node_count; ++i)
-      if (cache->launch_point[i] == SHELL_FLOW_NO_POINT &&
-          background_simple_invocation(&graph->nodes[i])) {
-        cache->complete_launch_index = false;
-        break;
-      }
-    cache->anchor_owner = SHELL_FLOW_NO_OWNER;
-    cache->anchor_cut_key = 0;
-    cache->completion_policy = NULL;
-    cache->completion_selector = NULL;
-    cache->completion_cwd_trees = (sg_effect_operand_bytes_t){0};
-    cache->completion_workspace_name = (sg_effect_operand_bytes_t){0};
-    cache->completion_file = (sg_effect_operand_bytes_t){0};
-    cache->completion_phases = cache->completion_literal_argument = 0;
-    cache->has_completion_cuts = cache->completion_bound_file =
-        cache->completion_file_tree = false;
-    cache->completion_tree_scope = BACKGROUND_TREE_NONE;
-    cache->completion_workspace_precedence = false;
-    cache->completion_workspace_local = false;
-    cache->completion_requires_wait_all = false;
-    cache->cold_walks = 0;
-    cache->schedule.ready = false;
-    cache->schedule.singleton_count = cache->schedule.singleton_cyclic =
-        cache->schedule.cold_route_misses = 0;
-    cache->commands_ready = false;
-    cache->ordered = cache->reverse_indexed = false;
-    cache->owner_forward_ready = cache->owner_reverse_ready = false;
-    cache->all_excluded =
-        !shell_flow_parent_may_launch_pair(&cache->graph, &cache->reached);
+    cache->candidates = (uint8_t)candidates;
   }
+  if (cache->checked || cache->candidates < minimum)
+    return SG_OK;
+  cache->checked = true;
+  cache->available = cache->role_checked = false;
+  if (graph->edge_count + graph->node_count > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += graph->edge_count + graph->node_count;
+  cache->available = shell_flow_parent_graph_build_scoped(
+      graph, &cache->graph, &cache->enclosing_setup);
+  if (!cache->available)
+    return SG_OK;
+  if (cache->graph.point_count > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += cache->graph.point_count;
+  shell_flow_forward_index(&cache->graph, SHELL_FLOW_ENTRY_ID, &cache->reached);
+  for (uint32_t i = 0; i < graph->node_count; ++i)
+    cache->launch_point[i] = SHELL_FLOW_NO_POINT;
+  for (uint16_t i = 0; i < cache->graph.point_count; ++i) {
+    const shell_flow_point_t *point = &cache->graph.points[i];
+    if (point->kind == SHELL_FLOW_ASYNC_LAUNCH)
+      cache->launch_point[point->owner] = i;
+  }
+  cache->complete_launch_index = true;
+  for (uint32_t i = 0; i < graph->node_count; ++i)
+    if (cache->launch_point[i] == SHELL_FLOW_NO_POINT &&
+        background_simple_invocation(&graph->nodes[i])) {
+      cache->complete_launch_index = false;
+      break;
+    }
+  cache->anchor_owner = SHELL_FLOW_NO_OWNER;
+  cache->anchor_cut_key = 0;
+  cache->completion_policy = NULL;
+  cache->completion_selector = NULL;
+  cache->completion_cwd_trees = (sg_effect_operand_bytes_t){0};
+  cache->completion_workspace_name = (sg_effect_operand_bytes_t){0};
+  cache->completion_file = (sg_effect_operand_bytes_t){0};
+  cache->completion_phases = cache->completion_literal_argument = 0;
+  cache->has_completion_cuts = cache->completion_bound_file =
+      cache->completion_file_tree = false;
+  cache->completion_tree_scope = BACKGROUND_TREE_NONE;
+  cache->completion_workspace_precedence = false;
+  cache->completion_workspace_local = false;
+  cache->completion_requires_wait_all = false;
+  cache->cold_walks = 0;
+  cache->schedule.ready = false;
+  cache->schedule.singleton_count = cache->schedule.singleton_cyclic =
+      cache->schedule.cold_route_misses = 0;
+  cache->commands_ready = false;
+  cache->ordered = cache->reverse_indexed = false;
+  cache->owner_forward_ready = cache->owner_reverse_ready = false;
+  cache->all_excluded =
+      !shell_flow_parent_may_launch_pair(&cache->graph, &cache->reached);
+  return SG_OK;
+}
+
+/* The parent-only graph contains no child status or effects. An exact
+ * policy rejection can exclude a launch before evaluating its path roles. */
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t background_check_launch_pair(
+    const shell_dep_graph_t *graph, const st_policy_t *writer,
+    const st_policy_t *reader, command_subject_index_t *subjects,
+    uint32_t *visits, background_parent_cache_t *cache, bool *excluded) {
+  *excluded = false;
+  sg_error_t prepared = prepare_background_parent(graph, 2, visits, cache);
+  if (prepared != SG_OK)
+    return prepared;
   if (!cache->available)
     return SG_OK;
   if (cache->all_excluded) {
@@ -30026,6 +30037,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10) sg_error_t
   background_output_memo_t background_outputs = {0};
   background_parent_cache_t background_parent;
   background_parent.checked = false;
+  background_parent.available = false;
+  background_parent.candidates = UINT8_MAX;
   argv_property_memo_t data_form = {0};
   setting_projection_memo_t declared_setting;
   declared_setting.clause = NULL;
