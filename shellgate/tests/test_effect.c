@@ -28971,8 +28971,10 @@ static void test_pipe_declared_stream_key_source(void) {
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *produce = command_policy("render_fixture *");
   st_policy_t *consume = command_policy("ingest_fixture *");
+  st_policy_t *wrapper = command_policy("launch_fixture -- * *");
   CHECK(sg_gate_add_policy_borrowed(gate, produce, SG_VERDICT_ALLOW) == SG_OK);
   CHECK(sg_gate_add_policy_borrowed(gate, consume, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
   const sg_effect_operand_model_t producer = {
       .shape_policy = produce,
       .command = OPERAND_TEXT("render_fixture"),
@@ -28983,6 +28985,11 @@ static void test_pipe_declared_stream_key_source(void) {
       .command = OPERAND_TEXT("ingest_fixture"),
       .argument = 1u,
       .operand_prefix = OPERAND_TEXT("--codec=")};
+  const sg_effect_operand_model_t helper = {
+      .shape_policy = wrapper,
+      .command = OPERAND_TEXT("launch_fixture"),
+      .argument = 1u,
+      .helper_key_prefix = OPERAND_TEXT("--layout=")};
   sg_effect_rule_t rule = {.id = 62867,
                            .outcome = SG_VERDICT_DENY,
                            .action = SG_EFFECT_REQUIRE_PIPE_KEY_COMPATIBILITY,
@@ -29010,8 +29017,35 @@ static void test_pipe_declared_stream_key_source(void) {
   rule.first.pipe_key_require_source_literal = false;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_source_fields(gate, expanded, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  rule.first = (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND_HELPER_KEY,
+                                    .owner_policy = wrapper,
+                                    .peer_policy = produce,
+                                    .operand_model = &helper,
+                                    .helper_key_argument = 1u,
+                                    .argument_marker = "--",
+                                    .argument_marker_length = 2u,
+                                    .pipe_key_require_source_literal = true};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char helper_expanded[] = "launch_fixture -- render_fixture \"$STYLE\" "
+                                 "| ingest_fixture --codec=compact";
+  check_source_fields(gate, helper_expanded, buffer, size, SG_EFFECT_UNKNOWN,
+                      rule.id);
+  check_source_fields(gate,
+                      "launch_fixture -- render_fixture --layout=compact | "
+                      "ingest_fixture --codec=compact",
+                      buffer, size, SG_EFFECT_NO_MATCH, 0);
+  rule.action = SG_EFFECT_DENY_IF_PIPE_KEYS_INCOMPATIBLE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  fields.fields = "13:--layout=wide,";
+  check_source_fields(gate, helper_expanded, buffer, size, SG_EFFECT_NO_MATCH,
+                      0);
+  check_source_fields(gate,
+                      "launch_fixture -- render_fixture --layout=wide | "
+                      "ingest_fixture --codec=compact",
+                      buffer, size, SG_EFFECT_MATCH, rule.id);
   free(buffer);
   sg_gate_free(gate);
+  st_policy_free(wrapper);
   st_policy_free(consume);
   st_policy_free(produce);
 }

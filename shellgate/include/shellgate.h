@@ -2300,7 +2300,7 @@ typedef struct {
    * bytes alone do not prove executable provenance, even if they name the
    * same allowed lexical path. This does not certify runtime lookup. */
   bool helper_executable_require_source_literal;
-  /* On a direct command key in a pipe compatibility rule, require the
+  /* On a command or helper key in a pipe compatibility rule, require the
    * selected key field itself to be a source-literal argv occurrence.
    * Expanded equal bytes do not establish this contract. */
   bool pipe_key_require_source_literal;

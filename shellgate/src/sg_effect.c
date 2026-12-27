@@ -2979,7 +2979,7 @@ static bool pipe_setting_role(sg_effect_kind_t kind) {
 }
 
 static bool valid_clause(const sg_effect_clause_t *c) {
-  if (c->pipe_key_require_source_literal && c->kind != SG_EFFECT_COMMAND_KEY)
+  if (c->pipe_key_require_source_literal && !command_byte_key_kind(c->kind))
     return false;
   if (c->helper_executable_require_source_literal &&
       !helper_executable_kind(c->kind))
@@ -16807,18 +16807,22 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
 
 /* Select the key field only within the independently admitted helper frame.
  * FACT_NO denotes an excluded helper role. The field and head borrow argv. */
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t framed_helper_key_field(
-    const sg_effect_clause_t *helper, const unsigned char *argv,
-    const effect_argv_cursor_t *cursor, shell_netstring_view_t *head,
-    shell_netstring_view_t *requested, sg_error_t *error) {
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t
+    framed_helper_key_field(const sg_effect_clause_t *helper,
+                            const unsigned char *argv,
+                            const effect_argv_cursor_t *cursor,
+                            shell_netstring_view_t *head,
+                            shell_netstring_view_t *requested,
+                            sg_error_t *error, size_t *field_position) {
   const sg_effect_operand_model_t *helper_model = helper->operand_model;
+  size_t head_position = operand_slot_for_width(helper_model, cursor->fields);
   fact_truth_t located =
       helper->argument_marker_length
           ? option_window_tail(
                 helper_model, argv, cursor, head,
                 (sg_effect_operand_bytes_t){helper->argument_marker,
                                             helper->argument_marker_length},
-                NULL)
+                field_position ? &head_position : NULL)
       : framed_modeled_tail(helper_model, argv, cursor, head, NULL)
           ? FACT_YES
           : FACT_UNKNOWN;
@@ -16832,9 +16836,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t framed_helper_key_field(
   if (allowed != FACT_YES)
     return allowed;
 
-  return locate_helper_field(helper_model, head, tail,
-                             helper->helper_key_argument, requested, NULL,
-                             false);
+  size_t helper_position;
+  located = locate_helper_field(
+      helper_model, head, tail, helper->helper_key_argument, requested,
+      field_position ? &helper_position : NULL, false);
+  if (located == FACT_YES && field_position)
+    *field_position = head_position + helper_position;
+  return located;
 }
 
 static SHELL_NONNULL(1, 2, 3) bool project_helper_key_bytes(
@@ -16886,14 +16894,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t
     return FACT_UNKNOWN;
   shell_netstring_view_t head, lock, requested;
   sg_effect_operand_bytes_t target, lock_key;
-  fact_truth_t projected =
-      framed_helper_key_field(helper, argv, &cursor, &head, &requested, error);
+  fact_truth_t projected = framed_helper_key_field(helper, argv, &cursor, &head,
+                                                   &requested, error, NULL);
   if (projected != FACT_YES)
     return projected == FACT_NO ? invalid_role : FACT_UNKNOWN;
   if (rule->first.kind == SG_EFFECT_COMMAND_HELPER_KEY) {
     shell_netstring_view_t left_head;
     projected = framed_helper_key_field(&rule->first, argv, &cursor, &left_head,
-                                        &lock, error);
+                                        &lock, error, NULL);
     if (projected != FACT_YES)
       return projected == FACT_NO ? invalid_role : FACT_UNKNOWN;
     if (left_head.record != head.record || lock.record == requested.record)
@@ -23022,10 +23030,16 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
                           subjects, error) != FACT_YES)
     return FACT_UNKNOWN;
   shell_netstring_view_t head, field;
-  fact_truth_t selected =
-      framed_helper_key_field(selector, argv, &cursor, &head, &field, error);
+  size_t position;
+  fact_truth_t selected = framed_helper_key_field(
+      selector, argv, &cursor, &head, &field, error,
+      selector->pipe_key_require_source_literal ? &position : NULL);
   if (selected != FACT_YES)
     return selected;
+  if (selector->pipe_key_require_source_literal &&
+      source_literal_argv_field(node, subjects->arguments, position) !=
+          FACT_YES)
+    return FACT_UNKNOWN;
   if (!project_helper_key_bytes(model, &field, key))
     return FACT_UNKNOWN;
   return FACT_YES;
