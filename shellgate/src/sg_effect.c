@@ -4712,6 +4712,10 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
        !valid_path_components(completion_file.data, completion_file.length,
                               true)))
     return false;
+  if (r->background_completion_at_cwd_tree &&
+      (!completion || completion_file.length ||
+       r->background_completion_bound_file))
+    return false;
   if (r->background_completion_file_tree && !completion_file.length)
     return false;
   if (r->background_completion_bound_file &&
@@ -20932,11 +20936,14 @@ typedef struct {
   uint8_t count;
   sg_effect_operand_bytes_t scope_root;
   uint64_t scope_keys[ROUTE_KEY_PLANES];
+  /* An optional borrowed reverse map, fed by the same label insertion. */
+  uint16_t *slot_by_label;
 } route_keys_t;
 
 static SHELL_NONNULL(1) void route_keys_init(route_keys_t *keys) {
   keys->used = keys->count = 0;
   keys->scope_root = (sg_effect_operand_bytes_t){0};
+  keys->slot_by_label = NULL;
 }
 
 /* A lookup never creates an identity. The empty slot is also the insertion
@@ -20971,6 +20978,8 @@ static SHELL_NONNULL(1, 2) uint8_t
   uint8_t label = ++keys->count;
   keys->slots[slot] = (route_key_slot_t){keys->used, len, label};
   keys->used += len;
+  if (keys->slot_by_label)
+    keys->slot_by_label[label - 1u] = (uint16_t)slot;
   if (keys->scope_root.length &&
       file_tree_membership(bytes, len, false, keys->scope_root.data,
                            keys->scope_root.length, true) == FACT_YES) {
@@ -21110,6 +21119,7 @@ typedef struct {
   shell_flow_edge_cuts_t completion_cuts;
   uint8_t anchor_cut_key;
   bool has_completion_cuts, completion_bound_file, completion_file_tree;
+  bool completion_at_cwd_tree;
   uint8_t completion_phases, completion_literal_argument;
   bool checked, available, all_excluded, role_checked, role_excluded;
   bool complete_launch_index, ordered, reverse_indexed;
@@ -21285,6 +21295,7 @@ typedef struct {
   uint32_t first, second;
   uint8_t captures, completion_phases, completion_literal_argument;
   bool uses_parent, completion_bound_file, completion_file_tree;
+  bool completion_at_cwd_tree;
 } background_output_memo_t;
 
 /* Bound total observed key/owner incidences, not the width of one
@@ -21326,8 +21337,10 @@ typedef struct {
 typedef struct {
   uint16_t head[SHELL_DEP_MAX_NODES];
   uint16_t next[SHELL_FLOW_MAX_POINTS];
+  uint16_t slot_by_label[SHELL_DEP_MAX_NODES];
   shell_flow_edge_cuts_t cuts;
   uint8_t loaded_key;
+  bool loaded_any_cut;
 } background_bound_completion_t;
 
 typedef struct {
@@ -21601,6 +21614,20 @@ static SHELL_NONNULL(1) void background_hot_insert(background_hot_key_t *hot,
   }
 }
 
+static SHELL_NONNULL(1, 2) void background_collect_completion_cuts(
+    background_bound_completion_t *bound, const shell_flow_graph_t *flow,
+    uint8_t label) {
+  if (!label)
+    return;
+  for (uint16_t link = bound->head[label - 1u]; link;) {
+    uint16_t at = link - 1u;
+    for (unsigned j = 0; j < flow->points[at].successor_count; ++j)
+      shell_flow_point_insert(&bound->cuts.edge[j], at);
+    bound->loaded_any_cut = true;
+    link = bound->next[at];
+  }
+}
+
 /* A fixed lexical completion contract uses the same labels as the
  * access comparison. Label zero is deliberately unkeyed. */
 static SHELL_NONNULL(1) const shell_flow_edge_cuts_t *background_cuts_for(
@@ -21609,18 +21636,29 @@ static SHELL_NONNULL(1) const shell_flow_edge_cuts_t *background_cuts_for(
   *cut_key = 0;
   background_bound_completion_t *bound = paths->bound_completion;
   if (bound) {
-    if (!label || !bound->head[label - 1u])
+    if (!label)
       return NULL;
     if (bound->loaded_key != label) {
       bound->cuts = (shell_flow_edge_cuts_t){0};
-      for (uint16_t link = bound->head[label - 1u]; link;) {
-        uint16_t at = link - 1u;
-        for (unsigned j = 0; j < parent->graph.points[at].successor_count; ++j)
-          shell_flow_point_insert(&bound->cuts.edge[j], at);
-        link = bound->next[at];
+      bound->loaded_any_cut = false;
+      if (parent->completion_at_cwd_tree) {
+        const route_key_slot_t *slot =
+            &paths->keys.slots[bound->slot_by_label[label - 1u]];
+        const char *path = paths->keys.bytes + slot->offset;
+        /* Lexical ancestors only, not a byte-prefix wildcard or an
+         * exact-key match. Reuse the key table and sparse incidence. */
+        for (uint16_t width = 1u; width < slot->length; ++width)
+          if (width == 1u || path[width] == '/')
+            background_collect_completion_cuts(
+                bound, &parent->graph,
+                route_key_lookup(&paths->keys, path, width));
+      } else {
+        background_collect_completion_cuts(bound, &parent->graph, label);
       }
       bound->loaded_key = label;
     }
+    if (!bound->loaded_any_cut)
+      return NULL;
     *cut_key = label;
     return &bound->cuts;
   }
@@ -22918,7 +22956,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t background_check_launch_pair(
     cache->completion_file = (sg_effect_operand_bytes_t){0};
     cache->completion_phases = cache->completion_literal_argument = 0;
     cache->has_completion_cuts = cache->completion_bound_file =
-        cache->completion_file_tree = false;
+        cache->completion_file_tree = cache->completion_at_cwd_tree = false;
     cache->cold_walks = 0;
     cache->schedule.ready = false;
     cache->schedule.singleton_count = cache->schedule.singleton_cyclic =
@@ -23011,7 +23049,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
     sg_effect_operand_bytes_t cwd_trees,
     sg_effect_operand_bytes_t workspace_name,
     sg_effect_operand_bytes_t completion_file, bool completion_bound_file,
-    bool completion_file_tree) {
+    bool completion_file_tree, bool completion_at_cwd_tree) {
   if ((policy || helper) && !phases)
     phases = SG_EFFECT_BACKGROUND_COMPLETION_RAW_SUCCESS;
   if (parent->completion_policy == policy &&
@@ -23023,7 +23061,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
       equal_operand_bytes(parent->completion_workspace_name, workspace_name) &&
       equal_operand_bytes(parent->completion_file, completion_file) &&
       parent->completion_bound_file == completion_bound_file &&
-      parent->completion_file_tree == completion_file_tree)
+      parent->completion_file_tree == completion_file_tree &&
+      parent->completion_at_cwd_tree == completion_at_cwd_tree)
     return SG_OK;
   parent->completion_policy = policy;
   parent->completion_selector = helper;
@@ -23034,6 +23073,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
   parent->completion_file = completion_file;
   parent->completion_bound_file = completion_bound_file;
   parent->completion_file_tree = completion_file_tree;
+  parent->completion_at_cwd_tree = completion_at_cwd_tree;
   parent->has_completion_cuts = false;
   parent->owner_forward_ready = parent->owner_reverse_ready = false;
   if ((!policy && !helper) || !parent->complete_launch_index)
@@ -23274,7 +23314,7 @@ static SHELL_NONNULL(1, 2, 3, 4) sg_error_t background_access_route_uncertainty(
   bool hit = false;
   const shell_flow_edge_cuts_t *cuts =
       parent->has_completion_cuts && !parent->completion_file.length &&
-              !parent->completion_bound_file
+              !parent->completion_bound_file && !parent->completion_at_cwd_tree
           ? &parent->completion_cuts
           : NULL;
   if (cohorts->any_opaque_writer) {
@@ -23357,6 +23397,26 @@ static SHELL_NONNULL(1, 3, 5, 6) uint16_t
                                  unsigned fd, route_keys_t *keys,
                                  document_key_context_t *context, bool create);
 
+/* A smaller nested subtree is the intersection of two known CWD
+ * alternatives. Unrelated lexical roots cannot certify any shared cut. */
+static SHELL_NONNULL(1, 3) uint8_t
+    background_completion_cwd_label(const shell_dep_graph_t *graph,
+                                    uint8_t owner, route_keys_t *keys) {
+  const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
+  document_key_view_t first, second;
+  if (!command_workspace_cwd_paths(graph, cmd, &first, &second))
+    return 0;
+  if (cmd->cwd_alternate) {
+    if (path_in_lexical_tree(second.path, second.length, first.path,
+                             first.length))
+      first = second;
+    else if (!path_in_lexical_tree(first.path, first.length, second.path,
+                                   second.length))
+      return 0;
+  }
+  return route_key_label(keys, first.path, (uint16_t)first.length);
+}
+
 /* Collect only the positively admitted barrier phases already found by
  * the parent analysis, using the existing retained-binding projection.
  * Sharing the access interner keeps matching lexical and leaves missing
@@ -23372,6 +23432,8 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
   *paths->visits += count;
   memset(bound->head, 0, sizeof bound->head);
   bound->loaded_key = 0;
+  if (parent->completion_at_cwd_tree)
+    paths->keys.slot_by_label = bound->slot_by_label;
   paths->bound_completion = bound;
   parent->anchor_owner = SHELL_FLOW_NO_OWNER;
   uint8_t owners[SHELL_DEP_MAX_NODES];
@@ -23381,7 +23443,10 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
       continue;
     uint8_t owner = parent->graph.points[at].owner;
     unsigned label = owners[owner];
-    if (label == ROUTE_KEY_UNRESOLVED) {
+    if (label == ROUTE_KEY_UNRESOLVED && parent->completion_at_cwd_tree) {
+      label = owners[owner] =
+          background_completion_cwd_label(subjects->graph, owner, &paths->keys);
+    } else if (label == ROUTE_KEY_UNRESOLVED) {
       sg_error_t error = SG_OK;
       const sg_effect_clause_t *selector = parent->completion_selector;
       operand_storage_t storage;
@@ -23434,6 +23499,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
   uint8_t literal_argument = has_cut ? parent->completion_literal_argument : 0;
   bool bound_file = has_cut && parent->completion_bound_file;
   bool file_tree = has_cut && parent->completion_file_tree;
+  bool cwd_tree = has_cut && parent->completion_at_cwd_tree;
   if (memo->selector && memo->captures == captures &&
       memo->completion_policy == completion &&
       same_background_completion_selector(memo->completion_selector,
@@ -23446,6 +23512,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
       equal_operand_bytes(memo->completion_file, completion_file) &&
       memo->completion_bound_file == bound_file &&
       memo->completion_file_tree == file_tree &&
+      memo->completion_at_cwd_tree == cwd_tree &&
       memo->uses_parent == (parent != NULL) &&
       equal_route_selector(memo->selector, selector) &&
       (memo->reader == reader ||
@@ -23483,7 +23550,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
   }
   paths.witness_count = paths.hot_count = paths.completion_file_label = 0;
   background_bound_completion_t bound;
-  if (bound_file) {
+  if (bound_file || cwd_tree) {
     sg_error_t prepared =
         prepare_background_bound_completion(&paths, subjects, &bound);
     if (prepared != SG_OK)
@@ -23512,6 +23579,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
       .completion_file = completion_file,
       .completion_bound_file = bound_file,
       .completion_file_tree = file_tree,
+      .completion_at_cwd_tree = cwd_tree,
       .completion_phases = phases,
       .completion_literal_argument = literal_argument,
       .captures = captures,
@@ -29808,7 +29876,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10) sg_error_t
             step->rule.background_completion_workspace_name,
             step->rule.background_completion_file,
             step->rule.background_completion_bound_file,
-            step->rule.background_completion_file_tree);
+            step->rule.background_completion_file_tree,
+            step->rule.background_completion_at_cwd_tree);
         if (error != SG_OK)
           return error;
       }

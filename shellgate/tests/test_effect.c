@@ -33875,6 +33875,8 @@ static void test_declared_background_completion_boundary(void) {
   add_command_pattern(commands, "finish_jobs_fixture");
   add_command_pattern(commands, "finish_file_fixture * *");
   add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "cd *");
+  add_command_pattern(commands, "exit 1");
   add_command_pattern(commands, "export *");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   st_policy_t *writer = command_policy("emit_fixture *");
@@ -34254,6 +34256,40 @@ static void test_declared_background_completion_boundary(void) {
   CHECK(sg_test_background_parent_hot_keys() == 2);
   invalid = tree_cut;
   invalid.background_completion_file = (sg_effect_operand_bytes_t){0};
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+
+  sg_effect_rule_t cwd_cut = rule;
+  cwd_cut.background_completion_literal_argument = 0u;
+  cwd_cut.background_completion_at_cwd_tree = true;
+  CHECK(sg_gate_set_effect_rules(gate, &cwd_cut, 1) == SG_OK);
+  const char cwd_join[] =
+      "emit_fixture inside/a & if cd ./inside && finish_jobs_fixture; "
+      "then read_fixture /project/inside/a & fi";
+  check(gate, cwd_join, SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "emit_fixture outside/a & if cd ./inside && finish_jobs_fixture; "
+        "then read_fixture /project/outside/a & fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, cwd_cut.id);
+  check(gate,
+        "emit_fixture inside & if cd ./inside && finish_jobs_fixture; "
+        "then read_fixture /project/inside & fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, cwd_cut.id);
+  check(gate,
+        "emit_fixture inside/a & if probe; then cd ./inside || exit 1; fi; "
+        "if finish_jobs_fixture; then read_fixture /project/inside/a & fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "emit_fixture other/a & if probe; then cd ./inside || exit 1; fi; "
+        "if finish_jobs_fixture; then read_fixture /project/other/a & fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, cwd_cut.id);
+  check(gate, "emit_fixture a & if finish_jobs_fixture; then read_fixture & fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, cwd_cut.id);
+  sg_test_set_background_parent_pair_budget(0);
+  check(gate, dense, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_test_background_parent_hot_keys() == 2);
+  invalid = cwd_cut;
+  invalid.background_completion_file =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("/project/a");
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
 
   sg_effect_rule_t dynamic_cut = wrapped;

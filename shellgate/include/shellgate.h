@@ -3740,6 +3740,11 @@ typedef struct {
    * below that root. Unknown paths or adjacent prefix spellings never
    * use the cut. Incompatible with background_completion_bound_file. */
   bool background_completion_file_tree;
+  /* Scope each admitted completion to known keys strictly below that
+   * invocation's covered absolute working directory. Every covered
+   * directory must contain the key. Unresolved or disjoint directories
+   * certify nothing. Incompatible with a fixed or bound file scope. */
+  bool background_completion_at_cwd_tree;
   /* Alternative to a fixed file key: join only the single lexical file
    * selected by the completion invocation's declared pathname operand
    * or retained helper file binding, including a declared descriptor operand.
