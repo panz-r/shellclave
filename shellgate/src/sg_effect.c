@@ -133,8 +133,7 @@ static bool env_workspace_tail_kind(sg_effect_kind_t kind) {
 }
 
 /* A selected launch may declare pathname accesses inside its workspace.
- * These background roles initially require a single captured local root
- * name; an absent or opaque value does not exclude any pathname. */
+ * An absent or opaque effective root never excludes a pathname. */
 static bool background_workspace_path_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_TREE ||
          kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST ||
@@ -145,7 +144,7 @@ static bool background_workspace_path_kind(sg_effect_kind_t kind) {
 static SHELL_NONNULL(1) bool background_workspace_path_role(
     const sg_effect_clause_t *clause) {
   return background_workspace_path_kind(clause->kind) &&
-         !clause->workspace_root_precedence && !clause->path_tail_common_root;
+         !clause->path_tail_common_root;
 }
 
 static bool env_workspace_operand_kind(sg_effect_kind_t kind) {
@@ -5775,6 +5774,16 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     bool exact_env = layered || exact_env_kind(step->rule.first.kind) ||
                      (background_output_action(step->rule.action) &&
                       background_workspace_path_kind(step->rule.second.kind));
+    if (background_output_action(step->rule.action) &&
+        background_workspace_path_kind(step->rule.second.kind) &&
+        step->rule.second.workspace_root_precedence) {
+      sg_effect_operand_bytes_t names[ENV_PREFIX_WIDTH];
+      size_t n = split_env_profile(
+          step->rule.second.environment_precedence,
+          step->rule.second.environment_precedence_length, names);
+      if (n > plan->env_cache_width)
+        plan->env_cache_width = (uint8_t)n;
+    }
     plan->exact_environment |= exact_env;
     if (env_absence_kind(step->rule.first.kind) || exact_env ||
         (background_output_action(step->rule.action) &&
@@ -18934,12 +18943,18 @@ static SHELL_NONNULL(1,
            a->helper_directory_argument == b->helper_directory_argument &&
            a->helper_directory_relative_to_wrapper ==
                b->helper_directory_relative_to_wrapper &&
+           a->workspace_root_precedence == b->workspace_root_precedence &&
            a->relative_environment_root == b->relative_environment_root &&
            a->maximum_path_tail_depth == b->maximum_path_tail_depth &&
            a->path_tail_strict == b->path_tail_strict &&
            a->path_tail_allow_empty == b->path_tail_allow_empty &&
            a->path_footer_fields == b->path_footer_fields &&
            equal_operand_model(a->operand_model, b->operand_model) &&
+           equal_operand_bytes(
+               (sg_effect_operand_bytes_t){a->environment_precedence,
+                                           a->environment_precedence_length},
+               (sg_effect_operand_bytes_t){b->environment_precedence,
+                                           b->environment_precedence_length}) &&
            equal_operand_bytes(
                (sg_effect_operand_bytes_t){a->environment_name,
                                            a->environment_name_length},
@@ -19179,8 +19194,8 @@ typedef struct {
 typedef struct {
   uint8_t count;
   bool opaque, outside;
-  launch_environment_root_list_t roots[2][SHELL_FLOW_ENV_ALTERNATIVE_COUNT];
-  fact_truth_t validity[2][SHELL_FLOW_ENV_ALTERNATIVE_COUNT];
+  launch_environment_root_list_t roots[2][WORKSPACE_WINNER_CAP];
+  fact_truth_t validity[2][WORKSPACE_WINNER_CAP];
 } background_owner_roots_t;
 
 /* A path has the same lexical key in all environment alternatives on
@@ -20290,11 +20305,8 @@ static SHELL_NONNULL(1) sg_effect_clause_t
   return bound;
 }
 
-/* Projection is identical for the two declared roles. Only the writer
- * inserts keys; the reader consults the writer arena without growing it. */
-/* Freeze the captured local launch scope only for a workspace path role.
- * A local root overrides any inherited value. Unknown or invalid roots
- * retain possible exact lexical keys but cannot prove a conflict. */
+/* Prepare the same ordered effective values as a unary workspace rule.
+ * Do not substitute a later root merely because an earlier winner is opaque. */
 static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8, 10, 11) sg_error_t
     project_background_workspace(
         const env_flow_context_t *ctx, const shell_dep_node_t *node,
@@ -20310,39 +20322,58 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8, 10, 11) sg_error_t
                                            argv, &tail, projected);
   if (error != SG_OK || projected->subject != FACT_YES || !tail.remaining)
     return error;
-  const shell_dep_doc_t *local = environment->latest[0][owner];
-  if (!local && ctx->flow) {
-    error = prepare_env_row(ctx, environment, 0, visits);
+  workspace_tail_winners_t winners;
+  winners.count = 0;
+  bool opaque = false;
+  if (selector->workspace_root_precedence) {
+    collect_workspace_roots_t options = {&winners};
+    bool absent = false;
+    fact_truth_t resolved = effective_env_winners_test(
+        ctx, environment, owner, visits, &error, collect_workspace_winner,
+        &options, true, FACT_YES, &absent);
     if (error != SG_OK)
       return error;
+    opaque = absent || resolved != FACT_YES;
+  } else {
+    const shell_dep_doc_t *local = environment->latest[0][owner];
+    if (!local && ctx->flow) {
+      error = prepare_env_row(ctx, environment, 0, visits);
+      if (error != SG_OK)
+        return error;
+    }
+    char bytes[SG_EFFECT_MAX_OPERAND_TEXT];
+    shell_flow_env_alternatives_t values = launch_env_alternatives(
+        local, environment->active_inherited[0], owner, bytes);
+    collect_workspace_roots_t options = {&winners};
+    for (uint8_t j = 0; j < values.count; ++j)
+      collect_workspace_winner(
+          (sg_effect_operand_bytes_t){values.literals[j].data,
+                                      values.literals[j].length},
+          &options);
+    opaque = values.opaque_value || values.may_be_absent;
   }
-  char bytes[SG_EFFECT_MAX_OPERAND_TEXT];
-  shell_flow_env_alternatives_t values = launch_env_alternatives(
-      local, environment->active_inherited[0], owner, bytes);
   background_owner_roots_t scope = {
-      .count = values.count,
-      .opaque = values.opaque_value || values.may_be_absent,
+      .count = winners.count,
+      .opaque = opaque,
       .outside =
           selector->kind == SG_EFFECT_COMMAND_FILE_TAIL_OUTSIDE_ENV_PATH_LIST ||
           selector->kind ==
               SG_EFFECT_COMMAND_HELPER_FILE_TAIL_OUTSIDE_ENV_PATH_LIST};
   const shell_dep_cmd_t *cmd = &node->cmd;
   unsigned lanes = 1u + !!cmd->cwd_alternate;
-  unsigned root_work = lanes * values.count;
+  unsigned root_work = lanes * winners.count;
   if (root_work > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
   *visits += root_work;
-  for (unsigned lane = 0; lane < lanes && values.count; ++lane) {
+  for (unsigned lane = 0; lane < lanes && winners.count; ++lane) {
     sg_effect_operand_bytes_t cwd =
         cmd->cwd_alternate ? workspace_lane_cwd(graph, selector,
                                                 lane ? cmd->cwd_alternate - 1u
                                                      : cmd->cwd_offset)
                            : canonical_command_cwd(graph, cmd);
-    for (uint8_t j = 0; j < values.count; ++j) {
-      shell_flow_env_literal_t value = values.literals[j];
+    for (uint8_t j = 0; j < winners.count; ++j) {
       scope.validity[lane][j] = project_environment_root_list(
-          (sg_effect_operand_bytes_t){value.data, value.length}, cwd,
-          selector->relative_environment_root,
+          winners.values[j], cwd, selector->relative_environment_root,
           workspace_tail_root_list(selector->kind), &scope.roots[lane][j]);
     }
   }
@@ -20590,6 +20621,22 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t background_check_launch_pair(
   return SG_OK;
 }
 
+static SHELL_NONNULL(1, 2, 3, 4) sg_error_t
+    prepare_background_workspace_names(const shell_dep_graph_t *graph,
+                                       const sg_effect_clause_t *selector,
+                                       env_prefix_index_t *environment,
+                                       uint32_t *visits) {
+  if (!selector->workspace_root_precedence)
+    return index_env_prefixes(graph, selector->environment_name,
+                              selector->environment_name_length, environment,
+                              visits);
+  sg_effect_operand_bytes_t names[ENV_PREFIX_WIDTH];
+  size_t count =
+      split_env_profile(selector->environment_precedence,
+                        selector->environment_precedence_length, names);
+  return index_env_profile(graph, names, count, environment, visits);
+}
+
 /* Given at least one potential writer, compare each represented reader with
  * other owners only. An unresolved writer/read pair can prohibit a proof of
  * independence, but cannot provide a known lexical conflict. */
@@ -20599,9 +20646,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t background_declared_reads(
     background_paths_t *paths, background_output_memo_t *memo, uint32_t first,
     uint32_t second, uint32_t unknown, uint32_t next_unknown) {
   if (background_workspace_path_kind(reader->kind)) {
-    sg_error_t prepared = index_env_prefixes(graph, reader->environment_name,
-                                             reader->environment_name_length,
-                                             paths->environment, visits);
+    sg_error_t prepared = prepare_background_workspace_names(
+        graph, reader, paths->environment, visits);
     if (prepared != SG_OK)
       return prepared;
   }
@@ -20748,9 +20794,8 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
   paths.environment_flow = &parent_environment;
 
   if (background_workspace_path_kind(selector->kind)) {
-    sg_error_t prepared = index_env_prefixes(graph, selector->environment_name,
-                                             selector->environment_name_length,
-                                             environment, visits);
+    sg_error_t prepared = prepare_background_workspace_names(
+        graph, selector, environment, visits);
     if (prepared != SG_OK)
       return prepared;
   }

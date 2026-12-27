@@ -30369,6 +30369,34 @@ static void test_background_workspace_local_root(void) {
       "WRITE_ROOT=./tenant assemble_fixture tenant/item other & "
       "relay_fixture --directory /project/tenant -- inspect_fixture item &",
       &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.second.workspace_root_precedence = true;
+  rule.second.environment_precedence = "PRIMARY:SECONDARY:THIRD:READ_ROOT";
+  rule.second.environment_precedence_length =
+      sizeof "PRIMARY:SECONDARY:THIRD:READ_ROOT" - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate,
+      "unset PRIMARY SECONDARY THIRD || exit 1; "
+      "export READ_ROOT=/project/tenant || exit 1; "
+      "WRITE_ROOT=./tenant assemble_fixture tenant/item other & "
+      "relay_fixture --directory /project/tenant -- inspect_fixture item &",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate,
+      "unset PRIMARY SECONDARY THIRD || exit 1; "
+      "export READ_ROOT=/project/tenant || exit 1; "
+      "WRITE_ROOT=./tenant assemble_fixture tenant/item other & "
+      "PRIMARY=/outside relay_fixture --directory /project/tenant "
+      "-- inspect_fixture item &",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "unset PRIMARY SECONDARY THIRD || exit 1; "
+      "export READ_ROOT=/project/tenant || exit 1; "
+      "WRITE_ROOT=./tenant assemble_fixture tenant/item other & "
+      "PRIMARY=$unknown relay_fixture --directory /project/tenant "
+      "-- inspect_fixture item &",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   const sg_effect_operand_model_t optional_writes = {
       .shape_policy = writer,
       .command = OPERAND_TEXT("assemble_fixture"),
@@ -30392,6 +30420,7 @@ static void test_background_workspace_local_root(void) {
   sg_test_alloc_reset();
   check_with_limits(gate, empty, &limits, SG_EFFECT_NO_MATCH, 0, 0);
   st_policy_t *helper_writer = command_policy("record_fixture *");
+  rule.second.workspace_root_precedence = false;
   rule.second.environment_name = "READ_ROOT";
   rule.second.environment_name_length = sizeof "READ_ROOT" - 1u;
   rule.first = rule.second;
