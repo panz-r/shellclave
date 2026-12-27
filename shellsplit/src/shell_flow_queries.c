@@ -4370,13 +4370,36 @@ uint16_t shell_flow_sparse_key_attempt_limit(
                                 true);
 }
 
+/* A single-cap caller stops at its first crossing. A frontier caller
+ * records only new maxima in the same visit order, so each cap is filled
+ * once and its witness is identical to the single-cap query. */
+static inline SHELL_NONNULL(1) bool flow_total_crossings(
+    unsigned *next_cap, unsigned limit, unsigned incoming, unsigned count,
+    uint16_t first, bool unbounded, uint16_t *frontier, uint16_t *witness) {
+  if (!frontier) {
+    if (!unbounded && count <= limit)
+      return false;
+    *witness = unbounded ? first : (uint16_t)(first + limit - incoming);
+    return true;
+  }
+  while (*next_cap <= limit && (unbounded || *next_cap < count)) {
+    frontier[*next_cap] =
+        unbounded ? first : (uint16_t)(first + *next_cap - incoming);
+    ++*next_cap;
+  }
+  return *next_cap > limit;
+}
+
 static SHELL_NONNULL(1, 2, 3) uint16_t
     sparse_total_attempt_limit(const shell_flow_graph_t *graph,
                                const shell_flow_schedule_t *schedule,
                                const uint16_t *offsets, uint8_t limit,
                                const shell_flow_point_set_t *completion_live,
-                               const shell_flow_edge_cuts_t *resets) {
-  if (offsets[graph->point_count] <= limit && schedule->acyclic)
+                               const shell_flow_edge_cuts_t *resets,
+                               uint16_t *frontier) {
+  unsigned next_cap = 0;
+  uint16_t witness = SHELL_FLOW_NO_POINT;
+  if (!frontier && offsets[graph->point_count] <= limit && schedule->acyclic)
     return SHELL_FLOW_NO_POINT;
   uint8_t longest[SHELL_FLOW_MAX_POINTS];
   if (schedule->acyclic) {
@@ -4387,8 +4410,9 @@ static SHELL_NONNULL(1, 2, 3) uint16_t
       if (completion_live && !shell_flow_point_contains(completion_live, point))
         continue;
       unsigned count = longest[point] + offsets[point + 1u] - offsets[point];
-      if (count > limit)
-        return (uint16_t)(offsets[point] + limit - longest[point]);
+      if (flow_total_crossings(&next_cap, limit, longest[point], count,
+                               offsets[point], false, frontier, &witness))
+        return witness;
       shell_flow_adjacency_t next =
           flow_retained_outgoing(graph, point, resets);
       for (uint16_t e = 0; e < next.count; ++e)
@@ -4410,10 +4434,10 @@ static SHELL_NONNULL(1, 2, 3) uint16_t
       for (uint16_t j = index->offsets[c]; j < index->offsets[i]; ++j) {
         uint16_t point = index->points[j];
         unsigned weight = offsets[point + 1u] - offsets[point];
-        if (weight && cyclic)
-          return offsets[point]; /* This observation can recur indefinitely. */
-        if (weight > limit - count)
-          return (uint16_t)(offsets[point] + limit - count);
+        if (flow_total_crossings(&next_cap, limit, count, count + weight,
+                                 offsets[point], weight && cyclic, frontier,
+                                 &witness))
+          return witness;
         count += weight;
         /* Cyclic components that reach this step have zero weight, so
          * every exit receives their same maximum incoming count. */
@@ -4434,7 +4458,7 @@ uint16_t
 shell_flow_sparse_total_attempt_limit(const shell_flow_graph_t *graph,
                                       const shell_flow_schedule_t *schedule,
                                       const uint16_t *offsets, uint8_t limit) {
-  return sparse_total_attempt_limit(graph, schedule, offsets, limit, NULL,
+  return sparse_total_attempt_limit(graph, schedule, offsets, limit, NULL, NULL,
                                     NULL);
 }
 
@@ -4443,7 +4467,7 @@ uint16_t shell_flow_sparse_total_attempt_limit_to_completion(
     const uint16_t *offsets, uint8_t limit,
     const shell_flow_point_set_t *completion_live) {
   return sparse_total_attempt_limit(graph, schedule, offsets, limit,
-                                    completion_live, NULL);
+                                    completion_live, NULL, NULL);
 }
 
 void shell_flow_schedule_build_between_resets(
@@ -4460,7 +4484,7 @@ uint16_t shell_flow_sparse_total_attempt_limit_with_reset_schedule(
     const shell_flow_edge_cuts_t *resets, const uint16_t *offsets,
     uint8_t limit) {
   return sparse_total_attempt_limit(graph, schedule, offsets, limit, NULL,
-                                    resets);
+                                    resets, NULL);
 }
 
 uint16_t shell_flow_sparse_total_attempt_limit_between_resets(
@@ -4471,6 +4495,16 @@ uint16_t shell_flow_sparse_total_attempt_limit_between_resets(
   shell_flow_schedule_build_between_resets(graph, reached, resets, &schedule);
   return shell_flow_sparse_total_attempt_limit_with_reset_schedule(
       graph, &schedule, resets, offsets, limit);
+}
+
+void shell_flow_sparse_total_attempt_frontier(
+    const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
+    const shell_flow_edge_cuts_t *resets, const uint16_t *offsets,
+    uint16_t out[UINT8_MAX + 1u]) {
+  for (unsigned cap = 0; cap <= UINT8_MAX; ++cap)
+    out[cap] = SHELL_FLOW_NO_POINT;
+  sparse_total_attempt_limit(graph, schedule, offsets, UINT8_MAX, NULL, resets,
+                             out);
 }
 
 uint16_t shell_flow_label_repeat(const shell_flow_graph_t *graph,

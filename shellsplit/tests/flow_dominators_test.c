@@ -14713,6 +14713,21 @@ static void bounded_occurrence_product_oracle(void) {
       for (uint8_t e = 0; e < graph.points[at].successor_count; ++e)
         if ((sample + 3u * at + e) % 4u == 0)
           shell_flow_point_insert(&resets.edge[e], at);
+    shell_flow_schedule_t retained;
+    shell_flow_schedule_build_between_resets(&graph, &reached, &resets,
+                                             &retained);
+    uint16_t frontier[UINT8_MAX + 1u], retained_frontier[UINT8_MAX + 1u];
+    shell_flow_sparse_total_attempt_frontier(&graph, &schedule, NULL, offsets,
+                                             frontier);
+    shell_flow_sparse_total_attempt_frontier(&graph, &retained, &resets,
+                                             offsets, retained_frontier);
+    for (unsigned cap = 0; cap <= UINT8_MAX; ++cap) {
+      CHECK(frontier[cap] == shell_flow_sparse_total_attempt_limit(
+                                 &graph, &schedule, offsets, (uint8_t)cap));
+      CHECK(retained_frontier[cap] ==
+            shell_flow_sparse_total_attempt_limit_with_reset_schedule(
+                &graph, &retained, &resets, offsets, (uint8_t)cap));
+    }
     for (uint8_t limit = 1; limit <= SHELL_FLOW_MAX_ATTEMPT_LIMIT; ++limit) {
       bool witness[ATTEMPT_ORACLE_POINTS] = {false};
       bounded_attempt_oracle(&graph, root, labels, limit, witness, NULL, NULL,
