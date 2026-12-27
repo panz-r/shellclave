@@ -68,9 +68,9 @@ typedef struct {
 static inline SHELL_NONNULL(1) uint8_t
     shell_flow_returning_edge_status(const shell_flow_point_t *point,
                                      uint8_t edge) {
-  return point->successor_count == 1u ? point->returning_status
-         : edge == 0                  ? SHELL_STATUS_SUCCESS
-                                      : SHELL_STATUS_FAILURE;
+  if (point->successor_count == 1u)
+    return point->returning_status;
+  return edge == 0 ? SHELL_STATUS_SUCCESS : SHELL_STATUS_FAILURE;
 }
 
 /* The same normalized result, specifically for a local PREDICATE edge. */
