@@ -1781,6 +1781,8 @@ typedef enum {
   SG_EFFECT_PATHNAME_WINDOW_CAP_FALLBACKS,
   SG_EFFECT_PATHNAME_WINDOW_CAP_ERASED_WORDS,
   SG_EFFECT_PATHNAME_WINDOW_CAP_MATCHING_WORDS,
+  /* Apply the erased-word cap even if no argv fields remain in the window. */
+  SG_EFFECT_PATHNAME_WINDOW_CAP_ERASED_WORDS_INCLUDING_EMPTY,
 } sg_effect_pathname_window_cap_t;
 
 typedef enum {
@@ -2477,7 +2479,8 @@ typedef struct {
    * source words that erased or contributed a pathname match there. A zero
    * cap excludes that class without excluding source-literal siblings.
    * Incomplete classification remains unknown unless the certified bounds
-   * decide the cap. Empty windows have their own source contracts.
+   * decide the cap. With ERASED_WORDS_INCLUDING_EMPTY, also bound an empty
+   * window admitted by certified erasure; other caps leave it independent.
    * This does not cap distinct files over routes. */
   uint16_t path_tail_pathname_cap;
   uint8_t path_tail_pathname_cap_kind; /* sg_effect_pathname_window_cap_t. */

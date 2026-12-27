@@ -30474,6 +30474,9 @@ static void test_fixed_pathname_tails_require_glob_evidence(void) {
       "prune_fixture --data /jobs/*.fixture /jobs/in.fixture /jobs/*.fixture",
       "relay_fixture -- prune_fixture --data "
       "/jobs/*.fixture /jobs/in.fixture /jobs/*.fixture"};
+  const char *all_erased[] = {
+      "prune_fixture --data /jobs/*.fixture /jobs/*.fixture",
+      "relay_fixture -- prune_fixture --data /jobs/*.fixture /jobs/*.fixture"};
   const char *outside_erased[] = {
       "prune_fixture --data /jobs/in.fixture note /jobs/*.fixture",
       "relay_fixture -- prune_fixture --data "
@@ -30651,6 +30654,23 @@ static void test_fixed_pathname_tails_require_glob_evidence(void) {
                         0);
     check_source_fields(gate, two_erased[j], buffer, size, SG_EFFECT_MATCH,
                         rule.id);
+    sg_effect_rule_t empty_cap = erasures;
+    empty_cap.first.path_tail_pathname_cap_kind =
+        SG_EFFECT_PATHNAME_WINDOW_CAP_ERASED_WORDS_INCLUDING_EMPTY;
+    CHECK(sg_gate_set_effect_rules(gate, &empty_cap, 1) == SG_OK);
+    check_source_fields(gate, script[j], buffer, size, SG_EFFECT_NO_MATCH, 0);
+    check_source_fields(gate, all_erased[j], buffer, size, SG_EFFECT_MATCH,
+                        rule.id);
+    empty_cap.first.path_tail_pathname_cap = 2u;
+    CHECK(sg_gate_set_effect_rules(gate, &empty_cap, 1) == SG_OK);
+    check_source_fields(gate, all_erased[j], buffer, size, SG_EFFECT_NO_MATCH,
+                        0);
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED;
+    check_source_fields(gate, all_erased[j], buffer, size, SG_EFFECT_UNKNOWN,
+                        rule.id);
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_ERASED;
+    empty_cap.first.path_tail_empty_requires_glob_erasure = false;
+    CHECK(sg_gate_set_effect_rules(gate, &empty_cap, 1) == SG_ERR_INVALID);
     erasures.first.path_footer_fields = 1u;
     erasures.first.path_tail_pathname_cap = 0u;
     CHECK(sg_gate_set_effect_rules(gate, &erasures, 1) == SG_OK);

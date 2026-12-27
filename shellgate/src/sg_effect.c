@@ -3440,7 +3440,10 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
         !c->path_tail_empty_requires_no_source_words)))
     return false;
   if (c->path_tail_pathname_cap_kind >
-          SG_EFFECT_PATHNAME_WINDOW_CAP_MATCHING_WORDS ||
+          SG_EFFECT_PATHNAME_WINDOW_CAP_ERASED_WORDS_INCLUDING_EMPTY ||
+      (c->path_tail_pathname_cap_kind ==
+           SG_EFFECT_PATHNAME_WINDOW_CAP_ERASED_WORDS_INCLUDING_EMPTY &&
+       !c->path_tail_empty_requires_glob_erasure) ||
       (c->path_tail_pathname_cap && !c->path_tail_pathname_cap_kind) ||
       (c->path_tail_pathname_cap_kind ==
            SG_EFFECT_PATHNAME_WINDOW_CAP_MATCHES &&
@@ -15353,8 +15356,13 @@ static SHELL_NONNULL(1, 2) fact_truth_t
       clause->path_tail_requires_all_erasures_certified || allowed.length;
   unsigned minimum_matches =
       fields ? clause->path_tail_minimum_pathname_matches : 0u;
-  unsigned cap_kind = fields ? clause->path_tail_pathname_cap_kind : 0u;
-  bool cap_erasures = cap_kind == SG_EFFECT_PATHNAME_WINDOW_CAP_ERASED_WORDS;
+  unsigned cap_kind = clause->path_tail_pathname_cap_kind;
+  bool cap_empty =
+      cap_kind == SG_EFFECT_PATHNAME_WINDOW_CAP_ERASED_WORDS_INCLUDING_EMPTY;
+  if (!fields && !cap_empty)
+    cap_kind = SG_EFFECT_PATHNAME_WINDOW_CAP_NONE;
+  bool cap_erasures =
+      cap_kind == SG_EFFECT_PATHNAME_WINDOW_CAP_ERASED_WORDS || cap_empty;
   bool cap_words = cap_kind == SG_EFFECT_PATHNAME_WINDOW_CAP_MATCHING_WORDS;
   unsigned maximum = clause->path_tail_pathname_cap;
   size_t field = 1u, end = first + fields;
@@ -15386,7 +15394,7 @@ static SHELL_NONNULL(1, 2) fact_truth_t
                 spellings) != FACT_YES)
           return FACT_NO;
         saw_erasure = true;
-        if (!fields && !all_erasures)
+        if (!fields && !all_erasures && !cap_erasures)
           return FACT_YES;
       } else if (all_erasures)
         result = FACT_UNKNOWN;
