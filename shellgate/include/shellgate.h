@@ -2393,6 +2393,11 @@ typedef struct {
    * of its own open qualifies; an inherited open does not. This says
    * nothing about a new inode, child use or the effects of setup. */
   bool helper_binding_require_local_open;
+  /* sg_effect_aux_open_origin_t for the same unary helper binding. Use
+   * ELSEWHERE to require a pre-opened capability from another represented
+   * setup instead of allowing the wrapper to reopen it. Mutually exclusive
+   * with helper_binding_require_local_open. */
+  uint8_t helper_binding_open_origin;
   /* sg_effect_aux_open_origin_t for unary AUX_FD_FILE_IS_OPERAND. Match
    * the file, mode and origin together. A descriptor copy does not make
    * an inherited open local; ambiguous origin cannot satisfy either grade. */

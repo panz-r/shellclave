@@ -37582,6 +37582,25 @@ static void test_helper_path_matches_surviving_auxiliary_file(void) {
   check_with_limits(
       gate, "( delegate_fixture -- publish_fixture key 5 4 ) 4<key 5<&4",
       &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, different_origins[1].id);
+  sg_effect_rule_t inherited = rule;
+  inherited.first.helper_binding_open_origin = SG_EFFECT_AUX_OPEN_ELSEWHERE;
+  CHECK(sg_gate_set_effect_rules(gate, &inherited, 1) == SG_ERR_INVALID);
+  inherited.first.helper_binding_require_local_open = false;
+  CHECK(sg_gate_set_effect_rules(gate, &inherited, 1) == SG_OK);
+  check_with_limits(
+      gate, "( delegate_fixture -- publish_fixture key 5 4 ) 4<key 5<&4",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "( delegate_fixture -- publish_fixture key 5 4 4<key 5<&4 ) 4<key 5<&4",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  different_origins[0] = inherited;
+  different_origins[1] = rule;
+  different_origins[1].id++;
+  CHECK(sg_gate_set_effect_rules(gate, different_origins, 2) == SG_OK);
+  check_with_limits(
+      gate, "( delegate_fixture -- publish_fixture key 5 4 ) 4<key 5<&4",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, different_origins[1].id);
   rule.first.helper_binding_descriptor_argument = 0;
   rule.first.helper_binding_descriptor = 4;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);

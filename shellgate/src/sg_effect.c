@@ -3055,6 +3055,13 @@ static bool pathname_helper_window(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT;
 }
 
+static SHELL_NONNULL(1) unsigned helper_binding_open_origin(
+    const sg_effect_clause_t *clause) {
+  return clause->helper_binding_require_local_open
+             ? SG_EFFECT_AUX_OPEN_AT_COMMAND
+             : clause->helper_binding_open_origin;
+}
+
 /* For a pipe option key, validate the corresponding last-option grammar
  * without requiring the value predicate that the pipe comparison replaces. */
 static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
@@ -3073,8 +3080,11 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
   if ((c->maximum_traversal_root_depth || c->traversal_root_strict) &&
       helper_root_target_kind(c->kind) && !c->path)
     return false;
+  if (c->helper_binding_open_origin > SG_EFFECT_AUX_OPEN_ELSEWHERE ||
+      (c->helper_binding_open_origin && c->helper_binding_require_local_open))
+    return false;
   if ((c->helper_binding_descriptor_argument ||
-       c->helper_binding_require_local_open) &&
+       helper_binding_open_origin(c)) &&
       c->kind != SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_IS_FILE)
     return false;
   if (c->pipe_key_require_source_literal && !command_byte_key_kind(c->kind))
@@ -4187,12 +4197,12 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
       r->second.kind == SG_EFFECT_NONE;
   if (((r->first.helper_binding_descriptor_argument ||
-        r->first.helper_binding_require_local_open) &&
+        helper_binding_open_origin(&r->first)) &&
        !unary_effect_rule(r)) ||
       r->second.helper_binding_descriptor_argument ||
-      r->second.helper_binding_require_local_open ||
+      helper_binding_open_origin(&r->second) ||
       (r->invalidator && (r->invalidator->helper_binding_descriptor_argument ||
-                          r->invalidator->helper_binding_require_local_open)))
+                          helper_binding_open_origin(r->invalidator))))
     return false;
   if ((r->first.auxiliary_operand_open_origin && !unary_path) ||
       r->second.auxiliary_operand_open_origin ||
@@ -12714,8 +12724,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t helper_descriptor_matches_path(
     binding.kind = SG_EFFECT_AUX_FD_FILE_IS_OPERAND;
     binding.auxiliary_descriptor = fd;
     binding.auxiliary_open_modes = clause->helper_binding_open_modes;
-    if (clause->helper_binding_require_local_open)
-      binding.auxiliary_operand_open_origin = SG_EFFECT_AUX_OPEN_AT_COMMAND;
+    binding.auxiliary_operand_open_origin =
+        (uint8_t)helper_binding_open_origin(clause);
   } else {
     binding.kind = fd ? SG_EFFECT_COMMAND_OUTPUT_FILE_IS_OPERAND
                       : SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND;
@@ -13846,8 +13856,7 @@ static SHELL_NONNULL(1,
            a->helper_binding_descriptor == b->helper_binding_descriptor &&
            a->helper_binding_descriptor_argument ==
                b->helper_binding_descriptor_argument &&
-           a->helper_binding_require_local_open ==
-               b->helper_binding_require_local_open &&
+           helper_binding_open_origin(a) == helper_binding_open_origin(b) &&
            a->helper_binding_output_modes == b->helper_binding_output_modes &&
            a->helper_binding_open_modes == b->helper_binding_open_modes &&
            a->helper_path_argument == b->helper_path_argument;
