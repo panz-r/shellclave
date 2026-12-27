@@ -1915,6 +1915,20 @@ uint16_t shell_flow_sparse_total_attempt_limit_between_resets(
     const shell_flow_edge_cuts_t *resets, const uint16_t *offsets,
     uint8_t limit) SHELL_NONNULL(1, 2, 3, 4);
 
+/* Prepare the retained topology once for several interval budgets.
+ * Reuse only with the same graph, original closure, and unchanged reset
+ * lanes. The schedule owns no graph or reset storage. */
+void shell_flow_schedule_build_between_resets(
+    const shell_flow_graph_t *graph, const shell_flow_point_set_t *reached,
+    const shell_flow_edge_cuts_t *resets, shell_flow_schedule_t *out)
+    SHELL_NONNULL(1, 2, 3, 4);
+
+/* Apply another sparse count to the exact retained schedule above. */
+uint16_t shell_flow_sparse_total_attempt_limit_with_reset_schedule(
+    const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
+    const shell_flow_edge_cuts_t *resets, const uint16_t *offsets,
+    uint8_t limit) SHELL_NONNULL(1, 2, 3, 4);
+
 /* Same sparse layout and result index as sparse_label_attempt_limit,
  * but bound the count of distinct labels per walk. Repeated observations
  * of one label count once. Unrelated paths do not share their key sets.

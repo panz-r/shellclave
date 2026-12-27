@@ -4446,17 +4446,31 @@ uint16_t shell_flow_sparse_total_attempt_limit_to_completion(
                                     completion_live, NULL);
 }
 
+void shell_flow_schedule_build_between_resets(
+    const shell_flow_graph_t *graph, const shell_flow_point_set_t *reached,
+    const shell_flow_edge_cuts_t *resets, shell_flow_schedule_t *out) {
+  /* Every originally reached point can start a retained interval at
+   * zero. Its actual prefix count is nonnegative, so extending back to
+   * entry or the last reset can only increase the interval's count. */
+  flow_schedule_build_retained(graph, reached, out, resets);
+}
+
+uint16_t shell_flow_sparse_total_attempt_limit_with_reset_schedule(
+    const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
+    const shell_flow_edge_cuts_t *resets, const uint16_t *offsets,
+    uint8_t limit) {
+  return sparse_total_attempt_limit(graph, schedule, offsets, limit, NULL,
+                                    resets);
+}
+
 uint16_t shell_flow_sparse_total_attempt_limit_between_resets(
     const shell_flow_graph_t *graph, const shell_flow_point_set_t *reached,
     const shell_flow_edge_cuts_t *resets, const uint16_t *offsets,
     uint8_t limit) {
   shell_flow_schedule_t schedule;
-  /* Every originally reached point can start a retained interval at
-   * zero. Its actual prefix count is nonnegative, so extending back to
-   * entry or the last reset can only increase the interval's count. */
-  flow_schedule_build_retained(graph, reached, &schedule, resets);
-  return sparse_total_attempt_limit(graph, &schedule, offsets, limit, NULL,
-                                    resets);
+  shell_flow_schedule_build_between_resets(graph, reached, resets, &schedule);
+  return shell_flow_sparse_total_attempt_limit_with_reset_schedule(
+      graph, &schedule, resets, offsets, limit);
 }
 
 uint16_t shell_flow_label_repeat(const shell_flow_graph_t *graph,
