@@ -4475,21 +4475,29 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   if ((r->background_conflict_proof_only || r->background_use_parent_routes) &&
       !background_output_action(r->action))
     return false;
+  const sg_effect_clause_t *completion_selector =
+      r->background_completion_selector;
+  if (completion_selector &&
+      (r->background_completion_policy ||
+       completion_selector->kind != SG_EFFECT_COMMAND_ARGV_TAIL ||
+       !completion_selector->owner_policy ||
+       !valid_clause(completion_selector)))
+    return false;
+  bool completion = r->background_completion_policy || completion_selector;
   sg_effect_operand_bytes_t completion_cwd = r->background_completion_cwd_trees;
   if ((completion_cwd.data || completion_cwd.length) &&
-      (!r->background_completion_policy || !completion_cwd.data ||
+      (!completion || !completion_cwd.data ||
        !valid_path_root_frames(completion_cwd.data, completion_cwd.length)))
     return false;
   if (r->background_completion_literal_argument &&
-      (!r->background_completion_policy ||
+      (!completion ||
        r->background_completion_literal_argument >= SHELL_DEP_MAX_TOKENS))
     return false;
   if (r->background_completion_phases &&
-      (!r->background_completion_policy ||
-       (r->background_completion_phases &
-        ~SG_EFFECT_BACKGROUND_COMPLETION_ANY_RETURN)))
+      (!completion || (r->background_completion_phases &
+                       ~SG_EFFECT_BACKGROUND_COMPLETION_ANY_RETURN)))
     return false;
-  if (r->background_completion_policy &&
+  if (completion &&
       (!r->background_use_parent_routes ||
        (r->action != SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS &&
         r->action != SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_ACCESS &&
@@ -6256,7 +6264,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
       count > (SIZE_MAX - sizeof(sg_effect_plan_t)) / sizeof(sg_effect_step_t))
     return SG_ERR_INVALID;
   size_t bytes = sizeof(sg_effect_plan_t) + count * sizeof(sg_effect_step_t);
-  size_t models = 0, invalidators = 0, profiles = 0, settings = 0;
+  size_t models = 0, extra_clauses = 0, profiles = 0, settings = 0;
   size_t pipe_rows = 0;
   for (size_t i = 0; i < count; ++i) {
     uint8_t rows = 0;
@@ -6283,10 +6291,16 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     }
     n += compiled_clause_bytes(&second, &models, &profiles, &settings);
     if (rules[i].invalidator) {
-      ++invalidators;
+      ++extra_clauses;
       n += sizeof(sg_effect_clause_t) +
            compiled_clause_bytes(rules[i].invalidator, &models, &profiles,
                                  &settings);
+    }
+    if (rules[i].background_completion_selector) {
+      ++extra_clauses;
+      n += sizeof(sg_effect_clause_t) +
+           compiled_clause_bytes(rules[i].background_completion_selector,
+                                 &models, &profiles, &settings);
     }
     if (n > SIZE_MAX - bytes)
       return SG_ERR_INVALID;
@@ -6312,7 +6326,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
       (sg_installed_operand_model_t *)(plan->steps + count);
   sg_effect_clause_t *extra = (sg_effect_clause_t *)(model + models);
   sg_installed_profile_t *profile =
-      (sg_installed_profile_t *)(extra + invalidators);
+      (sg_installed_profile_t *)(extra + extra_clauses);
   sg_installed_setting_field_t *setting =
       (sg_installed_setting_field_t *)(profile + profiles);
   sg_pipe_compat_entry_t *pipe_compat =
@@ -6583,6 +6597,11 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
       step->rule.second.path_length = step->rule.first.path_length;
     } else {
       compile_clause(&step->rule.second, &model, &profile, &setting, &paths);
+    }
+    if (step->rule.background_completion_selector) {
+      *extra = *step->rule.background_completion_selector;
+      compile_clause(extra, &model, &profile, &setting, &paths);
+      step->rule.background_completion_selector = extra++;
     }
     if (step->rule.invalidator) {
       *extra = *step->rule.invalidator;
@@ -20503,6 +20522,7 @@ typedef struct {
   uint16_t launch_dag_rank[SHELL_DEP_MAX_NODES];
   uint8_t anchor_owner, cold_walks;
   const st_policy_t *writer, *reader, *completion_policy;
+  const sg_effect_clause_t *completion_selector;
   sg_effect_operand_bytes_t completion_cwd_trees;
   shell_flow_edge_cuts_t completion_cuts;
   bool has_completion_cuts;
@@ -20672,6 +20692,7 @@ typedef struct {
   const sg_effect_clause_t *selector;
   const sg_effect_clause_t *reader;
   const st_policy_t *completion_policy;
+  const sg_effect_clause_t *completion_selector;
   sg_effect_operand_bytes_t completion_cwd_trees;
   fact_truth_t conflict;
   uint32_t first, second;
@@ -22237,6 +22258,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t background_check_launch_pair(
       }
     cache->anchor_owner = SHELL_FLOW_NO_OWNER;
     cache->completion_policy = NULL;
+    cache->completion_selector = NULL;
     cache->completion_cwd_trees = (sg_effect_operand_bytes_t){0};
     cache->completion_phases = cache->completion_literal_argument = 0;
     cache->has_completion_cuts = false;
@@ -22287,30 +22309,36 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t background_check_launch_pair(
   return SG_OK;
 }
 
+static bool same_background_completion_selector(const sg_effect_clause_t *a,
+                                                const sg_effect_clause_t *b) {
+  return a == b || (a && b && same_pipeline_selector(a, b));
+}
+
 /* Contract selection is policy-owned. Build cuts only for reached,
  * ordinary raw outcomes of this parent shell. Failed setup, a compound's
  * result or a child/pipeline return does not certify the cut. */
-static SHELL_NONNULL(1, 2, 3, 4) sg_error_t
-    prepare_background_completion(const shell_dep_graph_t *graph,
-                                  background_parent_cache_t *parent,
-                                  command_subject_index_t *subjects,
-                                  uint32_t *visits, const st_policy_t *policy,
-                                  uint8_t phases, uint8_t literal_argument,
-                                  sg_effect_operand_bytes_t cwd_trees) {
-  if (policy && !phases)
+static SHELL_NONNULL(1, 2, 3, 4) sg_error_t prepare_background_completion(
+    const shell_dep_graph_t *graph, background_parent_cache_t *parent,
+    command_subject_index_t *subjects, uint32_t *visits,
+    const st_policy_t *policy, const sg_effect_clause_t *helper, uint8_t phases,
+    uint8_t literal_argument, sg_effect_operand_bytes_t cwd_trees) {
+  if ((policy || helper) && !phases)
     phases = SG_EFFECT_BACKGROUND_COMPLETION_RAW_SUCCESS;
   if (parent->completion_policy == policy &&
+      same_background_completion_selector(parent->completion_selector,
+                                          helper) &&
       parent->completion_phases == phases &&
       parent->completion_literal_argument == literal_argument &&
       equal_operand_bytes(parent->completion_cwd_trees, cwd_trees))
     return SG_OK;
   parent->completion_policy = policy;
+  parent->completion_selector = helper;
   parent->completion_phases = phases;
   parent->completion_literal_argument = literal_argument;
   parent->completion_cwd_trees = cwd_trees;
   parent->has_completion_cuts = false;
   parent->owner_forward_ready = parent->owner_reverse_ready = false;
-  if (!policy || !parent->complete_launch_index)
+  if ((!policy && !helper) || !parent->complete_launch_index)
     return SG_OK;
   if (parent->graph.point_count > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
@@ -22333,7 +22361,11 @@ static SHELL_NONNULL(1, 2, 3, 4) sg_error_t
     if (node->cmd.backgrounded || node->cmd.status_pipeline ||
         (node->cmd.group_kinds & SHELL_GROUP_SUBSHELL))
       continue;
-    fact_truth_t scope = memoized_command_test(subjects, node, policy, &error);
+    operand_storage_t storage;
+    fact_truth_t scope =
+        helper
+            ? selected_wrapper_subject(node, helper, &storage, subjects, &error)
+            : memoized_command_test(subjects, node, policy, &error);
     if (error != SG_OK)
       return error;
     if (scope != FACT_YES ||
@@ -22574,16 +22606,18 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
     command_subject_index_t *subjects, uint32_t *visits,
     background_output_memo_t *memo, background_parent_cache_t *parent,
     env_prefix_index_t *environment) {
-  const st_policy_t *completion =
-      parent && parent->has_completion_cuts ? parent->completion_policy : NULL;
-  uint8_t phases = completion ? parent->completion_phases : 0;
+  bool has_cut = parent && parent->has_completion_cuts;
+  const st_policy_t *completion = has_cut ? parent->completion_policy : NULL;
+  const sg_effect_clause_t *completion_selector =
+      has_cut ? parent->completion_selector : NULL;
+  uint8_t phases = has_cut ? parent->completion_phases : 0;
   sg_effect_operand_bytes_t completion_cwd =
-      completion ? parent->completion_cwd_trees
-                 : (sg_effect_operand_bytes_t){0};
-  uint8_t literal_argument =
-      completion ? parent->completion_literal_argument : 0;
+      has_cut ? parent->completion_cwd_trees : (sg_effect_operand_bytes_t){0};
+  uint8_t literal_argument = has_cut ? parent->completion_literal_argument : 0;
   if (memo->selector && memo->captures == captures &&
       memo->completion_policy == completion &&
+      same_background_completion_selector(memo->completion_selector,
+                                          completion_selector) &&
       memo->completion_phases == phases &&
       memo->completion_literal_argument == literal_argument &&
       equal_operand_bytes(memo->completion_cwd_trees, completion_cwd) &&
@@ -22646,6 +22680,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
   *memo = (background_output_memo_t){.selector = selector,
                                      .reader = reader,
                                      .completion_policy = completion,
+                                     .completion_selector = completion_selector,
                                      .completion_cwd_trees = completion_cwd,
                                      .completion_phases = phases,
                                      .completion_literal_argument =
@@ -28872,6 +28907,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10) sg_error_t
         error = prepare_background_completion(
             graph, parent, &subjects, &visits,
             step->rule.background_completion_policy,
+            step->rule.background_completion_selector,
             step->rule.background_completion_phases,
             step->rule.background_completion_literal_argument,
             step->rule.background_completion_cwd_trees);

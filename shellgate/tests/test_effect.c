@@ -33309,9 +33309,67 @@ static void test_declared_background_completion_boundary(void) {
   invalid.background_completion_cwd_trees =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("6:./left,");
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  st_policy_t *wrapper = command_policy("relay_fixture * *");
+  st_policy_t *joiner = command_policy("join_fixture");
+  st_policy_t *observer = command_policy("observe_fixture");
+  CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t wrapper_model = {
+      .shape_policy = wrapper,
+      .command = OPERAND_TEXT("relay_fixture"),
+      .argument = 1u,
+  };
+  char marker[] = "--";
+  sg_effect_clause_t helper = {
+      .kind = SG_EFFECT_COMMAND_ARGV_TAIL,
+      .owner_policy = wrapper,
+      .peer_policy = joiner,
+      .operand_model = &wrapper_model,
+      .argument_marker = marker,
+      .argument_marker_length = 2,
+  };
+  sg_effect_rule_t wrapped = rule;
+  wrapped.background_completion_policy = NULL;
+  wrapped.background_completion_literal_argument = 0;
+  wrapped.background_completion_selector = &helper;
+  const char joined[] = "emit_fixture a & if relay_fixture -- join_fixture; "
+                        "then read_fixture a & fi";
+  CHECK(sg_gate_set_effect_rules(gate, &wrapped, 1) == SG_OK);
+  marker[0] = '+'; /* Installation owns the admitted invocation shape. */
+  check(gate, joined, SG_EFFECT_NO_MATCH, 0, 0);
+  marker[0] = '-';
+  check(gate,
+        "emit_fixture a & if relay_fixture -- observe_fixture; then "
+        "read_fixture a & fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, wrapped.id);
+  check(gate,
+        "emit_fixture a & if relay_fixture -- \"$WHICH\"; then read_fixture a "
+        "& fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, wrapped.id);
+  check(
+      gate,
+      "emit_fixture a & relay_fixture -- join_fixture <input; read_fixture a &",
+      SG_EFFECT_MATCH, SG_VERDICT_DENY, wrapped.id);
+  sg_effect_clause_t nonjoining = helper;
+  nonjoining.peer_policy = observer;
+  both[0] = both[1] = wrapped;
+  both[0].outcome = SG_VERDICT_DENY_ESCALATE;
+  both[1].id++;
+  both[1].background_completion_selector = &nonjoining;
+  CHECK(sg_gate_set_effect_rules(gate, both, 2) == SG_OK);
+  check(gate, joined, SG_EFFECT_MATCH, SG_VERDICT_DENY, both[1].id);
+  invalid = wrapped;
+  invalid.background_completion_policy = completion;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = wrapped;
+  nonjoining.kind = SG_EFFECT_COMMAND;
+  invalid.background_completion_selector = &nonjoining;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
   rule.background_use_parent_routes = false;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
+  st_policy_free(observer);
+  st_policy_free(joiner);
+  st_policy_free(wrapper);
   st_policy_free(completion);
   st_policy_free(reader);
   st_policy_free(writer);

@@ -3608,6 +3608,12 @@ typedef struct {
    * unrepresented and possibly selected invocations supply no cut.
    * No Bash job-control or external-program behavior is inferred. */
   const st_policy_t *background_completion_policy;
+  /* Alternative to background_completion_policy: an independently
+   * admitted SG_EFFECT_COMMAND_ARGV_TAIL wrapper/helper selector. Only
+   * the wrapper's selected raw outcomes can certify completion, per
+   * the same authored contract. Selector data is copied at installation;
+   * its referenced command policies are borrowed. */
+  const sg_effect_clause_t *background_completion_selector;
   /* Explicit union of SG_EFFECT_BACKGROUND_COMPLETION_RAW_* outcomes.
    * Zero retains the success-only contract. A raw failure may count when
    * the declared invocation reports failure after joining; setup failures
