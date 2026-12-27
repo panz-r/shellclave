@@ -32876,6 +32876,37 @@ static void test_declared_background_completion_boundary(void) {
   both[1].background_completion_policy = NULL;
   CHECK(sg_gate_set_effect_rules(gate, both, 2) == SG_OK);
   check(gate, guarded, SG_EFFECT_MATCH, SG_VERDICT_DENY, both[1].id);
+  rule.background_completion_phases =
+      SG_EFFECT_BACKGROUND_COMPLETION_RAW_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, guarded, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "emit_fixture a & if ! finish_jobs_fixture; then read_fixture a & fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "emit_fixture a & if ! finish_jobs_fixture <input; then read_fixture a "
+        "& fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.background_completion_phases =
+      SG_EFFECT_BACKGROUND_COMPLETION_ANY_RETURN;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "emit_fixture a & finish_jobs_fixture; read_fixture a &",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "emit_fixture a & finish_jobs_fixture <input; read_fixture a &",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  both[0] = both[1] = rule;
+  both[0].outcome = SG_VERDICT_DENY_ESCALATE;
+  both[1].id = rule.id + 1u;
+  both[1].background_completion_phases =
+      SG_EFFECT_BACKGROUND_COMPLETION_RAW_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, both, 2) == SG_OK);
+  check(gate, guarded, SG_EFFECT_MATCH, SG_VERDICT_DENY, both[1].id);
+  sg_effect_rule_t invalid = rule;
+  invalid.background_completion_policy = NULL;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = rule;
+  invalid.background_completion_phases = 4u;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
   rule.background_use_parent_routes = false;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);

@@ -4378,6 +4378,11 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   if ((r->background_conflict_proof_only || r->background_use_parent_routes) &&
       !background_output_action(r->action))
     return false;
+  if (r->background_completion_phases &&
+      (!r->background_completion_policy ||
+       (r->background_completion_phases &
+        ~SG_EFFECT_BACKGROUND_COMPLETION_ANY_RETURN)))
+    return false;
   if (r->background_completion_policy &&
       (!r->background_use_parent_routes ||
        (r->action != SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS &&
@@ -20145,6 +20150,7 @@ typedef struct {
   const st_policy_t *writer, *reader, *completion_policy;
   shell_flow_edge_cuts_t completion_cuts;
   bool has_completion_cuts;
+  uint8_t completion_phases;
   bool checked, available, all_excluded, role_checked, role_excluded;
   bool complete_launch_index, ordered, reverse_indexed;
   bool owner_forward_ready, owner_reverse_ready;
@@ -20312,7 +20318,7 @@ typedef struct {
   const st_policy_t *completion_policy;
   fact_truth_t conflict;
   uint32_t first, second;
-  uint8_t captures;
+  uint8_t captures, completion_phases;
   bool uses_parent;
 } background_output_memo_t;
 
@@ -21862,6 +21868,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t background_check_launch_pair(
       }
     cache->anchor_owner = SHELL_FLOW_NO_OWNER;
     cache->completion_policy = NULL;
+    cache->completion_phases = 0;
     cache->has_completion_cuts = false;
     cache->cold_walks = 0;
     cache->schedule.ready = false;
@@ -21911,16 +21918,21 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t background_check_launch_pair(
 }
 
 /* Contract selection is policy-owned. Build cuts only for reached,
- * ordinary raw successes in this parent shell. A compound's success,
- * negated failure, or a child/pipeline return does not certify the cut. */
+ * ordinary raw outcomes of this parent shell. Failed setup, a compound's
+ * result or a child/pipeline return does not certify the cut. */
 static SHELL_NONNULL(1, 2, 3, 4) sg_error_t
     prepare_background_completion(const shell_dep_graph_t *graph,
                                   background_parent_cache_t *parent,
                                   command_subject_index_t *subjects,
-                                  uint32_t *visits, const st_policy_t *policy) {
-  if (parent->completion_policy == policy)
+                                  uint32_t *visits, const st_policy_t *policy,
+                                  uint8_t phases) {
+  if (policy && !phases)
+    phases = SG_EFFECT_BACKGROUND_COMPLETION_RAW_SUCCESS;
+  if (parent->completion_policy == policy &&
+      parent->completion_phases == phases)
     return SG_OK;
   parent->completion_policy = policy;
+  parent->completion_phases = phases;
   parent->has_completion_cuts = false;
   parent->owner_forward_ready = parent->owner_reverse_ready = false;
   if (!policy || !parent->complete_launch_index)
@@ -21932,8 +21944,12 @@ static SHELL_NONNULL(1, 2, 3, 4) sg_error_t
   sg_error_t error = SG_OK;
   for (uint16_t at = 0; at < parent->graph.point_count; ++at) {
     const shell_flow_point_t *point = &parent->graph.points[at];
-    if (point->kind != SHELL_FLOW_RETURN_SUCCESS ||
-        !shell_flow_point_contains(&parent->reached, at))
+    unsigned phase = point->kind == SHELL_FLOW_RETURN_SUCCESS
+                         ? SG_EFFECT_BACKGROUND_COMPLETION_RAW_SUCCESS
+                     : point->kind == SHELL_FLOW_RETURN_FAILURE
+                         ? SG_EFFECT_BACKGROUND_COMPLETION_RAW_FAILURE
+                         : 0u;
+    if (!(phases & phase) || !shell_flow_point_contains(&parent->reached, at))
       continue;
     const shell_dep_node_t *node = &graph->nodes[point->owner];
     if (node->cmd.backgrounded || node->cmd.status_pipeline ||
@@ -22176,8 +22192,10 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
     env_prefix_index_t *environment) {
   const st_policy_t *completion =
       parent && parent->has_completion_cuts ? parent->completion_policy : NULL;
+  uint8_t phases = completion ? parent->completion_phases : 0;
   if (memo->selector && memo->captures == captures &&
       memo->completion_policy == completion &&
+      memo->completion_phases == phases &&
       memo->uses_parent == (parent != NULL) &&
       equal_route_selector(memo->selector, selector) &&
       (memo->reader == reader ||
@@ -22237,6 +22255,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
   *memo = (background_output_memo_t){.selector = selector,
                                      .reader = reader,
                                      .completion_policy = completion,
+                                     .completion_phases = phases,
                                      .captures = captures,
                                      .uses_parent = parent != NULL};
   sg_error_t error = SG_OK;
@@ -28395,7 +28414,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10) sg_error_t
       if (parent) {
         error = prepare_background_completion(
             graph, parent, &subjects, &visits,
-            step->rule.background_completion_policy);
+            step->rule.background_completion_policy,
+            step->rule.background_completion_phases);
         if (error != SG_OK)
           return error;
       }

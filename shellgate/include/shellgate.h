@@ -3331,6 +3331,12 @@ enum {
 };
 
 typedef enum {
+  SG_EFFECT_BACKGROUND_COMPLETION_RAW_SUCCESS = 1u,
+  SG_EFFECT_BACKGROUND_COMPLETION_RAW_FAILURE = 2u,
+  SG_EFFECT_BACKGROUND_COMPLETION_ANY_RETURN = 3u,
+} sg_effect_background_completion_phase_t;
+
+typedef enum {
   SG_EFFECT_PIPE_PEER_LATER,
   SG_EFFECT_PIPE_PEER_EARLIER,
   SG_EFFECT_PIPE_PEER_NEXT,
@@ -3507,13 +3513,17 @@ typedef struct {
   bool background_use_parent_routes;
   /* Optional borrowed parent-scope completion policy for two-role
    * declared or captured background access rules using parent routes.
-   * The policy author asserts
-   * that a successful selected synchronous invocation completes all
-   * preceding selected background accesses in that parent. Only proved
-   * raw-success continuation edges separate cohorts; failed, skipped,
-   * isolated, unrepresented and possibly selected invocations do not.
+   * The policy author asserts that the designated raw outcomes of a
+   * selected synchronous invocation complete all preceding selected
+   * background accesses in that parent. Failed setup, skipped, isolated,
+   * unrepresented and possibly selected invocations supply no cut.
    * No Bash job-control or external-program behavior is inferred. */
   const st_policy_t *background_completion_policy;
+  /* Explicit union of SG_EFFECT_BACKGROUND_COMPLETION_RAW_* outcomes.
+   * Zero retains the success-only contract. A raw failure may count when
+   * the declared invocation reports failure after joining; setup failures
+   * and the result of compound negation are not raw command results. */
+  uint8_t background_completion_phases;
   /* For the two pipeline normal-completion actions only. Select the
    * original stage's raw return or descriptor setup outcome; the
    * compared status is still its enclosing pipeline's normal result.
