@@ -21849,9 +21849,10 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8) sg_error_t project_open_key_phases(
   return SG_OK;
 }
 
-/* A verified known member clears its own tracked lane. Finite possible
- * members can reset those lanes, but cannot clear them. Unresolved
- * possible members still propagate an all-key reset. */
+/* Union known targets within each CWD lane before intersecting the
+ * lanes: different fields can witness the same target on different
+ * routes. A possible producer/reset uses the union of the lanes instead.
+ * Unresolved identities still cannot establish a temporal barrier. */
 static SHELL_NONNULL(1, 2, 3, 5, 6, 7) sg_error_t project_open_tail_keys(
     const shell_dep_graph_t *graph, const shell_flow_graph_t *flow,
     const uint16_t *points, uint16_t count, const sg_effect_clause_t *selector,
@@ -21880,6 +21881,8 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) sg_error_t project_open_tail_keys(
     if (subject == FACT_NO)
       continue;
     bool unresolved = subject != FACT_YES;
+    uint16_t alternate = node->cmd.cwd_alternate;
+    uint64_t lane_keys[2][ROUTE_KEY_PLANES] = {{0}};
     while (subject == FACT_YES) {
       shell_dep_doc_t doc;
       fact_truth_t field = path_tail_next(&tail, &node->cmd, &doc);
@@ -21887,34 +21890,37 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) sg_error_t project_open_tail_keys(
         break;
       if (++fields > SHELL_DEP_MAX_NODES)
         return SG_ERR_TRUNC;
-      uint8_t label =
-          field == FACT_YES
-              ? classified_file_target(graph, &doc, keys, false, true)
-              : ROUTE_KEY_UNRESOLVED;
-      if (label != ROUTE_KEY_UNRESOLVED) {
-        if (label) {
-          unsigned bit = label - 1u;
-          uint64_t mask = UINT64_C(1) << (bit % 64u);
-          if (proved)
-            proved[bit / 64u][owner] |= mask;
-          if (possible)
-            possible[bit / 64u][owner] |= mask;
-        }
-      } else if (possible) {
-        uint16_t cover =
-            field == FACT_YES && node->cmd.cwd_alternate
-                ? operand_file_route_labels(
-                      graph, &doc, node->cmd.cwd_alternate, keys, false)
-                : UINT16_MAX;
-        if (cover == UINT16_MAX) {
-          unresolved = true;
-        } else {
-          for (; cover; cover >>= 8) {
-            unsigned bit = (uint8_t)cover - 1u;
-            possible[bit / 64u][owner] |= UINT64_C(1) << (bit % 64u);
-          }
-        }
+      if (field != FACT_YES) {
+        unresolved = true;
+        continue;
       }
+      bool needs_two_paths = alternate && doc.value[0] != '/';
+      if (needs_two_paths)
+        doc.cwd_known = doc.cwd_absolute = true;
+      for (unsigned lane = 0; lane < 1u + !!needs_two_paths; ++lane) {
+        if (lane)
+          doc.cwd_offset = alternate - 1u;
+        uint8_t label = classified_file_target(graph, &doc, keys, false, true);
+        if (label == ROUTE_KEY_UNRESOLVED) {
+          unresolved = true;
+          continue;
+        }
+        if (!label)
+          continue;
+        unsigned bit = label - 1u;
+        uint64_t mask = UINT64_C(1) << (bit % 64u);
+        lane_keys[lane][bit / 64u] |= mask;
+        if (alternate && !needs_two_paths)
+          lane_keys[1][bit / 64u] |= mask;
+      }
+    }
+    for (unsigned plane = 0; plane < ROUTE_KEY_PLANES; ++plane) {
+      uint64_t first = lane_keys[0][plane];
+      uint64_t second = alternate ? lane_keys[1][plane] : first;
+      if (proved)
+        proved[plane][owner] |= first & second;
+      if (possible)
+        possible[plane][owner] |= first | second;
     }
     if (unknown && unresolved)
       shell_flow_owner_insert(unknown, owner);

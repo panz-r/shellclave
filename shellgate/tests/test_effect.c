@@ -23034,6 +23034,16 @@ static void test_batch_cleanup_after_declared_creator_returns(void) {
         "cd /project/left || cd /project/right || exit 1; "
         "create_fixture a; cleanup_fixture /project/right/a",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  /* The common cleanup key is witnessed by a different relative field
+   * in the successful and failed cd lanes. Neither field proves it alone. */
+  check(gate,
+        "create_fixture /project/sub/item; cd /project/sub; "
+        "cleanup_fixture item sub/item",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "create_fixture /project/sub/item; cd /project/sub; cleanup_fixture "
+        "sub/item",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   rule.action = SG_EFFECT_REQUIRE_CLEANUP_AFTER_CREATOR_FAILURE;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate,
@@ -23120,6 +23130,16 @@ static void test_batch_cleanup_of_captured_paths(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate, "inspect_fixture <a <b; cleanup_fixture b a", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "cd /project/sub; cleanup_fixture item sub/item && "
+                    "inspect_fixture </project/sub/item",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd /project/sub; cleanup_fixture sub/item other && "
+                    "inspect_fixture </project/sub/item",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(clean);
