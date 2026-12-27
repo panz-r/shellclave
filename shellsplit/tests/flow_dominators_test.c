@@ -14718,9 +14718,9 @@ static void bounded_occurrence_product_oracle(void) {
                                              &retained);
     uint16_t frontier[UINT8_MAX + 1u], retained_frontier[UINT8_MAX + 1u];
     shell_flow_sparse_total_attempt_frontier(&graph, &schedule, NULL, offsets,
-                                             frontier);
+                                             NULL, frontier);
     shell_flow_sparse_total_attempt_frontier(&graph, &retained, &resets,
-                                             offsets, retained_frontier);
+                                             offsets, NULL, retained_frontier);
     for (unsigned cap = 0; cap <= UINT8_MAX; ++cap) {
       CHECK(frontier[cap] == shell_flow_sparse_total_attempt_limit(
                                  &graph, &schedule, offsets, (uint8_t)cap));
@@ -14728,6 +14728,10 @@ static void bounded_occurrence_product_oracle(void) {
             shell_flow_sparse_total_attempt_limit_with_reset_schedule(
                 &graph, &retained, &resets, offsets, (uint8_t)cap));
     }
+    uint16_t completing_frontier[UINT8_MAX + 1u];
+    shell_flow_sparse_total_attempt_frontier(&graph, &retained, &resets,
+                                             offsets, &completion_live,
+                                             completing_frontier);
     for (uint8_t limit = 1; limit <= SHELL_FLOW_MAX_ATTEMPT_LIMIT; ++limit) {
       bool witness[ATTEMPT_ORACLE_POINTS] = {false};
       bounded_attempt_oracle(&graph, root, labels, limit, witness, NULL, NULL,
@@ -14796,6 +14800,17 @@ static void bounded_occurrence_product_oracle(void) {
       CHECK(got == SHELL_FLOW_NO_POINT
                 ? !expected
                 : got < offsets[n] && sparse_witness[got]);
+      /* The product-state walk still crosses resets to reach the original
+       * completion. Check completion on the violating prefix's endpoint. */
+      expected = false;
+      for (uint16_t k = 0; k < offsets[n]; ++k)
+        expected |= completing[k] && sparse_witness[k];
+      got = shell_flow_sparse_total_attempt_limit_on_schedule(
+          &graph, &retained, &resets, offsets, limit, &completion_live);
+      CHECK(got == completing_frontier[limit]);
+      CHECK(got == SHELL_FLOW_NO_POINT
+                ? !expected
+                : got < offsets[n] && completing[got] && sparse_witness[got]);
       memset(sparse_witness, 0, sizeof sparse_witness);
       bounded_attempt_oracle(&graph, root, completing, limit, sparse_witness,
                              NULL, offsets, false, NULL);

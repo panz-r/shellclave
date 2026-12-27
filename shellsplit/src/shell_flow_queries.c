@@ -4497,14 +4497,23 @@ uint16_t shell_flow_sparse_total_attempt_limit_between_resets(
       graph, &schedule, resets, offsets, limit);
 }
 
+uint16_t shell_flow_sparse_total_attempt_limit_on_schedule(
+    const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
+    const shell_flow_edge_cuts_t *resets, const uint16_t *offsets,
+    uint8_t limit, const shell_flow_point_set_t *completion_live) {
+  return sparse_total_attempt_limit(graph, schedule, offsets, limit,
+                                    completion_live, resets, NULL);
+}
+
 void shell_flow_sparse_total_attempt_frontier(
     const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
     const shell_flow_edge_cuts_t *resets, const uint16_t *offsets,
+    const shell_flow_point_set_t *completion_live,
     uint16_t out[UINT8_MAX + 1u]) {
   for (unsigned cap = 0; cap <= UINT8_MAX; ++cap)
     out[cap] = SHELL_FLOW_NO_POINT;
-  sparse_total_attempt_limit(graph, schedule, offsets, UINT8_MAX, NULL, resets,
-                             out);
+  sparse_total_attempt_limit(graph, schedule, offsets, UINT8_MAX,
+                             completion_live, resets, out);
 }
 
 uint16_t shell_flow_label_repeat(const shell_flow_graph_t *graph,

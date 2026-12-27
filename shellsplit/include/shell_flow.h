@@ -1929,15 +1929,26 @@ uint16_t shell_flow_sparse_total_attempt_limit_with_reset_schedule(
     const shell_flow_edge_cuts_t *resets, const uint16_t *offsets,
     uint8_t limit) SHELL_NONNULL(1, 2, 3, 4);
 
+/* Combine a retained schedule (or an ordinary schedule if resets is
+ * NULL) with a backward closure computed on the original, uncut graph.
+ * A prefix can qualify even if reaching its selected exit crosses a reset. */
+uint16_t shell_flow_sparse_total_attempt_limit_on_schedule(
+    const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
+    const shell_flow_edge_cuts_t *resets, const uint16_t *offsets,
+    uint8_t limit, const shell_flow_point_set_t *completion_live)
+    SHELL_NONNULL(1, 2, 4);
+
 /* Compute the first crossing witness for each cap 0..255, or
  * SHELL_FLOW_NO_POINT for bounds that cannot be exceeded. The schedule
  * must match the reset lanes, or the unfiltered graph if resets is NULL.
+ * An optional completion closure follows limit_on_schedule.
  * Identical witnesses to the separate cap queries; one retained sweep,
  * O(points + edges + 256) time and caller-owned 256-entry result storage. */
 void shell_flow_sparse_total_attempt_frontier(
     const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
     const shell_flow_edge_cuts_t *resets, const uint16_t *offsets,
-    uint16_t out[UINT8_MAX + 1u]) SHELL_NONNULL(1, 2, 4, 5);
+    const shell_flow_point_set_t *completion_live, uint16_t out[UINT8_MAX + 1u])
+    SHELL_NONNULL(1, 2, 4, 6);
 
 /* Same sparse layout and result index as sparse_label_attempt_limit,
  * but bound the count of distinct labels per walk. Repeated observations

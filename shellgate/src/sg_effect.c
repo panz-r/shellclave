@@ -24163,7 +24163,7 @@ static SHELL_NONNULL(1, 2) uint8_t
     if (memo->frontiers) {
       uint16_t frontier[UINT8_MAX + 1u];
       shell_flow_sparse_total_attempt_frontier(&parent->graph, schedule, resets,
-                                               offsets, frontier);
+                                               offsets, NULL, frontier);
       uint8_t *saved = memo->frontiers->owner[pass];
       for (unsigned cap = 0; cap <= UINT8_MAX; ++cap)
         saved[cap] = frontier[cap] == SHELL_FLOW_NO_POINT
