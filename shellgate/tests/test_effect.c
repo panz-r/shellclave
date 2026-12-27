@@ -38465,6 +38465,19 @@ static void test_declared_named_setting_profiles(void) {
         rule.id);
   model.setting_named_profile_values =
       (sg_effect_operand_bytes_t){profiles, sizeof profiles - 1u};
+  model.setting_named_profile_values = (sg_effect_operand_bytes_t)OPERAND_TEXT(
+      "8:--config,7:managed,6:strict,8:--config,4:base,0:,"
+      "2:-C,4:base,0:,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "PROFILE=strict transport --config=base", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "PROFILE=old transport --config=managed --config base",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "transport --profile=strict -vCbase", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "PROFILE=strict transport --config=base --config=unknown",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  model.setting_named_profile_values =
+      (sg_effect_operand_bytes_t){profiles, sizeof profiles - 1u};
   model.setting_explicit_over_opaque = true;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "transport --profile=old --config=managed", SG_EFFECT_MATCH,

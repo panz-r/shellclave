@@ -2031,11 +2031,12 @@ typedef struct {
   sg_effect_operand_bytes_t setting_opaque_value_grammars;
   /* Optional policy-declared values of named configuration profiles.
    * Each consecutive triple of netstrings is (declared opaque option,
-   * exact profile selector, exact nonempty effective value). A zero-width
-   * selector declares only the omitted value of an attached-optional
-   * option, never an explicitly empty operand. An undeclared selector stays
-   * opaque. No configuration is loaded or authenticated.
-   * Uses the existing explicit/config precedence and reset rules. */
+   * exact profile selector, exact effective value). A zero-width selector
+   * applies only to the omitted value of an attached-optional option,
+   * never an explicitly empty operand. A zero-width effective value declares
+   * that this named profile contributes no value for the setting: only the
+   * configuration layer clears. An undeclared selector remains opaque.
+   * Uses the existing precedence and reset rules; no file is inspected. */
   sg_effect_operand_bytes_t setting_named_profile_values;
   /* Instead of last-wins between the explicit and opaque layers, declare
    * that any valid explicit value outranks opaque configuration regardless

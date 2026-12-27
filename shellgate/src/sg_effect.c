@@ -2002,7 +2002,7 @@ static SHELL_NONNULL(1, 2) bool valid_setting_named_profiles(
     if (count == EFFECT_SETTING_SET_LIMIT)
       return false;
     setting_profile_value_t *row = &table[count];
-    if (!read_setting_profile(&iter, row) || !row->value.length)
+    if (!read_setting_profile(&iter, row))
       return false;
     shell_netstring_iter_t names;
     shell_netstring_iter_init(&names, options.data, options.length);
@@ -10579,6 +10579,19 @@ static SHELL_NONNULL(1, 3) void apply_setting_marker(
   }
 }
 
+/* A selected profile may explicitly omit this setting. That is a
+ * proved absence of the configuration layer, not a missing profile
+ * match, and it does not discard an independently provided override. */
+static SHELL_NONNULL(1, 2) void select_named_profile(
+    setting_selection_t *selection, const sg_installed_operand_model_t *model,
+    uint8_t slot, sg_effect_operand_bytes_t profile) {
+  sg_effect_operand_bytes_t value =
+      find_named_profile_value(model, slot, profile);
+  if (value.data && !value.length)
+    selection->opaque = selection->opaque_wins = false;
+  selection->opaque_value = value;
+}
+
 /* The admitted shape declares the option grammar and precedence. Scan
  * exact frames, never lexical spellings and never a guessed default. */
 static SHELL_NONNULL(1, 2, 4) setting_evidence_t
@@ -10715,8 +10728,8 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
     if (pending_profile) {
       if (!field.payload_length)
         return SETTING_UNPROVED;
-      selection.opaque_value = find_named_profile_value(
-          installed, pending_profile,
+      select_named_profile(
+          &selection, installed, pending_profile,
           (sg_effect_operand_bytes_t){(const char *)field.payload,
                                       field.payload_length});
       pending_profile = 0;
@@ -10805,8 +10818,8 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
         if (option.form == OPAQUE_OPTION_EXPECT_VALUE)
           pending_profile = option.slot;
         else
-          selection.opaque_value =
-              find_named_profile_value(installed, option.slot, option.profile);
+          select_named_profile(&selection, installed, option.slot,
+                               option.profile);
         continue;
       }
     }
