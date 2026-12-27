@@ -39962,6 +39962,54 @@ static void test_declared_named_setting_profiles(void) {
   check_source_fields(gate, "transport \"$PROFILE_NAME\" managed",
                       profile_buffer, profile_buffer_bytes, SG_EFFECT_UNKNOWN,
                       rule.id);
+  model.setting_explicit_require_literal = true;
+  model.setting_marker_values =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("2:-S,6:strict,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  profile_source.fields = "16:--profile=strict,";
+  check_source_fields(gate, "transport \"$PROFILE_NAME\"", profile_buffer,
+                      profile_buffer_bytes, SG_EFFECT_UNKNOWN, rule.id);
+  check_source_fields(gate, "transport --config=managed \"$PROFILE_NAME\"",
+                      profile_buffer, profile_buffer_bytes, SG_EFFECT_NO_MATCH,
+                      0);
+  model.setting_opaque_over_explicit = false;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, "transport --config=managed \"$PROFILE_NAME\"",
+                      profile_buffer, profile_buffer_bytes, SG_EFFECT_UNKNOWN,
+                      rule.id);
+  check_source_fields(gate, "transport \"$PROFILE_NAME\" --profile=strict",
+                      profile_buffer, profile_buffer_bytes, SG_EFFECT_NO_MATCH,
+                      0);
+  profile_source.fields = "9:--profile,";
+  check_source_fields(gate, "transport \"$PROFILE_NAME\" strict",
+                      profile_buffer, profile_buffer_bytes, SG_EFFECT_UNKNOWN,
+                      rule.id);
+  profile_source.fields = "6:strict,";
+  check_source_fields(gate, "transport --profile \"$PROFILE_NAME\"",
+                      profile_buffer, profile_buffer_bytes, SG_EFFECT_UNKNOWN,
+                      rule.id);
+  check(gate, "transport --profile 'strict'", SG_EFFECT_NO_MATCH, 0, 0);
+  profile_source.fields = "3:-vS,";
+  check_source_fields(gate, "transport \"$PROFILE_NAME\"", profile_buffer,
+                      profile_buffer_bytes, SG_EFFECT_UNKNOWN, rule.id);
+  check(gate, "transport -vS", SG_EFFECT_NO_MATCH, 0, 0);
+  model.setting_fallback_markers =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("7:--reset,");
+  rule.action = SG_EFFECT_REQUIRE_SETTING_WITH_ENV_FALLBACK;
+  rule.second = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_ENV_PRECEDENCE,
+      .owner_policy = owner,
+      .environment_precedence = "PROFILE",
+      .environment_precedence_length = sizeof "PROFILE" - 1u,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  profile_source.fields = "16:--profile=strict,";
+  check_source_fields(gate, "PROFILE=strict transport \"$PROFILE_NAME\"",
+                      profile_buffer, profile_buffer_bytes, SG_EFFECT_UNKNOWN,
+                      rule.id);
+  check_source_fields(
+      gate, "PROFILE=strict transport \"$PROFILE_NAME\" --reset",
+      profile_buffer, profile_buffer_bytes, SG_EFFECT_NO_MATCH, 0);
   st_policy_t *wrapper = command_policy("relay_fixture * -- * *");
   add_command_pattern(wrapper, "relay_fixture * -- * * *");
   CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
@@ -40024,6 +40072,19 @@ static void test_declared_named_setting_profiles(void) {
         "relay_fixture --config=other -- transport --config=managed "
         "--config=base",
         SG_EFFECT_NO_MATCH, 0, 0);
+  helper_model.setting_explicit_require_literal = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  profile_source.fields = "16:--profile=strict,";
+  check_source_fields(
+      gate, "relay_fixture ignored -- transport \"$PROFILE_NAME\"",
+      profile_buffer, profile_buffer_bytes, SG_EFFECT_UNKNOWN, rule.id);
+  check_source_fields(
+      gate, "relay_fixture \"$PROFILE_NAME\" -- transport --profile=strict",
+      profile_buffer, profile_buffer_bytes, SG_EFFECT_NO_MATCH, 0);
+  profile_source.fields = "6:strict,";
+  check_source_fields(
+      gate, "relay_fixture ignored -- transport --profile \"$PROFILE_NAME\"",
+      profile_buffer, profile_buffer_bytes, SG_EFFECT_UNKNOWN, rule.id);
   free(profile_buffer);
   sg_gate_free(gate);
   st_policy_free(wrapper);

@@ -2087,6 +2087,13 @@ typedef struct {
    * untouched. Without this flag it clears that layer. An unknown profile
    * is not a no-op; explicit reset markers still clear what they declare. */
   bool setting_named_profiles_overlay;
+  /* Require the selected explicit setting to originate in literal argv
+   * fields. A separate option and value must both be literal. Applies to
+   * declared value-bearing flags as well as attached and split values.
+   * Nonliteral selected values are unproved, not absent; later explicit
+   * selections and the declared resets still take effect. Independent
+   * configuration selectors use setting_named_profile_require_literal. */
+  bool setting_explicit_require_literal;
 } sg_effect_operand_model_t;
 
 typedef enum {
