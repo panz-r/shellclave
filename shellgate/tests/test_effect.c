@@ -35409,6 +35409,81 @@ static void test_helper_requests_under_declared_directory(void) {
   st_policy_free(tool);
 }
 
+/* Authorization can constrain the declared directory even for a
+ * helper that has no paths on its independently admitted argv. */
+static void test_declared_helper_directory_scope(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *wrapper =
+      command_policy("sandbox_fixture --directory * -- * run");
+  st_policy_t *helper = command_policy("inspect_fixture run");
+  CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = wrapper,
+      .command = OPERAND_TEXT("sandbox_fixture"),
+      .argument = 1u,
+      .helper_window_marker = OPERAND_TEXT("--"),
+      .window_value_options = OPERAND_TEXT("11:--directory,"),
+  };
+  sg_effect_rule_t rule = {
+      .id = 62803,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE,
+                .owner_policy = wrapper,
+                .peer_policy = helper,
+                .operand_model = &model,
+                .path = "/project/jobs",
+                .path_length = sizeof "/project/jobs" - 1u,
+                .helper_directory_argument = 2u,
+                .path_tail_strict = true,
+                .maximum_path_tail_depth = 1u},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "sandbox_fixture --directory /project/jobs/a -- inspect_fixture run",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "sandbox_fixture --directory /project/jobs -- inspect_fixture run",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "sandbox_fixture --directory /project/jobs/a/b -- inspect_fixture run",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "sandbox_fixture --directory /project/jobs/a -- different_fixture run",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "sandbox_fixture --directory jobs/a -- inspect_fixture run",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.helper_directory_relative_to_wrapper = true;
+  rule.first.launch_root_union = true;
+  rule.first.scope_path_at_command_cwd = true;
+  rule.first.path = "4:jobs,5:stage,";
+  rule.first.path_length = sizeof "4:jobs,5:stage," - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "cd /away || cd /project || exit 1; "
+        "sandbox_fixture --directory jobs/a -- inspect_fixture run",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "cd /away || cd /project || exit 1; "
+        "sandbox_fixture --directory /project/jobs/a -- inspect_fixture run",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "sandbox_fixture --directory ../jobs/a -- inspect_fixture run",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "sandbox_fixture --directory other -- inspect_fixture run",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "sandbox_fixture --directory other -- different_fixture run",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.helper_directory_argument = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(helper);
+  st_policy_free(wrapper);
+}
+
 static void test_declared_helper_output_scope(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -48485,6 +48560,7 @@ int main(void) {
   test_declared_helper_after_option_window();
   test_declared_helper_output_scope();
   test_helper_requests_under_declared_directory();
+  test_declared_helper_directory_scope();
   test_empty_helper_path_window();
   test_admitted_helper_constrains_wrapper_descriptor_routes();
   test_admitted_helper_excludes_wrapper_auxiliary_file();

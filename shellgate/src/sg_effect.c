@@ -409,7 +409,8 @@ static bool helper_typed_value_kind(sg_effect_kind_t kind) {
 }
 
 static bool helper_proof_only_kind(sg_effect_kind_t kind) {
-  return helper_file_tree_kind(kind) || helper_protected_origin_kind(kind) ||
+  return kind == SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE ||
+         helper_file_tree_kind(kind) || helper_protected_origin_kind(kind) ||
          helper_literal_origin_kind(kind) || helper_glob_kind(kind) ||
          helper_typed_value_kind(kind) ||
          kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_DESCRIPTOR_ROUTES ||
@@ -431,7 +432,8 @@ static bool command_byte_key_kind(sg_effect_kind_t kind) {
 }
 
 static bool helper_argument_kind(sg_effect_kind_t kind) {
-  return helper_path_kind(kind) || helper_origin_kind(kind) ||
+  return kind == SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE ||
+         helper_path_kind(kind) || helper_origin_kind(kind) ||
          kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_DESCRIPTOR_ROUTES ||
          kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_FILE_IN_TREE ||
          kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_LACKS_FILE_IN_TREE ||
@@ -1086,6 +1088,7 @@ scope_path_match(const sg_effect_clause_t *clause) {
   if (helper_root_target_kind(clause->kind) && clause->launch_root_union)
     return SG_EFFECT_PATH_IN_TREES;
   if (clause->kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE ||
+      clause->kind == SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE ||
       single_declared_tree_kind(clause->kind))
     return clause->launch_root_union ? SG_EFFECT_PATH_IN_TREES
                                      : SG_EFFECT_PATH_IN_TREE;
@@ -2373,6 +2376,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     sg_effect_operand_bytes_t marker = model->helper_window_marker;
     bool origin = helper_origin_kind(c->kind);
     bool executable = helper_executable_kind(c->kind);
+    bool directory = c->kind == SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE;
     bool wrapper_routes =
         c->kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_DESCRIPTOR_ROUTES;
     bool wrapper_aux =
@@ -2393,7 +2397,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
                   (!c->scope_path_at_command_cwd ||
                    c->helper_directory_argument ||
                    model->helper_file_relative_to_invocation)
-        : single_declared_tree_kind(c->kind) ? valid_launch_tree_scope(c)
+        : directory || single_declared_tree_kind(c->kind)
+            ? valid_launch_tree_scope(c)
         : helper_file_root_union(c->kind)
             ? c->path &&
                   valid_anchored_path_root_frames(
@@ -2575,7 +2580,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     if (!c->owner_policy || !c->peer_policy ||
         (origin ? c->helper_value_argument >= SHELL_DEP_MAX_TOKENS ||
                       model->helper_value_prefix.length
-         : executable
+         : executable || directory
              ? c->helper_path_argument || model->helper_path_prefix.length
          : wrapper_routes || wrapper_aux || wrapper_stdio_file ? false
          : last_marker || last_option ? c->helper_path_argument != 0
@@ -2822,7 +2827,9 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
 }
 
 static bool valid_clause(const sg_effect_clause_t *c) {
-  if (c->helper_directory_relative_to_wrapper && !c->helper_directory_argument)
+  if ((c->helper_directory_relative_to_wrapper ||
+       c->kind == SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE) &&
+      !c->helper_directory_argument)
     return false;
   if (c->helper_directory_argument &&
       ((!helper_file_tail_kind(c->kind) &&
@@ -2831,12 +2838,14 @@ static bool valid_clause(const sg_effect_clause_t *c) {
         c->kind != SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IS &&
         !helper_workspace_selector_kind(c->kind) &&
         !helper_path_pair_kind(c->kind) &&
-        !helper_wrapper_file_operand_kind(c->kind)) ||
+        !helper_wrapper_file_operand_kind(c->kind) &&
+        c->kind != SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE) ||
        c->helper_directory_argument >= SHELL_DEP_MAX_TOKENS ||
        !c->operand_model ||
        c->operand_model->helper_file_relative_to_invocation ||
        (c->scope_path_at_command_cwd &&
         c->kind != SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE &&
+        c->kind != SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE &&
         !helper_file_root_union(c->kind))))
     return false;
   if (c->source_require_pathname_erasure &&
@@ -2960,6 +2969,7 @@ static bool valid_clause(const sg_effect_clause_t *c) {
         !helper_file_tail_kind(c->kind) &&
         !single_declared_tree_kind(c->kind) &&
         !env_workspace_membership_kind(c->kind) &&
+        c->kind != SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE &&
         c->kind != SG_EFFECT_COMMAND_DESCRIPTOR_FILE_IN_OPERAND_TREE &&
         !((helper_root_target_kind(c->kind) ||
            executable_tree_depth_kind(c->kind)) &&
@@ -3028,7 +3038,8 @@ static bool valid_clause(const sg_effect_clause_t *c) {
       !path_tail_fixed_root_union(c->kind) &&
       !helper_file_root_union(c->kind) &&
       c->kind != SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IN_TREES &&
-      !(c->kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE &&
+      !((c->kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE ||
+         c->kind == SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE) &&
         c->launch_root_union) &&
       !auxiliary_route_binding_kind(c->kind) &&
       !(launch_tree_union_kind(c->kind) && c->launch_root_union) &&
@@ -3039,6 +3050,7 @@ static bool valid_clause(const sg_effect_clause_t *c) {
   if (c->relative_environment_root && !env_workspace_kind(c->kind) &&
       !launch_tree_union_kind(c->kind) &&
       c->kind != SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE &&
+      c->kind != SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE &&
       !single_declared_tree_kind(c->kind) && !helper_root_target_kind(c->kind))
     return false;
   if (c->operand_model)
@@ -11654,6 +11666,55 @@ static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t helper_file_tree_lane(
       roots, root_count, cwd, common_roots);
 }
 
+/* Test the declared directory itself. A helper with no file operand
+ * still needs a proved request when policy protects the child workspace. */
+static SHELL_NONNULL(1, 2, 3) fact_truth_t
+    helper_directory_covered(const shell_dep_graph_t *graph,
+                             const shell_dep_cmd_t *cmd,
+                             const sg_effect_clause_t *clause,
+                             sg_effect_operand_bytes_t directory) {
+  sg_effect_operand_bytes_t root = {clause->path, clause->path_length};
+  sg_effect_operand_bytes_t decoded[EFFECT_PATH_ROOT_LIMIT];
+  const sg_effect_operand_bytes_t *roots = &root;
+  size_t count = 1;
+  if (clause->launch_root_union) {
+    count = read_framed_path_roots(root.data, root.length, decoded);
+    roots = decoded;
+  }
+  bool relative = directory.data[0] != '/';
+  uint16_t alternate =
+      relative || clause->scope_path_at_command_cwd ? cmd->cwd_alternate : 0u;
+  bool known = (cmd->cwd_known && cmd->cwd_absolute) || alternate;
+  fact_truth_t first = FACT_UNKNOWN;
+  for (unsigned lane = 0; lane < 1u + !!alternate; ++lane) {
+    uint32_t offset = lane ? alternate - 1u : cmd->cwd_offset;
+    document_key_view_t file = {directory.data, directory.length, false};
+    effect_file_key_t key;
+    if (relative) {
+      if (!known)
+        return FACT_UNKNOWN;
+      shell_dep_doc_t doc = operand_file_document_at(
+          directory.data, (uint32_t)directory.length, offset, true, true);
+      key.length = FILE_KEY_UNREAD;
+      resolve_file_key(graph, &doc, &key);
+      if (key.length == FILE_KEY_UNKNOWN || key.has_parent_component)
+        return FACT_UNKNOWN;
+      file = (document_key_view_t){key.bytes, key.length, false};
+    }
+    sg_effect_operand_bytes_t cwd =
+        clause->scope_path_at_command_cwd
+            ? helper_scope_anchor(graph, offset, known)
+            : (sg_effect_operand_bytes_t){0};
+    fact_truth_t grade =
+        helper_scoped_path_grade(clause, file, roots, count, cwd, NULL);
+    if (!lane)
+      first = grade;
+    else if (first != grade)
+      return FACT_UNKNOWN;
+  }
+  return first;
+}
+
 /* Read the directory only before the independently admitted helper
  * head. The identical wrapper environment and fixed-tree consumers use
  * this projection, not a second scan of raw shell words. */
@@ -11795,8 +11856,13 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t
   }
   sg_effect_operand_bytes_t directory =
       helper_declared_directory_operand(clause, argv, head, head_index);
-  if (clause->helper_directory_argument && !directory.data)
+  if (!directory.data &&
+      (clause->helper_directory_argument ||
+       clause->kind == SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE))
     return FACT_UNKNOWN;
+  if (clause->kind == SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE)
+    return helper_directory_covered(subjects->graph, &node->cmd, clause,
+                                    directory);
   if (helper_executable_kind(clause->kind)) {
     const char *path = (const char *)head->payload;
     size_t length = head->payload_length;
@@ -12304,7 +12370,8 @@ static SHELL_NONNULL(1,
             (a->minimum_fields == b->minimum_fields &&
              a->maximum_fields == b->maximum_fields &&
              a->count_only_pathname_matches == b->count_only_pathname_matches));
-  if (helper_path_kind(a->kind) || helper_executable_kind(a->kind))
+  if (a->kind == SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE ||
+      helper_path_kind(a->kind) || helper_executable_kind(a->kind))
     return a->peer_policy == b->peer_policy &&
            a->scope_path_at_command_cwd == b->scope_path_at_command_cwd &&
            scope_path_match(a) == scope_path_match(b) &&

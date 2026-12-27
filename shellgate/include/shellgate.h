@@ -1690,6 +1690,13 @@ typedef enum {
    * launch environment (including workspace constraints), umask and
    * resource-limit requirements. */
   SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_IS_FILE,
+  /* REQUIRE or proof-only DENY_IF: check the wrapper's declared helper
+   * directory operand itself, even when the admitted helper has no relative
+   * pathname requests. With launch_root_union, path is a framed root list;
+   * scope_path_at_command_cwd anchors relative roots at the wrapper.
+   * May check a strict descendant and/or maximum lexical depth.
+   * This checks the declared request, not the helper's runtime CWD. */
+  SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -2142,9 +2149,9 @@ typedef struct {
      * one to eight framed canonical roots instead of one lexical root.
      * With scope_path_at_command_cwd, every framed root is relative to the
      * selected invocation's proved directory. Checks the surviving binding,
-     * not earlier opens or later helper effects. The fixed-tree single
-     * pathname roles and helper executable requests also accept a union;
-     * these selectors always use absolute roots. */
+     * not earlier opens or later helper effects. Fixed-tree single pathname
+     * roles also accept absolute unions. Helper executable and directory
+     * requests accept absolute or explicitly wrapper-relative root unions. */
     bool launch_root_union;
   };
   /* For FSIZE, NOFILE and umask, path is a canonical relative selector
