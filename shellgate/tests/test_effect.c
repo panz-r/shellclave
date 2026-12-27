@@ -34630,6 +34630,25 @@ static void test_keyed_background_budget_between_joins(void) {
         "if probe_fixture; then worker_fixture blue & "
         "else worker_fixture blue & fi",
         SG_EFFECT_NO_MATCH, 0, 0);
+  enum { KEY_REPEATS = 64 };
+  sg_effect_rule_t *repeats = malloc(KEY_REPEATS * sizeof(*repeats));
+  CHECK(repeats);
+  for (unsigned j = 0; j < KEY_REPEATS; ++j) {
+    repeats[j] = rule;
+    repeats[j].id += j;
+    repeats[j].max_attempts = 2u + (j & 1u);
+  }
+  CHECK(sg_gate_set_effect_rules(gate, repeats, KEY_REPEATS) == SG_OK);
+  size_t scans = sg_test_background_pending_key_censuses();
+  check(gate, "worker_fixture blue & worker_fixture blue &", SG_EFFECT_NO_MATCH,
+        0, 0);
+  CHECK(sg_test_background_pending_key_censuses() - scans == 2u);
+  repeats[KEY_REPEATS - 1u].max_attempts = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, repeats, KEY_REPEATS) == SG_OK);
+  check(gate, "worker_fixture blue & worker_fixture blue &", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, repeats[KEY_REPEATS - 1u].id);
+  CHECK(sg_test_background_pending_key_censuses() - scans == 4u);
+  free(repeats);
   rule.attempt_exits = SG_EFFECT_CLEANUP_EXIT_SUCCESS;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate,

@@ -35,6 +35,7 @@ size_t sg_test_effect_argv_frame_hits(void);
 size_t sg_test_background_reset_schedule_builds(void);
 size_t sg_test_background_pending_sweeps(void);
 size_t sg_test_background_pending_censuses(void);
+size_t sg_test_background_pending_key_censuses(void);
 size_t sg_test_pipe_key_edge_walks(void);
 size_t sg_test_pipe_key_projections(void);
 

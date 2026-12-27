@@ -21972,11 +21972,18 @@ typedef struct {
 } background_pending_census_t;
 
 typedef struct {
+  const sg_effect_clause_t *selector;
+  uint16_t cover[SHELL_DEP_MAX_NODES];
+  bool any, conditional;
+} background_pending_key_census_t;
+
+typedef struct {
   shell_flow_schedule_t *value;
   background_pending_frontiers_t *frontiers;
   background_pending_key_t pending[2];
   background_pending_census_t census;
-  bool attempted, ready, frontiers_attempted;
+  background_pending_key_census_t *key_census;
+  bool attempted, ready, frontiers_attempted, key_census_attempted;
 } background_reset_schedule_t;
 
 typedef struct {
@@ -24313,6 +24320,10 @@ static _Thread_local size_t test_background_pending_censuses;
 size_t sg_test_background_pending_censuses(void) {
   return test_background_pending_censuses;
 }
+static _Thread_local size_t test_background_pending_key_censuses;
+size_t sg_test_background_pending_key_censuses(void) {
+  return test_background_pending_key_censuses;
+}
 #endif
 
 /* Optional operation-local schedule. Allocation failure cannot change
@@ -24469,20 +24480,30 @@ static SHELL_NONNULL(1, 3, 4) sg_error_t
   return SG_OK;
 }
 
-/* A finite ambiguous identity contributes each possible key at most once
- * to its own lane. No lane treats a wildcard as a proved identity. */
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
-    eval_background_keyed_pending_limit(const sg_effect_step_t *step,
-                                        const shell_dep_graph_t *graph,
-                                        background_parent_cache_t *parent,
-                                        command_subject_index_t *subjects,
-                                        env_prefix_index_t *environment,
-                                        uint32_t *visits,
-                                        sg_effect_result_t *best, int *rank) {
+/* Equal policy bodies receive the same transaction-local label universe.
+ * Thresholds, completion classes and barrier cuts consume it independently. */
+static SHELL_NONNULL(1, 2) bool same_pending_key_projection(
+    const sg_effect_clause_t *a, const sg_effect_clause_t *b) {
+  return a->peer_policy == b->peer_policy &&
+         a->helper_key_argument == b->helper_key_argument &&
+         same_argv_property(a, b);
+}
+
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
+    prepare_background_key_census(const shell_dep_graph_t *graph,
+                                  const sg_effect_clause_t *selector,
+                                  background_parent_cache_t *parent,
+                                  command_subject_index_t *subjects,
+                                  uint32_t *visits,
+                                  background_pending_key_census_t *out,
+                                  uint8_t *unmodeled) {
+#ifdef SHELLGATE_TEST_ALLOCATOR
+  ++test_background_pending_key_censuses;
+#endif
   route_keys_t keys;
   route_keys_init(&keys);
-  uint16_t cover[SHELL_DEP_MAX_NODES] = {0};
-  bool any = false, conditional = false;
+  *out = (background_pending_key_census_t){0};
+  *unmodeled = UINT8_MAX;
   bool modeled = parent->available && parent->complete_launch_index;
   for (uint32_t i = 0; i < graph->node_count; ++i) {
     if (++*visits > SG_EFFECT_MAX_VISITS)
@@ -24494,23 +24515,63 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
       continue;
     operand_storage_t scratch;
     sg_error_t error = SG_OK;
-    uint16_t packed =
-        possible_command_cover_keys(graph, node, &step->rule.first, &keys,
-                                    &scratch, &error, subjects, true);
+    uint16_t packed = possible_command_cover_keys(
+        graph, node, selector, &keys, &scratch, &error, subjects, true);
     if (error != SG_OK)
       return error;
     if (!packed)
       continue;
     if (!modeled) {
-      consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, i,
-               UINT32_MAX);
+      *unmodeled = (uint8_t)i;
       return SG_OK;
     }
-    cover[i] = packed;
-    any = true;
-    conditional |= packed > UINT8_MAX;
+    out->cover[i] = packed;
+    out->any = true;
+    out->conditional |= packed > UINT8_MAX;
   }
-  if (!any)
+  out->selector = selector;
+  return SG_OK;
+}
+
+/* A finite ambiguous identity contributes each possible key at most once
+ * to its own lane. No lane treats a wildcard as a proved identity. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
+    eval_background_keyed_pending_limit(const sg_effect_step_t *step,
+                                        const shell_dep_graph_t *graph,
+                                        background_parent_cache_t *parent,
+                                        command_subject_index_t *subjects,
+                                        env_prefix_index_t *environment,
+                                        uint32_t *visits,
+                                        sg_effect_result_t *best, int *rank) {
+  background_reset_schedule_t *memo = parent->reset_schedule;
+  if (!memo->key_census_attempted && parent->available &&
+      parent->complete_launch_index) {
+    memo->key_census_attempted = true;
+    memo->key_census = malloc(sizeof(*memo->key_census));
+    if (memo->key_census)
+      memo->key_census->selector = NULL;
+  }
+  background_pending_key_census_t local;
+  background_pending_key_census_t *census =
+      memo->key_census ? memo->key_census : &local;
+  if (memo->key_census && census->selector &&
+      same_pending_key_projection(census->selector, &step->rule.first)) {
+    if (graph->node_count > SG_EFFECT_MAX_VISITS - *visits)
+      return SG_ERR_TRUNC;
+    *visits += graph->node_count;
+  } else {
+    uint8_t unmodeled;
+    sg_error_t projected = prepare_background_key_census(
+        graph, &step->rule.first, parent, subjects, visits, census, &unmodeled);
+    if (projected != SG_OK)
+      return projected;
+    if (unmodeled != UINT8_MAX) {
+      consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX,
+               unmodeled, UINT32_MAX);
+      return SG_OK;
+    }
+  }
+  if (!census->any)
     return SG_OK;
   sg_error_t error = prepare_background_rule_completion(
       &step->rule, graph, parent, subjects, environment, visits);
@@ -24541,7 +24602,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
   uint8_t labels[2u * SHELL_DEP_MAX_NODES], owners[2u * SHELL_DEP_MAX_NODES];
   uint16_t points = parent->graph.point_count;
   uint8_t limit = (uint8_t)step->rule.max_attempts;
-  for (unsigned pass = 0; pass <= (unsigned)conditional; ++pass) {
+  for (unsigned pass = 0; pass <= (unsigned)census->conditional; ++pass) {
     uint32_t charge = points * (3u + limit) * ROUTE_KEY_PLANES;
     if (charge > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
@@ -24553,7 +24614,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
       if (point->kind != SHELL_FLOW_ASYNC_LAUNCH ||
           (live && !shell_flow_point_contains(live, at)))
         continue;
-      uint16_t packed = cover[point->owner];
+      uint16_t packed = census->cover[point->owner];
       if (!packed || (!pass && packed > UINT8_MAX))
         continue;
       owners[used] = point->owner;
@@ -31626,6 +31687,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
       &environment_rows, &limit_rows, covers, &argv_cache, &reset_schedule);
   free(reset_schedule.value);
   free(reset_schedule.frontiers);
+  free(reset_schedule.key_census);
   free(argv_cache.arena);
   free(covers);
   free(limit_rows.extra);
