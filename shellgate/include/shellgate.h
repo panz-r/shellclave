@@ -1818,8 +1818,8 @@ typedef struct {
      * after the helper key's prefix. The remaining key must be nonempty. */
     sg_effect_operand_bytes_t helper_key_suffix;
   };
-  /* A direct pathname tail may end at an exact field after its declared
-   * opening marker. The terminating
+  /* A marked pathname tail may end at an exact field after its declared
+   * direct or independently admitted helper data marker. The terminating
    * field is not a pathname and later fields belong to the separate
    * admitted grammar. A missing terminator is unproved. Use instead of a
    * fixed path footer count. */

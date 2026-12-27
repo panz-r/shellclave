@@ -2843,14 +2843,18 @@ static bool valid_clause(const sg_effect_clause_t *c) {
   if (c->operand_model && (c->operand_model->path_window_end_marker.data ||
                            c->operand_model->path_window_end_marker.length)) {
     const sg_effect_operand_model_t *model = c->operand_model;
+    bool helper = helper_file_tail_kind(c->kind) ||
+                  helper_workspace_tail_kind(c->kind) ||
+                  c->kind == SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT;
     bool direct = scoped_path_tail_kind(c->kind) ||
                   (env_workspace_tail_kind(c->kind) &&
                    !helper_workspace_selector_kind(c->kind)) ||
                   c->kind == SG_EFFECT_COMMAND_FILE_TAIL ||
                   c->kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE;
     if (c->path_footer_fields ||
-        !valid_operand_bytes(model->path_window_end_marker) || !direct ||
-        !model->path_window_marker.length)
+        !valid_operand_bytes(model->path_window_end_marker) ||
+        !(helper ? model->helper_data_marker.length
+                 : direct && model->path_window_marker.length))
       return false;
   }
   if (c->path_tail_allow_empty &&
@@ -11665,7 +11669,9 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t
   if (located != FACT_YES) {
     if (empty && located == FACT_NO && path_index &&
         head_index + path_index == argv_fields)
-      return clause->path_footer_fields ? FACT_UNKNOWN : FACT_YES;
+      return clause->path_footer_fields || model->path_window_end_marker.length
+                 ? FACT_UNKNOWN
+                 : FACT_YES;
     return proved_helper_only ? FACT_UNKNOWN : located;
   }
   if (helper_wrapper_file_operand_kind(clause->kind))
@@ -11673,17 +11679,18 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t
                                           &field, subjects->document_keys,
                                           directory);
   if (pair) {
-    size_t target_count =
-        clause->kind == SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT
-            ? declared_path_tail_count(argv_fields, head_index + path_index,
-                                       clause->path_footer_fields)
-            : 1u;
+    const unsigned char *end = head->record + tail_length;
+    size_t target_count = 1u;
+    if (clause->kind == SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT &&
+        !pathname_window_count(clause, &other, (size_t)(end - other.record),
+                               argv_fields, head_index + path_index,
+                               &target_count))
+      return FACT_UNKNOWN;
     if (!target_count)
       return FACT_UNKNOWN;
     const shell_dep_cmd_t *cmd = &node->cmd;
     uint16_t alternate =
         model->helper_file_relative_to_invocation ? cmd->cwd_alternate : 0u;
-    const unsigned char *end = head->record + tail_length;
     fact_truth_t first = helper_path_relation_lane(
         subjects->graph, clause, &field, &other, end, target_count,
         (helper_path_lane_t){.offset = cmd->cwd_offset,
@@ -11725,12 +11732,13 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t
         clause->minimum_decimal, clause->maximum_decimal, model->decimal_units,
         model->maximum_fraction_digits, model->decimal_unbounded_values);
   }
-  size_t available = argv_fields - head_index - path_index;
-  size_t remaining = declared_path_tail_count(
-      argv_fields, head_index + path_index, clause->path_footer_fields);
+  size_t remaining;
+  size_t tail = tail_length - (size_t)(field.record - head->record);
+  if (!pathname_window_count(clause, &field, tail, argv_fields,
+                             head_index + path_index, &remaining))
+    return FACT_UNKNOWN;
   if (!remaining)
-    return empty && clause->path_footer_fields == available ? FACT_YES
-                                                            : FACT_UNKNOWN;
+    return empty ? FACT_YES : FACT_UNKNOWN;
   shell_netstring_iter_t iter;
   shell_netstring_iter_init(
       &iter, field.record + field.record_length,
@@ -18665,13 +18673,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
     if (locate_helper_field(model, &head, length, target, &field, &position,
                             false) != FACT_YES)
       return FACT_UNKNOWN;
-    size_t fields =
-        single ? 1u
-               : declared_path_tail_count(cursor.fields, index + position,
-                                          selector->path_footer_fields);
-    if (!fields)
+    size_t fields = 1u, available = cursor.used - (size_t)(field.record - argv);
+    if ((!single &&
+         !pathname_window_count(selector, &field, available, cursor.fields,
+                                index + position, &fields)) ||
+        !fields)
       return FACT_UNKNOWN;
-    path_tail_init(tail, &field, cursor.used - (size_t)(field.record - argv));
+    path_tail_init(tail, &field, available);
     tail->remaining = fields;
     tail->declared_root = root;
     tail->prefix = paired && model->helper_second_path_prefix.length

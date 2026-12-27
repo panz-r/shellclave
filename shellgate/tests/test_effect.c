@@ -34970,6 +34970,20 @@ static void test_empty_helper_path_window(void) {
         SG_VERDICT_DENY, rules[0].id);
 
   model.helper_data_window_offset = 0;
+  model.path_window_end_marker =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("--meta");
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check(gate, "wrap_fixture -- tidy_fixture --data /jobs/a --meta",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "wrap_fixture -- tidy_fixture --data /outside --meta",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[0].id);
+  check(gate, "wrap_fixture -- tidy_fixture --data /jobs/a", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rules[0].id);
+  check(gate, "wrap_fixture -- tidy_fixture --data --meta /outside",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "wrap_fixture -- tidy_fixture --data", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rules[0].id);
+  model.path_window_end_marker = (sg_effect_operand_bytes_t){0};
   sg_effect_operand_model_t cert = model;
   cert.source_spelling =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("11:./*.fixture,");
