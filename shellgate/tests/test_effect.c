@@ -6368,11 +6368,17 @@ static void test_pipe_effective_option_keys(void) {
     repeated[j].id = 81000u + j;
   }
   CHECK(sg_gate_set_effect_rules(gate, repeated, REPEATED_KEYS) == SG_OK);
+  size_t prior_walks = sg_test_pipe_key_edge_walks();
   size_t prior_projections = sg_test_pipe_key_projections();
   check(gate, "render_fixture --layout=compact | ingest_fixture -Ccompact",
         SG_EFFECT_NO_MATCH, 0, 0);
   /* One shared projection for each of the borrowed and source entry points. */
   CHECK(sg_test_pipe_key_projections() - prior_projections == 2u);
+  CHECK(sg_test_pipe_key_edge_walks() - prior_walks == 2u);
+  prior_walks = sg_test_pipe_key_edge_walks();
+  check(gate, "render_fixture --layout=compact | ingest_fixture --stdin",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, repeated[0].id);
+  CHECK(sg_test_pipe_key_edge_walks() - prior_walks == 2u);
   repeated[REPEATED_KEYS - 1u].pipe_environment_pairs =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("7:compact,5:loose,");
   CHECK(sg_gate_set_effect_rules(gate, repeated, REPEATED_KEYS) == SG_OK);
@@ -6388,6 +6394,13 @@ static void test_pipe_effective_option_keys(void) {
   check(gate, "render_fixture --layout=bare | ingest_fixture -Cbare",
         SG_EFFECT_NO_MATCH, 0, 0);
   CHECK(sg_test_pipe_key_projections() - prior_projections == 4u);
+  sg_effect_rule_t proof_modes[] = {rule, rule};
+  proof_modes[0].action = SG_EFFECT_DENY_IF_PIPE_KEYS_INCOMPATIBLE;
+  proof_modes[0].outcome = SG_VERDICT_DENY_ESCALATE;
+  proof_modes[1].id++;
+  CHECK(sg_gate_set_effect_rules(gate, proof_modes, 2) == SG_OK);
+  check(gate, "render_fixture --layout=compact | ingest_fixture --stdin",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, proof_modes[1].id);
   sg_effect_operand_model_t equal_profiles = producer;
   equal_profiles.setting_named_profile_values =
       (sg_effect_operand_bytes_t)OPERAND_TEXT(

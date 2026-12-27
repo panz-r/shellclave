@@ -15029,6 +15029,12 @@ typedef struct {
   uint16_t environment_edge[SHELL_DEP_MAX_NODES];
   uint8_t environment_lane;
   bool environment_ready, environment_reverse;
+  /* A complete no-definite-violation scan, not a result or rule identity.
+   * Edge UINT16_MAX means no possible witness. Keep the original visit
+   * charge so reuse does not change policy-budget behavior. */
+  uint16_t complete_key_group, possible_key_edge;
+  uint32_t complete_key_visits;
+  bool complete_key_proof_only;
 } pipe_endpoint_index_t;
 
 enum { ENV_PIPE_SCOPE_UNKNOWN = UINT16_C(0x8000) };
@@ -18684,6 +18690,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t
 
 /* Positive pipe edges already encode the descriptor endpoints. Cache
  * each endpoint test by owner and role; redirects can create fan-out. */
+#ifdef SHELLGATE_TEST_ALLOCATOR
+static _Thread_local size_t test_pipe_key_edge_walks;
+size_t sg_test_pipe_key_edge_walks(void) { return test_pipe_key_edge_walks; }
+#endif
+
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
     eval_pipe_properties(const sg_effect_step_t *step,
                          const shell_dep_graph_t *graph,
@@ -18698,6 +18709,26 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
       step->rule.action == SG_EFFECT_DENY_IF_PIPE_ENV_LITERAL_MISMATCH ||
       step->rule.action == SG_EFFECT_DENY_IF_PIPE_ENV_INCOMPATIBLE ||
       step->rule.action == SG_EFFECT_DENY_IF_PIPE_KEYS_INCOMPATIBLE;
+  uint16_t group = keys ? step->pipe_key_group : 0u;
+  if (group && group == pipes->complete_key_group &&
+      proof_only == pipes->complete_key_proof_only) {
+    if (pipes->complete_key_visits > SG_EFFECT_MAX_VISITS - *visits)
+      return SG_ERR_TRUNC;
+    *visits += pipes->complete_key_visits;
+    uint16_t witness = pipes->possible_key_edge;
+    if (witness != UINT16_MAX) {
+      const shell_dep_edge_t *edge = &graph->edges[witness];
+      consider(best, rank, step, FACT_UNKNOWN, witness, UINT32_MAX, edge->from,
+               edge->to);
+    }
+    return SG_OK;
+  }
+  uint32_t begin = *visits;
+  uint16_t possible_key_edge = UINT16_MAX;
+#ifdef SHELLGATE_TEST_ALLOCATOR
+  if (keys)
+    ++test_pipe_key_edge_walks;
+#endif
   pipe_property_projection_t properties;
   bool prepared = false;
   sg_error_t error = SG_OK;
@@ -18784,11 +18815,19 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
       continue;
     fact_truth_t violation =
         scope == FACT_YES && proof == FACT_NO ? FACT_YES : FACT_UNKNOWN;
+    if (group && violation == FACT_UNKNOWN && possible_key_edge == UINT16_MAX)
+      possible_key_edge = (uint16_t)i;
     consider(best, rank, step, violation, i, UINT32_MAX, owner[0], owner[1]);
     if (violation == FACT_YES) {
       *decided = true;
       return SG_OK;
     }
+  }
+  if (group) {
+    pipes->complete_key_group = group;
+    pipes->complete_key_proof_only = proof_only;
+    pipes->possible_key_edge = possible_key_edge;
+    pipes->complete_key_visits = *visits - begin;
   }
   return SG_OK;
 }
@@ -29993,6 +30032,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10) sg_error_t
   file_projection_cache_t file_cache;
   file_cache.model = NULL;
   pipe_endpoint_index_t pipes;
+  pipes.complete_key_group = 0u;
   pipes.ready = false;
   pipes.environment_ready = false;
   pipes.mates_ready = false;
