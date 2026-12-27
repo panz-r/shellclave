@@ -42263,6 +42263,78 @@ static void test_present_empty_named_profile_setting(void) {
   st_policy_free(owner);
 }
 
+static void test_named_profile_can_reset_prior_explicit_setting(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("transport *");
+  add_command_pattern(owner, "transport * *");
+  add_command_pattern(owner, "transport * * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("transport"),
+      .argument = 1u,
+      .setting_option = OPERAND_TEXT("--profile"),
+      .setting_explicit_over_opaque = true,
+      .window_short_option_clusters = true,
+      .setting_opaque_value_options = OPERAND_TEXT("2:-C,8:--config,"),
+      .setting_named_profile_aliases = OPERAND_TEXT("2:-C,8:--config,"),
+      .setting_named_profile_values =
+          OPERAND_TEXT("9:!--config,5:reset,3:old,8:--config,4:keep,3:old,"
+                       "9:!--config,5:clear,0:,")};
+  sg_effect_rule_t rule = {
+      .id = 62871,
+      .action = SG_EFFECT_REQUIRE_SETTING_WITH_ENV_FALLBACK,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_LAST_OPTION_IN_SET,
+                .owner_policy = owner,
+                .operand_model = &model,
+                .setting_value = "6:strict,",
+                .setting_value_length = 9u},
+      .second = {.kind = SG_EFFECT_COMMAND_ENV_PRECEDENCE,
+                 .owner_policy = owner,
+                 .environment_precedence = "PROFILE",
+                 .environment_precedence_length = 7u}};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "transport --profile=strict --config=keep", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "transport --profile=strict --config=reset", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "transport --profile=strict -C reset", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "transport --config=reset --profile=strict", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "PROFILE=old transport --profile=strict --config=clear",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "PROFILE=strict transport --profile=old --config=clear",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  model.setting_named_profiles_overlay = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "transport --config=keep --profile=strict --config=clear",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  model.setting_named_profile_require_literal = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  glob_fields_fixture_t fields = {.spelling = "\"$SELECTOR\"",
+                                  .distinct_word_offset = SIZE_MAX,
+                                  .fields = "14:--config=reset,"};
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_fixture_glob, &fields) ==
+        SG_OK);
+  size_t size = sg_gate_evaluate_size_hint(128u);
+  char *buffer = malloc(size);
+  CHECK(buffer);
+  check_source_fields(gate, "transport --profile=strict \"$SELECTOR\"", buffer,
+                      size, SG_EFFECT_UNKNOWN, rule.id);
+  check_source_fields(gate, "transport \"$SELECTOR\" --profile=strict", buffer,
+                      size, SG_EFFECT_NO_MATCH, 0);
+  model.setting_named_profile_values = (sg_effect_operand_bytes_t)OPERAND_TEXT(
+      "9:!--config,5:reset,0:,8:--config,5:reset,3:old,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  free(buffer);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+}
+
 static void test_declared_named_setting_profiles(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -54863,6 +54935,7 @@ int main(void) {
   test_declared_marker_absence();
   test_opaque_config_short_clusters();
   test_present_empty_named_profile_setting();
+  test_named_profile_can_reset_prior_explicit_setting();
   test_declared_named_setting_profiles();
   test_direct_typed_value_in_declared_data_tail();
   test_declared_deadline_operand();

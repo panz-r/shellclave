@@ -43,8 +43,7 @@ enum { ENV_PREFIX_WIDTH = 4 };
 
 typedef struct {
   uint16_t profile_offset, profile_length, value_offset, value_length;
-  uint8_t option;
-  bool empty_effective_value;
+  uint8_t option, flags;
 } sg_installed_profile_t;
 
 typedef enum {
@@ -2056,9 +2055,11 @@ static bool valid_opaque_grammar_overrides(sg_effect_operand_bytes_t options,
   return true;
 }
 
+enum { SETTING_ROW_PRESENT_EMPTY = 1u, SETTING_ROW_RESET_EXPLICIT = 2u };
+
 typedef struct {
   sg_effect_operand_bytes_t option, profile, value;
-  bool empty_effective_value;
+  uint8_t flags;
 } setting_profile_value_t;
 
 static SHELL_NONNULL(1, 2) bool read_setting_profile(
@@ -2072,10 +2073,15 @@ static SHELL_NONNULL(1, 2) bool read_setting_profile(
       .option = {(const char *)option.payload, option.payload_length},
       .profile = {(const char *)profile.payload, profile.payload_length},
       .value = {(const char *)value.payload, value.payload_length}};
+  if (entry->option.length && entry->option.data[0] == '!') {
+    ++entry->option.data;
+    --entry->option.length;
+    entry->flags |= SETTING_ROW_RESET_EXPLICIT;
+  }
   if (entry->option.length && entry->option.data[0] == '=') {
     ++entry->option.data;
     --entry->option.length;
-    entry->empty_effective_value = true;
+    entry->flags |= SETTING_ROW_PRESENT_EMPTY;
   }
   return true;
 }
@@ -2191,7 +2197,7 @@ static SHELL_NONNULL(1, 2) bool valid_setting_named_profiles(
       return false;
     setting_profile_value_t *row = &table[count];
     if (!read_setting_profile(&iter, row) ||
-        (row->empty_effective_value &&
+        ((row->flags & SETTING_ROW_PRESENT_EMPTY) &&
          (!model->setting_empty_is_value || row->value.length)))
       return false;
     uint8_t slot = setting_profile_slot(model, row);
@@ -6371,7 +6377,7 @@ static SHELL_NONNULL(1, 2) void compile_named_profiles(
         .value_offset = (uint16_t)(row.value.data - spec.data),
         .value_length = (uint16_t)row.value.length,
         .option = slot,
-        .empty_effective_value = row.empty_effective_value,
+        .flags = row.flags,
     };
     ++installed->profile_count;
   }
@@ -11783,7 +11789,7 @@ static SHELL_NONNULL(3) opaque_option_selection_t
 static SHELL_NONNULL(1, 4) sg_effect_operand_bytes_t
     find_named_profile_value(const sg_installed_operand_model_t *installed,
                              uint8_t slot, sg_effect_operand_bytes_t profile,
-                             bool *present_empty) {
+                             uint8_t *flags) {
   const char *base = installed->spec.setting_named_profile_values.data;
   if (installed->profile_aliases && slot < SETTING_PROFILE_FLAG) {
     unsigned shape = slot >= SETTING_PROFILE_EMPTY ? SETTING_PROFILE_EMPTY : 0u;
@@ -11797,7 +11803,7 @@ static SHELL_NONNULL(1, 4) sg_effect_operand_bytes_t
     if (row->option == slot && row->profile_length == profile.length &&
         (!profile.length ||
          !memcmp(base + row->profile_offset, profile.data, profile.length))) {
-      *present_empty = row->empty_effective_value;
+      *flags = row->flags;
       return (sg_effect_operand_bytes_t){base + row->value_offset,
                                          row->value_length};
     }
@@ -11912,18 +11918,25 @@ static SHELL_NONNULL(1) void apply_setting_marker(
 static SHELL_NONNULL(1, 2) bool select_named_profile(
     setting_selection_t *selection, const sg_installed_operand_model_t *model,
     uint8_t slot, sg_effect_operand_bytes_t profile, bool eligible) {
-  bool present_empty = false;
+  uint8_t flags = 0;
   sg_effect_operand_bytes_t value =
-      eligible ? find_named_profile_value(model, slot, profile, &present_empty)
-               : (sg_effect_operand_bytes_t){0};
+      find_named_profile_value(model, slot, profile, &flags);
+  if (!eligible)
+    value = (sg_effect_operand_bytes_t){0};
   if (slot > SETTING_PROFILE_EMPTY && slot < SETTING_PROFILE_FLAG &&
       !value.data)
     return false; /* Preserve malformed empty argv unless explicitly modeled. */
-  bool absent = value.data && !value.length && !present_empty;
+  if (flags & SETTING_ROW_RESET_EXPLICIT)
+    select_explicit_setting(selection, NULL, 0,
+                            eligible ? SETTING_ABSENT : SETTING_UNPROVED);
+  bool absent =
+      value.data && !value.length && !(flags & SETTING_ROW_PRESENT_EMPTY);
   if (absent && model->spec.setting_named_profiles_overlay)
     return true;
   selection->opaque = !absent;
-  selection->opaque_wins = !absent && !model->spec.setting_explicit_over_opaque;
+  selection->opaque_wins =
+      !absent && (!model->spec.setting_explicit_over_opaque ||
+                  (!eligible && (flags & SETTING_ROW_RESET_EXPLICIT)));
   selection->opaque_value = value;
   return true;
 }

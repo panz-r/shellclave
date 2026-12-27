@@ -2112,6 +2112,10 @@ typedef struct {
    * overlay mode). With setting_empty_is_value, prefix the selector with '='
    * to instead install a present empty value. For example, '=--config='
    * identifies an explicitly empty operand which contributes an empty value.
+   * Prefix the selector with '!' (before an optional '=' prefix) when
+   * an admitted profile also clears the preceding explicit choice. Later
+   * explicit values still obey the configured precedence. An unproved
+   * occurrence of such a selector cannot preserve the earlier choice.
    * An undeclared profile remains opaque. Short flags in
    * admitted clusters are evaluated in order. This does not inspect any file.
    */
