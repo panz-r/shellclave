@@ -2393,6 +2393,12 @@ typedef struct {
    * path_list_binds_executable. This does not resolve a bare command name
    * or assert that the search would find or execute that file. */
   bool path_list_includes_executable_directory;
+  /* Require the executable's containing directory at this one-based
+   * position of the effective list, not merely somewhere in it.
+   * Zero leaves the position unconstrained. Requires the directory and
+   * explicit executable checks; this does not assert runtime lookup. */
+  uint8_t path_list_executable_directory_position;
+
   /* On ENV_PATH_LIST_IN_TREES instead of path_tail_common_root:
    * classify each requested directory by its first containing approved
    * tree. Require the resulting indices to be nondecreasing. Overlapping

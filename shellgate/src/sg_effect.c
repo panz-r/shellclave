@@ -3427,6 +3427,9 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
       (c->kind != SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREES ||
        c->path_tail_common_root))
     return false;
+  if (c->path_list_executable_directory_position &&
+      !c->path_list_includes_executable_directory)
+    return false;
   if (c->path_list_includes_executable_directory &&
       !c->path_list_binds_executable)
     return false;
@@ -15854,7 +15857,9 @@ static SHELL_NONNULL(2) fact_truth_t
   size_t start = 0;
   const uint8_t all = (uint8_t)((1u << count) - 1u);
   uint8_t common = all & seed;
-  size_t prior_root = 0;
+  size_t prior_root = 0, position = 0;
+  unsigned wanted_position = clause->path_list_executable_directory_position;
+  fact_truth_t placed = FACT_UNKNOWN;
   size_t unknown_entries = 0;
   uint8_t represented = 0;
   bool seen_request_dir = !request_dir.length;
@@ -15865,6 +15870,7 @@ static SHELL_NONNULL(2) fact_truth_t
     const char *entry = value.data + start;
     size_t length = i - start;
     start = i + 1u;
+    ++position;
     if (length && entry[0] != '/' &&
         clause->kind == SG_EFFECT_COMMAND_ENV_WORKSPACE_PATH_LIST) {
       if (!canonical_workspace_path_entry(entry, length))
@@ -15904,15 +15910,23 @@ static SHELL_NONNULL(2) fact_truth_t
       return FACT_NO;
     common = matching;
     represented |= matching;
-    if (!seen_request_dir)
-      seen_request_dir =
-          launch_path_in_environment_scope(
-              (document_key_view_t){request_dir.data,
-                                    (uint32_t)request_dir.length, false},
-              anchored, LAUNCH_PATH_EXACT, 0) == FACT_YES;
+    if (!seen_request_dir &&
+        (!wanted_position || position == wanted_position)) {
+      placed = launch_path_in_environment_scope(
+          (document_key_view_t){request_dir.data, (uint32_t)request_dir.length,
+                                false},
+          anchored, LAUNCH_PATH_EXACT, 0);
+      seen_request_dir = placed == FACT_YES;
+    }
   }
-  if (!seen_request_dir && !unknown_entries)
+  if (wanted_position) {
+    if (position < wanted_position || placed == FACT_NO)
+      return FACT_NO;
+    if (placed == FACT_UNKNOWN)
+      verdict = FACT_UNKNOWN;
+  } else if (!seen_request_dir && !unknown_entries) {
     return FACT_NO;
+  }
   /* Each unresolved entry could supply at most one missing root class.
    * If there cannot be enough entries, the requirement is already false. */
   for (unsigned missing = clause->path_list_required_roots & ~represented;

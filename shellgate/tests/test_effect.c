@@ -48867,6 +48867,36 @@ static void test_fixed_toolchain_path_list_with_cwd_alternatives(void) {
                     "else cd ./vendor || exit 1; fi; "
                     "TOOL_OVERRIDE=bin ./bin/worker",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  exact_directory.first.path_list_executable_directory_position = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &exact_directory, 1) == SG_OK);
+  check_with_limits(gate,
+                    "TOOL_OVERRIDE=tool/bin:tool/lib /project/tool/bin/worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "TOOL_OVERRIDE=tool/lib:tool/bin /project/tool/bin/worker", &limits,
+      SG_EFFECT_MATCH, SG_VERDICT_DENY, exact_directory.id);
+  check_with_limits(gate,
+                    "cd ./tool || exit 1; TOOL_OVERRIDE=bin:lib ./bin/worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "if probe; then cd ./tool || exit 1; else cd ./vendor || exit 1; fi; "
+      "TOOL_OVERRIDE=bin:lib ./bin/worker",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  exact_directory.first.path_list_executable_directory_position = 2u;
+  CHECK(sg_gate_set_effect_rules(gate, &exact_directory, 1) == SG_OK);
+  check_with_limits(gate,
+                    "TOOL_OVERRIDE=tool/lib:tool/bin /project/tool/bin/worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "TOOL_OVERRIDE=tool/bin /project/tool/bin/worker",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    exact_directory.id);
+  check_with_limits(
+      gate,
+      "cd ./tool; TOOL_OVERRIDE=/project/tool/bin:bin /project/tool/bin/worker",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, exact_directory.id);
+  exact_directory.first.path_list_includes_executable_directory = false;
+  CHECK(sg_gate_set_effect_rules(gate, &exact_directory, 1) == SG_ERR_INVALID);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
 
   check_with_limits(gate,
