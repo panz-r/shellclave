@@ -4190,8 +4190,10 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       r->second.auxiliary_operand_open_origin ||
       (r->invalidator && r->invalidator->auxiliary_operand_open_origin))
     return false;
-  if ((r->first.traversal_root_requires_source_literal && !unary_path) ||
-      r->second.traversal_root_requires_source_literal ||
+  if ((r->first.traversal_root_requires_source_literal && !unary_path &&
+       !(directory_budget && workspace_traversal_kind(r->first.kind))) ||
+      (r->second.traversal_root_requires_source_literal &&
+       !(directory_budget && workspace_traversal_kind(r->second.kind))) ||
       (r->invalidator &&
        r->invalidator->traversal_root_requires_source_literal))
     return false;
@@ -23560,6 +23562,13 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
       if (multiple && match != FACT_YES) {
         stream->unproved = OPEN_STREAM_INVOKE | owner;
         return SG_OK; /* An unresolved suffix can contain several attempts. */
+      }
+      if (workspace && operand->traversal_root_requires_source_literal &&
+          tail.root_origin != FACT_YES) {
+        if (proof_only)
+          continue;
+        stream->unproved = OPEN_STREAM_INVOKE | owner;
+        return SG_OK;
       }
       if ((helper_paths || workspace) && !flow) {
         stream->unproved = OPEN_STREAM_INVOKE | owner;

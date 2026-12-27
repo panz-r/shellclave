@@ -29302,6 +29302,23 @@ static void test_direct_traversal_erasure_guard(void) {
       "WORK_ROOTS=./jobs prune_fixture --root=jobs/stage/deep -- "
       "jobs/stage/deep/a jobs/stage/deep/b",
       buffer, size, SG_EFFECT_NO_MATCH, 0);
+  rule.first.traversal_root_requires_source_literal = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char literal[] = "WORK_ROOTS=./jobs prune_fixture --root=jobs/stage -- "
+                         "jobs/stage/a jobs/stage/b";
+  const char computed[] = "WORK_ROOTS=./jobs prune_fixture \"$ROOT_WORD\" -- "
+                          "jobs/stage/a jobs/stage/b";
+  check_source_fields(gate, literal, buffer, size, SG_EFFECT_MATCH, rule.id);
+  check_source_fields(gate, computed, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  rule.action = SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, literal, buffer, size, SG_EFFECT_UNKNOWN, rule.id);
+  check_source_fields(gate, computed, buffer, size, SG_EFFECT_UNKNOWN, rule.id);
+  check_source_fields(gate,
+                      "WORK_ROOTS=./jobs prune_fixture --root=jobs/stage --",
+                      buffer, size, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate, "WORK_ROOTS=./jobs prune_fixture \"$ROOT_WORD\" --",
+                      buffer, size, SG_EFFECT_UNKNOWN, rule.id);
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(owner);
@@ -29467,6 +29484,19 @@ static void test_helper_traversal_erasure_guard(void) {
                         "prune_fixture \"$ROOT_WORD\" --data",
                         buffer, size, SG_EFFECT_MATCH, rule.id);
   }
+  sg_effect_rule_t root_budget = root_certificates[0];
+  root_budget.first.path_tail_requires_no_glob_fallback = false;
+  root_budget.action = SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS;
+  root_budget.max_attempts = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &root_budget, 1) == SG_OK);
+  check_source_fields(gate,
+                      "WORK_ROOTS=./jobs relay_fixture --directory jobs -- "
+                      "prune_fixture --root=stage --data --target=stage/a",
+                      buffer, size, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate,
+                      "WORK_ROOTS=./jobs relay_fixture --directory jobs -- "
+                      "prune_fixture \"$ROOT_WORD\" --data --target=stage/a",
+                      buffer, size, SG_EFFECT_UNKNOWN, rule.id);
   sg_effect_rule_t ordered[] = {root_certificates[1], root_certificates[1]};
   ordered[0].id = rule.id - 1u;
   ordered[0].first.traversal_root_requires_source_literal = false;

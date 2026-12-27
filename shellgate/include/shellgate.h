@@ -2350,10 +2350,12 @@ typedef struct {
    * empty window, empty_requires_glob_erasure. Erasures outside the
    * selected window do not count. */
   bool path_tail_requires_all_erasures_certified;
-  /* On unary declared traversal policies, require the root operand
-   * itself to be an independent source-literal argv field, including for
-   * a proved zero-target window. This does not certify target provenance
-   * or replace the separate lexical test of the requested root. */
+  /* On unary declared traversal policies or workspace traversal budgets,
+   * require the root itself to be an independent source-literal argv
+   * field, including for a proved zero-target window. An unproved root
+   * supplies neither a complete upper bound nor a definite excess for
+   * that invocation. This does not certify targets or replace the root's
+   * separate lexical scope check. */
   bool traversal_root_requires_source_literal;
   /* Unary helper pathname, file-binding or executable requirements and
    * helper pathname tails in background roles or total attempt budgets: a
