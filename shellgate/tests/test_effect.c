@@ -36602,6 +36602,20 @@ static void test_opaque_config_short_clusters(void) {
   model.setting_opaque_value_options =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("2:-C,8:--config,");
   model.setting_opaque_long_attached_optional = false;
+  model.setting_opaque_long_equals_only = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "transport --config=vault --strict", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport --config --strict", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "transport --config vault --strict", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "transport -C vault --strict", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport -- --config", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  model.setting_opaque_long_attached_optional = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  model.setting_opaque_long_attached_optional = false;
+  model.setting_opaque_long_equals_only = false;
   model.setting_stop_marker =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("--payload");
   model.window_stop_at_double_dash = true;
@@ -36897,6 +36911,17 @@ static void test_helper_setting_environment_fallback(void) {
   check(gate, "REGISTRY=internal launcher_fixture --config -- inspect_fixture",
         SG_EFFECT_NO_MATCH, 0, 0);
   config.setting_opaque_long_attached_optional = false;
+  config.setting_opaque_long_equals_only = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "REGISTRY=external launcher_fixture -- inspect_fixture "
+        "--config=file --registry=internal",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "REGISTRY=internal launcher_fixture -- inspect_fixture "
+        "--config file --registry=internal",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60293);
+  config.setting_opaque_long_equals_only = false;
   config.setting_opaque_reset_markers =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("11:--no-config,");
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);

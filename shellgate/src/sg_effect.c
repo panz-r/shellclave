@@ -1519,6 +1519,7 @@ static SHELL_NONNULL(1) sg_effect_operand_model_t
       .setting_opaque_value_options = model->setting_opaque_value_options,
       .setting_opaque_long_attached_optional =
           model->setting_opaque_long_attached_optional,
+      .setting_opaque_long_equals_only = model->setting_opaque_long_equals_only,
       .setting_opaque_short_attached_optional =
           model->setting_opaque_short_attached_optional,
       .setting_explicit_over_opaque = model->setting_explicit_over_opaque,
@@ -1856,7 +1857,11 @@ static SHELL_NONNULL(1) bool valid_setting_opaque_value_options(
                       valid_short_setting_option(option)))
       return false;
   }
-  return (!model->setting_opaque_long_attached_optional || long_option) &&
+  return !(model->setting_opaque_long_attached_optional &&
+           model->setting_opaque_long_equals_only) &&
+         (!(model->setting_opaque_long_attached_optional ||
+            model->setting_opaque_long_equals_only) ||
+          long_option) &&
          (!model->setting_opaque_short_attached_optional || short_option);
 }
 
@@ -2076,6 +2081,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
   if ((model->setting_opaque_value_options.data ||
        model->setting_opaque_value_options.length ||
        model->setting_opaque_long_attached_optional ||
+       model->setting_opaque_long_equals_only ||
        model->setting_opaque_short_attached_optional) &&
       !helper_last_setting_kind(c->kind) &&
       (!setting_supports_state_sources(c->kind) ||
@@ -4539,6 +4545,8 @@ static SHELL_NONNULL(1, 2) bool equal_operand_model(
           a->setting_equals_only == b->setting_equals_only &&
           a->setting_opaque_long_attached_optional ==
               b->setting_opaque_long_attached_optional &&
+          a->setting_opaque_long_equals_only ==
+              b->setting_opaque_long_equals_only &&
           a->setting_opaque_short_attached_optional ==
               b->setting_opaque_short_attached_optional &&
           a->setting_explicit_over_opaque == b->setting_explicit_over_opaque &&
@@ -9821,27 +9829,30 @@ typedef enum {
   OPAQUE_OPTION_NONE,
   OPAQUE_OPTION_EXPECT_VALUE,
   OPAQUE_OPTION_WITH_VALUE,
-  OPAQUE_OPTION_EMPTY_VALUE,
+  OPAQUE_OPTION_MALFORMED,
 } opaque_option_t;
 
 static SHELL_NONNULL(1, 2) opaque_option_t
     opaque_setting_option(const window_option_view_t *options,
                           const shell_netstring_view_t *field,
-                          bool long_attached_optional,
+                          bool long_attached_optional, bool long_equals_only,
                           bool short_attached_optional) {
   for (size_t j = 0; j < options->count; ++j) {
     sg_effect_operand_bytes_t name = options->options[j];
     if (field->payload_length < name.length ||
         memcmp(field->payload, name.data, name.length))
       continue;
-    if (field->payload_length == name.length)
-      return (long_window_marker(name) ? long_attached_optional
-                                       : short_attached_optional)
+    if (field->payload_length == name.length) {
+      bool is_long = long_window_marker(name);
+      if (is_long && long_equals_only)
+        return OPAQUE_OPTION_MALFORMED;
+      return (is_long ? long_attached_optional : short_attached_optional)
                  ? OPAQUE_OPTION_WITH_VALUE
                  : OPAQUE_OPTION_EXPECT_VALUE;
+    }
     if (field->payload[name.length] == '=')
       return field->payload_length == name.length + 1u
-                 ? OPAQUE_OPTION_EMPTY_VALUE
+                 ? OPAQUE_OPTION_MALFORMED
                  : OPAQUE_OPTION_WITH_VALUE;
   }
   return OPAQUE_OPTION_NONE;
@@ -10137,8 +10148,9 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
         option = opaque_setting_option(
             &opaque_options, &field,
             clause->operand_model->setting_opaque_long_attached_optional,
+            clause->operand_model->setting_opaque_long_equals_only,
             clause->operand_model->setting_opaque_short_attached_optional);
-      if (option == OPAQUE_OPTION_EMPTY_VALUE)
+      if (option == OPAQUE_OPTION_MALFORMED)
         return SETTING_UNPROVED;
       if (option != OPAQUE_OPTION_NONE) {
         expect_opaque_value = option == OPAQUE_OPTION_EXPECT_VALUE;

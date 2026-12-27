@@ -1975,6 +1975,11 @@ typedef struct {
    * --name=VALUE selects an opaque named source. An explicitly empty value
    * stays unproved. Short cluster members retain their declared grammar. */
   bool setting_opaque_long_attached_optional;
+  /* Declared long opaque options require a nonempty attached value. A bare
+   * --name is unproved even if another option follows; it cannot select a
+   * default or consume that next field. Mutually exclusive with the optional
+   * attached mode. Short cluster grammar is unchanged. */
+  bool setting_opaque_long_equals_only;
   /* In an admitted short cluster a declared opaque option may take its
    * optional source only from the remaining bytes. At the end of the
    * cluster it selects an opaque default, not the next argv field. */
