@@ -34898,6 +34898,43 @@ static void test_helper_requests_under_declared_directory(void) {
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate, "launch_fixture --root /jobs -- edit_fixture -- data footer",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  CHECK(sg_gate_set_cwd(gate, "/project") == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  rule.first.kind = SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IS_ENV_PATH;
+  rule.first.path = NULL;
+  rule.first.path_length = 0;
+  rule.first.environment_name = "TOOLS";
+  rule.first.environment_name_length = sizeof "TOOLS" - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "TOOLS=/jobs/edit_fixture launch_fixture --root /jobs "
+                    "-- ./edit_fixture -- data footer",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "TOOLS=/away/edit_fixture launch_fixture --root /jobs "
+                    "-- ./edit_fixture -- data footer",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "TOOLS=/jobs/edit_fixture launch_fixture --root /jobs "
+                    "-- edit_fixture -- data footer",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+
+  rule.first.kind = SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_ENV_PATH_LIST;
+  rule.first.peer_policy = helper;
+  rule.first.helper_path_argument = 1;
+  rule.first.path_footer_fields = 1;
+  rule.first.relative_environment_root = true;
+  model.helper_data_marker = (sg_effect_operand_bytes_t)OPERAND_TEXT("--");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "TOOLS=jobs launch_fixture --root /project/jobs "
+                    "-- edit_fixture -- ./data footer",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "TOOLS=jobs launch_fixture --root /jobs "
+                    "-- edit_fixture -- ./data footer",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(owner);
   st_policy_free(helper);

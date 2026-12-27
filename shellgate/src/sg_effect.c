@@ -2765,7 +2765,8 @@ static bool valid_clause(const sg_effect_clause_t *c) {
       ((!helper_file_tail_kind(c->kind) &&
         c->kind != SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE &&
         c->kind != SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE &&
-        c->kind != SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IS) ||
+        c->kind != SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IS &&
+        !helper_workspace_selector_kind(c->kind)) ||
        c->helper_directory_argument >= SHELL_DEP_MAX_TOKENS ||
        !c->operand_model ||
        c->operand_model->helper_file_relative_to_invocation ||
@@ -10374,7 +10375,7 @@ typedef struct {
   shell_netstring_view_t field;
   shell_netstring_iter_t remainder;
   size_t remaining;
-  sg_effect_operand_bytes_t prefix, declared_root;
+  sg_effect_operand_bytes_t prefix, declared_root, directory;
   bool absolute_only;
 } path_tail_t;
 
@@ -11403,6 +11404,27 @@ static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t helper_file_tree_lane(
       roots, root_count, cwd, common_roots);
 }
 
+/* Read the directory only before the independently admitted helper
+ * head. The identical wrapper environment and fixed-tree consumers use
+ * this projection, not a second scan of raw shell words. */
+static SHELL_NONNULL(1, 2, 3) sg_effect_operand_bytes_t
+    helper_declared_directory_operand(const sg_effect_clause_t *clause,
+                                      const unsigned char *argv,
+                                      const shell_netstring_view_t *head,
+                                      size_t head_index) {
+  size_t position = clause->helper_directory_argument;
+  shell_netstring_view_t field;
+  if (!position || position >= head_index ||
+      !framed_operand_view((const char *)argv, (size_t)(head->record - argv),
+                           position, &field, NULL) ||
+      field.payload_length > SG_EFFECT_MAX_PATH ||
+      !valid_path_components((const char *)field.payload, field.payload_length,
+                             true))
+    return (sg_effect_operand_bytes_t){0};
+  return (sg_effect_operand_bytes_t){(const char *)field.payload,
+                                     field.payload_length};
+}
+
 /* A helper command policy must admit the exact logical suffix before any
  * selected operand bears its declared role. The default admits only canonical
  * absolute filenames because helper CWD is not inferred from wrapper argv. */
@@ -11518,19 +11540,10 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t
     return origin_tail_proof(node, selected.source_token, clause, subjects,
                              error, prove_nonliteral, selected.source_field);
   }
-  sg_effect_operand_bytes_t directory = {0};
-  if (clause->helper_directory_argument) {
-    shell_netstring_view_t field;
-    if (clause->helper_directory_argument >= head_index ||
-        !framed_operand_view((const char *)argv, (size_t)(head->record - argv),
-                             clause->helper_directory_argument, &field, NULL) ||
-        field.payload_length > SG_EFFECT_MAX_PATH ||
-        !valid_path_components((const char *)field.payload,
-                               field.payload_length, true))
-      return FACT_UNKNOWN;
-    directory = (sg_effect_operand_bytes_t){(const char *)field.payload,
-                                            field.payload_length};
-  }
+  sg_effect_operand_bytes_t directory =
+      helper_declared_directory_operand(clause, argv, head, head_index);
+  if (clause->helper_directory_argument && !directory.data)
+    return FACT_UNKNOWN;
   if (helper_executable_kind(clause->kind)) {
     const char *path = (const char *)head->payload;
     size_t length = head->payload_length;
@@ -14011,6 +14024,39 @@ static bool workspace_tail_root_list(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_FILE_TAIL_OUTSIDE_ENV_PATH_LIST;
 }
 
+/* Join a child-relative request to the authored directory, but leave
+ * the wrapper's recorded directory untouched for environment roots. */
+static SHELL_NONNULL(1, 2, 4) fact_truth_t
+    workspace_tail_key(const shell_dep_graph_t *graph,
+                       const shell_dep_doc_t *doc,
+                       sg_effect_operand_bytes_t directory,
+                       effect_file_key_t *key, bool executable,
+                       bool relative_executable) {
+  char combined[2u * SG_EFFECT_MAX_PATH + 2u];
+  const shell_dep_doc_t *request = doc;
+  shell_dep_doc_t anchored;
+  if (executable && doc->value[0] != '/' &&
+      (!(directory.data || relative_executable) ||
+       !memchr(doc->value, '/', doc->value_len)))
+    return FACT_UNKNOWN;
+  if (directory.data && doc->value[0] != '/') {
+    size_t width = helper_directory_request(doc->value, doc->value_len,
+                                            directory, combined);
+    if (!width)
+      return FACT_UNKNOWN;
+    anchored =
+        operand_file_document_at(combined, (uint32_t)width, 0, false, false);
+    request = &anchored;
+  }
+  if (executable)
+    return executable_request_path(graph, request->value, request->value_len,
+                                   request->cwd_offset, request->cwd_absolute,
+                                   key->bytes, &key->length);
+  key->length = FILE_KEY_UNREAD;
+  resolve_file_key(graph, request, key);
+  return key->length == FILE_KEY_UNKNOWN ? FACT_UNKNOWN : FACT_YES;
+}
+
 static SHELL_NONNULL(1, 2, 3, 4, 7, 8, 9) fact_truth_t
     scan_workspace_tail(const shell_dep_graph_t *graph,
                         const shell_dep_cmd_t *cmd, path_tail_t *tail,
@@ -14035,22 +14081,15 @@ static SHELL_NONNULL(1, 2, 3, 4, 7, 8, 9) fact_truth_t
       doc.cwd_known = doc.cwd_absolute = true;
     }
     effect_file_key_t key;
-    fact_truth_t identity = FACT_YES;
-    if (executable && field == FACT_YES) {
-      key.length = FILE_KEY_UNKNOWN;
-      key.has_parent_component = false;
-      if (doc.value[0] == '/' ||
-          (clause->operand_model->helper_file_relative_to_invocation &&
-           memchr(doc.value, '/', doc.value_len)))
-        identity = executable_request_path(graph, doc.value, doc.value_len,
-                                           doc.cwd_offset, doc.cwd_absolute,
-                                           key.bytes, &key.length);
-      else
-        identity = FACT_UNKNOWN;
-    } else {
-      key.length = FILE_KEY_UNREAD;
-      resolve_file_key(graph, field == FACT_YES ? &doc : NULL, &key);
-    }
+    key.length = FILE_KEY_UNKNOWN;
+    key.has_parent_component = false;
+    fact_truth_t identity =
+        field == FACT_YES
+            ? workspace_tail_key(
+                  graph, &doc, tail->directory, &key, executable,
+                  executable &&
+                      clause->operand_model->helper_file_relative_to_invocation)
+            : FACT_UNKNOWN;
     document_key_view_t file = {key.bytes, key.length,
                                 key.has_parent_component};
     for (uint8_t j = 0; j < count; ++j) {
@@ -14120,7 +14159,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 8, 9) fact_truth_t
   bool relative = clause->relative_environment_root;
   bool lists = workspace_tail_root_list(clause->kind);
   fact_truth_t first = FACT_UNKNOWN;
-  for (unsigned lane = 0; lane < 1u + !!cmd->cwd_alternate; lane++) {
+  bool alternate = cmd->cwd_alternate && (relative || !tail->directory.data);
+  for (unsigned lane = 0; lane < 1u + alternate; lane++) {
     uint32_t offset = cmd->cwd_alternate
                           ? lane ? cmd->cwd_alternate - 1u : cmd->cwd_offset
                           : UINT32_MAX;
@@ -14135,7 +14175,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 8, 9) fact_truth_t
     fact_truth_t proof =
         scan_workspace_tail(graph, cmd, &cursor, declared, count, absent,
                             visits, error, clause, offset);
-    if (proof == FACT_UNKNOWN || !cmd->cwd_alternate)
+    if (proof == FACT_UNKNOWN || !alternate)
       return proof;
     if (lane)
       return first == proof ? proof : FACT_UNKNOWN;
@@ -18506,10 +18546,15 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
         match_effect_argv(selector->peer_policy, head.record, length, error);
     if (peer != FACT_YES)
       return helper_paths && peer == FACT_NO ? FACT_NO : FACT_UNKNOWN;
+    sg_effect_operand_bytes_t directory =
+        helper_declared_directory_operand(selector, argv, &head, index);
+    if (selector->helper_directory_argument && !directory.data)
+      return FACT_UNKNOWN;
     if (helper_workspace_executable_kind(selector->kind)) {
       /* Only argv[0] is the request. The rest of the admitted suffix
        * constrains the helper grammar but supplies no competing path. */
       path_tail_init(tail, &head, head.record_length);
+      tail->directory = directory;
       return FACT_YES;
     }
     sg_effect_operand_bytes_t root = {0};
@@ -18540,7 +18585,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
     tail->prefix = paired && model->helper_second_path_prefix.length
                        ? model->helper_second_path_prefix
                        : model->helper_path_prefix;
-    tail->absolute_only = !model->helper_file_relative_to_invocation;
+    tail->directory = directory;
+    tail->absolute_only =
+        !directory.data && !model->helper_file_relative_to_invocation;
     return FACT_YES;
   }
   size_t index = operand_slot_for_width(model, cursor.fields);
