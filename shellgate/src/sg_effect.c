@@ -3709,12 +3709,14 @@ static SHELL_NONNULL(1) bool relative_nonroute_helper_key(
 
 /* An admitted helper contributes only its declared paths; the modeled
  * invocation or raw completion still belongs to the wrapper. */
-static SHELL_NONNULL(1) bool helper_path_total_rule(const sg_effect_rule_t *r) {
+static SHELL_NONNULL(1) bool scoped_path_total_rule(const sg_effect_rule_t *r) {
   return (r->action == SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS ||
           r->action == SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED) &&
          (helper_attempt_path_kind(r->first.kind) ||
+          workspace_path_set_role(&r->first) ||
           (pathname_budget_kind(r->first.kind) &&
-           helper_attempt_path_kind(r->second.kind)));
+           (helper_attempt_path_kind(r->second.kind) ||
+            workspace_path_set_role(&r->second))));
 }
 
 /* One admitted wrapper binding can contribute at most one pathname use.
@@ -3817,11 +3819,13 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       (helper_attempt_path_kind(r->second.kind) ||
        (helper_workspace_tail_kind(r->second.kind) &&
         workspace_path_set_role(&r->second)));
-  bool directory_budget = helper_path_total_rule(r);
+  bool directory_budget = scoped_path_total_rule(r);
   directory_writer |=
-      directory_budget && helper_attempt_path_kind(r->first.kind);
+      directory_budget && (helper_attempt_path_kind(r->first.kind) ||
+                           workspace_path_set_role(&r->first));
   directory_reader |=
-      directory_budget && helper_attempt_path_kind(r->second.kind);
+      directory_budget && (helper_attempt_path_kind(r->second.kind) ||
+                           workspace_path_set_role(&r->second));
   bool helper_directory_scope =
       r->second.kind == SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE &&
       (helper_environment_scope_rule(r) || helper_launch_limit_scope_rule(r) ||
@@ -3883,6 +3887,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
                          original_open_verification_scope(r) ||
                          batch_invocation_verification(r) ||
                          (direct_budget && combined_open_budget(r))));
+  empty_second |= directory_budget && workspace_path_set_role(&r->second);
   bool empty_invalidator =
       helper_invalidator_tail ||
       (r->invalidator && r->invalidator->kind == SG_EFFECT_COMMAND_FILE_TAIL &&
@@ -3903,7 +3908,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
                                 r->second.scope_path_at_command_cwd;
   bool bg_declared =
       r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS;
-  if (!helper_path_total_rule(r) &&
+  if (!scoped_path_total_rule(r) &&
       ((anchored_helper_writer && !bg_declared &&
         r->action != SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_READS &&
         (!unary_effect_rule(r) ||
@@ -3963,7 +3968,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
        r->second.kind != SG_EFFECT_PERMISSION_TARGET_TAIL &&
        !(nonpipe_file_route_kind(r->second.kind) && scoped_origin_rule(r)) &&
        !pipeline_open_stage_kind(r->second.kind) &&
-       !background_file_scope_kind(&r->second) && !helper_path_total_rule(r) &&
+       !background_file_scope_kind(&r->second) && !scoped_path_total_rule(r) &&
        !helper_directory_scope && !helper_cleanup_tail &&
        !helper_verifier_tail &&
        !((r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS ||
@@ -4099,7 +4104,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
          r->command_budget_phase != SG_EFFECT_COMMAND_BUDGET_RAW_FAILURE) ||
         !(total_command_budget_action(r->action) ||
           proved_command_key_budget_action(r->action) || declared_paths ||
-          helper_path_total_rule(r) || helper_binding_total_rule(r) ||
+          scoped_path_total_rule(r) || helper_binding_total_rule(r) ||
           proved_launch_binding || bounded_commands))
       return false;
   }
@@ -4107,7 +4112,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       ((r->action != SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS &&
         r->action != SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED) ||
        !(r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
-         helper_path_total_rule(r) ||
+         scoped_path_total_rule(r) ||
          (combined_open_budget(r) &&
           r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL))))
     return false;
@@ -4116,7 +4121,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       r->first.kind != SG_EFFECT_COMMAND_FILE_TAIL &&
       r->first.kind != SG_EFFECT_COMMAND_FILE_OPERAND &&
       r->first.kind != SG_EFFECT_AUX_FD_FILE_SLOT &&
-      !helper_path_total_rule(r) && !helper_binding_total_rule(r) &&
+      !scoped_path_total_rule(r) && !helper_binding_total_rule(r) &&
       !route_binding_kind(r->first.kind))
     return false;
   if (r->invalidator_requires_success &&
@@ -4197,7 +4202,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return false;
   if (!valid_clause(&r->first) || destination_kind(r->second.kind) ||
       (file_requirement_kind(r->second.kind) && !origin_binding_scope_rule(r) &&
-       !helper_path_total_rule(r)) ||
+       !scoped_path_total_rule(r)) ||
       output_open_kind(r->second.kind) ||
       r->second.kind == SG_EFFECT_INPUT_OPEN ||
       pathname_budget_kind(r->second.kind) ||
@@ -4225,12 +4230,13 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     return true;
   if (r->second.kind == SG_EFFECT_AUX_FD_FILE_SLOT)
     return false;
-  if (helper_path_total_rule(r))
+  if (scoped_path_total_rule(r))
     return !r->invalidator &&
            (!r->distinct_invocation_paths ||
             (r->first.kind != SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE &&
              r->second.kind != SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE)) &&
-           (helper_attempt_path_kind(r->first.kind)
+           ((helper_attempt_path_kind(r->first.kind) ||
+             workspace_path_set_role(&r->first))
                 ? unary_effect_rule(r)
                 : r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second));
   /* A relative union counts scoped occurrences, allowing aliases within
@@ -5155,7 +5161,7 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   if (batch_invocation_verification(rule))
     return SG_FLOW_OPEN_KEY_PRIOR;
   bool input_open = rule->first.kind == SG_EFFECT_INPUT_OPEN;
-  if (helper_path_total_rule(rule) || helper_binding_total_rule(rule) ||
+  if (scoped_path_total_rule(rule) || helper_binding_total_rule(rule) ||
       total_command_budget_action(rule->action) ||
       proved_path_budget_action(rule->action) ||
       proved_command_key_budget_action(rule->action) ||
@@ -5791,12 +5797,14 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     bool exact_env = layered || exact_env_kind(step->rule.first.kind) ||
                      ((background_output_action(step->rule.action) ||
                        open_scoped_verify_tail(&step->rule) ||
-                       batch_invocation_verification(&step->rule)) &&
+                       batch_invocation_verification(&step->rule) ||
+                       scoped_path_total_rule(&step->rule)) &&
                       workspace_path_set_kind(step->rule.second.kind)) ||
                      open_workspace_invalidator(&step->rule);
     if ((background_output_action(step->rule.action) ||
          open_scoped_verify_tail(&step->rule) ||
-         batch_invocation_verification(&step->rule)) &&
+         batch_invocation_verification(&step->rule) ||
+         scoped_path_total_rule(&step->rule)) &&
         workspace_path_set_kind(step->rule.second.kind) &&
         step->rule.second.workspace_root_precedence) {
       sg_effect_operand_bytes_t names[ENV_PREFIX_WIDTH];
@@ -21298,7 +21306,9 @@ static SHELL_NONNULL(1, 2, 6, 7, 11) sg_error_t
                             const sg_effect_clause_t *helper, path_tail_t tail,
                             route_keys_t *keys, uint32_t *visits,
                             unsigned field_limit, bool proof_only,
-                            bool distinct, distinct_lane_tally_t *summary) {
+                            bool distinct, distinct_lane_tally_t *summary,
+                            const sg_effect_clause_t *workspace_selector,
+                            const workspace_owner_roots_t *workspace) {
   sg_effect_operand_bytes_t roots[EFFECT_PATH_ROOT_LIMIT];
   size_t root_count = 0;
   bool paired = helper && helper_root_target_kind(helper->kind);
@@ -21315,18 +21325,15 @@ static SHELL_NONNULL(1, 2, 6, 7, 11) sg_error_t
       cmd->cwd_alternate &&
       (!tail.directory.data || tail.directory.data[0] != '/' ||
        (helper && helper->scope_path_at_command_cwd) ||
+       (workspace && workspace_selector->relative_environment_root) ||
        (scope && scope->kind == SG_EFFECT_PATHNAME_OPEN_BUDGET_IN_CWD_TREE));
   unsigned lanes = 1u + wrapper_lanes;
   for (unsigned lane = 0; lane < lanes; ++lane) {
-    path_tail_t remaining = tail;
-    if (distinct)
-      route_keys_init(keys);
     sg_effect_operand_bytes_t anchor = {0};
     if (helper && !paired && helper->scope_path_at_command_cwd)
       anchor = helper_scope_anchor(
           graph, lane ? cmd->cwd_alternate - 1u : cmd->cwd_offset,
           cmd->cwd_alternate || (cmd->cwd_known && cmd->cwd_absolute));
-    distinct_lane_tally_t tally = {.complete = true};
     effect_file_key_t root_key;
     sg_effect_operand_bytes_t declared = {0};
     fact_truth_t root_grade = FACT_YES;
@@ -21337,62 +21344,79 @@ static SHELL_NONNULL(1, 2, 6, 7, 11) sg_error_t
           graph, helper, cmd, tail.declared_root, lane, &root_key, &declared,
           tail.directory);
     }
-    shell_dep_doc_t doc;
-    fact_truth_t field;
-    while (root_grade != FACT_NO &&
-           (field = path_tail_next(&remaining, cmd, &doc)) != FACT_NO) {
-      if (tally.examined == field_limit) {
-        tally.complete = false;
-        break;
-      }
-      if (++*visits > SG_EFFECT_MAX_VISITS)
-        return SG_ERR_TRUNC;
-      ++tally.examined;
-      fact_truth_t member = FACT_UNKNOWN;
-      effect_file_key_t key;
-      document_key_view_t view = {.length = FILE_KEY_UNKNOWN};
-      if (field == FACT_YES) {
-        if (cmd->cwd_alternate) {
-          doc.cwd_known = doc.cwd_absolute = true;
-          doc.cwd_offset = lane ? cmd->cwd_alternate - 1u : cmd->cwd_offset;
+    /* Counts from different possible root values are alternatives, not
+     * independent pathname attempts. Each world owns its own alias arena. */
+    unsigned worlds = workspace ? (unsigned)workspace->count +
+                                      (workspace->opaque || !workspace->count)
+                                : 1u;
+    for (unsigned world = 0; world < worlds; ++world) {
+      path_tail_t remaining = tail;
+      if (distinct)
+        route_keys_init(keys);
+      distinct_lane_tally_t tally = {.complete = true};
+      shell_dep_doc_t doc;
+      fact_truth_t field;
+      while (root_grade != FACT_NO &&
+             (field = path_tail_next(&remaining, cmd, &doc)) != FACT_NO) {
+        if (tally.examined == field_limit) {
+          tally.complete = false;
+          break;
         }
-        helper_path_document_key(graph, &doc, tail.directory, &key);
-        view = (document_key_view_t){key.bytes, key.length,
-                                     key.has_parent_component};
-        member = !scope ? FACT_YES
-                 : scope->kind == SG_EFFECT_PATHNAME_OPEN_BUDGET_IN_CWD_TREE
-                     ? test_setup_relative_scope(graph, &doc, view, scope)
-                 : scope->path ? test_file_identity(view.path, view.length,
-                                                    view.parent, scope)
-                               : FACT_YES;
-        if (helper && member != FACT_NO) {
-          fact_truth_t admitted = FACT_UNKNOWN;
-          if (root_grade == FACT_YES && view.length != FILE_KEY_UNKNOWN &&
-              !view.parent)
-            admitted =
-                paired
-                    ? helper_declared_target_grade(
-                          root_grade, declared,
-                          (sg_effect_operand_bytes_t){view.path, view.length},
-                          helper->maximum_path_tail_depth)
-                    : helper_scoped_path_grade(helper, view, roots, root_count,
-                                               anchor, NULL);
+        if (++*visits > SG_EFFECT_MAX_VISITS)
+          return SG_ERR_TRUNC;
+        ++tally.examined;
+        fact_truth_t member = FACT_UNKNOWN;
+        effect_file_key_t key;
+        document_key_view_t view = {.length = FILE_KEY_UNKNOWN};
+        if (field == FACT_YES) {
+          if (cmd->cwd_alternate) {
+            doc.cwd_known = doc.cwd_absolute = true;
+            doc.cwd_offset = lane ? cmd->cwd_alternate - 1u : cmd->cwd_offset;
+          }
+          helper_path_document_key(graph, &doc, tail.directory, &key);
+          view = (document_key_view_t){key.bytes, key.length,
+                                       key.has_parent_component};
+          member = !scope ? FACT_YES
+                   : scope->kind == SG_EFFECT_PATHNAME_OPEN_BUDGET_IN_CWD_TREE
+                       ? test_setup_relative_scope(graph, &doc, view, scope)
+                   : scope->path ? test_file_identity(view.path, view.length,
+                                                      view.parent, scope)
+                                 : FACT_YES;
+          if (helper && member != FACT_NO) {
+            fact_truth_t admitted = FACT_UNKNOWN;
+            if (root_grade == FACT_YES && view.length != FILE_KEY_UNKNOWN &&
+                !view.parent)
+              admitted =
+                  paired
+                      ? helper_declared_target_grade(
+                            root_grade, declared,
+                            (sg_effect_operand_bytes_t){view.path, view.length},
+                            helper->maximum_path_tail_depth)
+                      : helper_scoped_path_grade(helper, view, roots,
+                                                 root_count, anchor, NULL);
+            if (admitted < member)
+              member = admitted;
+          }
+        }
+        if (workspace && member != FACT_NO) {
+          fact_truth_t admitted = workspace_path_world_member(
+              workspace, workspace_selector, lane, world, view);
           if (admitted < member)
             member = admitted;
         }
+        if ((member == FACT_YES || (!proof_only && member != FACT_NO)) &&
+            (!distinct || distinct_invocation_key(keys, view, proof_only)))
+          ++tally.count;
       }
-      if ((member == FACT_YES || (!proof_only && member != FACT_NO)) &&
-          (!distinct || distinct_invocation_key(keys, view, proof_only)))
-        ++tally.count;
+      if (proof_only ? tally.count < combined.count
+                     : tally.count > combined.count)
+        combined.count = tally.count;
+      /* The field frontier counts positions, not visits to each lane.
+       * A rejected root can skip the whole tail in either lane. */
+      if (tally.examined > combined.examined)
+        combined.examined = tally.examined;
+      combined.complete &= tally.complete;
     }
-    if (proof_only ? tally.count < combined.count
-                   : tally.count > combined.count)
-      combined.count = tally.count;
-    /* The field frontier counts positions, not visits to each lane.
-     * A rejected root can skip the whole tail in either lane. */
-    if (tally.examined > combined.examined)
-      combined.examined = tally.examined;
-    combined.complete &= tally.complete;
   }
   *summary = combined;
   return SG_OK;
@@ -21580,8 +21604,8 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
         return error;
     }
     bool helper_paths = helper_attempt_path_kind(operand->kind);
-    bool multiple =
-        operand->kind == SG_EFFECT_COMMAND_FILE_TAIL || helper_paths;
+    bool multiple = operand->kind == SG_EFFECT_COMMAND_FILE_TAIL ||
+                    helper_paths || workspace;
     bool binding = route_binding_kind(operand->kind);
     bool project_helper_binding =
         (mode == OPEN_STREAM_VERIFY_BINDINGS || (proof_only && !aggregate)) &&
@@ -21799,18 +21823,29 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
         stream->unproved = OPEN_STREAM_INVOKE | owner;
         return SG_OK; /* An unresolved suffix can contain several attempts. */
       }
-      if (helper_paths && !flow) {
+      if ((helper_paths || workspace) && !flow) {
         stream->unproved = OPEN_STREAM_INVOKE | owner;
         return SG_OK;
       }
-      if (flow && (helper_paths || (distinct_invocation_paths &&
-                                    (node->cmd.cwd_alternate || cwd_union)))) {
+      if (flow && (helper_paths || workspace ||
+                   (distinct_invocation_paths &&
+                    (node->cmd.cwd_alternate || cwd_union)))) {
+        workspace_tail_winners_t winners;
+        workspace_owner_roots_t scope_view;
+        if (workspace && tail.remaining) {
+          error = prepare_workspace_owner_roots(
+              &workspace->context, node, operand, workspace->index, &winners,
+              &scope_view, workspace->visits);
+          if (error != SG_OK)
+            return error;
+        }
         distinct_lane_tally_t tally;
         error = covered_path_tail_tally(
             graph, &node->cmd, clause == operand ? NULL : clause,
             helper_paths ? operand : NULL, tail, &stream->keys, field_visits,
-            field_limit - fields, proof_only, distinct_invocation_paths,
-            &tally);
+            field_limit - fields, proof_only, distinct_invocation_paths, &tally,
+            workspace ? operand : NULL,
+            workspace && tail.remaining ? &scope_view : NULL);
         if (error != SG_OK)
           return error;
         if (!proof_only && !tally.complete) {
@@ -22205,7 +22240,8 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
                      flow_schedule_cache_t *schedule, uint32_t *visits,
                      sg_effect_result_t *best, int *rank,
                      command_subject_index_t *subjects,
-                     const shell_flow_point_set_t *completion_live) {
+                     const shell_flow_point_set_t *completion_live,
+                     env_prefix_index_t *environment) {
   bool proof_only =
       step->rule.action == SG_EFFECT_DENY_IF_TOTAL_COMMAND_ATTEMPTS_EXCEED ||
       proved_path_budget_action(step->rule.action) ||
@@ -22248,6 +22284,8 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
     return SG_ERR_TRUNC;
   *visits += charge;
   const sg_effect_clause_t *clause = &step->rule.first;
+  workspace_path_scan_t workspace = {
+      {graph, flow, commands, reached, schedule}, environment, visits};
   sg_error_t error = prepare_open_route_index(
       graph, flow, commands, clause, opens, subjects, memo, operand,
       proof_only
@@ -22255,7 +22293,8 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
           : (total ? OPEN_STREAM_TOTAL : OPEN_STREAM_PER_KEY),
       step->rule.distinct_invocation_paths, step->rule.command_budget_phase,
       completion_live, completion_live ? step->rule.budget_exits : 0u,
-      total ? visits : NULL, NULL);
+      total ? visits : NULL,
+      operand && workspace_path_set_kind(operand->kind) ? &workspace : NULL);
   if (error != SG_OK)
     return error;
   uint16_t edge = memo->stream.unproved;
@@ -26492,10 +26531,10 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10) sg_error_t
         continue;
     }
     if (queries & SG_FLOW_OPEN_BUDGET) {
-      error = eval_open_budget(step, graph, modeled ? &flow : NULL,
-                               modeled ? &commands : NULL, &reached,
-                               &setup_opens, &open_attempts, &schedule, &visits,
-                               &best, &rank, &subjects, completion_live);
+      error = eval_open_budget(
+          step, graph, modeled ? &flow : NULL, modeled ? &commands : NULL,
+          &reached, &setup_opens, &open_attempts, &schedule, &visits, &best,
+          &rank, &subjects, completion_live, &env_prefix);
       if (error != SG_OK)
         return error;
       continue;

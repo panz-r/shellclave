@@ -29596,6 +29596,57 @@ static void test_background_declared_helper_paths(void) {
   st_policy_free(wrapper);
 }
 
+static void test_total_attempts_in_workspace_alternatives(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("count_fixture * *");
+  add_command_pattern(owner, "count_fixture * * * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {.shape_policy = owner,
+                                           .command =
+                                               OPERAND_TEXT("count_fixture"),
+                                           .argument = 1u};
+  sg_effect_rule_t rule = {
+      .id = 62841,
+      .action = SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS,
+      .outcome = SG_VERDICT_DENY,
+      .max_attempts = 1,
+      .first = {.kind = SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_TREE,
+                .owner_policy = owner,
+                .operand_model = &model,
+                .environment_name = "COUNT_SCOPE",
+                .environment_name_length = sizeof "COUNT_SCOPE" - 1u}};
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  const char one_per_world[] =
+      "if probe; then export COUNT_SCOPE=/project/a || exit 1; "
+      "else export COUNT_SCOPE=/project/b || exit 1; fi; count_fixture a/x b/y";
+  const char two_per_world[] =
+      "if probe; then export COUNT_SCOPE=/project/a || exit 1; "
+      "else export COUNT_SCOPE=/project/b || exit 1; fi; "
+      "count_fixture a/x a/z b/y b/w";
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, one_per_world, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, two_per_world, &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "COUNT_SCOPE=$unknown count_fixture a/x b/y", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, one_per_world, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, two_per_world, &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "COUNT_SCOPE=$unknown count_fixture a/x b/y", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  rule.distinct_invocation_paths = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "COUNT_SCOPE=/project/a count_fixture a/x ./a/x",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+}
+
 static void test_attempt_budget_at_declared_helper_directory(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -49944,6 +49995,7 @@ int main(void) {
   test_background_declared_reader_and_writer_roles();
   test_background_declared_helper_paths();
   test_helper_budget_retains_incomplete_alternate_lane();
+  test_total_attempts_in_workspace_alternatives();
   test_attempt_budget_at_declared_helper_directory();
   test_background_helper_path_batches();
   test_background_helpers_use_their_own_declared_directories();
