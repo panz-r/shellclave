@@ -34047,6 +34047,7 @@ static void test_declared_background_completion_boundary(void) {
                  .owner_policy = reader,
                  .operand_model = &input},
   };
+  const sg_effect_rule_t waited_base = rule;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   const char guarded[] =
       "emit_fixture a & if finish_jobs_fixture; then read_fixture a & fi";
@@ -34734,7 +34735,34 @@ static void test_declared_background_completion_boundary(void) {
       &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, dynamic_cut.id);
   rule.background_use_parent_routes = false;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  st_policy_t *wait_policy = command_policy("wait *");
+  add_command_pattern(wait_policy, "wait * *");
+  add_command_pattern(wait_policy, "wait");
+  add_command_pattern(wait_policy, "finish_jobs_fixture");
+  CHECK(sg_gate_add_policy_borrowed(gate, wait_policy, SG_VERDICT_ALLOW) ==
+        SG_OK);
+  sg_effect_rule_t waited = waited_base;
+  waited.background_completion_policy = wait_policy;
+  waited.background_completion_requires_wait_all = true;
+  CHECK(sg_gate_set_effect_rules(gate, &waited, 1) == SG_OK);
+  check(gate, "emit_fixture a & if wait -f; then read_fixture a & fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "emit_fixture a & if wait -f --; then read_fixture a & fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "emit_fixture a & if wait -fn; then read_fixture a & fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, waited.id);
+  check(gate, "emit_fixture a & if wait -f 42; then read_fixture a & fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, waited.id);
+  check(gate, "emit_fixture a & if (wait -f); then read_fixture a & fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, waited.id);
+  check(gate,
+        "emit_fixture a & if finish_jobs_fixture; then read_fixture a & fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, waited.id);
+  waited.background_completion_phases =
+      SG_EFFECT_BACKGROUND_COMPLETION_ANY_RETURN;
+  CHECK(sg_gate_set_effect_rules(gate, &waited, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
+  st_policy_free(wait_policy);
   st_policy_free(fd_joiner);
   st_policy_free(finish_file);
   st_policy_free(file_joiner);

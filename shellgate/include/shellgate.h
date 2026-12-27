@@ -3791,6 +3791,12 @@ typedef struct {
    * the declared invocation reports failure after joining; setup failures
    * and the result of compound negation are not raw command results. */
   uint8_t background_completion_phases;
+  /* In addition to the authored completion selector, require a certified
+   * same-shell Bash wait -f with no job operands and a raw success. This
+   * does not authorize a cut after a failed, partial or isolated wait,
+   * and the authored contract must still cover the selected accesses. */
+  bool background_completion_requires_wait_all;
+
   /* Optional nonzero logical argv position at the independently admitted
    * completion invocation. Cut only when that field is source literal,
    * for example a literal completion-mode switch. An equally spelled
