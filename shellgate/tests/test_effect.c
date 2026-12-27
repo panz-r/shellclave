@@ -43866,8 +43866,20 @@ static void test_glob_evidence_from_unquoted_parameter(void) {
   fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
   fields.fields = "11:./dir-a/end,";
   check_source_fields(gate, composed, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
-  static const char unsupported[] = "collect_fixture -- ${PATTERN}$other/end";
+  static const char multiple[] = "collect_fixture -- ${PATTERN}$other/end";
+  model.source_spelling =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("20:${PATTERN}$other/end,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   fields.spelling = "${PATTERN}$other/end";
+  check_source_fields(gate, multiple, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED;
+  check_source_fields(gate, multiple, buffer, bytes, SG_EFFECT_UNKNOWN,
+                      rule.id);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_UNMATCHED;
+  fields.fields = "14:./missing*/end,";
+  check_source_fields(gate, multiple, buffer, bytes, SG_EFFECT_MATCH, rule.id);
+  static const char unsupported[] = "collect_fixture -- ${PATTERN}$1/end";
+  fields.spelling = "${PATTERN}$1/end";
   CHECK(sg_gate_evaluate(gate, unsupported, sizeof unsupported - 1u, buffer,
                          bytes, &result) == SG_ERR_EXPAND);
   model.source_spelling =

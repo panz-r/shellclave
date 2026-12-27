@@ -148,33 +148,39 @@ static bool expand_pathname_inert_byte(unsigned char byte) {
   return shell_ascii_alnum(byte) || (byte && strchr("_./:-+@%", byte));
 }
 
-/* A single ordinary unquoted scalar amid inert literal prefix/suffix bytes
- * may inject a pattern into this argument. Use the existing fragment walk
- * to find its boundaries, so neither the name scanner nor resolved bytes
- * guess whether a character was quoted, escaped, or a nested expansion. */
-static SHELL_NONNULL(1) bool expand_pathname_named_fragment(const char *word,
-                                                            size_t length) {
-  shell_word_fragment_scan_t scan = {0};
-  shell_word_fragment_view_t fragment;
-  if (!shell_source_next_word_fragment(word, length, &scan, &fragment) ||
-      fragment.quote || fragment.kind != SHELL_WORD_FRAGMENT_PARAMETER)
+/* Literal intervals are deliberately narrower than the shell grammar:
+ * a different expansion mechanism needs its own admissible proof. */
+static SHELL_NONNULL(1) bool expand_pathname_inert_span(const char *text,
+                                                        size_t length) {
+  if (!shell_source_work_charge(length))
     return false;
-  const char *name;
-  size_t name_length;
-  if (!shell_word_bare_named_parameter(word + fragment.start,
-                                       fragment.after - fragment.start, &name,
-                                       &name_length))
-    return false;
-  size_t count = length - (fragment.after - fragment.start);
-  if (!shell_source_work_charge(count))
-    return false;
-  for (size_t i = 0; i < fragment.start; ++i)
-    if (!expand_pathname_inert_byte((unsigned char)word[i]))
-      return false;
-  for (size_t i = fragment.after; i < length; ++i)
-    if (!expand_pathname_inert_byte((unsigned char)word[i]))
+  for (size_t i = 0; i < length; ++i)
+    if (!expand_pathname_inert_byte((unsigned char)text[i]))
       return false;
   return true;
+}
+
+/* A composition of ordinary unquoted scalar occurrences can introduce
+ * patterns. The shared fragment walk owns all expansion boundaries. The
+ * resolver's evidence must still classify the entire single source word,
+ * not infer a class from one of its pieces or from the resolved spelling. */
+static SHELL_NONNULL(1) bool expand_pathname_named_fragments(const char *word,
+                                                             size_t length) {
+  shell_word_fragment_scan_t scan = {0};
+  shell_word_fragment_view_t fragment;
+  size_t end = 0;
+  while (shell_source_next_word_fragment(word, length, &scan, &fragment)) {
+    const char *name;
+    size_t name_length;
+    if (fragment.quote || fragment.kind != SHELL_WORD_FRAGMENT_PARAMETER ||
+        !expand_pathname_inert_span(word + end, fragment.start - end) ||
+        !shell_word_bare_named_parameter(word + fragment.start,
+                                         fragment.after - fragment.start, &name,
+                                         &name_length))
+      return false;
+    end = fragment.after;
+  }
+  return end && expand_pathname_inert_span(word + end, length - end);
 }
 
 /* Quoted fragments may be joined with inert literal bytes without
@@ -295,7 +301,7 @@ shell_expand_resolve(const shell_dep_expand_request_t *request, void *context) {
         (!shell_source_word_has_glob(request->word, request->word_length) &&
          !shell_source_word_has_parameter_value_glob(request->word,
                                                      request->word_length) &&
-         !expand_pathname_named_fragment(request->word, request->word_length)))
+         !expand_pathname_named_fragments(request->word, request->word_length)))
       goto rejected;
     switch (status) {
     case SHELL_EXPAND_RESOLVED_PATHNAME_ERASED:
