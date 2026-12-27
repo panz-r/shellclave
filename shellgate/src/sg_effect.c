@@ -6302,7 +6302,14 @@ static SHELL_NONNULL(1,
          a->pipe_producer_descriptor == b->pipe_producer_descriptor &&
          a->pipe_receiver_descriptor == b->pipe_receiver_descriptor &&
          (a->kind != SG_EFFECT_COMMAND_HELPER_KEY ||
-          a->helper_key_argument == b->helper_key_argument) &&
+          (a->helper_key_argument == b->helper_key_argument &&
+           equal_operand_bytes(
+               (sg_effect_operand_bytes_t){a->argument_marker,
+                                           a->argument_marker_length},
+               (sg_effect_operand_bytes_t){b->argument_marker,
+                                           b->argument_marker_length}))) &&
+         equal_operand_bytes(pipe_key_env_profile(a),
+                             pipe_key_env_profile(b)) &&
          equal_operand_bytes(
              (sg_effect_operand_bytes_t){a->path, a->path_length},
              (sg_effect_operand_bytes_t){b->path, b->path_length});

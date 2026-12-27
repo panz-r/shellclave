@@ -30717,6 +30717,22 @@ static void test_pipe_declared_stream_key_source(void) {
                       "launch_fixture -- render_fixture --layout=wide | "
                       "ingest_fixture --codec=compact",
                       buffer, size, SG_EFFECT_MATCH, rule.id);
+  add_command_pattern(wrapper, "launch_fixture --profile-route * *");
+  sg_effect_rule_t boundaries[] = {rule, rule};
+  boundaries[0].outcome = SG_VERDICT_DENY_ESCALATE;
+  boundaries[1].id++;
+  boundaries[1].action = SG_EFFECT_REQUIRE_PIPE_KEY_COMPATIBILITY;
+  boundaries[1].first.argument_marker = "--profile-route";
+  boundaries[1].first.argument_marker_length = sizeof("--profile-route") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, boundaries, 2) == SG_OK);
+  check_source_fields(gate,
+                      "launch_fixture --profile-route render_fixture "
+                      "--layout=wide | ingest_fixture --codec=compact",
+                      buffer, size, SG_EFFECT_MATCH, boundaries[1].id);
+  check_source_fields(gate,
+                      "launch_fixture --profile-route render_fixture "
+                      "--layout=compact | ingest_fixture --codec=compact",
+                      buffer, size, SG_EFFECT_NO_MATCH, 0);
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(wrapper);
