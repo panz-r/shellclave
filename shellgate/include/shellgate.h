@@ -2096,6 +2096,11 @@ typedef struct {
    * admitted clusters are evaluated in order. This does not inspect any file.
    */
   sg_effect_operand_bytes_t setting_named_profile_values;
+  /* Optional netstring pairs (value-taking alias, canonical selector).
+   * Share the canonical selector's profile declarations, including explicit
+   * empty or omitted values, without changing how either spelling consumes
+   * argv. Sources cannot name their own profiles or be alias targets. */
+  sg_effect_operand_bytes_t setting_named_profile_aliases;
   /* Use named profile declarations only when the option field and any
    * separate selector field are source literal, not expanded bytes.
    * Otherwise the selected configuration layer stays opaque. */

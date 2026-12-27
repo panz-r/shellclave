@@ -68,7 +68,7 @@ typedef struct {
   const sg_installed_profile_t *profiles;
   const sg_installed_setting_field_t *setting_fields;
   uint8_t setting_counts[SETTING_GROUP_COUNT];
-  uint32_t opaque_modes;
+  uint32_t opaque_modes, profile_aliases;
   uint8_t profile_count;
 } sg_installed_operand_model_t;
 
@@ -1614,6 +1614,7 @@ static SHELL_NONNULL(1) sg_effect_operand_model_t
       .setting_opaque_value_options = model->setting_opaque_value_options,
       .setting_opaque_value_grammars = model->setting_opaque_value_grammars,
       .setting_named_profile_values = model->setting_named_profile_values,
+      .setting_named_profile_aliases = model->setting_named_profile_aliases,
       .setting_named_profile_require_literal =
           model->setting_named_profile_require_literal,
       .setting_named_profiles_overlay = model->setting_named_profiles_overlay,
@@ -2115,6 +2116,46 @@ static SHELL_NONNULL(1, 2) uint8_t
   return slot ? (uint8_t)(slot + SETTING_PROFILE_FLAG) : 0;
 }
 
+enum { SETTING_ALIAS_BITS = 4, SETTING_ALIAS_MASK = 15 };
+_Static_assert(SETTING_ALIAS_BITS *EFFECT_SETTING_SET_LIMIT <= 32 &&
+                   EFFECT_SETTING_SET_LIMIT <= (unsigned)SETTING_ALIAS_MASK,
+               "profile aliases fit the compiled word");
+
+static uint8_t setting_alias_target(uint32_t aliases, unsigned slot) {
+  return (uint8_t)((aliases >> (SETTING_ALIAS_BITS * (slot - 1u))) &
+                   SETTING_ALIAS_MASK);
+}
+
+/* Resolve aliases against declared option spellings, independently of
+ * each spelling's value-taking grammar. Prohibit chains so lookup needs
+ * one packed remap and the installed profile table remains canonical. */
+static SHELL_NONNULL(1, 2) bool compile_profile_aliases(
+    const sg_effect_operand_model_t *model, uint32_t *aliases) {
+  *aliases = 0;
+  sg_effect_operand_bytes_t spec = model->setting_named_profile_aliases;
+  if (!spec.length)
+    return !spec.data;
+  if (!valid_operand_bytes(spec) || !model->setting_opaque_value_options.length)
+    return false;
+  sg_effect_operand_bytes_t names = model->setting_opaque_value_options;
+  shell_netstring_iter_t iter;
+  shell_netstring_iter_init(&iter, spec.data, spec.length);
+  unsigned sources = 0, targets = 0;
+  while (iter.offset < iter.length) {
+    setting_marker_value_t row;
+    if (!read_setting_marker(&iter, &row))
+      return false;
+    unsigned src = setting_named_slot(names, row.marker);
+    unsigned dst = setting_named_slot(names, row.value);
+    if (!src || !dst || src == dst || (sources & (1u << src)))
+      return false;
+    sources |= 1u << src;
+    targets |= 1u << dst;
+    *aliases |= (uint32_t)dst << (SETTING_ALIAS_BITS * (src - 1u));
+  }
+  return !(sources & targets);
+}
+
 static SHELL_NONNULL(1, 2) bool valid_setting_named_profiles(
     const sg_effect_clause_t *clause, const sg_effect_operand_model_t *model) {
   sg_effect_operand_bytes_t options = model->setting_opaque_value_options;
@@ -2122,7 +2163,9 @@ static SHELL_NONNULL(1, 2) bool valid_setting_named_profiles(
   sg_effect_operand_bytes_t spec = model->setting_named_profile_values;
   if (!spec.length)
     return !spec.data && !model->setting_named_profile_require_literal &&
-           !model->setting_named_profiles_overlay;
+           !model->setting_named_profiles_overlay &&
+           !model->setting_named_profile_aliases.data &&
+           !model->setting_named_profile_aliases.length;
   if (clause->kind == SG_EFFECT_COMMAND_LAST_MARKER_IS ||
       !valid_operand_bytes(spec) || (!options.length && !flags.length))
     return false;
@@ -2130,6 +2173,10 @@ static SHELL_NONNULL(1, 2) bool valid_setting_named_profiles(
   shell_netstring_iter_init(&iter, spec.data, spec.length);
   setting_profile_value_t table[EFFECT_SETTING_SET_LIMIT];
   size_t count = 0;
+  uint32_t aliases;
+  if (!compile_profile_aliases(model, &aliases))
+    return false;
+  unsigned mapped = 0;
   bool modes_known = false;
   uint32_t modes = 0;
   while (iter.offset < iter.length) {
@@ -2141,6 +2188,12 @@ static SHELL_NONNULL(1, 2) bool valid_setting_named_profiles(
     uint8_t slot = setting_profile_slot(model, row);
     if (!slot)
       return false;
+    if (slot < SETTING_PROFILE_FLAG) {
+      unsigned value_slot = slot % SETTING_PROFILE_EMPTY;
+      if (setting_alias_target(aliases, value_slot))
+        return false;
+      mapped |= 1u << value_slot;
+    }
     if (slot < SETTING_PROFILE_EMPTY && !row->profile.length) {
       if (!modes_known) {
         modes = compile_opaque_modes(model);
@@ -2156,6 +2209,11 @@ static SHELL_NONNULL(1, 2) bool valid_setting_named_profiles(
           equal_operand_bytes(row->profile, table[j].profile))
         return false;
     ++count;
+  }
+  for (unsigned j = 1; aliases && j <= EFFECT_SETTING_SET_LIMIT; ++j) {
+    unsigned target = setting_alias_target(aliases, j);
+    if (target && !(mapped & (1u << target)))
+      return false;
   }
   return count != 0;
 }
@@ -2425,6 +2483,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
        model->setting_opaque_value_grammars.length ||
        model->setting_named_profile_values.data ||
        model->setting_named_profile_values.length ||
+       model->setting_named_profile_aliases.data ||
+       model->setting_named_profile_aliases.length ||
        model->setting_named_profile_require_literal ||
        model->setting_named_profiles_overlay ||
        model->setting_opaque_long_attached_optional ||
@@ -5587,6 +5647,7 @@ static size_t operand_text_bytes(const sg_effect_operand_model_t *m) {
          m->setting_opaque_value_options.length +
          m->setting_opaque_value_grammars.length +
          m->setting_named_profile_values.length +
+         m->setting_named_profile_aliases.length +
          m->setting_override_reset_markers.length +
          m->setting_opaque_reset_markers.length;
 }
@@ -5668,7 +5729,9 @@ static SHELL_NONNULL(1, 2) bool equal_operand_model(
           equal_operand_bytes(a->setting_opaque_value_grammars,
                               b->setting_opaque_value_grammars) &&
           equal_operand_bytes(a->setting_named_profile_values,
-                              b->setting_named_profile_values));
+                              b->setting_named_profile_values) &&
+          equal_operand_bytes(a->setting_named_profile_aliases,
+                              b->setting_named_profile_aliases));
 }
 
 static void copy_operand_bytes(sg_effect_operand_bytes_t *span, char **dst) {
@@ -6268,10 +6331,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void compile_clause(
     copy_operand_bytes(&model->setting_opaque_value_options, next_text);
     copy_operand_bytes(&model->setting_opaque_value_grammars, next_text);
     copy_operand_bytes(&model->setting_named_profile_values, next_text);
+    copy_operand_bytes(&model->setting_named_profile_aliases, next_text);
     installed->opaque_modes = setting_supports_state_sources(c->kind) ||
                                       helper_last_setting_kind(c->kind)
                                   ? compile_opaque_modes(model)
                                   : 0u;
+    (void)compile_profile_aliases(model, &installed->profile_aliases);
     compile_named_profiles(installed, next_profile);
     c->operand_model = model;
     compile_setting_fields(c, installed, next_setting);
@@ -11575,6 +11640,13 @@ static SHELL_NONNULL(1) sg_effect_operand_bytes_t
     find_named_profile_value(const sg_installed_operand_model_t *installed,
                              uint8_t slot, sg_effect_operand_bytes_t profile) {
   const char *base = installed->spec.setting_named_profile_values.data;
+  if (installed->profile_aliases && slot < SETTING_PROFILE_FLAG) {
+    unsigned shape = slot >= SETTING_PROFILE_EMPTY ? SETTING_PROFILE_EMPTY : 0u;
+    unsigned target =
+        setting_alias_target(installed->profile_aliases, slot - shape);
+    if (target)
+      slot = (uint8_t)(target + shape);
+  }
   for (unsigned j = 0; j < installed->profile_count; ++j) {
     const sg_installed_profile_t *row = &installed->profiles[j];
     if (row->option == slot && row->profile_length == profile.length &&
