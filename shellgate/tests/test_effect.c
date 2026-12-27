@@ -22671,6 +22671,7 @@ static void test_prior_success_uses_verifiers_final_binding(void) {
                     "2>private/a && inspect_fixture <private/a",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   st_policy_t *wrapper = command_policy("relay_fixture -- * *");
+  add_command_pattern(wrapper, "relay_fixture -- * * *");
   st_policy_t *helper = command_policy("check_fixture *");
   CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
   const sg_effect_operand_model_t file_model = {
@@ -22707,6 +22708,38 @@ static void test_prior_success_uses_verifiers_final_binding(void) {
                     "<private/a && rewrite_fixture private/b && "
                     "inspect_fixture <private/a",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t dynamic = rule;
+  st_policy_t *fd_helper = command_policy("check_fixture * *");
+  dynamic.second.kind = SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_IS_FILE;
+  dynamic.second.peer_policy = fd_helper;
+  dynamic.second.helper_binding_descriptor_argument = 1u;
+  dynamic.second.helper_path_argument = 2u;
+  dynamic.second.helper_binding_open_modes = 1u << SHELL_DEP_PATH_OPEN_READ;
+  limits.capture_launch_fds = true;
+  CHECK(sg_gate_set_effect_rules(gate, &dynamic, 1) == SG_OK);
+  check_with_limits(gate,
+                    "relay_fixture -- check_fixture 4 /project/private/a "
+                    "4<private/a 5<private/b && inspect_fixture <private/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "relay_fixture -- check_fixture 5 /project/private/a "
+                    "4<private/a 5<private/b && inspect_fixture <private/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, dynamic.id);
+  check_with_limits(gate,
+                    "relay_fixture -- check_fixture 4 /project/private/a "
+                    "4<private/a 4>&- && inspect_fixture <private/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, dynamic.id);
+  check_with_limits(gate,
+                    "relay_fixture -- check_fixture 4 /project/private/a "
+                    "4<private/a && rewrite_fixture private/a && "
+                    "inspect_fixture <private/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, dynamic.id);
+  dynamic.action = SG_EFFECT_REQUIRE_PRIOR_RETURN;
+  CHECK(sg_gate_set_effect_rules(gate, &dynamic, 1) == SG_OK);
+  check_with_limits(gate,
+                    "relay_fixture -- check_fixture 4 /project/private/a "
+                    "4<private/a; inspect_fixture <private/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, dynamic.id);
   rule.action = SG_EFFECT_REQUIRE_PRIOR_FAILURE;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate,
@@ -22803,6 +22836,7 @@ static void test_prior_success_uses_verifiers_final_binding(void) {
   sg_gate_free(gate);
   st_policy_free(use);
   st_policy_free(wrapper);
+  st_policy_free(fd_helper);
   st_policy_free(helper);
   st_policy_free(setup_commands);
   st_policy_free(commands);

@@ -4245,7 +4245,9 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   if (((r->first.helper_binding_descriptor_argument ||
         helper_binding_open_origin(&r->first)) &&
        !unary_effect_rule(r)) ||
-      r->second.helper_binding_descriptor_argument ||
+      (r->second.helper_binding_descriptor_argument &&
+       !(prior_helper_file_rule(r) &&
+         !setup_path_selector_kind(r->first.kind))) ||
       helper_binding_open_origin(&r->second) ||
       (r->invalidator && (r->invalidator->helper_binding_descriptor_argument ||
                           helper_binding_open_origin(r->invalidator))))
@@ -22257,8 +22259,8 @@ static SHELL_NONNULL(1, 2) uint16_t
 /* Once admitted, the helper binding uses the ordinary retained-file
  * projector. The pathname is still the shell's original open identity. */
 static SHELL_NONNULL(1) sg_effect_clause_t
-    helper_retained_route_clause(const sg_effect_clause_t *clause) {
-  unsigned fd = clause->helper_binding_descriptor;
+    helper_retained_route_clause(const sg_effect_clause_t *clause,
+                                 unsigned fd) {
   sg_effect_clause_t bound = {
       .kind = fd ? SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE
                  : SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE,
@@ -22393,7 +22395,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 9, 10) fact_truth_t
       return subject;
     /* The helper request selects the binding. Join the original captured
      * lexical identity, not a second file inferred from the helper argv. */
-    bound = helper_retained_route_clause(selector);
+    bound = helper_retained_route_clause(selector,
+                                         selector->helper_binding_descriptor);
     selector = &bound;
   }
   uint16_t choices = read && launch_input_binding_kind(selector->kind)
@@ -25084,11 +25087,12 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint8_t
                          operand_storage_t *storage, sg_error_t *error,
                          command_subject_index_t *subjects, bool create) {
   if (helper_wrapper_file_operand_kind(selector->kind)) {
-    fact_truth_t subject = selected_wrapper_subject(
-        &graph->nodes[owner], selector, storage, subjects, error);
+    unsigned fd = 0;
+    fact_truth_t subject = selected_wrapper_subject_with_fd(
+        &graph->nodes[owner], selector, storage, subjects, error, &fd);
     if (subject != FACT_YES || *error != SG_OK)
       return subject == FACT_NO ? 0 : ROUTE_KEY_UNRESOLVED;
-    sg_effect_clause_t bound = helper_retained_route_clause(selector);
+    sg_effect_clause_t bound = helper_retained_route_clause(selector, fd);
     return bound_route_key(graph, owner, &bound, keys, subjects, error, create);
   }
   if (command_byte_key_kind(selector->kind))
@@ -25865,6 +25869,8 @@ static SHELL_NONNULL(1, 2) uint16_t
 static SHELL_NONNULL(1, 2) uint16_t
     retained_helper_binding_documents(const shell_dep_cmd_t *cmd,
                                       const sg_effect_clause_t *selector) {
+  if (selector->helper_binding_descriptor_argument)
+    return UINT16_MAX; /* Slot requires an exact admitted argv frame. */
   return helper_binding_documents_at(cmd, selector,
                                      selector->helper_binding_descriptor);
 }
@@ -25965,12 +25971,12 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) uint16_t
                              sg_error_t *error, bool create) {
   const shell_dep_node_t *node = &graph->nodes[owner];
   operand_storage_t storage;
-  fact_truth_t subject =
-      selected_wrapper_subject(node, selector, &storage, subjects, error);
+  unsigned fd = 0;
+  fact_truth_t subject = selected_wrapper_subject_with_fd(
+      node, selector, &storage, subjects, error, &fd);
   if (subject != FACT_YES || *error != SG_OK)
     return subject == FACT_NO ? 0 : UINT16_MAX;
-  return helper_bound_document_labels(graph, owner, selector,
-                                      selector->helper_binding_descriptor, keys,
+  return helper_bound_document_labels(graph, owner, selector, fd, keys,
                                       subjects->document_keys, create);
 }
 
