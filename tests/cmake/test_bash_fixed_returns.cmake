@@ -866,7 +866,7 @@ readonly POSIXLY_CORRECT BASH_COMPAT BASH_XTRACEFD LC_ALL
 dirs -c
 before=$PWD
 test "$(dirs -l +0)" = "$before" || exit 151
-test "$(builtin dirs '++0')" = "$before" || exit 152
+test "$(builtin dirs -l '++0')" = "$before" || exit 152
 dirs -p -v >/dev/null || exit 153
 dirs +2 >/dev/null 2>&1 && exit 154
 test "$PWD" = "$before" || exit 155
