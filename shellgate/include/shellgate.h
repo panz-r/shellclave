@@ -2106,6 +2106,12 @@ typedef struct {
    * selections and the declared resets still take effect. Independent
    * configuration selectors use setting_named_profile_require_literal. */
   bool setting_explicit_require_literal;
+  /* Require source-literal fields for selected setting grammar controls:
+   * stop boundaries, resets, opaque option selectors and skipped value
+   * options. The payload consumed by a skip is not itself a control.
+   * Expanded controls leave the whole option projection unproved. This
+   * is separate from checking the selected explicit or profile value. */
+  bool setting_controls_require_literal;
 } sg_effect_operand_model_t;
 
 typedef enum {

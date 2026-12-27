@@ -40249,8 +40249,42 @@ static void test_declared_named_setting_profiles(void) {
   check_source_fields(
       gate, "PROFILE=strict transport \"$PROFILE_NAME\" --reset",
       profile_buffer, profile_buffer_bytes, SG_EFFECT_NO_MATCH, 0);
+  model.setting_controls_require_literal = true;
+  model.setting_named_profile_require_literal = false;
+  model.window_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("7:--label,2:-x,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  profile_source.fields = "7:--reset,";
+  check_source_fields(
+      gate, "PROFILE=strict transport --profile=old \"$PROFILE_NAME\"",
+      profile_buffer, profile_buffer_bytes, SG_EFFECT_UNKNOWN, rule.id);
+  check(gate, "PROFILE=strict transport --profile=old --reset",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  profile_source.fields = "2:--,";
+  check_source_fields(
+      gate, "transport --profile=strict \"$PROFILE_NAME\" --profile=old",
+      profile_buffer, profile_buffer_bytes, SG_EFFECT_UNKNOWN, rule.id);
+  check(gate, "transport --profile=strict -- --profile=old", SG_EFFECT_NO_MATCH,
+        0, 0);
+  profile_source.fields = "7:--label,";
+  check_source_fields(
+      gate, "transport --profile=strict \"$PROFILE_NAME\" --profile=old",
+      profile_buffer, profile_buffer_bytes, SG_EFFECT_UNKNOWN, rule.id);
+  profile_source.fields = "3:-vx,";
+  check_source_fields(
+      gate, "transport --profile=strict \"$PROFILE_NAME\" --profile=old",
+      profile_buffer, profile_buffer_bytes, SG_EFFECT_UNKNOWN, rule.id);
+  profile_source.fields = "13:--profile=old,";
+  check_source_fields(
+      gate, "transport --profile=strict --label \"$PROFILE_NAME\"",
+      profile_buffer, profile_buffer_bytes, SG_EFFECT_NO_MATCH, 0);
+  profile_source.fields = "16:--config=managed,";
+  check_source_fields(gate, "transport \"$PROFILE_NAME\" --profile=strict",
+                      profile_buffer, profile_buffer_bytes, SG_EFFECT_UNKNOWN,
+                      rule.id);
   st_policy_t *wrapper = command_policy("relay_fixture * -- * *");
   add_command_pattern(wrapper, "relay_fixture * -- * * *");
+  add_command_pattern(wrapper, "relay_fixture * -- * * * *");
   CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
   sg_effect_operand_model_t helper_model = {
       .shape_policy = wrapper,
@@ -40324,6 +40358,19 @@ static void test_declared_named_setting_profiles(void) {
   check_source_fields(
       gate, "relay_fixture ignored -- transport --profile \"$PROFILE_NAME\"",
       profile_buffer, profile_buffer_bytes, SG_EFFECT_UNKNOWN, rule.id);
+  helper_model.setting_controls_require_literal = true;
+  helper_model.helper_data_stop_at_double_dash = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  profile_source.fields = "2:--,";
+  check_source_fields(gate,
+                      "relay_fixture ignored -- transport --profile=strict "
+                      "\"$PROFILE_NAME\" --profile=old",
+                      profile_buffer, profile_buffer_bytes, SG_EFFECT_UNKNOWN,
+                      rule.id);
+  check(gate,
+        "relay_fixture ignored -- transport --profile=strict "
+        "-- --profile=old",
+        SG_EFFECT_NO_MATCH, 0, 0);
   free(profile_buffer);
   sg_gate_free(gate);
   st_policy_free(wrapper);

@@ -1610,6 +1610,8 @@ static SHELL_NONNULL(1) sg_effect_operand_model_t
       .setting_named_profiles_overlay = model->setting_named_profiles_overlay,
       .setting_explicit_require_literal =
           model->setting_explicit_require_literal,
+      .setting_controls_require_literal =
+          model->setting_controls_require_literal,
       .setting_opaque_long_attached_optional =
           model->setting_opaque_long_attached_optional,
       .setting_opaque_long_equals_only = model->setting_opaque_long_equals_only,
@@ -2393,7 +2395,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
        (!model->setting_opaque_markers.length &&
         !model->setting_opaque_value_options.length)))
     return false;
-  if (model->setting_explicit_require_literal &&
+  if ((model->setting_explicit_require_literal ||
+       model->setting_controls_require_literal) &&
       !helper_last_setting_kind(c->kind) &&
       !setting_supports_state_sources(c->kind) &&
       c->kind != SG_EFFECT_COMMAND_LAST_OPTION_VALUE_IS)
@@ -5337,6 +5340,8 @@ static SHELL_NONNULL(1, 2) bool equal_operand_model(
               b->setting_named_profiles_overlay &&
           a->setting_explicit_require_literal ==
               b->setting_explicit_require_literal &&
+          a->setting_controls_require_literal ==
+              b->setting_controls_require_literal &&
           a->setting_stop_at_operand == b->setting_stop_at_operand &&
           a->window_positional_data == b->window_positional_data &&
           a->window_stop_at_double_dash == b->window_stop_at_double_dash &&
@@ -11251,6 +11256,7 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
   bool pending_literal = false;
   bool pending_explicit_literal = true;
   bool literal_explicit = installed->spec.setting_explicit_require_literal;
+  bool literal_controls = installed->spec.setting_controls_require_literal;
   uint32_t opaque_modes = installed->opaque_modes;
   sg_effect_operand_bytes_t prefix = clause->operand_model->operand_prefix;
   bool whole_marker = clause->kind == SG_EFFECT_COMMAND_LAST_MARKER_IS;
@@ -11335,7 +11341,10 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
            field.payload[1] == '-') ||
           (stop_at_operand &&
            !setting_option_shaped(field.payload, field.payload_length))))) {
-      if (expect_value || skip_value || pending_profile)
+      if (expect_value || skip_value || pending_profile ||
+          (status == SHELL_NETSTRING_OK &&
+           !setting_source_literal(origin, position, literal_controls,
+                                   &origin_cursor)))
         return SETTING_UNPROVED;
       sg_effect_operand_bytes_t value = {(const char *)selection.value,
                                          selection.length};
@@ -11377,6 +11386,9 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
       continue;
     }
     if (!expect_value && setting_group_matches(groups[SETTING_SKIP], &field)) {
+      if (!setting_source_literal(origin, position, literal_controls,
+                                  &origin_cursor))
+        return SETTING_UNPROVED;
       skip_value = true;
       continue;
     }
@@ -11395,6 +11407,10 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
           if (absent_marker)
             return SETTING_MISMATCH;
           unsigned action = short_markers[code];
+          if (action < SETTING_SHORT_ACCEPT &&
+              !setting_source_literal(origin, position, literal_controls,
+                                      &origin_cursor))
+            return SETTING_UNPROVED;
           apply_setting_marker(
               &selection, action, marker_values, explicit_over_opaque,
               action < SETTING_SHORT_ACCEPT ||
@@ -11416,9 +11432,12 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
         } else {
           bool selected = short_option.length &&
                           code == (unsigned char)short_option.data[1];
-          if (!selected)
+          if (!selected) {
+            if (!setting_source_literal(origin, position, literal_controls,
+                                        &origin_cursor))
+              return SETTING_UNPROVED;
             skip_value = offset == field.payload_length;
-          else {
+          } else {
             bool eligible = setting_source_literal(
                 origin, position, literal_explicit, &origin_cursor);
             if (offset == field.payload_length) {
@@ -11438,22 +11457,20 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
         continue;
       }
     }
-    if (!expect_value &&
-        setting_group_matches(groups[SETTING_EXPLICIT_RESET], &field)) {
-      apply_setting_marker(&selection, SETTING_SHORT_RESET_OVERRIDE,
-                           marker_values, explicit_over_opaque, true);
-      continue;
-    }
-    if (!expect_value &&
-        setting_group_matches(groups[SETTING_OPAQUE_RESET], &field)) {
-      apply_setting_marker(&selection, SETTING_SHORT_RESET_OPAQUE,
-                           marker_values, explicit_over_opaque, true);
-      continue;
-    }
-    if (!expect_value && setting_group_matches(groups[SETTING_RESET], &field)) {
-      apply_setting_marker(&selection, SETTING_SHORT_RESET, marker_values,
-                           explicit_over_opaque, true);
-      continue;
+    if (!expect_value) {
+      unsigned reset = SETTING_RESET;
+      while (reset <= SETTING_OPAQUE_RESET &&
+             !setting_group_matches(groups[reset], &field))
+        ++reset;
+      if (reset <= SETTING_OPAQUE_RESET) {
+        if (!setting_source_literal(origin, position, literal_controls,
+                                    &origin_cursor))
+          return SETTING_UNPROVED;
+        apply_setting_marker(&selection,
+                             SETTING_SHORT_RESET + reset - SETTING_RESET,
+                             marker_values, explicit_over_opaque, true);
+        continue;
+      }
     }
     if (!expect_value) {
       if (option.form == OPAQUE_OPTION_NONE)
@@ -11462,6 +11479,9 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
       if (option.form == OPAQUE_OPTION_MALFORMED)
         return SETTING_UNPROVED;
       if (option.form != OPAQUE_OPTION_NONE) {
+        if (!setting_source_literal(origin, position, literal_controls,
+                                    &origin_cursor))
+          return SETTING_UNPROVED;
         bool literal = setting_source_literal(origin, position,
                                               literal_profiles, &origin_cursor);
         if (option.form == OPAQUE_OPTION_EXPECT_VALUE) {
@@ -11475,6 +11495,9 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
     }
     if (!expect_value &&
         setting_group_matches(groups[SETTING_OPAQUE_FLAG], &field)) {
+      if (!setting_source_literal(origin, position, literal_controls,
+                                  &origin_cursor))
+        return SETTING_UNPROVED;
       apply_setting_marker(&selection, SETTING_SHORT_OPAQUE, marker_values,
                            explicit_over_opaque, true);
       continue;
