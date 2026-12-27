@@ -18978,19 +18978,20 @@ typedef struct {
 
 typedef struct {
   uint64_t must[ROUTE_KEY_PLANES], may[ROUTE_KEY_PLANES];
-  bool unknown_identity;
+  fact_truth_t subject;
+  bool any_path, unknown_identity;
 } temporal_owner_paths_t;
 
-/* Project a selected invocation once. Temporal stops intersect its lanes;
- * obligations and resets take their union. Intern only obligation keys. */
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9) sg_error_t
-    project_temporal_owner_paths(const shell_dep_graph_t *graph,
-                                 const shell_dep_node_t *node,
-                                 const sg_effect_clause_t *selector,
-                                 route_keys_t *keys,
-                                 command_subject_index_t *subjects,
-                                 operand_storage_t *storage, unsigned *fields,
-                                 bool intern, temporal_owner_paths_t *paths) {
+/* Project a selected invocation once for temporal and background relations.
+ * A key observed on every CWD lane is certain even when different operands
+ * name it. The optional scan charge covers lane work in background queries;
+ * temporal callers already precharge a bounded field census. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9) sg_error_t project_owner_path_set(
+    const shell_dep_graph_t *graph, const shell_dep_node_t *node,
+    const sg_effect_clause_t *selector, route_keys_t *keys,
+    command_subject_index_t *subjects, operand_storage_t *storage,
+    unsigned *fields, bool intern, temporal_owner_paths_t *paths,
+    uint32_t *visits) {
   *paths = (temporal_owner_paths_t){0};
   uint64_t lane_keys[2][ROUTE_KEY_PLANES] = {{0}};
   unsigned char argv[EFFECT_ARGV_CAPACITY];
@@ -19000,6 +19001,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9) sg_error_t
                                           argv, &tail, &error, NULL);
   if (error != SG_OK)
     return error;
+  paths->subject = subject;
   if (subject == FACT_NO)
     return SG_OK;
   bool helper = helper_attempt_path_kind(selector->kind);
@@ -19025,19 +19027,32 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9) sg_error_t
   effect_file_key_t root_scratch[2];
   sg_effect_operand_bytes_t declared[2] = {{0}, {0}};
   fact_truth_t root_grade[2] = {FACT_YES, FACT_YES};
-  if (paired && subject == FACT_YES)
-    for (unsigned lane = 0; lane < 1u + !!alternate; ++lane)
+  if (paired && subject == FACT_YES) {
+    unsigned lanes = 1u + !!alternate;
+    if (visits) {
+      if (lanes > SG_EFFECT_MAX_VISITS - *visits)
+        return SG_ERR_TRUNC;
+      *visits += lanes;
+    }
+    for (unsigned lane = 0; lane < lanes; ++lane)
       root_grade[lane] = helper_declared_root_at_launch(
           graph, selector, cmd, tail.declared_root, lane, &root_scratch[lane],
           &declared[lane], tail.directory);
+  }
   while (subject == FACT_YES && (root_grade[0] != FACT_NO ||
                                  (alternate && root_grade[1] != FACT_NO))) {
     shell_dep_doc_t doc;
     fact_truth_t field = path_tail_next(&tail, &node->cmd, &doc);
     if (field == FACT_NO)
       break;
-    if (++*fields > SHELL_DEP_MAX_NODES)
+    if (visits) {
+      unsigned lanes = 1u + !!alternate;
+      if (lanes > SG_EFFECT_MAX_VISITS - *visits)
+        return SG_ERR_TRUNC;
+      *visits += lanes;
+    } else if (++*fields > SHELL_DEP_MAX_NODES) {
       return SG_ERR_TRUNC;
+    }
     if (field != FACT_YES) {
       unresolved = true;
       continue;
@@ -19070,6 +19085,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9) sg_error_t
           if (scope == FACT_NO) {
             label = 0;
           } else {
+            paths->any_path = true;
             /* Unproved scope membership doesn't erase a resolved target.
              * It can affect this key, but it can't prove a barrier. */
             required = scope == FACT_YES;
@@ -19104,6 +19120,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9) sg_error_t
   }
   for (unsigned k = 0; k < ROUTE_KEY_PLANES; ++k)
     paths->must[k] = lane_keys[0][k] & lane_keys[!!alternate][k];
+  paths->any_path |= unresolved;
   paths->unknown_identity = unresolved;
   return SG_OK;
 }
@@ -21187,9 +21204,9 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
         continue;
       if (helper_paths && mode == OPEN_STREAM_VERIFY_BINDINGS) {
         temporal_owner_paths_t paths;
-        error = project_temporal_owner_paths(graph, node, operand,
-                                             &stream->keys, subjects, &storage,
-                                             &temporal_fields, true, &paths);
+        error = project_owner_path_set(graph, node, operand, &stream->keys,
+                                       subjects, &storage, &temporal_fields,
+                                       true, &paths, NULL);
         if (error != SG_OK)
           return error;
         uint16_t start = stream->count;
@@ -22158,8 +22175,8 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) sg_error_t project_open_tail_keys(
     temporal_owner_paths_t paths;
     const shell_dep_node_t *node = &graph->nodes[owner];
     sg_error_t error =
-        project_temporal_owner_paths(graph, node, selector, keys, subjects,
-                                     &storage, &fields, false, &paths);
+        project_owner_path_set(graph, node, selector, keys, subjects, &storage,
+                               &fields, false, &paths, NULL);
     if (error != SG_OK)
       return error;
     for (unsigned plane = 0; plane < ROUTE_KEY_PLANES; ++plane) {
@@ -23455,9 +23472,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
     }
     if (helper_attempt_path_kind(creator->kind)) {
       temporal_owner_paths_t paths;
-      error = project_temporal_owner_paths(graph, &graph->nodes[owner], creator,
-                                           &keys, subjects, &storage, &fields,
-                                           true, &paths);
+      error = project_owner_path_set(graph, &graph->nodes[owner], creator,
+                                     &keys, subjects, &storage, &fields, true,
+                                     &paths, NULL);
       if (error != SG_OK)
         return error;
       if (paths.unknown_identity) {
