@@ -291,6 +291,28 @@ static shell_dep_error_t parse(const char *cmd, shell_dep_graph_t *g) {
   return shell_dep_graph_parse(cmd, strlen(cmd), ".", NULL, g);
 }
 
+static void test_certified_wait_all_termination_request(void) {
+  const struct {
+    const char *script;
+    bool expected;
+  } cases[] = {
+      {"wait -f", true},          {"command -- wait '-f' --", true},
+      {"builtin wait -ff", true}, {"wait", false},
+      {"wait -n", false},         {"wait -fn", false},
+      {"wait -f 42", false},      {"wait -- -f", false},
+      {"wait -f &", false},       {"(wait -f)", false},
+      {"wait -f | cat", false},   {"printf 'wait -f'", false},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+    shell_dep_graph_t graph;
+    ASSERT(parse(cases[i].script, &graph) == SHELL_DEP_OK);
+    int command = find_first_cmd(&graph);
+    ASSERT(command >= 0);
+    ASSERT(shell_dep_wait_all_termination_request(&graph.nodes[command].cmd) ==
+           cases[i].expected);
+  }
+}
+
 static shell_dep_error_t parse_cwd(const char *cmd, const char *cwd,
                                    shell_dep_graph_t *g) {
   memset(g, 0, sizeof(*g));
@@ -42899,6 +42921,7 @@ int main(int argc, char **argv) {
   RUN(validation_test_body_phantom_byte_routes);
 
   printf("\nComplex:\n");
+  RUN(certified_wait_all_termination_request);
   RUN(control_flow_reachability);
   RUN(flat_external_boundary_work);
   RUN(selected_pipe_receiver_streams);

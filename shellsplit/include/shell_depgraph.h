@@ -3324,6 +3324,13 @@ shell_dep_error_t shell_dep_graph_parse_resolved(
     shell_expand_word_netargv_fn expand, void *context,
     uint8_t *unresolved_paths) SHELL_NONNULL(1, 5);
 
+/* True for a certified, foreground Bash wait -f invocation with no job
+ * operands in this shell. A successful ordinary return is separate from
+ * setup failure or interruption. This does not identify any runtime job
+ * or imply that descendants of waited jobs have stopped. */
+bool shell_dep_wait_all_termination_request(const shell_dep_cmd_t *cmd)
+    SHELL_NONNULL(1);
+
 const char *shell_dep_edge_type_name(shell_dep_edge_type_t type);
 const char *shell_dep_node_type_name(shell_dep_node_type_t type);
 const char *shell_dep_doc_kind_name(shell_dep_doc_kind_t kind);

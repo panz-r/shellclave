@@ -3042,9 +3042,14 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
     uint16_t at = commands->invocation[i];
     uint8_t owner = graph->points[at].owner;
     const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
+    /* A certified parent-shell wait supplies a barrier request, not
+     * an external child. Its incoming environment can qualify the request,
+     * but does not establish that the wait will succeed. */
     if (cmd->status_env == SHELL_DEP_ENV_EXTERNAL ||
         cmd->status_env == SHELL_DEP_ENV_EXPORT_REPORT ||
-        shell_dep_pipeline_external_return(cmd)) {
+        shell_dep_pipeline_external_return(cmd) ||
+        (commands->async_launch_count &&
+         shell_dep_wait_all_termination_request(cmd))) {
       if (exact)
         exact->alternatives[owner] = incoming[at];
       else

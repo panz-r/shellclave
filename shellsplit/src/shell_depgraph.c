@@ -14535,6 +14535,34 @@ static SHELL_NONNULL(1) uint8_t
                                                  : SHELL_DEP_RETURN_EITHER;
 }
 
+bool shell_dep_wait_all_termination_request(const shell_dep_cmd_t *cmd) {
+  if (cmd->status_builtin_return != SHELL_DEP_RETURN_EITHER ||
+      !cmd->effective_command_known ||
+      cmd->effective_command_wrapper == SHELL_DEP_COMMAND_EXEC ||
+      cmd->backgrounded || cmd->status_pipeline ||
+      (cmd->group_kinds & SHELL_GROUP_SUBSHELL))
+    return false;
+  uint32_t target = cmd->effective_command_token;
+  dep_token_t word = {.start = cmd->tokens[target],
+                      .len = cmd->token_lens[target]};
+  if (!dep_token_static_equals(&word, "wait"))
+    return false;
+  bool termination = false, terminator = false;
+  for (uint32_t i = target + 1u; i < cmd->token_count; ++i) {
+    word.start = cmd->tokens[i];
+    word.len = cmd->token_lens[i];
+    if (terminator)
+      return false;
+    if (dep_token_static_equals(&word, "--"))
+      terminator = true;
+    else if (!dep_static_short_flags(&word, "f"))
+      return false;
+    else
+      termination = true;
+  }
+  return termination;
+}
+
 /* Bash requires both an optstring and a destination before the getopts
  * data phase. Count only words proved to yield at most one argument;
  * a quoted scalar qualifies, but a quoted list may supply several. */
