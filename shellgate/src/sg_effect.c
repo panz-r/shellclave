@@ -3194,6 +3194,10 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
                            : direct && model->path_window_marker.length))
       return false;
   }
+  if (c->path_list_preserves_root_order &&
+      (c->kind != SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREES ||
+       c->path_tail_common_root))
+    return false;
   if (c->path_list_binds_executable &&
       (c->kind != SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREES ||
        !c->path_tail_common_root))
@@ -15066,6 +15070,7 @@ static SHELL_NONNULL(2) fact_truth_t
   size_t start = 0;
   const uint8_t all = (uint8_t)((1u << count) - 1u);
   uint8_t common = all & seed;
+  size_t prior_root = 0;
   fact_truth_t verdict = request;
   for (size_t i = 0; i <= value.length; ++i) {
     if (i < value.length && value.data[i] != ':')
@@ -15085,6 +15090,8 @@ static SHELL_NONNULL(2) fact_truth_t
     if (anchored.valid == FACT_NO)
       return FACT_NO;
     if (anchored.valid == FACT_UNKNOWN) {
+      /* A known inversion remains a violation across an unresolved
+       * entry; an unresolved entry never supplies an ordering proof. */
       verdict = FACT_UNKNOWN;
       continue;
     }
@@ -15097,8 +15104,12 @@ static SHELL_NONNULL(2) fact_truth_t
                                              clause->path_tail_strict,
                                              clause->maximum_path_tail_depth)) {
         matching |= bit;
-        if (!clause->path_tail_common_root)
+        if (!clause->path_tail_common_root) {
+          if (clause->path_list_preserves_root_order && j < prior_root)
+            return FACT_NO;
+          prior_root = j;
           break;
+        }
       }
     }
     if (!matching)

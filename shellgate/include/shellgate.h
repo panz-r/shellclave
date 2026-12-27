@@ -2301,6 +2301,11 @@ typedef struct {
    * descendant of the same approved root as the whole list on that lane.
    * This neither performs command lookup nor binds executable identity. */
   bool path_list_binds_executable;
+  /* On ENV_PATH_LIST_IN_TREES instead of path_tail_common_root:
+   * classify each requested directory by its first containing approved
+   * tree. Require the resulting indices to be nondecreasing. Overlapping
+   * trees use authored order, not an inferred filesystem lookup order. */
+  bool path_list_preserves_root_order;
   /* On unary scoped pathname tails with a declared path_window_marker, or
    * with a separately admitted helper_data_marker,
    * permit exactly zero targets in the located data window of an admitted

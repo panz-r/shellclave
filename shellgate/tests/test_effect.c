@@ -46217,6 +46217,32 @@ static void test_fixed_toolchain_path_list_with_cwd_alternatives(void) {
                     "else cd ./elsewhere || exit 1; fi; TOOL_PATH=bin worker",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   rule.action = SG_EFFECT_REQUIRE;
+  sg_effect_rule_t ordered = rule;
+  ordered.first.path_list_preserves_root_order = true;
+  CHECK(sg_gate_set_effect_rules(gate, &ordered, 1) == SG_OK);
+  check_with_limits(gate, "TOOL_PATH=tool/bin:/project/vendor worker", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "TOOL_PATH=/project/vendor:tool/bin worker", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "cd ./tool || cd ./vendor || exit 1; "
+                    "TOOL_PATH=bin:/project/tool/lib worker",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "cd \"$unknown\"; "
+                    "TOOL_PATH=/project/vendor:bin:/project/tool/lib worker",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  static const char overlapping[] =
+      "TOOL_PATH=17:/project/tool/bin,13:/project/tool,";
+  ordered.first.environment_assignment = overlapping;
+  ordered.first.environment_assignment_length = sizeof overlapping - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &ordered, 1) == SG_OK);
+  check_with_limits(gate, "TOOL_PATH=tool/bin/extra:tool/lib worker", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "TOOL_PATH=tool/lib:tool/bin/extra worker", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  ordered.first.path_tail_common_root = true;
+  CHECK(sg_gate_set_effect_rules(gate, &ordered, 1) == SG_ERR_INVALID);
   rule.first.path_tail_common_root = true;
   rule.first.path_tail_strict = true;
   rule.first.maximum_path_tail_depth = 2;
