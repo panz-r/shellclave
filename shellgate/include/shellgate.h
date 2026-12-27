@@ -3640,6 +3640,10 @@ typedef struct {
    * use the cut. Unresolved accesses and other keys keep uncut routes.
    * The key is copied at installation. No runtime file identity is implied. */
   sg_effect_operand_bytes_t background_completion_file;
+  /* Alternative to a fixed file key: join only the single lexical file
+   * selected by the admitted completion helper's retained file binding.
+   * A missing, ambiguous or unknown original pathname certifies no cut. */
+  bool background_completion_bound_file;
   /* For the two pipeline normal-completion actions only. Select the
    * original stage's raw return or descriptor setup outcome; the
    * compared status is still its enclosing pipeline's normal result.

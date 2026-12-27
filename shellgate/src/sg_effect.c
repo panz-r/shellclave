@@ -4502,6 +4502,11 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
        !valid_path_components(completion_file.data, completion_file.length,
                               true)))
     return false;
+  if (r->background_completion_bound_file &&
+      (completion_file.length || !completion_selector ||
+       !helper_wrapper_file_operand_kind(completion_selector->kind) ||
+       completion_selector->helper_binding_descriptor_argument))
+    return false;
   if (r->background_completion_literal_argument &&
       (!completion ||
        r->background_completion_literal_argument >= SHELL_DEP_MAX_TOKENS))
@@ -20558,8 +20563,8 @@ typedef struct {
   sg_effect_operand_bytes_t completion_cwd_trees, completion_workspace_name;
   sg_effect_operand_bytes_t completion_file;
   shell_flow_edge_cuts_t completion_cuts;
-  const shell_flow_edge_cuts_t *anchor_cuts;
-  bool has_completion_cuts;
+  uint8_t anchor_cut_key;
+  bool has_completion_cuts, completion_bound_file;
   uint8_t completion_phases, completion_literal_argument;
   bool checked, available, all_excluded, role_checked, role_excluded;
   bool complete_launch_index, ordered, reverse_indexed;
@@ -20679,7 +20684,8 @@ static SHELL_NONNULL(1, 5) fact_truth_t
 static SHELL_NONNULL(1, 4) fact_truth_t
     background_parent_pair(background_parent_cache_t *cache, uint8_t a,
                            uint8_t b, uint32_t *visits,
-                           const shell_flow_edge_cuts_t *cuts) {
+                           const shell_flow_edge_cuts_t *cuts,
+                           uint8_t cut_key) {
   uint16_t first = cache->launch_point[a], second = cache->launch_point[b];
   if (first == SHELL_FLOW_NO_POINT || second == SHELL_FLOW_NO_POINT)
     return FACT_UNKNOWN;
@@ -20695,8 +20701,8 @@ static SHELL_NONNULL(1, 4) fact_truth_t
     *visits += points;
     background_parent_order(cache);
   }
-  if (cache->anchor_owner != a || cache->anchor_cuts != cuts) {
-    cache->anchor_cuts = cuts;
+  if (cache->anchor_owner != a || cache->anchor_cut_key != cut_key) {
+    cache->anchor_cut_key = cut_key;
     cache->anchor_owner = a;
     cache->owner_forward_ready = cache->owner_reverse_ready = false;
   }
@@ -20733,7 +20739,7 @@ typedef struct {
   fact_truth_t conflict;
   uint32_t first, second;
   uint8_t captures, completion_phases, completion_literal_argument;
-  bool uses_parent;
+  bool uses_parent, completion_bound_file;
 } background_output_memo_t;
 
 /* Bound total observed key/owner incidences, not the width of one
@@ -20769,8 +20775,19 @@ typedef struct {
   uint8_t label;
 } background_hot_key_t;
 
+/* Linear key-to-return incidence, with a single materialized edge mask
+ * reused by sparse and promoted access comparisons. Indices are one
+ * based, and a point has at most one certified completion key. */
+typedef struct {
+  uint16_t head[SHELL_DEP_MAX_NODES];
+  uint16_t next[SHELL_FLOW_MAX_POINTS];
+  shell_flow_edge_cuts_t cuts;
+  uint8_t loaded_key;
+} background_bound_completion_t;
+
 typedef struct {
   route_keys_t keys;
+  background_bound_completion_t *bound_completion;
   uint8_t possible_owner[SHELL_DEP_MAX_NODES];
   uint8_t certain_owner[SHELL_DEP_MAX_NODES];
   background_parent_cache_t *parent;
@@ -21042,12 +21059,32 @@ static SHELL_NONNULL(1) void background_hot_insert(background_hot_key_t *hot,
 /* A fixed lexical completion contract uses the same labels as the
  * access comparison. Label zero is deliberately unkeyed. */
 static SHELL_NONNULL(1) const shell_flow_edge_cuts_t *background_cuts_for(
-    const background_paths_t *paths, uint8_t label) {
+    const background_paths_t *paths, uint8_t label, uint8_t *cut_key) {
   const background_parent_cache_t *parent = paths->parent;
+  *cut_key = 0;
+  background_bound_completion_t *bound = paths->bound_completion;
+  if (bound) {
+    if (!label || !bound->head[label - 1u])
+      return NULL;
+    if (bound->loaded_key != label) {
+      bound->cuts = (shell_flow_edge_cuts_t){0};
+      for (uint16_t link = bound->head[label - 1u]; link;) {
+        uint16_t at = link - 1u;
+        for (unsigned j = 0; j < parent->graph.points[at].successor_count; ++j)
+          shell_flow_point_insert(&bound->cuts.edge[j], at);
+        link = bound->next[at];
+      }
+      bound->loaded_key = label;
+    }
+    *cut_key = label;
+    return &bound->cuts;
+  }
   bool covered = !parent->completion_file.length ||
                  (label && label == paths->completion_file_label);
-  return parent->has_completion_cuts && covered ? &parent->completion_cuts
-                                                : NULL;
+  if (!parent->has_completion_cuts || !covered)
+    return NULL;
+  *cut_key = ROUTE_KEY_UNRESOLVED; /* One fixed cut, independent of labels. */
+  return &parent->completion_cuts;
 }
 
 static SHELL_NONNULL(1) void background_hot_key_promote(
@@ -21097,9 +21134,11 @@ static SHELL_NONNULL(4, 5) fact_truth_t
       same = witness;
       continue;
     }
-    fact_truth_t pair =
-        background_parent_pair(paths->parent, owner, other, paths->visits,
-                               background_cuts_for(paths, label));
+    uint8_t cut_key;
+    const shell_flow_edge_cuts_t *cuts =
+        background_cuts_for(paths, label, &cut_key);
+    fact_truth_t pair = background_parent_pair(paths->parent, owner, other,
+                                               paths->visits, cuts, cut_key);
     if (pair == FACT_NO)
       continue;
     if (pair == FACT_YES && certain && witness->certain) {
@@ -21147,9 +21186,11 @@ static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
   if (*paths->visits >= limit || cost > limit - *paths->visits)
     return FACT_UNKNOWN;
   *paths->visits += cost;
+  uint8_t cut_key;
+  const shell_flow_edge_cuts_t *cuts =
+      background_cuts_for(paths, label, &cut_key);
   return shell_flow_parent_distinct_route_witness_cut(
-             &parent->graph, &parent->reached, writers, other,
-             background_cuts_for(paths, label), witness)
+             &parent->graph, &parent->reached, writers, other, cuts, witness)
              ? FACT_YES
              : FACT_NO;
 }
@@ -22311,14 +22352,14 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t background_check_launch_pair(
         break;
       }
     cache->anchor_owner = SHELL_FLOW_NO_OWNER;
-    cache->anchor_cuts = NULL;
+    cache->anchor_cut_key = 0;
     cache->completion_policy = NULL;
     cache->completion_selector = NULL;
     cache->completion_cwd_trees = (sg_effect_operand_bytes_t){0};
     cache->completion_workspace_name = (sg_effect_operand_bytes_t){0};
     cache->completion_file = (sg_effect_operand_bytes_t){0};
     cache->completion_phases = cache->completion_literal_argument = 0;
-    cache->has_completion_cuts = false;
+    cache->has_completion_cuts = cache->completion_bound_file = false;
     cache->cold_walks = 0;
     cache->schedule.ready = false;
     cache->schedule.singleton_count = cache->schedule.singleton_cyclic =
@@ -22407,7 +22448,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
     const sg_effect_clause_t *helper, uint8_t phases, uint8_t literal_argument,
     sg_effect_operand_bytes_t cwd_trees,
     sg_effect_operand_bytes_t workspace_name,
-    sg_effect_operand_bytes_t completion_file) {
+    sg_effect_operand_bytes_t completion_file, bool completion_bound_file) {
   if ((policy || helper) && !phases)
     phases = SG_EFFECT_BACKGROUND_COMPLETION_RAW_SUCCESS;
   if (parent->completion_policy == policy &&
@@ -22417,7 +22458,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
       parent->completion_literal_argument == literal_argument &&
       equal_operand_bytes(parent->completion_cwd_trees, cwd_trees) &&
       equal_operand_bytes(parent->completion_workspace_name, workspace_name) &&
-      equal_operand_bytes(parent->completion_file, completion_file))
+      equal_operand_bytes(parent->completion_file, completion_file) &&
+      parent->completion_bound_file == completion_bound_file)
     return SG_OK;
   parent->completion_policy = policy;
   parent->completion_selector = helper;
@@ -22426,6 +22468,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
   parent->completion_cwd_trees = cwd_trees;
   parent->completion_workspace_name = workspace_name;
   parent->completion_file = completion_file;
+  parent->completion_bound_file = completion_bound_file;
   parent->has_completion_cuts = false;
   parent->owner_forward_ready = parent->owner_reverse_ready = false;
   if ((!policy && !helper) || !parent->complete_launch_index)
@@ -22659,7 +22702,8 @@ static SHELL_NONNULL(1, 2, 3, 4) sg_error_t background_access_route_uncertainty(
     return SG_OK;
   bool hit = false;
   const shell_flow_edge_cuts_t *cuts =
-      parent->has_completion_cuts && !parent->completion_file.length
+      parent->has_completion_cuts && !parent->completion_file.length &&
+              !parent->completion_bound_file
           ? &parent->completion_cuts
           : NULL;
   if (cohorts->any_opaque_writer) {
@@ -22723,6 +22767,57 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
                                   NULL);
 }
 
+static SHELL_NONNULL(1, 3, 4, 5, 6) uint16_t
+    possible_binding_keys(const shell_dep_graph_t *graph, uint8_t owner,
+                          const sg_effect_clause_t *selector,
+                          route_keys_t *keys, command_subject_index_t *subjects,
+                          sg_error_t *error, bool create);
+
+/* Collect only the positively admitted barrier phases already found by
+ * the parent analysis, using the existing retained-binding projection.
+ * Sharing the access interner keeps matching lexical and leaves missing
+ * and multi-key bindings uncut. */
+static SHELL_NONNULL(1, 2, 3) sg_error_t
+    prepare_background_bound_completion(background_paths_t *paths,
+                                        command_subject_index_t *subjects,
+                                        background_bound_completion_t *bound) {
+  background_parent_cache_t *parent = paths->parent;
+  unsigned count = parent->graph.point_count;
+  if (count > SG_EFFECT_MAX_VISITS - *paths->visits)
+    return SG_ERR_TRUNC;
+  *paths->visits += count;
+  memset(bound->head, 0, sizeof bound->head);
+  bound->loaded_key = 0;
+  paths->bound_completion = bound;
+  parent->anchor_owner = SHELL_FLOW_NO_OWNER;
+  uint8_t owners[SHELL_DEP_MAX_NODES];
+  memset(owners, ROUTE_KEY_UNRESOLVED, sizeof owners);
+  for (uint16_t at = 0; at < count; ++at) {
+    if (!shell_flow_point_contains(&parent->completion_cuts.edge[0], at))
+      continue;
+    uint8_t owner = parent->graph.points[at].owner;
+    unsigned label = owners[owner];
+    if (label == ROUTE_KEY_UNRESOLVED) {
+      sg_error_t error = SG_OK;
+      uint16_t packed = possible_binding_keys(
+          subjects->graph, owner, parent->completion_selector, &paths->keys,
+          subjects, &error, true);
+      if (error != SG_OK)
+        return error;
+      label = owners[owner] = packed <= SHELL_DEP_MAX_NODES ? packed : 0;
+    }
+    if (!label)
+      continue;
+    bound->next[at] = bound->head[label - 1u];
+    bound->head[label - 1u] = at + 1u;
+  }
+  /* A completion key may have been interned before its first writer. */
+  memset(paths->witness_head, 0, sizeof paths->witness_head);
+  memset(paths->hot_slot, 0, sizeof paths->hot_slot);
+  memset(paths->witness_width, 0, sizeof paths->witness_width);
+  return SG_OK;
+}
+
 /* This is deliberately a represented-scope check. The foreground CFG
  * cannot certify async admission or ordering. Reuse its lexical identity
  * interner without building a conflicting model of background lifetimes. */
@@ -22745,6 +22840,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
   sg_effect_operand_bytes_t completion_file =
       has_cut ? parent->completion_file : (sg_effect_operand_bytes_t){0};
   uint8_t literal_argument = has_cut ? parent->completion_literal_argument : 0;
+  bool bound_file = has_cut && parent->completion_bound_file;
   if (memo->selector && memo->captures == captures &&
       memo->completion_policy == completion &&
       same_background_completion_selector(memo->completion_selector,
@@ -22755,6 +22851,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
       equal_operand_bytes(memo->completion_workspace_name,
                           completion_workspace) &&
       equal_operand_bytes(memo->completion_file, completion_file) &&
+      memo->completion_bound_file == bound_file &&
       memo->uses_parent == (parent != NULL) &&
       equal_route_selector(memo->selector, selector) &&
       (memo->reader == reader ||
@@ -22762,6 +22859,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
     return SG_OK;
   background_paths_t paths;
   paths.parent = parent;
+  paths.bound_completion = NULL;
   background_access_cohorts_t cohorts = {0};
   paths.visits = visits;
   paths.environment = environment;
@@ -22786,6 +22884,13 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
   }
   route_keys_init(&paths.keys);
   paths.witness_count = paths.hot_count = paths.completion_file_label = 0;
+  background_bound_completion_t bound;
+  if (bound_file) {
+    sg_error_t prepared =
+        prepare_background_bound_completion(&paths, subjects, &bound);
+    if (prepared != SG_OK)
+      return prepared;
+  }
   bool capture_only = background_captured_role_kind(selector->kind);
   bool implicit_captured_roles =
       parent && !reader && capture_only && (captures & SG_CAPTURE_OUTPUT_OPENS);
@@ -22807,6 +22912,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
       .completion_cwd_trees = completion_cwd,
       .completion_workspace_name = completion_workspace,
       .completion_file = completion_file,
+      .completion_bound_file = bound_file,
       .completion_phases = phases,
       .completion_literal_argument = literal_argument,
       .captures = captures,
@@ -23146,12 +23252,6 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint16_t
                               route_keys_t *keys, operand_storage_t *storage,
                               command_subject_index_t *subjects,
                               sg_error_t *error, bool create);
-
-static SHELL_NONNULL(1, 3, 4, 5, 6) uint16_t
-    possible_binding_keys(const shell_dep_graph_t *graph, uint8_t owner,
-                          const sg_effect_clause_t *selector,
-                          route_keys_t *keys, command_subject_index_t *subjects,
-                          sg_error_t *error, bool create);
 
 static SHELL_NONNULL(1, 3, 4, 5) fact_truth_t
     helper_binding_in_open_scope(const shell_dep_graph_t *graph, uint8_t owner,
@@ -29038,7 +29138,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10) sg_error_t
             step->rule.background_completion_literal_argument,
             step->rule.background_completion_cwd_trees,
             step->rule.background_completion_workspace_name,
-            step->rule.background_completion_file);
+            step->rule.background_completion_file,
+            step->rule.background_completion_bound_file);
         if (error != SG_OK)
           return error;
       }

@@ -33499,6 +33499,60 @@ static void test_declared_background_completion_boundary(void) {
   invalid.background_completion_file =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("/project/../a");
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  sg_effect_rule_t dynamic_cut = wrapped;
+  dynamic_cut.background_completion_bound_file = true;
+  CHECK(sg_gate_set_effect_rules(gate, &dynamic_cut, 1) == SG_OK);
+  check_with_limits(gate, retained, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    dynamic_cut.id); /* The retained log is not file a. */
+  const char join_a[] =
+      "emit_fixture a & if relay_fixture -- join_fixture /project/a "
+      "3>>a 2>&3; then read_fixture a & fi";
+  check_with_limits(gate, join_a, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_test_set_background_parent_pair_budget(0);
+  check_with_limits(gate,
+                    "if probe; then emit_fixture a & "
+                    "elif probe; then emit_fixture a & "
+                    "elif probe; then emit_fixture a & "
+                    "elif probe; then emit_fixture a & "
+                    "elif probe; then emit_fixture a & "
+                    "elif probe; then emit_fixture a & "
+                    "elif probe; then emit_fixture a & "
+                    "else emit_fixture a & fi; "
+                    "if relay_fixture -- join_fixture /project/a 2>>a; "
+                    "then read_fixture a & fi",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_test_background_parent_hot_keys() == 2);
+
+  check_with_limits(
+      gate,
+      "emit_fixture a & if relay_fixture -- join_fixture /project/a "
+      "2>>b; then read_fixture a & fi",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, dynamic_cut.id);
+  check_with_limits(
+      gate,
+      "emit_fixture a & if relay_fixture -- join_fixture /project/a "
+      "2>>a; then read_fixture & fi",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, dynamic_cut.id);
+  check_with_limits(gate,
+                    "emit_fixture a & emit_fixture b & "
+                    "if relay_fixture -- join_fixture /project/a 2>>a; then "
+                    "if relay_fixture -- join_fixture /project/b 2>>b; then "
+                    "read_fixture a & read_fixture b & fi; fi",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  both[0] = both[1] = dynamic_cut;
+  both[0].outcome = SG_VERDICT_DENY_ESCALATE;
+  both[0].background_completion_bound_file = false;
+  both[1].id++;
+  CHECK(sg_gate_set_effect_rules(gate, both, 2) == SG_OK);
+  check_with_limits(gate, retained, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    both[1].id);
+  invalid = dynamic_cut;
+  invalid.background_completion_file =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("/project/a");
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  invalid = dynamic_cut;
+  invalid.background_completion_selector = &helper;
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
   rule.background_use_parent_routes = false;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
