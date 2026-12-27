@@ -33155,6 +33155,7 @@ static void test_declared_background_completion_boundary(void) {
   add_command_pattern(commands, "read_fixture");
   add_command_pattern(commands, "finish_jobs_fixture");
   add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "export *");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   st_policy_t *writer = command_policy("emit_fixture *");
   st_policy_t *reader = command_policy("read_fixture *");
@@ -33412,6 +33413,55 @@ static void test_declared_background_completion_boundary(void) {
   CHECK(sg_gate_set_effect_rules(gate, both, 2) == SG_OK);
   check_with_limits(gate, retained, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
                     both[1].id);
+  sg_effect_rule_t rooted = rule;
+  rooted.background_completion_literal_argument = 0;
+  char workspace[] = "JOB_ROOT";
+  rooted.background_completion_workspace_name =
+      (sg_effect_operand_bytes_t){workspace, sizeof workspace - 1u};
+  limits.capture_launch_env = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rooted, 1) == SG_OK);
+  workspace[0] = 'X'; /* Installation owns the name. */
+  const char rooted_join[] =
+      "emit_fixture a & if JOB_ROOT=/project finish_jobs_fixture; "
+      "then read_fixture a & fi";
+  sg_test_set_background_parent_pair_budget(0);
+  check_with_limits(gate, rooted_join, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_test_background_parent_censuses() == 0);
+  workspace[0] = 'J';
+  check_with_limits(gate, guarded, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    rooted.id);
+  check_with_limits(
+      gate,
+      "emit_fixture a & if JOB_ROOT=/outside finish_jobs_fixture; "
+      "then read_fixture a & fi",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rooted.id);
+  check_with_limits(gate,
+                    "export JOB_ROOT=/project || exit 1; emit_fixture a & "
+                    "if finish_jobs_fixture; then read_fixture a & fi",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export JOB_ROOT=/project || exit 1; emit_fixture a & "
+                    "if JOB_ROOT=/outside finish_jobs_fixture; "
+                    "then read_fixture a & fi",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rooted.id);
+  check_with_limits(
+      gate,
+      "if probe; then export JOB_ROOT=/project || exit 1; "
+      "else export JOB_ROOT=/outside || exit 1; fi; emit_fixture a & "
+      "if finish_jobs_fixture; then read_fixture a & fi",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rooted.id);
+  both[0] = both[1] = rooted;
+  both[0].outcome = SG_VERDICT_DENY_ESCALATE;
+  both[1].id++;
+  both[1].background_completion_workspace_name =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("OTHER_ROOT");
+  CHECK(sg_gate_set_effect_rules(gate, both, 2) == SG_OK);
+  check_with_limits(gate, rooted_join, &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, both[1].id);
+  invalid = rooted;
+  invalid.background_completion_workspace_name =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("JOB_ROOT=/project");
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
   rule.background_use_parent_routes = false;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);

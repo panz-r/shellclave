@@ -4490,6 +4490,12 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       (!completion || !completion_cwd.data ||
        !valid_path_root_frames(completion_cwd.data, completion_cwd.length)))
     return false;
+  sg_effect_operand_bytes_t completion_workspace =
+      r->background_completion_workspace_name;
+  if ((completion_workspace.data || completion_workspace.length) &&
+      (!completion || !valid_environment_name(completion_workspace.data,
+                                              completion_workspace.length)))
+    return false;
   if (r->background_completion_literal_argument &&
       (!completion ||
        r->background_completion_literal_argument >= SHELL_DEP_MAX_TOKENS))
@@ -6284,6 +6290,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
         rules[i].pipe_environment_classes.length +
         rules[i].pipe_environment_pairs.length +
         rules[i].background_completion_cwd_trees.length +
+        rules[i].background_completion_workspace_name.length +
         rows * sizeof(sg_pipe_compat_entry_t);
     sg_effect_clause_t second = rules[i].second;
     if (cleanup_shares_exact_path(&rules[i])) {
@@ -6514,8 +6521,10 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
       if (n > plan->env_cache_width)
         plan->env_cache_width = (uint8_t)n;
     }
-    plan->exact_environment |= exact_env;
+    plan->exact_environment |=
+        exact_env || step->rule.background_completion_workspace_name.length;
     if (env_absence_kind(step->rule.first.kind) || exact_env ||
+        step->rule.background_completion_workspace_name.length ||
         (background_output_action(step->rule.action) &&
          workspace_path_set_kind(step->rule.second.kind)))
       plan->launch_captures |= SG_CAPTURE_LAUNCH_ENV;
@@ -6588,6 +6597,8 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     copy_operand_bytes(&step->rule.pipe_environment_classes, &paths);
     copy_operand_bytes(&step->rule.pipe_environment_pairs, &paths);
     copy_operand_bytes(&step->rule.background_completion_cwd_trees, &paths);
+    copy_operand_bytes(&step->rule.background_completion_workspace_name,
+                       &paths);
     compile_pipe_compatibility(step, &pipe_compat);
     if (cleanup_shares_exact_path(&step->rule)) {
       /* Installation validates any explicitly repeated key, so all exact
@@ -16580,6 +16591,29 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t
   return SG_OK;
 }
 
+/* Both CWD-policy consumers use the same canonical launch-directory
+ * projection. A partial alternate is not a singleton proof. */
+static SHELL_NONNULL(1, 2, 3, 4) bool command_workspace_cwd_paths(
+    const shell_dep_graph_t *graph, const shell_dep_cmd_t *cmd,
+    document_key_view_t *first, document_key_view_t *other) {
+  if (cmd->cwd_alternate) {
+    const char *path = graph->cwd_buf.data + cmd->cwd_offset;
+    const char *alternate = graph->cwd_buf.data + cmd->cwd_alternate - 1u;
+    size_t length = strlen(path), alternate_length = strlen(alternate);
+    if (!valid_path_components(path, length, true) ||
+        !valid_path_components(alternate, alternate_length, true))
+      return false;
+    *first = (document_key_view_t){path, length, false};
+    *other = (document_key_view_t){alternate, alternate_length, false};
+    return true;
+  }
+  sg_effect_operand_bytes_t cwd = command_cwd_bytes(graph, cmd);
+  if (!cwd.data || !valid_path_components(cwd.data, cwd.length, true))
+    return false;
+  *first = (document_key_view_t){cwd.data, cwd.length, false};
+  return true;
+}
+
 /* A NULL owner index retains every represented command candidate. */
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
     eval_required_env(const sg_effect_step_t *step,
@@ -16769,21 +16803,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
       if (subject == FACT_NO)
         continue;
     } else if (env_workspace_cwd_kind(c->kind)) {
-      if (node->cmd.cwd_alternate) {
-        const char *first = graph->cwd_buf.data + node->cmd.cwd_offset;
-        const char *other = graph->cwd_buf.data + node->cmd.cwd_alternate - 1u;
-        size_t first_len = strlen(first), other_len = strlen(other);
-        if (valid_path_components(first, first_len, true) &&
-            valid_path_components(other, other_len, true)) {
-          path = (document_key_view_t){first, first_len, false};
-          second_path = (document_key_view_t){other, other_len, false};
-          other_path = &second_path;
-        }
-      } else {
-        sg_effect_operand_bytes_t cwd = command_cwd_bytes(graph, &node->cmd);
-        if (cwd.data && valid_path_components(cwd.data, cwd.length, true))
-          path = (document_key_view_t){cwd.data, cwd.length, false};
-      }
+      if (command_workspace_cwd_paths(graph, &node->cmd, &path, &second_path) &&
+          node->cmd.cwd_alternate)
+        other_path = &second_path;
     } else if (executable_environment_roots_kind(c->kind)) {
       size_t length;
       fact_truth_t request = executable_request_identity(
@@ -20525,7 +20547,7 @@ typedef struct {
   uint8_t anchor_owner, cold_walks;
   const st_policy_t *writer, *reader, *completion_policy;
   const sg_effect_clause_t *completion_selector;
-  sg_effect_operand_bytes_t completion_cwd_trees;
+  sg_effect_operand_bytes_t completion_cwd_trees, completion_workspace_name;
   shell_flow_edge_cuts_t completion_cuts;
   bool has_completion_cuts;
   uint8_t completion_phases, completion_literal_argument;
@@ -20695,7 +20717,7 @@ typedef struct {
   const sg_effect_clause_t *reader;
   const st_policy_t *completion_policy;
   const sg_effect_clause_t *completion_selector;
-  sg_effect_operand_bytes_t completion_cwd_trees;
+  sg_effect_operand_bytes_t completion_cwd_trees, completion_workspace_name;
   fact_truth_t conflict;
   uint32_t first, second;
   uint8_t captures, completion_phases, completion_literal_argument;
@@ -22262,6 +22284,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t background_check_launch_pair(
     cache->completion_policy = NULL;
     cache->completion_selector = NULL;
     cache->completion_cwd_trees = (sg_effect_operand_bytes_t){0};
+    cache->completion_workspace_name = (sg_effect_operand_bytes_t){0};
     cache->completion_phases = cache->completion_literal_argument = 0;
     cache->has_completion_cuts = false;
     cache->cold_walks = 0;
@@ -22316,14 +22339,42 @@ static bool same_background_completion_selector(const sg_effect_clause_t *a,
   return a == b || (a && b && same_pipeline_selector(a, b));
 }
 
+/* Background script rules share their parent census and environment
+ * propagation. The context is populated only for a demand on that tier. */
+static SHELL_NONNULL(1, 2, 3, 4) sg_error_t
+    prepare_background_environment(background_parent_cache_t *parent,
+                                   env_flow_context_t *context,
+                                   env_prefix_index_t *environment,
+                                   uint32_t *visits) {
+  if (!parent->commands_ready) {
+    if (parent->graph.point_count > SG_EFFECT_MAX_VISITS - *visits)
+      return SG_ERR_TRUNC;
+    *visits += parent->graph.point_count;
+    shell_flow_command_index_build(&parent->graph, &parent->reached,
+                                   &parent->commands);
+    parent->commands_ready = true;
+#ifdef SHELLGATE_TEST_ALLOCATOR
+    ++test_background_parent_censuses;
+#endif
+  }
+  context->flow = &parent->graph;
+  context->reachable = &parent->commands;
+  context->reached = &parent->reached;
+  context->schedule = &parent->schedule;
+  bind_env_flow(environment, context->flow);
+  return SG_OK;
+}
+
 /* Contract selection is policy-owned. Build cuts only for reached,
  * ordinary raw outcomes of this parent shell. Failed setup, a compound's
  * result or a child/pipeline return does not certify the cut. */
-static SHELL_NONNULL(1, 2, 3, 4) sg_error_t prepare_background_completion(
+static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
     const shell_dep_graph_t *graph, background_parent_cache_t *parent,
     command_subject_index_t *subjects, uint32_t *visits,
-    const st_policy_t *policy, const sg_effect_clause_t *helper, uint8_t phases,
-    uint8_t literal_argument, sg_effect_operand_bytes_t cwd_trees) {
+    env_prefix_index_t *environment, const st_policy_t *policy,
+    const sg_effect_clause_t *helper, uint8_t phases, uint8_t literal_argument,
+    sg_effect_operand_bytes_t cwd_trees,
+    sg_effect_operand_bytes_t workspace_name) {
   if ((policy || helper) && !phases)
     phases = SG_EFFECT_BACKGROUND_COMPLETION_RAW_SUCCESS;
   if (parent->completion_policy == policy &&
@@ -22331,13 +22382,15 @@ static SHELL_NONNULL(1, 2, 3, 4) sg_error_t prepare_background_completion(
                                           helper) &&
       parent->completion_phases == phases &&
       parent->completion_literal_argument == literal_argument &&
-      equal_operand_bytes(parent->completion_cwd_trees, cwd_trees))
+      equal_operand_bytes(parent->completion_cwd_trees, cwd_trees) &&
+      equal_operand_bytes(parent->completion_workspace_name, workspace_name))
     return SG_OK;
   parent->completion_policy = policy;
   parent->completion_selector = helper;
   parent->completion_phases = phases;
   parent->completion_literal_argument = literal_argument;
   parent->completion_cwd_trees = cwd_trees;
+  parent->completion_workspace_name = workspace_name;
   parent->has_completion_cuts = false;
   parent->owner_forward_ready = parent->owner_reverse_ready = false;
   if ((!policy && !helper) || !parent->complete_launch_index)
@@ -22349,6 +22402,10 @@ static SHELL_NONNULL(1, 2, 3, 4) sg_error_t prepare_background_completion(
   const sg_effect_clause_t cwd_scope = {.kind = SG_EFFECT_CWD_IN_TREES,
                                         .path = cwd_trees.data,
                                         .path_length = cwd_trees.length};
+  const sg_effect_clause_t workspace_scope = {
+      .kind = SG_EFFECT_COMMAND_CWD_IN_ENV_TREE};
+  env_flow_context_t context = {.graph = graph};
+  bool workspace_indexed = false;
   sg_error_t error = SG_OK;
   for (uint16_t at = 0; at < parent->graph.point_count; ++at) {
     const shell_flow_point_t *point = &parent->graph.points[at];
@@ -22378,6 +22435,36 @@ static SHELL_NONNULL(1, 2, 3, 4) sg_error_t prepare_background_completion(
     if (cwd_trees.length && property_test(graph, &cwd_scope, point->owner,
                                           subjects->document_keys) != FACT_YES)
       continue;
+    if (workspace_name.length) {
+      document_key_view_t cwd, alternate;
+      if (!command_workspace_cwd_paths(graph, &node->cmd, &cwd, &alternate))
+        continue;
+      if (!workspace_indexed) {
+        error = index_env_prefixes(graph, workspace_name.data,
+                                   workspace_name.length, environment, visits);
+        if (error != SG_OK)
+          return error;
+        workspace_indexed = true;
+      }
+      /* A command-local root can be graded without an inherited census. */
+      if (!context.flow && !environment->latest[0][point->owner]) {
+        error = prepare_background_environment(parent, &context, environment,
+                                               visits);
+        if (error != SG_OK)
+          return error;
+      }
+      workspace_winner_t test = {&workspace_scope,
+                                 cwd,
+                                 node->cmd.cwd_alternate ? &alternate : NULL,
+                                 {0}};
+      fact_truth_t proof = workspace_values_test(
+          &context, environment, &workspace_scope, point->owner, visits, &error,
+          test_workspace_winner, &test);
+      if (error != SG_OK)
+        return error;
+      if (proof != FACT_YES)
+        continue;
+    }
     for (unsigned j = 0; j < point->successor_count; ++j) {
       shell_flow_point_insert(&parent->completion_cuts.edge[j], at);
       parent->has_completion_cuts = true;
@@ -22615,6 +22702,9 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
   uint8_t phases = has_cut ? parent->completion_phases : 0;
   sg_effect_operand_bytes_t completion_cwd =
       has_cut ? parent->completion_cwd_trees : (sg_effect_operand_bytes_t){0};
+  sg_effect_operand_bytes_t completion_workspace =
+      has_cut ? parent->completion_workspace_name
+              : (sg_effect_operand_bytes_t){0};
   uint8_t literal_argument = has_cut ? parent->completion_literal_argument : 0;
   if (memo->selector && memo->captures == captures &&
       memo->completion_policy == completion &&
@@ -22623,6 +22713,8 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
       memo->completion_phases == phases &&
       memo->completion_literal_argument == literal_argument &&
       equal_operand_bytes(memo->completion_cwd_trees, completion_cwd) &&
+      equal_operand_bytes(memo->completion_workspace_name,
+                          completion_workspace) &&
       memo->uses_parent == (parent != NULL) &&
       equal_route_selector(memo->selector, selector) &&
       (memo->reader == reader ||
@@ -22636,25 +22728,13 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
   env_flow_context_t parent_environment = {.graph = graph};
   bool workspace = workspace_path_set_kind(selector->kind) ||
                    (reader && workspace_path_set_kind(reader->kind));
-  if (workspace) {
-    if (parent) {
-      if (!parent->commands_ready) {
-        if (parent->graph.point_count > SG_EFFECT_MAX_VISITS - *visits)
-          return SG_ERR_TRUNC;
-        *visits += parent->graph.point_count;
-        shell_flow_command_index_build(&parent->graph, &parent->reached,
-                                       &parent->commands);
-        parent->commands_ready = true;
-#ifdef SHELLGATE_TEST_ALLOCATOR
-        ++test_background_parent_censuses;
-#endif
-      }
-      parent_environment.flow = &parent->graph;
-      parent_environment.reachable = &parent->commands;
-      parent_environment.reached = &parent->reached;
-      parent_environment.schedule = &parent->schedule;
-    }
-    bind_env_flow(environment, parent_environment.flow);
+  if (workspace && parent) {
+    sg_error_t prepared = prepare_background_environment(
+        parent, &parent_environment, environment, visits);
+    if (prepared != SG_OK)
+      return prepared;
+  } else if (workspace) {
+    bind_env_flow(environment, NULL);
   }
   paths.environment_flow = &parent_environment;
 
@@ -22679,16 +22759,17 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
   uint32_t first_owner = UINT32_MAX, second_owner = UINT32_MAX;
   uint32_t first_unknown = UINT32_MAX, second_unknown = UINT32_MAX;
   shell_flow_owner_set_t selected = {0};
-  *memo = (background_output_memo_t){.selector = selector,
-                                     .reader = reader,
-                                     .completion_policy = completion,
-                                     .completion_selector = completion_selector,
-                                     .completion_cwd_trees = completion_cwd,
-                                     .completion_phases = phases,
-                                     .completion_literal_argument =
-                                         literal_argument,
-                                     .captures = captures,
-                                     .uses_parent = parent != NULL};
+  *memo = (background_output_memo_t){
+      .selector = selector,
+      .reader = reader,
+      .completion_policy = completion,
+      .completion_selector = completion_selector,
+      .completion_cwd_trees = completion_cwd,
+      .completion_workspace_name = completion_workspace,
+      .completion_phases = phases,
+      .completion_literal_argument = literal_argument,
+      .captures = captures,
+      .uses_parent = parent != NULL};
   sg_error_t error = SG_OK;
   operand_storage_t storage;
   for (uint32_t owner = 0; owner < graph->node_count; ++owner) {
@@ -28171,6 +28252,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10) sg_error_t
   env_prefix_index_t env_prefix;
   env_prefix.exact_environment = plan->exact_environment;
   env_prefix.count = 0;
+  env_prefix.active_flow = NULL;
   /* Key-only pipe rules need this table without preparing an environment
    * census. A changed census invalidates agreement, not the table itself. */
   env_prefix.pipe_orders[0] = env_prefix.pipe_orders[1] = 0;
@@ -28181,6 +28263,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10) sg_error_t
   env_prefix.inherited_storage = environment_rows;
   env_prefix.cold_profile_names = 0;
   for (unsigned j = 0; j < env_prefix.cache_width; ++j) {
+    env_prefix.inherited[j].flow = NULL;
     env_prefix.inherited[j].name = (sg_effect_operand_bytes_t){0};
     env_prefix.inherited_lru[j] = (uint8_t)j;
   }
@@ -28907,12 +28990,13 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10) sg_error_t
               : NULL;
       if (parent) {
         error = prepare_background_completion(
-            graph, parent, &subjects, &visits,
+            graph, parent, &subjects, &visits, &env_prefix,
             step->rule.background_completion_policy,
             step->rule.background_completion_selector,
             step->rule.background_completion_phases,
             step->rule.background_completion_literal_argument,
-            step->rule.background_completion_cwd_trees);
+            step->rule.background_completion_cwd_trees,
+            step->rule.background_completion_workspace_name);
         if (error != SG_OK)
           return error;
       }

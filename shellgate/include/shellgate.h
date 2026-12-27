@@ -3629,6 +3629,12 @@ typedef struct {
    * belongs to this union. Unknown or partially covered CWDs are not
    * completion evidence. The list is copied at installation. */
   sg_effect_operand_bytes_t background_completion_cwd_trees;
+  /* Optional environment name whose effective absolute lexical directory
+   * must contain the completion invocation's CWD. A command-local
+   * assignment overrides inherited values. All covered values and
+   * directories must pass; absent or opaque roots certify no cut.
+   * The name is copied at installation. */
+  sg_effect_operand_bytes_t background_completion_workspace_name;
   /* For the two pipeline normal-completion actions only. Select the
    * original stage's raw return or descriptor setup outcome; the
    * compared status is still its enclosing pipeline's normal result.
