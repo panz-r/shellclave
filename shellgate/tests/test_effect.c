@@ -28366,6 +28366,7 @@ static void test_disjoint_background_output_sets(void) {
         "if probe; then assemble_fixture -- a & "
         "else assemble_fixture -- a & assemble_fixture -- a & fi",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  sg_test_set_background_parent_pair_budget(0);
   check(gate,
         "if probe; then assemble_fixture -- a & "
         "elif probe; then assemble_fixture -- a & "
@@ -28373,6 +28374,17 @@ static void test_disjoint_background_output_sets(void) {
         "elif probe; then assemble_fixture -- a & "
         "else assemble_fixture -- a & fi; assemble_fixture -- b &",
         SG_EFFECT_NO_MATCH, 0, 0);
+  /* The borrowed and source evaluation each promote once. */
+  CHECK(sg_test_background_parent_order_builds() == 2);
+  sg_test_set_background_parent_pair_budget(0);
+  check(gate,
+        "if probe; then assemble_fixture -- a & "
+        "elif probe; then assemble_fixture -- a & "
+        "elif probe; then assemble_fixture -- a & "
+        "elif probe; then assemble_fixture -- a & "
+        "else assemble_fixture -- a & fi; assemble_fixture -- a &",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  CHECK(sg_test_background_parent_order_builds() == 2);
   check(gate,
         "if probe; then assemble_fixture -- & "
         "else assemble_fixture -- a & assemble_fixture -- b & fi",

@@ -17822,10 +17822,11 @@ typedef struct {
   shell_flow_reverse_t reverse;
   shell_flow_point_set_t reached, owner_forward, owner_reverse;
   uint16_t launch_point[SHELL_DEP_MAX_NODES];
-  uint8_t forward_owner;
+  uint16_t launch_component[SHELL_DEP_MAX_NODES];
+  uint8_t anchor_owner, cold_walks;
   const st_policy_t *writer, *reader;
   bool checked, available, all_excluded, role_checked, role_excluded;
-  bool reverse_indexed, owner_reverse_ready;
+  bool ordered, reverse_indexed, owner_forward_ready, owner_reverse_ready;
   shell_flow_owner_set_t enclosing_setup;
 } background_parent_cache_t;
 
@@ -17833,16 +17834,76 @@ typedef struct {
 #include "test_sg_failures.h"
 
 static _Thread_local uint32_t test_background_parent_pair_budget;
+static _Thread_local unsigned test_background_parent_order_builds;
 
 void sg_test_set_background_parent_pair_budget(unsigned budget) {
   test_background_parent_pair_budget = budget;
+  test_background_parent_order_builds = 0;
+}
+
+unsigned sg_test_background_parent_order_builds(void) {
+  return test_background_parent_order_builds;
 }
 #endif
 
-/* A caller compares many keys of the same launch against preceding
- * owners. Keep both directions rooted at that launch, without bouncing
- * the cached forward owner back and forth. Build incoming adjacency
- * only when a forward miss first needs the other direction. */
+enum { BACKGROUND_PARENT_ORDER_PROMOTION = 4 };
+
+/* Use the shared sink-first SCC order, but retain only the IDs queried by
+ * this consumer. The parent graph and entry reachability remain the sole
+ * topology and reachability authority. Build this only after repeated
+ * closure misses; two-command scripts need neither it nor its scratch. */
+static SHELL_NONNULL(1) void background_parent_order(
+    background_parent_cache_t *cache) {
+  shell_flow_components_t index;
+  shell_flow_components_build(&cache->graph, &cache->reached, &index);
+  for (uint16_t at = 0; at < cache->graph.point_count; ++at) {
+    const shell_flow_point_t *point = &cache->graph.points[at];
+    if (point->kind == SHELL_FLOW_ASYNC_LAUNCH)
+      cache->launch_component[point->owner] = index.component[at];
+  }
+  cache->ordered = true;
+#ifdef SHELLGATE_TEST_ALLOCATOR
+  ++test_background_parent_order_builds;
+#endif
+}
+
+/* Query exactly one direction of the chosen anchor's closure. A depleted
+ * analysis budget cannot supply an exclusion. The first backward walk owns
+ * the charge for building its reusable incoming adjacency. */
+static SHELL_NONNULL(1, 5) fact_truth_t
+    background_parent_direction(background_parent_cache_t *cache,
+                                uint16_t anchor, uint16_t target, bool forward,
+                                uint32_t *visits, uint32_t limit) {
+  bool *ready =
+      forward ? &cache->owner_forward_ready : &cache->owner_reverse_ready;
+  shell_flow_point_set_t *set =
+      forward ? &cache->owner_forward : &cache->owner_reverse;
+  if (!*ready) {
+    unsigned points = cache->graph.point_count;
+    unsigned cost = points * (forward || cache->reverse_indexed ? 1u : 2u);
+    if (*visits >= limit || cost > limit - *visits)
+      return FACT_UNKNOWN;
+    *visits += cost;
+    if (forward) {
+      shell_flow_forward_index(&cache->graph, anchor, set);
+    } else {
+      if (!cache->reverse_indexed) {
+        shell_flow_reverse_build(&cache->graph, &cache->reverse);
+        cache->reverse_indexed = true;
+      }
+      shell_flow_reverse_index(&cache->graph, &cache->reverse, &anchor, 1, set);
+    }
+    *ready = true;
+    if (cache->cold_walks < BACKGROUND_PARENT_ORDER_PROMOTION)
+      ++cache->cold_walks;
+  }
+  return shell_flow_point_contains(set, target) ? FACT_YES : FACT_NO;
+}
+
+/* Once the order is known, different components can only be connected in
+ * one direction. Equal reached components establish both directions
+ * immediately. Component order alone never establishes a path between
+ * different components. */
 static SHELL_NONNULL(1, 4) fact_truth_t
     background_parent_pair(background_parent_cache_t *cache, uint8_t a,
                            uint8_t b, uint32_t *visits) {
@@ -17859,31 +17920,28 @@ static SHELL_NONNULL(1, 4) fact_truth_t
       test_background_parent_pair_budget < limit)
     limit = test_background_parent_pair_budget;
 #endif
-  if (cache->forward_owner != a) {
-    if (*visits >= limit || points > limit - *visits)
-      return FACT_UNKNOWN;
+  if (!cache->ordered &&
+      cache->cold_walks == BACKGROUND_PARENT_ORDER_PROMOTION &&
+      *visits < limit && 4u * points <= limit - *visits) {
     *visits += points;
-    shell_flow_forward_index(&cache->graph, first, &cache->owner_forward);
-    cache->forward_owner = a;
-    cache->owner_reverse_ready = false;
+    background_parent_order(cache);
   }
-  if (shell_flow_point_contains(&cache->owner_forward, second))
-    return FACT_YES;
-  if (!cache->owner_reverse_ready) {
-    unsigned cost = points * (cache->reverse_indexed ? 1u : 2u);
-    if (*visits >= limit || cost > limit - *visits)
-      return FACT_UNKNOWN;
-    *visits += cost;
-    if (!cache->reverse_indexed) {
-      shell_flow_reverse_build(&cache->graph, &cache->reverse);
-      cache->reverse_indexed = true;
-    }
-    shell_flow_reverse_index(&cache->graph, &cache->reverse, &first, 1,
-                             &cache->owner_reverse);
-    cache->owner_reverse_ready = true;
+  if (cache->anchor_owner != a) {
+    cache->anchor_owner = a;
+    cache->owner_forward_ready = cache->owner_reverse_ready = false;
   }
-  return shell_flow_point_contains(&cache->owner_reverse, second) ? FACT_YES
-                                                                  : FACT_NO;
+  if (cache->ordered) {
+    uint16_t c = cache->launch_component[a], other = cache->launch_component[b];
+    if (c == other)
+      return FACT_YES;
+    return background_parent_direction(cache, first, second, c > other, visits,
+                                       limit);
+  }
+  fact_truth_t fwd =
+      background_parent_direction(cache, first, second, true, visits, limit);
+  return fwd == FACT_NO ? background_parent_direction(cache, first, second,
+                                                      false, visits, limit)
+                        : fwd;
 }
 
 typedef struct {
@@ -18914,8 +18972,10 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t background_check_launch_pair(
       if (point->kind == SHELL_FLOW_ASYNC_LAUNCH)
         cache->launch_point[point->owner] = i;
     }
-    cache->forward_owner = SHELL_FLOW_NO_OWNER;
-    cache->reverse_indexed = cache->owner_reverse_ready = false;
+    cache->anchor_owner = SHELL_FLOW_NO_OWNER;
+    cache->cold_walks = 0;
+    cache->ordered = cache->reverse_indexed = false;
+    cache->owner_forward_ready = cache->owner_reverse_ready = false;
     cache->all_excluded =
         !shell_flow_parent_may_launch_pair(&cache->graph, &cache->reached);
   }
