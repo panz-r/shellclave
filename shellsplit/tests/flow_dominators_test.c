@@ -8615,8 +8615,37 @@ static void expect_search_launch_open_origins(const char *source, bool capture,
   CHECK(shell_dep_graph_validate(&graph).valid);
 }
 
+static void expect_search_launch_stdio_origins(const char *source, bool capture,
+                                               unsigned own, unsigned other) {
+  static shell_dep_graph_t graph;
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_stdin = limits.capture_launch_output_files = capture;
+  limits.capture_input_opens = limits.capture_output_opens = capture;
+  CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                        &limits, &graph) == SHELL_DEP_OK);
+  const shell_dep_cmd_t *cmd = searched_worker(&graph);
+  if (cmd->launch_stdio_file_open_local != own ||
+      cmd->launch_stdio_file_open_elsewhere != other)
+    fprintf(stderr, "stdio launch origins: %s: actual=%u/%u expected=%u/%u\n",
+            source, cmd->launch_stdio_file_open_local,
+            cmd->launch_stdio_file_open_elsewhere, own, other);
+  CHECK(cmd->launch_stdio_file_open_local == own);
+  CHECK(cmd->launch_stdio_file_open_elsewhere == other);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+}
+
 static void searched_launch_bindings(void) {
   wrapped_builtin_outputs();
+  expect_search_launch_stdio_origins("command worker <input >out 2>&1", true, 7,
+                                     0);
+  expect_search_launch_stdio_origins("command worker <input >out 2>&1", false,
+                                     0, 0);
+  expect_search_launch_stdio_origins("( command worker ) <input >out 2>&1",
+                                     true, 0, 7);
+  expect_search_launch_stdio_origins(
+      "( command worker <other >another ) <input >out 2>&1", true, 3, 4);
+  expect_search_launch_stdio_origins("command worker <input", true, 1, 0);
+
   expect_search_launch_open_origins("command worker 3<input 4<&3", true, 3, 0);
   expect_search_launch_open_origins("command worker 3<input 4<&3", false, 0, 0);
   expect_search_launch_open_origins("( command worker ) 3<input 4<&3", true, 0,

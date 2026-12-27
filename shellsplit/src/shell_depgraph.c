@@ -20936,6 +20936,29 @@ static SHELL_NONNULL(1) uint8_t
   }
 }
 
+typedef enum {
+  DEP_LAUNCH_FILE_ORIGIN_UNPROVED,
+  DEP_LAUNCH_FILE_ORIGIN_LOCAL,
+  DEP_LAUNCH_FILE_ORIGIN_ELSEWHERE
+} dep_launch_file_origin_t;
+
+/* Only a validated local-document route in the original redirection
+ * stream reaches this fold. A descriptor copy keeps that original edge. */
+static SHELL_NONNULL(1, 2) dep_launch_file_origin_t
+    dep_launch_file_origin(const shell_dep_graph_t *graph,
+                           const shell_dep_edge_t *original_edges,
+                           dep_fd_route_t route, uint32_t document,
+                           uint32_t launch_owner) {
+  const shell_dep_edge_t *edge =
+      &original_edges[dep_resource_index(route.value)];
+  uint32_t owner = document == edge->from ? edge->to : edge->from;
+  if (dep_edge_document_index(graph, edge) != document ||
+      !dep_is_execution_node(graph, owner))
+    return DEP_LAUNCH_FILE_ORIGIN_UNPROVED;
+  return owner == launch_owner ? DEP_LAUNCH_FILE_ORIGIN_LOCAL
+                               : DEP_LAUNCH_FILE_ORIGIN_ELSEWHERE;
+}
+
 static inline uint8_t dep_launch_stdin_for_route(
     const shell_dep_graph_t *graph, const shell_dep_edge_t *edges,
     uint32_t count, dep_fd_route_t route, uint8_t *documents, uint8_t *file) {
@@ -20968,12 +20991,6 @@ static inline uint8_t dep_launch_stdin_for_route(
     return SHELL_DEP_LAUNCH_STDIN_UNKNOWN;
   }
 }
-
-typedef enum {
-  DEP_LAUNCH_FILE_ORIGIN_UNPROVED,
-  DEP_LAUNCH_FILE_ORIGIN_LOCAL,
-  DEP_LAUNCH_FILE_ORIGIN_ELSEWHERE
-} dep_launch_file_origin_t;
 
 typedef struct {
   uint16_t file;
@@ -21018,16 +21035,9 @@ static SHELL_NONNULL(1, 2) dep_aux_launch_file_t
       dep_launch_file_for_route(graph, original_edges, original_count, route);
   dep_aux_launch_file_t result = {.file = file};
   if (file != SHELL_DEP_LAUNCH_FILE_NONE &&
-      file != SHELL_DEP_LAUNCH_FILE_UNKNOWN) {
-    const shell_dep_edge_t *edge =
-        &original_edges[dep_resource_index(route.value)];
-    uint32_t document = file - 1u;
-    uint32_t owner = document == edge->from ? edge->to : edge->from;
-    if (dep_edge_document_index(graph, edge) == document &&
-        dep_is_execution_node(graph, owner))
-      result.origin = owner == launch_owner ? DEP_LAUNCH_FILE_ORIGIN_LOCAL
-                                            : DEP_LAUNCH_FILE_ORIGIN_ELSEWHERE;
-  }
+      file != SHELL_DEP_LAUNCH_FILE_UNKNOWN)
+    result.origin = dep_launch_file_origin(graph, original_edges, route,
+                                           file - 1u, launch_owner);
   return result;
 }
 
@@ -21230,7 +21240,8 @@ static uint8_t dep_launch_stdin_at_root(const shell_dep_graph_t *graph,
                                         uint32_t edge_count,
                                         const dep_route_journal_t *journal,
                                         uint32_t root, uint8_t *documents,
-                                        uint16_t *alternatives) {
+                                        uint16_t *alternatives, uint32_t owner,
+                                        uint8_t *origins) {
   dep_route_set_t input = dep_fd_raw_root_fact(root, journal, dep_fd_numeric(0),
                                                DEP_FD_ACCESS_READ);
   uint8_t mask =
@@ -21241,8 +21252,11 @@ static uint8_t dep_launch_stdin_at_root(const shell_dep_graph_t *graph,
     uint8_t mode = dep_launch_stdin_for_route(
         graph, edges, edge_count, input.routes[i], documents, &candidate);
     mask |= mode;
-    if (mode == SHELL_DEP_LAUNCH_STDIN_FILE)
+    if (mode == SHELL_DEP_LAUNCH_STDIN_FILE) {
       pair = dep_add_launch_document(graph, pair, candidate, NULL);
+      *origins |= 1u << dep_launch_file_origin(graph, edges, input.routes[i],
+                                               candidate - 1u, owner);
+    }
   }
   *alternatives = mask & SHELL_DEP_LAUNCH_STDIN_UNKNOWN ? UINT16_MAX : pair;
   return mask;
@@ -21252,6 +21266,7 @@ typedef struct {
   uint16_t alternatives;
   uint8_t modes;
   uint8_t path_modes;
+  uint8_t origins;
 } dep_launch_write_t;
 
 /* Fold the per-path mask at the same time as the corresponding document,
@@ -21324,7 +21339,7 @@ static SHELL_NONNULL(1) uint8_t
 static SHELL_NONNULL(1, 2, 4) dep_launch_write_t
     dep_launch_output_direction(const shell_dep_graph_t *graph,
                                 const shell_dep_edge_t *edges, uint32_t count,
-                                const dep_route_set_t *routes) {
+                                const dep_route_set_t *routes, uint32_t owner) {
   if (routes->truncated || !routes->count)
     return (dep_launch_write_t){.alternatives = UINT16_MAX,
                                 .modes = SHELL_DEP_LAUNCH_WRITE_UNKNOWN};
@@ -21334,9 +21349,12 @@ static SHELL_NONNULL(1, 2, 4) dep_launch_write_t
         dep_launch_file_for_route(graph, edges, count, routes->routes[j]);
     uint8_t mode = dep_launch_write_mode(graph, file, routes->routes[j]);
     result.modes |= mode;
-    if (mode & SHELL_DEP_LAUNCH_WRITE_FILE)
+    if (mode & SHELL_DEP_LAUNCH_WRITE_FILE) {
       dep_add_launch_write_file(graph, &result.alternatives, &result.path_modes,
                                 (uint8_t)file, mode);
+      result.origins |= 1u << dep_launch_file_origin(
+                            graph, edges, routes->routes[j], file - 1u, owner);
+    }
   }
   if (result.modes & SHELL_DEP_LAUNCH_WRITE_UNKNOWN) {
     result.alternatives = UINT16_MAX;
@@ -21398,14 +21416,16 @@ static SHELL_NONNULL(1, 2, 4) uint8_t
     dep_launch_output_at_root(const shell_dep_graph_t *graph,
                               const shell_dep_edge_t *edges, uint32_t count,
                               const dep_route_journal_t *journal, uint32_t root,
-                              bool compare, dep_launch_write_t *files) {
+                              bool compare, dep_launch_write_t *files,
+                              uint32_t owner) {
   dep_route_set_t data = dep_fd_raw_root_fact(root, journal, dep_fd_numeric(1),
                                               DEP_FD_ACCESS_WRITE);
   dep_route_set_t diagnostics = dep_fd_raw_root_fact(
       root, journal, dep_fd_numeric(2), DEP_FD_ACCESS_WRITE);
   if (files) {
-    files[0] = dep_launch_output_direction(graph, edges, count, &data);
-    files[1] = dep_launch_output_direction(graph, edges, count, &diagnostics);
+    files[0] = dep_launch_output_direction(graph, edges, count, &data, owner);
+    files[1] =
+        dep_launch_output_direction(graph, edges, count, &diagnostics, owner);
   }
   if (!compare)
     return 0;
@@ -21460,6 +21480,7 @@ static void dep_publish_launch_bindings(
   dep_route_iterator_t it = dep_route_iterator(state);
   uint32_t root = dep_route_take(&it, journal);
   uint32_t comparable = 0;
+  uint8_t stdio_origins[3] = {0};
   _Static_assert(SHELL_DEP_LAUNCH_FD_COUNT <= 8, "launch file origin mask");
   if (files)
     for (uint32_t i = 0; i < SHELL_DEP_LAUNCH_FD_COUNT; ++i) {
@@ -21482,7 +21503,8 @@ static void dep_publish_launch_bindings(
     if (stdin_routes) {
       uint16_t alternatives;
       cmd->launch_stdin_routes |= dep_launch_stdin_at_root(
-          graph, edges, edge_count, journal, root, documents, &alternatives);
+          graph, edges, edge_count, journal, root, documents, &alternatives,
+          owner, &stdio_origins[0]);
       cmd->launch_stdin_alternatives = dep_merge_launch_documents(
           graph, cmd->launch_stdin_alternatives, alternatives);
       cmd->launch_stdin_file =
@@ -21495,7 +21517,7 @@ static void dep_publish_launch_bindings(
       dep_launch_write_t current[2];
       cmd->launch_output_relation |= dep_launch_output_at_root(
           graph, edges, edge_count, journal, root, output_relation,
-          output_files ? current : NULL);
+          output_files ? current : NULL, owner);
       output_relation = output_relation && cmd->launch_output_relation !=
                                                SHELL_DEP_LAUNCH_OUTPUT_ALL;
       if (output_files) {
@@ -21504,6 +21526,7 @@ static void dep_publish_launch_bindings(
                                  &cmd->launch_output_path_modes[i],
                                  &current[i]);
           cmd->launch_output_modes[i] |= current[i].modes;
+          stdio_origins[i + 1u] |= current[i].origins;
           unsigned mode = cmd->launch_output_modes[i];
           cmd->launch_output_files[i] =
               (mode & SHELL_DEP_LAUNCH_WRITE_FILE) &&
@@ -21541,6 +21564,18 @@ static void dep_publish_launch_bindings(
   for (unsigned i = 0; i < 2; ++i)
     if (cmd->launch_output_alternatives[i] == DEP_LAUNCH_PACK_NONFILE)
       cmd->launch_output_alternatives[i] = UINT16_MAX;
+  for (unsigned fd = 0; fd < 3; ++fd) {
+    unsigned modes =
+        fd ? cmd->launch_output_modes[fd - 1u] : cmd->launch_stdin_routes;
+    unsigned files =
+        fd ? SHELL_DEP_LAUNCH_WRITE_FILE : SHELL_DEP_LAUNCH_STDIN_FILE;
+    if (!modes || (modes & ~files))
+      continue;
+    if (stdio_origins[fd] == (1u << DEP_LAUNCH_FILE_ORIGIN_LOCAL))
+      cmd->launch_stdio_file_open_local |= (uint8_t)(1u << fd);
+    if (stdio_origins[fd] == (1u << DEP_LAUNCH_FILE_ORIGIN_ELSEWHERE))
+      cmd->launch_stdio_file_open_elsewhere |= (uint8_t)(1u << fd);
+  }
   /* This builtin extension covers a retained pathname dependency, not a
    * census of all input classes for commands that may never read fd 0. */
   if (builtin && !(cmd->launch_stdin_routes & SHELL_DEP_LAUNCH_STDIN_FILE))
@@ -23333,6 +23368,8 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
       memset(node->cmd.launch_files, 0, sizeof(node->cmd.launch_files));
       node->cmd.launch_file_open_local = node->cmd.launch_file_open_elsewhere =
           0;
+      node->cmd.launch_stdio_file_open_local =
+          node->cmd.launch_stdio_file_open_elsewhere = 0;
       node->cmd.launch_stdin_routes = 0;
       node->cmd.launch_stdin_file = 0;
       node->cmd.launch_stdin_alternatives = 0;
@@ -37351,6 +37388,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     node->cmd.kind = range->kind;
     memset(node->cmd.launch_files, 0, sizeof(node->cmd.launch_files));
     node->cmd.launch_file_open_local = node->cmd.launch_file_open_elsewhere = 0;
+    node->cmd.launch_stdio_file_open_local =
+        node->cmd.launch_stdio_file_open_elsewhere = 0;
     node->cmd.launch_stdin_routes = 0;
     node->cmd.launch_stdin_file = 0;
     node->cmd.launch_stdin_alternatives = 0;
@@ -39726,6 +39765,8 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
         memset(node->cmd.launch_files, 0, sizeof node->cmd.launch_files);
         node->cmd.launch_file_open_local =
             node->cmd.launch_file_open_elsewhere = 0;
+        node->cmd.launch_stdio_file_open_local =
+            node->cmd.launch_stdio_file_open_elsewhere = 0;
         node->cmd.launch_stdin_routes = 0;
         node->cmd.launch_stdin_file = 0;
         node->cmd.launch_stdin_alternatives = 0;
@@ -55366,6 +55407,23 @@ dep_validate_graph(const shell_dep_graph_t *g) {
                g->nodes[file - 1].doc.kind != SHELL_DOC_FILE))))
           dep_validation_error(&r, "CMD node %u: invalid launch file %u", i,
                                file);
+      }
+      unsigned local_stdio = n->cmd.launch_stdio_file_open_local;
+      unsigned other_stdio = n->cmd.launch_stdio_file_open_elsewhere;
+      unsigned known_stdio = local_stdio | other_stdio;
+      if ((local_stdio & other_stdio) || (known_stdio >> 3u))
+        dep_validation_error(&r, "CMD node %u: conflicting stdio file origins",
+                             i);
+      for (unsigned fd = 0; fd < 3; ++fd) {
+        if (!(known_stdio & (1u << fd)))
+          continue;
+        unsigned modes = fd ? n->cmd.launch_output_modes[fd - 1u]
+                            : n->cmd.launch_stdin_routes;
+        unsigned files =
+            fd ? SHELL_DEP_LAUNCH_WRITE_FILE : SHELL_DEP_LAUNCH_STDIN_FILE;
+        if (!modes || (modes & ~files))
+          dep_validation_error(
+              &r, "CMD node %u: stdio origin without all-file coverage", i);
       }
       /* Retained argv words are borrowed occurrences, in source order. */
       for (uint32_t j = 1; j < n->cmd.token_count; j++) {

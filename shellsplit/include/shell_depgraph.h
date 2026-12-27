@@ -1101,6 +1101,12 @@ typedef struct {
    * slot. These masks do not assert file identity, freshness or I/O. */
   uint8_t launch_file_open_local;
   uint8_t launch_file_open_elsewhere;
+  /* The same definite original-open grades for standard descriptors.
+   * Bit n describes fd n, including when several represented pathname
+   * opens share the same origin grade. A nonfile or unknown lane prevents
+   * either proof. The actual pathname is checked separately. */
+  uint8_t launch_stdio_file_open_local;
+  uint8_t launch_stdio_file_open_elsewhere;
   /* One-based FILE representative of every modeled fd-0 read route.
    * Distinct setup documents may supply the same ordinary absolute lexical
    * path. Zero includes different paths, unresolved or non-file bindings,
