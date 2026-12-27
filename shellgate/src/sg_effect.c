@@ -3008,6 +3008,13 @@ static bool pathname_helper_window(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT;
 }
 
+static SHELL_NONNULL(1) sg_effect_kind_t
+    option_key_direct_grammar(const sg_effect_operand_model_t *model) {
+  return valid_short_setting_option(model->setting_option)
+             ? SG_EFFECT_COMMAND_LAST_SHORT_OPTION_IN_SET
+             : SG_EFFECT_COMMAND_LAST_OPTION_IN_SET;
+}
+
 static bool valid_clause(const sg_effect_clause_t *c) {
   if (c->pipe_key_require_source_literal && !command_byte_key_kind(c->kind))
     return false;
@@ -11080,12 +11087,15 @@ static SHELL_NONNULL(4) bool setting_source_literal(
 }
 
 /* The admitted shape declares the option grammar and precedence. Scan
- * exact frames, never lexical spellings and never a guessed default. */
+ * exact frames, never lexical spellings and never a guessed default.
+ * A non-NULL key replaces the unary comparison. MATCH initializes bytes
+ * borrowed from the caller's frame or plan; other outcomes supply no key. */
 static SHELL_NONNULL(1, 2, 4) setting_evidence_t
     scan_explicit_setting(const sg_effect_clause_t *clause,
                           const unsigned char *frames, size_t length,
                           const sg_installed_operand_model_t *installed,
-                          setting_origin_view_t origin) {
+                          setting_origin_view_t origin,
+                          sg_effect_operand_bytes_t *key) {
   bool literal_profiles = installed->spec.setting_named_profile_require_literal;
   size_t field_index = origin.first;
   shell_command_field_cursor_t origin_cursor = shell_command_field_cursor();
@@ -11178,19 +11188,24 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
            !setting_option_shaped(field.payload, field.payload_length))))) {
       if (expect_value || skip_value || pending_profile)
         return SETTING_UNPROVED;
+      sg_effect_operand_bytes_t value = {(const char *)selection.value,
+                                         selection.length};
       if (selection.opaque_wins ||
           (selection.opaque &&
            (clause->operand_model->setting_opaque_over_explicit ||
-            (!selection.value && selection.last == SETTING_ABSENT))))
-        return selection.opaque_value.length
-                   ? setting_value_evidence(
-                         clause,
-                         (const unsigned char *)selection.opaque_value.data,
-                         selection.opaque_value.length)
-                   : SETTING_UNPROVED;
-      return selection.value ? setting_value_evidence(clause, selection.value,
-                                                      selection.length)
-                             : selection.last;
+            (!selection.value && selection.last == SETTING_ABSENT)))) {
+        if (!selection.opaque_value.length)
+          return SETTING_UNPROVED;
+        value = selection.opaque_value;
+      }
+      if (!value.data)
+        return key ? SETTING_UNPROVED : selection.last;
+      if (key) {
+        *key = value;
+        return SETTING_MATCH;
+      }
+      return setting_value_evidence(clause, (const unsigned char *)value.data,
+                                    value.length);
     }
     if (status != SHELL_NETSTRING_OK)
       return SETTING_UNPROVED;
@@ -11642,7 +11657,8 @@ static SHELL_NONNULL(1, 2, 3) setting_evidence_t
     framed_setting_evidence(const sg_effect_clause_t *clause,
                             const unsigned char *argv,
                             const effect_argv_cursor_t *cursor,
-                            setting_origin_view_t origin) {
+                            setting_origin_view_t origin,
+                            sg_effect_operand_bytes_t *key) {
   size_t start = clause->operand_model->argument;
   if (start > cursor->fields)
     return SETTING_UNPROVED;
@@ -11653,9 +11669,12 @@ static SHELL_NONNULL(1, 2, 3) setting_evidence_t
   if (!framed_modeled_tail(clause->operand_model, argv, cursor, &first, NULL))
     return SETTING_UNPROVED;
   origin.first = start;
+  sg_effect_clause_t grammar = *clause;
+  if (key)
+    grammar.kind = option_key_direct_grammar(clause->operand_model);
   return scan_explicit_setting(
-      clause, first.record, cursor->used - (size_t)(first.record - argv),
-      (const sg_installed_operand_model_t *)clause->operand_model, origin);
+      &grammar, first.record, cursor->used - (size_t)(first.record - argv),
+      (const sg_installed_operand_model_t *)clause->operand_model, origin, key);
 }
 
 /* Both consumers already located the same logical start in exact argv.
@@ -11769,7 +11788,8 @@ static SHELL_NONNULL(1, 2, 3, 4) setting_evidence_t
     framed_helper_setting(const sg_effect_clause_t *clause,
                           const unsigned char *argv,
                           const effect_argv_cursor_t *cursor, sg_error_t *error,
-                          setting_origin_view_t origin);
+                          setting_origin_view_t origin,
+                          sg_effect_operand_bytes_t *key);
 
 static SHELL_NONNULL(1, 2, 3, 4, 5) setting_projection_t
     observe_declared_setting(const shell_dep_node_t *node,
@@ -11797,8 +11817,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) setting_projection_t
   setting_evidence_t evidence =
       shape != FACT_YES ? SETTING_UNPROVED
       : helper_last_setting_kind(clause->kind)
-          ? framed_helper_setting(clause, argv, &cursor, error, origin)
-          : framed_setting_evidence(clause, argv, &cursor, origin);
+          ? framed_helper_setting(clause, argv, &cursor, error, origin, NULL)
+          : framed_setting_evidence(clause, argv, &cursor, origin, NULL);
   if (evidence == SETTING_MATCH)
     return (setting_projection_t){evidence, FACT_UNKNOWN};
   fact_truth_t subject =
@@ -12419,7 +12439,8 @@ static SHELL_NONNULL(1, 2, 5) fact_truth_t
 static SHELL_NONNULL(1, 2) setting_evidence_t
     helper_setting_evidence(const sg_effect_clause_t *clause,
                             const shell_netstring_view_t *head, size_t length,
-                            setting_origin_view_t origin) {
+                            setting_origin_view_t origin,
+                            sg_effect_operand_bytes_t *key) {
   ++origin.first; /* The scan begins just after the admitted executable. */
   sg_effect_operand_model_t inner =
       normalized_helper_setting(clause->operand_model);
@@ -12429,14 +12450,15 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
   return scan_explicit_setting(
       &setting, head->record + head->record_length,
       length - head->record_length,
-      (const sg_installed_operand_model_t *)clause->operand_model, origin);
+      (const sg_installed_operand_model_t *)clause->operand_model, origin, key);
 }
 
 static SHELL_NONNULL(1, 2, 3, 4) setting_evidence_t
     framed_helper_setting(const sg_effect_clause_t *clause,
                           const unsigned char *argv,
                           const effect_argv_cursor_t *cursor, sg_error_t *error,
-                          setting_origin_view_t origin) {
+                          setting_origin_view_t origin,
+                          sg_effect_operand_bytes_t *key) {
   const sg_effect_operand_model_t *model = clause->operand_model;
   shell_netstring_view_t field;
   origin.first = operand_slot_for_width(model, cursor->fields);
@@ -12450,7 +12472,7 @@ static SHELL_NONNULL(1, 2, 3, 4) setting_evidence_t
   fact_truth_t peer =
       match_effect_argv(clause->peer_policy, field.record, length, error);
   return peer == FACT_YES
-             ? helper_setting_evidence(clause, &field, length, origin)
+             ? helper_setting_evidence(clause, &field, length, origin, key)
          : peer == FACT_NO ? SETTING_WRONG_HELPER
                            : SETTING_UNPROVED;
 }
@@ -12748,7 +12770,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t
   if (helper_last_setting_kind(clause->kind))
     return setting_satisfies(helper_setting_evidence(
         clause, head, tail_length,
-        (setting_origin_view_t){node, subjects->arguments, head_index}));
+        (setting_origin_view_t){node, subjects->arguments, head_index}, NULL));
   bool marked_field =
       clause->kind == SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL;
   if (marked_field ||
