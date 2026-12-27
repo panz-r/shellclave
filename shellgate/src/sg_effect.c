@@ -3493,6 +3493,12 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
   if (c->workspace_root_precedence && !env_workspace_kind(c->kind) &&
       !fixed_env_path_list_kind(c->kind))
     return false;
+  if (c->workspace_root_at_original_open &&
+      (!c->relative_environment_root ||
+       (!env_workspace_input_kind(c->kind) &&
+        !env_workspace_output_kind(c->kind) &&
+        c->kind != SG_EFFECT_COMMAND_AUX_FILE_IS_ENV_PATH)))
+    return false;
   if (c->relative_environment_root && !env_workspace_kind(c->kind) &&
       !fixed_env_path_list_kind(c->kind) && !launch_tree_union_kind(c->kind) &&
       c->kind != SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE &&
@@ -16448,7 +16454,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
 typedef struct {
   const sg_effect_clause_t *clause;
   document_key_view_t file[4];
-  sg_effect_operand_bytes_t cwd[2];
+  sg_effect_operand_bytes_t cwd[2], open_cwd[4];
   uint8_t root_lanes[4];
   unsigned file_count, cwd_count;
   bool rejects_mode;
@@ -16463,7 +16469,9 @@ static SHELL_NONNULL(2) fact_truth_t
     for (unsigned j = 0; j < paths->cwd_count; j++) {
       if (!(paths->root_lanes[i] & (1u << j)))
         continue;
-      sg_effect_operand_bytes_t cwd = paths->cwd[j];
+      sg_effect_operand_bytes_t cwd =
+          paths->clause->workspace_root_at_original_open ? paths->open_cwd[i]
+                                                         : paths->cwd[j];
       fact_truth_t grade = launch_value_predicate(
           paths->clause, bytes, paths->file[i], NULL, cwd.data, cwd.length);
       grades |= 1u << grade;
@@ -16490,7 +16498,8 @@ static SHELL_NONNULL(1, 2, 3, 7, 8, 9, 10) fact_truth_t
   if (allowed_modes)
     paths.rejects_mode = (cmd->launch_output_modes[output_lane] &
                           ~SHELL_DEP_LAUNCH_WRITE_FILE) != 0;
-  if (clause->relative_environment_root) {
+  if (clause->relative_environment_root &&
+      !clause->workspace_root_at_original_open) {
     paths.cwd[0] = canonical_command_cwd(graph, cmd);
     if (cmd->cwd_alternate) {
       paths.cwd[0] = workspace_lane_cwd(graph, clause, cmd->cwd_offset);
@@ -16520,6 +16529,20 @@ static SHELL_NONNULL(1, 2, 3, 7, 8, 9, 10) fact_truth_t
     uint32_t id = (uint8_t)pending - 1u;
     original_file_cover_t cover =
         original_file_cover(graph, id, keys, &scratch[paths.file_count]);
+    if (clause->workspace_root_at_original_open) {
+      const shell_dep_doc_t *doc = &graph->nodes[id].doc;
+      unsigned lanes = doc->cwd_alternate ? 2u : 1u;
+      for (unsigned j = 0; j < lanes; ++j) {
+        unsigned at = paths.file_count++;
+        paths.file[at] = cover.file[cover.count == 2 ? j : 0u];
+        paths.root_lanes[at] = 1u;
+        if (doc->cwd_alternate || (doc->cwd_known && doc->cwd_absolute)) {
+          uint32_t offset = j ? doc->cwd_alternate - 1u : doc->cwd_offset;
+          paths.open_cwd[at] = workspace_lane_cwd(graph, clause, offset);
+        }
+      }
+      continue;
+    }
     /* Match lane identities, not array positions. A binding from another
      * owner keeps the product even if its widened directory set is equal. */
     bool same_phase = paths.cwd_count == 2 &&
@@ -17287,9 +17310,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
     bool descriptor_cover =
         !path_disproved &&
         (correlated_modes ||
-         descriptor_needs_workspace_cover(graph, descriptor_documents,
-                                          node->cmd.cwd_alternate &&
-                                              c->relative_environment_root));
+         descriptor_needs_workspace_cover(
+             graph, descriptor_documents,
+             c->workspace_root_at_original_open ||
+                 (node->cmd.cwd_alternate && c->relative_environment_root)));
     if (need_row && !operand_choices && !descriptor_cover) {
       error = prepare_env_row(ctx, index, 0, visits);
       if (error != SG_OK)

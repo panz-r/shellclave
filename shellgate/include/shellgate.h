@@ -2262,6 +2262,12 @@ typedef struct {
     uint8_t pipe_producer_descriptor;
     uint8_t auxiliary_peer_descriptor; /* For AUX_FD_*_FILES_DISTINCT. */
   };
+  /* For effective environment checks of one surviving file descriptor,
+   * interpret relative values at that pathname's original open directory
+   * instead of the selected command's launch directory. Requires
+   * relative_environment_root. The effective value still belongs to
+   * the launch; it need not have been set at the original open. */
+  bool workspace_root_at_original_open;
   /* For *_IN_ENV_TREE launch predicates only. A canonical relative root
    * (or .) in the named effective value can be anchored at the invocation's
    * proved CWD. A missing CWD leaves that comparison unknown; unresolved
