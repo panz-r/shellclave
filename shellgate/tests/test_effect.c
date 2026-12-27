@@ -33462,6 +33462,43 @@ static void test_declared_background_completion_boundary(void) {
   invalid.background_completion_workspace_name =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("JOB_ROOT=/project");
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  sg_effect_rule_t file_cut = rule;
+  file_cut.background_completion_literal_argument = 0;
+  char completion_file[] = "/project/a";
+  file_cut.background_completion_file =
+      (sg_effect_operand_bytes_t){completion_file, sizeof completion_file - 1u};
+  CHECK(sg_gate_set_effect_rules(gate, &file_cut, 1) == SG_OK);
+  completion_file[9] = 'b'; /* The installed lexical key is owned. */
+  check(gate, guarded, SG_EFFECT_NO_MATCH, 0, 0);
+  completion_file[9] = 'a';
+  check(gate,
+        "emit_fixture b & if finish_jobs_fixture; then read_fixture b & fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, file_cut.id);
+  check(gate, "emit_fixture a & if finish_jobs_fixture; then read_fixture & fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, file_cut.id);
+  const char dense[] = "if probe; then emit_fixture a & "
+                       "elif probe; then emit_fixture a & "
+                       "elif probe; then emit_fixture a & "
+                       "elif probe; then emit_fixture a & "
+                       "elif probe; then emit_fixture a & "
+                       "elif probe; then emit_fixture a & "
+                       "elif probe; then emit_fixture a & "
+                       "else emit_fixture a & fi; "
+                       "if finish_jobs_fixture; then read_fixture a & fi";
+  sg_test_set_background_parent_pair_budget(0);
+  check(gate, dense, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_test_background_parent_hot_keys() == 2);
+  both[0] = both[1] = file_cut;
+  both[0].outcome = SG_VERDICT_DENY_ESCALATE;
+  both[1].id++;
+  both[1].background_completion_file =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("/project/b");
+  CHECK(sg_gate_set_effect_rules(gate, both, 2) == SG_OK);
+  check(gate, dense, SG_EFFECT_MATCH, SG_VERDICT_DENY, both[1].id);
+  invalid = file_cut;
+  invalid.background_completion_file =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("/project/../a");
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
   rule.background_use_parent_routes = false;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);

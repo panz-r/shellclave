@@ -4496,6 +4496,12 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       (!completion || !valid_environment_name(completion_workspace.data,
                                               completion_workspace.length)))
     return false;
+  sg_effect_operand_bytes_t completion_file = r->background_completion_file;
+  if ((completion_file.data || completion_file.length) &&
+      (!completion || !completion_file.data || completion_file.length <= 1u ||
+       !valid_path_components(completion_file.data, completion_file.length,
+                              true)))
+    return false;
   if (r->background_completion_literal_argument &&
       (!completion ||
        r->background_completion_literal_argument >= SHELL_DEP_MAX_TOKENS))
@@ -6291,6 +6297,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
         rules[i].pipe_environment_pairs.length +
         rules[i].background_completion_cwd_trees.length +
         rules[i].background_completion_workspace_name.length +
+        rules[i].background_completion_file.length +
         rows * sizeof(sg_pipe_compat_entry_t);
     sg_effect_clause_t second = rules[i].second;
     if (cleanup_shares_exact_path(&rules[i])) {
@@ -6599,6 +6606,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     copy_operand_bytes(&step->rule.background_completion_cwd_trees, &paths);
     copy_operand_bytes(&step->rule.background_completion_workspace_name,
                        &paths);
+    copy_operand_bytes(&step->rule.background_completion_file, &paths);
     compile_pipe_compatibility(step, &pipe_compat);
     if (cleanup_shares_exact_path(&step->rule)) {
       /* Installation validates any explicitly repeated key, so all exact
@@ -20548,7 +20556,9 @@ typedef struct {
   const st_policy_t *writer, *reader, *completion_policy;
   const sg_effect_clause_t *completion_selector;
   sg_effect_operand_bytes_t completion_cwd_trees, completion_workspace_name;
+  sg_effect_operand_bytes_t completion_file;
   shell_flow_edge_cuts_t completion_cuts;
+  const shell_flow_edge_cuts_t *anchor_cuts;
   bool has_completion_cuts;
   uint8_t completion_phases, completion_literal_argument;
   bool checked, available, all_excluded, role_checked, role_excluded;
@@ -20623,7 +20633,8 @@ static SHELL_NONNULL(1) void background_parent_order(
 static SHELL_NONNULL(1, 5) fact_truth_t
     background_parent_direction(background_parent_cache_t *cache,
                                 uint16_t anchor, uint16_t target, bool forward,
-                                uint32_t *visits, uint32_t limit) {
+                                uint32_t *visits, uint32_t limit,
+                                const shell_flow_edge_cuts_t *cuts) {
   bool *ready =
       forward ? &cache->owner_forward_ready : &cache->owner_reverse_ready;
   shell_flow_point_set_t *set =
@@ -20635,11 +20646,10 @@ static SHELL_NONNULL(1, 5) fact_truth_t
       return FACT_UNKNOWN;
     *visits += cost;
     if (forward) {
-      if (cache->has_completion_cuts) {
+      if (cuts) {
         shell_flow_point_set_t roots = {0};
         shell_flow_point_insert(&roots, anchor);
-        shell_flow_forward_edge_cut_index(&cache->graph, &roots,
-                                          &cache->completion_cuts, set);
+        shell_flow_forward_edge_cut_index(&cache->graph, &roots, cuts, set);
       } else {
         shell_flow_forward_index(&cache->graph, anchor, set);
       }
@@ -20648,10 +20658,9 @@ static SHELL_NONNULL(1, 5) fact_truth_t
         shell_flow_reverse_build(&cache->graph, &cache->reverse);
         cache->reverse_indexed = true;
       }
-      if (cache->has_completion_cuts)
+      if (cuts)
         shell_flow_reverse_edge_cut_index(&cache->graph, &cache->reverse,
-                                          &anchor, 1, &cache->completion_cuts,
-                                          set);
+                                          &anchor, 1, cuts, set);
       else
         shell_flow_reverse_index(&cache->graph, &cache->reverse, &anchor, 1,
                                  set);
@@ -20669,7 +20678,8 @@ static SHELL_NONNULL(1, 5) fact_truth_t
  * is still a valid direction bound for any filtered path. */
 static SHELL_NONNULL(1, 4) fact_truth_t
     background_parent_pair(background_parent_cache_t *cache, uint8_t a,
-                           uint8_t b, uint32_t *visits) {
+                           uint8_t b, uint32_t *visits,
+                           const shell_flow_edge_cuts_t *cuts) {
   uint16_t first = cache->launch_point[a], second = cache->launch_point[b];
   if (first == SHELL_FLOW_NO_POINT || second == SHELL_FLOW_NO_POINT)
     return FACT_UNKNOWN;
@@ -20685,7 +20695,8 @@ static SHELL_NONNULL(1, 4) fact_truth_t
     *visits += points;
     background_parent_order(cache);
   }
-  if (cache->anchor_owner != a) {
+  if (cache->anchor_owner != a || cache->anchor_cuts != cuts) {
+    cache->anchor_cuts = cuts;
     cache->anchor_owner = a;
     cache->owner_forward_ready = cache->owner_reverse_ready = false;
   }
@@ -20701,14 +20712,14 @@ static SHELL_NONNULL(1, 4) fact_truth_t
     }
     if (c != other)
       return background_parent_direction(cache, first, second, c > other,
-                                         visits, limit);
-    if (!cache->has_completion_cuts)
+                                         visits, limit, cuts);
+    if (!cuts)
       return FACT_YES;
   }
-  fact_truth_t fwd =
-      background_parent_direction(cache, first, second, true, visits, limit);
-  return fwd == FACT_NO ? background_parent_direction(cache, first, second,
-                                                      false, visits, limit)
+  fact_truth_t fwd = background_parent_direction(cache, first, second, true,
+                                                 visits, limit, cuts);
+  return fwd == FACT_NO ? background_parent_direction(
+                              cache, first, second, false, visits, limit, cuts)
                         : fwd;
 }
 
@@ -20718,6 +20729,7 @@ typedef struct {
   const st_policy_t *completion_policy;
   const sg_effect_clause_t *completion_selector;
   sg_effect_operand_bytes_t completion_cwd_trees, completion_workspace_name;
+  sg_effect_operand_bytes_t completion_file;
   fact_truth_t conflict;
   uint32_t first, second;
   uint8_t captures, completion_phases, completion_literal_argument;
@@ -20754,6 +20766,7 @@ enum { BACKGROUND_HOT_KEYS = 4, BACKGROUND_HOT_WIDTH = 8 };
 typedef struct {
   shell_flow_owner_set_t writers[2], readers[2]; /* possible, certain */
   bool has_readers, has_certain_readers;
+  uint8_t label;
 } background_hot_key_t;
 
 typedef struct {
@@ -20771,6 +20784,7 @@ typedef struct {
   background_key_witness_t witnesses[BACKGROUND_WITNESS_CAPACITY];
   uint8_t witness_width[SHELL_DEP_MAX_NODES];
   uint8_t hot_slot[SHELL_DEP_MAX_NODES], hot_count; /* one based by label */
+  uint8_t completion_file_label;
   background_hot_key_t hot[BACKGROUND_HOT_KEYS];
 } background_paths_t;
 
@@ -21025,10 +21039,21 @@ static SHELL_NONNULL(1) void background_hot_insert(background_hot_key_t *hot,
   }
 }
 
+/* A fixed lexical completion contract uses the same labels as the
+ * access comparison. Label zero is deliberately unkeyed. */
+static SHELL_NONNULL(1) const shell_flow_edge_cuts_t *background_cuts_for(
+    const background_paths_t *paths, uint8_t label) {
+  const background_parent_cache_t *parent = paths->parent;
+  bool covered = !parent->completion_file.length ||
+                 (label && label == paths->completion_file_label);
+  return parent->has_completion_cuts && covered ? &parent->completion_cuts
+                                                : NULL;
+}
+
 static SHELL_NONNULL(1) void background_hot_key_promote(
     background_paths_t *paths, unsigned slot) {
   background_hot_key_t *hot = &paths->hot[paths->hot_count];
-  *hot = (background_hot_key_t){0};
+  *hot = (background_hot_key_t){.label = (uint8_t)(slot + 1u)};
   for (uint16_t link = paths->witness_head[slot]; link;) {
     const background_key_witness_t *w = &paths->witnesses[link - 1u];
     background_hot_insert(hot, w->owner, false, w->certain);
@@ -21050,6 +21075,10 @@ static SHELL_NONNULL(4, 5) fact_truth_t
   if (new_label) {
     *head = 0;
     paths->hot_slot[slot] = paths->witness_width[slot] = 0;
+    sg_effect_operand_bytes_t key = paths->parent->completion_file;
+    if (key.length && !paths->completion_file_label)
+      paths->completion_file_label =
+          route_key_lookup(&paths->keys, key.data, (uint16_t)key.length);
   }
   if (paths->hot_slot[slot]) {
     background_hot_insert(&paths->hot[paths->hot_slot[slot] - 1u], owner, read,
@@ -21069,7 +21098,8 @@ static SHELL_NONNULL(4, 5) fact_truth_t
       continue;
     }
     fact_truth_t pair =
-        background_parent_pair(paths->parent, owner, other, paths->visits);
+        background_parent_pair(paths->parent, owner, other, paths->visits,
+                               background_cuts_for(paths, label));
     if (pair == FACT_NO)
       continue;
     if (pair == FACT_YES && certain && witness->certain) {
@@ -21111,7 +21141,7 @@ static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
     background_hot_query(background_paths_t *paths,
                          const shell_flow_owner_set_t *writers,
                          const shell_flow_owner_set_t *other, uint32_t limit,
-                         uint8_t witness[2]) {
+                         uint8_t witness[2], uint8_t label) {
   const background_parent_cache_t *parent = paths->parent;
   unsigned cost = parent->graph.point_count * (writers == other ? 2u : 4u);
   if (*paths->visits >= limit || cost > limit - *paths->visits)
@@ -21119,8 +21149,7 @@ static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
   *paths->visits += cost;
   return shell_flow_parent_distinct_route_witness_cut(
              &parent->graph, &parent->reached, writers, other,
-             parent->has_completion_cuts ? &parent->completion_cuts : NULL,
-             witness)
+             background_cuts_for(paths, label), witness)
              ? FACT_YES
              : FACT_NO;
 }
@@ -21135,11 +21164,12 @@ static SHELL_NONNULL(1, 2) sg_error_t
   for (unsigned i = 0; i < paths->hot_count; ++i) {
     const background_hot_key_t *hot = &paths->hot[i];
     uint8_t witness[2];
-    fact_truth_t match = background_hot_query(paths, &hot->writers[1],
-                                              &hot->writers[1], limit, witness);
+    fact_truth_t match = background_hot_query(
+        paths, &hot->writers[1], &hot->writers[1], limit, witness, hot->label);
     if (match != FACT_YES && hot->has_certain_readers) {
-      fact_truth_t cross = background_hot_query(
-          paths, &hot->writers[1], &hot->readers[1], limit, witness);
+      fact_truth_t cross =
+          background_hot_query(paths, &hot->writers[1], &hot->readers[1], limit,
+                               witness, hot->label);
       if (cross > match)
         match = cross;
     }
@@ -21152,10 +21182,10 @@ static SHELL_NONNULL(1, 2) sg_error_t
     if (memo->conflict != FACT_NO)
       continue;
     match = background_hot_query(paths, &hot->writers[0], &hot->writers[0],
-                                 limit, witness);
+                                 limit, witness, hot->label);
     if (match == FACT_NO && hot->has_readers)
       match = background_hot_query(paths, &hot->writers[0], &hot->readers[0],
-                                   limit, witness);
+                                   limit, witness, hot->label);
     if (match == FACT_YES) {
       background_open_unproved(memo, witness[1], witness[0]);
     } else if (match == FACT_UNKNOWN) {
@@ -22281,10 +22311,12 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t background_check_launch_pair(
         break;
       }
     cache->anchor_owner = SHELL_FLOW_NO_OWNER;
+    cache->anchor_cuts = NULL;
     cache->completion_policy = NULL;
     cache->completion_selector = NULL;
     cache->completion_cwd_trees = (sg_effect_operand_bytes_t){0};
     cache->completion_workspace_name = (sg_effect_operand_bytes_t){0};
+    cache->completion_file = (sg_effect_operand_bytes_t){0};
     cache->completion_phases = cache->completion_literal_argument = 0;
     cache->has_completion_cuts = false;
     cache->cold_walks = 0;
@@ -22374,7 +22406,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
     env_prefix_index_t *environment, const st_policy_t *policy,
     const sg_effect_clause_t *helper, uint8_t phases, uint8_t literal_argument,
     sg_effect_operand_bytes_t cwd_trees,
-    sg_effect_operand_bytes_t workspace_name) {
+    sg_effect_operand_bytes_t workspace_name,
+    sg_effect_operand_bytes_t completion_file) {
   if ((policy || helper) && !phases)
     phases = SG_EFFECT_BACKGROUND_COMPLETION_RAW_SUCCESS;
   if (parent->completion_policy == policy &&
@@ -22383,7 +22416,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
       parent->completion_phases == phases &&
       parent->completion_literal_argument == literal_argument &&
       equal_operand_bytes(parent->completion_cwd_trees, cwd_trees) &&
-      equal_operand_bytes(parent->completion_workspace_name, workspace_name))
+      equal_operand_bytes(parent->completion_workspace_name, workspace_name) &&
+      equal_operand_bytes(parent->completion_file, completion_file))
     return SG_OK;
   parent->completion_policy = policy;
   parent->completion_selector = helper;
@@ -22391,6 +22425,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
   parent->completion_literal_argument = literal_argument;
   parent->completion_cwd_trees = cwd_trees;
   parent->completion_workspace_name = workspace_name;
+  parent->completion_file = completion_file;
   parent->has_completion_cuts = false;
   parent->owner_forward_ready = parent->owner_reverse_ready = false;
   if ((!policy && !helper) || !parent->complete_launch_index)
@@ -22624,7 +22659,9 @@ static SHELL_NONNULL(1, 2, 3, 4) sg_error_t background_access_route_uncertainty(
     return SG_OK;
   bool hit = false;
   const shell_flow_edge_cuts_t *cuts =
-      parent->has_completion_cuts ? &parent->completion_cuts : NULL;
+      parent->has_completion_cuts && !parent->completion_file.length
+          ? &parent->completion_cuts
+          : NULL;
   if (cohorts->any_opaque_writer) {
     if (parent->graph.point_count > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
@@ -22705,6 +22742,8 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
   sg_effect_operand_bytes_t completion_workspace =
       has_cut ? parent->completion_workspace_name
               : (sg_effect_operand_bytes_t){0};
+  sg_effect_operand_bytes_t completion_file =
+      has_cut ? parent->completion_file : (sg_effect_operand_bytes_t){0};
   uint8_t literal_argument = has_cut ? parent->completion_literal_argument : 0;
   if (memo->selector && memo->captures == captures &&
       memo->completion_policy == completion &&
@@ -22715,6 +22754,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
       equal_operand_bytes(memo->completion_cwd_trees, completion_cwd) &&
       equal_operand_bytes(memo->completion_workspace_name,
                           completion_workspace) &&
+      equal_operand_bytes(memo->completion_file, completion_file) &&
       memo->uses_parent == (parent != NULL) &&
       equal_route_selector(memo->selector, selector) &&
       (memo->reader == reader ||
@@ -22745,7 +22785,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
       return prepared;
   }
   route_keys_init(&paths.keys);
-  paths.witness_count = paths.hot_count = 0;
+  paths.witness_count = paths.hot_count = paths.completion_file_label = 0;
   bool capture_only = background_captured_role_kind(selector->kind);
   bool implicit_captured_roles =
       parent && !reader && capture_only && (captures & SG_CAPTURE_OUTPUT_OPENS);
@@ -22766,6 +22806,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
       .completion_selector = completion_selector,
       .completion_cwd_trees = completion_cwd,
       .completion_workspace_name = completion_workspace,
+      .completion_file = completion_file,
       .completion_phases = phases,
       .completion_literal_argument = literal_argument,
       .captures = captures,
@@ -28996,7 +29037,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10) sg_error_t
             step->rule.background_completion_phases,
             step->rule.background_completion_literal_argument,
             step->rule.background_completion_cwd_trees,
-            step->rule.background_completion_workspace_name);
+            step->rule.background_completion_workspace_name,
+            step->rule.background_completion_file);
         if (error != SG_OK)
           return error;
       }

@@ -3635,6 +3635,11 @@ typedef struct {
    * directories must pass; absent or opaque roots certify no cut.
    * The name is copied at installation. */
   sg_effect_operand_bytes_t background_completion_workspace_name;
+  /* Optional canonical absolute lexical key limiting what the authored
+   * completion contract joins. Only a conflict for this exact key can
+   * use the cut. Unresolved accesses and other keys keep uncut routes.
+   * The key is copied at installation. No runtime file identity is implied. */
+  sg_effect_operand_bytes_t background_completion_file;
   /* For the two pipeline normal-completion actions only. Select the
    * original stage's raw return or descriptor setup outcome; the
    * compared status is still its enclosing pipeline's normal result.
