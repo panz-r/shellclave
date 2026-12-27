@@ -39902,6 +39902,74 @@ static void test_empty_path_scope_composes_with_glob_erasure(void) {
   st_policy_free(owner);
 }
 
+static void test_explicit_end_to_direct_pathname_window(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("stage_files * * * *");
+  add_command_pattern(owner, "stage_files * *");
+  add_command_pattern(owner, "stage_files * * *");
+  add_command_pattern(owner, "stage_files * * * * *");
+  add_command_pattern(owner, "stage_files * * * * * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("stage_files"),
+      .argument = 1,
+      .path_window_marker = OPERAND_TEXT("--files"),
+      .path_window_end_marker = OPERAND_TEXT("--meta"),
+      .window_value_options = OPERAND_TEXT("7:--label,"),
+  };
+  sg_effect_rule_t rule = {
+      .id = 62714,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE,
+                .path = "/project",
+                .path_length = sizeof "/project" - 1u,
+                .owner_policy = owner,
+                .operand_model = &model},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "stage_files --files in/a --meta /not/a/target",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "stage_files --files /outside --meta in/a in/b", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "stage_files --files /outside in/a", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "stage_files --label --files /outside --meta", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "stage_files --label --files --files in/a --meta /outside",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "stage_files --files --meta /not/a/target", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  rule.first.path_tail_allow_empty = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "stage_files --files --meta /not/a/target", SG_EFFECT_NO_MATCH, 0,
+        0);
+  rule.first.path_footer_fields = 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.path_footer_fields = 0;
+  rule.first.path_tail_allow_empty = false;
+
+  rule.first.kind = SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_TREE;
+  rule.first.path = NULL;
+  rule.first.path_length = 0;
+  rule.first.environment_name = "ROOT";
+  rule.first.environment_name_length = sizeof "ROOT" - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  check_with_limits(gate, "ROOT=/project stage_files --files in/a --meta /data",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "ROOT=/project stage_files --files /data --meta in/a",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "ROOT=/project stage_files --files in/a /data",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+}
+
 static void test_declared_target_paths_under_approved_trees(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -48006,6 +48074,7 @@ int main(void) {
   test_launch_path_environment_tree();
   test_declared_traversal_roots();
   test_declared_target_paths_under_approved_trees();
+  test_explicit_end_to_direct_pathname_window();
   test_empty_path_scope_composes_with_glob_erasure();
   test_declared_path_tail_strict_descendants();
   test_declared_path_tail_protected_trees();

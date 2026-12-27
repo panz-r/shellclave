@@ -2840,6 +2840,19 @@ static bool valid_clause(const sg_effect_clause_t *c) {
            !(c->editor_option_writes & ~SHELL_EDITOR_WRITE_ALL) && !c->path &&
            !c->path_length && !c->operand_model && !c->peer_policy;
   }
+  if (c->operand_model && (c->operand_model->path_window_end_marker.data ||
+                           c->operand_model->path_window_end_marker.length)) {
+    const sg_effect_operand_model_t *model = c->operand_model;
+    bool direct = scoped_path_tail_kind(c->kind) ||
+                  (env_workspace_tail_kind(c->kind) &&
+                   !helper_workspace_selector_kind(c->kind)) ||
+                  c->kind == SG_EFFECT_COMMAND_FILE_TAIL ||
+                  c->kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE;
+    if (c->path_footer_fields ||
+        !valid_operand_bytes(model->path_window_end_marker) || !direct ||
+        !model->path_window_marker.length)
+      return false;
+  }
   if (c->path_tail_allow_empty &&
       (!c->operand_model ||
        !(scoped_path_tail_kind(c->kind)
@@ -4636,6 +4649,7 @@ _Static_assert(_Alignof(sg_effect_operand_model_t) >=
 static size_t operand_text_bytes(const sg_effect_operand_model_t *m) {
   return m->command.length + m->file_prefix.length + m->no_file.length +
          m->unresolved_prefix.length + m->helper_window_marker.length +
+         m->path_window_end_marker.length +
          m->helper_second_path_prefix.length + m->window_value_options.length +
          m->helper_data_marker.length + m->helper_data_value_options.length +
          m->decimal_units.length + m->setting_marker_values.length +
@@ -4687,6 +4701,8 @@ static SHELL_NONNULL(1, 2) bool equal_operand_model(
           equal_operand_bytes(a->unresolved_prefix, b->unresolved_prefix) &&
           equal_operand_bytes(a->helper_window_marker,
                               b->helper_window_marker) &&
+          equal_operand_bytes(a->path_window_end_marker,
+                              b->path_window_end_marker) &&
           equal_operand_bytes(a->helper_second_path_prefix,
                               b->helper_second_path_prefix) &&
           equal_operand_bytes(a->window_value_options,
@@ -5097,6 +5113,7 @@ static SHELL_NONNULL(1, 2, 3) void compile_clause(
     copy_operand_bytes(&model->no_file, next_text);
     copy_operand_bytes(&model->unresolved_prefix, next_text);
     copy_operand_bytes(&model->helper_window_marker, next_text);
+    copy_operand_bytes(&model->path_window_end_marker, next_text);
     copy_operand_bytes(&model->helper_second_path_prefix, next_text);
     copy_operand_bytes(&model->window_value_options, next_text);
     copy_operand_bytes(&model->helper_data_marker, next_text);
@@ -10636,6 +10653,34 @@ static size_t declared_path_tail_count(size_t width, size_t start,
                                   : 0;
 }
 
+/* Locate the boundary in the already admitted exact frame before any
+ * pathname joins. In particular, an absent required terminal cannot make
+ * earlier bytes into evidence of an out-of-scope request. */
+static SHELL_NONNULL(1, 2, 6) bool pathname_window_count(
+    const sg_effect_clause_t *clause, const shell_netstring_view_t *first,
+    size_t length, size_t width, size_t index, size_t *fields) {
+  sg_effect_operand_bytes_t end = clause->operand_model->path_window_end_marker;
+  if (!end.length) {
+    if (clause->path_footer_fields > width - index)
+      return false;
+    *fields =
+        declared_path_tail_count(width, index, clause->path_footer_fields);
+    return true;
+  }
+  shell_netstring_iter_t iter;
+  shell_netstring_iter_init(&iter, first->record, length);
+  shell_netstring_view_t field;
+  size_t count = 0;
+  while (shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK) {
+    if (same_operand_word(field.payload, field.payload_length, end)) {
+      *fields = count;
+      return true;
+    }
+    ++count;
+  }
+  return false;
+}
+
 static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
     workspace_tail_test(const shell_dep_graph_t *graph,
                         const shell_dep_cmd_t *cmd,
@@ -11852,23 +11897,24 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
           proof = FACT_NO;
       }
       if (marked_path) {
-        size_t footer = clause->path_footer_fields;
         if (proof == FACT_YES) {
-          size_t fields =
-              declared_path_tail_count(cursor.fields, index, footer);
-          if (fields)
-            proof = scoped_path_tail_test(
-                subjects->graph, &node->cmd, clause, &first,
-                cursor.used - (size_t)(first.record - argv), fields);
-          else if (clause->path_tail_allow_empty &&
-                   footer == cursor.fields - index)
-            proof = positive_scope ? FACT_NO : FACT_YES;
-          else
+          size_t length = cursor.used - (size_t)(first.record - argv);
+          size_t fields;
+          if (!pathname_window_count(clause, &first, length, cursor.fields,
+                                     index, &fields))
             proof = FACT_UNKNOWN;
+          else if (fields)
+            proof = scoped_path_tail_test(subjects->graph, &node->cmd, clause,
+                                          &first, length, fields);
+          else
+            proof = !clause->path_tail_allow_empty ? FACT_UNKNOWN
+                    : positive_scope               ? FACT_NO
+                                                   : FACT_YES;
         } else if (proof == FACT_NO && index == cursor.fields) {
           /* A recognized final marker initialized the exact zero-width
            * span; a missing/consumed one did not publish an index. */
-          if (footer)
+          if (clause->path_footer_fields ||
+              model->path_window_end_marker.length)
             proof = FACT_UNKNOWN;
           else if (clause->path_tail_allow_empty)
             proof = positive_scope ? FACT_NO : FACT_YES;
@@ -11904,9 +11950,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
     if (have_tail) {
       size_t tail = cursor.used - (size_t)(field.record - argv);
       if (workspace) {
-        size_t fields = declared_path_tail_count(cursor.fields, index,
-                                                 clause->path_footer_fields);
-        if (fields)
+        size_t fields;
+        if (pathname_window_count(clause, &field, tail, cursor.fields, index,
+                                  &fields) &&
+            fields)
           proof = workspace_tail_test(subjects->graph, &node->cmd, &root,
                                       &field, tail, maximum_depth, fields);
       } else if (data_tail)
@@ -11917,9 +11964,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
                     ? FACT_YES
                     : FACT_NO;
       else if (scoped_path_tail_kind(clause->kind)) {
-        size_t fields = declared_path_tail_count(cursor.fields, index,
-                                                 clause->path_footer_fields);
-        if (fields)
+        size_t fields;
+        if (pathname_window_count(clause, &field, tail, cursor.fields, index,
+                                  &fields) &&
+            fields)
           proof = scoped_path_tail_test(subjects->graph, &node->cmd, clause,
                                         &field, tail, fields);
       } else if (helper_argument_kind(clause->kind)) {
@@ -18644,11 +18692,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
     return FACT_UNKNOWN;
   if (field_start)
     *field_start = index;
-  size_t fields = declared_path_tail_count(cursor.fields, index,
-                                           selector->path_footer_fields);
-  if (!fields)
+  size_t length = cursor.used - (size_t)(field.record - argv), fields;
+  if (!pathname_window_count(selector, &field, length, cursor.fields, index,
+                             &fields) ||
+      !fields)
     return FACT_UNKNOWN;
-  path_tail_init(tail, &field, cursor.used - (size_t)(field.record - argv));
+  path_tail_init(tail, &field, length);
   tail->remaining = fields;
   return FACT_YES;
 }
