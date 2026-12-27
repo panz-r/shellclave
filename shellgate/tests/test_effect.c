@@ -30154,6 +30154,43 @@ static void test_fixed_pathname_tails_require_glob_evidence(void) {
     fields.pathname_match_mask = fields.pathname_match_count = 0u;
     matches.first.path_tail_requires_no_glob_fallback = false;
     CHECK(sg_gate_set_effect_rules(gate, &matches, 1) == SG_ERR_INVALID);
+    sg_effect_rule_t enough = rule;
+    enough.first.path_tail_empty_requires_glob_erasure = false;
+    enough.first.path_tail_allow_empty = false;
+    enough.first.path_tail_minimum_pathname_matches = 1u;
+    CHECK(sg_gate_set_effect_rules(gate, &enough, 1) == SG_OK);
+    fields.pathname_match_count = 1u;
+    check_source_fields(gate, script[j], buffer, size, SG_EFFECT_NO_MATCH, 0);
+    enough.first.path_tail_minimum_pathname_matches = 2u;
+    CHECK(sg_gate_set_effect_rules(gate, &enough, 1) == SG_OK);
+    check_source_fields(gate, script[j], buffer, size, SG_EFFECT_MATCH,
+                        rule.id);
+    enough.first.path_tail_minimum_pathname_matches = 1u;
+    enough.first.path_footer_fields = 1u;
+    CHECK(sg_gate_set_effect_rules(gate, &enough, 1) == SG_OK);
+    check_source_fields(gate, script[j], buffer, size, SG_EFFECT_UNKNOWN,
+                        rule.id);
+    fields.pathname_match_mask = 1u;
+    check_source_fields(gate, script[j], buffer, size, SG_EFFECT_NO_MATCH, 0);
+    fields.pathname_match_mask = 2u;
+    sg_effect_rule_t distinct_windows[] = {enough, enough};
+    distinct_windows[0].first.path_tail_minimum_pathname_matches = 0u;
+    distinct_windows[0].outcome = SG_VERDICT_DENY_ESCALATE;
+    distinct_windows[1].id++;
+    CHECK(sg_gate_set_effect_rules(gate, distinct_windows, 2) == SG_OK);
+    check_source_fields(gate, script[j], buffer, size, SG_EFFECT_MATCH,
+                        distinct_windows[1].id);
+    fields.pathname_match_mask = fields.pathname_match_count = 0u;
+    enough.first.path_tail_allow_empty = true;
+    CHECK(sg_gate_set_effect_rules(gate, &enough, 1) == SG_ERR_INVALID);
+    enough.first.path_tail_empty_requires_glob_erasure = true;
+    enough.first.path_footer_fields = 0u;
+    CHECK(sg_gate_set_effect_rules(gate, &enough, 1) == SG_OK);
+    fields.fields = NULL;
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_ERASED;
+    check_source_fields(gate, script[j], buffer, size, SG_EFFECT_NO_MATCH, 0);
+    check_source_fields(gate, no_targets[j], buffer, size, SG_EFFECT_UNKNOWN,
+                        rule.id);
     rule.first.kind = SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREE;
     rule.first.owner_policy = wrapper;
     rule.first.peer_policy = prune;

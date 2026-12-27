@@ -3354,6 +3354,10 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
   if (c->path_tail_requires_pathname_matches &&
       !c->path_tail_requires_no_glob_fallback)
     return false;
+  if (c->path_tail_minimum_pathname_matches &&
+      (!c->path_tail_requires_no_glob_fallback ||
+       (c->path_tail_allow_empty && !c->path_tail_empty_requires_glob_erasure)))
+    return false;
   if ((c->path_tail_requires_no_glob_fallback ||
        c->path_tail_empty_requires_glob_erasure) &&
       !workspace_traversal_kind(c->kind) && !scoped_path_tail_kind(c->kind) &&
@@ -10911,6 +10915,28 @@ source_word_pathname_matches(const shell_dep_word_value_t *value,
   }
 }
 
+/* Intersect the certified whole-word census with a contiguous window.
+ * Without positions, at most the omitted fields can hold the matches
+ * outside that window. Both bounds concern the same projected argv. */
+static source_field_count_t
+source_window_pathname_matches(const shell_dep_word_value_t *value,
+                               size_t offset, size_t count) {
+  if (admitted_source_excludes_pathname(value))
+    return (source_field_count_t){0, 0};
+  if (value->pathname_positions_known) {
+    unsigned mask = ((1u << count) - 1u) << offset;
+    size_t matches =
+        shell_pathname_mask_count(value->pathname_match_mask & mask);
+    return (source_field_count_t){matches, matches};
+  }
+  source_field_count_t whole =
+      source_word_pathname_matches(value, value->count);
+  size_t omitted = value->count - count;
+  return (source_field_count_t){whole.lower > omitted ? whole.lower - omitted
+                                                      : 0u,
+                                whole.upper < count ? whole.upper : count};
+}
+
 /* Cardinality and data placement use the same validated argv contribution.
  * An ordinary fallback-looking field can be an actual matched name. */
 static SHELL_NONNULL(1, 4, 6) source_field_count_t
@@ -12514,7 +12540,7 @@ static SHELL_NONNULL(1) fact_truth_t
     traversal_window_origin(const shell_dep_node_t *node,
                             const shell_command_arguments_t *arguments,
                             size_t first, size_t fields, bool all_erasures,
-                            bool matches_only);
+                            bool matches_only, unsigned minimum_matches);
 
 /* The window selector already proved the exact field span. Its optional
  * source contract is independent of lexical containment of those fields. */
@@ -12529,7 +12555,8 @@ static SHELL_NONNULL(1, 2) fact_truth_t
   return traversal_window_origin(
       node, arguments, first, fields == SIZE_MAX ? width - first : fields,
       clause->path_tail_requires_all_erasures_certified,
-      clause->path_tail_requires_pathname_matches);
+      clause->path_tail_requires_pathname_matches,
+      fields ? clause->path_tail_minimum_pathname_matches : 0u);
 }
 
 /* Root declarations are fixed logical slots in a proved invocation,
@@ -14197,6 +14224,8 @@ static SHELL_NONNULL(1, 2) bool same_pathname_window_contract(
              b->path_tail_requires_no_glob_fallback &&
          a->path_tail_requires_pathname_matches ==
              b->path_tail_requires_pathname_matches &&
+         a->path_tail_minimum_pathname_matches ==
+             b->path_tail_minimum_pathname_matches &&
          a->path_tail_empty_requires_glob_erasure ==
              b->path_tail_empty_requires_glob_erasure &&
          a->path_tail_requires_all_erasures_certified ==
@@ -14878,27 +14907,11 @@ static fact_truth_t traversal_target_origin(const shell_dep_word_value_t *value,
   if (admitted_source_excludes_pathname(value))
     return matches_only ? FACT_NO : FACT_YES;
   if (matches_only) {
-    switch (value->pathname_evidence) {
-    case SHELL_WORD_PATHNAME_MATCHED:
-      return FACT_YES;
-    case SHELL_WORD_PATHNAME_UNMATCHED:
-    case SHELL_WORD_PATHNAME_LITERAL_FIELDS:
-      return FACT_NO;
-    case SHELL_WORD_PATHNAME_MATCHES_WITH_LITERALS:
-    case SHELL_WORD_PATHNAME_MIXED:
-    case SHELL_WORD_PATHNAME_CLASSIFIED_FALLBACKS: {
-      if (value->pathname_positions_known && offset + count <= 16u) {
-        unsigned window = ((1u << count) - 1u) << offset;
-        return (value->pathname_match_mask & window) == window ? FACT_YES
-                                                               : FACT_NO;
-      }
-      source_field_count_t matches =
-          source_word_pathname_matches(value, value->count);
-      return count > matches.upper ? FACT_NO : FACT_UNKNOWN;
-    }
-    default:
-      return FACT_UNKNOWN;
-    }
+    source_field_count_t matches =
+        source_window_pathname_matches(value, offset, count);
+    return matches.lower == count  ? FACT_YES
+           : matches.upper < count ? FACT_NO
+                                   : FACT_UNKNOWN;
   }
   switch (value->pathname_evidence) {
   case SHELL_WORD_PATHNAME_MATCHED:
@@ -14929,10 +14942,11 @@ static SHELL_NONNULL(1) fact_truth_t
     traversal_window_origin(const shell_dep_node_t *node,
                             const shell_command_arguments_t *arguments,
                             size_t first, size_t fields, bool all_erasures,
-                            bool matches_only) {
+                            bool matches_only, unsigned minimum_matches) {
   size_t field = 1u, end = first + fields;
   fact_truth_t result = FACT_YES;
   bool saw_erasure = false;
+  source_field_count_t matched = {0, 0};
   for (uint32_t token = 1u;
        token < node->cmd.token_count &&
        (field < end || ((!fields || all_erasures) && field == end));
@@ -14960,9 +14974,19 @@ static SHELL_NONNULL(1) fact_truth_t
         return FACT_NO;
       if (proof < result)
         result = proof;
+      if (minimum_matches && matched.lower < minimum_matches) {
+        source_field_count_t local =
+            source_window_pathname_matches(value, low - field, high - low);
+        matched.lower += local.lower;
+        matched.upper += local.upper;
+      }
     }
     field = last;
   }
+  if (matched.upper < minimum_matches)
+    return FACT_NO;
+  if (matched.lower < minimum_matches)
+    return FACT_UNKNOWN;
   return fields || saw_erasure ? result : FACT_UNKNOWN;
 }
 

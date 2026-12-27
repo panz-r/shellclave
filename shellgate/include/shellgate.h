@@ -2373,6 +2373,12 @@ typedef struct {
    * empty window, empty_requires_glob_erasure. Erasures outside the
    * selected window do not count. */
   bool path_tail_requires_all_erasures_certified;
+  /* Minimum number of certified actual pathname matches in the selected
+   * nonempty window. Zero disables this check. Requires no_glob_fallback:
+   * literal siblings may count as paths but do not contribute to this
+   * minimum. Positions outside the window do not count. If empty windows
+   * are admitted, they must instead have certified pathname erasure. */
+  uint16_t path_tail_minimum_pathname_matches;
   /* On unary declared traversal policies or workspace traversal budgets,
    * require the root itself to be an independent source-literal argv
    * field, including for a proved zero-target window. An unproved root
