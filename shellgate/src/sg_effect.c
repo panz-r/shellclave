@@ -6140,21 +6140,6 @@ static SHELL_NONNULL(1, 2, 4) fact_truth_t
   return matches ? FACT_YES : FACT_NO;
 }
 
-static fact_truth_t command_test(const shell_dep_node_t *node,
-                                 const st_policy_t *policy, sg_error_t *error,
-                                 const shell_command_arguments_t *arguments) {
-  if (!policy)
-    return FACT_YES;
-  if (node->type != SHELL_NODE_CMD || node->cmd.kind != SHELL_COMMAND_SIMPLE ||
-      !node->cmd.token_count)
-    return FACT_UNKNOWN;
-  unsigned char argv[EFFECT_ARGV_CAPACITY];
-  effect_argv_cursor_t cursor = {0};
-  if (!append_effect_argv(node, arguments, 0, argv, &cursor))
-    return FACT_UNKNOWN;
-  return match_effect_argv(policy, argv, cursor.used, error);
-}
-
 enum { EFFECT_SUBJECT_UNTESTED = 3 };
 
 typedef enum {
@@ -6216,16 +6201,113 @@ typedef struct {
   shell_flow_scalar_origin_view_t command_view;
 } scalar_origin_context_t;
 
+/* A small, optional operation-local arena keeps full exact argv frames
+ * across rule steps. Store only actual bytes, keyed by invocation, so
+ * distinct lowered occurrences that share a source token never alias.
+ * A full or unavailable cache leaves the original framing path intact. */
+enum { EFFECT_ARGV_CACHE_MAX = 2u * EFFECT_ARGV_CAPACITY };
+typedef struct {
+  uint16_t offset, length, fields;
+} effect_argv_frame_t;
+typedef struct {
+  uint16_t used, capacity;
+  effect_argv_frame_t frame[SHELL_DEP_MAX_NODES];
+  unsigned char bytes[];
+} effect_argv_cache_t;
+typedef struct {
+  effect_argv_cache_t *arena;
+  bool attempted;
+} effect_argv_cache_status_t;
+_Static_assert(EFFECT_ARGV_CACHE_MAX <= UINT16_MAX,
+               "an argv cache offset fits its index");
+
+#ifdef SHELLGATE_TEST_ALLOCATOR
+#include "test_sg_failures.h"
+static _Thread_local size_t test_effect_argv_frame_hits;
+
+size_t sg_test_effect_argv_frame_hits(void) {
+  return test_effect_argv_frame_hits;
+}
+#endif
+
 typedef struct {
   const shell_dep_graph_t *graph;
   const shell_command_arguments_t *arguments;
   source_reference_memo_t *source_references;
   scalar_origin_context_t *scalar_origins;
   document_key_context_t *document_keys;
+  effect_argv_cache_status_t *argv_cache;
   const st_policy_t *policy[2];
   uint8_t truth[2][SHELL_DEP_MAX_NODES];
   uint8_t replace;
 } command_subject_index_t;
+
+/* Cached bytes borrow this evaluation's nonmoving arena until it returns.
+ * A miss leaves the cursor empty and the caller may build an exact frame. */
+static SHELL_NONNULL(1, 2, 3) const unsigned char *effect_argv_cache_lookup(
+    const command_subject_index_t *index, const shell_dep_node_t *node,
+    effect_argv_cursor_t *cursor) {
+  const effect_argv_cache_t *arena = index->argv_cache->arena;
+  if (!arena)
+    return NULL;
+  const effect_argv_frame_t frame = arena->frame[node - index->graph->nodes];
+  if (!frame.length)
+    return NULL;
+  *cursor =
+      (effect_argv_cursor_t){.used = frame.length, .fields = frame.fields};
+#ifdef SHELLGATE_TEST_ALLOCATOR
+  ++test_effect_argv_frame_hits;
+#endif
+  return arena->bytes + frame.offset;
+}
+
+static SHELL_NONNULL(1, 2, 3, 4) void effect_argv_cache_record(
+    command_subject_index_t *index, const shell_dep_node_t *node,
+    const unsigned char *argv, const effect_argv_cursor_t *cursor) {
+  effect_argv_cache_status_t *cache = index->argv_cache;
+  if (!cache->attempted) {
+    size_t capacity = 1024u + 64u * index->graph->node_count;
+    if (capacity > EFFECT_ARGV_CACHE_MAX)
+      capacity = EFFECT_ARGV_CACHE_MAX;
+    if (cursor->used > capacity)
+      return; /* A large frame need not disable reuse of smaller ones. */
+    cache->attempted = true;
+    cache->arena = calloc(1, sizeof(*cache->arena) + capacity);
+    if (cache->arena)
+      cache->arena->capacity = (uint16_t)capacity;
+  }
+  effect_argv_cache_t *arena = cache->arena;
+  if (!arena || cursor->used > (size_t)(arena->capacity - arena->used))
+    return;
+  effect_argv_frame_t *frame = &arena->frame[node - index->graph->nodes];
+  if (frame->length)
+    return;
+  *frame = (effect_argv_frame_t){.offset = arena->used,
+                                 .length = (uint16_t)cursor->used,
+                                 .fields = (uint16_t)cursor->fields};
+  memcpy(arena->bytes + frame->offset, argv, cursor->used);
+  arena->used += frame->length;
+}
+
+static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
+    command_test(const shell_dep_node_t *node, const st_policy_t *policy,
+                 sg_error_t *error, command_subject_index_t *index) {
+  if (node->type != SHELL_NODE_CMD || node->cmd.kind != SHELL_COMMAND_SIMPLE ||
+      !node->cmd.token_count)
+    return FACT_UNKNOWN;
+  effect_argv_cursor_t cursor = {0};
+  const unsigned char *saved = effect_argv_cache_lookup(index, node, &cursor);
+  if (saved)
+    return match_effect_argv(policy, saved, cursor.used, error);
+  unsigned char argv[EFFECT_ARGV_CAPACITY];
+  if (!append_effect_argv(node, index->arguments, 0, argv, &cursor))
+    return FACT_UNKNOWN;
+  /* Plain membership alone does not allocate optional framing storage.
+   * If an operand projection created the arena, share its reuse budget. */
+  if (index->argv_cache->arena)
+    effect_argv_cache_record(index, node, argv, &cursor);
+  return match_effect_argv(policy, argv, cursor.used, error);
+}
 
 /* A policy membership result depends on the borrowed policy, unchanged
  * graph owner and argument view. Both node and nonnull policy are borrowed.
@@ -6257,7 +6339,7 @@ static SHELL_NONNULL(1, 2, 4) fact_truth_t
   uint8_t *saved = command_membership_slot(index, node, policy);
   if (*saved != EFFECT_SUBJECT_UNTESTED)
     return (fact_truth_t)*saved;
-  fact_truth_t truth = command_test(node, policy, error, index->arguments);
+  fact_truth_t truth = command_test(node, policy, error, index);
   if (*error == SG_OK)
     *saved = (uint8_t)truth;
   return truth;
@@ -10730,10 +10812,16 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) effect_argv_scope_t frame_modeled_argv(
     return EFFECT_ARGV_OUTSIDE;
   if (scope == FACT_UNKNOWN)
     return EFFECT_ARGV_UNPROVED_SCOPE;
-  return append_effect_word(argv, cursor, head, storage->data, length) &&
-                 append_effect_argv(node, subjects->arguments, 1, argv, cursor)
-             ? EFFECT_ARGV_EXACT
-             : EFFECT_ARGV_INEXACT;
+  const unsigned char *saved = effect_argv_cache_lookup(subjects, node, cursor);
+  if (saved) {
+    memcpy(argv, saved, cursor->used);
+    return EFFECT_ARGV_EXACT;
+  }
+  if (!append_effect_word(argv, cursor, head, storage->data, length) ||
+      !append_effect_argv(node, subjects->arguments, 1, argv, cursor))
+    return EFFECT_ARGV_INEXACT;
+  effect_argv_cache_record(subjects, node, argv, cursor);
+  return EFFECT_ARGV_EXACT;
 }
 
 /* The predecessor, when requested, supplies the validated root role
@@ -25083,14 +25171,15 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9) sg_error_t
   }
 }
 
-static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
+static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10) sg_error_t
     effect_eval(const sg_effect_plan_t *plan, const shell_dep_graph_t *graph,
                 sg_effect_result_t *out,
                 const shell_command_arguments_t *arguments,
                 scalar_origin_context_t *scalar_origins,
                 document_key_context_t *document_keys, void **environment_rows,
                 limit_rows_t *limit_rows,
-                shell_flow_umask_cover_index_t *covers) {
+                shell_flow_umask_cover_index_t *covers,
+                effect_argv_cache_status_t *argv_cache) {
   sg_effect_result_t best = {.status = SG_EFFECT_NO_MATCH};
   int rank = -1;
   uint32_t visits = 0;
@@ -25162,7 +25251,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) sg_error_t
                                       .arguments = arguments,
                                       .source_references = &origin_references,
                                       .scalar_origins = scalar_origins,
-                                      .document_keys = document_keys};
+                                      .document_keys = document_keys,
+                                      .argv_cache = argv_cache};
   background_output_memo_t background_outputs = {0};
   background_parent_cache_t background_parent;
   background_parent.checked = false;
@@ -25970,9 +26060,11 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
       plan->umask_cover_violations ? malloc(sizeof(*covers)) : NULL;
   if (plan->umask_cover_violations && !covers)
     return SG_ERR_MEMORY;
+  effect_argv_cache_status_t argv_cache = {.attempted = plan->count < 2u};
   sg_error_t error =
       effect_eval(plan, graph, out, arguments, can_trace ? &context : NULL,
-                  &keys, &environment_rows, &limit_rows, covers);
+                  &keys, &environment_rows, &limit_rows, covers, &argv_cache);
+  free(argv_cache.arena);
   free(covers);
   free(limit_rows.extra);
   free(environment_rows);

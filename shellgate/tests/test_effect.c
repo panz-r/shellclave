@@ -35663,6 +35663,67 @@ static void test_helper_directory_scopes_wrapper_launch_state(void) {
   st_policy_free(wrapper);
 }
 
+static void test_shared_exact_effect_argv_frames(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("sandbox_fixture --directory * -- * run");
+  st_policy_t *helper = command_policy("verify_fixture run");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("sandbox_fixture"),
+      .argument = 1u,
+      .helper_window_marker = OPERAND_TEXT("--"),
+      .window_value_options = OPERAND_TEXT("11:--directory,"),
+  };
+  sg_effect_rule_t rules[2] = {{
+      .id = 62805,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE,
+                .owner_policy = owner,
+                .peer_policy = helper,
+                .operand_model = &model,
+                .helper_directory_argument = 2,
+                .path = "/project",
+                .path_length = sizeof "/project" - 1u},
+  }};
+  rules[1] = rules[0];
+  rules[1].id++;
+  rules[1].first.path = "/project/jobs";
+  rules[1].first.path_length = sizeof "/project/jobs" - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  size_t hits = sg_test_effect_argv_frame_hits();
+  check(gate,
+        "sandbox_fixture --directory /project/jobs/a -- verify_fixture run; "
+        "sandbox_fixture --directory /project/jobs/b -- verify_fixture run",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  /* The borrowed and source paths both reuse each owner frame. */
+  CHECK(sg_test_effect_argv_frame_hits() >= hits + 4u);
+  check(gate,
+        "sandbox_fixture --directory /project/jobs/a -- verify_fixture run; "
+        "sandbox_fixture --directory /project/other -- verify_fixture run",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[1].id);
+
+  /* Optional arena allocation failure must retain the exact verdict. */
+  sg_effect_result_t fallback;
+  sg_test_alloc_reset();
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &fallback) ==
+        SG_OK);
+  CHECK(sg_test_alloc_count() == 1u);
+  sg_test_alloc_fail_at(1u);
+  hits = sg_test_effect_argv_frame_hits();
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &fallback) ==
+        SG_OK);
+  CHECK(sg_test_effect_argv_frame_hits() == hits);
+  CHECK(fallback.status == SG_EFFECT_MATCH && fallback.rule_id == rules[1].id);
+  sg_test_alloc_reset();
+  sg_gate_free(gate);
+  st_policy_free(helper);
+  st_policy_free(owner);
+}
+
 static void test_declared_helper_output_scope(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -48741,6 +48802,7 @@ int main(void) {
   test_helper_requests_under_declared_directory();
   test_declared_helper_directory_scope();
   test_helper_directory_scopes_wrapper_launch_state();
+  test_shared_exact_effect_argv_frames();
   test_empty_helper_path_window();
   test_admitted_helper_constrains_wrapper_descriptor_routes();
   test_admitted_helper_excludes_wrapper_auxiliary_file();
