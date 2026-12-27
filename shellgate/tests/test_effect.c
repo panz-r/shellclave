@@ -39363,6 +39363,86 @@ static void test_declared_root_before_movable_target_delimiter(void) {
   st_policy_free(owner);
 }
 
+static void test_empty_path_scope_composes_with_glob_erasure(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_GLOBS) == SG_OK);
+  st_policy_t *owner = command_policy("stage_files --");
+  add_command_pattern(owner, "stage_files -- *");
+  add_command_pattern(owner, "stage_files --label --");
+  add_command_pattern(owner, "stage_files --label -- --");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t path = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("stage_files"),
+      .argument = 1,
+      .path_window_marker = OPERAND_TEXT("--"),
+      .window_value_options = OPERAND_TEXT("7:--label,"),
+  };
+  const sg_effect_operand_model_t source = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("stage_files"),
+      .argument = 2,
+      .data_window_marker = OPERAND_TEXT("--"),
+      .source_spelling = OPERAND_TEXT("11:./*.fixture,"),
+  };
+  sg_effect_rule_t rules[] = {
+      {.id = 62700,
+       .action = SG_EFFECT_REQUIRE,
+       .outcome = SG_VERDICT_DENY,
+       .first = {.kind = SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE,
+                 .owner_policy = owner,
+                 .operand_model = &path,
+                 .path = "/project",
+                 .path_length = sizeof "/project" - 1u}},
+      {.id = 62701,
+       .action = SG_EFFECT_REQUIRE,
+       .outcome = SG_VERDICT_DENY,
+       .first = {.kind = SG_EFFECT_COMMAND_SOURCE_TAIL_NO_GLOB_FALLBACK,
+                 .owner_policy = owner,
+                 .operand_model = &source,
+                 .source_require_occurrence = true,
+                 .source_require_pathname_evidence = true,
+                 .source_require_pathname_erasure = true}},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check(gate, "stage_files --", SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[0].id);
+  rules[0].first.path_tail_allow_empty = true;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check(gate, "stage_files --", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "stage_files --label --", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rules[0].id);
+  check(gate, "stage_files --label -- --", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "stage_files -- /elsewhere", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rules[0].id);
+  sg_effect_operand_model_t unmarked = path;
+  unmarked.path_window_marker = (sg_effect_operand_bytes_t){0};
+  unmarked.window_value_options = (sg_effect_operand_bytes_t){0};
+  rules[0].first.operand_model = &unmarked;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_ERR_INVALID);
+  rules[0].first.operand_model = &path;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  glob_fields_fixture_t fields = {0};
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_fixture_glob, &fields) ==
+        SG_OK);
+  static const char script[] = "stage_files -- ./*.fixture";
+  size_t size = sg_gate_evaluate_size_hint(sizeof script);
+  char *buffer = malloc(size);
+  CHECK(buffer);
+  check_source_fields(gate, script, buffer, size, SG_EFFECT_UNKNOWN,
+                      rules[1].id);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_ERASED;
+  check_source_fields(gate, script, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  fields.fields = "9:/outside!,";
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+  check_source_fields(gate, script, buffer, size, SG_EFFECT_MATCH, rules[0].id);
+  free(buffer);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+}
+
 static void test_declared_target_paths_under_approved_trees(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -47444,6 +47524,7 @@ int main(void) {
   test_launch_path_environment_tree();
   test_declared_traversal_roots();
   test_declared_target_paths_under_approved_trees();
+  test_empty_path_scope_composes_with_glob_erasure();
   test_declared_path_tail_strict_descendants();
   test_declared_path_tail_protected_trees();
   test_declared_path_tail_depth_per_root();

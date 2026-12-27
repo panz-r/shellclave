@@ -2758,6 +2758,10 @@ static bool valid_clause(const sg_effect_clause_t *c) {
            !(c->editor_option_writes & ~SHELL_EDITOR_WRITE_ALL) && !c->path &&
            !c->path_length && !c->operand_model && !c->peer_policy;
   }
+  if (c->path_tail_allow_empty &&
+      (!scoped_path_tail_kind(c->kind) || !c->operand_model ||
+       !c->operand_model->path_window_marker.length))
+    return false;
   if (c->path_tail_common_root &&
       c->kind != SG_EFFECT_COMMAND_PATH_TAIL_IN_TREES &&
       c->kind != SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREES &&
@@ -11595,11 +11599,17 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
         if (target < index)
           proof = FACT_NO;
       }
-      if (proof == FACT_YES && marked_path)
-        proof =
-            scoped_path_tail_test(subjects->graph, &node->cmd, clause, &first,
-                                  cursor.used - (size_t)(first.record - argv));
-      if (proof == FACT_YES && marked_helper) {
+      if (marked_path) {
+        if (proof == FACT_YES)
+          proof = scoped_path_tail_test(
+              subjects->graph, &node->cmd, clause, &first,
+              cursor.used - (size_t)(first.record - argv));
+        else if (proof == FACT_NO && index == cursor.fields &&
+                 clause->path_tail_allow_empty)
+          /* A recognized final marker initialized the exact zero-width
+           * span; a missing/consumed one did not publish an index. */
+          proof = positive_scope ? FACT_NO : FACT_YES;
+      } else if (proof == FACT_YES && marked_helper) {
         size_t tail = cursor.used - (size_t)(first.record - argv);
         proof = helper_argument_test(clause, &first, error, tail, node,
                                      subjects, storage, index,
@@ -11829,6 +11839,7 @@ static SHELL_NONNULL(1,
   if (scoped_path_tail_kind(a->kind))
     return a->scope_path_at_command_cwd == b->scope_path_at_command_cwd &&
            a->path_tail_strict == b->path_tail_strict &&
+           a->path_tail_allow_empty == b->path_tail_allow_empty &&
            a->path_tail_common_root == b->path_tail_common_root &&
            a->maximum_path_tail_depth == b->maximum_path_tail_depth &&
            equal_operand_bytes(

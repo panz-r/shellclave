@@ -2168,6 +2168,13 @@ typedef struct {
    * use a different approved root. Strict membership and depth still
    * apply to each request relative to that root. */
   bool path_tail_common_root;
+  /* On direct scoped pathname tails with an authored path_window_marker,
+   * permit exactly zero target fields after the located delimiter of an
+   * admitted argv. Use only if this invocation form has no default target.
+   * A missing or consumed delimiter is not an empty tail. This does not
+   * prove why a source word erased; use a separate source-word policy
+   * when that distinction matters. */
+  bool path_tail_allow_empty;
   /* On modeled COMMAND_*_SOFT_LIMIT kinds select the inherited hard cap
    * instead. Same resource and interval units, but a soft limit within
    * the requested interval does not establish a matching hard cap.
