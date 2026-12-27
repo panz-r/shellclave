@@ -33410,6 +33410,7 @@ static void test_declared_background_completion_boundary(void) {
   add_command_pattern(wrapper, "relay_fixture * * *");
   st_policy_t *joiner = command_policy("join_fixture");
   st_policy_t *observer = command_policy("observe_fixture");
+  add_command_pattern(wrapper, "relay_fixture * * * *");
   CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
   const sg_effect_operand_model_t wrapper_model = {
       .shape_policy = wrapper,
@@ -33697,9 +33698,46 @@ static void test_declared_background_completion_boundary(void) {
   invalid = file_operand_cut;
   invalid.background_completion_bound_file = false;
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  st_policy_t *fd_joiner = command_policy("join_fixture * *");
+  sg_effect_clause_t numbered = descriptor;
+  numbered.kind = SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_IS_FILE;
+  numbered.peer_policy = fd_joiner;
+  numbered.helper_binding_descriptor = 0;
+  numbered.helper_binding_descriptor_argument = 1u;
+  numbered.helper_path_argument = 2u;
+  numbered.helper_binding_output_modes = 0;
+  numbered.helper_binding_open_modes = 1u << SHELL_DEP_PATH_OPEN_APPEND;
+  dynamic_cut.background_completion_selector = &numbered;
+  limits.capture_launch_fds = true;
+  CHECK(sg_gate_set_effect_rules(gate, &dynamic_cut, 1) == SG_OK);
+  const char numbered_join[] =
+      "emit_fixture a & if relay_fixture -- join_fixture 4 /project/a "
+      "4>>a 5>>b; then read_fixture a & fi";
+  check_with_limits(gate, numbered_join, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "emit_fixture a & if relay_fixture -- join_fixture 5 /project/a "
+      "4>>a 5>>b; then read_fixture a & fi",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, dynamic_cut.id);
+  check_with_limits(
+      gate,
+      "emit_fixture a & if relay_fixture -- join_fixture 4 /project/a "
+      "4>>a 4>&-; then read_fixture a & fi",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, dynamic_cut.id);
+  check_with_limits(
+      gate,
+      "emit_fixture b & if relay_fixture -- join_fixture 5 /project/b "
+      "4>>a 5>>b; then read_fixture b & fi",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "emit_fixture b & if relay_fixture -- join_fixture 4 /project/a "
+      "4>>a 5>>b; then read_fixture b & fi",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, dynamic_cut.id);
   rule.background_use_parent_routes = false;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
+  st_policy_free(fd_joiner);
   st_policy_free(finish_file);
   st_policy_free(file_joiner);
   st_policy_free(observer);

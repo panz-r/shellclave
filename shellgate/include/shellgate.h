@@ -3677,7 +3677,7 @@ typedef struct {
   sg_effect_operand_bytes_t background_completion_file;
   /* Alternative to a fixed file key: join only the single lexical file
    * selected by the completion invocation's declared pathname operand
-   * or retained helper file binding.
+   * or retained helper file binding, including a declared descriptor operand.
    * A missing, ambiguous or unknown original pathname certifies no cut. */
   bool background_completion_bound_file;
   /* For the two pipeline normal-completion actions only. Select the

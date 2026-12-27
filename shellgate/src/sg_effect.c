@@ -4553,8 +4553,7 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   if (r->background_completion_bound_file &&
       (completion_file.length || !completion_selector ||
        (!completion_operand &&
-        !helper_wrapper_file_operand_kind(completion_selector->kind)) ||
-       completion_selector->helper_binding_descriptor_argument))
+        !helper_wrapper_file_operand_kind(completion_selector->kind))))
     return false;
   if (r->background_completion_literal_argument &&
       (!completion ||
@@ -13402,7 +13401,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t
                          command_subject_index_t *subjects,
                          operand_storage_t *storage, size_t head_index,
                          bool proved_helper_only, size_t argv_fields,
-                         const unsigned char *argv) {
+                         const unsigned char *argv, unsigned *selected_fd) {
   if (!head->payload_length)
     return proved_helper_only ? FACT_UNKNOWN : FACT_NO;
   fact_truth_t policy =
@@ -13595,9 +13594,12 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t
         return FACT_NO;
       fd = requested.payload[0] - '0';
     }
-    return helper_descriptor_matches_path(subjects->graph, &node->cmd, clause,
-                                          &field, subjects->document_keys,
-                                          directory, fd);
+    fact_truth_t binding = helper_descriptor_matches_path(
+        subjects->graph, &node->cmd, clause, &field, subjects->document_keys,
+        directory, fd);
+    if (binding == FACT_YES && selected_fd)
+      *selected_fd = fd;
+    return binding;
   }
   if (pair) {
     const unsigned char *end = head->record + tail_length;
@@ -13770,7 +13772,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
                            operand_storage_t *storage, sg_error_t *error,
                            command_subject_index_t *subjects,
                            bool proved_helper_only, unsigned maximum_depth,
-                           bool positive_scope) {
+                           bool positive_scope, unsigned *selected_fd) {
   const sg_effect_operand_model_t *model = clause->operand_model;
   unsigned char argv[EFFECT_ARGV_CAPACITY];
   effect_argv_cursor_t cursor = {0};
@@ -13882,9 +13884,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
         }
       } else if (proof == FACT_YES && marked_helper) {
         size_t tail = cursor.used - (size_t)(first.record - argv);
-        proof = helper_argument_test(clause, &first, error, tail, node,
-                                     subjects, storage, index,
-                                     proved_helper_only, cursor.fields, argv);
+        proof = helper_argument_test(
+            clause, &first, error, tail, node, subjects, storage, index,
+            proved_helper_only, cursor.fields, argv, selected_fd);
       }
     }
   } else if (shape == FACT_YES &&
@@ -13943,7 +13945,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
         proof = helper_argument_test(
             clause, &field, error, tail, node, subjects, storage,
             operand_slot_for_width(model, cursor.fields), proved_helper_only,
-            cursor.fields, argv);
+            cursor.fields, argv, selected_fd);
       }
     }
   }
@@ -13963,18 +13965,18 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
 /* A helper filter selects its wrapper command, not the helper's execution.
  * Grade both independent policy subjects against the same modeled argv. */
 static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
-    selected_wrapper_subject(const shell_dep_node_t *node,
-                             const sg_effect_clause_t *clause,
-                             operand_storage_t *storage,
-                             command_subject_index_t *subjects,
-                             sg_error_t *error) {
+    selected_wrapper_subject_with_fd(const shell_dep_node_t *node,
+                                     const sg_effect_clause_t *clause,
+                                     operand_storage_t *storage,
+                                     command_subject_index_t *subjects,
+                                     sg_error_t *error, unsigned *selected_fd) {
   fact_truth_t owner =
       memoized_command_test(subjects, node, clause->owner_policy, error);
   if (owner == FACT_NO || *error != SG_OK)
     return owner;
   if (helper_wrapper_file_operand_kind(clause->kind)) {
-    fact_truth_t binding = framed_argv_projection(node, clause, storage, error,
-                                                  subjects, false, 0, true);
+    fact_truth_t binding = framed_argv_projection(
+        node, clause, storage, error, subjects, false, 0, true, selected_fd);
     return owner < binding ? owner : binding;
   }
   if (!pipeline_helper_selector(clause))
@@ -13986,13 +13988,23 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
 }
 
 static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
+    selected_wrapper_subject(const shell_dep_node_t *node,
+                             const sg_effect_clause_t *clause,
+                             operand_storage_t *storage,
+                             command_subject_index_t *subjects,
+                             sg_error_t *error) {
+  return selected_wrapper_subject_with_fd(node, clause, storage, subjects,
+                                          error, NULL);
+}
+
+static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
     framed_argv_requirement(const shell_dep_node_t *node,
                             const sg_effect_clause_t *clause,
                             operand_storage_t *storage, sg_error_t *error,
                             command_subject_index_t *subjects,
                             bool proved_helper_only, unsigned maximum_depth) {
   return framed_argv_projection(node, clause, storage, error, subjects,
-                                proved_helper_only, maximum_depth, false);
+                                proved_helper_only, maximum_depth, false, NULL);
 }
 
 typedef enum {
@@ -14255,7 +14267,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
                              subjects->graph->node_count);
   if (memo->truth[owner] == EFFECT_SUBJECT_UNTESTED) {
     fact_truth_t scope = framed_argv_projection(node, clause, storage, error,
-                                                subjects, false, 0, true);
+                                                subjects, false, 0, true, NULL);
     if (*error != SG_OK)
       return scope;
     memo->truth[owner] = (uint8_t)scope;
@@ -20760,6 +20772,8 @@ typedef struct {
   const sg_effect_clause_t *completion_selector;
   sg_effect_operand_bytes_t completion_cwd_trees, completion_workspace_name;
   sg_effect_operand_bytes_t completion_file;
+  /* Written only for positively admitted, reached binding completions. */
+  uint8_t completion_fd[SHELL_DEP_MAX_NODES];
   shell_flow_edge_cuts_t completion_cuts;
   uint8_t anchor_cut_key;
   bool has_completion_cuts, completion_bound_file;
@@ -22705,9 +22719,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
         (node->cmd.group_kinds & SHELL_GROUP_SUBSHELL))
       continue;
     operand_storage_t storage;
+    unsigned fd = 0;
     fact_truth_t scope =
         helper && helper->kind != SG_EFFECT_COMMAND_FILE_OPERAND
-            ? selected_wrapper_subject(node, helper, &storage, subjects, &error)
+            ? selected_wrapper_subject_with_fd(node, helper, &storage, subjects,
+                                               &error, &fd)
             : memoized_command_test(subjects, node,
                                     helper ? helper->owner_policy : policy,
                                     &error);
@@ -22751,6 +22767,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
       if (proof != FACT_YES)
         continue;
     }
+    if (completion_bound_file && helper_wrapper_file_operand_kind(helper->kind))
+      parent->completion_fd[point->owner] = (uint8_t)fd;
     for (unsigned j = 0; j < point->successor_count; ++j) {
       shell_flow_point_insert(&parent->completion_cuts.edge[j], at);
       parent->has_completion_cuts = true;
@@ -22988,6 +23006,12 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint16_t
                               command_subject_index_t *subjects,
                               sg_error_t *error, bool create);
 
+static SHELL_NONNULL(1, 3, 5, 6) uint16_t
+    helper_bound_document_labels(const shell_dep_graph_t *graph, uint8_t owner,
+                                 const sg_effect_clause_t *selector,
+                                 unsigned fd, route_keys_t *keys,
+                                 document_key_context_t *context, bool create);
+
 /* Collect only the positively admitted barrier phases already found by
  * the parent analysis, using the existing retained-binding projection.
  * Sharing the access interner keeps matching lexical and leaves missing
@@ -23021,8 +23045,10 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
               ? possible_scalar_path_keys(subjects->graph, owner, selector,
                                           &paths->keys, &storage, subjects,
                                           &error, true)
-              : possible_binding_keys(subjects->graph, owner, selector,
-                                      &paths->keys, subjects, &error, true);
+              : helper_bound_document_labels(subjects->graph, owner, selector,
+                                             parent->completion_fd[owner],
+                                             &paths->keys,
+                                             subjects->document_keys, true);
       if (error != SG_OK)
         return error;
       label = owners[owner] = packed <= SHELL_DEP_MAX_NODES ? packed : 0;
@@ -25824,9 +25850,9 @@ static SHELL_NONNULL(1, 2, 3) uint16_t
  * reconstructed from its helper argument. Admission is checked separately
  * before any of the original-open locations becomes a resource key. */
 static SHELL_NONNULL(1, 2) uint16_t
-    retained_helper_binding_documents(const shell_dep_cmd_t *cmd,
-                                      const sg_effect_clause_t *selector) {
-  unsigned fd = selector->helper_binding_descriptor;
+    helper_binding_documents_at(const shell_dep_cmd_t *cmd,
+                                const sg_effect_clause_t *selector,
+                                unsigned fd) {
   if (selector->kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_IS_FILE)
     return launch_binding_documents(
         cmd->launch_files[fd - SHELL_DEP_LAUNCH_FD_FIRST], 0);
@@ -25834,6 +25860,13 @@ static SHELL_NONNULL(1, 2) uint16_t
                                        whole_launch_output_pair(cmd, fd - 1u))
             : launch_binding_documents(common_launch_input_document(cmd),
                                        whole_launch_stdin_pair(cmd));
+}
+
+static SHELL_NONNULL(1, 2) uint16_t
+    retained_helper_binding_documents(const shell_dep_cmd_t *cmd,
+                                      const sg_effect_clause_t *selector) {
+  return helper_binding_documents_at(cmd, selector,
+                                     selector->helper_binding_descriptor);
 }
 
 /* Map a complete original-open cover into an existing lexical key arena.
@@ -25903,6 +25936,24 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint16_t
       graph, doc, graph->nodes[owner].cmd.cwd_alternate, keys, create);
 }
 
+/* The selector already proved the exact request, original binding and
+ * requested mode. Project only the original-open lexical identity. */
+static SHELL_NONNULL(1, 3, 5, 6) uint16_t
+    helper_bound_document_labels(const shell_dep_graph_t *graph, uint8_t owner,
+                                 const sg_effect_clause_t *selector,
+                                 unsigned fd, route_keys_t *keys,
+                                 document_key_context_t *context, bool create) {
+  uint16_t documents =
+      helper_binding_documents_at(&graph->nodes[owner].cmd, selector, fd);
+  if (!documents || documents == UINT16_MAX)
+    return UINT16_MAX;
+  uint16_t packed = 0;
+  for (; documents && packed != UINT16_MAX; documents >>= 8)
+    packed = original_route_labels(graph, (uint8_t)documents - 1u, keys,
+                                   context, packed, create);
+  return packed;
+}
+
 /* A finite wrapper binding is admitted using the same projected argument
  * and setup-owner proof as a scalar binding. Only then intern the original
  * open's lexical keys. The sparse consumer supports at most two labels. */
@@ -25918,14 +25969,9 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) uint16_t
       selected_wrapper_subject(node, selector, &storage, subjects, error);
   if (subject != FACT_YES || *error != SG_OK)
     return subject == FACT_NO ? 0 : UINT16_MAX;
-  uint16_t documents = retained_helper_binding_documents(&node->cmd, selector);
-  if (!documents || documents == UINT16_MAX)
-    return UINT16_MAX;
-  uint16_t packed = 0;
-  for (; documents && packed != UINT16_MAX; documents >>= 8)
-    packed = original_route_labels(graph, (uint8_t)documents - 1u, keys,
-                                   subjects->document_keys, packed, create);
-  return packed;
+  return helper_bound_document_labels(graph, owner, selector,
+                                      selector->helper_binding_descriptor, keys,
+                                      subjects->document_keys, create);
 }
 
 /* Keep single-key proofs on their usual fast path. Switch to the
