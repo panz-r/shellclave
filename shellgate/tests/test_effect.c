@@ -42836,6 +42836,61 @@ static void test_direct_glob_spans_respect_declared_footer(void) {
   st_policy_free(shape);
 }
 
+static void test_source_evidence_stops_at_pathname_terminal(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_GLOBS) == SG_OK);
+  st_policy_t *owner = command_policy("collect_fixture * *");
+  add_command_pattern(owner, "collect_fixture * * *");
+  add_command_pattern(owner, "collect_fixture * * * *");
+  add_command_pattern(owner, "collect_fixture * * * * * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("collect_fixture"),
+      .argument = 2,
+      .data_window_marker = OPERAND_TEXT("--files"),
+      .path_window_end_marker = OPERAND_TEXT("--meta"),
+      .source_spelling = OPERAND_TEXT("11:./*.fixture,"),
+      .literal_fallback = OPERAND_TEXT("11:./*.fixture,"),
+  };
+  sg_effect_rule_t rule = {
+      .id = 62715,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_SOURCE_TAIL_NO_GLOB_FALLBACK,
+                .owner_policy = owner,
+                .operand_model = &model,
+                .source_require_occurrence = true},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  size_t size = sg_gate_evaluate_size_hint(120);
+  char *buffer = malloc(size);
+  CHECK(buffer);
+  static const char direct[] =
+      "collect_fixture --files ./*.fixture --meta ./*.fixture";
+  glob_fields_fixture_t fields = {
+      .fields = "11:./a.fixture,",
+      .distinct_word_offset =
+          sizeof "collect_fixture --files ./*.fixture --meta " - 1u,
+      .distinct_word_fields = "11:./*.fixture,",
+  };
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_fixture_glob, &fields) ==
+        SG_OK);
+  check_source_fields(gate, direct, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate, "collect_fixture --files ./*.fixture", buffer, size,
+                      SG_EFFECT_UNKNOWN, rule.id);
+  check_source_fields(gate, "collect_fixture --files --meta ./*.fixture",
+                      buffer, size, SG_EFFECT_MATCH, rule.id);
+  fields.fields = "11:./a.fixture,6:--meta,5:extra,";
+  check_source_fields(gate, direct, buffer, size, SG_EFFECT_MATCH, rule.id);
+  free(buffer);
+  sg_gate_free(gate);
+  st_policy_free(owner);
+}
+
 static void test_declared_guarded_glob_targets(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -48173,6 +48228,7 @@ int main(void) {
   test_direct_glob_requires_source_occurrence();
   test_direct_glob_spans_respect_declared_footer();
   test_declared_guarded_glob_targets();
+  test_source_evidence_stops_at_pathname_terminal();
   test_declared_code_literal_origin();
   test_literal_origin_on_selected_input_pipe();
   test_literal_origin_on_selected_input_file();

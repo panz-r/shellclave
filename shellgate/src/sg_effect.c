@@ -2851,10 +2851,12 @@ static bool valid_clause(const sg_effect_clause_t *c) {
                    !helper_workspace_selector_kind(c->kind)) ||
                   c->kind == SG_EFFECT_COMMAND_FILE_TAIL ||
                   c->kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE;
+    bool marked = helper ? model->helper_data_marker.length != 0
+                  : source_field_bounds(c->kind)
+                      ? model->data_window_marker.length != 0
+                      : direct && model->path_window_marker.length;
     if (c->path_footer_fields ||
-        !valid_operand_bytes(model->path_window_end_marker) ||
-        !(helper ? model->helper_data_marker.length
-                 : direct && model->path_window_marker.length))
+        !valid_operand_bytes(model->path_window_end_marker) || !marked)
       return false;
   }
   if (c->path_tail_allow_empty &&
@@ -9423,6 +9425,7 @@ static SHELL_NONNULL(1, 4, 6) fact_truth_t
 
 typedef struct {
   size_t start, end;
+  bool terminated;
 } source_data_span_t;
 
 /* A selected word contributes its whole exact span. A zero-width
@@ -9431,6 +9434,14 @@ typedef struct {
 static bool source_span_in_data(source_data_span_t data, size_t first,
                                 size_t count) {
   return first >= data.start && first <= data.end && count <= data.end - first;
+}
+
+/* When metadata has its own explicit terminal, a tail selector stops
+ * before its first field. A zero-width occurrence can still be immediately
+ * before the terminal, but one after it belongs to a different region. */
+static bool source_after_data_terminal(source_data_span_t data, size_t first,
+                                       size_t count) {
+  return data.terminated && (first > data.end || (first == data.end && count));
 }
 
 /* Exact command shape bounds all constituent cardinalities. Count only
@@ -9464,6 +9475,8 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
     const shell_dep_word_value_t *value =
         shell_command_argument_value(node, subjects->arguments, (uint32_t)t);
     size_t count = shell_command_certified_field_count(value);
+    if (source_after_data_terminal(data, first, count))
+      break;
     if (included) {
       if (!source_span_in_data(data, first, count))
         return FACT_NO;
@@ -9535,7 +9548,7 @@ source_fields_requirement(const shell_dep_node_t *node,
     proved = FACT_NO;
   } else if (tail) {
     proved = source_tail_field_count(node, clause, token, storage, subjects, 0,
-                                     (source_data_span_t){0, SIZE_MAX});
+                                     (source_data_span_t){.end = SIZE_MAX});
   } else {
     const shell_dep_word_value_t *value = shell_command_argument_value(
         node, subjects->arguments, (uint32_t)token);
@@ -10840,6 +10853,29 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
                             first, marker, field_index);
 }
 
+/* A NULL first field denotes a proved empty argv suffix. A required
+ * terminal cannot be present in that suffix. Fixed footers retain their
+ * conservative source-word placement checks. */
+static SHELL_NONNULL(1, 6) bool locate_source_data_span(
+    const sg_effect_clause_t *clause, const shell_netstring_view_t *first,
+    const unsigned char *end, size_t start, size_t width,
+    source_data_span_t *data) {
+  unsigned footer = clause->source_footer_fields;
+  if (footer > width - start)
+    return false;
+  *data = (source_data_span_t){.start = start, .end = width - footer};
+  if (!clause->operand_model->path_window_end_marker.length)
+    return true;
+  size_t fields;
+  if (!first ||
+      !pathname_window_count(clause, first, (size_t)(end - first->record),
+                             width, start, &fields))
+    return false;
+  data->end = start + fields;
+  data->terminated = true;
+  return true;
+}
+
 /* Join a source-word field span to the data boundary in the same exact
  * expansion. The validated frame bounds all counts. A zero-width span
  * has an insertion point, and a final explicit marker still locates an
@@ -10875,11 +10911,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
     proof = option_window_tail(&layout, argv, &cursor, &field,
                                model->data_window_marker, &index);
     if (proof == FACT_YES || (proof == FACT_NO && index == cursor.fields)) {
-      if (clause->source_footer_fields > cursor.fields - index)
+      source_data_span_t data;
+      if (!locate_source_data_span(clause, proof == FACT_YES ? &field : NULL,
+                                   argv + cursor.used, index, cursor.fields,
+                                   &data))
         return operand_requirement_violation(node, clause, SHAPE_MATCHED,
                                              FACT_UNKNOWN, error, subjects);
-      source_data_span_t data = {index,
-                                 cursor.fields - clause->source_footer_fields};
       if (missing)
         return operand_requirement_violation(node, clause, SHAPE_MATCHED,
                                              FACT_NO, error, subjects);
@@ -11362,10 +11399,11 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) fact_truth_t
   if (window != FACT_YES && (window != FACT_NO || !data_start))
     return proved_helper_only ? FACT_UNKNOWN : window;
   data_start += head_index;
-  size_t footer = clause->source_footer_fields;
-  if (footer > argv_fields - data_start)
+  source_data_span_t data;
+  if (!locate_source_data_span(clause, window == FACT_YES ? &first : NULL,
+                               head->record + length, data_start, argv_fields,
+                               &data))
     return FACT_UNKNOWN;
-  source_data_span_t data = {data_start, argv_fields - footer};
   setting_test_t source = {.kind = SETTING_SET,
                            .bytes = model->source_spelling};
   setting_test_t fallback = {.kind = SETTING_SET,

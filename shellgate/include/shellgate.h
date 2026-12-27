@@ -1818,11 +1818,13 @@ typedef struct {
      * after the helper key's prefix. The remaining key must be nonempty. */
     sg_effect_operand_bytes_t helper_key_suffix;
   };
-  /* A marked pathname tail may end at an exact field after its declared
+  /* A marked pathname or direct source tail may end at an exact field
+   * after its declared
    * direct or independently admitted helper data marker. The terminating
    * field is not a pathname and later fields belong to the separate
    * admitted grammar. A missing terminator is unproved. Use instead of a
-   * fixed path footer count. */
+   * fixed path footer count. A source contribution that straddles the
+   * terminal is not admitted as one data word. */
   sg_effect_operand_bytes_t path_window_end_marker;
   /* Extra exact value-taking options for a marked argument window.
    * Up to eight nonempty netstrings spelling independent options, such
