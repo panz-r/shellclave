@@ -23626,7 +23626,46 @@ static void test_workspace_scoped_open_freshness(void) {
                     "ARTIFACT_ROOT=$unknown verify_fixture artifacts/item "
                     "|| inspect_fixture <artifacts/item",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  st_policy_t *rewrite = command_policy("rewrite_fixture *");
+  CHECK(sg_gate_add_policy_borrowed(gate, rewrite, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t writer_model = {
+      .shape_policy = rewrite,
+      .command = OPERAND_TEXT("rewrite_fixture"),
+      .argument = 1u};
+  sg_effect_clause_t invalidator = rule.second;
+  invalidator.owner_policy = rewrite;
+  invalidator.operand_model = &writer_model;
+  invalidator.environment_name = "RESET_SCOPE";
+  invalidator.environment_name_length = sizeof "RESET_SCOPE" - 1u;
+  rule.action = SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED;
+  rule.invalidator = &invalidator;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate,
+      "ARTIFACT_ROOT=/project/artifacts verify_fixture artifacts/item "
+      "&& { RESET_SCOPE=/project/artifacts rewrite_fixture artifacts/item; "
+      "inspect_fixture <artifacts/item; }",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate,
+      "ARTIFACT_ROOT=/project/artifacts verify_fixture artifacts/item "
+      "&& { RESET_SCOPE=/elsewhere rewrite_fixture artifacts/item; "
+      "inspect_fixture <artifacts/item; }",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "ARTIFACT_ROOT=/project/artifacts verify_fixture artifacts/item "
+      "&& { RESET_SCOPE=$unknown rewrite_fixture artifacts/other; "
+      "inspect_fixture <artifacts/item; }",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "ARTIFACT_ROOT=/project/artifacts verify_fixture artifacts/item "
+      "&& { RESET_SCOPE=$unknown rewrite_fixture artifacts/item; "
+      "inspect_fixture <artifacts/item; }",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
+  st_policy_free(rewrite);
   st_policy_free(inspect);
   st_policy_free(verify);
 }

@@ -3776,6 +3776,13 @@ static SHELL_NONNULL(1) bool open_scoped_verify_tail(
           workspace_path_set_role(&rule->second));
 }
 
+static SHELL_NONNULL(1) bool open_workspace_invalidator(
+    const sg_effect_rule_t *rule) {
+  return rule->invalidator && workspace_path_set_role(rule->invalidator) &&
+         original_open_verification_scope(rule) &&
+         (open_verifier_role(&rule->second) || open_scoped_verify_tail(rule));
+}
+
 static SHELL_NONNULL(1) bool helper_temporal_invalidate_tail(
     const sg_effect_rule_t *rule) {
   return rule->invalidator &&
@@ -3821,7 +3828,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   bool helper_verifier_tail =
       open_scoped_verify_tail(r) || (batch_invocation_verification(r) &&
                                      helper_attempt_path_kind(r->second.kind));
-  bool helper_invalidator_tail = helper_temporal_invalidate_tail(r);
+  bool helper_invalidator_tail =
+      helper_temporal_invalidate_tail(r) || open_workspace_invalidator(r);
   directory_reader |=
       helper_directory_scope || helper_cleanup_tail || helper_verifier_tail;
   directory_writer |= helper_path_creator_cleanup(r) ||
@@ -5775,7 +5783,8 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     bool exact_env = layered || exact_env_kind(step->rule.first.kind) ||
                      ((background_output_action(step->rule.action) ||
                        open_scoped_verify_tail(&step->rule)) &&
-                      workspace_path_set_kind(step->rule.second.kind));
+                      workspace_path_set_kind(step->rule.second.kind)) ||
+                     open_workspace_invalidator(&step->rule);
     if ((background_output_action(step->rule.action) ||
          open_scoped_verify_tail(&step->rule)) &&
         workspace_path_set_kind(step->rule.second.kind) &&
@@ -5784,6 +5793,16 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
       size_t n = split_env_profile(
           step->rule.second.environment_precedence,
           step->rule.second.environment_precedence_length, names);
+      if (n > plan->env_cache_width)
+        plan->env_cache_width = (uint8_t)n;
+    }
+    if (open_workspace_invalidator(&step->rule) &&
+        step->rule.invalidator->workspace_root_precedence) {
+      sg_effect_operand_bytes_t names[ENV_PREFIX_WIDTH];
+      const sg_effect_clause_t *invalidator = step->rule.invalidator;
+      size_t n =
+          split_env_profile(invalidator->environment_precedence,
+                            invalidator->environment_precedence_length, names);
       if (n > plan->env_cache_width)
         plan->env_cache_width = (uint8_t)n;
     }
@@ -22885,21 +22904,23 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
       invalidator && (route_binding_kind(invalidator->kind) ||
                       helper_wrapper_file_operand_kind(invalidator->kind) ||
                       invalidator->kind == SG_EFFECT_COMMAND_FILE_OPERAND);
-  bool multi = binding_reset ||
+  bool workspace_invalidator =
+      invalidator && workspace_path_set_kind(invalidator->kind);
+  bool multi = binding_reset || workspace_invalidator ||
                (invalidator && temporal_path_tail_kind(invalidator->kind));
   if (invalidator) {
     error =
         binding_reset ? project_open_lexical_resets(graph, flow, commands,
                                                     invalidator, &stream->keys,
                                                     subjects, reset.bindings)
-        : multi ? project_open_tail_keys(graph, flow, commands->invocation,
-                                         commands->invocation_count,
-                                         invalidator, &stream->keys, subjects,
-                                         NULL, reset.tail, &opaque_reset, NULL)
-                : project_open_key_phases(graph, flow, commands->invocation,
-                                          commands->invocation_count,
-                                          invalidator, &stream->keys, subjects,
-                                          reset.single, true);
+        : multi
+            ? project_open_tail_keys(
+                  graph, flow, commands->invocation, commands->invocation_count,
+                  invalidator, &stream->keys, subjects, NULL, reset.tail,
+                  &opaque_reset, workspace_invalidator ? &workspace : NULL)
+            : project_open_key_phases(
+                  graph, flow, commands->invocation, commands->invocation_count,
+                  invalidator, &stream->keys, subjects, reset.single, true);
     if (error != SG_OK)
       return error;
   }
