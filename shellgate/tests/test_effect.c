@@ -29039,7 +29039,24 @@ static void test_attempt_budget_at_declared_helper_directory(void) {
         "cd /away || cd /project || exit 1; "
         "relay_fixture --root jobs -- build_fixture a b",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.kind = SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREES;
+  rule.first.scope_path_at_command_cwd = true;
+  rule.first.path = "4:jobs,";
+  rule.first.path_length = sizeof "4:jobs," - 1u;
   rule.action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "cd /away || cd /project || exit 1; "
+        "relay_fixture --root jobs -- build_fixture a b",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "cd /away || cd /project || exit 1; "
+        "relay_fixture --root /project/jobs -- build_fixture a b",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
+  rule.first.scope_path_at_command_cwd = false;
   rule.first.helper_directory_relative_to_wrapper = false;
   rule.first.path = "/jobs";
   rule.first.path_length = sizeof "/jobs" - 1u;
@@ -29238,6 +29255,17 @@ static void test_background_helpers_use_their_own_declared_directories(void) {
         "submit --root jobs/a -- save_fixture --files out & "
         "submit --root /project/jobs/a -- load_fixture --files out &",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.kind = SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREES;
+  rule.first.scope_path_at_command_cwd = true;
+  rule.first.path = "4:jobs,";
+  rule.first.path_length = sizeof "4:jobs," - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "cd /away || cd /project || exit 1; "
+        "submit --root /project/jobs -- save_fixture --files out & "
+        "submit --root /project/jobs -- load_fixture --files out &",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.scope_path_at_command_cwd = false;
   rule.first.helper_directory_relative_to_wrapper = false;
   rule.second.helper_directory_relative_to_wrapper = false;
   rule.first.path = rule.second.path = "/jobs";
@@ -35182,6 +35210,22 @@ static void test_helper_requests_under_declared_directory(void) {
         "cd /project/jobs/left || cd /away || exit 1; "
         "launch_fixture --root child -- edit_fixture -- data footer",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.kind = SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREES;
+  rule.first.scope_path_at_command_cwd = true;
+  rule.first.path = "4:jobs,5:stage,";
+  rule.first.path_length = sizeof "4:jobs,5:stage," - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "cd /away || cd /project || exit 1; "
+        "launch_fixture --root jobs -- edit_fixture -- data footer",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "cd /away || cd /project || exit 1; "
+        "launch_fixture --root /project/jobs -- edit_fixture -- data footer",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "launch_fixture --root outside -- edit_fixture -- data footer",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.scope_path_at_command_cwd = false;
   rule.first.helper_directory_relative_to_wrapper = false;
   model.helper_data_marker = (sg_effect_operand_bytes_t){0};
   st_policy_t *tool = command_policy("./edit_fixture -- data footer");
@@ -35210,6 +35254,22 @@ static void test_helper_requests_under_declared_directory(void) {
         "cd /project || cd /away || exit 1; "
         "launch_fixture --root jobs -- ./edit_fixture -- data footer",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.kind = SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE;
+  rule.first.scope_path_at_command_cwd = true;
+  rule.first.launch_root_union = true;
+  rule.first.path = "4:jobs,5:stage,";
+  rule.first.path_length = sizeof "4:jobs,5:stage," - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "cd /away || cd /project || exit 1; "
+        "launch_fixture --root jobs -- ./edit_fixture -- data footer",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "cd /away || cd /project || exit 1; "
+        "launch_fixture --root /project/jobs -- ./edit_fixture -- data footer",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.scope_path_at_command_cwd = false;
+  rule.first.launch_root_union = false;
   CHECK(sg_gate_set_cwd(gate, "/project") == SG_OK);
   shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
   limits.capture_launch_env = true;

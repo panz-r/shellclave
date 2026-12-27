@@ -2391,6 +2391,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
         : c->kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE
             ? valid_launch_tree_scope(c) &&
                   (!c->scope_path_at_command_cwd ||
+                   c->helper_directory_argument ||
                    model->helper_file_relative_to_invocation)
         : single_declared_tree_kind(c->kind) ? valid_launch_tree_scope(c)
         : helper_file_root_union(c->kind)
@@ -2398,6 +2399,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
                   valid_anchored_path_root_frames(
                       c->path, c->path_length, c->scope_path_at_command_cwd) &&
                   (!c->scope_path_at_command_cwd ||
+                   c->helper_directory_argument ||
                    model->helper_file_relative_to_invocation)
         : (helper_path_kind(c->kind) || executable)
             ? valid_path_components(c->path, c->path_length, true)
@@ -2833,7 +2835,9 @@ static bool valid_clause(const sg_effect_clause_t *c) {
        c->helper_directory_argument >= SHELL_DEP_MAX_TOKENS ||
        !c->operand_model ||
        c->operand_model->helper_file_relative_to_invocation ||
-       c->scope_path_at_command_cwd))
+       (c->scope_path_at_command_cwd &&
+        c->kind != SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE &&
+        !helper_file_root_union(c->kind))))
     return false;
   if (c->source_require_pathname_erasure &&
       !c->source_require_pathname_evidence)
@@ -11816,7 +11820,8 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t
   }
   const sg_effect_operand_model_t *model = clause->operand_model;
   bool pair = helper_path_pair_kind(clause->kind);
-  bool use_wrapper_cwd = model->helper_file_relative_to_invocation ||
+  bool use_wrapper_cwd = clause->scope_path_at_command_cwd ||
+                         model->helper_file_relative_to_invocation ||
                          (directory.data && directory.data[0] != '/');
   shell_netstring_view_t field, other;
   if (pair && !framed_operand_view((const char *)head->record, tail_length,
@@ -19551,7 +19556,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 9, 10) fact_truth_t
   if (selected == FACT_YES) {
     const shell_dep_cmd_t *cmd = &node->cmd;
     background_path_scope_t scope;
-    uint16_t alternate = !tail.directory.data || tail.directory.data[0] != '/'
+    uint16_t alternate = !tail.directory.data ||
+                                 tail.directory.data[0] != '/' ||
+                                 selector->scope_path_at_command_cwd
                              ? cmd->cwd_alternate
                              : 0u;
     unsigned lanes = 1u + !!alternate;
@@ -20278,6 +20285,7 @@ static SHELL_NONNULL(1, 2, 6, 7, 11) sg_error_t
   bool wrapper_lanes =
       cmd->cwd_alternate &&
       (!tail.directory.data || tail.directory.data[0] != '/' ||
+       (helper && helper->scope_path_at_command_cwd) ||
        (scope && scope->kind == SG_EFFECT_PATHNAME_OPEN_BUDGET_IN_CWD_TREE));
   unsigned lanes = 1u + wrapper_lanes;
   for (unsigned lane = 0; lane < lanes; ++lane) {

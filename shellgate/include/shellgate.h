@@ -2203,7 +2203,8 @@ typedef struct {
    * helper head. The policy author declares that this operand is the
    * helper's canonical absolute directory. Resolve its relative requests
    * there without changing the wrapper's CWD or opens. Relative roots
-   * read from the wrapper environment still use its own CWD. Mutually
+   * declared in policy or read from the wrapper environment still use
+   * the wrapper's own CWD. Mutually
    * exclusive with helper_file_relative_to_invocation. This is lexical
    * evidence, not proof of runtime behavior or executable lookup. */
   uint8_t helper_directory_argument;
