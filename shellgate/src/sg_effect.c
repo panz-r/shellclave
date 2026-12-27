@@ -3740,7 +3740,8 @@ static SHELL_NONNULL(1) unsigned policy_pipe_output_lane(
 
 static bool environment_pipe_subject_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_ENV_ABSENT || env_literal_kind(kind) ||
-         effective_env_profile_kind(kind) || env_workspace_kind(kind);
+         effective_env_profile_kind(kind) || env_workspace_kind(kind) ||
+         env_path_list_kind(kind);
 }
 
 static bool origin_scope_action(const sg_effect_rule_t *rule) {

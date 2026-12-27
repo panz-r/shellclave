@@ -599,7 +599,7 @@ typedef enum {
    * lookup behavior is inferred. An opaque local assignment still shadows
    * inheritance. The policy author owns the meaning of the named variable.
    * Path-list requirements can scope the wrapper's launch environment to an
-   * independently admitted helper with
+   * independently admitted helper or a retained direct pipe endpoint with
    * JOIN_OWNER. The check is not a claim about a child's later environment. */
   SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREE,
   /* Unary REQUIRE or DENY_IF, or the explicit half of a

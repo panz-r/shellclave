@@ -45773,7 +45773,9 @@ static void test_toolchain_path_list_with_independent_launch_scope(void) {
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *wrapper = command_policy("relay_fixture -- *");
   st_policy_t *helper = command_policy("/project/tools/helper");
+  st_policy_t *sink = command_policy("sink_fixture");
   CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, sink, SG_VERDICT_ALLOW) == SG_OK);
   const sg_effect_operand_model_t wrapper_model = {
       .shape_policy = wrapper,
       .command = OPERAND_TEXT("relay_fixture"),
@@ -45829,7 +45831,19 @@ static void test_toolchain_path_list_with_independent_launch_scope(void) {
                     "TOOL_PATH=/outside HELPER_TREE=$unknown "
                     "relay_fixture -- /project/tools/helper",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+
+  rule.second = (sg_effect_clause_t){.kind = SG_EFFECT_PIPE_STDOUT_TO_STDIN,
+                                     .peer_policy = sink};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate, "TOOL_PATH=/outside relay_fixture -- other_helper | sink_fixture",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate,
+      "TOOL_PATH=/outside relay_fixture -- other_helper >out | sink_fixture",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
+  st_policy_free(sink);
   st_policy_free(helper);
   st_policy_free(wrapper);
 }
