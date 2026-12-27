@@ -37233,6 +37233,17 @@ static void test_opaque_config_short_clusters(void) {
   model.setting_opaque_value_grammars =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("2:-C,4:typo,");
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  char grammar[] = "7:--vault,8:attached,";
+  model.setting_opaque_value_options = (sg_effect_operand_bytes_t)OPERAND_TEXT(
+      "3:--a,3:--b,3:--c,3:--d,3:--e,3:--f,3:--g,7:--vault,");
+  model.setting_opaque_value_grammars =
+      (sg_effect_operand_bytes_t){grammar, sizeof grammar - 1u};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  memset(grammar, '?', sizeof grammar - 1u);
+  check(gate, "transport --a ordinary --strict", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport --vault=opaque --strict", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport --vault opaque --strict", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(owner);
 }

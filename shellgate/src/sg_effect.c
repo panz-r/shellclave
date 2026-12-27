@@ -41,6 +41,13 @@ typedef enum {
 
 enum { ENV_PREFIX_WIDTH = 4 };
 
+/* Public declarations remain caller-owned inputs. An installed model's
+ * first member is the retained copy and the trailer holds compiled flags. */
+typedef struct {
+  sg_effect_operand_model_t spec;
+  uint32_t opaque_modes;
+} sg_installed_operand_model_t;
+
 typedef struct {
   sg_effect_rule_t rule;
   int rank;
@@ -1846,6 +1853,58 @@ opaque_value_grammar(sg_effect_operand_bytes_t s) {
   if (equal_operand_bytes(s, (sg_effect_operand_bytes_t){"next", 4}))
     return OPAQUE_GRAMMAR_NEXT;
   return OPAQUE_GRAMMAR_NONE;
+}
+
+enum { OPAQUE_GRAMMAR_BITS = 3, OPAQUE_GRAMMAR_MASK = 7 };
+_Static_assert(OPAQUE_GRAMMAR_BITS *EFFECT_SETTING_SET_LIMIT <= 32 &&
+                   (unsigned)OPAQUE_GRAMMAR_NEXT <= OPAQUE_GRAMMAR_MASK,
+               "opaque grammar slots fit the compiled word");
+
+static opaque_value_grammar_t opaque_mode_at(uint32_t modes, size_t slot) {
+  return (opaque_value_grammar_t)((modes >> (OPAQUE_GRAMMAR_BITS * slot)) &
+                                  OPAQUE_GRAMMAR_MASK);
+}
+
+/* Both helper and direct grammars retain the same declared option order.
+ * Compile modes once after validation; equal names share the same slot. */
+static SHELL_NONNULL(1) uint32_t
+    compile_opaque_modes(const sg_effect_operand_model_t *model) {
+  sg_effect_operand_bytes_t bytes = model->setting_opaque_value_options;
+  if (!bytes.length)
+    return 0;
+  sg_effect_operand_bytes_t names[EFFECT_SETTING_SET_LIMIT];
+  size_t used = 0;
+  shell_netstring_iter_t iter;
+  shell_netstring_iter_init(&iter, bytes.data, bytes.length);
+  shell_netstring_view_t field;
+  uint32_t modes = 0;
+  while (shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK) {
+    names[used] = (sg_effect_operand_bytes_t){(const char *)field.payload,
+                                              field.payload_length};
+    bool long_name = long_window_marker(names[used]);
+    opaque_value_grammar_t grammar =
+        long_name && model->setting_opaque_long_equals_only
+            ? OPAQUE_GRAMMAR_ATTACHED
+        : (long_name ? model->setting_opaque_long_attached_optional
+                     : model->setting_opaque_short_attached_optional)
+            ? OPAQUE_GRAMMAR_OPTIONAL
+            : OPAQUE_GRAMMAR_EITHER;
+    modes |= (uint32_t)grammar << (OPAQUE_GRAMMAR_BITS * used++);
+  }
+  bytes = model->setting_opaque_value_grammars;
+  if (!bytes.length)
+    return modes;
+  shell_netstring_iter_init(&iter, bytes.data, bytes.length);
+  setting_marker_value_t row;
+  while (read_setting_marker(&iter, &row))
+    for (size_t j = 0; j < used; ++j)
+      if (equal_operand_bytes(names[j], row.marker)) {
+        unsigned shift = (unsigned)(OPAQUE_GRAMMAR_BITS * j);
+        modes = (modes & ~((uint32_t)OPAQUE_GRAMMAR_MASK << shift)) |
+                ((uint32_t)opaque_value_grammar(row.value) << shift);
+        break;
+      }
+  return modes;
 }
 
 static bool valid_opaque_grammar_overrides(sg_effect_operand_bytes_t options,
@@ -4648,12 +4707,12 @@ static int step_cmp(const void *pa, const void *pb) {
 /* Keep the model pool after the sortable steps. Sorting moves references,
  * not the compiled model objects they reference. */
 _Static_assert(_Alignof(sg_effect_step_t) >=
-                   _Alignof(sg_effect_operand_model_t),
+                   _Alignof(sg_installed_operand_model_t),
                "model pool alignment");
 _Static_assert(offsetof(sg_effect_plan_t, steps) == sizeof(sg_effect_plan_t),
                "plan header has no padding after its flexible array offset");
 
-_Static_assert(_Alignof(sg_effect_operand_model_t) >=
+_Static_assert(_Alignof(sg_installed_operand_model_t) >=
                    _Alignof(sg_effect_clause_t),
                "extra clause pool alignment");
 
@@ -5107,17 +5166,18 @@ static SHELL_NONNULL(1, 2) size_t
   if (!clause->operand_model)
     return text;
   ++*models;
-  return text + sizeof(*clause->operand_model) +
+  return text + sizeof(sg_installed_operand_model_t) +
          operand_text_bytes(clause->operand_model);
 }
 
 /* Copy one validated clause into the immutable plan's shared pools. The
  * command policies remain borrowed; all declarative text is plan-owned. */
 static SHELL_NONNULL(1, 2, 3) void compile_clause(
-    sg_effect_clause_t *c, sg_effect_operand_model_t **next_model,
+    sg_effect_clause_t *c, sg_installed_operand_model_t **next_model,
     char **next_text) {
   if (c->operand_model) {
-    sg_effect_operand_model_t *model = (*next_model)++;
+    sg_installed_operand_model_t *installed = (*next_model)++;
+    sg_effect_operand_model_t *model = &installed->spec;
     *model = *c->operand_model;
     copy_operand_bytes(&model->command, next_text);
     copy_operand_bytes(&model->file_prefix, next_text);
@@ -5138,6 +5198,10 @@ static SHELL_NONNULL(1, 2, 3) void compile_clause(
     copy_operand_bytes(&model->setting_opaque_markers, next_text);
     copy_operand_bytes(&model->setting_opaque_value_options, next_text);
     copy_operand_bytes(&model->setting_opaque_value_grammars, next_text);
+    installed->opaque_modes = setting_supports_state_sources(c->kind) ||
+                                      helper_last_setting_kind(c->kind)
+                                  ? compile_opaque_modes(model)
+                                  : 0u;
     c->operand_model = model;
   }
   if (!numeric_argv_bounds(c->kind) && c->path) {
@@ -5209,8 +5273,8 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
   plan->scalar_origins = false;
   plan->env_cache_width = 2;
   bool saw_file_requirement = false;
-  sg_effect_operand_model_t *model =
-      (sg_effect_operand_model_t *)(plan->steps + count);
+  sg_installed_operand_model_t *model =
+      (sg_installed_operand_model_t *)(plan->steps + count);
   sg_effect_clause_t *extra = (sg_effect_clause_t *)(model + models);
   char *paths = (char *)(extra + invalidators);
   for (size_t i = 0; i < count; ++i) {
@@ -9995,34 +10059,14 @@ typedef enum {
 
 typedef struct {
   window_option_view_t names;
-  opaque_value_grammar_t grammar[EFFECT_SETTING_SET_LIMIT];
+  uint32_t modes;
 } opaque_window_t;
 
-static SHELL_NONNULL(1, 2) void opaque_window_init(
-    const sg_effect_operand_model_t *model, opaque_window_t *out) {
-  window_option_view(model->setting_opaque_value_options, &out->names);
-  for (size_t j = 0; j < out->names.count; ++j) {
-    bool is_long = long_window_marker(out->names.options[j]);
-    out->grammar[j] =
-        is_long && model->setting_opaque_long_equals_only
-            ? OPAQUE_GRAMMAR_ATTACHED
-        : (is_long ? model->setting_opaque_long_attached_optional
-                   : model->setting_opaque_short_attached_optional)
-            ? OPAQUE_GRAMMAR_OPTIONAL
-            : OPAQUE_GRAMMAR_EITHER;
-  }
-  sg_effect_operand_bytes_t spec = model->setting_opaque_value_grammars;
-  if (!spec.length)
-    return;
-  shell_netstring_iter_t iter;
-  shell_netstring_iter_init(&iter, spec.data, spec.length);
-  setting_marker_value_t entry;
-  while (read_setting_marker(&iter, &entry))
-    for (size_t j = 0; j < out->names.count; ++j)
-      if (equal_operand_bytes(entry.marker, out->names.options[j])) {
-        out->grammar[j] = opaque_value_grammar(entry.value);
-        break;
-      }
+/* The caller supplies the original installed model, never a helper
+ * normalization copied onto the stack. */
+static SHELL_NONNULL(1) uint32_t
+    installed_opaque_modes(const sg_effect_operand_model_t *model) {
+  return ((const sg_installed_operand_model_t *)model)->opaque_modes;
 }
 
 /* Both spellings share value admission, differing only in how their
@@ -10046,9 +10090,9 @@ static SHELL_NONNULL(1, 2) opaque_option_t
         memcmp(field->payload, name.data, name.length))
       continue;
     if (field->payload_length == name.length)
-      return opaque_value_form(options->grammar[j], false, false);
+      return opaque_value_form(opaque_mode_at(options->modes, j), false, false);
     if (field->payload[name.length] == '=')
-      return opaque_value_form(options->grammar[j], true,
+      return opaque_value_form(opaque_mode_at(options->modes, j), true,
                                field->payload_length > name.length + 1u);
   }
   return OPAQUE_OPTION_NONE;
@@ -10147,7 +10191,8 @@ static SHELL_NONNULL(1, 3) void apply_setting_marker(
  * exact frames, never lexical spellings and never a guessed default. */
 static SHELL_NONNULL(1, 2) setting_evidence_t
     scan_explicit_setting(const sg_effect_clause_t *clause,
-                          const unsigned char *frames, size_t length) {
+                          const unsigned char *frames, size_t length,
+                          uint32_t opaque_modes) {
   sg_effect_operand_bytes_t prefix = clause->operand_model->operand_prefix;
   bool whole_marker = clause->kind == SG_EFFECT_COMMAND_LAST_MARKER_IS;
   bool absent_marker = clause->kind == SG_EFFECT_COMMAND_MARKER_ABSENT;
@@ -10171,8 +10216,9 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
                      &opaque_reset);
   window_option_view_t opaque;
   window_option_view(clause->operand_model->setting_opaque_markers, &opaque);
-  opaque_window_t opaque_options;
-  opaque_window_init(clause->operand_model, &opaque_options);
+  opaque_window_t opaque_options = {.modes = opaque_modes};
+  window_option_view(clause->operand_model->setting_opaque_value_options,
+                     &opaque_options.names);
   bool expect_opaque_value = false;
   bool explicit_over_opaque =
       clause->operand_model->setting_explicit_over_opaque;
@@ -10209,7 +10255,8 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
       sg_effect_operand_bytes_t name = opaque_options.names.options[i];
       if (!long_window_marker(name)) {
         add_window_short_option(short_values, name);
-        short_opaque[(unsigned char)name.data[1]] = opaque_options.grammar[i];
+        short_opaque[(unsigned char)name.data[1]] =
+            opaque_mode_at(opaque_modes, i);
       }
     }
     if (whole_marker) {
@@ -10663,7 +10710,8 @@ static SHELL_NONNULL(1, 2, 3) setting_evidence_t
   if (!framed_modeled_tail(clause->operand_model, argv, cursor, &first, NULL))
     return SETTING_UNPROVED;
   return scan_explicit_setting(clause, first.record,
-                               cursor->used - (size_t)(first.record - argv));
+                               cursor->used - (size_t)(first.record - argv),
+                               installed_opaque_modes(clause->operand_model));
 }
 
 /* Both consumers already located the same logical start in exact argv.
@@ -11360,7 +11408,8 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
   setting.kind = helper_setting_projection_kind(clause);
   setting.operand_model = &inner;
   return scan_explicit_setting(&setting, head->record + head->record_length,
-                               length - head->record_length);
+                               length - head->record_length,
+                               installed_opaque_modes(clause->operand_model));
 }
 
 static SHELL_NONNULL(1, 2, 3, 4) setting_evidence_t
