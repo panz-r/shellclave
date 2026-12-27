@@ -3085,6 +3085,10 @@ static bool valid_clause(const sg_effect_clause_t *c) {
         !valid_operand_bytes(model->path_window_end_marker) || !marked)
       return false;
   }
+  if (c->path_tail_empty_requires_glob_erasure &&
+      (c->kind != SG_EFFECT_COMMAND_TARGET_TAIL_BELOW_WORKSPACE ||
+       !c->path_tail_allow_empty))
+    return false;
   if (c->path_tail_allow_empty) {
     const sg_effect_operand_model_t *model = c->operand_model;
     bool helper =
@@ -13576,6 +13580,25 @@ typedef enum {
   PATH_TAIL_SELECT_PEER,
 } path_tail_peer_mode_t;
 
+/* Only an exact source occurrence at the insertion boundary can
+ * distinguish glob erasure from a missing argument. Keep this sparse:
+ * neither the graph nor a complete source-position table needs a copy. */
+static SHELL_NONNULL(1) bool certified_pathname_erasure_at(
+    const shell_dep_node_t *node, const shell_command_arguments_t *arguments,
+    size_t boundary) {
+  size_t field = 1u;
+  for (uint32_t token = 1u; token < node->cmd.token_count && field <= boundary;
+       ++token) {
+    const shell_dep_word_value_t *value =
+        shell_command_argument_value(node, arguments, token);
+    if (field == boundary && value && value->resolved && !value->count &&
+        value->pathname_evidence == SHELL_WORD_PATHNAME_ERASED)
+      return true;
+    field += shell_command_certified_field_count(value);
+  }
+  return false;
+}
+
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
     const shell_dep_node_t *node, const sg_effect_clause_t *selector,
     operand_storage_t *storage, command_subject_index_t *subjects,
@@ -19064,6 +19087,8 @@ static SHELL_NONNULL(1,
            a->maximum_path_tail_depth == b->maximum_path_tail_depth &&
            a->path_tail_strict == b->path_tail_strict &&
            a->path_tail_allow_empty == b->path_tail_allow_empty &&
+           a->path_tail_empty_requires_glob_erasure ==
+               b->path_tail_empty_requires_glob_erasure &&
            a->path_footer_fields == b->path_footer_fields &&
            equal_operand_model(a->operand_model, b->operand_model) &&
            equal_operand_bytes(
@@ -19921,6 +19946,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
       if (index <= model->argument + 1u)
         return FACT_UNKNOWN;
       if (located == FACT_NO && empty_suffix && index == cursor.fields) {
+        if (selector->path_tail_empty_requires_glob_erasure &&
+            !certified_pathname_erasure_at(node, subjects->arguments, index))
+          return FACT_UNKNOWN;
         *tail = (path_tail_t){.declared_root = root};
         return FACT_YES;
       }
@@ -19953,6 +19981,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
   if (!pathname_window_count(selector, &field, length, cursor.fields, index,
                              &fields, node, subjects->arguments) ||
       (!fields && !empty))
+    return FACT_UNKNOWN;
+  if (!fields && selector->path_tail_empty_requires_glob_erasure &&
+      !certified_pathname_erasure_at(node, subjects->arguments, index))
     return FACT_UNKNOWN;
   path_tail_init(tail, &field, length);
   tail->declared_root = root;

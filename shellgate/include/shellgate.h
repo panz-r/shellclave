@@ -2264,6 +2264,11 @@ typedef struct {
    * are not empty tails. Use an independent source-word policy to require
    * proof of why an occurrence contributed no targets. */
   bool path_tail_allow_empty;
+  /* On an explicitly empty direct traversal window, additionally require
+   * a certified pathname erasure at the exact logical data boundary.
+   * Merely omitting the target or supplying ordinary empty expansion
+   * bytes leaves the role unproved. It says nothing about matched paths. */
+  bool path_tail_empty_requires_glob_erasure;
   /* Unary helper pathname, file-binding or executable requirements and
    * helper pathname tails in background roles or total attempt budgets: a
    * nonzero exact wrapper argv index before the independently admitted
