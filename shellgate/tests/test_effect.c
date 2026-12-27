@@ -28385,6 +28385,28 @@ static void test_disjoint_background_output_sets(void) {
         "else assemble_fixture -- a & fi; assemble_fixture -- a &",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   CHECK(sg_test_background_parent_order_builds() == 2);
+  /* A dense lexical key uses one cohort instead of repeated pair scans.
+   * The last writer is distinct in the first case, but shares a route with
+   * the selected occurrences in the second. */
+#define MANY_EXCLUSIVE_WRITERS                                                 \
+  "if probe; then assemble_fixture -- a & "                                    \
+  "elif probe; then assemble_fixture -- a & "                                  \
+  "elif probe; then assemble_fixture -- a & "                                  \
+  "elif probe; then assemble_fixture -- a & "                                  \
+  "elif probe; then assemble_fixture -- a & "                                  \
+  "elif probe; then assemble_fixture -- a & "                                  \
+  "elif probe; then assemble_fixture -- a & "                                  \
+  "else assemble_fixture -- a & fi; "
+  sg_test_set_background_parent_pair_budget(0);
+  check(gate, MANY_EXCLUSIVE_WRITERS "assemble_fixture -- b &",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_test_background_parent_hot_keys() == 2);
+  sg_test_set_background_parent_pair_budget(0);
+  pair = check(gate, MANY_EXCLUSIVE_WRITERS "assemble_fixture -- a &",
+               SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  CHECK(sg_test_background_parent_hot_keys() == 2);
+  CHECK(pair.first_owner != pair.second_owner);
+#undef MANY_EXCLUSIVE_WRITERS
   check(gate,
         "if probe; then assemble_fixture -- & "
         "else assemble_fixture -- a & assemble_fixture -- b & fi",
@@ -30181,6 +30203,23 @@ static void test_background_parent_writer_reader_roles(void) {
             SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   CHECK(graph.nodes[uncertain.first_owner].cmd.token_count == 1 &&
         graph.nodes[uncertain.second_owner].cmd.token_count == 2);
+  static const char heavy_cross[] =
+      "if probe; then emit_fixture a & "
+      "elif probe; then emit_fixture a & "
+      "elif probe; then emit_fixture a & "
+      "elif probe; then emit_fixture a & "
+      "elif probe; then emit_fixture a & "
+      "elif probe; then emit_fixture a & "
+      "elif probe; then emit_fixture a & "
+      "else emit_fixture a & fi; read_fixture a &";
+  sg_test_set_background_parent_pair_budget(0);
+  sg_effect_result_t proven =
+      check(gate, heavy_cross, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  CHECK(sg_test_background_parent_hot_keys() == 2);
+  CHECK(!memcmp(graph.nodes[proven.first_owner].cmd.tokens[0], "emit_fixture",
+                sizeof "emit_fixture" - 1u));
+  CHECK(!memcmp(graph.nodes[proven.second_owner].cmd.tokens[0], "read_fixture",
+                sizeof "read_fixture" - 1u));
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(writer);

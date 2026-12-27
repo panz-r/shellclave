@@ -17826,7 +17826,8 @@ typedef struct {
   uint8_t anchor_owner, cold_walks;
   const st_policy_t *writer, *reader;
   bool checked, available, all_excluded, role_checked, role_excluded;
-  bool ordered, reverse_indexed, owner_forward_ready, owner_reverse_ready;
+  bool complete_launch_index, ordered, reverse_indexed;
+  bool owner_forward_ready, owner_reverse_ready;
   shell_flow_owner_set_t enclosing_setup;
 } background_parent_cache_t;
 
@@ -17835,18 +17836,32 @@ typedef struct {
 
 static _Thread_local uint32_t test_background_parent_pair_budget;
 static _Thread_local unsigned test_background_parent_order_builds;
+static _Thread_local unsigned test_background_parent_hot_keys;
 
 void sg_test_set_background_parent_pair_budget(unsigned budget) {
   test_background_parent_pair_budget = budget;
-  test_background_parent_order_builds = 0;
+  test_background_parent_order_builds = test_background_parent_hot_keys = 0;
 }
 
 unsigned sg_test_background_parent_order_builds(void) {
   return test_background_parent_order_builds;
 }
+
+unsigned sg_test_background_parent_hot_keys(void) {
+  return test_background_parent_hot_keys;
+}
 #endif
 
 enum { BACKGROUND_PARENT_ORDER_PROMOTION = 4 };
+
+static uint32_t background_parent_search_limit(void) {
+#ifdef SHELLGATE_TEST_ALLOCATOR
+  if (test_background_parent_pair_budget &&
+      test_background_parent_pair_budget < SG_EFFECT_MAX_VISITS)
+    return test_background_parent_pair_budget;
+#endif
+  return SG_EFFECT_MAX_VISITS;
+}
 
 /* Use the shared sink-first SCC order, but retain only the IDs queried by
  * this consumer. The parent graph and entry reachability remain the sole
@@ -17914,12 +17929,7 @@ static SHELL_NONNULL(1, 4) fact_truth_t
       !shell_flow_point_contains(&cache->reached, second))
     return FACT_NO;
   unsigned points = cache->graph.point_count;
-  uint32_t limit = SG_EFFECT_MAX_VISITS;
-#ifdef SHELLGATE_TEST_ALLOCATOR
-  if (test_background_parent_pair_budget &&
-      test_background_parent_pair_budget < limit)
-    limit = test_background_parent_pair_budget;
-#endif
+  uint32_t limit = background_parent_search_limit();
   if (!cache->ordered &&
       cache->cold_walks == BACKGROUND_PARENT_ORDER_PROMOTION &&
       *visits < limit && 4u * points <= limit - *visits) {
@@ -17977,6 +17987,14 @@ typedef struct {
   bool any_opaque_writer, any_opaque_reader;
 } background_access_cohorts_t;
 
+/* Keep a fixed number of heavy keys in a linear-space route pass.
+ * Sparse keys retain the early exact match and the existing owner arena. */
+enum { BACKGROUND_HOT_KEYS = 4, BACKGROUND_HOT_WIDTH = 8 };
+typedef struct {
+  shell_flow_owner_set_t writers[2], readers[2]; /* possible, certain */
+  bool has_readers, has_certain_readers;
+} background_hot_key_t;
+
 typedef struct {
   route_keys_t keys;
   uint8_t possible_owner[SHELL_DEP_MAX_NODES];
@@ -17988,19 +18006,58 @@ typedef struct {
    * comparison. A bounded overflow is possible, never an exclusion. */
   uint16_t witness_head[SHELL_DEP_MAX_NODES], witness_count;
   background_key_witness_t witnesses[BACKGROUND_WITNESS_CAPACITY];
+  uint8_t witness_width[SHELL_DEP_MAX_NODES];
+  uint8_t hot_slot[SHELL_DEP_MAX_NODES], hot_count; /* one based by label */
+  background_hot_key_t hot[BACKGROUND_HOT_KEYS];
 } background_paths_t;
 
 static SHELL_NONNULL(1) void background_open_unproved(
     background_output_memo_t *memo, uint32_t owner, uint32_t other);
+
+static SHELL_NONNULL(1) void background_hot_insert(background_hot_key_t *hot,
+                                                   uint8_t owner, bool read,
+                                                   bool certain) {
+  shell_flow_owner_set_t *roles = read ? hot->readers : hot->writers;
+  shell_flow_owner_insert(&roles[0], owner);
+  if (certain)
+    shell_flow_owner_insert(&roles[1], owner);
+  if (read) {
+    hot->has_readers = true;
+    hot->has_certain_readers |= certain;
+  }
+}
+
+static SHELL_NONNULL(1) void background_hot_key_promote(
+    background_paths_t *paths, unsigned slot) {
+  background_hot_key_t *hot = &paths->hot[paths->hot_count];
+  *hot = (background_hot_key_t){0};
+  for (uint16_t link = paths->witness_head[slot]; link;) {
+    const background_key_witness_t *w = &paths->witnesses[link - 1u];
+    background_hot_insert(hot, w->owner, false, w->certain);
+    link = w->next;
+  }
+  paths->hot_slot[slot] = ++paths->hot_count;
+#ifdef SHELLGATE_TEST_ALLOCATOR
+  ++test_background_parent_hot_keys;
+#endif
+}
 
 static SHELL_NONNULL(4, 5) fact_truth_t
     background_record_parent_key(uint8_t label, uint8_t owner, bool read,
                                  background_paths_t *paths,
                                  background_output_memo_t *memo, bool certain,
                                  bool new_label) {
-  uint16_t *head = &paths->witness_head[label - 1u];
-  if (new_label)
+  unsigned slot = label - 1u;
+  uint16_t *head = &paths->witness_head[slot];
+  if (new_label) {
     *head = 0;
+    paths->hot_slot[slot] = paths->witness_width[slot] = 0;
+  }
+  if (paths->hot_slot[slot]) {
+    background_hot_insert(&paths->hot[paths->hot_slot[slot] - 1u], owner, read,
+                          certain);
+    return FACT_NO;
+  }
   background_key_witness_t *same = NULL;
   for (uint16_t link = *head; link;) {
     if (*paths->visits == SG_EFFECT_MAX_VISITS)
@@ -18041,8 +18098,75 @@ static SHELL_NONNULL(4, 5) fact_truth_t
     paths->witnesses[paths->witness_count] =
         (background_key_witness_t){*head, owner, certain};
     *head = ++paths->witness_count;
+    if (++paths->witness_width[slot] == BACKGROUND_HOT_WIDTH &&
+        paths->parent->complete_launch_index &&
+        paths->hot_count < BACKGROUND_HOT_KEYS)
+      background_hot_key_promote(paths, slot);
   }
   return FACT_NO;
+}
+
+/* Batch each retained cohort once, with separate certain/possible
+ * projections. Reader-reader and same-owner pairs can never count.
+ * If the search budget is exhausted the cohort remains unproved. */
+static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
+    background_hot_query(background_paths_t *paths,
+                         const shell_flow_owner_set_t *writers,
+                         const shell_flow_owner_set_t *other, uint32_t limit,
+                         uint8_t witness[2]) {
+  const background_parent_cache_t *parent = paths->parent;
+  unsigned cost = parent->graph.point_count * (writers == other ? 2u : 4u);
+  if (*paths->visits >= limit || cost > limit - *paths->visits)
+    return FACT_UNKNOWN;
+  *paths->visits += cost;
+  return shell_flow_parent_distinct_route_witness(
+             &parent->graph, &parent->reached, writers, other, witness)
+             ? FACT_YES
+             : FACT_NO;
+}
+
+static SHELL_NONNULL(1, 2) sg_error_t
+    background_finish_hot_keys(background_paths_t *paths,
+                               background_output_memo_t *memo,
+                               sg_error_t error) {
+  if (error != SG_OK || memo->conflict == FACT_YES)
+    return error;
+  uint32_t limit = background_parent_search_limit();
+  for (unsigned i = 0; i < paths->hot_count; ++i) {
+    const background_hot_key_t *hot = &paths->hot[i];
+    uint8_t witness[2];
+    fact_truth_t match = background_hot_query(paths, &hot->writers[1],
+                                              &hot->writers[1], limit, witness);
+    if (match != FACT_YES && hot->has_certain_readers) {
+      fact_truth_t cross = background_hot_query(
+          paths, &hot->writers[1], &hot->readers[1], limit, witness);
+      if (cross > match)
+        match = cross;
+    }
+    if (match == FACT_YES) {
+      memo->first = witness[0];
+      memo->second = witness[1];
+      memo->conflict = FACT_YES;
+      return SG_OK;
+    }
+    if (memo->conflict != FACT_NO)
+      continue;
+    match = background_hot_query(paths, &hot->writers[0], &hot->writers[0],
+                                 limit, witness);
+    if (match == FACT_NO && hot->has_readers)
+      match = background_hot_query(paths, &hot->writers[0], &hot->readers[0],
+                                   limit, witness);
+    if (match == FACT_YES) {
+      background_open_unproved(memo, witness[1], witness[0]);
+    } else if (match == FACT_UNKNOWN) {
+      /* Promotion starts with several distinct writers. These owners
+       * explain the incomplete proof, not a proved route witness. */
+      uint8_t first = shell_flow_owner_next(&hot->writers[0], 0);
+      uint8_t second = shell_flow_owner_next(&hot->writers[0], first + 1u);
+      background_open_unproved(memo, second, first);
+    }
+  }
+  return SG_OK;
 }
 
 /* Writers populate the arena first. A read can look up its key without
@@ -18972,6 +19096,13 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t background_check_launch_pair(
       if (point->kind == SHELL_FLOW_ASYNC_LAUNCH)
         cache->launch_point[point->owner] = i;
     }
+    cache->complete_launch_index = true;
+    for (uint32_t i = 0; i < graph->node_count; ++i)
+      if (cache->launch_point[i] == SHELL_FLOW_NO_POINT &&
+          background_simple_invocation(&graph->nodes[i])) {
+        cache->complete_launch_index = false;
+        break;
+      }
     cache->anchor_owner = SHELL_FLOW_NO_OWNER;
     cache->cold_walks = 0;
     cache->ordered = cache->reverse_indexed = false;
@@ -19144,7 +19275,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7) sg_error_t background_output_conflict(
   background_access_cohorts_t cohorts = {0};
   paths.visits = visits;
   route_keys_init(&paths.keys);
-  paths.witness_count = 0;
+  paths.witness_count = paths.hot_count = 0;
   bool capture_only = background_captured_role_kind(selector->kind);
   bool implicit_captured_roles =
       parent && !reader && capture_only && (captures & SG_CAPTURE_OUTPUT_OPENS);
@@ -19222,7 +19353,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7) sg_error_t background_output_conflict(
                                      subjects->document_keys, &projected);
     if (error != SG_OK || memo->conflict == FACT_YES ||
         projected.first == UINT32_MAX)
-      return error;
+      return background_finish_hot_keys(&paths, memo, error);
     if (!paths.cohorts && projected.second != UINT32_MAX &&
         projected.unknown != UINT32_MAX)
       background_open_unproved(memo, projected.unknown,
@@ -19244,7 +19375,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7) sg_error_t background_output_conflict(
     if (error == SG_OK && parent)
       error =
           background_access_route_uncertainty(parent, &cohorts, visits, memo);
-    return error;
+    return background_finish_hot_keys(&paths, memo, error);
   }
   if (reader && first_owner != UINT32_MAX) {
     if (captures == SG_CAPTURE_INPUT_OPENS)
@@ -19257,8 +19388,10 @@ static SHELL_NONNULL(1, 2, 5, 6, 7) sg_error_t background_output_conflict(
     if (error != SG_OK)
       return error;
   }
-  if (paths.cohorts)
-    return background_access_route_uncertainty(parent, &cohorts, visits, memo);
+  if (paths.cohorts) {
+    error = background_access_route_uncertainty(parent, &cohorts, visits, memo);
+    return background_finish_hot_keys(&paths, memo, error);
+  }
   if (captures && second_owner != UINT32_MAX) {
     error = background_open_conflict(graph, &selected, &writers, selector,
                                      &paths, visits, memo, false,
@@ -19268,9 +19401,9 @@ static SHELL_NONNULL(1, 2, 5, 6, 7) sg_error_t background_output_conflict(
       error = background_open_conflict(graph, &selected, &writers, selector,
                                        &paths, visits, memo, true,
                                        subjects->document_keys, NULL);
-    return error;
+    return background_finish_hot_keys(&paths, memo, error);
   }
-  return SG_OK;
+  return background_finish_hot_keys(&paths, memo, SG_OK);
 }
 
 /* NULL means the query has no optional role; compare the contents of

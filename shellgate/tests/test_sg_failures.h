@@ -26,6 +26,7 @@ bool sg_test_eval_workspace_layout(size_t length, sg_test_eval_layout_t *out)
  * Zero restores the production limit. */
 void sg_test_set_background_parent_pair_budget(unsigned budget);
 unsigned sg_test_background_parent_order_builds(void);
+unsigned sg_test_background_parent_hot_keys(void);
 void sg_test_set_background_parent_witness_limit(unsigned limit);
 void sg_test_set_aggregate_path_field_limit(unsigned limit);
 
