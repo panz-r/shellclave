@@ -29709,7 +29709,9 @@ static void test_helper_traversal_root_in_workspace(void) {
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *owner = command_policy("relay_fixture --directory * -- * * *");
+  add_command_pattern(owner, "relay_fixture --directory * -- * * * *");
   st_policy_t *helper = command_policy("prune_fixture * *");
+  add_command_pattern(helper, "prune_fixture * * *");
   CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
   const sg_effect_operand_model_t model = {
       .shape_policy = owner,
@@ -29788,6 +29790,35 @@ static void test_helper_traversal_root_in_workspace(void) {
                     "-- prune_fixture --root=stage --target=stage/item "
                     "&& inspect_fixture <stage/item",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first = rule.second;
+  rule.second = (sg_effect_clause_t){0};
+  rule.join = 0;
+  rule.max_attempts = 1u;
+  rule.action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char two[] = "WORK_ROOTS=./jobs:/other relay_fixture --directory jobs "
+                     "-- prune_fixture --root=stage --target=stage/item "
+                     "--target=stage/other";
+  const char one[] = "WORK_ROOTS=./jobs:/other relay_fixture --directory jobs "
+                     "-- prune_fixture --root=stage --target=stage/item "
+                     "--target=another/item";
+  const char unknown[] = "WORK_ROOTS=$unknown relay_fixture --directory jobs "
+                         "-- prune_fixture --root=stage --target=stage/item "
+                         "--target=stage/other";
+  check_with_limits(gate, two, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    rule.id);
+  check_with_limits(gate, one, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, unknown, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, one, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, unknown, &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+                    rule.id);
+  check_with_limits(
+      gate,
+      "WORK_ROOTS=./jobs/another relay_fixture --directory jobs "
+      "-- prune_fixture --root=stage --target=stage/item --target=stage/other",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(inspect);
   st_policy_free(helper);

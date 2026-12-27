@@ -3721,12 +3721,10 @@ static SHELL_NONNULL(1) bool scoped_path_total_rule(const sg_effect_rule_t *r) {
   return (r->action == SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS ||
           r->action == SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED) &&
          (helper_attempt_path_kind(r->first.kind) ||
-          (workspace_path_set_role(&r->first) &&
-           !helper_workspace_traversal_kind(r->first.kind)) ||
+          workspace_path_set_role(&r->first) ||
           (pathname_budget_kind(r->first.kind) &&
            (helper_attempt_path_kind(r->second.kind) ||
-            (workspace_path_set_role(&r->second) &&
-             !helper_workspace_traversal_kind(r->second.kind)))));
+            workspace_path_set_role(&r->second))));
 }
 
 /* One admitted wrapper binding can contribute at most one pathname use.
@@ -21387,7 +21385,12 @@ static SHELL_NONNULL(1, 2, 6, 7, 11) sg_error_t
                             const workspace_owner_roots_t *workspace) {
   sg_effect_operand_bytes_t roots[EFFECT_PATH_ROOT_LIMIT];
   size_t root_count = 0;
-  bool paired = helper && helper_root_target_kind(helper->kind);
+  bool traversal =
+      workspace && helper_workspace_traversal_kind(workspace_selector->kind);
+  const sg_effect_clause_t *root_selector =
+      traversal ? workspace_selector : helper;
+  bool paired = root_selector &&
+                (traversal || helper_root_target_kind(root_selector->kind));
   if (helper && !paired) {
     roots[0] = (sg_effect_operand_bytes_t){helper->path, helper->path_length};
     root_count =
@@ -21417,8 +21420,8 @@ static SHELL_NONNULL(1, 2, 6, 7, 11) sg_error_t
       if (++*visits > SG_EFFECT_MAX_VISITS)
         return SG_ERR_TRUNC;
       root_grade = helper_declared_root_at_launch(
-          graph, helper, cmd, tail.declared_root, lane, &root_key, &declared,
-          tail.directory);
+          graph, root_selector, cmd, tail.declared_root, lane, &root_key,
+          &declared, tail.directory);
     }
     /* Counts from different possible root values are alternatives, not
      * independent pathname attempts. Each world owns its own alias arena. */
@@ -21426,13 +21429,21 @@ static SHELL_NONNULL(1, 2, 6, 7, 11) sg_error_t
                                       (workspace->opaque || !workspace->count)
                                 : 1u;
     for (unsigned world = 0; world < worlds; ++world) {
+      fact_truth_t world_root = root_grade;
+      if (traversal && world_root == FACT_YES) {
+        if (++*visits > SG_EFFECT_MAX_VISITS)
+          return SG_ERR_TRUNC;
+        world_root = workspace_path_world_member(
+            workspace, workspace_selector, lane, world,
+            (document_key_view_t){declared.data, declared.length, false});
+      }
       path_tail_t remaining = tail;
       if (distinct)
         route_keys_init(keys);
       distinct_lane_tally_t tally = {.complete = true};
       shell_dep_doc_t doc;
       fact_truth_t field;
-      while (root_grade != FACT_NO &&
+      while (world_root != FACT_NO &&
              (field = path_tail_next(&remaining, cmd, &doc)) != FACT_NO) {
         if (tally.examined == field_limit) {
           tally.complete = false;
@@ -21474,7 +21485,19 @@ static SHELL_NONNULL(1, 2, 6, 7, 11) sg_error_t
               member = admitted;
           }
         }
-        if (workspace && member != FACT_NO) {
+        if (traversal && member != FACT_NO) {
+          fact_truth_t admitted = helper_declared_target_grade(
+              root_grade, declared,
+              (sg_effect_operand_bytes_t){
+                  view.length != FILE_KEY_UNKNOWN && !view.parent ? view.path
+                                                                  : NULL,
+                  view.length},
+              workspace_selector->maximum_path_tail_depth);
+          if (world_root < admitted)
+            admitted = world_root;
+          if (admitted < member)
+            member = admitted;
+        } else if (workspace && member != FACT_NO) {
           fact_truth_t admitted = workspace_path_world_member(
               workspace, workspace_selector, lane, world, view);
           if (admitted < member)

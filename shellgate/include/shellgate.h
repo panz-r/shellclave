@@ -1719,7 +1719,9 @@ typedef enum {
    * be in the wrapper's effective workspace root list; each target must
    * be a strict lexical descendant of that requested traversal root.
    * Any depth limit is measured from the traversal root, not the workspace.
-   * This neither follows symlinks nor proves actual traversal. */
+   * In path-set relations and attempt budgets, only targets within the
+   * selected scope contribute; an unproved root cannot establish a definite
+   * contribution. This neither follows symlinks nor proves actual traversal. */
   SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_WORKSPACE,
 } sg_effect_kind_t;
 
