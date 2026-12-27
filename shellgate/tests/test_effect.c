@@ -47839,6 +47839,19 @@ static void test_exact_glob_fallbacks_with_literal_siblings(void) {
   rule.first.minimum_fields = rule.first.maximum_fields = 1;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_source_fields(gate, source, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  sg_effect_rule_t retained = rule;
+  retained.first.count_only_pathname_fallbacks = true;
+  CHECK(sg_gate_set_effect_rules(gate, &retained, 1) == SG_ERR_INVALID);
+  retained.first.count_only_pathname_matches = false;
+  CHECK(sg_gate_set_effect_rules(gate, &retained, 1) == SG_OK);
+  check_source_fields(gate, source, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  retained.first.minimum_fields = retained.first.maximum_fields = 0;
+  sg_effect_rule_t different_metric[] = {rule, retained};
+  different_metric[1].id++;
+  CHECK(sg_gate_set_effect_rules(gate, different_metric, 2) == SG_OK);
+  check_source_fields(gate, source, buffer, bytes, SG_EFFECT_MATCH,
+                      different_metric[1].id);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   fields.fields = "18:./missing*.fixture,17:./literal.fixture,";
   fields.pathname_match_mask = 0;
   fields.pathname_unmatched_mask = 1;
@@ -47985,6 +47998,16 @@ static void test_pathname_counts_distinguish_static_source_words(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
   check_source_fields(gate, helper, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  rule.first.count_only_pathname_matches = false;
+  rule.first.count_only_pathname_fallbacks = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, helper, buffer, bytes, SG_EFFECT_MATCH, rule.id);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_UNMATCHED;
+  check_source_fields(gate, helper, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED;
+  check_source_fields(gate, helper, buffer, bytes, SG_EFFECT_UNKNOWN, rule.id);
+  rule.first.count_only_pathname_fallbacks = false;
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
   rule.first.kind = SG_EFFECT_COMMAND_HELPER_TAIL_NO_GLOB_FALLBACK;
   rule.first.minimum_fields = rule.first.maximum_fields = 0;
   rule.first.count_only_pathname_matches = false;

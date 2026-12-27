@@ -2655,18 +2655,19 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
                          valid_auxiliary_selector(c);
     if (helper_glob_kind(c->kind)) {
       bool cardinality = helper_field_cardinality(c->kind);
-      valid_constraint = (cardinality ? c->minimum_fields <= c->maximum_fields
-                                      : !c->path && !c->path_length) &&
-                         (model->helper_data_marker.length ||
-                          c->helper_source_positional_tail) &&
-                         c->helper_path_argument < SHELL_DEP_MAX_TOKENS &&
-                         model->source_spelling.length &&
-                         c->helper_glob_source_word < SHELL_DEP_MAX_TOKENS &&
-                         valid_setting_set(model->source_spelling) &&
-                         (c->count_only_pathname_matches ||
-                          c->source_require_pathname_evidence ||
-                          (model->literal_fallback.length &&
-                           valid_setting_set(model->literal_fallback)));
+      valid_constraint =
+          (cardinality ? c->minimum_fields <= c->maximum_fields
+                       : !c->path && !c->path_length) &&
+          (model->helper_data_marker.length ||
+           c->helper_source_positional_tail) &&
+          c->helper_path_argument < SHELL_DEP_MAX_TOKENS &&
+          model->source_spelling.length &&
+          c->helper_glob_source_word < SHELL_DEP_MAX_TOKENS &&
+          valid_setting_set(model->source_spelling) &&
+          (c->count_only_pathname_matches || c->count_only_pathname_fallbacks ||
+           c->source_require_pathname_evidence ||
+           (model->literal_fallback.length &&
+            valid_setting_set(model->literal_fallback)));
     }
     if (helper_workspace_selector_kind(c->kind))
       valid_constraint =
@@ -3109,6 +3110,13 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
       ((c->kind != SG_EFFECT_COMMAND_SOURCE_TAIL_NO_GLOB_FALLBACK &&
         c->kind != SG_EFFECT_COMMAND_HELPER_TAIL_NO_GLOB_FALLBACK) ||
        !c->operand_model || c->operand_model->literal_fallback.length))
+    return false;
+  if (c->count_only_pathname_fallbacks &&
+      (!(helper_field_cardinality(c->kind) ||
+         (source_field_bounds(c->kind) &&
+          c->kind != SG_EFFECT_COMMAND_SOURCE_TAIL_NO_GLOB_FALLBACK)) ||
+       c->count_only_pathname_matches || !c->operand_model ||
+       c->operand_model->literal_fallback.length))
     return false;
   if (c->count_only_pathname_matches &&
       (!(workspace_traversal_kind(c->kind) ||
@@ -10545,14 +10553,51 @@ admitted_source_excludes_pathname(const shell_dep_word_value_t *value) {
   return admitted_static_source_word(value) || value->pathname_quote_protected;
 }
 
+/* A mixed certificate without literal siblings accounts for every field
+ * as a match or a retained fallback. Its complement gives the fallback
+ * cardinality, without guessing which pathname-looking bytes were retained. */
+static source_field_count_t
+source_word_pathname_fallbacks(const shell_dep_word_value_t *value,
+                               size_t count) {
+  if (!count || admitted_source_excludes_pathname(value))
+    return (source_field_count_t){0, 0};
+  size_t exact;
+  switch (value->pathname_evidence) {
+  case SHELL_WORD_PATHNAME_MATCHED:
+  case SHELL_WORD_PATHNAME_MATCHES_WITH_LITERALS:
+  case SHELL_WORD_PATHNAME_LITERAL_FIELDS:
+    exact = 0;
+    break;
+  case SHELL_WORD_PATHNAME_UNMATCHED:
+    exact = count;
+    break;
+  case SHELL_WORD_PATHNAME_CLASSIFIED_FALLBACKS:
+    exact = shell_pathname_mask_count(value->pathname_unmatched_mask);
+    break;
+  case SHELL_WORD_PATHNAME_MIXED: {
+    size_t matches = shell_word_mixed_match_count(value);
+    if (!matches)
+      return (source_field_count_t){1, count - 1u};
+    exact = count - matches;
+    break;
+  }
+  default:
+    return (source_field_count_t){0, count};
+  }
+  return (source_field_count_t){exact, exact};
+}
+
 /* Cardinality and data placement use the same validated argv contribution.
  * An ordinary fallback-looking field can be an actual matched name. */
-static SHELL_NONNULL(1, 4) source_field_count_t
+static SHELL_NONNULL(1, 4, 6) source_field_count_t
     source_word_cardinality(const shell_dep_cmd_t *cmd, uint32_t token,
                             setting_test_t fallback, operand_storage_t *storage,
                             const shell_dep_word_value_t *value,
-                            bool matches_only) {
+                            const sg_effect_clause_t *clause) {
   size_t count = shell_command_certified_field_count(value);
+  if (clause->count_only_pathname_fallbacks)
+    return source_word_pathname_fallbacks(value, count);
+  bool matches_only = clause->count_only_pathname_matches;
   unsigned evidence = value ? value->pathname_evidence : 0;
   if (!count || evidence == SHELL_WORD_PATHNAME_MATCHED)
     return (source_field_count_t){count, count};
@@ -10616,9 +10661,8 @@ static SHELL_NONNULL(1, 2, 4) fact_truth_t
   setting_test_t fallback = {.kind = SETTING_LITERAL,
                              .bytes = clause->operand_model->literal_fallback};
   return source_field_count_grade(
-      clause,
-      source_word_cardinality(cmd, (uint32_t)token, fallback, storage, value,
-                              clause->count_only_pathname_matches));
+      clause, source_word_cardinality(cmd, (uint32_t)token, fallback, storage,
+                                      value, clause));
 }
 
 /* Check every exact field, not just singleton expansions: a split or
@@ -10724,17 +10768,16 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
                 ? source_word_fallback_free(&node->cmd, (uint32_t)t, fallback,
                                             storage, value, clause)
                 : source_field_count_grade(
-                      clause, source_word_cardinality(
-                                  &node->cmd, (uint32_t)t, fallback, storage,
-                                  value, clause->count_only_pathname_matches));
+                      clause,
+                      source_word_cardinality(&node->cmd, (uint32_t)t, fallback,
+                                              storage, value, clause));
         if (grade == FACT_NO)
           return FACT_NO;
         if (grade == FACT_UNKNOWN)
           all = FACT_UNKNOWN;
       } else {
-        source_field_count_t contribution =
-            source_word_cardinality(&node->cmd, (uint32_t)t, fallback, storage,
-                                    value, clause->count_only_pathname_matches);
+        source_field_count_t contribution = source_word_cardinality(
+            &node->cmd, (uint32_t)t, fallback, storage, value, clause);
         total.lower += contribution.lower;
         total.upper += contribution.upper;
       }
@@ -12969,9 +13012,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) fact_truth_t
       seen = true;
       fact_truth_t grade;
       if (count) {
-        source_field_count_t contribution =
-            source_word_cardinality(&node->cmd, t, fallback, storage, value,
-                                    clause->count_only_pathname_matches);
+        source_field_count_t contribution = source_word_cardinality(
+            &node->cmd, t, fallback, storage, value, clause);
         if (!each) {
           fields.lower += contribution.lower;
           fields.upper += contribution.upper;
@@ -13871,7 +13913,9 @@ static SHELL_NONNULL(1,
            (!helper_field_cardinality(a->kind) ||
             (a->minimum_fields == b->minimum_fields &&
              a->maximum_fields == b->maximum_fields &&
-             a->count_only_pathname_matches == b->count_only_pathname_matches));
+             a->count_only_pathname_matches == b->count_only_pathname_matches &&
+             a->count_only_pathname_fallbacks ==
+                 b->count_only_pathname_fallbacks));
   if (helper_directory_kind(a->kind) || helper_path_kind(a->kind) ||
       helper_executable_kind(a->kind))
     return a->peer_policy == b->peer_policy &&
@@ -13926,6 +13970,8 @@ static SHELL_NONNULL(1,
     return a->minimum_fields == b->minimum_fields &&
            a->maximum_fields == b->maximum_fields &&
            a->count_only_pathname_matches == b->count_only_pathname_matches &&
+           a->count_only_pathname_fallbacks ==
+               b->count_only_pathname_fallbacks &&
            a->source_require_occurrence == b->source_require_occurrence &&
            a->source_require_pathname_evidence ==
                b->source_require_pathname_evidence &&

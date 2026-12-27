@@ -2430,6 +2430,11 @@ typedef struct {
    * confirmed erasure, and all-unmatched fallback contribute zero. Use instead
    * of a literal_fallback list. This does not certify the matched paths. */
   bool count_only_pathname_matches;
+  /* For source-word field bounds, count retained unmatched pathname
+   * patterns instead of matches or ordinary literals. Exact certificates
+   * count known positions; unclassified provenance contributes a range.
+   * Incompatible with count_only_pathname_matches or literal_fallback. */
+  bool count_only_pathname_fallbacks;
   /* NO_GLOB_FALLBACK selectors only, instead of literal_fallback. A
    * selected nonempty contribution must be certified as pathname matches,
    * ordinary literal fields, or their mixture with no retained unmatched
