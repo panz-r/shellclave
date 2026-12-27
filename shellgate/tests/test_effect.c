@@ -45645,6 +45645,41 @@ static void test_explicit_executable_request_under_effective_root_list(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate, "TOOL_ROOTS=$unknown ./release/bin/tool", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_REQUIRE;
+  rule.first.executable_root_suffix =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("bin/tool");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char expected[] =
+      "TOOL_ROOTS=/project/release:/project/release/bin ./release/bin/tool";
+  check_with_limits(gate, expected, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "TOOL_ROOTS=/project/release/bin ./release/bin/tool",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "TOOL_ROOTS=/project/release:/project/release/bin: "
+                    "./release/bin/tool",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.maximum_path_tail_depth = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, expected, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    rule.id);
+  rule.first.executable_root_suffix =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("tool");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, expected, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "cd /workspace; TOOL_ROOTS=./bin ./bin/tool", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "cd /workspace; TOOL_ROOTS=./bin:/outside ./bin/tool",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "cd /workspace; TOOL_ROOTS=/project/bin ./bin/tool",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.kind = SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_TREE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "cd /workspace; TOOL_ROOTS=./bin ./bin/tool", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "TOOL_ROOTS=/project/release ./release/bin/tool",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.kind = SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IS_ENV_PATH;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(owner);

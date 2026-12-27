@@ -3095,7 +3095,9 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
     return false;
   sg_effect_operand_bytes_t executable_suffix = c->executable_root_suffix;
   if ((executable_suffix.data || executable_suffix.length) &&
-      (!executable_path_kind(c->kind) ||
+      ((!executable_path_kind(c->kind) &&
+        c->kind != SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_TREE &&
+        c->kind != SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_PATH_LIST) ||
        c->kind == SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IS ||
        !valid_relative_setup_path(executable_suffix.data,
                                   executable_suffix.length) ||
@@ -8394,6 +8396,15 @@ static SHELL_NONNULL(3) uint8_t
                              const sg_effect_operand_bytes_t *roots,
                              uint8_t candidates, bool strict, unsigned depth);
 
+/* Root length comes from a proved strict lexical containment. */
+static SHELL_NONNULL(1) bool executable_has_root_suffix(
+    const char *path, size_t length, size_t root_length,
+    sg_effect_operand_bytes_t suffix) {
+  size_t first = root_length + (root_length != 1u);
+  return length - first == suffix.length &&
+         !memcmp(path + first, suffix.data, suffix.length);
+}
+
 /* The caller supplies only strict, containing roots. Their lexical
  * spelling is the shared absolute or CWD-relative projection's witness. */
 static SHELL_NONNULL(1, 3) bool executable_root_suffix_matches(
@@ -8410,9 +8421,7 @@ static SHELL_NONNULL(1, 3) bool executable_root_suffix_matches(
       root_length =
           anchor ? cwd.length : cwd.length + (cwd.length != 1u) + root.length;
     }
-    size_t first = root_length + (root_length != 1u);
-    if (length - first == suffix.length &&
-        !memcmp(path + first, suffix.data, suffix.length))
+    if (executable_has_root_suffix(path, length, root_length, suffix))
       return true;
   }
   return false;
@@ -15488,22 +15497,39 @@ static SHELL_NONNULL(3) launch_environment_root_t
                    cwd, relative_enabled);
 }
 
+static SHELL_NONNULL(3) fact_truth_t
+    executable_environment_root_member(document_key_view_t request,
+                                       launch_environment_root_t root,
+                                       const sg_effect_clause_t *clause) {
+  fact_truth_t grade = launch_path_in_environment_scope(
+      request, root, LAUNCH_PATH_STRICT_TREE, clause->maximum_path_tail_depth);
+  if (grade != FACT_YES || !clause->executable_root_suffix.length)
+    return grade;
+  size_t root_length = root.base.length;
+  if (root.relative.length)
+    root_length += (root_length != 1u) + root.relative.length;
+  return executable_has_root_suffix(request.path, request.length, root_length,
+                                    clause->executable_root_suffix)
+             ? FACT_YES
+             : FACT_NO;
+}
+
 /* A value is an authored list of roots, not PATH lookup. The entire
  * declaration must be valid; a matching early entry cannot mask malformed
  * later entries. A relative entry borrows only the known launch CWD. */
-static fact_truth_t
-executable_in_environment_roots(document_key_view_t request,
-                                sg_effect_operand_bytes_t roots,
-                                sg_effect_operand_bytes_t cwd,
-                                bool relative_enabled, unsigned maximum_depth) {
+static SHELL_NONNULL(4) fact_truth_t
+    executable_in_environment_roots(document_key_view_t request,
+                                    sg_effect_operand_bytes_t roots,
+                                    sg_effect_operand_bytes_t cwd,
+                                    const sg_effect_clause_t *clause) {
   bool matched = false, opaque = false;
   for (size_t next = 0; next <= roots.length;) {
-    launch_environment_root_t root =
-        next_environment_root(roots, cwd, &next, relative_enabled);
+    launch_environment_root_t root = next_environment_root(
+        roots, cwd, &next, clause->relative_environment_root);
     if (root.valid == FACT_NO)
       return FACT_NO;
-    fact_truth_t member = launch_path_in_environment_scope(
-        request, root, LAUNCH_PATH_STRICT_TREE, maximum_depth);
+    fact_truth_t member =
+        executable_environment_root_member(request, root, clause);
     opaque |= member == FACT_UNKNOWN;
     matched |= member == FACT_YES;
   }
@@ -15763,9 +15789,12 @@ static SHELL_NONNULL(1) fact_truth_t
   sg_effect_kind_t kind = clause->kind;
   sg_effect_operand_bytes_t cwd = {wanted, wanted_length};
   if (kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_PATH_LIST)
-    return executable_in_environment_roots(path, bytes, cwd,
-                                           clause->relative_environment_root,
-                                           clause->maximum_path_tail_depth);
+    return executable_in_environment_roots(path, bytes, cwd, clause);
+  if (kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_TREE)
+    return executable_environment_root_member(
+        path,
+        project_environment_root(bytes, cwd, clause->relative_environment_root),
+        clause);
   if (kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IS_ENV_PATH ||
       kind == SG_EFFECT_COMMAND_FILE_IS_ENV_PATH ||
       kind == SG_EFFECT_COMMAND_STDIN_FILE_IS_ENV_PATH ||
@@ -15821,10 +15850,7 @@ static SHELL_NONNULL(1) fact_truth_t
     return launch_path_in_environment_scope(
         path,
         project_environment_root(bytes, cwd, clause->relative_environment_root),
-        kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_TREE ||
-                clause->path_tail_strict
-            ? LAUNCH_PATH_STRICT_TREE
-            : LAUNCH_PATH_TREE,
+        clause->path_tail_strict ? LAUNCH_PATH_STRICT_TREE : LAUNCH_PATH_TREE,
         clause->maximum_path_tail_depth);
   if (env_path_list_kind(kind))
     return env_path_list_test(bytes, clause, wanted, wanted_length,
