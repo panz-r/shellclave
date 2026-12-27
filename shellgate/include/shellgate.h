@@ -3745,6 +3745,12 @@ typedef struct {
    * directory must contain the key. Unresolved or disjoint directories
    * certify nothing. Incompatible with a fixed or bound file scope. */
   bool background_completion_at_cwd_tree;
+  /* Scope completion to strict descendants of the effective absolute
+   * directory named by background_completion_workspace_name. The
+   * completion CWD must be covered as usual, and every possible root must
+   * cover the access. Environment values are read at completion, not at
+   * earlier background launches. Mutually exclusive with other file scopes. */
+  bool background_completion_at_workspace_tree;
   /* Alternative to a fixed file key: join only the single lexical file
    * selected by the completion invocation's declared pathname operand
    * or retained helper file binding, including a declared descriptor operand.

@@ -34292,6 +34292,57 @@ static void test_declared_background_completion_boundary(void) {
       (sg_effect_operand_bytes_t)OPERAND_TEXT("/project/a");
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
 
+  sg_effect_rule_t workspace_cut = cwd_cut;
+  workspace_cut.background_completion_at_cwd_tree = false;
+  workspace_cut.background_completion_at_workspace_tree = true;
+  CHECK(sg_gate_set_effect_rules(gate, &workspace_cut, 1) == SG_ERR_INVALID);
+  workspace_cut.background_completion_workspace_name =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("JOIN_ROOT");
+  CHECK(sg_gate_set_effect_rules(gate, &workspace_cut, 1) == SG_OK);
+  const char across_siblings[] = "emit_fixture other/a & if cd ./inside && "
+                                 "JOIN_ROOT=/project finish_jobs_fixture; "
+                                 "then read_fixture /project/other/a & fi";
+  check(gate, across_siblings, SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "emit_fixture other/a & if cd ./inside && JOIN_ROOT=/project/inside "
+        "finish_jobs_fixture; "
+        "then read_fixture /project/other/a & fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, workspace_cut.id);
+  check_with_limits(
+      gate,
+      "export JOIN_ROOT=/project || exit 1; emit_fixture other/a & "
+      "if cd ./inside && finish_jobs_fixture; then read_fixture "
+      "/project/other/a & fi",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "export JOIN_ROOT=/project || exit 1; emit_fixture other/a & if cd "
+      "./inside && "
+      "JOIN_ROOT=./unknown finish_jobs_fixture; then read_fixture "
+      "/project/other/a & fi",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, workspace_cut.id);
+  check_with_limits(
+      gate,
+      "export JOIN_ROOT=/project || exit 1; if probe; then export "
+      "JOIN_ROOT=/project/inside || exit 1; fi; "
+      "emit_fixture inside/a & if cd ./inside && finish_jobs_fixture; "
+      "then read_fixture /project/inside/a & fi",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "export JOIN_ROOT=/project || exit 1; if probe; then export "
+      "JOIN_ROOT=/project/inside || exit 1; fi; "
+      "emit_fixture other/a & if cd ./inside && finish_jobs_fixture; "
+      "then read_fixture /project/other/a & fi",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, workspace_cut.id);
+  both[0] = both[1] = workspace_cut;
+  both[0].outcome = SG_VERDICT_DENY_ESCALATE;
+  both[1].id++;
+  both[1].background_completion_at_workspace_tree = false;
+  both[1].background_completion_at_cwd_tree = true;
+  CHECK(sg_gate_set_effect_rules(gate, both, 2) == SG_OK);
+  check(gate, across_siblings, SG_EFFECT_MATCH, SG_VERDICT_DENY, both[1].id);
+
   sg_effect_rule_t dynamic_cut = wrapped;
   dynamic_cut.background_completion_bound_file = true;
   CHECK(sg_gate_set_effect_rules(gate, &dynamic_cut, 1) == SG_OK);
