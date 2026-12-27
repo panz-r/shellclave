@@ -29160,6 +29160,7 @@ static void test_direct_traversal_erasure_guard(void) {
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *owner = command_policy("prune_fixture * --");
   add_command_pattern(owner, "prune_fixture * -- *");
+  add_command_pattern(owner, "prune_fixture * -- * * *");
   CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
   const sg_effect_operand_model_t model = {
       .shape_policy = owner,
@@ -29329,6 +29330,35 @@ static void test_direct_traversal_erasure_guard(void) {
   fields.fields = "20:jobs/stage/a.fixture,20:jobs/stage/b.fixture,";
   fields.pathname_evidence = SHELL_EXPAND_RESOLVED;
   check_source_fields(gate, glob, buffer, size, SG_EFFECT_UNKNOWN, retained.id);
+  const char all_in[] = "12:jobs/stage/a,12:jobs/stage/b,12:jobs/stage/c,";
+  const char partly_in[] = "12:jobs/stage/a,12:jobs/stage/b,12:jobs/aside/c,";
+  fields.fields = all_in;
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MIXED;
+  fields.pathname_match_count = 1u; /* Two fallbacks, positions unproved. */
+  retained.max_attempts = 2u;
+  CHECK(sg_gate_set_effect_rules(gate, &retained, 1) == SG_OK);
+  check_source_fields(gate, glob, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  retained.action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
+  retained.max_attempts = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &retained, 1) == SG_OK);
+  check_source_fields(gate, glob, buffer, size, SG_EFFECT_MATCH, retained.id);
+  fields.fields = partly_in;
+  check_source_fields(gate, glob, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  fields.fields = all_in;
+  retained.first.path_footer_fields = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &retained, 1) == SG_OK);
+  check_source_fields(gate, glob, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  retained.first.path_footer_fields = 0;
+  retained.first.count_only_pathname_fallbacks = false;
+  retained.first.count_only_pathname_matches = true;
+  retained.action = SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS;
+  fields.pathname_evidence =
+      SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES_WITH_LITERALS;
+  CHECK(sg_gate_set_effect_rules(gate, &retained, 1) == SG_OK);
+  check_source_fields(gate, glob, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  fields.pathname_match_count = 0u;
+  retained.first.count_only_pathname_matches = false;
+  retained.first.count_only_pathname_fallbacks = true;
   retained.first.path_tail_requires_no_glob_fallback = true;
   CHECK(sg_gate_set_effect_rules(gate, &retained, 1) == SG_ERR_INVALID);
   rule.first.path_footer_fields = 0;

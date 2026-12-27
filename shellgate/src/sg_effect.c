@@ -10740,6 +10740,32 @@ source_word_pathname_fallbacks(const shell_dep_word_value_t *value,
   return (source_field_count_t){exact, exact};
 }
 
+static source_field_count_t
+source_word_pathname_matches(const shell_dep_word_value_t *value,
+                             size_t count) {
+  if (!count || admitted_source_excludes_pathname(value))
+    return (source_field_count_t){0, 0};
+  switch (value->pathname_evidence) {
+  case SHELL_WORD_PATHNAME_MATCHED:
+    return (source_field_count_t){count, count};
+  case SHELL_WORD_PATHNAME_UNMATCHED:
+  case SHELL_WORD_PATHNAME_LITERAL_FIELDS:
+    return (source_field_count_t){0, 0};
+  case SHELL_WORD_PATHNAME_CLASSIFIED_FALLBACKS: {
+    size_t matches = shell_pathname_mask_count(value->pathname_match_mask);
+    return (source_field_count_t){matches, matches};
+  }
+  case SHELL_WORD_PATHNAME_MIXED:
+  case SHELL_WORD_PATHNAME_MATCHES_WITH_LITERALS: {
+    size_t matches = shell_word_mixed_match_count(value);
+    return matches ? (source_field_count_t){matches, matches}
+                   : (source_field_count_t){1, count - 1u};
+  }
+  default:
+    return (source_field_count_t){0, count};
+  }
+}
+
 /* Cardinality and data placement use the same validated argv contribution.
  * An ordinary fallback-looking field can be an actual matched name. */
 static SHELL_NONNULL(1, 4, 6) source_field_count_t
@@ -10750,30 +10776,17 @@ static SHELL_NONNULL(1, 4, 6) source_field_count_t
   size_t count = shell_command_certified_field_count(value);
   if (clause->count_only_pathname_fallbacks)
     return source_word_pathname_fallbacks(value, count);
-  bool matches_only = clause->count_only_pathname_matches;
+  if (clause->count_only_pathname_matches)
+    return source_word_pathname_matches(value, count);
   unsigned evidence = value ? value->pathname_evidence : 0;
-  if (!count || evidence == SHELL_WORD_PATHNAME_MATCHED)
+  if (!count || evidence == SHELL_WORD_PATHNAME_MATCHED ||
+      evidence == SHELL_WORD_PATHNAME_LITERAL_FIELDS)
     return (source_field_count_t){count, count};
-  if (evidence == SHELL_WORD_PATHNAME_LITERAL_FIELDS)
-    return matches_only ? (source_field_count_t){0, 0}
-                        : (source_field_count_t){count, count};
   if (evidence == SHELL_WORD_PATHNAME_CLASSIFIED_FALLBACKS) {
-    size_t exact =
-        matches_only ? shell_pathname_mask_count(value->pathname_match_mask)
-        : fallback.bytes.length ? count - source_listed_fields(value, fallback)
-                                : count;
+    size_t exact = fallback.bytes.length
+                       ? count - source_listed_fields(value, fallback)
+                       : count;
     return (source_field_count_t){exact, exact};
-  }
-  if (matches_only) {
-    if (admitted_source_excludes_pathname(value) ||
-        evidence == SHELL_WORD_PATHNAME_UNMATCHED)
-      return (source_field_count_t){0, 0};
-    if (shell_word_has_mixed_pathname_matches(evidence)) {
-      size_t exact = shell_word_mixed_match_count(value);
-      return exact ? (source_field_count_t){exact, exact}
-                   : (source_field_count_t){1, count - 1u};
-    }
-    return (source_field_count_t){0, count};
   }
   if (!fallback.bytes.length ||
       evidence == SHELL_WORD_PATHNAME_MATCHES_WITH_LITERALS)
@@ -23477,12 +23490,14 @@ typedef struct {
   size_t base, position;
   uint32_t token;
   bool fallbacks_only;
+  const shell_dep_word_value_t *field_word;
 } pathname_count_cursor_t;
 
 static SHELL_NONNULL(1, 2) fact_truth_t
     next_counted_pathname_field(pathname_count_cursor_t *cursor,
                                 uint32_t *visits) {
   size_t position = cursor->position++;
+  cursor->field_word = NULL;
   while (cursor->token < cursor->node->cmd.token_count) {
     const shell_dep_word_value_t *value = shell_command_argument_value(
         cursor->node, cursor->arguments, cursor->token);
@@ -23494,6 +23509,7 @@ static SHELL_NONNULL(1, 2) fact_truth_t
       ++cursor->token;
       continue;
     }
+    cursor->field_word = value;
     if (!cursor->fallbacks_only)
       return traversal_target_origin(value, position - cursor->base, 1, true);
     source_field_count_t range = source_word_pathname_fallbacks(value, width);
@@ -23517,6 +23533,47 @@ typedef struct {
   uint16_t count, examined;
   bool complete;
 } distinct_lane_tally_t;
+
+typedef struct {
+  uint32_t token;
+  size_t width, eligible;
+  source_field_count_t range;
+} pathname_word_quota_t;
+
+/* A certificate without positions still constrains how many selected
+ * fields can satisfy a budget. For a known lexical subset, the omitted
+ * part can contain at most width - eligible of the certified fields. */
+static SHELL_NONNULL(1) size_t
+    pathname_word_quota_count(const pathname_word_quota_t *quota,
+                              bool proof_only) {
+  if (proof_only) {
+    size_t omitted = quota->width - quota->eligible;
+    return quota->range.lower > omitted ? quota->range.lower - omitted : 0u;
+  }
+  return quota->range.upper < quota->eligible ? quota->range.upper
+                                              : quota->eligible;
+}
+
+static SHELL_NONNULL(1, 2, 3) bool grow_pathname_word_quota(
+    pathname_word_quota_t *quota, const pathname_count_cursor_t *cursor,
+    distinct_lane_tally_t *tally, bool proof_only) {
+  const shell_dep_word_value_t *word = cursor->field_word;
+  if (quota->token != cursor->token) {
+    tally->count += pathname_word_quota_count(quota, proof_only);
+    *quota = (pathname_word_quota_t){.token = cursor->token};
+    if (word && !word->pathname_positions_known &&
+        (word->pathname_evidence == SHELL_WORD_PATHNAME_MIXED ||
+         (!cursor->fallbacks_only &&
+          word->pathname_evidence ==
+              SHELL_WORD_PATHNAME_MATCHES_WITH_LITERALS))) {
+      quota->width = word->count;
+      quota->range = cursor->fallbacks_only
+                         ? source_word_pathname_fallbacks(word, quota->width)
+                         : source_word_pathname_matches(word, quota->width);
+    }
+  }
+  return quota->width != 0;
+}
 
 /* The path frame is immutable. Reuse one arena in successive directory
  * lanes instead of interning a product of alternatives. Collapse counts,
@@ -23593,6 +23650,7 @@ static SHELL_NONNULL(1, 2, 6, 7, 11) sg_error_t
       if (distinct)
         route_keys_init(keys);
       distinct_lane_tally_t tally = {.complete = true};
+      pathname_word_quota_t quota = {0};
       shell_dep_doc_t doc;
       fact_truth_t field;
       while (world_root != FACT_NO &&
@@ -23609,6 +23667,9 @@ static SHELL_NONNULL(1, 2, 6, 7, 11) sg_error_t
                     : FACT_YES;
         if (*visits > SG_EFFECT_MAX_VISITS)
           return SG_ERR_TRUNC;
+        bool aggregate_word =
+            matches && !distinct &&
+            grow_pathname_word_quota(&quota, &match_cursor, &tally, proof_only);
         if (source_match == FACT_NO)
           continue;
         fact_truth_t member = FACT_UNKNOWN;
@@ -23662,12 +23723,18 @@ static SHELL_NONNULL(1, 2, 6, 7, 11) sg_error_t
           if (admitted < member)
             member = admitted;
         }
+        if (aggregate_word) {
+          quota.eligible +=
+              member == FACT_YES || (!proof_only && member != FACT_NO);
+          continue;
+        }
         if (source_match < member)
           member = source_match;
         if ((member == FACT_YES || (!proof_only && member != FACT_NO)) &&
             (!distinct || distinct_invocation_key(keys, view, proof_only)))
           ++tally.count;
       }
+      tally.count += pathname_word_quota_count(&quota, proof_only);
       if (proof_only ? tally.count < combined.count
                      : tally.count > combined.count)
         combined.count = tally.count;
