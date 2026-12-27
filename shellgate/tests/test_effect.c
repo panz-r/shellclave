@@ -46326,6 +46326,26 @@ static void test_fixed_toolchain_path_list_with_cwd_alternatives(void) {
                     "cd \"$unknown\"; "
                     "TOOL_PATH=/project/vendor:bin:/project/tool/lib worker",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  sg_effect_rule_t coverage = ordered;
+  coverage.id++;
+  coverage.first.path_list_required_roots = 3u;
+  CHECK(sg_gate_set_effect_rules(gate, &coverage, 1) == SG_OK);
+  check_with_limits(gate, "TOOL_PATH=tool/bin:/project/vendor worker", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "TOOL_PATH=tool/bin:tool/lib worker", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, coverage.id);
+  check_with_limits(gate, "cd \"$unknown\"; TOOL_PATH=bin worker", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, coverage.id);
+  check_with_limits(gate,
+                    "cd \"$unknown\"; TOOL_PATH=bin:/project/vendor worker",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, coverage.id);
+  check_with_limits(gate,
+                    "if probe; then cd ./tool || exit 1; "
+                    "else cd ./vendor || exit 1; fi; "
+                    "TOOL_PATH=bin:/project/vendor worker",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, coverage.id);
+  coverage.first.path_list_required_roots = 4u;
+  CHECK(sg_gate_set_effect_rules(gate, &coverage, 1) == SG_ERR_INVALID);
   static const char overlapping[] =
       "TOOL_PATH=17:/project/tool/bin,13:/project/tool,";
   ordered.first.environment_assignment = overlapping;
@@ -46335,6 +46355,13 @@ static void test_fixed_toolchain_path_list_with_cwd_alternatives(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "TOOL_PATH=tool/lib:tool/bin/extra worker", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  coverage = ordered;
+  coverage.first.path_list_required_roots = 3u;
+  CHECK(sg_gate_set_effect_rules(gate, &coverage, 1) == SG_OK);
+  check_with_limits(gate, "TOOL_PATH=tool/bin/extra worker", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, coverage.id);
+  check_with_limits(gate, "TOOL_PATH=tool/bin/extra:tool/lib worker", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
   ordered.first.path_tail_common_root = true;
   CHECK(sg_gate_set_effect_rules(gate, &ordered, 1) == SG_ERR_INVALID);
   rule.first.path_tail_common_root = true;

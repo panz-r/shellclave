@@ -1338,9 +1338,8 @@ static bool valid_env_profile(const char *spec, size_t length) {
 
 enum { EFFECT_PATH_ROOT_LIMIT = 8 };
 
-static SHELL_NONNULL(1) bool valid_anchored_path_root_frames(const char *text,
-                                                             size_t length,
-                                                             bool relative) {
+static SHELL_NONNULL(1) unsigned count_valid_anchored_path_roots(
+    const char *text, size_t length, bool relative) {
   shell_netstring_iter_t iter;
   shell_netstring_iter_init(&iter, (const unsigned char *)text, length);
   unsigned count = 0;
@@ -1348,15 +1347,21 @@ static SHELL_NONNULL(1) bool valid_anchored_path_root_frames(const char *text,
     shell_netstring_view_t field;
     shell_netstring_status_t status = shell_netstring_iter_next(&iter, &field);
     if (status == SHELL_NETSTRING_DONE)
-      return count != 0;
+      return count;
     if (status != SHELL_NETSTRING_OK || ++count > EFFECT_PATH_ROOT_LIMIT ||
         !field.payload_length)
-      return false;
+      return 0;
     const char *path = (const char *)field.payload;
     if (relative ? !valid_relative_setup_path(path, field.payload_length)
                  : !valid_path_components(path, field.payload_length, true))
-      return false;
+      return 0;
   }
+}
+
+static SHELL_NONNULL(1) bool valid_anchored_path_root_frames(const char *text,
+                                                             size_t length,
+                                                             bool relative) {
+  return count_valid_anchored_path_roots(text, length, relative) != 0;
 }
 
 static SHELL_NONNULL(1) bool valid_path_root_frames(const char *text,
@@ -3211,7 +3216,7 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
                            : direct && model->path_window_marker.length))
       return false;
   }
-  if (c->path_list_preserves_root_order &&
+  if ((c->path_list_preserves_root_order || c->path_list_required_roots) &&
       (c->kind != SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREES ||
        c->path_tail_common_root))
     return false;
@@ -3367,9 +3372,12 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
       return false;
     const char *root = separator + 1u;
     size_t root_length = length - (size_t)(root - name);
-    return c->kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREES
-               ? valid_path_root_frames(root, root_length)
-               : valid_path_components(root, root_length, true);
+    if (c->kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREES) {
+      unsigned count =
+          count_valid_anchored_path_roots(root, root_length, false);
+      return count && !(c->path_list_required_roots >> count);
+    }
+    return valid_path_components(root, root_length, true);
   }
   if (env_literal_kind(c->kind))
     return c->owner_policy &&
@@ -4233,6 +4241,9 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       (r->invalidator && r->invalidator->kind == SG_EFFECT_COMMAND_FILE_TAIL &&
        (batch_invocation_verification(r) ||
         original_open_verification_scope(r)));
+  if (r->second.path_list_required_roots ||
+      (r->invalidator && r->invalidator->path_list_required_roots))
+    return false;
   if ((r->first.path_list_binds_executable && !unary_effect_rule(r)) ||
       r->second.path_list_binds_executable ||
       (r->invalidator && r->invalidator->path_list_binds_executable) ||
@@ -15133,6 +15144,8 @@ static SHELL_NONNULL(2) fact_truth_t
   const uint8_t all = (uint8_t)((1u << count) - 1u);
   uint8_t common = all & seed;
   size_t prior_root = 0;
+  size_t unknown_entries = 0;
+  uint8_t represented = 0;
   fact_truth_t verdict = request;
   for (size_t i = 0; i <= value.length; ++i) {
     if (i < value.length && value.data[i] != ':')
@@ -15155,6 +15168,7 @@ static SHELL_NONNULL(2) fact_truth_t
       /* A known inversion remains a violation across an unresolved
        * entry; an unresolved entry never supplies an ordering proof. */
       verdict = FACT_UNKNOWN;
+      ++unknown_entries;
       continue;
     }
     uint8_t candidates = clause->path_tail_common_root ? common : all;
@@ -15177,6 +15191,15 @@ static SHELL_NONNULL(2) fact_truth_t
     if (!matching)
       return FACT_NO;
     common = matching;
+    represented |= matching;
+  }
+  /* Each unresolved entry could supply at most one missing root class.
+   * If there cannot be enough entries, the requirement is already false. */
+  for (unsigned missing = clause->path_list_required_roots & ~represented;
+       missing; missing &= missing - 1u) {
+    if (!unknown_entries)
+      return FACT_NO;
+    --unknown_entries;
   }
   return verdict;
 }

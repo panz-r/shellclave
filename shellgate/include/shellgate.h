@@ -2313,6 +2313,12 @@ typedef struct {
    * tree. Require the resulting indices to be nondecreasing. Overlapping
    * trees use authored order, not an inferred filesystem lookup order. */
   bool path_list_preserves_root_order;
+  /* Optional mask of authored ENV_PATH_LIST_IN_TREES roots that must
+   * each be represented by at least one requested directory. Bit zero
+   * denotes the first root. One entry credits its first containing root
+   * only, even when roots overlap. Each launch CWD lane is checked
+   * separately. Cannot be combined with path_tail_common_root. */
+  uint8_t path_list_required_roots;
   /* On unary scoped pathname tails with a declared path_window_marker, or
    * with a separately admitted helper_data_marker,
    * permit exactly zero targets in the located data window of an admitted
