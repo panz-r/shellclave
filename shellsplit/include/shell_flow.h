@@ -1903,6 +1903,18 @@ uint16_t shell_flow_sparse_total_attempt_limit_to_completion(
     const uint16_t *offsets, uint8_t limit,
     const shell_flow_point_set_t *completion_live) SHELL_NONNULL(1, 2, 3, 5);
 
+/* Bound the largest count between reset edges reachable from the original
+ * root, or since entry if no reset has occurred. Each reset clears all
+ * preceding observations without excluding its successor from the query.
+ * reached is the original uncut forward closure; both reset lanes use
+ * original successor order. Offsets and limit follow the sparse total
+ * query. A positive repeatable cycle that contains no reset crosses any
+ * bound. Linear time and scratch space; graph and adjacency stay borrowed. */
+uint16_t shell_flow_sparse_total_attempt_limit_between_resets(
+    const shell_flow_graph_t *graph, const shell_flow_point_set_t *reached,
+    const shell_flow_edge_cuts_t *resets, const uint16_t *offsets,
+    uint8_t limit) SHELL_NONNULL(1, 2, 3, 4);
+
 /* Same sparse layout and result index as sparse_label_attempt_limit,
  * but bound the count of distinct labels per walk. Repeated observations
  * of one label count once. Unrelated paths do not share their key sets.

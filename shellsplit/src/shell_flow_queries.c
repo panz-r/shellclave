@@ -1651,9 +1651,27 @@ void shell_flow_reverse_edge_cut_index(const shell_flow_graph_t *graph,
   flow_reverse_close(graph, index, roots, root_count, NULL, cuts, out);
 }
 
-static inline SHELL_NONNULL(1, 2) void flow_kahn_count_edges(
-    const shell_flow_graph_t *graph, uint16_t *degree, uint16_t id) {
+/* A filtered adjacency is still a contiguous slice: a source has at
+ * most two successors. The reset bits refer to their original lanes. */
+static inline SHELL_NONNULL(1) shell_flow_adjacency_t
+    flow_retained_outgoing(const shell_flow_graph_t *graph, uint16_t id,
+                           const shell_flow_edge_cuts_t *cuts) {
   shell_flow_adjacency_t next = shell_flow_outgoing(graph, id);
+  if (!cuts || !next.count)
+    return next;
+  if (next.count == 2 && shell_flow_point_contains(&cuts->edge[1], id))
+    --next.count;
+  if (shell_flow_point_contains(&cuts->edge[0], id)) {
+    ++next.points;
+    --next.count;
+  }
+  return next;
+}
+
+static inline SHELL_NONNULL(1, 2) void flow_kahn_count_edges(
+    const shell_flow_graph_t *graph, uint16_t *degree, uint16_t id,
+    const shell_flow_edge_cuts_t *cuts) {
+  shell_flow_adjacency_t next = flow_retained_outgoing(graph, id, cuts);
   for (uint16_t edge = 0; edge < next.count; ++edge)
     ++degree[next.points[edge]];
 }
@@ -1661,7 +1679,8 @@ static inline SHELL_NONNULL(1, 2) void flow_kahn_count_edges(
 static SHELL_NONNULL(1, 2, 3, 4, 5) uint16_t
     flow_kahn_prefix(const shell_flow_graph_t *graph,
                      const shell_flow_point_set_t *reached, uint16_t *degree,
-                     uint16_t *points, uint16_t *reached_count) {
+                     uint16_t *points, uint16_t *reached_count,
+                     const shell_flow_edge_cuts_t *cuts) {
   uint16_t n = graph->point_count, total = 0;
   unsigned bytes = (n + 7u) / 8u, remainder = n % 8u;
   memset(degree, 0, n * sizeof(*degree));
@@ -1671,39 +1690,41 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) uint16_t
     if (bits == UINT8_MAX) {
       total += 8u;
       for (uint16_t id = first; id < first + 8u; ++id)
-        flow_kahn_count_edges(graph, degree, id);
+        flow_kahn_count_edges(graph, degree, id, cuts);
     } else {
       for (; bits; bits &= bits - 1u) {
         ++total;
         flow_kahn_count_edges(graph, degree,
-                              (uint16_t)(first + shell_ctz32(bits)));
+                              (uint16_t)(first + shell_ctz32(bits)), cuts);
       }
     }
   }
   uint16_t tail = 0;
-  /* Every reached nonroot has a reached predecessor. For a rooted
-   * closure, there is at most one point that can seed Kahn's queue. */
-  for (unsigned byte = 0; byte < bytes && !tail; ++byte) {
+  /* There is at most one zero-indegree seed before removing reset edges. */
+  for (unsigned byte = 0; byte < bytes && (cuts || !tail); ++byte) {
     unsigned bits = flow_live_bits(reached, byte, bytes, remainder);
     uint16_t first = (uint16_t)(8u * byte);
     if (bits == UINT8_MAX) {
       for (uint16_t id = first; id < first + 8u; ++id)
         if (!degree[id]) {
           points[tail++] = id;
-          break;
+          if (!cuts)
+            break;
         }
     } else {
       for (; bits; bits &= bits - 1u) {
         uint16_t id = (uint16_t)(first + shell_ctz32(bits));
         if (!degree[id]) {
           points[tail++] = id;
-          break;
+          if (!cuts)
+            break;
         }
       }
     }
   }
   for (uint16_t head = 0; head < tail; ++head) {
-    shell_flow_adjacency_t next = shell_flow_outgoing(graph, points[head]);
+    shell_flow_adjacency_t next =
+        flow_retained_outgoing(graph, points[head], cuts);
     for (uint16_t edge = 0; edge < next.count; ++edge) {
       uint16_t to = next.points[edge];
       if (--degree[to] == 0)
@@ -1719,7 +1740,7 @@ void shell_flow_order_build(const shell_flow_graph_t *graph,
                             shell_flow_order_t *out) {
   uint16_t degree[SHELL_FLOW_MAX_POINTS], total;
   uint16_t prefix =
-      flow_kahn_prefix(graph, reached, degree, out->points, &total);
+      flow_kahn_prefix(graph, reached, degree, out->points, &total, NULL);
   out->acyclic = prefix == total;
   out->count = out->acyclic ? prefix : 0;
 }
@@ -1730,7 +1751,8 @@ void shell_flow_order_build(const shell_flow_graph_t *graph,
  * while it is still live. */
 static SHELL_NONNULL(1, 3, 4, 5, 6) void flow_component_search(
     const shell_flow_graph_t *graph, uint16_t root, uint16_t *discovery,
-    shell_flow_components_t *out, uint16_t *serial, uint16_t *members) {
+    shell_flow_components_t *out, uint16_t *serial, uint16_t *members,
+    const shell_flow_edge_cuts_t *cuts) {
   uint16_t stack[SHELL_FLOW_MAX_POINTS], live[SHELL_FLOW_MAX_POINTS];
   uint16_t low[SHELL_FLOW_MAX_POINTS];
   uint8_t edge[SHELL_FLOW_MAX_POINTS];
@@ -1740,7 +1762,7 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) void flow_component_search(
   discovery[root] = low[root] = ++*serial;
   while (depth) {
     uint16_t frame = depth - 1u, from = stack[frame];
-    shell_flow_adjacency_t next = shell_flow_outgoing(graph, from);
+    shell_flow_adjacency_t next = flow_retained_outgoing(graph, from, cuts);
     if (edge[frame] < next.count) {
       uint16_t to = next.points[edge[frame]++];
       if (!discovery[to]) {
@@ -1790,7 +1812,8 @@ static SHELL_NONNULL(2, 3) void flow_component_reset(
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7) void flow_component_roots(
     const shell_flow_graph_t *graph, const shell_flow_point_set_t *reached,
     const uint16_t *degree, uint16_t *discovery, shell_flow_components_t *out,
-    uint16_t *serial, uint16_t *members, uint16_t limit) {
+    uint16_t *serial, uint16_t *members, uint16_t limit,
+    const shell_flow_edge_cuts_t *cuts) {
   unsigned n = graph->point_count, bytes = (n + 7u) / 8u, tail = n % 8u;
   for (unsigned byte = 0; byte < bytes; ++byte) {
     unsigned bits = flow_live_bits(reached, byte, bytes, tail);
@@ -1798,7 +1821,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) void flow_component_roots(
     if (bits == UINT8_MAX) {
       for (uint16_t v = first; v < first + 8u; ++v)
         if (!discovery[v] && (!degree || degree[v])) {
-          flow_component_search(graph, v, discovery, out, serial, members);
+          flow_component_search(graph, v, discovery, out, serial, members,
+                                cuts);
           if (*members == limit)
             return;
         }
@@ -1806,7 +1830,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) void flow_component_roots(
       for (; bits; bits &= bits - 1u) {
         uint16_t v = (uint16_t)(first + shell_ctz32(bits));
         if (!discovery[v] && (!degree || degree[v])) {
-          flow_component_search(graph, v, discovery, out, serial, members);
+          flow_component_search(graph, v, discovery, out, serial, members,
+                                cuts);
           if (*members == limit)
             return;
         }
@@ -1822,7 +1847,7 @@ void shell_flow_components_build(const shell_flow_graph_t *graph,
   uint16_t discovery[SHELL_FLOW_MAX_POINTS];
   flow_component_reset(n, discovery, out);
   flow_component_roots(graph, reached, NULL, discovery, out, &serial, &members,
-                       n);
+                       n, NULL);
 }
 
 /* Once Kahn's queue empties, only remaining vertices have positive
@@ -1832,7 +1857,7 @@ void shell_flow_components_build(const shell_flow_graph_t *graph,
 static SHELL_NONNULL(1, 2, 3, 6) void flow_residual_components(
     const shell_flow_graph_t *graph, const shell_flow_point_set_t *reached,
     const uint16_t *degree, uint16_t total, uint16_t prefix,
-    shell_flow_schedule_t *schedule) {
+    shell_flow_schedule_t *schedule, const shell_flow_edge_cuts_t *cuts) {
   shell_flow_components_t *out = &schedule->components;
   uint16_t n = graph->point_count, serial = 0, members = 0;
   uint16_t discovery[SHELL_FLOW_MAX_POINTS];
@@ -1844,7 +1869,7 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_residual_components(
     memcpy(emitted, schedule->order.points, prefix * sizeof(*emitted));
   flow_component_reset(n, discovery, out);
   flow_component_roots(graph, reached, degree, discovery, out, &serial,
-                       &members, total - prefix);
+                       &members, total - prefix, cuts);
 
   /* The reverse of the emitted prefix gives sink-first singleton
    * components. Reverse in place, then assign the corresponding IDs. */
@@ -1860,19 +1885,25 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_residual_components(
   }
 }
 
-void shell_flow_schedule_build(const shell_flow_graph_t *graph,
-                               const shell_flow_point_set_t *reached,
-                               shell_flow_schedule_t *out) {
+static SHELL_NONNULL(1, 2, 3) void flow_schedule_build_retained(
+    const shell_flow_graph_t *graph, const shell_flow_point_set_t *reached,
+    shell_flow_schedule_t *out, const shell_flow_edge_cuts_t *cuts) {
   uint16_t degree[SHELL_FLOW_MAX_POINTS], total;
   uint16_t prefix =
-      flow_kahn_prefix(graph, reached, degree, out->order.points, &total);
+      flow_kahn_prefix(graph, reached, degree, out->order.points, &total, cuts);
   out->acyclic = prefix == total;
   if (out->acyclic) {
     out->order.acyclic = true;
     out->order.count = total;
   } else {
-    flow_residual_components(graph, reached, degree, total, prefix, out);
+    flow_residual_components(graph, reached, degree, total, prefix, out, cuts);
   }
+}
+
+void shell_flow_schedule_build(const shell_flow_graph_t *graph,
+                               const shell_flow_point_set_t *reached,
+                               shell_flow_schedule_t *out) {
+  flow_schedule_build_retained(graph, reached, out, NULL);
 }
 
 /* Monotone route transfers may revisit a point, but only one pending
@@ -4343,7 +4374,8 @@ static SHELL_NONNULL(1, 2, 3) uint16_t
     sparse_total_attempt_limit(const shell_flow_graph_t *graph,
                                const shell_flow_schedule_t *schedule,
                                const uint16_t *offsets, uint8_t limit,
-                               const shell_flow_point_set_t *completion_live) {
+                               const shell_flow_point_set_t *completion_live,
+                               const shell_flow_edge_cuts_t *resets) {
   if (offsets[graph->point_count] <= limit && schedule->acyclic)
     return SHELL_FLOW_NO_POINT;
   uint8_t longest[SHELL_FLOW_MAX_POINTS];
@@ -4357,7 +4389,8 @@ static SHELL_NONNULL(1, 2, 3) uint16_t
       unsigned count = longest[point] + offsets[point + 1u] - offsets[point];
       if (count > limit)
         return (uint16_t)(offsets[point] + limit - longest[point]);
-      shell_flow_adjacency_t next = shell_flow_outgoing(graph, point);
+      shell_flow_adjacency_t next =
+          flow_retained_outgoing(graph, point, resets);
       for (uint16_t e = 0; e < next.count; ++e)
         if (longest[next.points[e]] < count)
           longest[next.points[e]] = (uint8_t)count;
@@ -4384,7 +4417,8 @@ static SHELL_NONNULL(1, 2, 3) uint16_t
         count += weight;
         /* Cyclic components that reach this step have zero weight, so
          * every exit receives their same maximum incoming count. */
-        shell_flow_adjacency_t next = shell_flow_outgoing(graph, point);
+        shell_flow_adjacency_t next =
+            flow_retained_outgoing(graph, point, resets);
         for (uint16_t e = 0; e < next.count; ++e) {
           uint16_t to = index->component[next.points[e]];
           if (to != c && longest[to] < count)
@@ -4400,7 +4434,8 @@ uint16_t
 shell_flow_sparse_total_attempt_limit(const shell_flow_graph_t *graph,
                                       const shell_flow_schedule_t *schedule,
                                       const uint16_t *offsets, uint8_t limit) {
-  return sparse_total_attempt_limit(graph, schedule, offsets, limit, NULL);
+  return sparse_total_attempt_limit(graph, schedule, offsets, limit, NULL,
+                                    NULL);
 }
 
 uint16_t shell_flow_sparse_total_attempt_limit_to_completion(
@@ -4408,7 +4443,20 @@ uint16_t shell_flow_sparse_total_attempt_limit_to_completion(
     const uint16_t *offsets, uint8_t limit,
     const shell_flow_point_set_t *completion_live) {
   return sparse_total_attempt_limit(graph, schedule, offsets, limit,
-                                    completion_live);
+                                    completion_live, NULL);
+}
+
+uint16_t shell_flow_sparse_total_attempt_limit_between_resets(
+    const shell_flow_graph_t *graph, const shell_flow_point_set_t *reached,
+    const shell_flow_edge_cuts_t *resets, const uint16_t *offsets,
+    uint8_t limit) {
+  shell_flow_schedule_t schedule;
+  /* Every originally reached point can start a retained interval at
+   * zero. Its actual prefix count is nonnegative, so extending back to
+   * entry or the last reset can only increase the interval's count. */
+  flow_schedule_build_retained(graph, reached, &schedule, resets);
+  return sparse_total_attempt_limit(graph, &schedule, offsets, limit, NULL,
+                                    resets);
 }
 
 uint16_t shell_flow_label_repeat(const shell_flow_graph_t *graph,
