@@ -14779,6 +14779,17 @@ static void bounded_occurrence_product_oracle(void) {
                 ? !expected
                 : got < offsets[n] && sparse_witness[got]);
       memset(sparse_witness, 0, sizeof sparse_witness);
+      bounded_attempt_oracle(&graph, root, uncertain, limit, sparse_witness,
+                             NULL, offsets, true, &resets);
+      got = shell_flow_sparse_key_attempt_limit_with_reset_schedule(
+          &graph, &retained, &resets, offsets, uncertain, limit);
+      expected = false;
+      for (uint16_t j = 0; j < offsets[n]; ++j)
+        expected |= sparse_witness[j];
+      CHECK(got == SHELL_FLOW_NO_POINT
+                ? !expected
+                : got < offsets[n] && sparse_witness[got]);
+      memset(sparse_witness, 0, sizeof sparse_witness);
       bounded_attempt_oracle(&graph, root, aggregate, limit, sparse_witness,
                              NULL, offsets, false, NULL);
       got = shell_flow_sparse_total_attempt_limit(&graph, &schedule, offsets,

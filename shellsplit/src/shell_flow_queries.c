@@ -4198,7 +4198,8 @@ static inline SHELL_NONNULL(1, 2, 3, 5) uint16_t
                              const shell_flow_order_t *order,
                              const uint8_t *labels, unsigned limit,
                              uint64_t *histories, const uint8_t *weights,
-                             const uint16_t *offsets, bool any_key) {
+                             const uint16_t *offsets, bool any_key,
+                             const shell_flow_edge_cuts_t *resets) {
   flow_repeat_lanes_t lanes = {.any_key = any_key};
   unsigned threshold =
       flow_key_threshold(graph, labels, offsets, limit, any_key);
@@ -4218,7 +4219,7 @@ static inline SHELL_NONNULL(1, 2, 3, 5) uint16_t
         return witness;
       if (!history[0])
         continue;
-      shell_flow_adjacency_t next = shell_flow_outgoing(graph, id);
+      shell_flow_adjacency_t next = flow_retained_outgoing(graph, id, resets);
       for (uint16_t e = 0; e < next.count; ++e)
         flow_repeat_join(histories + (size_t)next.points[e] * limit, history,
                          limit);
@@ -4232,7 +4233,8 @@ static inline SHELL_NONNULL(1, 2, 3, 5) uint16_t
                                 const shell_flow_components_t *index,
                                 const uint8_t *labels, unsigned limit,
                                 uint64_t *histories, const uint8_t *weights,
-                                const uint16_t *offsets, bool any_key) {
+                                const uint16_t *offsets, bool any_key,
+                                const shell_flow_edge_cuts_t *resets) {
   flow_repeat_lanes_t lanes = {.any_key = any_key};
   unsigned threshold =
       flow_key_threshold(graph, labels, offsets, limit, any_key);
@@ -4268,7 +4270,7 @@ static inline SHELL_NONNULL(1, 2, 3, 5) uint16_t
         continue;
       for (uint16_t j = first_point; j < end; ++j) {
         shell_flow_adjacency_t next =
-            shell_flow_outgoing(graph, index->points[j]);
+            flow_retained_outgoing(graph, index->points[j], resets);
         for (uint16_t e = 0; e < next.count; ++e) {
           uint16_t to = index->component[next.points[e]];
           if (to != c)
@@ -4285,7 +4287,7 @@ uint16_t shell_flow_label_repeat_ordered(const shell_flow_graph_t *graph,
                                          const uint8_t *labels) {
   uint64_t histories[SHELL_FLOW_MAX_POINTS];
   return flow_occurrences_ordered(graph, order, labels, 1, histories, NULL,
-                                  NULL, false);
+                                  NULL, false, NULL);
 }
 
 uint16_t
@@ -4294,7 +4296,7 @@ shell_flow_label_repeat_components(const shell_flow_graph_t *graph,
                                    const uint8_t *labels) {
   uint64_t histories[SHELL_FLOW_MAX_POINTS];
   return flow_occurrences_components(graph, index, labels, 1, histories, NULL,
-                                     NULL, false);
+                                     NULL, false, NULL);
 }
 
 uint16_t
@@ -4303,7 +4305,7 @@ shell_flow_label_third_occurrence_ordered(const shell_flow_graph_t *graph,
                                           const uint8_t *labels) {
   uint64_t histories[2u * SHELL_FLOW_MAX_POINTS];
   return flow_occurrences_ordered(graph, order, labels, 2, histories, NULL,
-                                  NULL, false);
+                                  NULL, false, NULL);
 }
 
 uint16_t shell_flow_label_third_occurrence_components(
@@ -4311,7 +4313,7 @@ uint16_t shell_flow_label_third_occurrence_components(
     const uint8_t *labels) {
   uint64_t histories[2u * SHELL_FLOW_MAX_POINTS];
   return flow_occurrences_components(graph, index, labels, 2, histories, NULL,
-                                     NULL, false);
+                                     NULL, false, NULL);
 }
 
 static SHELL_NONNULL(1, 2, 3) uint16_t
@@ -4319,14 +4321,15 @@ static SHELL_NONNULL(1, 2, 3) uint16_t
                            const shell_flow_schedule_t *schedule,
                            const uint8_t *labels, uint8_t limit,
                            const uint8_t *weights, const uint16_t *offsets,
-                           bool any_key) {
+                           bool any_key, const shell_flow_edge_cuts_t *resets) {
   uint64_t histories[SHELL_FLOW_MAX_ATTEMPT_LIMIT * SHELL_FLOW_MAX_POINTS];
   if (schedule->acyclic)
     return flow_occurrences_ordered(graph, &schedule->order, labels, limit,
-                                    histories, weights, offsets, any_key);
+                                    histories, weights, offsets, any_key,
+                                    resets);
   return flow_occurrences_components(graph, &schedule->components, labels,
                                      limit, histories, weights, offsets,
-                                     any_key);
+                                     any_key, resets);
 }
 
 uint16_t shell_flow_label_attempt_limit(const shell_flow_graph_t *graph,
@@ -4345,7 +4348,7 @@ uint16_t shell_flow_label_attempt_limit(const shell_flow_graph_t *graph,
                                    graph, &schedule->components, labels);
   default:
     return flow_occurrences_wider(graph, schedule, labels, limit, NULL, NULL,
-                                  false);
+                                  false, NULL);
   }
 }
 
@@ -4353,21 +4356,29 @@ uint16_t shell_flow_weighted_label_attempt_limit(
     const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
     const uint8_t *labels, const uint8_t *weights, uint8_t limit) {
   return flow_occurrences_wider(graph, schedule, labels, limit, weights, NULL,
-                                false);
+                                false, NULL);
 }
 
 uint16_t shell_flow_sparse_label_attempt_limit(
     const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
     const uint16_t *offsets, const uint8_t *labels, uint8_t limit) {
   return flow_occurrences_wider(graph, schedule, labels, limit, NULL, offsets,
-                                false);
+                                false, NULL);
 }
 
 uint16_t shell_flow_sparse_key_attempt_limit(
     const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
     const uint16_t *offsets, const uint8_t *keys, uint8_t limit) {
   return flow_occurrences_wider(graph, schedule, keys, limit, NULL, offsets,
-                                true);
+                                true, NULL);
+}
+
+uint16_t shell_flow_sparse_key_attempt_limit_with_reset_schedule(
+    const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
+    const shell_flow_edge_cuts_t *resets, const uint16_t *offsets,
+    const uint8_t *keys, uint8_t limit) {
+  return flow_occurrences_wider(graph, schedule, keys, limit, NULL, offsets,
+                                true, resets);
 }
 
 /* A single-cap caller stops at its first crossing. A frontier caller

@@ -1883,6 +1883,17 @@ uint16_t shell_flow_sparse_key_attempt_limit(
     const uint16_t *offsets, const uint8_t *keys, uint8_t limit)
     SHELL_NONNULL(1, 2, 3, 4);
 
+/* Bound each key within an interval between outgoing reset edges.
+ * The retained schedule is prepared from the original rooted closure with
+ * shell_flow_schedule_build_between_resets. Reset successors keep their
+ * observations, but inherit no counts through the cut lane. Pass NULL
+ * resets with the ordinary schedule. Same key and 1..8 cap contract as
+ * sparse_key_attempt_limit; no duplicate adjacency or per-key graph. */
+uint16_t shell_flow_sparse_key_attempt_limit_with_reset_schedule(
+    const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
+    const shell_flow_edge_cuts_t *resets, const uint16_t *offsets,
+    const uint8_t *keys, uint8_t limit) SHELL_NONNULL(1, 2, 4, 5);
+
 /* Single-budget sparse layout: each entry in offsets' ranges contributes
  * one attempt to a common cap. Return a crossing witness on a modeled walk,
  * or SHELL_FLOW_NO_POINT. Schedule/offsets follow sparse_label_attempt_limit;
