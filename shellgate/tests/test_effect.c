@@ -34233,6 +34233,65 @@ static void test_background_launch_selection_by_cwd(void) {
   st_policy_free(job);
 }
 
+static void test_background_launch_selection_by_admitted_helper(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *wrapper = command_policy("relay_fixture * *");
+  add_command_pattern(wrapper, "relay_fixture * * * *");
+  st_policy_t *job = command_policy("worker_fixture");
+  st_policy_t *done = command_policy("wait *");
+  st_policy_t *flow = command_policy("true");
+  CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, done, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, flow, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = wrapper,
+      .command = OPERAND_TEXT("relay_fixture"),
+      .argument = 1u,
+      .window_value_options = OPERAND_TEXT("7:--label,"),
+  };
+  sg_effect_rule_t rule = {
+      .id = 62766,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE_BACKGROUND_PENDING_LIMIT,
+      .first = {.kind = SG_EFFECT_COMMAND_ARGV_TAIL,
+                .owner_policy = wrapper,
+                .peer_policy = job,
+                .operand_model = &model,
+                .argument_marker = "--",
+                .argument_marker_length = 2},
+      .max_attempts = 1u,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "relay_fixture -- worker_fixture & relay_fixture -- other &",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "relay_fixture -- worker_fixture & relay_fixture --label -- &",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "relay_fixture --label -- -- worker_fixture & "
+        "relay_fixture -- worker_fixture &",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "relay_fixture -- worker_fixture & relay_fixture -- \"$helper\" &",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_REQUIRE_BACKGROUND_JOIN_AT_COMPLETION;
+  rule.background_completion_policy = done;
+  rule.background_completion_requires_wait_all = true;
+  rule.max_attempts = 0u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "relay_fixture -- other & true", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "relay_fixture -- worker_fixture & true", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  rule.first.peer_policy = NULL;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(flow);
+  st_policy_free(done);
+  st_policy_free(job);
+  st_policy_free(wrapper);
+}
+
 static void test_wait_barrier_from_inherited_workspace(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -55953,6 +56012,7 @@ int main(void) {
   test_background_launch_selection_by_cwd();
   test_background_launch_selection_by_workspace();
   test_wait_barrier_from_inherited_workspace();
+  test_background_launch_selection_by_admitted_helper();
   test_pending_background_budget_between_join_barriers();
   test_declared_background_completion_boundary();
   test_background_finite_stdio_choices();

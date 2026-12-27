@@ -4917,7 +4917,10 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
         (!r->max_attempts || r->max_attempts > UINT8_MAX)) ||
        !unary_effect_rule(r) ||
        (r->first.kind != SG_EFFECT_COMMAND && !cwd_kind(r->first.kind) &&
-        !env_workspace_cwd_kind(r->first.kind)) ||
+        !env_workspace_cwd_kind(r->first.kind) &&
+        r->first.kind != SG_EFFECT_COMMAND_ARGV_TAIL) ||
+       (r->first.kind == SG_EFFECT_COMMAND_ARGV_TAIL &&
+        (!r->first.peer_policy || !r->first.operand_model)) ||
        !r->first.owner_policy ||
        (r->first.kind == SG_EFFECT_COMMAND && r->first.path) ||
        completion_file.length || r->background_completion_bound_file ||
@@ -5692,7 +5695,7 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            unary_effect_rule(r);
   if (r->first.kind == SG_EFFECT_COMMAND_ARGV_TAIL &&
-      (pipeline_completion_action(r->action) ||
+      (whole_background || pipeline_completion_action(r->action) ||
        r->action == SG_EFFECT_REQUIRE_PIPE_FAILURE_STATUS ||
        r->action == SG_EFFECT_REQUIRE_PIPE_SETUP_FAILURE_STATUS ||
        r->action == SG_EFFECT_DENY_IF_PIPE_FAILURE_MASKED ||
@@ -24075,8 +24078,13 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9) fact_truth_t
     effect_file_key_t key = {.length = FILE_KEY_UNREAD};
     return clause_test(graph, selector, &launch, &key, error, subjects);
   }
-  fact_truth_t subject = memoized_command_test(subjects, &graph->nodes[owner],
-                                               selector->owner_policy, error);
+  const shell_dep_node_t *node = &graph->nodes[owner];
+  if (selector->kind == SG_EFFECT_COMMAND_ARGV_TAIL) {
+    operand_storage_t storage;
+    return selected_wrapper_subject(node, selector, &storage, subjects, error);
+  }
+  fact_truth_t subject =
+      memoized_command_test(subjects, node, selector->owner_policy, error);
   if (!modeled || !env_workspace_cwd_kind(selector->kind) ||
       subject == FACT_NO || *error != SG_OK)
     return subject;
