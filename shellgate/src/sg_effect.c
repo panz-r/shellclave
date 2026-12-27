@@ -21831,8 +21831,19 @@ enum {
 };
 
 typedef struct {
+  shell_flow_owner_set_t selected;
+  bool seen, ready;
+} background_pending_key_t;
+
+typedef struct {
+  uint8_t owner[2][UINT8_MAX + 1u];
+} background_pending_frontiers_t;
+
+typedef struct {
   shell_flow_schedule_t *value;
-  bool attempted, ready;
+  background_pending_frontiers_t *frontiers;
+  background_pending_key_t pending[2];
+  bool attempted, ready, frontiers_attempted;
 } background_reset_schedule_t;
 
 typedef struct {
@@ -23871,6 +23882,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
   parent->completion_workspace_local = workspace_local;
   parent->completion_requires_wait_all = wait_all;
   parent->reset_schedule->ready = false;
+  memset(parent->reset_schedule->pending, 0,
+         sizeof(parent->reset_schedule->pending));
   parent->join_ready = false;
   parent->has_completion_cuts = false;
   parent->owner_forward_ready = parent->owner_reverse_ready = false;
@@ -24072,6 +24085,10 @@ static _Thread_local size_t test_background_reset_schedule_builds;
 size_t sg_test_background_reset_schedule_builds(void) {
   return test_background_reset_schedule_builds;
 }
+static _Thread_local size_t test_background_pending_sweeps;
+size_t sg_test_background_pending_sweeps(void) {
+  return test_background_pending_sweeps;
+}
 #endif
 
 /* Optional operation-local schedule. Allocation failure cannot change
@@ -24093,6 +24110,78 @@ static SHELL_NONNULL(1) const shell_flow_schedule_t *background_reset_schedule(
 #endif
   }
   return memo->value;
+}
+
+/* A second demand for the same observations and cuts earns a frontier.
+ * Cache the projected owner, not the scratch layout or another CFG. Separate
+ * admission lanes preserve both verdict grade and original witness order. */
+static SHELL_NONNULL(1, 2) uint8_t
+    background_pending_witness(background_parent_cache_t *parent,
+                               const shell_flow_owner_set_t *selected,
+                               unsigned pass, uint8_t limit) {
+  background_reset_schedule_t *memo = parent->reset_schedule;
+  background_pending_key_t *key = &memo->pending[pass];
+  bool same = key->seen && !memcmp(key->selected.bits, selected->bits,
+                                   sizeof(selected->bits));
+  if (same && key->ready)
+    return memo->frontiers->owner[pass][limit];
+  if (!same)
+    *key = (background_pending_key_t){.selected = *selected, .seen = true};
+
+  uint16_t offsets[SHELL_FLOW_MAX_POINTS + 1u];
+  uint8_t owner[SHELL_DEP_MAX_NODES];
+  uint16_t points = parent->graph.point_count, used = 0;
+  for (uint16_t at = 0; at < points; ++at) {
+    offsets[at] = used;
+    const shell_flow_point_t *point = &parent->graph.points[at];
+    if (point->kind == SHELL_FLOW_ASYNC_LAUNCH &&
+        shell_flow_point_contains(&parent->reached, at) &&
+        shell_flow_owner_contains(selected, point->owner))
+      owner[used++] = point->owner;
+  }
+  offsets[points] = used;
+  if (!used)
+    return SHELL_FLOW_NO_OWNER;
+
+  const shell_flow_edge_cuts_t *resets = NULL;
+  const shell_flow_schedule_t *schedule;
+  if (parent->has_completion_cuts) {
+    resets = &parent->completion_cuts;
+    schedule = background_reset_schedule(parent);
+  } else {
+    ensure_flow_schedule(&parent->graph, &parent->reached, &parent->schedule);
+    schedule = &parent->schedule.value;
+  }
+#ifdef SHELLGATE_TEST_ALLOCATOR
+  ++test_background_pending_sweeps;
+#endif
+  if (same && schedule) {
+    if (!memo->frontiers_attempted) {
+      memo->frontiers_attempted = true;
+      memo->frontiers = malloc(sizeof(*memo->frontiers));
+    }
+    if (memo->frontiers) {
+      uint16_t frontier[UINT8_MAX + 1u];
+      shell_flow_sparse_total_attempt_frontier(&parent->graph, schedule, resets,
+                                               offsets, frontier);
+      uint8_t *saved = memo->frontiers->owner[pass];
+      for (unsigned cap = 0; cap <= UINT8_MAX; ++cap)
+        saved[cap] = frontier[cap] == SHELL_FLOW_NO_POINT
+                         ? SHELL_FLOW_NO_OWNER
+                         : owner[frontier[cap]];
+      key->ready = true;
+      return saved[limit];
+    }
+  }
+  uint16_t witness =
+      !resets ? shell_flow_sparse_total_attempt_limit(&parent->graph, schedule,
+                                                      offsets, limit)
+      : schedule
+          ? shell_flow_sparse_total_attempt_limit_with_reset_schedule(
+                &parent->graph, schedule, resets, offsets, limit)
+          : shell_flow_sparse_total_attempt_limit_between_resets(
+                &parent->graph, &parent->reached, resets, offsets, limit);
+  return witness == SHELL_FLOW_NO_POINT ? SHELL_FLOW_NO_OWNER : owner[witness];
 }
 
 /* Sparse counts are derived from the same supported launch census as
@@ -24143,8 +24232,6 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
                                              subjects, environment, visits);
   if (error != SG_OK)
     return error;
-  uint16_t offsets[SHELL_FLOW_MAX_POINTS + 1u];
-  uint8_t owner[SHELL_DEP_MAX_NODES];
   uint16_t points = parent->graph.point_count;
   uint8_t limit = (uint8_t)step->rule.max_attempts;
   for (unsigned pass = 0; pass <= (unsigned)conditional; ++pass) {
@@ -24153,36 +24240,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
       return SG_ERR_TRUNC;
     *visits += charge;
     const shell_flow_owner_set_t *selected = pass ? &possible : &known;
-    uint16_t used = 0;
-    for (uint16_t at = 0; at < points; ++at) {
-      offsets[at] = used;
-      const shell_flow_point_t *point = &parent->graph.points[at];
-      if (point->kind == SHELL_FLOW_ASYNC_LAUNCH &&
-          shell_flow_point_contains(&parent->reached, at) &&
-          shell_flow_owner_contains(selected, point->owner))
-        owner[used++] = point->owner;
-    }
-    offsets[points] = used;
-    if (!used)
-      continue;
-    uint16_t witness;
-    if (parent->has_completion_cuts) {
-      const shell_flow_schedule_t *schedule = background_reset_schedule(parent);
-      witness = schedule
-                    ? shell_flow_sparse_total_attempt_limit_with_reset_schedule(
-                          &parent->graph, schedule, &parent->completion_cuts,
-                          offsets, limit)
-                    : shell_flow_sparse_total_attempt_limit_between_resets(
-                          &parent->graph, &parent->reached,
-                          &parent->completion_cuts, offsets, limit);
-    } else {
-      ensure_flow_schedule(&parent->graph, &parent->reached, &parent->schedule);
-      witness = shell_flow_sparse_total_attempt_limit(
-          &parent->graph, &parent->schedule.value, offsets, limit);
-    }
-    if (witness != SHELL_FLOW_NO_POINT) {
+    uint8_t owner = background_pending_witness(parent, selected, pass, limit);
+    if (owner != SHELL_FLOW_NO_OWNER) {
       consider(best, rank, step, pass ? FACT_UNKNOWN : FACT_YES, UINT32_MAX,
-               UINT32_MAX, owner[witness], UINT32_MAX);
+               UINT32_MAX, owner, UINT32_MAX);
       return SG_OK;
     }
   }
@@ -31148,6 +31209,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
       plan, graph, out, arguments, can_trace ? &context : NULL, &keys,
       &environment_rows, &limit_rows, covers, &argv_cache, &reset_schedule);
   free(reset_schedule.value);
+  free(reset_schedule.frontiers);
   free(argv_cache.arena);
   free(covers);
   free(limit_rows.extra);
