@@ -29814,6 +29814,31 @@ static void test_direct_traversal_root_in_workspace(void) {
       gate,
       "WORK_ROOTS=./jobs prune_fixture --root=jobs/stage -- jobs/stage/a note",
       &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  add_command_pattern(owner, "prune_fixture * --");
+  rule.first.path_tail_allow_empty = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "WORK_ROOTS=./jobs prune_fixture --root=jobs/stage -- note",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "WORK_ROOTS=./jobs prune_fixture --root=aside -- note",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate, "WORK_ROOTS=$unknown prune_fixture --root=jobs/stage -- note",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.path_footer_fields = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "WORK_ROOTS=./jobs prune_fixture --root=jobs/stage --",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "WORK_ROOTS=./jobs prune_fixture --root=aside --",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS;
+  rule.max_attempts = 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "WORK_ROOTS=$unknown prune_fixture --root=jobs/stage --",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(inspect);
   st_policy_free(owner);

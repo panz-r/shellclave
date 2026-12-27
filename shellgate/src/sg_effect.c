@@ -2815,8 +2815,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
   }
   if (c->kind == SG_EFFECT_COMMAND_TARGET_TAIL_BELOW_WORKSPACE) {
     if (!model->argument || model->argument >= SHELL_DEP_MAX_TOKENS - 1u ||
-        !valid_operand_bytes(model->traversal_root_prefix) || c->peer_policy ||
-        c->path_tail_allow_empty)
+        !valid_operand_bytes(model->traversal_root_prefix) || c->peer_policy)
       return false;
     sg_effect_operand_model_t options = *model;
     options.traversal_root_prefix = (sg_effect_operand_bytes_t){0};
@@ -3931,6 +3930,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
                          original_open_verification_scope(r) ||
                          batch_invocation_verification(r) ||
                          (direct_budget && combined_open_budget(r))));
+  empty_first |= directory_budget && workspace_path_set_role(&r->first);
   empty_second |= directory_budget && workspace_path_set_role(&r->second);
   empty_first |=
       scoped_path_creator_cleanup(r) && workspace_path_set_role(&r->first);
@@ -15261,7 +15261,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 7) fact_truth_t
     return FACT_NO;
   /* The admitted grammar supplies no pathname and no default target.
    * Neither missing nor opaque environment roots matter in this case. */
-  if (!tail.remaining && !helper_workspace_traversal_kind(clause->kind))
+  if (!tail.remaining && !workspace_traversal_kind(clause->kind))
     return FACT_YES;
   if (clause->workspace_root_precedence)
     return workspace_tail_precedence(ctx, index, &node->cmd, clause, &tail,
@@ -19909,14 +19909,22 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
     if (!framed_operand_view((const char *)argv, cursor.used, model->argument,
                              &declaration, NULL))
       return FACT_UNKNOWN;
+    root = (sg_effect_operand_bytes_t){(const char *)declaration.payload,
+                                       declaration.payload_length};
     if (model->path_window_marker.length) {
       /* Locate the delimiter using the full declared option window, not
        * starting after the root: an earlier option may consume it. */
       sg_effect_operand_model_t layout = *model;
       layout.argument = 1u;
-      if (option_window_tail(&layout, argv, &cursor, &field,
-                             model->path_window_marker, &index) != FACT_YES ||
-          index <= model->argument + 1u)
+      fact_truth_t located = option_window_tail(
+          &layout, argv, &cursor, &field, model->path_window_marker, &index);
+      if (index <= model->argument + 1u)
+        return FACT_UNKNOWN;
+      if (located == FACT_NO && empty_suffix && index == cursor.fields) {
+        *tail = (path_tail_t){.declared_root = root};
+        return FACT_YES;
+      }
+      if (located != FACT_YES)
         return FACT_UNKNOWN;
     } else {
       index = model->argument + 1u;
@@ -19924,8 +19932,6 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
                                NULL))
         return FACT_UNKNOWN;
     }
-    root = (sg_effect_operand_bytes_t){(const char *)declaration.payload,
-                                       declaration.payload_length};
   } else if (model->path_window_marker.length) {
     fact_truth_t located = option_window_tail(
         model, argv, &cursor, &field, model->path_window_marker, &index);

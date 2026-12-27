@@ -1729,7 +1729,9 @@ typedef enum {
    * root at operand_model->argument and targets in the following nonempty
    * suffix, excluding any declared path_footer_fields. A path_window_marker
    * may instead locate the suffix independently, after the root. Optional
-   * traversal_root_prefix/traversal_target_prefix strip authored prefixes. The
+   * traversal_root_prefix/traversal_target_prefix strip authored prefixes.
+   * In an explicitly admitted empty marked window, the root still has
+   * to satisfy its unary workspace check; the path set is empty. The
    * root must be inside an effective workspace tree; each target must be
    * lexically below the root. Resolve their relative requests in the
    * invocation's own CWD. May also select paths for a file relation or an
