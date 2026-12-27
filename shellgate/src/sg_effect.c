@@ -1517,6 +1517,7 @@ static SHELL_NONNULL(1) sg_effect_operand_model_t
       .setting_opaque_reset_markers = model->setting_opaque_reset_markers,
       .setting_opaque_markers = model->setting_opaque_markers,
       .setting_opaque_value_options = model->setting_opaque_value_options,
+      .setting_opaque_value_grammars = model->setting_opaque_value_grammars,
       .setting_opaque_long_attached_optional =
           model->setting_opaque_long_attached_optional,
       .setting_opaque_long_equals_only = model->setting_opaque_long_equals_only,
@@ -1825,6 +1826,65 @@ static SHELL_NONNULL(1) bool valid_setting_fallback_markers(
       (sg_effect_operand_bytes_t){0});
 }
 
+typedef enum {
+  OPAQUE_GRAMMAR_NONE,
+  OPAQUE_GRAMMAR_EITHER,
+  OPAQUE_GRAMMAR_ATTACHED,
+  OPAQUE_GRAMMAR_OPTIONAL,
+  OPAQUE_GRAMMAR_NEXT,
+} opaque_value_grammar_t;
+
+/* Installation and the exact argv window interpret the same names. */
+static opaque_value_grammar_t
+opaque_value_grammar(sg_effect_operand_bytes_t s) {
+  if (equal_operand_bytes(s, (sg_effect_operand_bytes_t){"either", 6}))
+    return OPAQUE_GRAMMAR_EITHER;
+  if (equal_operand_bytes(s, (sg_effect_operand_bytes_t){"attached", 8}))
+    return OPAQUE_GRAMMAR_ATTACHED;
+  if (equal_operand_bytes(s, (sg_effect_operand_bytes_t){"optional", 8}))
+    return OPAQUE_GRAMMAR_OPTIONAL;
+  if (equal_operand_bytes(s, (sg_effect_operand_bytes_t){"next", 4}))
+    return OPAQUE_GRAMMAR_NEXT;
+  return OPAQUE_GRAMMAR_NONE;
+}
+
+static bool valid_opaque_grammar_overrides(sg_effect_operand_bytes_t options,
+                                           sg_effect_operand_bytes_t spec) {
+  if (!spec.length)
+    return !spec.data;
+  if (!valid_operand_bytes(spec) || !options.length)
+    return false;
+  shell_netstring_iter_t iter;
+  shell_netstring_iter_init(&iter, spec.data, spec.length);
+  unsigned seen = 0;
+  while (iter.offset < iter.length) {
+    setting_marker_value_t entry;
+    if (!read_setting_marker(&iter, &entry) ||
+        !opaque_value_grammar(entry.value))
+      return false;
+    shell_netstring_iter_t names;
+    shell_netstring_iter_init(&names, options.data, options.length);
+    shell_netstring_view_t field;
+    unsigned slot = 1u;
+    bool found = false;
+    while (shell_netstring_iter_next(&names, &field) == SHELL_NETSTRING_OK) {
+      if (equal_operand_bytes(entry.marker, (sg_effect_operand_bytes_t){
+                                                (const char *)field.payload,
+                                                field.payload_length})) {
+        if (seen & slot)
+          return false;
+        found = true;
+        seen |= slot;
+        break;
+      }
+      slot <<= 1u;
+    }
+    if (!found)
+      return false;
+  }
+  return true;
+}
+
 static SHELL_NONNULL(1) bool valid_setting_opaque_value_options(
     const sg_effect_clause_t *clause) {
   const sg_effect_operand_model_t *model = clause->operand_model;
@@ -1857,7 +1917,9 @@ static SHELL_NONNULL(1) bool valid_setting_opaque_value_options(
                       valid_short_setting_option(option)))
       return false;
   }
-  return !(model->setting_opaque_long_attached_optional &&
+  return valid_opaque_grammar_overrides(options,
+                                        model->setting_opaque_value_grammars) &&
+         !(model->setting_opaque_long_attached_optional &&
            model->setting_opaque_long_equals_only) &&
          (!(model->setting_opaque_long_attached_optional ||
             model->setting_opaque_long_equals_only) ||
@@ -2080,6 +2142,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     return false;
   if ((model->setting_opaque_value_options.data ||
        model->setting_opaque_value_options.length ||
+       model->setting_opaque_value_grammars.data ||
+       model->setting_opaque_value_grammars.length ||
        model->setting_opaque_long_attached_optional ||
        model->setting_opaque_long_equals_only ||
        model->setting_opaque_short_attached_optional) &&
@@ -4534,6 +4598,7 @@ static size_t operand_text_bytes(const sg_effect_operand_model_t *m) {
          m->decimal_unbounded_values.length +
          m->setting_fallback_markers.length + m->setting_opaque_markers.length +
          m->setting_opaque_value_options.length +
+         m->setting_opaque_value_grammars.length +
          m->setting_override_reset_markers.length +
          m->setting_opaque_reset_markers.length;
 }
@@ -4599,7 +4664,9 @@ static SHELL_NONNULL(1, 2) bool equal_operand_model(
           equal_operand_bytes(a->setting_opaque_markers,
                               b->setting_opaque_markers) &&
           equal_operand_bytes(a->setting_opaque_value_options,
-                              b->setting_opaque_value_options));
+                              b->setting_opaque_value_options) &&
+          equal_operand_bytes(a->setting_opaque_value_grammars,
+                              b->setting_opaque_value_grammars));
 }
 
 static void copy_operand_bytes(sg_effect_operand_bytes_t *span, char **dst) {
@@ -4998,6 +5065,7 @@ static SHELL_NONNULL(1, 2, 3) void compile_clause(
     copy_operand_bytes(&model->setting_opaque_reset_markers, next_text);
     copy_operand_bytes(&model->setting_opaque_markers, next_text);
     copy_operand_bytes(&model->setting_opaque_value_options, next_text);
+    copy_operand_bytes(&model->setting_opaque_value_grammars, next_text);
     c->operand_model = model;
   }
   if (!numeric_argv_bounds(c->kind) && c->path) {
@@ -9842,28 +9910,63 @@ typedef enum {
   OPAQUE_OPTION_MALFORMED,
 } opaque_option_t;
 
+typedef struct {
+  window_option_view_t names;
+  opaque_value_grammar_t grammar[EFFECT_SETTING_SET_LIMIT];
+} opaque_window_t;
+
+static SHELL_NONNULL(1, 2) void opaque_window_init(
+    const sg_effect_operand_model_t *model, opaque_window_t *out) {
+  window_option_view(model->setting_opaque_value_options, &out->names);
+  for (size_t j = 0; j < out->names.count; ++j) {
+    bool is_long = long_window_marker(out->names.options[j]);
+    out->grammar[j] =
+        is_long && model->setting_opaque_long_equals_only
+            ? OPAQUE_GRAMMAR_ATTACHED
+        : (is_long ? model->setting_opaque_long_attached_optional
+                   : model->setting_opaque_short_attached_optional)
+            ? OPAQUE_GRAMMAR_OPTIONAL
+            : OPAQUE_GRAMMAR_EITHER;
+  }
+  sg_effect_operand_bytes_t spec = model->setting_opaque_value_grammars;
+  if (!spec.length)
+    return;
+  shell_netstring_iter_t iter;
+  shell_netstring_iter_init(&iter, spec.data, spec.length);
+  setting_marker_value_t entry;
+  while (read_setting_marker(&iter, &entry))
+    for (size_t j = 0; j < out->names.count; ++j)
+      if (equal_operand_bytes(entry.marker, out->names.options[j])) {
+        out->grammar[j] = opaque_value_grammar(entry.value);
+        break;
+      }
+}
+
+/* Both spellings share value admission, differing only in how their
+ * exact frames delimit the attached source. */
+static opaque_option_t opaque_value_form(opaque_value_grammar_t grammar,
+                                         bool attached, bool nonempty) {
+  if (attached)
+    return nonempty && grammar != OPAQUE_GRAMMAR_NEXT ? OPAQUE_OPTION_WITH_VALUE
+                                                      : OPAQUE_OPTION_MALFORMED;
+  return grammar == OPAQUE_GRAMMAR_ATTACHED   ? OPAQUE_OPTION_MALFORMED
+         : grammar == OPAQUE_GRAMMAR_OPTIONAL ? OPAQUE_OPTION_WITH_VALUE
+                                              : OPAQUE_OPTION_EXPECT_VALUE;
+}
+
 static SHELL_NONNULL(1, 2) opaque_option_t
-    opaque_setting_option(const window_option_view_t *options,
-                          const shell_netstring_view_t *field,
-                          bool long_attached_optional, bool long_equals_only,
-                          bool short_attached_optional) {
-  for (size_t j = 0; j < options->count; ++j) {
-    sg_effect_operand_bytes_t name = options->options[j];
+    opaque_setting_option(const opaque_window_t *options,
+                          const shell_netstring_view_t *field) {
+  for (size_t j = 0; j < options->names.count; ++j) {
+    sg_effect_operand_bytes_t name = options->names.options[j];
     if (field->payload_length < name.length ||
         memcmp(field->payload, name.data, name.length))
       continue;
-    if (field->payload_length == name.length) {
-      bool is_long = long_window_marker(name);
-      if (is_long && long_equals_only)
-        return OPAQUE_OPTION_MALFORMED;
-      return (is_long ? long_attached_optional : short_attached_optional)
-                 ? OPAQUE_OPTION_WITH_VALUE
-                 : OPAQUE_OPTION_EXPECT_VALUE;
-    }
+    if (field->payload_length == name.length)
+      return opaque_value_form(options->grammar[j], false, false);
     if (field->payload[name.length] == '=')
-      return field->payload_length == name.length + 1u
-                 ? OPAQUE_OPTION_MALFORMED
-                 : OPAQUE_OPTION_WITH_VALUE;
+      return opaque_value_form(options->grammar[j], true,
+                               field->payload_length > name.length + 1u);
   }
   return OPAQUE_OPTION_NONE;
 }
@@ -9985,9 +10088,8 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
                      &opaque_reset);
   window_option_view_t opaque;
   window_option_view(clause->operand_model->setting_opaque_markers, &opaque);
-  window_option_view_t opaque_options;
-  window_option_view(clause->operand_model->setting_opaque_value_options,
-                     &opaque_options);
+  opaque_window_t opaque_options;
+  opaque_window_init(clause->operand_model, &opaque_options);
   bool expect_opaque_value = false;
   bool explicit_over_opaque =
       clause->operand_model->setting_explicit_over_opaque;
@@ -10013,16 +10115,20 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
   sg_effect_operand_bytes_t stop = clause->operand_model->setting_stop_marker;
   bool stop_at_operand = clause->operand_model->setting_stop_at_operand;
   bool clusters = clause->operand_model->window_short_option_clusters;
-  uint64_t short_values[4] = {0}, short_opaque[4] = {0};
+  uint64_t short_values[4] = {0};
+  uint8_t short_opaque[128] = {0};
   uint8_t short_markers[128] = {0};
   bool has_short_markers = false;
   if (clusters) {
     window_short_value_options(&extra, short_values, short_option,
                                (sg_effect_operand_bytes_t){0});
-    for (size_t i = 0; i < opaque_options.count; ++i)
-      add_window_short_option(short_opaque, opaque_options.options[i]);
-    for (size_t i = 0; i < 4; ++i)
-      short_values[i] |= short_opaque[i];
+    for (size_t i = 0; i < opaque_options.names.count; ++i) {
+      sg_effect_operand_bytes_t name = opaque_options.names.options[i];
+      if (!long_window_marker(name)) {
+        add_window_short_option(short_values, name);
+        short_opaque[(unsigned char)name.data[1]] = opaque_options.grammar[i];
+      }
+    }
     if (whole_marker) {
       has_short_markers |=
           add_short_setting_marker(short_markers, prefix, SETTING_SHORT_ACCEPT);
@@ -10112,12 +10218,9 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
       }
       if (offset) {
         unsigned code = field.payload[offset - 1u];
-        if (short_opaque[code / 64u] & (UINT64_C(1) << (code % 64u))) {
-          option = offset == field.payload_length &&
-                           !clause->operand_model
-                                ->setting_opaque_short_attached_optional
-                       ? OPAQUE_OPTION_EXPECT_VALUE
-                       : OPAQUE_OPTION_WITH_VALUE;
+        if (code < sizeof short_opaque && short_opaque[code]) {
+          bool attached = offset < field.payload_length;
+          option = opaque_value_form(short_opaque[code], attached, attached);
         } else {
           bool selected = short_option.length &&
                           code == (unsigned char)short_option.data[1];
@@ -10155,11 +10258,7 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
     }
     if (!expect_value) {
       if (option == OPAQUE_OPTION_NONE)
-        option = opaque_setting_option(
-            &opaque_options, &field,
-            clause->operand_model->setting_opaque_long_attached_optional,
-            clause->operand_model->setting_opaque_long_equals_only,
-            clause->operand_model->setting_opaque_short_attached_optional);
+        option = opaque_setting_option(&opaque_options, &field);
       if (option == OPAQUE_OPTION_MALFORMED)
         return SETTING_UNPROVED;
       if (option != OPAQUE_OPTION_NONE) {

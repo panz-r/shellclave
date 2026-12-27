@@ -36761,6 +36761,27 @@ static void test_opaque_config_short_clusters(void) {
   model.setting_opaque_value_options =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("2:-L,");
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  model.setting_opaque_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("2:-C,8:--config,7:--vault,");
+  model.setting_opaque_value_grammars = (sg_effect_operand_bytes_t)OPERAND_TEXT(
+      "2:-C,4:next,8:--config,8:optional,7:--vault,8:attached,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "transport --config --strict", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport --vault --strict", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "transport --vault=opaque --strict", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport -vC opaque --strict", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport -vCopaque --strict", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  model.setting_opaque_value_grammars =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("2:-C,4:next,2:-C,6:either,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  model.setting_opaque_value_grammars =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("7:--other,4:next,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  model.setting_opaque_value_grammars =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("2:-C,4:typo,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(owner);
 }
@@ -36973,6 +36994,27 @@ static void test_helper_setting_environment_fallback(void) {
         "--config file --registry=internal",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60293);
   config.setting_opaque_long_equals_only = false;
+  config.setting_opaque_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("8:--config,7:--vault,");
+  config.setting_opaque_value_grammars =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT(
+          "8:--config,8:optional,7:--vault,4:next,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "launcher_fixture -- inspect_fixture --config --registry=internal",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(
+      gate,
+      "launcher_fixture -- inspect_fixture --vault=opaque --registry=internal",
+      SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60293);
+  check(
+      gate,
+      "launcher_fixture -- inspect_fixture --vault opaque --registry=internal",
+      SG_EFFECT_NO_MATCH, 0, 0);
+  config.setting_opaque_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("8:--config,");
+  config.setting_opaque_value_grammars = (sg_effect_operand_bytes_t){0};
+
   config.setting_opaque_reset_markers =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("11:--no-config,");
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);

@@ -1984,6 +1984,14 @@ typedef struct {
    * optional source only from the remaining bytes. At the end of the
    * cluster it selects an opaque default, not the next argv field. */
   bool setting_opaque_short_attached_optional;
+  /* Optional per-option grammar overrides for the opaque value options
+   * above. Encode consecutive pairs of netstrings: declared option spelling
+   * and one of "either" (attached or next field), "attached" (required,
+   * attached only), "optional" (attached or opaque default), or "next"
+   * (required separate field). Each spelling may appear once. For long
+   * options attachment uses '=', and for a short member it is the cluster
+   * remainder. This doesn't interpret opaque configuration content. */
+  sg_effect_operand_bytes_t setting_opaque_value_grammars;
   /* Instead of last-wins between the explicit and opaque layers, declare
    * that any valid explicit value outranks opaque configuration regardless
    * of argv order. A selected opaque source still blocks environment
