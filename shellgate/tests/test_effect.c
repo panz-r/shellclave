@@ -39963,9 +39963,14 @@ static void test_declared_named_setting_profiles(void) {
                       profile_buffer, profile_buffer_bytes, SG_EFFECT_UNKNOWN,
                       rule.id);
   model.setting_explicit_require_literal = true;
+  char value_flags[] = "2:-S,6:strict,";
   model.setting_marker_values =
-      (sg_effect_operand_bytes_t)OPERAND_TEXT("2:-S,6:strict,");
+      (sg_effect_operand_bytes_t){value_flags, sizeof value_flags - 1u};
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  value_flags[3] = 'T';
+  check(gate, "transport -vS", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport -vT", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  value_flags[3] = 'S';
   profile_source.fields = "16:--profile=strict,";
   check_source_fields(gate, "transport \"$PROFILE_NAME\"", profile_buffer,
                       profile_buffer_bytes, SG_EFFECT_UNKNOWN, rule.id);
