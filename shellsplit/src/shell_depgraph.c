@@ -44904,7 +44904,8 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
                           cmd->token_lens[last_token] - begin);
     }
     dep_token_t name = {begin, cmd->token_lens[0]};
-    bool predicate = conditional || ((arguments.view.count || read_head[n]) &&
+    uint16_t first_read = has_reads ? read_head[n] : 0;
+    bool predicate = conditional || ((arguments.view.count || first_read) &&
                                      dep_loop_is_test_command(&name));
     size_t cursor = 0;
     uintptr_t previous_word = 0;
@@ -44970,7 +44971,7 @@ static SHELL_NONNULL(1, 2) shell_dep_error_t
     /* Pure test graph observations include direct expansions and presence
      * queries. Mirror them once rather than counting a second read. */
     if (predicate)
-      for (uint32_t e = has_reads ? read_head[n] : 0; e; e = read_next[e - 1]) {
+      for (uint32_t e = first_read; e; e = read_next[e - 1]) {
         DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_LOOP_PREDICATE_READ);
         const shell_dep_edge_t *edge = &segment_result->graph.edges[e - 1];
         const shell_dep_doc_t *doc =
