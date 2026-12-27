@@ -3607,11 +3607,6 @@ static SHELL_NONNULL(1) bool prior_helper_file_rule(const sg_effect_rule_t *r) {
 }
 
 static bool valid_rule(const sg_effect_rule_t *r) {
-  if ((r->first.helper_directory_relative_to_wrapper &&
-       ((r->action != SG_EFFECT_REQUIRE && r->action != SG_EFFECT_DENY_IF) ||
-        r->second.kind != SG_EFFECT_NONE)) ||
-      r->second.helper_directory_relative_to_wrapper)
-    return false;
   bool declared_background =
       r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS;
   bool directory_writer =
@@ -3623,6 +3618,13 @@ static bool valid_rule(const sg_effect_rule_t *r) {
        r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_WRITES) &&
       background_helper_tail_role(&r->second);
   bool directory_budget = helper_path_total_rule(r);
+  if ((r->first.helper_directory_relative_to_wrapper &&
+       !(directory_budget && helper_attempt_path_kind(r->first.kind)) &&
+       ((r->action != SG_EFFECT_REQUIRE && r->action != SG_EFFECT_DENY_IF) ||
+        r->second.kind != SG_EFFECT_NONE)) ||
+      (r->second.helper_directory_relative_to_wrapper &&
+       !(directory_budget && helper_attempt_path_kind(r->second.kind))))
+    return false;
   directory_writer |=
       directory_budget && helper_attempt_path_kind(r->first.kind);
   directory_reader |=
@@ -11177,7 +11179,11 @@ static SHELL_NONNULL(1, 2, 4) void helper_path_document_key(
   if (directory.data && doc->value[0] != '/') {
     sg_effect_operand_bytes_t path = helper_file_in_declared_directory(
         graph, doc->value, doc->value_len,
-        (helper_path_lane_t){.directory = directory}, key);
+        (helper_path_lane_t){.offset = doc->cwd_offset,
+                             .known_absolute =
+                                 doc->cwd_known && doc->cwd_absolute,
+                             .directory = directory},
+        key);
     if (!path.data) {
       key->length = FILE_KEY_UNKNOWN;
       key->has_parent_component = false;
@@ -20279,7 +20285,7 @@ static SHELL_NONNULL(1, 2, 6, 7, 11) sg_error_t
                                     .complete = true};
   bool wrapper_lanes =
       cmd->cwd_alternate &&
-      (!tail.directory.data ||
+      (!tail.directory.data || tail.directory.data[0] != '/' ||
        (scope && scope->kind == SG_EFFECT_PATHNAME_OPEN_BUDGET_IN_CWD_TREE));
   unsigned lanes = 1u + wrapper_lanes;
   for (unsigned lane = 0; lane < lanes; ++lane) {

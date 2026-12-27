@@ -29021,6 +29021,28 @@ static void test_attempt_budget_at_declared_helper_directory(void) {
   check(gate, "relay_fixture --root /jobs -- build_fixture a u/../b",
         SG_EFFECT_NO_MATCH, 0, 0);
 
+  rule.first.helper_directory_relative_to_wrapper = true;
+  rule.first.path = "/project/jobs";
+  rule.first.path_length = sizeof "/project/jobs" - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "relay_fixture --root jobs -- build_fixture a ./a",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "relay_fixture --root jobs -- build_fixture a b", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "cd /away || cd /project || exit 1; "
+        "relay_fixture --root jobs -- build_fixture a b",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "cd /away || cd /project || exit 1; "
+        "relay_fixture --root jobs -- build_fixture a b",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
+  rule.first.helper_directory_relative_to_wrapper = false;
+  rule.first.path = "/jobs";
+  rule.first.path_length = sizeof "/jobs" - 1u;
   rule.first.kind = SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT;
   rule.first.helper_second_path_argument = 2;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
@@ -29050,6 +29072,12 @@ static void test_attempt_budget_at_declared_helper_directory(void) {
                     "relay_fixture --root /away/job -- build_fixture "
                     "tree tree/a >own",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.second.helper_directory_relative_to_wrapper = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "relay_fixture --root job -- build_fixture "
+                    "tree tree/a >own",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(wrapper);
   st_policy_free(helper);
