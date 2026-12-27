@@ -30308,6 +30308,23 @@ static void test_background_relative_declared_role(void) {
         "cd /project/left || cd /project/right || exit 1; "
         "inspect_fixture /project/left/work/out work/log &",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.second.scope_path_at_command_cwd = false;
+  rule.second.path = "/project/work";
+  rule.second.path_length = sizeof "/project/work" - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "assemble_fixture work/out & "
+        "cd /project/work || cd /project || exit 1; "
+        "inspect_fixture work/out out &",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "assemble_fixture work/out & "
+        "cd /project/work || cd /project || exit 1; "
+        "inspect_fixture work/out other &",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.second.scope_path_at_command_cwd = true;
+  rule.second.path = "work";
+  rule.second.path_length = sizeof "work" - 1u;
   rule.second.path_footer_fields = 1u;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "assemble_fixture work/out & inspect_fixture a ./work/out &",

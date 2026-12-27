@@ -19006,16 +19006,22 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9) sg_error_t project_owner_path_set(
     return SG_OK;
   bool helper = helper_attempt_path_kind(selector->kind);
   bool paired = helper_root_target_kind(selector->kind);
+  bool direct_scoped =
+      selector->kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE;
+  sg_effect_path_match_t mode = scope_path_match(selector);
+  bool framed_scope =
+      (helper || direct_scoped) && !paired && lexical_tree_union_mode(mode);
   sg_effect_operand_bytes_t roots[EFFECT_PATH_ROOT_LIMIT] = {
       {selector->path, selector->path_length}};
   size_t root_count =
-      helper && !paired && lexical_tree_union_mode(scope_path_match(selector))
+      framed_scope
           ? read_framed_path_roots(selector->path, selector->path_length, roots)
           : 1u;
   bool unresolved = subject != FACT_YES;
   const shell_dep_cmd_t *cmd = &node->cmd;
   uint16_t alternate = cmd->cwd_alternate;
-  bool relative_scope = helper && selector->scope_path_at_command_cwd;
+  bool relative_scope =
+      (helper || direct_scoped) && selector->scope_path_at_command_cwd;
   sg_effect_operand_bytes_t anchor[2] = {{0}, {0}};
   if (relative_scope) {
     anchor[0] =
@@ -19070,37 +19076,40 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9) sg_error_t project_owner_path_set(
         doc.cwd_offset = alternate - 1u;
       uint8_t label = ROUTE_KEY_UNRESOLVED;
       bool required = true;
-      if (helper) {
-        effect_file_key_t key;
-        helper_path_document_key(graph, &doc, tail.directory, &key);
-        if (key.length != FILE_KEY_UNKNOWN && !key.has_parent_component) {
-          document_key_view_t file = {key.bytes, key.length, false};
-          fact_truth_t scope =
-              paired ? helper_declared_target_grade(
-                           root_grade[lane], declared[lane],
-                           (sg_effect_operand_bytes_t){key.bytes, key.length},
-                           selector->maximum_path_tail_depth)
-                     : helper_scoped_path_grade(selector, file, roots,
-                                                root_count, anchor[lane], NULL);
-          if (scope == FACT_NO) {
-            label = 0;
-          } else {
-            paths->any_path = true;
-            /* Unproved scope membership doesn't erase a resolved target.
-             * It can affect this key, but it can't prove a barrier. */
-            required = scope == FACT_YES;
-            label =
-                intern
-                    ? route_key_label(keys, key.bytes, (uint16_t)key.length)
-                    : route_key_lookup(keys, key.bytes, (uint16_t)key.length);
-            if (intern && !label)
-              label = ROUTE_KEY_UNRESOLVED;
-          }
+      effect_file_key_t key;
+      helper_path_document_key(graph, &doc, tail.directory, &key);
+      if (key.length != FILE_KEY_UNKNOWN && !key.has_parent_component) {
+        document_key_view_t file = {key.bytes, key.length, false};
+        fact_truth_t scope = FACT_YES;
+        if (paired)
+          scope = helper_declared_target_grade(
+              root_grade[lane], declared[lane],
+              (sg_effect_operand_bytes_t){key.bytes, key.length},
+              selector->maximum_path_tail_depth);
+        else if (helper)
+          scope = helper_scoped_path_grade(selector, file, roots, root_count,
+                                           anchor[lane], NULL);
+        else if (direct_scoped)
+          scope = !relative_scope ? test_file_identity(key.bytes, key.length,
+                                                       false, selector)
+                  : framed_scope
+                      ? relative_root_union_test(
+                            file, anchor[lane], roots, root_count,
+                            mode == SG_EFFECT_PATH_OUTSIDE_TREES)
+                      : test_setup_relative_scope(graph, &doc, file, selector);
+        if (scope == FACT_NO) {
+          label = 0;
+        } else {
+          paths->any_path = true;
+          /* Unproved scope membership doesn't erase a resolved target.
+           * It can affect this key, but it can't prove a barrier. */
+          required = scope == FACT_YES;
+          label = intern
+                      ? route_key_label(keys, key.bytes, (uint16_t)key.length)
+                      : route_key_lookup(keys, key.bytes, (uint16_t)key.length);
+          if (intern && !label)
+            label = ROUTE_KEY_UNRESOLVED;
         }
-      } else {
-        label = classified_file_target(graph, &doc, keys, intern, true);
-        if (intern && !label)
-          label = ROUTE_KEY_UNRESOLVED;
       }
       if (label == ROUTE_KEY_UNRESOLVED) {
         unresolved = true;
@@ -20090,7 +20099,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 9, 10) fact_truth_t
     return selected;
   }
   operand_storage_t storage;
-  if (helper_attempt_path_kind(selector->kind)) {
+  if (helper_attempt_path_kind(selector->kind) ||
+      selector->kind == SG_EFFECT_COMMAND_FILE_TAIL ||
+      selector->kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE) {
     temporal_owner_paths_t projected;
     unsigned fields = 0;
     uint8_t before = paths->keys.count;
@@ -20113,84 +20124,42 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 9, 10) fact_truth_t
       }
     return projected.any_path ? projected.subject : FACT_NO;
   }
-  bool scoped =
-      selector->kind == SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE;
-  if (selector->kind != SG_EFFECT_COMMAND_FILE_TAIL && !scoped) {
-    const shell_dep_doc_t *doc;
-    const shell_dep_cmd_t *cmd = &node->cmd;
-    bool covered = cmd->cwd_alternate != 0;
-    sg_effect_clause_t role;
-    if (covered) {
-      role = *selector;
-      role.path = NULL;
-      role.path_length = 0;
-    }
-    fact_truth_t selected =
-        selected_file_operand(graph, (uint8_t)owner, covered ? &role : selector,
-                              &storage, &doc, error, subjects);
-    *unresolved = selected == FACT_UNKNOWN;
-    if (selected != FACT_YES)
-      return selected;
-    if (!covered) {
-      *unresolved = background_record_path(graph, doc, owner, read, paths,
-                                           memo) == FACT_UNKNOWN;
-      return selected;
-    }
-    if (*visits > SG_EFFECT_MAX_VISITS - 2u) {
-      *error = SG_ERR_TRUNC;
-      return FACT_UNKNOWN;
-    }
-    *visits += 2u;
-    background_path_scope_t scope;
-    if (selector->path)
-      background_path_scope(graph, selector, false, true, cmd->cwd_offset,
-                            cmd->cwd_alternate, &scope);
-    shell_dep_doc_t request = *doc;
-    request.cwd_offset = cmd->cwd_offset;
-    return background_record_covered_document(
-               graph, cmd->cwd_alternate, selector->path ? &scope : NULL, owner,
-               read, &request, paths, memo, unresolved)
-               ? selected
-               : FACT_NO;
+  const shell_dep_doc_t *doc;
+  const shell_dep_cmd_t *cmd = &node->cmd;
+  bool covered = cmd->cwd_alternate != 0;
+  sg_effect_clause_t role;
+  if (covered) {
+    role = *selector;
+    role.path = NULL;
+    role.path_length = 0;
   }
-  unsigned char argv[EFFECT_ARGV_CAPACITY];
-  path_tail_t tail;
-  fact_truth_t selected = select_file_tail(node, selector, &storage, subjects,
-                                           argv, &tail, error, NULL);
+  fact_truth_t selected =
+      selected_file_operand(graph, (uint8_t)owner, covered ? &role : selector,
+                            &storage, &doc, error, subjects);
   *unresolved = selected == FACT_UNKNOWN;
-  if (selected == FACT_YES) {
-    const shell_dep_cmd_t *cmd = &node->cmd;
-    background_path_scope_t scope;
-    uint16_t alternate = cmd->cwd_alternate;
-    unsigned lanes = 1u + !!alternate;
-    if (scoped)
-      background_path_scope(graph, selector,
-                            selector->scope_path_at_command_cwd,
-                            cmd->cwd_known && cmd->cwd_absolute,
-                            cmd->cwd_offset, alternate, &scope);
-    bool any = false;
-    shell_dep_doc_t doc;
-    fact_truth_t field;
-    while ((field = path_tail_next(&tail, cmd, &doc)) != FACT_NO) {
-      if (*visits > SG_EFFECT_MAX_VISITS - lanes) {
-        *error = SG_ERR_TRUNC;
-        return FACT_UNKNOWN;
-      }
-      *visits += lanes;
-      if (field == FACT_YES) {
-        any |= background_record_covered_document(
-            graph, alternate, scoped ? &scope : NULL, owner, read, &doc, paths,
-            memo, unresolved);
-        if (memo->conflict == FACT_YES)
-          break;
-      } else {
-        any = *unresolved = true;
-      }
-    }
-    if (!any)
-      return FACT_NO;
+  if (selected != FACT_YES)
+    return selected;
+  if (!covered) {
+    *unresolved = background_record_path(graph, doc, owner, read, paths,
+                                         memo) == FACT_UNKNOWN;
+    return selected;
   }
-  return selected;
+  if (*visits > SG_EFFECT_MAX_VISITS - 2u) {
+    *error = SG_ERR_TRUNC;
+    return FACT_UNKNOWN;
+  }
+  *visits += 2u;
+  background_path_scope_t scope;
+  if (selector->path)
+    background_path_scope(graph, selector, false, true, cmd->cwd_offset,
+                          cmd->cwd_alternate, &scope);
+  shell_dep_doc_t request = *doc;
+  request.cwd_offset = cmd->cwd_offset;
+  return background_record_covered_document(
+             graph, cmd->cwd_alternate, selector->path ? &scope : NULL, owner,
+             read, &request, paths, memo, unresolved)
+             ? selected
+             : FACT_NO;
 }
 
 static bool background_simple_invocation(const shell_dep_node_t *node) {
