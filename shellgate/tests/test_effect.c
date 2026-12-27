@@ -30327,7 +30327,49 @@ static void test_background_workspace_local_root(void) {
                     "READ_ROOT=./elsewhere: relay_fixture --directory "
                     "/project/tenant -- inspect_fixture item &",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.background_use_parent_routes = true;
   rule.second.kind = SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_ENV_PATH_LIST;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate,
+      "export WRITE_ROOT=/project/tenant READ_ROOT=/project/tenant "
+      "|| exit 1; assemble_fixture tenant/item other & "
+      "relay_fixture --directory /project/tenant -- inspect_fixture item &",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate,
+      "export WRITE_ROOT=/project/tenant READ_ROOT=/project/tenant "
+      "|| exit 1; WRITE_ROOT=./elsewhere assemble_fixture tenant/item other & "
+      "relay_fixture --directory /project/tenant -- inspect_fixture item &",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "export WRITE_ROOT=/project/tenant READ_ROOT=/project/tenant; "
+      "assemble_fixture tenant/item other & "
+      "relay_fixture --directory /project/tenant -- inspect_fixture item &",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  const sg_effect_operand_model_t optional_writes = {
+      .shape_policy = writer,
+      .command = OPERAND_TEXT("assemble_fixture"),
+      .argument = 1u,
+      .path_window_marker = OPERAND_TEXT("--paths"),
+      .path_window_end_marker = OPERAND_TEXT("--end"),
+  };
+  rule.first.operand_model = &optional_writes;
+  rule.first.path_tail_allow_empty = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char empty[] = "assemble_fixture --paths --end & "
+                       "relay_fixture --directory /project/tenant "
+                       "-- inspect_fixture item &";
+  CHECK(shell_dep_graph_parse(empty, sizeof empty - 1u, "/project", &limits,
+                              &graph) == SHELL_DEP_OK);
+  sg_effect_result_t borrowed;
+  sg_test_alloc_fail_at(1);
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &borrowed) ==
+        SG_OK);
+  CHECK(borrowed.status == SG_EFFECT_NO_MATCH && sg_test_alloc_count() == 0);
+  sg_test_alloc_reset();
+  check_with_limits(gate, empty, &limits, SG_EFFECT_NO_MATCH, 0, 0);
   st_policy_t *helper_writer = command_policy("record_fixture *");
   rule.second.environment_name = "READ_ROOT";
   rule.second.environment_name_length = sizeof "READ_ROOT" - 1u;
@@ -30335,6 +30377,7 @@ static void test_background_workspace_local_root(void) {
   rule.first.peer_policy = helper_writer;
   rule.first.environment_name = "WRITE_ROOT";
   rule.first.environment_name_length = sizeof "WRITE_ROOT" - 1u;
+  rule.background_use_parent_routes = false;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(
       gate,

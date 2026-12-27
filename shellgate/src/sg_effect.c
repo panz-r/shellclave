@@ -5772,7 +5772,9 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
         plan->launch_captures |= SG_CAPTURE_OUTPUT_OPENS;
     }
     bool layered = layered_setting_rule(&step->rule);
-    bool exact_env = layered || exact_env_kind(step->rule.first.kind);
+    bool exact_env = layered || exact_env_kind(step->rule.first.kind) ||
+                     (background_output_action(step->rule.action) &&
+                      background_workspace_path_kind(step->rule.second.kind));
     plan->exact_environment |= exact_env;
     if (env_absence_kind(step->rule.first.kind) || exact_env ||
         (background_output_action(step->rule.action) &&
@@ -8995,6 +8997,7 @@ static sg_error_t eval_scope(const sg_effect_step_t *step,
 
 typedef struct {
   sg_effect_operand_bytes_t name;
+  const shell_flow_graph_t *flow;
   union {
     shell_flow_env_index_t *presence;
     shell_flow_env_value_index_t *values;
@@ -9086,6 +9089,7 @@ typedef struct {
   /* Evaluation wrapper owns the optional typed slab. Local-only or
    * irrelevant selectors do not acquire an inherited row. */
   void **inherited_storage;
+  const shell_flow_graph_t *active_flow;
   const env_inherited_entry_t *active_inherited[ENV_PREFIX_WIDTH];
   bool exact_environment;
   bool presence_ready;
@@ -13764,7 +13768,7 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
                     const shell_flow_command_index_t *reachable,
                     uint32_t *visits) {
   uint32_t max_work = 6u * flow->point_count + reachable->invocation_count +
-                      reachable->success_count;
+                      reachable->success_count + reachable->async_launch_count;
   if (max_work > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
   *visits += max_work;
@@ -13780,6 +13784,19 @@ typedef struct {
   flow_schedule_cache_t *schedule;
 } env_flow_context_t;
 
+/* Prefix facts come from the dependency graph, but inherited values,
+ * reachability and agreement caches belong to one control-flow projection. */
+static SHELL_NONNULL(1) void bind_env_flow(env_prefix_index_t *index,
+                                           const shell_flow_graph_t *flow) {
+  if (index->active_flow == flow)
+    return;
+  index->active_flow = flow;
+  memset(index->active_inherited, 0, sizeof index->active_inherited);
+  index->presence_ready = index->profile_test_ready = index->agreement_ready =
+      false;
+  index->cold_profile_names = 0;
+}
+
 static SHELL_NONNULL(1, 3, 4, 5) const env_inherited_entry_t *memo_env_flow(
     const env_flow_context_t *ctx, sg_effect_operand_bytes_t name,
     env_prefix_index_t *index, uint32_t *visits, sg_error_t *error) {
@@ -13787,7 +13804,7 @@ static SHELL_NONNULL(1, 3, 4, 5) const env_inherited_entry_t *memo_env_flow(
   for (; age < index->cache_width; ++age) {
     unsigned slot = index->inherited_lru[age];
     const env_inherited_entry_t *entry = &index->inherited[slot];
-    if (equal_operand_bytes(entry->name, name))
+    if (entry->flow == ctx->flow && equal_operand_bytes(entry->name, name))
       break;
   }
   bool hit = age < index->cache_width;
@@ -13826,6 +13843,7 @@ static SHELL_NONNULL(1, 3, 4, 5) const env_inherited_entry_t *memo_env_flow(
     *index->inherited_storage = storage;
   }
   entry->name = name;
+  entry->flow = ctx->flow;
   const shell_flow_schedule_t *schedule =
       ctx->schedule->ready ? &ctx->schedule->value : NULL;
   if (index->exact_environment) {
@@ -19148,6 +19166,7 @@ typedef struct {
   background_access_cohorts_t *cohorts;
   uint32_t *visits;
   env_prefix_index_t *environment;
+  const env_flow_context_t *environment_flow;
   /* Retain distinct lexical owner witnesses only for the parent-route
    * comparison. A bounded overflow is possible, never an exclusion. */
   uint16_t witness_head[SHELL_DEP_MAX_NODES], witness_count;
@@ -19168,29 +19187,31 @@ typedef struct {
   bool any_path, unknown_identity;
 } temporal_owner_paths_t;
 
-/* Project a selected invocation once for temporal and background relations.
- * A key observed on every CWD lane is certain even when different operands
- * name it. The optional scan charge covers lane work in background queries;
- * temporal callers already precharge a bounded field census. */
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9) sg_error_t project_owner_path_set(
+/* Keep the selected frame alive across path and environment projection.
+ * A known empty window establishes no request and never needs an env row. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
+    select_owner_path_set(const shell_dep_node_t *node,
+                          const sg_effect_clause_t *selector,
+                          command_subject_index_t *subjects,
+                          operand_storage_t *storage, unsigned char *argv,
+                          path_tail_t *tail, temporal_owner_paths_t *paths) {
+  *paths = (temporal_owner_paths_t){0};
+  sg_error_t error = SG_OK;
+  paths->subject = select_file_tail(node, selector, storage, subjects, argv,
+                                    tail, &error, NULL, PATH_TAIL_SELECT_PEER);
+  paths->any_path = paths->unknown_identity = paths->subject == FACT_UNKNOWN;
+  return error;
+}
+
+/* Union known keys on each working-directory lane before intersection.
+ * Background callers meter actual field-scope pairs; temporal callers
+ * precharge a bounded field census instead. */
+static SHELL_NONNULL(1, 2, 3, 4, 6, 8) sg_error_t reduce_owner_path_set(
     const shell_dep_graph_t *graph, const shell_dep_node_t *node,
-    const sg_effect_clause_t *selector, route_keys_t *keys,
-    command_subject_index_t *subjects, operand_storage_t *storage,
+    const sg_effect_clause_t *selector, route_keys_t *keys, path_tail_t tail,
     unsigned *fields, bool intern, temporal_owner_paths_t *paths,
     uint32_t *visits, const background_owner_roots_t *workspace) {
-  *paths = (temporal_owner_paths_t){0};
   uint64_t lane_keys[2][ROUTE_KEY_PLANES] = {{0}};
-  unsigned char argv[EFFECT_ARGV_CAPACITY];
-  path_tail_t tail;
-  sg_error_t error = SG_OK;
-  fact_truth_t subject =
-      select_file_tail(node, selector, storage, subjects, argv, &tail, &error,
-                       NULL, PATH_TAIL_SELECT_PEER);
-  if (error != SG_OK)
-    return error;
-  paths->subject = subject;
-  if (subject == FACT_NO)
-    return SG_OK;
   bool helper = helper_attempt_path_kind(selector->kind);
   bool paired = helper_root_target_kind(selector->kind);
   bool direct_scoped =
@@ -19204,7 +19225,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9) sg_error_t project_owner_path_set(
       framed_scope
           ? read_framed_path_roots(selector->path, selector->path_length, roots)
           : 1u;
-  bool unresolved = subject != FACT_YES;
+  bool unresolved = false;
   const shell_dep_cmd_t *cmd = &node->cmd;
   uint16_t alternate = cmd->cwd_alternate;
   bool relative_scope =
@@ -19220,7 +19241,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9) sg_error_t project_owner_path_set(
   effect_file_key_t root_scratch[2];
   sg_effect_operand_bytes_t declared[2] = {{0}, {0}};
   fact_truth_t root_grade[2] = {FACT_YES, FACT_YES};
-  if (paired && subject == FACT_YES) {
+  if (paired) {
     unsigned lanes = 1u + !!alternate;
     if (visits) {
       if (lanes > SG_EFFECT_MAX_VISITS - *visits)
@@ -19232,8 +19253,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9) sg_error_t project_owner_path_set(
           graph, selector, cmd, tail.declared_root, lane, &root_scratch[lane],
           &declared[lane], tail.directory);
   }
-  while (subject == FACT_YES && (root_grade[0] != FACT_NO ||
-                                 (alternate && root_grade[1] != FACT_NO))) {
+  while (root_grade[0] != FACT_NO || (alternate && root_grade[1] != FACT_NO)) {
     shell_dep_doc_t doc;
     fact_truth_t field = path_tail_next(&tail, &node->cmd, &doc);
     if (field == FACT_NO)
@@ -19334,6 +19354,22 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9) sg_error_t project_owner_path_set(
   paths->any_path |= unresolved;
   paths->unknown_identity = unresolved;
   return SG_OK;
+}
+
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9) sg_error_t project_owner_path_set(
+    const shell_dep_graph_t *graph, const shell_dep_node_t *node,
+    const sg_effect_clause_t *selector, route_keys_t *keys,
+    command_subject_index_t *subjects, operand_storage_t *storage,
+    unsigned *fields, bool intern, temporal_owner_paths_t *paths,
+    uint32_t *visits) {
+  unsigned char argv[EFFECT_ARGV_CAPACITY];
+  path_tail_t tail;
+  sg_error_t error = select_owner_path_set(node, selector, subjects, storage,
+                                           argv, &tail, paths);
+  if (error != SG_OK || paths->subject != FACT_YES || !tail.remaining)
+    return error;
+  return reduce_owner_path_set(graph, node, selector, keys, tail, fields,
+                               intern, paths, visits, NULL);
 }
 
 static SHELL_NONNULL(1) void background_open_unproved(
@@ -20247,16 +20283,30 @@ static SHELL_NONNULL(1) sg_effect_clause_t
  * retain possible exact lexical keys but cannot prove a conflict. */
 static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8, 10, 11) sg_error_t
     project_background_workspace(
-        const shell_dep_graph_t *graph, const shell_dep_node_t *node,
-        const sg_effect_clause_t *selector, const shell_dep_doc_t *local,
+        const env_flow_context_t *ctx, const shell_dep_node_t *node,
+        const sg_effect_clause_t *selector, env_prefix_index_t *environment,
         route_keys_t *keys, command_subject_index_t *subjects,
         operand_storage_t *storage, unsigned *fields, bool intern,
         temporal_owner_paths_t *projected, uint32_t *visits) {
+  const shell_dep_graph_t *graph = ctx->graph;
+  uint8_t owner = (uint8_t)(node - graph->nodes);
+  unsigned char argv[EFFECT_ARGV_CAPACITY];
+  path_tail_t tail;
+  sg_error_t error = select_owner_path_set(node, selector, subjects, storage,
+                                           argv, &tail, projected);
+  if (error != SG_OK || projected->subject != FACT_YES || !tail.remaining)
+    return error;
+  const shell_dep_doc_t *local = environment->latest[0][owner];
+  if (!local && ctx->flow) {
+    error = prepare_env_row(ctx, environment, 0, visits);
+    if (error != SG_OK)
+      return error;
+  }
   char bytes[SG_EFFECT_MAX_OPERAND_TEXT];
-  size_t width;
+  shell_flow_env_alternatives_t values = launch_env_alternatives(
+      local, environment->active_inherited[0], owner, bytes);
   background_owner_roots_t scope = {.validity = {FACT_UNKNOWN, FACT_UNKNOWN}};
-  if (local &&
-      shell_dep_doc_write_literal_prefix(local, bytes, sizeof bytes, &width)) {
+  if (!values.opaque_value && !values.may_be_absent && values.count == 1u) {
     const shell_dep_cmd_t *cmd = &node->cmd;
     for (unsigned lane = 0; lane < 1u + !!cmd->cwd_alternate; ++lane) {
       sg_effect_operand_bytes_t cwd =
@@ -20265,13 +20315,14 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8, 10, 11) sg_error_t
                                                        : cmd->cwd_offset)
                              : canonical_command_cwd(graph, cmd);
       scope.validity[lane] = project_environment_root_list(
-          (sg_effect_operand_bytes_t){bytes, width}, cwd,
-          selector->relative_environment_root,
+          (sg_effect_operand_bytes_t){values.literals[0].data,
+                                      values.literals[0].length},
+          cwd, selector->relative_environment_root,
           workspace_tail_root_list(selector->kind), &scope.roots[lane]);
     }
   }
-  return project_owner_path_set(graph, node, selector, keys, subjects, storage,
-                                fields, intern, projected, visits, &scope);
+  return reduce_owner_path_set(graph, node, selector, keys, tail, fields,
+                               intern, projected, visits, &scope);
 }
 
 static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 9, 10) fact_truth_t
@@ -20345,12 +20396,12 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 9, 10) fact_truth_t
     uint8_t before = paths->keys.count;
     if (background_workspace_path_kind(selector->kind)) {
       *error = project_background_workspace(
-          graph, node, selector, paths->environment->latest[0][owner],
+          paths->environment_flow, node, selector, paths->environment,
           &paths->keys, subjects, &storage, &fields, !read, &projected, visits);
     } else {
-      *error = project_owner_path_set(graph, node, selector, &paths->keys,
-                                      subjects, &storage, &fields, !read,
-                                      &projected, visits, NULL);
+      *error =
+          project_owner_path_set(graph, node, selector, &paths->keys, subjects,
+                                 &storage, &fields, !read, &projected, visits);
     }
     if (*error != SG_OK)
       return FACT_UNKNOWN;
@@ -20650,6 +20701,27 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
   background_access_cohorts_t cohorts = {0};
   paths.visits = visits;
   paths.environment = environment;
+  shell_flow_command_index_t parent_commands;
+  flow_schedule_cache_t parent_schedule = {0};
+  env_flow_context_t parent_environment = {.graph = graph};
+  bool workspace = background_workspace_path_kind(selector->kind) ||
+                   (reader && background_workspace_path_kind(reader->kind));
+  if (workspace) {
+    if (parent) {
+      if (parent->graph.point_count > SG_EFFECT_MAX_VISITS - *visits)
+        return SG_ERR_TRUNC;
+      *visits += parent->graph.point_count;
+      shell_flow_command_index_build(&parent->graph, &parent->reached,
+                                     &parent_commands);
+      parent_environment.flow = &parent->graph;
+      parent_environment.reachable = &parent_commands;
+      parent_environment.reached = &parent->reached;
+      parent_environment.schedule = &parent_schedule;
+    }
+    bind_env_flow(environment, parent_environment.flow);
+  }
+  paths.environment_flow = &parent_environment;
+
   if (background_workspace_path_kind(selector->kind)) {
     sg_error_t prepared = index_env_prefixes(graph, selector->environment_name,
                                              selector->environment_name_length,
@@ -21398,7 +21470,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
         temporal_owner_paths_t paths;
         error = project_owner_path_set(graph, node, operand, &stream->keys,
                                        subjects, &storage, &temporal_fields,
-                                       true, &paths, NULL, NULL);
+                                       true, &paths, NULL);
         if (error != SG_OK)
           return error;
         uint16_t start = stream->count;
@@ -22369,7 +22441,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) sg_error_t project_open_tail_keys(
     const shell_dep_node_t *node = &graph->nodes[owner];
     sg_error_t error =
         project_owner_path_set(graph, node, selector, keys, subjects, &storage,
-                               &fields, false, &paths, NULL, NULL);
+                               &fields, false, &paths, NULL);
     if (error != SG_OK)
       return error;
     for (unsigned plane = 0; plane < ROUTE_KEY_PLANES; ++plane) {
@@ -23665,9 +23737,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
       continue;
     }
     temporal_owner_paths_t paths;
-    error = project_owner_path_set(graph, &graph->nodes[owner], creator, &keys,
-                                   subjects, &storage, &fields, true, &paths,
-                                   NULL, NULL);
+    error =
+        project_owner_path_set(graph, &graph->nodes[owner], creator, &keys,
+                               subjects, &storage, &fields, true, &paths, NULL);
     if (error != SG_OK)
       return error;
     if (paths.unknown_identity) {
@@ -26516,6 +26588,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10) sg_error_t
       env_flow_context_t context = {graph, modeled ? &flow : NULL,
                                     modeled ? &commands : NULL, &reached,
                                     &schedule};
+      bind_env_flow(&env_prefix, context.flow);
       if (queries & SG_FLOW_DECLARED_SETTING)
         error = eval_declared_setting(step, &context, &env_prefix, &subjects,
                                       &declared_setting, &visits, &best, &rank,
