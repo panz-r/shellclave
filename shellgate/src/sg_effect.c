@@ -4242,14 +4242,14 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   bool unary_path =
       (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
       r->second.kind == SG_EFFECT_NONE;
-  if (((r->first.helper_binding_descriptor_argument ||
-        helper_binding_open_origin(&r->first)) &&
-       !unary_effect_rule(r)) ||
+  if ((r->first.helper_binding_descriptor_argument && !unary_effect_rule(r) &&
+       !prior_helper_file_rule(r)) ||
+      (helper_binding_open_origin(&r->first) && !unary_effect_rule(r)) ||
       (r->second.helper_binding_descriptor_argument &&
-       !(prior_helper_file_rule(r) &&
-         !setup_path_selector_kind(r->first.kind))) ||
+       !prior_helper_file_rule(r)) ||
       helper_binding_open_origin(&r->second) ||
-      (r->invalidator && (r->invalidator->helper_binding_descriptor_argument ||
+      (r->invalidator && ((r->invalidator->helper_binding_descriptor_argument &&
+                           !prior_return_action(r->action)) ||
                           helper_binding_open_origin(r->invalidator))))
     return false;
   if ((r->first.auxiliary_operand_open_origin && !unary_path) ||
@@ -27146,8 +27146,12 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
     if (error != SG_OK)
       return error;
     if (key == ROUTE_KEY_UNRESOLVED) {
+      /* A numbered helper can have a complete original-open cover even
+       * if its scalar key is ambiguous. Only the sparse projector may
+       * resolve the admitted slot and enumerate the observed keys. */
       if (flow &&
-          (retained_binding_path_cover_available(graph, &graph->nodes[owner],
+          (step->rule.first.helper_binding_descriptor_argument ||
+           retained_binding_path_cover_available(graph, &graph->nodes[owner],
                                                  &step->rule.first) ||
            (prior_return_action(step->rule.action) &&
             step->rule.first.kind == SG_EFFECT_COMMAND_FILE_OPERAND &&

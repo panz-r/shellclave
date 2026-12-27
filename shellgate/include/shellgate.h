@@ -2396,11 +2396,11 @@ typedef struct {
    * bytes alone do not prove executable provenance, even if they name the
    * same allowed lexical path. This does not certify runtime lookup. */
   bool helper_executable_require_source_literal;
-  /* On unary HELPER_WRAPPER_AUX_IS_FILE, nonzero selects a distinct
-   * positional field in the admitted helper argv as one decimal fd 3–9.
-   * Set helper_binding_descriptor to zero in this mode. This checks the
-   * wrapper's actual retained capability; it does not infer a helper
-   * descriptor read, remapping, or any child behavior. */
+  /* On HELPER_WRAPPER_AUX_IS_FILE, nonzero selects a distinct positional
+   * field in the admitted helper argv as one decimal fd 3–9. Set
+   * helper_binding_descriptor to zero. Unary checks, keyed prior-return
+   * roles and supported completion selectors use the wrapper's retained
+   * capability, not a presumed read, remapping or child behavior. */
   uint8_t helper_binding_descriptor_argument;
   /* Unary HELPER_WRAPPER_AUX_IS_FILE may also require the selected
    * retained pathname open to belong to the wrapper itself. An alias

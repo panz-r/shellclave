@@ -22740,6 +22740,121 @@ static void test_prior_success_uses_verifiers_final_binding(void) {
                     "relay_fixture -- check_fixture 4 /project/private/a "
                     "4<private/a; inspect_fixture <private/a",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, dynamic.id);
+  /* The consumer is the original open, even if a later redirect hides it
+   * from the command. Verification must precede that setup point. */
+  dynamic.action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS;
+  dynamic.first.kind = SG_EFFECT_INPUT_OPEN;
+  dynamic.first.path = NULL;
+  dynamic.first.path_length = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &dynamic, 1) == SG_OK);
+  check_with_limits(gate,
+                    "relay_fixture -- check_fixture 5 /project/private/a "
+                    "4<private/b 5<private/a && inspect_fixture <private/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "relay_fixture -- check_fixture 4 /project/private/a "
+                    "4<private/a && inspect_fixture <private/b <private/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, dynamic.id);
+  check_with_limits(gate,
+                    "relay_fixture -- check_fixture 5 /project/private/a "
+                    "4<private/a 5<private/b && inspect_fixture <private/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, dynamic.id);
+  check_with_limits(gate,
+                    "relay_fixture -- check_fixture 4 /project/private/a "
+                    "4<private/a && rewrite_fixture private/a && "
+                    "inspect_fixture <private/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, dynamic.id);
+  dynamic.action = SG_EFFECT_REQUIRE_PRIOR_RETURN;
+  CHECK(sg_gate_set_effect_rules(gate, &dynamic, 1) == SG_OK);
+  check_with_limits(gate,
+                    "relay_fixture -- check_fixture 4 /project/private/a "
+                    "4<private/a; inspect_fixture <private/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, dynamic.id);
+  /* A writer uses its own admitted slot. Opening or keeping some other
+   * descriptor does not invalidate this declared file role. */
+  sg_effect_clause_t numbered_writer = dynamic.second;
+  st_policy_t *numbered_mutator = command_policy("change_fixture * *");
+  numbered_writer.peer_policy = numbered_mutator;
+  numbered_writer.helper_binding_open_modes = 1u
+                                              << SHELL_DEP_PATH_OPEN_READ_WRITE;
+  dynamic = rule;
+  dynamic.invalidator = &numbered_writer;
+  CHECK(sg_gate_set_effect_rules(gate, &dynamic, 1) == SG_OK);
+  check_with_limits(
+      gate,
+      "relay_fixture -- check_fixture /project/private/a "
+      "<private/a && relay_fixture -- change_fixture 4 "
+      "/project/private/a 4<>private/a && inspect_fixture <private/a",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, dynamic.id);
+  check_with_limits(gate,
+                    "relay_fixture -- check_fixture /project/private/a "
+                    "<private/a && relay_fixture -- change_fixture 5 "
+                    "/project/private/b 4<private/a 5<>private/b "
+                    "&& inspect_fixture <private/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  dynamic.first.kind = SG_EFFECT_INPUT_OPEN;
+  dynamic.first.path = NULL;
+  dynamic.first.path_length = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &dynamic, 1) == SG_OK);
+  check_with_limits(
+      gate,
+      "relay_fixture -- check_fixture /project/private/a "
+      "<private/a && { relay_fixture -- change_fixture 4 "
+      "/project/private/a 4<>private/a; inspect_fixture <private/a; }",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, dynamic.id);
+  check_with_limits(
+      gate,
+      "relay_fixture -- check_fixture /project/private/a "
+      "<private/a && relay_fixture -- change_fixture 4 "
+      "/project/private/b 4<>private/b && inspect_fixture <private/a",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  dynamic = rule;
+  dynamic.first = numbered_writer;
+  CHECK(sg_gate_set_effect_rules(gate, &dynamic, 1) == SG_OK);
+  check_with_limits(gate,
+                    "relay_fixture -- check_fixture /project/private/a "
+                    "<private/a && relay_fixture -- change_fixture 4 "
+                    "/project/private/a 4<>private/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "relay_fixture -- check_fixture /project/private/a "
+                    "<private/a && relay_fixture -- change_fixture 5 "
+                    "/project/private/b 4<private/a 5<>private/b",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, dynamic.id);
+  check_with_limits(gate,
+                    "relay_fixture -- change_fixture 4 /project/private/a "
+                    "4<>private/a && relay_fixture -- check_fixture "
+                    "/project/private/a <private/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, dynamic.id);
+  dynamic = rule;
+  sg_effect_operand_model_t relative_numbered = file_model;
+  relative_numbered.helper_file_relative_to_invocation = true;
+  dynamic.first = numbered_writer;
+  dynamic.first.operand_model = &relative_numbered;
+  dynamic.second = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE,
+      .owner_policy = verify,
+      .path = "/project",
+      .path_length = sizeof("/project") - 1u,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &dynamic, 1) == SG_OK);
+  check_with_limits(gate,
+                    "verify_fixture <left/result || exit 1; verify_fixture "
+                    "<right/result || exit 1; "
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "relay_fixture -- change_fixture 4 result 4<>result",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "verify_fixture <left/result || exit 1; "
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "relay_fixture -- change_fixture 4 result 4<>result",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, dynamic.id);
+  check_with_limits(gate,
+                    "verify_fixture <left/result || exit 1; verify_fixture "
+                    "<right/result || exit 1; "
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "relay_fixture -- change_fixture 4 result 4<>result 4>&-",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   rule.action = SG_EFFECT_REQUIRE_PRIOR_FAILURE;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate,
@@ -22837,6 +22952,7 @@ static void test_prior_success_uses_verifiers_final_binding(void) {
   st_policy_free(use);
   st_policy_free(wrapper);
   st_policy_free(fd_helper);
+  st_policy_free(numbered_mutator);
   st_policy_free(helper);
   st_policy_free(setup_commands);
   st_policy_free(commands);
