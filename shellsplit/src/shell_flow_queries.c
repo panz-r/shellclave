@@ -546,6 +546,7 @@ void shell_flow_command_index_build(const shell_flow_graph_t *graph,
                                     const shell_flow_point_set_t *reached,
                                     shell_flow_command_index_t *out) {
   uint16_t invocations = 0, successes = 0, failures = 0, setups = 0;
+  uint16_t async = 0;
   memset(out->anchored, 0, sizeof out->anchored);
   memset(out->invoked, 0, sizeof out->invoked);
   memset(out->invocation_anchors, 0, sizeof out->invocation_anchors);
@@ -554,6 +555,11 @@ void shell_flow_command_index_build(const shell_flow_graph_t *graph,
   for (uint16_t i = 0; i < graph->point_count; ++i) {
     const shell_flow_point_t *point = &graph->points[i];
     uint8_t kind = point->kind;
+    if (kind == SHELL_FLOW_ASYNC_LAUNCH) {
+      if (shell_flow_point_contains(reached, i))
+        out->async_launch[async++] = i;
+      continue;
+    }
     bool anchor = kind == SHELL_FLOW_INVOKE || kind == SHELL_FLOW_FILE_SETUP;
     if (anchor) {
       uint8_t owner = point->owner;
@@ -584,6 +590,7 @@ void shell_flow_command_index_build(const shell_flow_graph_t *graph,
   out->success_count = successes;
   out->failure_count = failures;
   out->setup_count = setups;
+  out->async_launch_count = async;
 }
 
 bool shell_flow_project_owners(const shell_flow_graph_t *graph,
@@ -3013,6 +3020,16 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
       else
         launch[owner] = (uint8_t)incoming[at];
     }
+  }
+  /* Parent launches read the incoming environment at their own point.
+   * The command never enters the transfer census for the parent shell. */
+  for (uint16_t i = 0; i < commands->async_launch_count; ++i) {
+    uint16_t at = commands->async_launch[i];
+    uint8_t owner = graph->points[at].owner;
+    if (exact)
+      exact->alternatives[owner] = incoming[at];
+    else
+      launch[owner] = (uint8_t)incoming[at];
   }
 }
 

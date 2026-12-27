@@ -7842,6 +7842,47 @@ static void parent_distinct_owner_routes(void) {
   }
 }
 
+static void parent_async_launch_inherits_export_snapshot(void) {
+  static shell_dep_graph_t dep;
+  shell_flow_graph_t graph;
+  shell_flow_point_set_t reached;
+  shell_flow_command_index_t commands;
+  shell_flow_env_value_index_t environment;
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  const char source[] = "export ROOT=/first || exit 1; worker & "
+                        "export ROOT=/second || exit 1; other &";
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        &limits, &dep) == SHELL_DEP_OK);
+  CHECK(shell_flow_parent_graph_build(&dep, &graph));
+  shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_command_index_build(&graph, &reached, &commands);
+  CHECK(commands.async_launch_count == 2);
+  shell_flow_env_value_index_build(&dep, &graph, &commands, NULL, "ROOT", 4,
+                                   &environment);
+  for (unsigned j = 0; j < commands.async_launch_count; ++j) {
+    uint8_t owner = graph.points[commands.async_launch[j]].owner;
+    const char *bytes;
+    size_t width;
+    CHECK(shell_flow_env_known_value(&environment, owner, &bytes, &width));
+    const char *expected = j ? "/second" : "/first";
+    CHECK(width == strlen(expected) && !memcmp(bytes, expected, width));
+  }
+  const char mixed[] = "export ROOT=/first; worker &";
+  CHECK(shellsplit_test_dep_graph_parse(mixed, sizeof mixed - 1u, "/project",
+                                        &limits, &dep) == SHELL_DEP_OK);
+  CHECK(shell_flow_parent_graph_build(&dep, &graph));
+  shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_command_index_build(&graph, &reached, &commands);
+  CHECK(commands.async_launch_count == 1);
+  shell_flow_env_value_index_build(&dep, &graph, &commands, NULL, "ROOT", 4,
+                                   &environment);
+  uint8_t owner = graph.points[commands.async_launch[0]].owner;
+  const char *bytes;
+  size_t width;
+  CHECK(!shell_flow_env_known_value(&environment, owner, &bytes, &width));
+}
+
 static void parent_async_launch_continuation(void) {
   static shell_dep_graph_t dep;
   shell_flow_graph_t graph;
@@ -15147,6 +15188,7 @@ int main(void) {
   umask_certificate_boundary();
   fixed_builtin_skips();
   fixed_return_omissions();
+  parent_async_launch_inherits_export_snapshot();
   parent_async_launch_continuation();
   parent_distinct_owner_routes();
   fixed_return_boundary();

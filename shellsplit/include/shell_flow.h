@@ -664,6 +664,10 @@ typedef enum {
  * owners, including unreachable ones. */
 typedef struct {
   uint16_t invocation_count, success_count, failure_count, setup_count;
+  /* Parent continuation can observe a child launch without adding its body
+   * to the parent invocation and raw-return phases. */
+  uint16_t async_launch_count;
+  uint16_t async_launch[SHELL_DEP_MAX_NODES];
   uint16_t invocation[SHELL_DEP_MAX_NODES];
   uint16_t success[SHELL_DEP_MAX_NODES];
   uint16_t failure[SHELL_DEP_MAX_NODES];
@@ -676,10 +680,10 @@ typedef struct {
   uint8_t setup_status[SHELL_DEP_MAX_NODES];
 } shell_flow_command_index_t;
 
-/* graph must be the result of a successful shell_flow_graph_build. reached
- * is an initialized point set for this exact graph. out must not overlap
- * either input; only the counted entries of the ID arrays are initialized.
- * O(points) time and no allocation. */
+/* graph must be a successful flow graph, including a parent continuation
+ * graph. reached is an initialized point set for this exact graph. out must not
+ * overlap either input; only the counted entries of the ID arrays are
+ * initialized. O(points) time and no allocation. */
 void shell_flow_command_index_build(const shell_flow_graph_t *graph,
                                     const shell_flow_point_set_t *reached,
                                     shell_flow_command_index_t *out)
@@ -1260,7 +1264,9 @@ typedef struct {
 } shell_flow_env_value_index_t;
 
 /* Same graph, name, schedule and lifetime contract as the presence index.
- * A definite value is published only on certified external launches.
+ * Foreground observations require a certified external launch or report.
+ * A reached parent async point exposes the incoming parent state only,
+ * not any child effect or command-local prefix.
  * Each query takes a valid depgraph owner and corresponding built index. */
 void shell_flow_env_value_index_build(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
