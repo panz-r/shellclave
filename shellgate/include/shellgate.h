@@ -3764,6 +3764,11 @@ typedef struct {
    * directories must pass; absent or opaque roots certify no cut.
    * The name is copied at installation. */
   sg_effect_operand_bytes_t background_completion_workspace_name;
+  /* Interpret the workspace name above as an ordered colon list of
+   * environment names. Only absence lets a later name win; an empty,
+   * opaque, or invalid higher-priority value cannot certify a cut. */
+  bool background_completion_workspace_precedence;
+
   /* Optional canonical absolute lexical key limiting what the authored
    * completion contract joins. Only a conflict for this exact key can
    * use the cut. Unresolved accesses and other keys keep uncut routes.

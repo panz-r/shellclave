@@ -33878,6 +33878,7 @@ static void test_declared_background_completion_boundary(void) {
   add_command_pattern(commands, "cd *");
   add_command_pattern(commands, "exit 1");
   add_command_pattern(commands, "export *");
+  add_command_pattern(commands, "unset -v *");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   st_policy_t *writer = command_policy("emit_fixture *");
   st_policy_t *reader = command_policy("read_fixture *");
@@ -34342,6 +34343,48 @@ static void test_declared_background_completion_boundary(void) {
   both[1].background_completion_at_cwd_tree = true;
   CHECK(sg_gate_set_effect_rules(gate, both, 2) == SG_OK);
   check(gate, across_siblings, SG_EFFECT_MATCH, SG_VERDICT_DENY, both[1].id);
+
+  sg_effect_rule_t precedence = workspace_cut;
+  precedence.background_completion_workspace_precedence = true;
+  precedence.background_completion_workspace_name =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("OVERRIDE:JOIN_ROOT");
+  CHECK(sg_gate_set_effect_rules(gate, &precedence, 1) == SG_OK);
+  const char fallback_join[] =
+      "unset -v OVERRIDE || exit 1; emit_fixture other/a & if cd ./inside && "
+      "JOIN_ROOT=/project finish_jobs_fixture; then read_fixture "
+      "/project/other/a & fi";
+  check_with_limits(gate, fallback_join, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "emit_fixture other/a & if cd ./inside && OVERRIDE=/project/inside "
+      "JOIN_ROOT=/project finish_jobs_fixture; then read_fixture "
+      "/project/other/a & fi",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, precedence.id);
+  check_with_limits(gate,
+                    "emit_fixture other/a & if cd ./inside && OVERRIDE= "
+                    "JOIN_ROOT=/project finish_jobs_fixture; then read_fixture "
+                    "/project/other/a & fi",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, precedence.id);
+  check_with_limits(gate,
+                    "emit_fixture other/a & if cd ./inside && OVERRIDE=$opaque "
+                    "JOIN_ROOT=/project finish_jobs_fixture; then read_fixture "
+                    "/project/other/a & fi",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, precedence.id);
+  const char override_join[] =
+      "emit_fixture other/a & if cd ./inside && OVERRIDE=/project/inside "
+      "JOIN_ROOT=/project finish_jobs_fixture; then read_fixture "
+      "/project/other/a & fi";
+  both[0] = both[1] = precedence;
+  both[0].background_completion_at_workspace_tree = false;
+  both[0].outcome = SG_VERDICT_DENY_ESCALATE;
+  both[1].id++;
+  CHECK(sg_gate_set_effect_rules(gate, both, 2) == SG_OK);
+  check_with_limits(gate, override_join, &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, both[1].id);
+  invalid = precedence;
+  invalid.background_completion_workspace_name =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("OVERRIDE:OVERRIDE");
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
 
   sg_effect_rule_t dynamic_cut = wrapped;
   dynamic_cut.background_completion_bound_file = true;
