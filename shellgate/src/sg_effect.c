@@ -3086,11 +3086,10 @@ static bool valid_clause(const sg_effect_clause_t *c) {
       return false;
   }
   if (c->path_tail_requires_no_glob_fallback &&
-      c->kind != SG_EFFECT_COMMAND_TARGET_TAIL_BELOW_WORKSPACE)
+      !workspace_traversal_kind(c->kind))
     return false;
   if (c->path_tail_empty_requires_glob_erasure &&
-      (c->kind != SG_EFFECT_COMMAND_TARGET_TAIL_BELOW_WORKSPACE ||
-       !c->path_tail_allow_empty))
+      (!workspace_traversal_kind(c->kind) || !c->path_tail_allow_empty))
     return false;
   if (c->path_tail_allow_empty) {
     const sg_effect_operand_model_t *model = c->operand_model;
@@ -19964,9 +19963,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
     bool traversal = helper_workspace_traversal_kind(selector->kind);
     if (traversal && position <= selector->helper_path_argument)
       return FACT_UNKNOWN;
+    size_t start = index + position;
     if (located != FACT_YES) {
       if (located == FACT_NO && empty_suffix && position &&
-          index + position == cursor.fields) {
+          start == cursor.fields) {
+        if (selector->path_tail_empty_requires_glob_erasure &&
+            traversal_window_origin(node, subjects->arguments, start, 0) !=
+                FACT_YES)
+          return FACT_UNKNOWN;
         *tail = traversal ? (path_tail_t){.declared_root = root,
                                           .directory = directory}
                           : (path_tail_t){0};
@@ -19977,11 +19981,18 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
     size_t fields = 1u, available = cursor.used - (size_t)(field.record - argv);
     if ((!single &&
          !pathname_window_count(selector, &field, available, cursor.fields,
-                                index + position, &fields, node,
-                                subjects->arguments)) ||
+                                start, &fields, node, subjects->arguments)) ||
         (!fields && !empty))
       return FACT_UNKNOWN;
+    if (!fields && selector->path_tail_empty_requires_glob_erasure &&
+        traversal_window_origin(node, subjects->arguments, start, 0) !=
+            FACT_YES)
+      return FACT_UNKNOWN;
     path_tail_init(tail, &field, available);
+    if (fields && selector->path_tail_requires_no_glob_fallback)
+      tail->target_origin = traversal_window_origin(
+          node, subjects->arguments, start,
+          fields == SIZE_MAX ? cursor.fields - start : fields);
     tail->remaining = fields;
     tail->declared_root = root;
     tail->prefix = paired && model->helper_second_path_prefix.length

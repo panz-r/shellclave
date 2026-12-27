@@ -28595,12 +28595,14 @@ static void test_direct_traversal_erasure_guard(void) {
   st_policy_free(owner);
 }
 
-static void test_helper_traversal_empty_window(void) {
+static void test_helper_traversal_erasure_guard(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *owner = command_policy("relay_fixture --directory * -- * * *");
+  add_command_pattern(owner, "relay_fixture --directory * -- * * * *");
   st_policy_t *helper = command_policy("prune_fixture * *");
+  add_command_pattern(helper, "prune_fixture * * *");
   CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
   const sg_effect_operand_model_t model = {
       .shape_policy = owner,
@@ -28626,18 +28628,39 @@ static void test_helper_traversal_empty_window(void) {
                 .relative_environment_root = true,
                 .environment_name = "WORK_ROOTS",
                 .environment_name_length = sizeof "WORK_ROOTS" - 1u,
-                .path_tail_allow_empty = true}};
-  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
-  limits.capture_launch_env = true;
+                .path_tail_allow_empty = true,
+                .path_tail_empty_requires_glob_erasure = true,
+                .path_tail_requires_no_glob_fallback = true}};
+  glob_fields_fixture_t fields = {.spelling = "--target=stage/*.fixture",
+                                  .pathname_evidence =
+                                      SHELL_EXPAND_RESOLVED_PATHNAME_ERASED,
+                                  .distinct_word_offset = SIZE_MAX};
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_fixture_glob, &fields) ==
+        SG_OK);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
-  check_with_limits(gate,
-                    "WORK_ROOTS=./jobs relay_fixture --directory jobs -- "
-                    "prune_fixture --root=stage --data",
-                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
-  check_with_limits(gate,
-                    "WORK_ROOTS=./jobs/aside relay_fixture --directory jobs -- "
-                    "prune_fixture --root=stage --data",
-                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  size_t size = sg_gate_evaluate_size_hint(256);
+  char *buffer = malloc(size);
+  CHECK(buffer);
+  const char glob[] =
+      "WORK_ROOTS=./jobs relay_fixture --directory jobs -- "
+      "prune_fixture --root=stage --data --target=stage/*.fixture";
+  check_source_fields(gate, glob, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(
+      gate,
+      "WORK_ROOTS=./jobs relay_fixture --directory jobs -- "
+      "prune_fixture --root=stage --target=stage/*.fixture --data",
+      buffer, size, SG_EFFECT_UNKNOWN, rule.id);
+  check_source_fields(
+      gate,
+      "WORK_ROOTS=./jobs/aside relay_fixture --directory jobs -- "
+      "prune_fixture --root=stage --data --target=stage/*.fixture",
+      buffer, size, SG_EFFECT_MATCH, rule.id);
+  fields.fields = "24:--target=stage/*.fixture,";
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_UNMATCHED;
+  check_source_fields(gate, glob, buffer, size, SG_EFFECT_MATCH, rule.id);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+  check_source_fields(gate, glob, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  free(buffer);
   sg_gate_free(gate);
   st_policy_free(helper);
   st_policy_free(owner);
@@ -50561,7 +50584,7 @@ int main(void) {
   test_helper_traversal_root_in_workspace();
   test_direct_traversal_root_in_workspace();
   test_direct_traversal_erasure_guard();
-  test_helper_traversal_empty_window();
+  test_helper_traversal_erasure_guard();
   test_total_attempts_in_workspace_alternatives();
   test_attempt_budget_at_declared_helper_directory();
   test_background_helper_path_batches();
