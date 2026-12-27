@@ -35528,6 +35528,98 @@ static void test_declared_helper_directory_scope(void) {
   st_policy_free(wrapper);
 }
 
+static void test_helper_directory_scopes_wrapper_launch_state(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *wrapper =
+      command_policy("sandbox_fixture --directory * -- * run");
+  st_policy_t *helper = command_policy("inspect_fixture run");
+  CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = wrapper,
+      .command = OPERAND_TEXT("sandbox_fixture"),
+      .argument = 1u,
+      .helper_window_marker = OPERAND_TEXT("--"),
+      .window_value_options = OPERAND_TEXT("11:--directory,"),
+  };
+  sg_effect_rule_t rule = {
+      .id = 62804,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .join = SG_EFFECT_JOIN_OWNER,
+      .first = {.kind = SG_EFFECT_COMMAND_UMASK,
+                .owner_policy = wrapper,
+                .required_umask = 0077},
+      .second = {.kind = SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE,
+                 .owner_policy = wrapper,
+                 .peer_policy = helper,
+                 .operand_model = &model,
+                 .helper_directory_argument = 2,
+                 .helper_directory_relative_to_wrapper = true,
+                 .launch_root_union = true,
+                 .path = "13:/project/jobs,",
+                 .path_length = sizeof "13:/project/jobs," - 1u},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "umask 022; sandbox_fixture --directory jobs/a -- inspect_fixture run",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "umask 077; sandbox_fixture --directory jobs/a -- inspect_fixture run",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "umask 022; sandbox_fixture --directory away -- inspect_fixture run",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "umask 022; sandbox_fixture --directory jobs/a -- other_fixture run",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "umask 022; cd /away || cd /project || exit 1; "
+        "sandbox_fixture --directory jobs/a -- inspect_fixture run",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "umask 022; cd /away || cd /project || exit 1; "
+        "sandbox_fixture --directory jobs/a -- inspect_fixture run",
+        SG_EFFECT_NO_MATCH, 0, 0);
+
+  rule.first = (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND_CPU_SOFT_LIMIT,
+                                    .owner_policy = wrapper,
+                                    .maximum_soft_limit = 7};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "ulimit -St 8 && sandbox_fixture --directory jobs/a -- inspect_fixture "
+        "run",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(
+      gate,
+      "ulimit -St 8 && sandbox_fixture --directory away -- inspect_fixture run",
+      SG_EFFECT_NO_MATCH, 0, 0);
+
+  rule.action = SG_EFFECT_REQUIRE;
+  rule.first = (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND_ENV_ABSENT,
+                                    .owner_policy = wrapper,
+                                    .environment_name = "PRIVATE_ARG",
+                                    .environment_name_length =
+                                        sizeof "PRIVATE_ARG" - 1u};
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "PRIVATE_ARG=fixture sandbox_fixture --directory jobs/a -- "
+                    "inspect_fixture run",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "PRIVATE_ARG=fixture sandbox_fixture --directory away -- "
+                    "inspect_fixture run",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(helper);
+  st_policy_free(wrapper);
+}
+
 static void test_declared_helper_output_scope(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -48605,6 +48697,7 @@ int main(void) {
   test_declared_helper_output_scope();
   test_helper_requests_under_declared_directory();
   test_declared_helper_directory_scope();
+  test_helper_directory_scopes_wrapper_launch_state();
   test_empty_helper_path_window();
   test_admitted_helper_constrains_wrapper_descriptor_routes();
   test_admitted_helper_excludes_wrapper_auxiliary_file();

@@ -1694,8 +1694,10 @@ typedef enum {
    * directory operand itself, even when the admitted helper has no relative
    * pathname requests. With launch_root_union, path is a framed root list;
    * scope_path_at_command_cwd anchors relative roots at the wrapper.
-   * May check a strict descendant and/or maximum lexical depth.
-   * This checks the declared request, not the helper's runtime CWD. */
+   * May check a strict descendant and/or maximum lexical depth. Can scope
+   * selected launch environment, umask and resource-limit checks on the
+   * wrapper with JOIN_OWNER. This checks the declared directory request,
+   * not the helper's runtime CWD or inherited launch state. */
   SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE,
   /* Like the preceding directory selector, but roots come from the
    * wrapper's effective environment path list or precedence profile.

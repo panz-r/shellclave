@@ -3477,9 +3477,17 @@ static bool helper_launch_subject_kind(sg_effect_kind_t kind) {
          helper_wrapper_file_operand_kind(kind);
 }
 
+/* A fixed lexical directory scope needs only the captured argv/CWD.
+ * Do not use the environment-dependent variant as a second environment
+ * selector: that would need an independently prepared flow profile. */
+static bool helper_launch_property_scope_kind(sg_effect_kind_t kind) {
+  return helper_launch_subject_kind(kind) ||
+         kind == SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE;
+}
+
 static SHELL_NONNULL(1) bool helper_environment_scope_rule(
     const sg_effect_rule_t *rule) {
-  return helper_launch_subject_kind(rule->second.kind) &&
+  return helper_launch_property_scope_kind(rule->second.kind) &&
          (rule->first.kind == SG_EFFECT_COMMAND_ENV_ABSENT ||
           rule->first.kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_LITERAL ||
           env_workspace_cwd_kind(rule->first.kind) ||
@@ -3491,14 +3499,14 @@ static SHELL_NONNULL(1) bool helper_environment_scope_rule(
 
 static SHELL_NONNULL(1) bool helper_launch_limit_scope_rule(
     const sg_effect_rule_t *rule) {
-  return helper_launch_subject_kind(rule->second.kind) &&
+  return helper_launch_property_scope_kind(rule->second.kind) &&
          soft_limit_kind(rule->first.kind);
 }
 
 static SHELL_NONNULL(1) bool helper_launch_umask_scope_rule(
     const sg_effect_rule_t *rule) {
   return rule->first.kind == SG_EFFECT_COMMAND_UMASK &&
-         helper_launch_subject_kind(rule->second.kind);
+         helper_launch_property_scope_kind(rule->second.kind);
 }
 
 static SHELL_NONNULL(1) bool helper_open_scope_rule(
@@ -3646,6 +3654,11 @@ static bool valid_rule(const sg_effect_rule_t *r) {
       directory_budget && helper_attempt_path_kind(r->first.kind);
   directory_reader |=
       directory_budget && helper_attempt_path_kind(r->second.kind);
+  bool helper_directory_scope =
+      r->second.kind == SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE &&
+      (helper_environment_scope_rule(r) || helper_launch_limit_scope_rule(r) ||
+       helper_launch_umask_scope_rule(r));
+  directory_reader |= helper_directory_scope;
   if ((r->first.helper_directory_argument && !directory_writer &&
        ((r->action != SG_EFFECT_REQUIRE && r->action != SG_EFFECT_DENY_IF) ||
         r->second.kind != SG_EFFECT_NONE)) ||
@@ -3727,6 +3740,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
        !(nonpipe_file_route_kind(r->second.kind) && scoped_origin_rule(r)) &&
        !pipeline_open_stage_kind(r->second.kind) &&
        !background_file_scope_kind(&r->second) && !helper_path_total_rule(r) &&
+       !helper_directory_scope &&
        !((r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS ||
           r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_WRITES) &&
          background_helper_tail_role(&r->second))) ||
@@ -12512,8 +12526,8 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
   return (fact_truth_t)memo->truth[owner];
 }
 
-/* Both selectors are positive wrapper subjects. A plain helper scope
- * only proves the argv, while a binding scope also proves the descriptor. */
+/* A plain helper scope proves the argv. The modeled scopes additionally
+ * require their descriptor binding or authored directory to match. */
 static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
     memoized_helper_launch_subject(argv_property_memo_t *memo,
                                    const sg_effect_clause_t *clause,
@@ -12521,7 +12535,8 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
                                    operand_storage_t *storage,
                                    sg_error_t *error,
                                    command_subject_index_t *subjects) {
-  return helper_wrapper_file_operand_kind(clause->kind)
+  return (helper_wrapper_file_operand_kind(clause->kind) ||
+          clause->kind == SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE)
              ? memoized_helper_binding_scope(memo, clause, node, owner, storage,
                                              error, subjects)
              : memoized_declared_helper_scope(memo, clause, node, owner,
