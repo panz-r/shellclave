@@ -3084,8 +3084,11 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
       (c->helper_binding_open_origin && c->helper_binding_require_local_open))
     return false;
   if ((c->helper_binding_descriptor_argument ||
-       helper_binding_open_origin(c)) &&
+       c->helper_binding_require_local_open) &&
       c->kind != SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_IS_FILE)
+    return false;
+  if (c->helper_binding_open_origin &&
+      !helper_wrapper_file_operand_kind(c->kind))
     return false;
   if (c->pipe_key_require_source_literal && !command_byte_key_kind(c->kind))
     return false;
@@ -9381,6 +9384,25 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t launch_file_matches_operand(
   return resolve_route_grades(grades);
 }
 
+/* Original-open scope is independent of the retained lexical representative
+ * and its access mode. The Shellsplit masks already fold every setup route. */
+static SHELL_NONNULL(1) fact_truth_t
+    binding_file_open_origin(const shell_dep_cmd_t *cmd, unsigned fd,
+                             unsigned want) {
+  if (!want)
+    return FACT_YES;
+  bool auxiliary = fd >= SHELL_DEP_LAUNCH_FD_FIRST;
+  unsigned slot = 1u << (auxiliary ? fd - SHELL_DEP_LAUNCH_FD_FIRST : fd);
+  unsigned local = auxiliary ? cmd->launch_file_open_local
+                             : cmd->launch_stdio_file_open_local;
+  unsigned elsewhere = auxiliary ? cmd->launch_file_open_elsewhere
+                                 : cmd->launch_stdio_file_open_elsewhere;
+  bool own = want == SG_EFFECT_AUX_OPEN_AT_COMMAND;
+  return (own ? local : elsewhere) & slot   ? FACT_YES
+         : (own ? elsewhere : local) & slot ? FACT_NO
+                                            : FACT_UNKNOWN;
+}
+
 /* One projection of requested path, original descriptor and open mode
  * serves both ordinary requirements and positive provenance role selection. */
 static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
@@ -9416,19 +9438,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
     docs = launch_binding_documents(cmd->launch_output_files[fd - 1u],
                                     whole_launch_output_pair(cmd, fd - 1u));
   }
+  fact_truth_t origin =
+      binding_file_open_origin(cmd, fd, c->auxiliary_operand_open_origin);
+  if (origin == FACT_NO)
+    return FACT_NO;
   fact_truth_t mode = FACT_YES;
-  if (c->auxiliary_operand_open_origin) {
-    unsigned slot = 1u << (fd - SHELL_DEP_LAUNCH_FD_FIRST);
-    bool local =
-        c->auxiliary_operand_open_origin == SG_EFFECT_AUX_OPEN_AT_COMMAND;
-    unsigned match =
-        local ? cmd->launch_file_open_local : cmd->launch_file_open_elsewhere;
-    unsigned mismatch =
-        local ? cmd->launch_file_open_elsewhere : cmd->launch_file_open_local;
-    mode = match & slot ? FACT_YES : mismatch & slot ? FACT_NO : FACT_UNKNOWN;
-    if (mode == FACT_NO)
-      return FACT_NO;
-  }
   uint8_t correlated_modes = 0;
   unsigned lane = 0;
   if (fd && fd < SHELL_DEP_LAUNCH_FD_FIRST && c->required_output_file_modes) {
@@ -9448,6 +9462,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
   fact_truth_t path =
       launch_file_matches_operand(g, cmd, docs, projected, keys, NULL, NULL,
                                   tree ? c : NULL, correlated_modes, lane);
+  if (origin < mode)
+    mode = origin;
   return mode < path ? mode : path;
 }
 
@@ -12724,14 +12740,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t helper_descriptor_matches_path(
     binding.kind = SG_EFFECT_AUX_FD_FILE_IS_OPERAND;
     binding.auxiliary_descriptor = fd;
     binding.auxiliary_open_modes = clause->helper_binding_open_modes;
-    binding.auxiliary_operand_open_origin =
-        (uint8_t)helper_binding_open_origin(clause);
   } else {
     binding.kind = fd ? SG_EFFECT_COMMAND_OUTPUT_FILE_IS_OPERAND
                       : SG_EFFECT_COMMAND_STDIN_FILE_IS_OPERAND;
     binding.output_descriptor = fd;
     binding.required_output_file_modes = clause->helper_binding_output_modes;
   }
+  binding.auxiliary_operand_open_origin =
+      (uint8_t)helper_binding_open_origin(clause);
   return file_binding_operand_test(graph, cmd, &binding, &wanted, keys);
 }
 

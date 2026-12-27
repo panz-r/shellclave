@@ -37377,6 +37377,16 @@ static void test_helper_path_matches_surviving_wrapper_stdio(void) {
   check_with_limits(gate, "delegate_fixture -- publish_fixture log/a <log/a",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
 
+  rule.first.helper_binding_open_origin = SG_EFFECT_AUX_OPEN_ELSEWHERE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate, "( delegate_fixture -- publish_fixture /project/log/a ) <log/a",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "( delegate_fixture -- publish_fixture /project/log/a <log/a ) <log/a",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.helper_binding_open_origin = SG_EFFECT_AUX_OPEN_ANY;
   rule.first.helper_binding_descriptor = 2;
   rule.first.helper_binding_output_modes = SHELL_DEP_LAUNCH_WRITE_APPEND;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
@@ -37388,6 +37398,19 @@ static void test_helper_path_matches_surviving_wrapper_stdio(void) {
                     "delegate_fixture -- publish_fixture /project/log/a "
                     "2>>log/a 2>log/a",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.helper_binding_open_origin = SG_EFFECT_AUX_OPEN_AT_COMMAND;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate, "delegate_fixture -- publish_fixture /project/log/a 3>>log/a 2>&3",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "( delegate_fixture -- publish_fixture /project/log/a ) 2>>log/a",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate,
+      "( delegate_fixture -- publish_fixture /project/log/a 2>log/a ) 2>>log/a",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.helper_binding_open_origin = SG_EFFECT_AUX_OPEN_ANY;
   model.helper_file_relative_to_invocation = true;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate,
