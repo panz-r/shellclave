@@ -44506,7 +44506,37 @@ static void test_helper_executable_under_effective_toolchain(void) {
   check_with_limits(gate,
                     "umask 077; TOOLS=$unknown wrap_cli -- native/cc task",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  st_policy_t *typed_helper = command_policy("native/cc *");
+  sg_effect_operand_model_t typed = model;
+  typed.helper_file_relative_to_invocation = false;
+  typed.helper_value_prefix =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("--grade");
+  rule.second.peer_policy = typed_helper;
+  rule.first =
+      (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND_HELPER_LAST_OPTION_IN_SET,
+                           .owner_policy = owner,
+                           .peer_policy = typed_helper,
+                           .operand_model = &typed,
+                           .setting_value = "6:strict,",
+                           .setting_value_length = sizeof "6:strict," - 1u};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "TOOLS=./native:/away wrap_cli -- native/cc --grade=old",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "TOOLS=./away wrap_cli -- native/cc --grade=old",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "TOOLS=$unknown wrap_cli -- native/cc --grade=strict",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "TOOLS=$unknown wrap_cli -- native/cc --grade=old",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "TOOLS=$unknown wrap_cli -- native/cc --grade=old",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.second.peer_policy = helper;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
+  st_policy_free(typed_helper);
   st_policy_free(helper);
   st_policy_free(commands);
   st_policy_free(owner);

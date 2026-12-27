@@ -3707,6 +3707,16 @@ static SHELL_NONNULL(1) bool helper_launch_umask_scope_rule(
           helper_workspace_launch_scope_rule(rule));
 }
 
+static SHELL_NONNULL(1) bool helper_workspace_setting_scope_rule(
+    const sg_effect_rule_t *rule) {
+  return (rule->action == SG_EFFECT_REQUIRE ||
+          rule->action == SG_EFFECT_DENY_IF) &&
+         (declared_setting_kind(rule->first.kind) ||
+          helper_last_setting_kind(rule->first.kind)) &&
+         (helper_workspace_directory_kind(rule->second.kind) ||
+          helper_workspace_executable_kind(rule->second.kind));
+}
+
 static SHELL_NONNULL(1) bool helper_open_scope_rule(
     const sg_effect_rule_t *rule) {
   return setup_attribute_kind(rule->first.kind) &&
@@ -3938,6 +3948,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
                            workspace_path_set_role(&r->second));
   bool helper_directory_scope =
       helper_workspace_environment_scope_rule(r) ||
+      helper_workspace_setting_scope_rule(r) ||
       helper_workspace_launch_scope_rule(r) ||
       (helper_directory_kind(r->second.kind) &&
        (helper_environment_scope_rule(r) || helper_launch_limit_scope_rule(r) ||
@@ -4893,6 +4904,16 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     }
     return r->second.kind == SG_EFFECT_PERMISSION_TARGET;
   }
+  if (helper_workspace_setting_scope_rule(r)) {
+    if (!valid_helper_launch_scope(r))
+      return false;
+    return !helper_last_setting_kind(r->first.kind) ||
+           (r->first.peer_policy == r->second.peer_policy &&
+            equal_operand_bytes(r->first.operand_model->command,
+                                r->second.operand_model->command) &&
+            same_outer_helper_window(r->first.operand_model,
+                                     r->second.operand_model));
+  }
   if (origin_binding_scope_rule(r))
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            r->join == SG_EFFECT_JOIN_OWNER &&
@@ -5347,7 +5368,8 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
     return SG_FLOW_SETUP_LIMIT;
   if (unary_env_kind(rule->first.kind))
     return SG_FLOW_UNARY_ENV;
-  if (declared_setting_kind(rule->first.kind) || layered_setting_rule(rule) ||
+  if (helper_workspace_setting_scope_rule(rule) ||
+      declared_setting_kind(rule->first.kind) || layered_setting_rule(rule) ||
       (rule->action == SG_EFFECT_DENY_IF &&
        helper_last_setting_kind(rule->first.kind)))
     return SG_FLOW_DECLARED_SETTING;
@@ -5937,8 +5959,10 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
         plan->launch_captures |= SG_CAPTURE_OUTPUT_OPENS;
     }
     bool layered = layered_setting_rule(&step->rule);
-    bool workspace_scope = helper_workspace_launch_scope_rule(&step->rule) ||
-                           helper_workspace_environment_scope_rule(&step->rule);
+    bool workspace_scope =
+        helper_workspace_launch_scope_rule(&step->rule) ||
+        helper_workspace_environment_scope_rule(&step->rule) ||
+        helper_workspace_setting_scope_rule(&step->rule);
     bool exact_env = layered || workspace_scope ||
                      exact_env_kind(step->rule.first.kind) ||
                      ((background_output_action(step->rule.action) ||
@@ -15925,6 +15949,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
   const sg_effect_clause_t *clause = &step->rule.first;
   bool layered = layered_setting_rule(&step->rule);
   bool profile_ready = false;
+  bool workspace_scope = helper_workspace_setting_scope_rule(&step->rule);
+  workspace_launch_scope_t project = {ctx, env, false};
   uint32_t next = 0;
   for (;;) {
     uint32_t owner =
@@ -15977,6 +16003,17 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
         return error;
     }
     fact_truth_t violation = requirement_violation(projection.subject, proof);
+    if (workspace_scope && violation != FACT_NO) {
+      fact_truth_t scope =
+          workspace_launch_scope_grade(&project, &step->rule.second, subjects,
+                                       (uint8_t)owner, visits, &error);
+      if (error != SG_OK)
+        return error;
+      if (scope < violation)
+        violation = scope;
+      if (step->rule.action == SG_EFFECT_DENY_IF && violation != FACT_YES)
+        continue;
+    }
     consider(best, rank, step, violation, UINT32_MAX, UINT32_MAX, owner,
              UINT32_MAX);
     if (violation == FACT_YES) {
