@@ -6223,6 +6223,50 @@ static void test_pipe_declared_stream_keys(void) {
         "OUT_LAYOUT=verbose render_fixture --stdout "
         "| ingest_fixture --codec=packed 3<&0 <input",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.kind = SG_EFFECT_COMMAND_ENV_PRECEDENCE_KEEP_EMPTY;
+  rule.first.environment_precedence = "OUT_LAYOUT:FALLBACK_LAYOUT";
+  rule.first.environment_precedence_length =
+      sizeof "OUT_LAYOUT:FALLBACK_LAYOUT" - 1u;
+  rule.pipe_environment_pairs = (sg_effect_operand_bytes_t)OPERAND_TEXT(
+      "0:,6:packed,7:compact,6:packed,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "OUT_LAYOUT= FALLBACK_LAYOUT=verbose render_fixture --stdout "
+        "| ingest_fixture --codec=packed 3<&0 <input",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "OUT_LAYOUT=$unknown FALLBACK_LAYOUT=compact render_fixture --stdout "
+        "| ingest_fixture --codec=packed 3<&0 <input",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.pipe_environment_pairs =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("7:compact,6:packed,");
+  rule.first.kind = SG_EFFECT_COMMAND_ENV_PRECEDENCE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "OUT_LAYOUT= FALLBACK_LAYOUT=compact render_fixture --stdout "
+        "| ingest_fixture --codec=packed 3<&0 <input",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "OUT_LAYOUT= FALLBACK_LAYOUT=verbose render_fixture --stdout "
+        "| ingest_fixture --codec=packed 3<&0 <input",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first = (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND_KEY,
+                                    .owner_policy = produce,
+                                    .operand_model = &producer};
+  rule.second = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_ENV_PRECEDENCE,
+      .owner_policy = consume,
+      .environment_precedence = "IN_CODEC:FALLBACK_CODEC",
+      .environment_precedence_length = sizeof "IN_CODEC:FALLBACK_CODEC" - 1u};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "render_fixture --layout=compact "
+        "| IN_CODEC= FALLBACK_CODEC=packed ingest_fixture --stdin",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "render_fixture --layout=compact "
+        "| IN_CODEC= FALLBACK_CODEC=unknown ingest_fixture --stdin",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(wrapper);
   st_policy_free(consume);

@@ -2969,6 +2969,15 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
   return valid_file_scope(c);
 }
 
+static bool pipe_precedence_role(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE ||
+         kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE_KEEP_EMPTY;
+}
+
+static bool pipe_setting_role(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_ENV_PREFIX || pipe_precedence_role(kind);
+}
+
 static bool valid_clause(const sg_effect_clause_t *c) {
   if (c->helper_executable_require_source_literal &&
       !helper_executable_kind(c->kind))
@@ -3147,7 +3156,7 @@ static bool valid_clause(const sg_effect_clause_t *c) {
            c->pipe_receiver_descriptor >= 3u &&
            c->pipe_receiver_descriptor <= SHELL_DEP_FD_MAX;
   if (c->pipe_receiver_descriptor && !command_byte_key_kind(c->kind) &&
-      c->kind != SG_EFFECT_COMMAND_ENV_PREFIX)
+      !pipe_setting_role(c->kind))
     return false;
   unsigned output_lane = nonpipe_output_lane(c->kind);
   if (c->inherited_output_destinations &&
@@ -3556,11 +3565,6 @@ static bool pipe_env_literal_action(sg_effect_action_t action) {
          action == SG_EFFECT_DENY_IF_PIPE_ENV_LITERAL_MISMATCH;
 }
 
-static bool pipe_precedence_role(sg_effect_kind_t kind) {
-  return kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE ||
-         kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE_KEEP_EMPTY;
-}
-
 static SHELL_NONNULL(1) bool pipe_env_precedence_rule(
     const sg_effect_rule_t *rule) {
   return rule->action == SG_EFFECT_REQUIRE_PIPE_ENV_PRECEDENCE ||
@@ -3570,7 +3574,7 @@ static SHELL_NONNULL(1) bool pipe_env_precedence_rule(
 
 static SHELL_NONNULL(1) unsigned pipe_empty_roles(
     const sg_effect_rule_t *rule) {
-  if (!pipe_env_precedence_rule(rule))
+  if (!pipe_env_precedence_rule(rule) && !pipe_key_action(rule->action))
     return 0u;
   bool left = setting_env_keeps_empty(rule->first.kind);
   bool right = rule->second.kind == SG_EFFECT_COMMAND
@@ -3896,14 +3900,14 @@ static bool valid_rule(const sg_effect_rule_t *r) {
        (helper_workspace_tail_kind(r->second.kind) &&
         workspace_path_set_role(&r->second)));
   if (((command_byte_key_kind(r->first.kind) ||
-        r->first.kind == SG_EFFECT_COMMAND_ENV_PREFIX) &&
+        pipe_setting_role(r->first.kind)) &&
        r->first.pipe_receiver_descriptor) ||
       ((command_byte_key_kind(r->second.kind) ||
-        r->second.kind == SG_EFFECT_COMMAND_ENV_PREFIX) &&
+        pipe_setting_role(r->second.kind)) &&
        r->second.pipe_receiver_descriptor && !pipe_key_action(r->action)) ||
       (r->invalidator &&
        (command_byte_key_kind(r->invalidator->kind) ||
-        r->invalidator->kind == SG_EFFECT_COMMAND_ENV_PREFIX) &&
+        pipe_setting_role(r->invalidator->kind)) &&
        r->invalidator->pipe_receiver_descriptor))
     return false;
   bool directory_budget = scoped_path_total_rule(r);
@@ -4434,8 +4438,8 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     bool left_key = command_byte_key_kind(r->first.kind);
     bool right_key = command_byte_key_kind(r->second.kind);
     return !r->join && !r->invalidator && (left_key || right_key) &&
-           (left_key || r->first.kind == SG_EFFECT_COMMAND_ENV_PREFIX) &&
-           (right_key || r->second.kind == SG_EFFECT_COMMAND_ENV_PREFIX) &&
+           (left_key || pipe_setting_role(r->first.kind)) &&
+           (right_key || pipe_setting_role(r->second.kind)) &&
            !lexical_absolute_route_key(&r->first) &&
            !lexical_absolute_route_key(&r->second) &&
            r->first.pipe_producer_descriptor <= 2u &&
@@ -4773,11 +4777,12 @@ static bool valid_rule(const sg_effect_rule_t *r) {
                                r->second.operand_model->command);
   }
   if (setting_env_default_kind(r->first.kind) ||
-      (setting_env_keeps_empty(r->first.kind) &&
-       !pipe_env_precedence_rule(r)) ||
+      (setting_env_keeps_empty(r->first.kind) && !pipe_env_precedence_rule(r) &&
+       !pipe_key_action(r->action)) ||
       ((setting_env_default_kind(r->second.kind) ||
         setting_env_keeps_empty(r->second.kind)) &&
-       !layered_setting_rule(r) && !pipe_env_precedence_rule(r)))
+       !layered_setting_rule(r) && !pipe_env_precedence_rule(r) &&
+       !pipe_key_action(r->action)))
     return false;
   if (layered_setting_rule(r))
     return (declared_setting_kind(r->first.kind) ||
@@ -5980,6 +5985,19 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     step->env_profile_count = 0;
     if (step->flow_queries & SG_FLOW_PIPE_FAILURE) {
       step->pipeline_repeat = 0;
+    } else if (pipe_key_action(step->rule.action) &&
+               (pipe_precedence_role(step->rule.first.kind) ||
+                pipe_precedence_role(step->rule.second.kind))) {
+      const sg_effect_clause_t *profile =
+          pipe_precedence_role(step->rule.first.kind) ? &step->rule.first
+                                                      : &step->rule.second;
+      sg_effect_operand_bytes_t names[ENV_PREFIX_WIDTH];
+      size_t count =
+          split_env_profile(profile->environment_precedence,
+                            profile->environment_precedence_length, names);
+      step->env_profile_count = (uint8_t)count;
+      for (size_t j = 0; j < count; ++j)
+        step->env_profile_lengths[j] = (uint16_t)names[j].length;
     } else if (layered || env_profile_kind(step->rule.first.kind) ||
                pipe_env_precedence_rule(&step->rule) ||
                step->rule.first.workspace_root_precedence) {
@@ -16170,6 +16188,18 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t eval_scoped_origin(
   return SG_OK;
 }
 
+static SHELL_NONNULL(1, 3) void set_pipe_env_orders(env_prefix_index_t *index,
+                                                    size_t node_count,
+                                                    const uint16_t *orders) {
+  for (unsigned role = 0; role < 2; ++role) {
+    if (index->pipe_orders[role] == orders[role])
+      continue;
+    memset(index->effective[role], 0, node_count);
+    index->pipe_orders[role] = orders[role];
+    index->agreement_ready = false;
+  }
+}
+
 /* Build one row census for the union of both role profiles, then keep
  * each role's precedence independently. Same names in a different order
  * may reuse the census, never the paired comparison. */
@@ -16205,19 +16235,13 @@ static SHELL_NONNULL(1, 2, 3, 4) sg_error_t
   sg_error_t error = index_env_profile(graph, names, total, index, visits);
   if (error != SG_OK)
     return error;
-  for (unsigned role = 0; role < 2; ++role) {
-    if (index->pipe_orders[role] == orders[role])
-      continue;
-    memset(index->effective[role], 0, graph->node_count);
-    index->pipe_orders[role] = orders[role];
-    index->agreement_ready = false;
-  }
+  set_pipe_env_orders(index, graph->node_count, orders);
   return SG_OK;
 }
 
 static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
     pipe_key_compatibility(const sg_effect_rule_t *rule, const uint32_t *owner,
-                           const env_prefix_index_t *index,
+                           env_prefix_index_t *index,
                            command_subject_index_t *subjects,
                            sg_error_t *error);
 
@@ -16244,15 +16268,27 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
   sg_error_t error;
   if (keys) {
     const sg_effect_clause_t *prefix =
-        step->rule.first.kind == SG_EFFECT_COMMAND_ENV_PREFIX
-            ? &step->rule.first
-        : step->rule.second.kind == SG_EFFECT_COMMAND_ENV_PREFIX
-            ? &step->rule.second
-            : NULL;
-    error = prefix ? index_env_prefixes(graph, prefix->environment_name,
-                                        prefix->environment_name_length, index,
-                                        visits)
-                   : SG_OK;
+        pipe_setting_role(step->rule.first.kind)    ? &step->rule.first
+        : pipe_setting_role(step->rule.second.kind) ? &step->rule.second
+                                                    : NULL;
+    if (prefix && pipe_precedence_role(prefix->kind)) {
+      sg_effect_operand_bytes_t names[ENV_PREFIX_WIDTH];
+      compiled_env_profile(step, prefix->environment_precedence, names);
+      uint16_t order[2] = {0, 0};
+      unsigned role = prefix == &step->rule.second;
+      for (unsigned j = 0; j < step->env_profile_count; ++j)
+        order[role] |= (uint16_t)((j + 1u) << (3u * j));
+      if (setting_env_keeps_empty(prefix->kind))
+        order[role] |= PIPE_ENV_KEEP_EMPTY;
+      error = index_env_profile(graph, names, step->env_profile_count, index,
+                                visits);
+      if (error == SG_OK)
+        set_pipe_env_orders(index, graph->node_count, order);
+    } else
+      error = prefix ? index_env_prefixes(graph, prefix->environment_name,
+                                          prefix->environment_name_length,
+                                          index, visits)
+                     : SG_OK;
   } else if (precedence) {
     error = prepare_pipe_profiles(step, graph, index, visits);
   } else {
@@ -22915,7 +22951,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
 
 static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
     pipe_key_compatibility(const sg_effect_rule_t *rule, const uint32_t *owner,
-                           const env_prefix_index_t *index,
+                           env_prefix_index_t *index,
                            command_subject_index_t *subjects,
                            sg_error_t *error) {
   operand_storage_t storage[2];
@@ -22923,13 +22959,16 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
   sg_effect_operand_bytes_t values[2];
   const sg_effect_clause_t *selector[] = {&rule->first, &rule->second};
   for (unsigned role = 0; role < 2; ++role) {
-    if (selector[role]->kind == SG_EFFECT_COMMAND_ENV_PREFIX) {
+    if (pipe_setting_role(selector[role]->kind)) {
       size_t length;
-      const shell_dep_doc_t *doc = index->latest[0][owner[role]];
+      bool profile = pipe_precedence_role(selector[role]->kind);
+      const shell_dep_doc_t *doc =
+          profile ? effective_env_prefix(index, owner[role], role)
+                  : index->latest[0][owner[role]];
       if (!doc ||
           !shell_dep_doc_write_literal_prefix(
               doc, storage[role].data, sizeof(storage[role].data), &length) ||
-          !length)
+          (!length && !setting_env_keeps_empty(selector[role]->kind)))
         return FACT_UNKNOWN;
       values[role] = (sg_effect_operand_bytes_t){storage[role].data, length};
       continue;

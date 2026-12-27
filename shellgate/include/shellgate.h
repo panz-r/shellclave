@@ -3225,14 +3225,15 @@ typedef enum {
   /* Compare policy-authored byte keys at both ends of a represented pipe.
    * Select each exact command or admitted helper with COMMAND_KEY or
    * COMMAND_HELPER_KEY. One endpoint may instead select a nonempty
-   * explicit named prefix using COMMAND_ENV_PREFIX; it cannot borrow a
-   * missing value from the inherited environment. Default compatibility
-   * is byte equality; optional
-   * pipe_environment_classes or pairs declare additional relations.
-   * By default the receiver is stdin. Set pipe_receiver_descriptor on
-   * the second clause to compare a retained auxiliary pipe binding.
-   * Unknown endpoint keys do not discharge REQUIRE or prove incompatibility.
-   * This neither requires a pipe nor asserts actual settings or data flow. */
+   * explicit prefix using COMMAND_ENV_PREFIX, or an ordered profile
+   * using COMMAND_ENV_PRECEDENCE (optionally KEEP_EMPTY). Neither can
+   * borrow a missing value from the inherited environment. Default
+   * compatibility is byte equality; optional pipe_environment_classes or pairs
+   * declare additional relations. By default the receiver is stdin. Set
+   * pipe_receiver_descriptor on the second clause to compare a retained
+   * auxiliary pipe binding. Unknown endpoint keys do not discharge REQUIRE or
+   * prove incompatibility. This neither requires a pipe nor asserts actual
+   * settings or data flow. */
   SG_EFFECT_REQUIRE_PIPE_KEY_COMPATIBILITY,
   SG_EFFECT_DENY_IF_PIPE_KEYS_INCOMPATIBLE,
 
