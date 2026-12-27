@@ -28568,6 +28568,28 @@ static void test_direct_traversal_erasure_guard(void) {
                       "WORK_ROOTS=./jobs prune_fixture --root=jobs/stage -- "
                       "note jobs/stage/*.fixture",
                       buffer, size, SG_EFFECT_UNKNOWN, rule.id);
+  rule.first.path_tail_requires_no_glob_fallback = true;
+  rule.first.path_footer_fields = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  fields.fields = "20:jobs/stage/*.fixture,";
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+  check_source_fields(gate, glob, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_UNMATCHED;
+  check_source_fields(gate, glob, buffer, size, SG_EFFECT_MATCH, rule.id);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED;
+  check_source_fields(gate, glob, buffer, size, SG_EFFECT_UNKNOWN, rule.id);
+  add_command_pattern(owner, "prune_fixture * -- * *");
+  fields.fields = "12:jobs/stage/a,20:jobs/stage/*.fixture,";
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MIXED;
+  fields.pathname_match_mask = 1u;
+  check_source_fields(gate, glob, buffer, size, SG_EFFECT_MATCH, rule.id);
+  rule.first.path_footer_fields = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, glob, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  fields.pathname_match_mask = 2u;
+  check_source_fields(gate, glob, buffer, size, SG_EFFECT_MATCH, rule.id);
+  fields.pathname_match_mask = 0;
+  check_source_fields(gate, glob, buffer, size, SG_EFFECT_UNKNOWN, rule.id);
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(owner);

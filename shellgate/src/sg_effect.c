@@ -3085,6 +3085,9 @@ static bool valid_clause(const sg_effect_clause_t *c) {
         !valid_operand_bytes(model->path_window_end_marker) || !marked)
       return false;
   }
+  if (c->path_tail_requires_no_glob_fallback &&
+      c->kind != SG_EFFECT_COMMAND_TARGET_TAIL_BELOW_WORKSPACE)
+    return false;
   if (c->path_tail_empty_requires_glob_erasure &&
       (c->kind != SG_EFFECT_COMMAND_TARGET_TAIL_BELOW_WORKSPACE ||
        !c->path_tail_allow_empty))
@@ -3904,6 +3907,10 @@ static bool valid_rule(const sg_effect_rule_t *r) {
   bool unary_path =
       (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
       r->second.kind == SG_EFFECT_NONE;
+  if ((r->first.path_tail_requires_no_glob_fallback && !unary_path) ||
+      r->second.path_tail_requires_no_glob_fallback ||
+      (r->invalidator && r->invalidator->path_tail_requires_no_glob_fallback))
+    return false;
   /* Only observers backed by the shared pathname window may treat its
    * explicitly admitted empty span as no requests. A missing grammar
    * boundary stays unresolved in select_file_tail. */
@@ -11105,6 +11112,7 @@ typedef struct {
   size_t remaining;
   sg_effect_operand_bytes_t prefix, declared_root, directory;
   bool absolute_only, disproved_head_origin;
+  fact_truth_t target_origin;
 } path_tail_t;
 
 /* The first record was already decoded during selection. The remaining
@@ -13580,23 +13588,70 @@ typedef enum {
   PATH_TAIL_SELECT_PEER,
 } path_tail_peer_mode_t;
 
-/* Only an exact source occurrence at the insertion boundary can
- * distinguish glob erasure from a missing argument. Keep this sparse:
- * neither the graph nor a complete source-position table needs a copy. */
-static SHELL_NONNULL(1) bool certified_pathname_erasure_at(
-    const shell_dep_node_t *node, const shell_command_arguments_t *arguments,
-    size_t boundary) {
-  size_t field = 1u;
-  for (uint32_t token = 1u; token < node->cmd.token_count && field <= boundary;
+/* Reduce only the selected logical fields of a resolved source word. A
+ * mixed census does not identify a subset unless its mask was certified or
+ * the subset is larger than the total number of matches. */
+static fact_truth_t traversal_target_origin(const shell_dep_word_value_t *value,
+                                            size_t offset, size_t count) {
+  if (admitted_source_excludes_pathname(value))
+    return FACT_YES;
+  switch (value->pathname_evidence) {
+  case SHELL_WORD_PATHNAME_MATCHED:
+  case SHELL_WORD_PATHNAME_MATCHES_WITH_LITERALS:
+  case SHELL_WORD_PATHNAME_LITERAL_FIELDS:
+    return FACT_YES;
+  case SHELL_WORD_PATHNAME_UNMATCHED:
+    return FACT_NO;
+  case SHELL_WORD_PATHNAME_CLASSIFIED_FALLBACKS:
+  case SHELL_WORD_PATHNAME_MIXED:
+    if (value->pathname_positions_known && offset + count <= 16u) {
+      unsigned mask = value->pathname_evidence == SHELL_WORD_PATHNAME_MIXED
+                          ? ~(unsigned)value->pathname_match_mask
+                          : value->pathname_unmatched_mask;
+      unsigned window = ((1u << count) - 1u) << offset;
+      return (mask & window) ? FACT_NO : FACT_YES;
+    }
+    if (value->pathname_evidence == SHELL_WORD_PATHNAME_MIXED &&
+        count > (value->pathname_match_count ? value->pathname_match_count
+                                             : value->count - 1u))
+      return FACT_NO;
+    return FACT_UNKNOWN;
+  default:
+    return FACT_UNKNOWN;
+  }
+}
+
+/* With the exact argv already admitted, walk the sorted source spans once.
+ * An erased word can prove only its own insertion boundary. */
+static SHELL_NONNULL(1) fact_truth_t
+    traversal_window_origin(const shell_dep_node_t *node,
+                            const shell_command_arguments_t *arguments,
+                            size_t first, size_t fields) {
+  size_t field = 1u, end = first + fields;
+  fact_truth_t result = fields ? FACT_YES : FACT_UNKNOWN;
+  for (uint32_t token = 1u; token < node->cmd.token_count &&
+                            (field < end || (!fields && field == end));
        ++token) {
     const shell_dep_word_value_t *value =
         shell_command_argument_value(node, arguments, token);
-    if (field == boundary && value && value->resolved && !value->count &&
+    size_t width = shell_command_certified_field_count(value);
+    if (!fields && field == first && !width && value &&
         value->pathname_evidence == SHELL_WORD_PATHNAME_ERASED)
-      return true;
-    field += shell_command_certified_field_count(value);
+      return FACT_YES;
+    size_t last = field + width;
+    if (fields && width && last > first) {
+      size_t low = field > first ? field : first;
+      size_t high = last < end ? last : end;
+      fact_truth_t proof =
+          traversal_target_origin(value, low - field, high - low);
+      if (proof == FACT_NO)
+        return FACT_NO;
+      if (proof < result)
+        result = proof;
+    }
+    field = last;
   }
-  return false;
+  return result;
 }
 
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
@@ -15286,20 +15341,30 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 7) fact_truth_t
    * Neither missing nor opaque environment roots matter in this case. */
   if (!tail.remaining && !workspace_traversal_kind(clause->kind))
     return FACT_YES;
+  fact_truth_t origin =
+      tail.remaining && clause->path_tail_requires_no_glob_fallback
+          ? tail.target_origin
+          : FACT_YES;
+  if (origin == FACT_NO)
+    return FACT_NO;
+  fact_truth_t path;
   if (clause->workspace_root_precedence)
-    return workspace_tail_precedence(ctx, index, &node->cmd, clause, &tail,
+    path = workspace_tail_precedence(ctx, index, &node->cmd, clause, &tail,
                                      owner, visits, error);
-  const shell_dep_doc_t *local = index->latest[0][owner];
-  if (!local && ctx->flow) {
-    *error = prepare_env_row(ctx, index, 0, visits);
-    if (*error != SG_OK)
-      return FACT_UNKNOWN;
+  else {
+    const shell_dep_doc_t *local = index->latest[0][owner];
+    if (!local && ctx->flow) {
+      *error = prepare_env_row(ctx, index, 0, visits);
+      if (*error != SG_OK)
+        return FACT_UNKNOWN;
+    }
+    char storage[SG_EFFECT_MAX_OPERAND_TEXT];
+    shell_flow_env_alternatives_t roots = launch_env_alternatives(
+        local, index->active_inherited[0], owner, storage);
+    path = workspace_tail_predicate(ctx->graph, &node->cmd, &roots, &tail,
+                                    visits, error, clause);
   }
-  char storage[SG_EFFECT_MAX_OPERAND_TEXT];
-  shell_flow_env_alternatives_t roots = launch_env_alternatives(
-      local, index->active_inherited[0], owner, storage);
-  return workspace_tail_predicate(ctx->graph, &node->cmd, &roots, &tail, visits,
-                                  error, clause);
+  return origin < path ? origin : path;
 }
 /* Each candidate consumes one visit even when its peer proof is cached.
  * Select at most one witness per source, upgrading possible to certain.
@@ -19947,7 +20012,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
         return FACT_UNKNOWN;
       if (located == FACT_NO && empty_suffix && index == cursor.fields) {
         if (selector->path_tail_empty_requires_glob_erasure &&
-            !certified_pathname_erasure_at(node, subjects->arguments, index))
+            traversal_window_origin(node, subjects->arguments, index, 0) !=
+                FACT_YES)
           return FACT_UNKNOWN;
         *tail = (path_tail_t){.declared_root = root};
         return FACT_YES;
@@ -19983,13 +20049,17 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
       (!fields && !empty))
     return FACT_UNKNOWN;
   if (!fields && selector->path_tail_empty_requires_glob_erasure &&
-      !certified_pathname_erasure_at(node, subjects->arguments, index))
+      traversal_window_origin(node, subjects->arguments, index, 0) != FACT_YES)
     return FACT_UNKNOWN;
   path_tail_init(tail, &field, length);
   tail->declared_root = root;
   if (selector->kind == SG_EFFECT_COMMAND_TARGET_TAIL_BELOW_WORKSPACE)
     tail->prefix = model->traversal_target_prefix;
   tail->remaining = fields;
+  if (fields && selector->path_tail_requires_no_glob_fallback)
+    tail->target_origin = traversal_window_origin(
+        node, subjects->arguments, index,
+        fields == SIZE_MAX ? cursor.fields - index : fields);
   return FACT_YES;
 }
 

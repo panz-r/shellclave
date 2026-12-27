@@ -2269,6 +2269,11 @@ typedef struct {
    * Merely omitting the target or supplying ordinary empty expansion
    * bytes leaves the role unproved. It says nothing about matched paths. */
   bool path_tail_empty_requires_glob_erasure;
+  /* On unary direct traversal checks, require nonempty selected targets
+   * to be source literals, quote-protected, or certified free of retained
+   * pathname fallbacks. Only fields in the declared data window contribute.
+   * May be combined with the separate certified empty-window requirement. */
+  bool path_tail_requires_no_glob_fallback;
   /* Unary helper pathname, file-binding or executable requirements and
    * helper pathname tails in background roles or total attempt budgets: a
    * nonzero exact wrapper argv index before the independently admitted
