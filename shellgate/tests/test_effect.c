@@ -34124,6 +34124,42 @@ static void test_declared_background_completion_boundary(void) {
   invalid.background_completion_file =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("/project/../a");
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  sg_effect_rule_t tree_cut = file_cut;
+  tree_cut.background_completion_file_tree = true;
+  tree_cut.background_completion_file =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("/project/inside");
+  CHECK(sg_gate_set_effect_rules(gate, &tree_cut, 1) == SG_OK);
+  const char descendant[] = "emit_fixture inside/a & if finish_jobs_fixture; "
+                            "then read_fixture inside/a & fi";
+  check(gate, descendant, SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "emit_fixture inside-other/a & if finish_jobs_fixture; then "
+        "read_fixture inside-other/a & fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, tree_cut.id);
+  check(gate,
+        "emit_fixture inside & if finish_jobs_fixture; then read_fixture "
+        "inside & fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, tree_cut.id);
+  check(
+      gate,
+      "emit_fixture inside/a & if finish_jobs_fixture; then read_fixture & fi",
+      SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, tree_cut.id);
+  both[0] = both[1] = tree_cut;
+  both[0].outcome = SG_VERDICT_DENY_ESCALATE;
+  both[1].id++;
+  both[1].background_completion_file_tree = false;
+  CHECK(sg_gate_set_effect_rules(gate, both, 2) == SG_OK);
+  check(gate, descendant, SG_EFFECT_MATCH, SG_VERDICT_DENY, both[1].id);
+  tree_cut.background_completion_file =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("/project");
+  CHECK(sg_gate_set_effect_rules(gate, &tree_cut, 1) == SG_OK);
+  sg_test_set_background_parent_pair_budget(0);
+  check(gate, dense, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_test_background_parent_hot_keys() == 2);
+  invalid = tree_cut;
+  invalid.background_completion_file = (sg_effect_operand_bytes_t){0};
+  CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+
   sg_effect_rule_t dynamic_cut = wrapped;
   dynamic_cut.background_completion_bound_file = true;
   CHECK(sg_gate_set_effect_rules(gate, &dynamic_cut, 1) == SG_OK);

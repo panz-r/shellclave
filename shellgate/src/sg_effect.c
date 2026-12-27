@@ -4689,9 +4689,12 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
     return false;
   sg_effect_operand_bytes_t completion_file = r->background_completion_file;
   if ((completion_file.data || completion_file.length) &&
-      (!completion || !completion_file.data || completion_file.length <= 1u ||
+      (!completion || !completion_file.data ||
+       (!r->background_completion_file_tree && completion_file.length <= 1u) ||
        !valid_path_components(completion_file.data, completion_file.length,
                               true)))
+    return false;
+  if (r->background_completion_file_tree && !completion_file.length)
     return false;
   if (r->background_completion_bound_file &&
       (completion_file.length || !completion_selector ||
@@ -20899,10 +20902,13 @@ typedef struct {
   char bytes[ROUTE_KEY_BYTES];
   uint16_t used;
   uint8_t count;
+  sg_effect_operand_bytes_t scope_root;
+  uint64_t scope_keys[ROUTE_KEY_PLANES];
 } route_keys_t;
 
 static SHELL_NONNULL(1) void route_keys_init(route_keys_t *keys) {
   keys->used = keys->count = 0;
+  keys->scope_root = (sg_effect_operand_bytes_t){0};
 }
 
 /* A lookup never creates an identity. The empty slot is also the insertion
@@ -20937,6 +20943,12 @@ static SHELL_NONNULL(1, 2) uint8_t
   uint8_t label = ++keys->count;
   keys->slots[slot] = (route_key_slot_t){keys->used, len, label};
   keys->used += len;
+  if (keys->scope_root.length &&
+      file_tree_membership(bytes, len, false, keys->scope_root.data,
+                           keys->scope_root.length, true) == FACT_YES) {
+    unsigned bit = label - 1u;
+    keys->scope_keys[bit / 64u] |= UINT64_C(1) << (bit % 64u);
+  }
   return label;
 }
 
@@ -21069,7 +21081,7 @@ typedef struct {
   uint8_t completion_fd[SHELL_DEP_MAX_NODES];
   shell_flow_edge_cuts_t completion_cuts;
   uint8_t anchor_cut_key;
-  bool has_completion_cuts, completion_bound_file;
+  bool has_completion_cuts, completion_bound_file, completion_file_tree;
   uint8_t completion_phases, completion_literal_argument;
   bool checked, available, all_excluded, role_checked, role_excluded;
   bool complete_launch_index, ordered, reverse_indexed;
@@ -21244,7 +21256,7 @@ typedef struct {
   fact_truth_t conflict;
   uint32_t first, second;
   uint8_t captures, completion_phases, completion_literal_argument;
-  bool uses_parent, completion_bound_file;
+  bool uses_parent, completion_bound_file, completion_file_tree;
 } background_output_memo_t;
 
 /* Bound total observed key/owner incidences, not the width of one
@@ -21584,8 +21596,14 @@ static SHELL_NONNULL(1) const shell_flow_edge_cuts_t *background_cuts_for(
     *cut_key = label;
     return &bound->cuts;
   }
-  bool covered = !parent->completion_file.length ||
-                 (label && label == paths->completion_file_label);
+  bool covered = !parent->completion_file.length;
+  if (label) {
+    unsigned bit = label - 1u;
+    covered |= parent->completion_file_tree && parent->has_completion_cuts
+                   ? (paths->keys.scope_keys[bit / 64u] &
+                      (UINT64_C(1) << (bit % 64u))) != 0
+                   : label == paths->completion_file_label;
+  }
   if (!parent->has_completion_cuts || !covered)
     return NULL;
   *cut_key = ROUTE_KEY_UNRESOLVED; /* One fixed cut, independent of labels. */
@@ -21618,7 +21636,8 @@ static SHELL_NONNULL(4, 5) fact_truth_t
     *head = 0;
     paths->hot_slot[slot] = paths->witness_width[slot] = 0;
     sg_effect_operand_bytes_t key = paths->parent->completion_file;
-    if (key.length && !paths->completion_file_label)
+    if (key.length && !paths->parent->completion_file_tree &&
+        !paths->completion_file_label)
       paths->completion_file_label =
           route_key_lookup(&paths->keys, key.data, (uint16_t)key.length);
   }
@@ -22870,7 +22889,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t background_check_launch_pair(
     cache->completion_workspace_name = (sg_effect_operand_bytes_t){0};
     cache->completion_file = (sg_effect_operand_bytes_t){0};
     cache->completion_phases = cache->completion_literal_argument = 0;
-    cache->has_completion_cuts = cache->completion_bound_file = false;
+    cache->has_completion_cuts = cache->completion_bound_file =
+        cache->completion_file_tree = false;
     cache->cold_walks = 0;
     cache->schedule.ready = false;
     cache->schedule.singleton_count = cache->schedule.singleton_cyclic =
@@ -22962,7 +22982,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
     const sg_effect_clause_t *helper, uint8_t phases, uint8_t literal_argument,
     sg_effect_operand_bytes_t cwd_trees,
     sg_effect_operand_bytes_t workspace_name,
-    sg_effect_operand_bytes_t completion_file, bool completion_bound_file) {
+    sg_effect_operand_bytes_t completion_file, bool completion_bound_file,
+    bool completion_file_tree) {
   if ((policy || helper) && !phases)
     phases = SG_EFFECT_BACKGROUND_COMPLETION_RAW_SUCCESS;
   if (parent->completion_policy == policy &&
@@ -22973,7 +22994,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
       equal_operand_bytes(parent->completion_cwd_trees, cwd_trees) &&
       equal_operand_bytes(parent->completion_workspace_name, workspace_name) &&
       equal_operand_bytes(parent->completion_file, completion_file) &&
-      parent->completion_bound_file == completion_bound_file)
+      parent->completion_bound_file == completion_bound_file &&
+      parent->completion_file_tree == completion_file_tree)
     return SG_OK;
   parent->completion_policy = policy;
   parent->completion_selector = helper;
@@ -22983,6 +23005,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
   parent->completion_workspace_name = workspace_name;
   parent->completion_file = completion_file;
   parent->completion_bound_file = completion_bound_file;
+  parent->completion_file_tree = completion_file_tree;
   parent->has_completion_cuts = false;
   parent->owner_forward_ready = parent->owner_reverse_ready = false;
   if ((!policy && !helper) || !parent->complete_launch_index)
@@ -23382,6 +23405,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
       has_cut ? parent->completion_file : (sg_effect_operand_bytes_t){0};
   uint8_t literal_argument = has_cut ? parent->completion_literal_argument : 0;
   bool bound_file = has_cut && parent->completion_bound_file;
+  bool file_tree = has_cut && parent->completion_file_tree;
   if (memo->selector && memo->captures == captures &&
       memo->completion_policy == completion &&
       same_background_completion_selector(memo->completion_selector,
@@ -23393,6 +23417,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
                           completion_workspace) &&
       equal_operand_bytes(memo->completion_file, completion_file) &&
       memo->completion_bound_file == bound_file &&
+      memo->completion_file_tree == file_tree &&
       memo->uses_parent == (parent != NULL) &&
       equal_route_selector(memo->selector, selector) &&
       (memo->reader == reader ||
@@ -23424,6 +23449,10 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
       return prepared;
   }
   route_keys_init(&paths.keys);
+  if (file_tree) {
+    paths.keys.scope_root = completion_file;
+    memset(paths.keys.scope_keys, 0, sizeof paths.keys.scope_keys);
+  }
   paths.witness_count = paths.hot_count = paths.completion_file_label = 0;
   background_bound_completion_t bound;
   if (bound_file) {
@@ -23454,6 +23483,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
       .completion_workspace_name = completion_workspace,
       .completion_file = completion_file,
       .completion_bound_file = bound_file,
+      .completion_file_tree = file_tree,
       .completion_phases = phases,
       .completion_literal_argument = literal_argument,
       .captures = captures,
@@ -29760,7 +29790,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10) sg_error_t
             step->rule.background_completion_cwd_trees,
             step->rule.background_completion_workspace_name,
             step->rule.background_completion_file,
-            step->rule.background_completion_bound_file);
+            step->rule.background_completion_bound_file,
+            step->rule.background_completion_file_tree);
         if (error != SG_OK)
           return error;
       }

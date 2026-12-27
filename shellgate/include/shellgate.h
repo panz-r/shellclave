@@ -3717,6 +3717,11 @@ typedef struct {
    * use the cut. Unresolved accesses and other keys keep uncut routes.
    * The key is copied at installation. No runtime file identity is implied. */
   sg_effect_operand_bytes_t background_completion_file;
+  /* Treat background_completion_file as a canonical lexical root for an
+   * authored subtree join. Each known conflicting key must be strictly
+   * below that root. Unknown paths or adjacent prefix spellings never
+   * use the cut. Incompatible with background_completion_bound_file. */
+  bool background_completion_file_tree;
   /* Alternative to a fixed file key: join only the single lexical file
    * selected by the completion invocation's declared pathname operand
    * or retained helper file binding, including a declared descriptor operand.
