@@ -3002,6 +3002,12 @@ static bool pipe_setting_role(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_ENV_PREFIX || pipe_precedence_role(kind);
 }
 
+static bool pathname_helper_window(sg_effect_kind_t kind) {
+  return helper_file_tail_kind(kind) || helper_workspace_tail_kind(kind) ||
+         helper_glob_kind(kind) ||
+         kind == SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT;
+}
+
 static bool valid_clause(const sg_effect_clause_t *c) {
   if (c->pipe_key_require_source_literal && !command_byte_key_kind(c->kind))
     return false;
@@ -3100,16 +3106,11 @@ static bool valid_clause(const sg_effect_clause_t *c) {
            !c->path_length && !c->operand_model && !c->peer_policy;
   }
   if (c->operand_model &&
-      c->operand_model->path_window_require_literal_markers &&
-      !c->operand_model->path_window_end_marker.length)
-    return false;
-  if (c->operand_model && (c->operand_model->path_window_end_marker.data ||
-                           c->operand_model->path_window_end_marker.length)) {
+      (c->operand_model->path_window_end_marker.data ||
+       c->operand_model->path_window_end_marker.length ||
+       c->operand_model->path_window_require_literal_markers)) {
     const sg_effect_operand_model_t *model = c->operand_model;
-    bool helper = helper_file_tail_kind(c->kind) ||
-                  helper_workspace_tail_kind(c->kind) ||
-                  helper_glob_kind(c->kind) ||
-                  c->kind == SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT;
+    bool helper = pathname_helper_window(c->kind);
     bool direct = scoped_path_tail_kind(c->kind) ||
                   (env_workspace_tail_kind(c->kind) &&
                    !helper_workspace_selector_kind(c->kind)) ||
@@ -3119,7 +3120,7 @@ static bool valid_clause(const sg_effect_clause_t *c) {
                   : source_field_bounds(c->kind)
                       ? model->data_window_marker.length != 0
                       : direct && model->path_window_marker.length;
-    if (c->path_footer_fields ||
+    if ((c->path_footer_fields && model->path_window_end_marker.length) ||
         (model->path_window_require_literal_markers &&
          (helper ? model->helper_data_positional
                  : model->window_positional_data)) ||
@@ -11662,6 +11663,21 @@ static SHELL_NONNULL(1) fact_truth_t
              : FACT_NO;
 }
 
+/* index follows the marker and, for a helper, the declared inner offset.
+ * A zero-width final window still needs the actual marker source. */
+static SHELL_NONNULL(1, 2) bool pathname_opening_proved(
+    const sg_effect_clause_t *clause, const shell_dep_node_t *node,
+    const shell_command_arguments_t *arguments, size_t index) {
+  if (!clause->operand_model->path_window_require_literal_markers)
+    return true;
+  size_t offset = pathname_helper_window(clause->kind)
+                      ? clause->operand_model->helper_data_window_offset
+                      : 0u;
+  return index > offset &&
+         source_literal_argv_field(node, arguments, index - offset - 1u) ==
+             FACT_YES;
+}
+
 /* Locate the boundary in the already admitted exact frame before any
  * pathname joins. In particular, an absent required terminal cannot make
  * earlier bytes into evidence of an out-of-scope request. */
@@ -11669,6 +11685,8 @@ static SHELL_NONNULL(1, 2, 6, 7) bool pathname_window_count(
     const sg_effect_clause_t *clause, const shell_netstring_view_t *first,
     size_t length, size_t width, size_t index, size_t *fields,
     const shell_dep_node_t *node, const shell_command_arguments_t *arguments) {
+  if (!pathname_opening_proved(clause, node, arguments, index))
+    return false;
   sg_effect_operand_bytes_t end = clause->operand_model->path_window_end_marker;
   if (!end.length) {
     if (clause->path_footer_fields > width - index)
@@ -11678,19 +11696,6 @@ static SHELL_NONNULL(1, 2, 6, 7) bool pathname_window_count(
     return true;
   }
   bool literal = clause->operand_model->path_window_require_literal_markers;
-  if (literal) {
-    bool helper =
-        helper_file_tail_kind(clause->kind) ||
-        helper_workspace_tail_kind(clause->kind) ||
-        helper_glob_kind(clause->kind) ||
-        clause->kind == SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT;
-    size_t offset =
-        helper ? clause->operand_model->helper_data_window_offset : 0u;
-    if (index <= offset ||
-        source_literal_argv_field(node, arguments, index - offset - 1u) !=
-            FACT_YES)
-      return false;
-  }
   shell_netstring_iter_t iter;
   shell_netstring_iter_init(&iter, first->record, length);
   shell_netstring_view_t field;
@@ -11877,7 +11882,7 @@ static SHELL_NONNULL(1, 6, 7) bool locate_source_data_span(
     return false;
   *data = (source_data_span_t){.start = start, .end = width - footer};
   if (!clause->operand_model->path_window_end_marker.length)
-    return true;
+    return pathname_opening_proved(clause, node, arguments, start);
   size_t fields;
   if (!first ||
       !pathname_window_count(clause, first, (size_t)(end - first->record),
@@ -12835,7 +12840,10 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t
   if (located != FACT_YES) {
     if (empty && located == FACT_NO && path_index &&
         head_index + path_index == argv_fields)
-      return clause->path_footer_fields || model->path_window_end_marker.length
+      return clause->path_footer_fields ||
+                     model->path_window_end_marker.length ||
+                     !pathname_opening_proved(clause, node, subjects->arguments,
+                                              head_index + path_index)
                  ? FACT_UNKNOWN
                  : FACT_YES;
     return proved_helper_only ? FACT_UNKNOWN : located;
@@ -13087,7 +13095,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
           /* A recognized final marker initialized the exact zero-width
            * span; a missing/consumed one did not publish an index. */
           if (clause->path_footer_fields ||
-              model->path_window_end_marker.length)
+              model->path_window_end_marker.length ||
+              !pathname_opening_proved(clause, node, subjects->arguments,
+                                       index))
             proof = FACT_UNKNOWN;
           else if (clause->path_tail_allow_empty)
             proof = positive_scope ? FACT_NO : FACT_YES;
@@ -20378,9 +20388,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
     if (located != FACT_YES) {
       if (located == FACT_NO && empty_suffix && position &&
           start == cursor.fields) {
-        if (selector->path_tail_empty_requires_glob_erasure &&
-            traversal_window_origin(node, subjects->arguments, start, 0) !=
-                FACT_YES)
+        if (!pathname_opening_proved(selector, node, subjects->arguments,
+                                     start) ||
+            (selector->path_tail_empty_requires_glob_erasure &&
+             traversal_window_origin(node, subjects->arguments, start, 0) !=
+                 FACT_YES))
           return FACT_UNKNOWN;
         *tail = traversal ? (path_tail_t){.declared_root = root,
                                           .directory = directory}
@@ -20435,9 +20447,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
       if (index <= model->argument + 1u)
         return FACT_UNKNOWN;
       if (located == FACT_NO && empty_suffix && index == cursor.fields) {
-        if (selector->path_tail_empty_requires_glob_erasure &&
-            traversal_window_origin(node, subjects->arguments, index, 0) !=
-                FACT_YES)
+        if (!pathname_opening_proved(selector, node, subjects->arguments,
+                                     index) ||
+            (selector->path_tail_empty_requires_glob_erasure &&
+             traversal_window_origin(node, subjects->arguments, index, 0) !=
+                 FACT_YES))
           return FACT_UNKNOWN;
         *tail = (path_tail_t){.declared_root = root};
         return FACT_YES;
@@ -20454,7 +20468,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
     fact_truth_t located = option_window_tail(
         model, argv, &cursor, &field, model->path_window_marker, &index);
     if (located != FACT_YES) {
-      if (located == FACT_NO && empty_suffix && index == cursor.fields) {
+      if (located == FACT_NO && empty_suffix && index == cursor.fields &&
+          pathname_opening_proved(selector, node, subjects->arguments, index)) {
         *tail = (path_tail_t){0};
         return FACT_YES;
       }

@@ -36935,6 +36935,26 @@ static void test_empty_helper_path_window(void) {
   check_source_fields(gate,
                       "wrap_fixture -- tidy_fixture --data /jobs/a --meta",
                       closing_buffer, closing_size, SG_EFFECT_NO_MATCH, 0);
+  model.path_window_end_marker = (sg_effect_operand_bytes_t){0};
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  closing.spelling = "\"$DATA\"";
+  closing.fields = "6:--data,";
+  check_source_fields(gate, "wrap_fixture -- tidy_fixture \"$DATA\" /jobs/a",
+                      closing_buffer, closing_size, SG_EFFECT_UNKNOWN,
+                      rules[0].id);
+  check_source_fields(gate, "wrap_fixture -- tidy_fixture \"$DATA\"",
+                      closing_buffer, closing_size, SG_EFFECT_UNKNOWN,
+                      rules[0].id);
+  check_source_fields(gate, "wrap_fixture -- tidy_fixture --data",
+                      closing_buffer, closing_size, SG_EFFECT_NO_MATCH, 0);
+  model.helper_data_window_offset = 1;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check_source_fields(gate, "wrap_fixture -- tidy_fixture --data note /jobs/a",
+                      closing_buffer, closing_size, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(
+      gate, "wrap_fixture -- tidy_fixture \"$DATA\" note /jobs/a",
+      closing_buffer, closing_size, SG_EFFECT_UNKNOWN, rules[0].id);
+  model.helper_data_window_offset = 0;
   free(closing_buffer);
   model.path_window_require_literal_markers = false;
   model.path_window_end_marker = (sg_effect_operand_bytes_t){0};
@@ -42726,6 +42746,7 @@ static void test_explicit_end_to_direct_pathname_window(void) {
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *owner = command_policy("stage_files * * * *");
+  add_command_pattern(owner, "stage_files *");
   add_command_pattern(owner, "stage_files * *");
   add_command_pattern(owner, "stage_files * * *");
   add_command_pattern(owner, "stage_files * * * * *");
@@ -42783,6 +42804,28 @@ static void test_explicit_end_to_direct_pathname_window(void) {
   terminal.fields = "7:--files,";
   check_source_fields(gate, "stage_files \"$START\" in/a --meta /outside",
                       buffer, size, SG_EFFECT_UNKNOWN, rule.id);
+  model.path_window_end_marker = (sg_effect_operand_bytes_t){0};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, "stage_files \"$START\" in/a", buffer, size,
+                      SG_EFFECT_UNKNOWN, rule.id);
+  check_source_fields(gate, "stage_files --files in/a", buffer, size,
+                      SG_EFFECT_NO_MATCH, 0);
+  rule.first.path_footer_fields = 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, "stage_files --files in/a /metadata", buffer, size,
+                      SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate, "stage_files \"$START\" in/a /metadata", buffer,
+                      size, SG_EFFECT_UNKNOWN, rule.id);
+  rule.first.path_footer_fields = 0;
+  rule.first.path_tail_allow_empty = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, "stage_files --files", buffer, size,
+                      SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate, "stage_files \"$START\"", buffer, size,
+                      SG_EFFECT_UNKNOWN, rule.id);
+  rule.first.path_tail_allow_empty = false;
+  model.path_window_end_marker =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("--meta");
   free(buffer);
   rule.first.path_tail_allow_empty = true;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
