@@ -46986,14 +46986,16 @@ static void test_explicit_executable_request_under_effective_root_list(void) {
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *owner = command_policy("./release/bin/tool");
   add_command_pattern(owner, "./development/bin/tool");
+  add_command_pattern(owner, "/project/release/bin/tool");
   add_command_pattern(owner, "./release-old/bin/tool");
   add_command_pattern(owner, "./release");
   add_command_pattern(owner, "./release/../tool");
   add_command_pattern(owner, "./bin/tool");
   add_command_pattern(owner, "tool");
   st_policy_t *commands = command_policy("export *");
-  add_command_pattern(commands, "cd *");
   CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  add_command_pattern(commands, "cd *");
+  add_command_pattern(commands, "exit 1");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   sg_effect_rule_t rule = {
       .id = 60195,
@@ -47015,6 +47017,39 @@ static void test_explicit_executable_request_under_effective_root_list(void) {
                     "TOOL_ROOTS=/project/release:/project/release/bin "
                     "./release/bin/tool",
                     &depth_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.executable_environment_root_position = 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "TOOL_ROOTS=/project/release:/project/release/bin "
+                    "./release/bin/tool",
+                    &depth_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.executable_environment_root_position = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "TOOL_ROOTS=/project/release:/project/release/bin "
+                    "./release/bin/tool",
+                    &depth_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.relative_environment_root = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "cd /left || cd /right || cd /third || exit 1; "
+                    "TOOL_ROOTS=local:/project/release/bin "
+                    "/project/release/bin/tool",
+                    &depth_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd /left || cd /right || cd /third || exit 1; "
+                    "TOOL_ROOTS=bad/../local:/project/release/bin "
+                    "/project/release/bin/tool",
+                    &depth_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.executable_environment_root_position = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "cd /left || cd /right || cd /third || exit 1; "
+                    "TOOL_ROOTS=local:/project/release/bin "
+                    "/project/release/bin/tool",
+                    &depth_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.relative_environment_root = false;
+  rule.first.executable_environment_root_position = 0;
   rule.first.maximum_path_tail_depth = 0;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
@@ -47719,6 +47754,20 @@ static void test_helper_executable_under_effective_toolchain(void) {
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check_with_limits(gate, "TOOLS=/project/native wrap_cli -- native/cc task",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.executable_environment_root_position = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "TOOLS=/classic:/native wrap_cli -- /native/cc task",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "TOOLS=/native:/classic wrap_cli -- /native/cc task",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "TOOLS=/native wrap_cli -- /native/cc task", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "TOOLS=/classic:/native: wrap_cli -- /native/cc task",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.kind = SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IS_ENV_PATH;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.kind = SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_ENV_PATH_LIST;
+  rule.first.executable_environment_root_position = 0;
   model.helper_file_relative_to_invocation = true;
   rule.first.maximum_path_tail_depth = 1u;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);

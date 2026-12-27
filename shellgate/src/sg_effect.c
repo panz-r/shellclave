@@ -3231,6 +3231,10 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
        c->executable_request_wrappers &&
        !(c->executable_request_wrappers & (1u << SHELL_DEP_COMMAND_SEARCH))))
     return false;
+  if (c->executable_environment_root_position &&
+      c->kind != SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_PATH_LIST &&
+      c->kind != SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_ENV_PATH_LIST)
+    return false;
   sg_effect_operand_bytes_t executable_suffix = c->executable_root_suffix;
   if ((executable_suffix.data || executable_suffix.length) &&
       ((!executable_path_kind(c->kind) &&
@@ -14422,6 +14426,8 @@ static SHELL_NONNULL(1, 2) bool same_pathname_window_contract(
     const sg_effect_clause_t *a, const sg_effect_clause_t *b) {
   return equal_operand_bytes(a->executable_root_suffix,
                              b->executable_root_suffix) &&
+         a->executable_environment_root_position ==
+             b->executable_environment_root_position &&
          a->workspace_root_requires_command_assignment ==
              b->workspace_root_requires_command_assignment &&
          a->helper_environment_root_at_declared_directory ==
@@ -16074,16 +16080,25 @@ static SHELL_NONNULL(4) fact_truth_t
                                     sg_effect_operand_bytes_t cwd,
                                     const sg_effect_clause_t *clause) {
   bool matched = false, opaque = false;
+  unsigned wanted = clause->executable_environment_root_position;
+  size_t position = 0;
   for (size_t next = 0; next <= roots.length;) {
     launch_environment_root_t root = next_environment_root(
         roots, cwd, &next, clause->relative_environment_root);
     if (root.valid == FACT_NO)
       return FACT_NO;
-    fact_truth_t member =
-        executable_environment_root_member(request, root, clause);
-    opaque |= member == FACT_UNKNOWN;
-    matched |= member == FACT_YES;
+    /* Grammar is global, but an unselected relative root needs no
+     * anchor for a positional proof about a different root. */
+    ++position;
+    if (!wanted || position == wanted) {
+      fact_truth_t member =
+          executable_environment_root_member(request, root, clause);
+      opaque |= member == FACT_UNKNOWN;
+      matched |= member == FACT_YES;
+    }
   }
+  if (wanted > position)
+    return FACT_NO;
   return opaque ? FACT_UNKNOWN : matched ? FACT_YES : FACT_NO;
 }
 
@@ -16128,6 +16143,9 @@ static SHELL_NONNULL(2) fact_truth_t
         const sg_effect_clause_t *executable) {
   fact_truth_t proof = FACT_NO;
   for (uint8_t i = 0; i < roots->count; ++i) {
+    if (executable && executable->executable_environment_root_position &&
+        executable->executable_environment_root_position != i + 1u)
+      continue;
     fact_truth_t member =
         executable ? executable_environment_root_member(path, roots->members[i],
                                                         executable)
