@@ -3568,6 +3568,11 @@ typedef enum {
    * Unsupported parent coverage remains unknown; this proves neither
    * termination nor the behavior of descendants. */
   SG_EFFECT_REQUIRE_BACKGROUND_JOIN_AT_COMPLETION,
+  /* Unary COMMAND: cap selected asynchronous launches since entry or
+   * the last whole-launch completion barrier. max_attempts is 1..255.
+   * Without a barrier clause this caps total selected launches.
+   * This is a conservative interval count, not measured concurrency. */
+  SG_EFFECT_REQUIRE_BACKGROUND_PENDING_LIMIT,
 
   /* A COMMAND_HELPER_KEY labels a wrapper invocation for the same
    * route-local distinct-byte-key caps. Do not mix keys from exclusive
@@ -3706,6 +3711,7 @@ typedef struct {
    * TOTAL_PATH_ATTEMPTS and TOTAL_COMMAND_ATTEMPTS accept 1 through
    * SG_EFFECT_MAX_TOTAL_ATTEMPTS. Proof-only attempts use the corresponding
    * limits; DENY_IF_DISTINCT_PATH_TARGETS_EXCEED accepts 1 through 3.
+   * BACKGROUND_PENDING_LIMIT accepts 1 through UINT8_MAX.
    * Ignored for other actions. */
   union {
     unsigned max_attempts;
