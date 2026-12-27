@@ -2342,6 +2342,13 @@ typedef struct {
    * use a different approved root. Strict membership and depth still
    * apply to each request relative to that root. */
   bool path_tail_common_root;
+  /* On direct or independently admitted helper FILE_TAIL_IN_ENV_PATH_LIST
+   * requirements with path_tail_common_root, include the surviving
+   * auxiliary file slots selected by auxiliary_descriptor/open_modes.
+   * Their original opening directories are independent of argv and
+   * helper execution directories. A missing capture is not an empty set. */
+  bool path_tail_include_auxiliary_files;
+
   /* On an unscoped fixed ENV_PATH_LIST_IN_TREES common-root rule, require
    * the selected explicit executable request to be a strict lexical
    * descendant of the same approved root as the whole list on that lane.

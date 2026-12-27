@@ -47899,6 +47899,71 @@ static void test_helper_file_tail_under_effective_workspace(void) {
   st_policy_free(owner);
 }
 
+static void test_one_workspace_for_descriptors_and_declared_paths(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("clean_paths -- *");
+  add_command_pattern(commands, "clean_paths --");
+  add_command_pattern(commands, "exec");
+  add_command_pattern(commands, "cd *");
+  st_policy_t *owner = command_policy("clean_paths -- *");
+  add_command_pattern(owner, "clean_paths --");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t model = {.shape_policy = owner,
+                                     .command = OPERAND_TEXT("clean_paths"),
+                                     .argument = 1u,
+                                     .path_window_marker = OPERAND_TEXT("--")};
+  sg_effect_rule_t rule = {
+      .id = 60145,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST,
+                .owner_policy = owner,
+                .operand_model = &model,
+                .environment_name = "ROOTS",
+                .environment_name_length = 5u,
+                .path_tail_allow_empty = true,
+                .path_tail_common_root = true,
+                .path_tail_include_auxiliary_files = true,
+                .auxiliary_open_modes = 1u << SHELL_DEP_PATH_OPEN_READ}};
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  limits.capture_launch_fds = true;
+  limits.capture_input_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "ROOTS=/project/a:/project/b clean_paths -- a/out 3<a/in",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "ROOTS=/project/a:/project/b clean_paths -- a/out 3<b/in",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "ROOTS=/project/a:/project/b clean_paths -- a/out 3>b/log",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "ROOTS=/project/a clean_paths -- 3<b/in", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "clean_paths -- 3<b/in 3<&-", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "exec 3<a/in && cd ./b && ROOTS=/project/a:/project/b clean_paths -- out",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "exec 3<a/in && cd ./b && ROOTS=/project/a:/project/b "
+                    "clean_paths -- /project/a/out",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.relative_environment_root = true;
+  check_with_limits(
+      gate, "cd ./a; ROOTS=/project/a:/project/b clean_paths -- out 3<in",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.path_tail_common_root = false;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(owner);
+}
+
 static void test_declared_file_tail_under_effective_workspace(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -54636,6 +54701,7 @@ int main(void) {
   test_helper_directory_source_provenance();
   test_helper_executable_source_provenance();
   test_helper_file_tail_under_effective_workspace();
+  test_one_workspace_for_descriptors_and_declared_paths();
   test_declared_file_tail_under_effective_workspace();
   test_declared_file_tail_depth_under_effective_workspace();
   test_inherited_environment_value_alternatives();

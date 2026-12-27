@@ -3428,6 +3428,12 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
       (c->kind != SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREES ||
        !c->path_tail_common_root))
     return false;
+  if (c->path_tail_include_auxiliary_files &&
+      (!c->path_tail_common_root ||
+       (c->kind != SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST &&
+        c->kind != SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_ENV_PATH_LIST) ||
+       !valid_auxiliary_selector(c)))
+    return false;
   if (c->path_tail_common_root &&
       c->kind != SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREES &&
       c->kind != SG_EFFECT_COMMAND_PATH_TAIL_IN_TREES &&
@@ -4383,6 +4389,10 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   bool unary_path =
       (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
       r->second.kind == SG_EFFECT_NONE;
+  if ((r->first.path_tail_include_auxiliary_files && !unary_path) ||
+      r->second.path_tail_include_auxiliary_files ||
+      (r->invalidator && r->invalidator->path_tail_include_auxiliary_files))
+    return false;
   bool fresh_helper = r->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED &&
                       r->join == SG_EFFECT_JOIN_FILE;
   bool temporal_helper = prior_helper_file_rule(r) ||
@@ -6623,6 +6633,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
         (step->rule.invalidator &&
          auxiliary_route_binding_kind(step->rule.invalidator->kind)) ||
         env_workspace_auxiliary_list_kind(step->rule.first.kind) ||
+        step->rule.first.path_tail_include_auxiliary_files ||
         step->rule.first.kind == SG_EFFECT_COMMAND_AUX_FILE_IS_ENV_PATH)
       plan->launch_captures |= SG_CAPTURE_LAUNCH_AUX;
     if (step->rule.first.kind == SG_EFFECT_AUX_FD_FILE_IS_OPERAND ||
@@ -6697,9 +6708,11 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
             SG_EFFECT_COMMAND_STDIN_OUTPUT_FILES_DISTINCT ||
         step->rule.first.kind == SG_EFFECT_COMMAND_STDOUT_STDERR_FILES_DISTINCT)
       plan->launch_captures |= SG_CAPTURE_LAUNCH_OUTPUT_FILES;
-    if (step->rule.first.relative_environment_root) {
+    if (step->rule.first.relative_environment_root ||
+        step->rule.first.path_tail_include_auxiliary_files) {
       sg_effect_kind_t kind = step->rule.first.kind;
-      if (env_workspace_auxiliary_list_kind(kind)) {
+      if (env_workspace_auxiliary_list_kind(kind) ||
+          step->rule.first.path_tail_include_auxiliary_files) {
         uint8_t modes = step->rule.first.auxiliary_open_modes;
         if (!modes || (modes & ((1u << SHELL_DEP_PATH_OPEN_READ) |
                                 (1u << SHELL_DEP_PATH_OPEN_READ_WRITE))))
@@ -16057,6 +16070,37 @@ static SHELL_NONNULL(1, 2, 5) bool prepare_workspace_phase_owners(
   return true;
 }
 
+/* Reduce an original-open cover into the same mask representation as
+ * argv. A possible slot cannot eliminate possible roots, and a known
+ * slot with several paths proves only roots that cover all of them. */
+static SHELL_NONNULL(1, 2, 3) workspace_root_masks_t
+    intersect_workspace_binding(const original_file_cover_t *cover,
+                                const launch_environment_root_list_t *roots,
+                                const sg_effect_clause_t *clause,
+                                workspace_root_masks_t live,
+                                fact_truth_t selected, bool same_phase,
+                                uint32_t offset) {
+  workspace_root_masks_t slot = {0u, live.proved};
+  for (unsigned j = 0; j < cover->count; ++j) {
+    if (same_phase && cover->cwd[j] != offset)
+      continue;
+    workspace_root_masks_t path =
+        workspace_path_root_masks(cover->file[j], roots, clause, live.possible);
+    slot.possible |= path.possible;
+    slot.proved &= path.proved;
+  }
+  if (!cover->count)
+    slot = (workspace_root_masks_t){live.possible, 0u};
+  if (selected == FACT_YES)
+    live.possible &= slot.possible;
+  live.proved &= slot.proved;
+  return live;
+}
+
+static fact_truth_t workspace_root_mask_grade(workspace_root_masks_t masks) {
+  return !masks.possible ? FACT_NO : masks.proved ? FACT_YES : FACT_UNKNOWN;
+}
+
 typedef struct {
   const shell_dep_graph_t *graph;
   const shell_dep_cmd_t *cmd;
@@ -16114,29 +16158,13 @@ static SHELL_NONNULL(2) fact_truth_t
       if (!(known_roots & (1u << lane)))
         continue;
       if (common) {
-        workspace_root_masks_t live = shared[lane];
-        workspace_root_masks_t slot_roots = {0u, live.proved};
-        for (unsigned j = 0; j < cover.count; ++j) {
-          if (same_phase &&
-              (cover.cwd[j] != test->cmd->cwd_offset) != (lane != 0))
-            continue;
-          workspace_root_masks_t path = workspace_path_root_masks(
-              cover.file[j], &roots[lane], test->clause, live.possible);
-          slot_roots.possible |= path.possible;
-          slot_roots.proved &= path.proved;
-        }
-        /* An uncertain selection might be absent, so it cannot exclude
-         * roots from the upper bound. An opaque binding proves none. */
-        if (!cover.count)
-          slot_roots = (workspace_root_masks_t){live.possible, 0u};
-        if (test->selected[slot] == FACT_YES)
-          live.possible &= slot_roots.possible;
-        live.proved &= slot_roots.proved;
-        shared[lane] = live;
-        grade[lane] = !live.possible ? FACT_NO
-                      : live.proved  ? FACT_YES
-                                     : FACT_UNKNOWN;
-        if (!live.possible)
+        uint32_t offset =
+            lane ? test->cmd->cwd_alternate - 1u : test->cmd->cwd_offset;
+        shared[lane] = intersect_workspace_binding(
+            &cover, &roots[lane], test->clause, shared[lane],
+            test->selected[slot], same_phase, offset);
+        grade[lane] = workspace_root_mask_grade(shared[lane]);
+        if (grade[lane] == FACT_NO)
           known_roots &= ~(1u << lane);
         continue;
       }
@@ -16906,6 +16934,43 @@ static SHELL_NONNULL(1) void prepare_batch_workspace_root(
       (uint8_t)((1u << entry->roots.count) - 1u);
 }
 
+typedef struct {
+  document_key_context_t *keys;
+  fact_truth_t selected[SHELL_DEP_LAUNCH_FD_COUNT];
+  uint8_t owner;
+} workspace_tail_aux_t;
+
+static SHELL_NONNULL(1, 2, 3, 4, 5) void seed_workspace_tail_bindings(
+    const shell_dep_graph_t *graph, const shell_dep_cmd_t *cmd,
+    const sg_effect_clause_t *clause, const workspace_tail_aux_t *aux,
+    batch_workspace_root_t *declared, uint8_t count, uint32_t offset) {
+  effect_file_key_t scratch[2];
+  for (unsigned slot = 0; slot < SHELL_DEP_LAUNCH_FD_COUNT; ++slot) {
+    if (aux->selected[slot] == FACT_NO)
+      continue;
+    uint16_t file = cmd->launch_files[slot];
+    original_file_cover_t cover = {0};
+    if (file != SHELL_DEP_LAUNCH_FILE_UNKNOWN)
+      cover = original_file_cover(graph, file - 1u, aux->keys, scratch);
+    bool same_phase =
+        offset != UINT32_MAX && cover.count == 2 &&
+        original_cover_matches_launch(&cover, cmd, aux->keys->original_owner,
+                                      file - 1u, aux->owner);
+    for (unsigned j = 0; j < count; ++j) {
+      batch_workspace_root_t *entry = &declared[j];
+      if (entry->validity != FACT_YES || entry->result == FACT_NO)
+        continue;
+      workspace_root_masks_t live = intersect_workspace_binding(
+          &cover, &entry->roots, clause,
+          (workspace_root_masks_t){entry->possible_roots, entry->proved_roots},
+          aux->selected[slot], same_phase, offset);
+      entry->possible_roots = live.possible;
+      entry->proved_roots = live.proved;
+      entry->result = workspace_root_mask_grade(live);
+    }
+  }
+}
+
 enum {
   WORKSPACE_WINNER_CAP = ENV_PREFIX_WIDTH * SHELL_FLOW_ENV_ALTERNATIVE_COUNT
 };
@@ -16916,19 +16981,21 @@ _Static_assert(SHELL_FLOW_ENV_LITERAL_BYTES <= SG_EFFECT_MAX_OPERAND_TEXT,
 /* A winner's spans belong to this operation and are not paired by their
  * index with lexical working directories. For each directory, use the same
  * full set of possible values and resolve each field once in that directory. */
-static SHELL_NONNULL(1, 2, 3, 4, 5, 8, 9) fact_truth_t
-    workspace_tail_values(const shell_dep_graph_t *graph,
-                          const shell_dep_cmd_t *cmd,
-                          const sg_effect_clause_t *clause,
-                          const sg_effect_operand_bytes_t *roots,
-                          const path_tail_t *tail, uint8_t count, bool absent,
-                          uint32_t *visits, sg_error_t *error) {
+static SHELL_NONNULL(1, 2, 3, 4, 5, 8, 9) fact_truth_t workspace_tail_values(
+    const shell_dep_graph_t *graph, const shell_dep_cmd_t *cmd,
+    const sg_effect_clause_t *clause, const sg_effect_operand_bytes_t *roots,
+    const path_tail_t *tail, uint8_t count, bool absent, uint32_t *visits,
+    sg_error_t *error, const workspace_tail_aux_t *aux) {
   batch_workspace_root_t declared[WORKSPACE_WINNER_CAP];
   bool relative = clause->relative_environment_root;
   bool lists = workspace_tail_root_list(clause->kind);
   fact_truth_t first = FACT_UNKNOWN;
-  bool alternate = cmd->cwd_alternate && (relative || !tail->directory.data ||
-                                          tail->directory.data[0] != '/');
+  /* A fixed helper directory anchors its argv, not the wrapper's
+   * selected opens. Same-phase binding covers may still select different
+   * documents in each wrapper lane. */
+  bool alternate =
+      cmd->cwd_alternate && (aux || relative || !tail->directory.data ||
+                             tail->directory.data[0] != '/');
   for (unsigned lane = 0; lane < 1u + alternate; lane++) {
     uint32_t offset = cmd->cwd_alternate
                           ? lane ? cmd->cwd_alternate - 1u : cmd->cwd_offset
@@ -16964,6 +17031,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 8, 9) fact_truth_t
                       clause->maximum_traversal_root_depth);
       }
     }
+    if (aux)
+      seed_workspace_tail_bindings(graph, cmd, clause, aux, declared, count,
+                                   offset);
     path_tail_t cursor = *tail;
     fact_truth_t proof =
         scan_workspace_tail(graph, cmd, &cursor, declared, count, absent,
@@ -16980,7 +17050,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 8, 9) fact_truth_t
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t workspace_tail_predicate(
     const shell_dep_graph_t *graph, const shell_dep_cmd_t *cmd,
     const shell_flow_env_alternatives_t *roots, const path_tail_t *tail,
-    uint32_t *visits, sg_error_t *error, const sg_effect_clause_t *clause) {
+    uint32_t *visits, sg_error_t *error, const sg_effect_clause_t *clause,
+    const workspace_tail_aux_t *aux) {
   if (roots->opaque_value)
     return FACT_UNKNOWN;
   sg_effect_operand_bytes_t values[SHELL_FLOW_ENV_ALTERNATIVE_COUNT];
@@ -16989,7 +17060,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t workspace_tail_predicate(
     values[j] = (sg_effect_operand_bytes_t){root.data, root.length};
   }
   return workspace_tail_values(graph, cmd, clause, values, tail, roots->count,
-                               roots->may_be_absent, visits, error);
+                               roots->may_be_absent, visits, error, aux);
 }
 
 typedef struct {
@@ -17023,7 +17094,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 7, 8) fact_truth_t
                               const shell_dep_cmd_t *cmd,
                               const sg_effect_clause_t *clause,
                               const path_tail_t *tail, uint8_t owner,
-                              uint32_t *visits, sg_error_t *error) {
+                              uint32_t *visits, sg_error_t *error,
+                              const workspace_tail_aux_t *aux) {
   workspace_tail_winners_t winners;
   winners.count = 0;
   bool absent = false;
@@ -17033,17 +17105,20 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 7, 8) fact_truth_t
                                  FACT_YES, &absent) != FACT_YES)
     return FACT_UNKNOWN;
   return workspace_tail_values(ctx->graph, cmd, clause, winners.values, tail,
-                               winners.count, absent, visits, error);
+                               winners.count, absent, visits, error, aux);
 }
 
-/* A suffix needs its own framing scratch only when this policy selects it.
+/* NULL opens selects a scope-only peer without descriptor requirements.
+ * A suffix needs its own framing scratch only when this policy selects it.
  * Do not grow the stack frame of the usual unary environment checks. */
 static SHELL_NONNULL(1, 2, 3, 4, 6, 7) fact_truth_t
     workspace_tail_grade(const env_flow_context_t *ctx,
                          env_prefix_index_t *index,
                          const sg_effect_clause_t *clause,
                          command_subject_index_t *subjects, uint8_t owner,
-                         uint32_t *visits, sg_error_t *error, bool scope_only) {
+                         uint32_t *visits, sg_error_t *error,
+                         setup_open_index_t *opens) {
+  bool scope_only = !opens;
   const shell_dep_node_t *node = &ctx->graph->nodes[owner];
   operand_storage_t operands;
   unsigned char argv[EFFECT_ARGV_CAPACITY];
@@ -17057,7 +17132,26 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 7) fact_truth_t
     return FACT_NO;
   /* The admitted grammar supplies no pathname and no default target.
    * Neither missing nor opaque environment roots matter in this case. */
-  if (!tail.remaining && !workspace_traversal_kind(clause->kind))
+  workspace_tail_aux_t aux;
+  const workspace_tail_aux_t *bindings = NULL;
+  bool definite_binding = false;
+  if (opens && (clause->path_tail_include_auxiliary_files)) {
+    aux.keys = subjects->document_keys;
+    aux.owner = owner;
+    for (unsigned slot = 0; slot < SHELL_DEP_LAUNCH_FD_COUNT; ++slot) {
+      aux.selected[slot] = select_auxiliary_file(
+          ctx->graph, node->cmd.launch_files[slot], clause, slot);
+      if (aux.selected[slot] != FACT_NO)
+        bindings = &aux;
+      definite_binding |= aux.selected[slot] == FACT_YES;
+    }
+    if (bindings && node->cmd.cwd_alternate &&
+        !prepare_workspace_phase_owners(ctx, opens, true, true, visits)) {
+      *error = SG_ERR_TRUNC;
+      return FACT_UNKNOWN;
+    }
+  }
+  if (!tail.remaining && !bindings && !workspace_traversal_kind(clause->kind))
     return FACT_YES;
   fact_truth_t origin =
       tail.remaining && (clause->path_tail_requires_no_glob_fallback ||
@@ -17071,7 +17165,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 7) fact_truth_t
   fact_truth_t path;
   if (clause->workspace_root_precedence)
     path = workspace_tail_precedence(ctx, index, &node->cmd, clause, &tail,
-                                     owner, visits, error);
+                                     owner, visits, error, bindings);
   else {
     const shell_dep_doc_t *local = index->latest[0][owner];
     if (!local && ctx->flow) {
@@ -17083,8 +17177,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 7) fact_truth_t
     shell_flow_env_alternatives_t roots = launch_env_alternatives(
         local, index->active_inherited[0], owner, storage);
     path = workspace_tail_predicate(ctx->graph, &node->cmd, &roots, &tail,
-                                    visits, error, clause);
+                                    visits, error, clause, bindings);
   }
+  if (!tail.remaining && bindings && !definite_binding && path == FACT_NO)
+    path = FACT_UNKNOWN;
   return combine_path_tail_truth(origin, path);
 }
 /* Each candidate consumes one visit even when its peer proof is cached.
@@ -17315,7 +17411,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
       } else {
         violation = requirement_violation(
             FACT_YES, workspace_tail_grade(ctx, index, c, subjects, (uint8_t)i,
-                                           visits, &error, false));
+                                           visits, &error, opens));
       }
       if (error != SG_OK)
         return error;
@@ -23202,7 +23298,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6) fact_truth_t
     scope->names_ready = true;
   }
   return workspace_tail_grade(scope->context, scope->environment, selector,
-                              subjects, owner, visits, error, true);
+                              subjects, owner, visits, error, NULL);
 }
 
 static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t eval_required_umask(
