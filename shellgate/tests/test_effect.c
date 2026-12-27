@@ -23695,6 +23695,31 @@ static void test_workspace_scoped_open_freshness(void) {
       "&& { RESET_SCOPE=/project/artifacts rewrite_fixture artifacts/item; "
       "READ_SCOPE=/project/artifacts inspect_fixture artifacts/item; }",
       &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first = (sg_effect_clause_t){.kind = SG_EFFECT_OUTPUT_OPEN};
+  rule.second = invalidator;
+  rule.invalidator = NULL;
+  rule.action = SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char cleaned[] =
+      ": >artifacts/item; "
+      "RESET_SCOPE=/project/artifacts rewrite_fixture artifacts/item";
+  check_with_limits(gate, cleaned, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    ": >artifacts/item; "
+                    "RESET_SCOPE=/elsewhere rewrite_fixture artifacts/item",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate,
+      "RESET_SCOPE=/project/artifacts rewrite_fixture artifacts/item; "
+      ": >artifacts/item",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.cleanup_requires_success = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, cleaned, &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+                    rule.id);
+  rule.cleanup_exits = SG_EFFECT_CLEANUP_EXIT_SUCCESS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, cleaned, &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(rewrite);
   st_policy_free(inspect);
