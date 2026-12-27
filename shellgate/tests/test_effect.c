@@ -6377,6 +6377,32 @@ static void test_pipe_environment_precedence(void) {
   check(gate, both_present, SG_EFFECT_MATCH, SG_VERDICT_DENY, keep.id);
   check(gate, "JOB_ALL= sort_rows | JOB_COLLATE=C join_rows",
         SG_EFFECT_NO_MATCH, 0, 0);
+  keep.pipe_environment_pairs =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("0:,1:C,");
+  CHECK(sg_gate_set_effect_rules(gate, &keep, 1) == SG_OK);
+  check(gate, "JOB_ALL= sort_rows | JOB_ALL=C join_rows", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "JOB_ALL= sort_rows | JOB_ALL=POSIX join_rows", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, keep.id);
+  keep.pipe_environment_pairs =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("1:C,0:,");
+  CHECK(sg_gate_set_effect_rules(gate, &keep, 1) == SG_ERR_INVALID);
+  keep.second.kind = SG_EFFECT_COMMAND_ENV_PRECEDENCE_KEEP_EMPTY;
+  CHECK(sg_gate_set_effect_rules(gate, &keep, 1) == SG_OK);
+  check(gate, "JOB_ALL=C sort_rows | JOB_ALL= join_rows", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "JOB_ALL= sort_rows | JOB_ALL=C join_rows", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, keep.id);
+  keep.pipe_environment_pairs = (sg_effect_operand_bytes_t){0};
+  keep.pipe_environment_classes =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("7:0:,1:C,,");
+  CHECK(sg_gate_set_effect_rules(gate, &keep, 1) == SG_OK);
+  check(gate, "JOB_ALL= sort_rows | JOB_ALL=C join_rows", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "JOB_ALL=C sort_rows | JOB_ALL= join_rows", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "JOB_ALL= sort_rows | JOB_ALL=POSIX join_rows", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, keep.id);
   sg_gate_free(gate);
   st_policy_free(join);
   st_policy_free(sort);

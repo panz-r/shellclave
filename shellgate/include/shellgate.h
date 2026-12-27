@@ -3411,18 +3411,20 @@ typedef struct {
   bool invalidator_requires_success;
   uint8_t command_budget_phase; /* sg_effect_command_budget_phase_t */
   /* Optional for a pipe equality or precedence policy. A sequence of up to four
-   * netstrings, each containing one to eight nonempty netstring values.
+   * netstrings, each containing one to eight netstring values. Empty is
+   * permitted when at least one endpoint uses a KEEP_EMPTY precedence profile.
    * Values cannot repeat across or within classes. Both explicitly
    * selected endpoint values must belong to the same declared class.
-   * With no classes the rule compares nonempty values byte for byte.
+   * With no classes the rule compares the selected values byte for byte.
    * The text is copied at installation; no utility semantics are implied. */
   sg_effect_operand_bytes_t pipe_environment_classes;
   /* Alternative to equivalence classes for compatibility rules: up to
    * eight ordered (producer value, consumer value) pairs, framed as
    * consecutive netstrings. The table authorizes listed directions only;
-   * neither reversal, reflexivity nor transitivity is inferred. Values
-   * are nonempty literal prefixes/effective explicit winners as selected
-   * by the respective role profiles, not runtime collation semantics. */
+   * neither reversal, reflexivity nor transitivity is inferred. An empty value
+   * is valid only on an endpoint that uses a KEEP_EMPTY precedence profile.
+   * Values are the selected literal prefixes, not runtime collation semantics.
+   */
   sg_effect_operand_bytes_t pipe_environment_pairs;
 
   /* For a background independence action, restrict only on proved

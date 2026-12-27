@@ -1418,7 +1418,8 @@ typedef struct {
 
 static SHELL_NONNULL(2) uint8_t
     pipe_env_pairs(sg_effect_operand_bytes_t spec,
-                   pipe_env_pair_t pairs[PIPE_ENV_PAIR_LIMIT], bool validate) {
+                   pipe_env_pair_t pairs[PIPE_ENV_PAIR_LIMIT], bool validate,
+                   unsigned accepts_empty) {
   if (validate && (!spec.data || !spec.length ||
                    spec.length > 2u * PIPE_ENV_PAIR_LIMIT *
                                      (SG_EFFECT_MAX_OPERAND_TEXT + 5u)))
@@ -1439,9 +1440,11 @@ static SHELL_NONNULL(2) uint8_t
         {(const char *)left.payload, left.payload_length},
         {(const char *)right.payload, right.payload_length}};
     if (validate) {
-      if (count == PIPE_ENV_PAIR_LIMIT || !pair.left.length ||
-          !pair.right.length || !valid_operand_bytes(pair.left) ||
-          !valid_operand_bytes(pair.right))
+      if (count == PIPE_ENV_PAIR_LIMIT ||
+          (pair.left.length ? !valid_operand_bytes(pair.left)
+                            : !(accepts_empty & 1u)) ||
+          (pair.right.length ? !valid_operand_bytes(pair.right)
+                             : !(accepts_empty & 2u)))
         return 0;
       for (unsigned j = 0; j < count; ++j)
         if (equal_operand_bytes(pair.left, pairs[j].left) &&
@@ -1457,8 +1460,8 @@ static SHELL_NONNULL(2) uint8_t
  * no names, options or collation equivalence are built into the engine. */
 static SHELL_NONNULL(2) uint8_t
     pipe_env_classes(sg_effect_operand_bytes_t spec,
-                     pipe_env_value_t out[PIPE_ENV_VALUE_LIMIT],
-                     bool validate) {
+                     pipe_env_value_t out[PIPE_ENV_VALUE_LIMIT], bool validate,
+                     bool accepts_empty) {
   const size_t max_bytes =
       PIPE_ENV_CLASS_LIMIT *
       (EFFECT_SETTING_SET_LIMIT * (SG_EFFECT_MAX_OPERAND_TEXT + 5u) + 8u);
@@ -1487,10 +1490,10 @@ static SHELL_NONNULL(2) uint8_t
         break;
       ++group_count;
       if (status != SHELL_NETSTRING_OK ||
-          (validate &&
-           (group_count > EFFECT_SETTING_SET_LIMIT || !value.payload_length ||
-            value.payload_length > SG_EFFECT_MAX_OPERAND_TEXT ||
-            memchr(value.payload, 0, value.payload_length))))
+          (validate && (group_count > EFFECT_SETTING_SET_LIMIT ||
+                        (!value.payload_length && !accepts_empty) ||
+                        value.payload_length > SG_EFFECT_MAX_OPERAND_TEXT ||
+                        memchr(value.payload, 0, value.payload_length))))
         return 0;
       sg_effect_operand_bytes_t bytes = {(const char *)value.payload,
                                          value.payload_length};
@@ -3559,6 +3562,17 @@ static SHELL_NONNULL(1) bool pipe_env_precedence_rule(
           pipe_precedence_role(rule->first.kind));
 }
 
+static SHELL_NONNULL(1) unsigned pipe_empty_roles(
+    const sg_effect_rule_t *rule) {
+  if (!pipe_env_precedence_rule(rule))
+    return 0u;
+  bool left = setting_env_keeps_empty(rule->first.kind);
+  bool right = rule->second.kind == SG_EFFECT_COMMAND
+                   ? left
+                   : setting_env_keeps_empty(rule->second.kind);
+  return (unsigned)left | ((unsigned)right << 1u);
+}
+
 /* Each role keeps an independent order. Only distinct names consume
  * inherited-state rows or prefix-census storage. */
 static SHELL_NONNULL(1, 3) size_t
@@ -4096,7 +4110,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     pipe_env_value_t members[PIPE_ENV_VALUE_LIMIT];
     if ((!pipe_env_precedence_rule(r) &&
          !pipe_env_equality_action(r->action)) ||
-        !pipe_env_classes(classes, members, true))
+        !pipe_env_classes(classes, members, true, pipe_empty_roles(r) != 0))
       return false;
   } else if (classes.data) {
     return false;
@@ -4107,7 +4121,7 @@ static bool valid_rule(const sg_effect_rule_t *r) {
     if (classes.length ||
         (!pipe_env_precedence_rule(r) &&
          !pipe_env_equality_action(r->action)) ||
-        !pipe_env_pairs(pairs, members, true))
+        !pipe_env_pairs(pairs, members, true, pipe_empty_roles(r)))
       return false;
   } else if (pairs.data) {
     return false;
@@ -15961,12 +15975,13 @@ static SHELL_NONNULL(1) void prepare_pipe_env_compatibility(
   index->directed_pipe_compatibility = directed;
   if (directed) {
     index->pipe_compatibility_count =
-        pipe_env_pairs(spec, index->pipe_pairs, false);
+        pipe_env_pairs(spec, index->pipe_pairs, false, 0u);
     qsort(index->pipe_pairs, index->pipe_compatibility_count,
           sizeof(*index->pipe_pairs), pipe_env_pair_order);
   } else {
     index->pipe_compatibility_count =
-        spec.length ? pipe_env_classes(spec, index->pipe_classes, false) : 0;
+        spec.length ? pipe_env_classes(spec, index->pipe_classes, false, false)
+                    : 0;
     qsort(index->pipe_classes, index->pipe_compatibility_count,
           sizeof(*index->pipe_classes), pipe_env_member_order);
   }
@@ -16133,12 +16148,12 @@ static SHELL_NONNULL(1, 2, 3, 4) sg_error_t
   uint16_t orders[2] = {0, 0};
   for (size_t j = 0; j < left; ++j)
     orders[0] |= (uint16_t)((j + 1u) << (3u * j));
-  if (setting_env_keeps_empty(step->rule.first.kind))
-    orders[0] |= PIPE_ENV_KEEP_EMPTY;
   if (!right)
     orders[1] = orders[0];
-  else if (setting_env_keeps_empty(step->rule.second.kind))
-    orders[1] |= PIPE_ENV_KEEP_EMPTY;
+  unsigned keep_empty = pipe_empty_roles(&step->rule);
+  for (unsigned role = 0; role < 2; ++role)
+    if (keep_empty & (1u << role))
+      orders[role] |= PIPE_ENV_KEEP_EMPTY;
   const char *part = step->rule.second.environment_precedence;
   for (size_t j = 0; j < right; ++j) {
     size_t length = step->pipe_profile_lengths[left + j], row = 0;
