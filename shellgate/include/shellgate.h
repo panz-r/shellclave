@@ -1773,6 +1773,8 @@ typedef enum {
   SG_EFFECT_SETTING_ORIGIN_ANY = 0,
   SG_EFFECT_SETTING_ORIGIN_EXPLICIT,
   SG_EFFECT_SETTING_ORIGIN_NAMED_PROFILE,
+  /* Either a modeled explicit value or a declared named-profile value. */
+  SG_EFFECT_SETTING_ORIGIN_EXPLICIT_OR_NAMED,
 } sg_effect_setting_origin_t;
 
 typedef enum {
@@ -2506,8 +2508,8 @@ typedef struct {
    * the value comparison. A reset or shadowed selection is not evidence.
    * Nonzero origins do not admit an environmental fallback. */
   uint8_t setting_value_origin; /* sg_effect_setting_origin_t. */
-  /* With named-profile origin, optionally require this one-based row of
-   * setting_named_profile_values to supply the winning value. Aliases name
+  /* With a named-profile accepting origin, optionally require this
+   * one-based row if a named profile supplies the winning value. Aliases name
    * the same canonical row; equal bytes supplied by a different row do not
    * qualify. Zero accepts any named row. This does not read a config file. */
   uint8_t setting_required_named_row;

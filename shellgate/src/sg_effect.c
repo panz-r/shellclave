@@ -2672,18 +2672,20 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
   if (c->kind == SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PROTECTED_PARAMETER &&
       !model->helper_data_marker.length)
     return false;
+  bool named_setting_origin =
+      c->setting_value_origin == SG_EFFECT_SETTING_ORIGIN_NAMED_PROFILE ||
+      c->setting_value_origin == SG_EFFECT_SETTING_ORIGIN_EXPLICIT_OR_NAMED;
   if (c->setting_value_origin &&
-      (c->setting_value_origin > SG_EFFECT_SETTING_ORIGIN_NAMED_PROFILE ||
+      (c->setting_value_origin > SG_EFFECT_SETTING_ORIGIN_EXPLICIT_OR_NAMED ||
        (c->kind != SG_EFFECT_COMMAND_LAST_OPTION_IN_SET &&
         c->kind != SG_EFFECT_COMMAND_LAST_SHORT_OPTION_IN_SET &&
         c->kind != SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE &&
         c->kind != SG_EFFECT_COMMAND_HELPER_LAST_OPTION_IN_SET &&
         c->kind != SG_EFFECT_COMMAND_HELPER_LAST_OPTION_DECIMAL_RANGE) ||
-       (c->setting_value_origin == SG_EFFECT_SETTING_ORIGIN_NAMED_PROFILE &&
-        !model->setting_named_profile_values.length)))
+       (named_setting_origin && !model->setting_named_profile_values.length)))
     return false;
   if (c->setting_required_named_row &&
-      (c->setting_value_origin != SG_EFFECT_SETTING_ORIGIN_NAMED_PROFILE ||
+      (!named_setting_origin ||
        c->setting_required_named_row >
            installed_profile_count(model->setting_named_profile_values)))
     return false;

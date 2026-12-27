@@ -43242,6 +43242,24 @@ static void test_present_empty_named_profile_setting(void) {
         0, 0);
   check(gate, "transport --profile=strict --config=managed", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, rule.id);
+  rule.first.setting_value_origin = SG_EFFECT_SETTING_ORIGIN_EXPLICIT_OR_NAMED;
+  rule.first.setting_required_named_row = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "transport --config=managed", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport --profile=strict", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport --config=adhoc-x", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "transport --config=adhoc-x --profile=strict", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "transport --profile=strict --config=adhoc-x", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "PROFILE=strict transport --config=clear", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "PROFILE=strict transport --config=undefined", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  rule.first.setting_required_named_row = 0u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "transport --config=adhoc-x", SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(owner);
 }
