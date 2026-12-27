@@ -3803,12 +3803,25 @@ static bool valid_rule(const sg_effect_rule_t *r) {
        !helper_invalidator_tail))
     return false;
 
-  if (((r->first.path_tail_common_root || r->first.path_tail_allow_empty) &&
-       ((r->action != SG_EFFECT_REQUIRE && r->action != SG_EFFECT_DENY_IF) ||
-        r->second.kind != SG_EFFECT_NONE)) ||
-      r->second.path_tail_common_root || r->second.path_tail_allow_empty ||
-      (r->invalidator && (r->invalidator->path_tail_common_root ||
-                          r->invalidator->path_tail_allow_empty)))
+  bool unary_path =
+      (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
+      r->second.kind == SG_EFFECT_NONE;
+  /* Only observers backed by the shared pathname window may treat its
+   * explicitly admitted empty span as no requests. A missing grammar
+   * boundary stays unresolved in select_file_tail. */
+  bool empty_first =
+      unary_path || (helper_attempt_path_kind(r->first.kind) &&
+                     (directory_writer || helper_path_creator_cleanup(r) ||
+                      batch_invocation_verification(r)));
+  bool empty_second = helper_attempt_path_kind(r->second.kind) &&
+                      (directory_reader || directory_budget);
+  if ((r->first.path_tail_common_root && !unary_path) ||
+      (r->first.path_tail_allow_empty && !empty_first) ||
+      r->second.path_tail_common_root ||
+      (r->second.path_tail_allow_empty && !empty_second) ||
+      (r->invalidator &&
+       (r->invalidator->path_tail_common_root ||
+        (r->invalidator->path_tail_allow_empty && !helper_invalidator_tail))))
     return false;
 
   bool anchored_helper_writer = helper_file_root_union(r->first.kind) &&

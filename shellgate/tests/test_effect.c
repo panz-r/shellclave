@@ -23328,6 +23328,8 @@ static void test_admitted_helper_tail_verifies_original_open_keys(void) {
   st_policy_t *owner = command_policy("relay_fixture --directory * -- * * *");
   st_policy_t *inspector = command_policy("inspect_fixture");
   st_policy_t *verifier = command_policy("verify_fixture * *");
+  add_command_pattern(owner, "relay_fixture --directory * -- * *");
+  add_command_pattern(verifier, "verify_fixture --paths");
   CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
   CHECK(sg_gate_add_policy_borrowed(gate, inspector, SG_VERDICT_ALLOW) ==
         SG_OK);
@@ -23391,6 +23393,7 @@ static void test_admitted_helper_tail_verifies_original_open_keys(void) {
       "inspect_fixture </project/jobs/sub/item; }",
       &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   st_policy_t *updater = command_policy("update_fixture * *");
+  add_command_pattern(updater, "update_fixture --paths");
   sg_effect_clause_t invalidator = rule.second;
   invalidator.peer_policy = updater;
   rule.invalidator = &invalidator;
@@ -23535,6 +23538,30 @@ static void test_admitted_helper_tail_verifies_original_open_keys(void) {
                     "-- verify_fixture ../unresolved /project/jobs/sub/item "
                     "&& inspect_fixture <jobs/sub/item",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_effect_operand_model_t empty_model = model;
+  empty_model.helper_data_marker =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("--paths");
+  rule.second.kind = SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREE;
+  rule.second.helper_second_path_argument = 0;
+  rule.second.operand_model = &empty_model;
+  rule.second.path_tail_allow_empty = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate,
+      "relay_fixture --directory jobs/sub "
+      "-- verify_fixture --paths && inspect_fixture <jobs/sub/item",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  invalidator = rule.second;
+  invalidator.peer_policy = updater;
+  rule.invalidator = &invalidator;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate,
+      "relay_fixture --directory jobs/sub "
+      "-- verify_fixture --paths item && { "
+      "relay_fixture --directory jobs/sub "
+      "-- update_fixture --paths; inspect_fixture <jobs/sub/item; }",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(helper_consumer);
   st_policy_free(consumer);
@@ -29658,6 +29685,10 @@ static void test_background_helpers_use_their_own_declared_directories(void) {
   add_command_pattern(write, "save_fixture * --files *");
   st_policy_t *read = command_policy("load_fixture --files *");
   st_policy_t *inspect = command_policy("inspect_fixture");
+  add_command_pattern(wrapper, "submit --root * -- * *");
+  add_command_pattern(wrapper, "submit --root * -- * * *");
+  add_command_pattern(write, "save_fixture --files");
+  add_command_pattern(write, "save_fixture --label --files");
   CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
   CHECK(sg_gate_add_policy_borrowed(gate, inspect, SG_VERDICT_ALLOW) == SG_OK);
   const sg_effect_operand_model_t model = {
@@ -29783,6 +29814,25 @@ static void test_background_helpers_use_their_own_declared_directories(void) {
                     "submit --root jobs/a -- save_fixture --files group/out & "
                     "inspect_fixture <jobs/a/group/out &",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "submit --root jobs/a -- save_fixture --files out & "
+                    "inspect_fixture <jobs/a/out &",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  sg_effect_operand_model_t optional = model;
+  optional.helper_data_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("7:--label,");
+  rule.first.operand_model = &optional;
+  rule.first.maximum_path_tail_depth = 0;
+  rule.first.path_tail_allow_empty = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "submit --root jobs/a -- save_fixture --files & "
+                    "inspect_fixture <jobs/a/out &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "submit --root jobs/a -- save_fixture --label --files & "
+                    "inspect_fixture <jobs/a/out &",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check_with_limits(gate,
                     "submit --root jobs/a -- save_fixture --files out & "
                     "inspect_fixture <jobs/a/out &",
