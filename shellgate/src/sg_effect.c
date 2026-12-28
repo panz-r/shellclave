@@ -17357,17 +17357,17 @@ static SHELL_NONNULL(1) fact_truth_t evaluate_resource_requirements(
 
 static SHELL_NONNULL(1) fact_truth_t
     launch_soft_limit_test(const sg_effect_clause_t *clause,
-                           const shell_flow_soft_limit_index_t *index,
-                           const shell_flow_soft_limit_index_t *headroom,
+                           const shell_flow_resource_limit_range_t *index,
+                           const shell_flow_resource_limit_range_t *headroom,
                            const uint8_t *relation, uint32_t owner) {
   if (!index)
     return FACT_UNKNOWN;
-  const shell_flow_resource_limit_range_t *selected = &index->launch[owner];
+  const shell_flow_resource_limit_range_t *selected = &index[owner];
   fact_truth_t interval = soft_limit_interval(
       *selected, clause->minimum_soft_limit, clause->maximum_soft_limit);
-  return evaluate_resource_requirements(
-      clause, interval, headroom ? &headroom->launch[owner] : NULL,
-      relation ? relation[owner] : 0u);
+  return evaluate_resource_requirements(clause, interval,
+                                        headroom ? &headroom[owner] : NULL,
+                                        relation ? relation[owner] : 0u);
 }
 
 /* Use the original pathname-open census and its setup coverage, not the
@@ -17785,8 +17785,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
         sg_effect_result_t *best, int *rank, bool *decided,
         command_subject_index_t *subjects, argv_property_memo_t *form_memo,
         pipe_endpoint_index_t *pipes, file_projection_cache_t *file_cache,
-        const shell_flow_soft_limit_index_t *limits,
-        const shell_flow_soft_limit_index_t *headroom,
+        const shell_flow_resource_limit_range_t *limits,
+        const shell_flow_resource_limit_range_t *headroom,
         const uint8_t *limit_relation, workspace_launch_scope_t *workspace) {
   const sg_effect_clause_t *clause = &step->rule.first;
   if (!reachable && step->rule.action == SG_EFFECT_DENY_IF &&
@@ -17821,7 +17821,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
       continue;
     /* A built limit projection can exclude a structural invocation.
      * An unavailable projection remains subject to ordinary uncertainty. */
-    if (limits && !limits->launch[owner].upper)
+    if (limits && !limits[owner].upper)
       continue;
     fact_truth_t scope = FACT_YES;
     fact_truth_t limit = FACT_UNKNOWN;
@@ -36323,27 +36323,19 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t eval_pipe_failures(
              UINT32_MAX, witness, UINT32_MAX);
   return SG_OK;
 }
-/* Single-resource evaluation needs no heap. If a second seeded rule
- * reaches evaluation, reserve only rows the plan and shared flow can use,
- * not one full row for every resource supported by the library. */
+/* Store only actual owners. The common single-row case is stack-backed;
+ * additional demanded rows keep the same compact stride. */
 typedef struct {
-  shell_flow_soft_limit_index_t first, *extra;
+  shell_flow_resource_limit_range_t *first, *extra;
   uint8_t slot[3u * SHELL_FLOW_SOFT_LIMIT_COUNT], used;
-  uint8_t relation_first[SHELL_DEP_MAX_NODES];
-  uint8_t (*relation_extra)[SHELL_DEP_MAX_NODES];
+  uint8_t *relation_first, *relation_extra;
+  size_t owners;
 } limit_rows_t;
 
 _Static_assert(3u * SHELL_FLOW_SOFT_LIMIT_COUNT <= 64,
                "resource projection row mask");
 
-static SHELL_NONNULL(1) void init_limit_rows(limit_rows_t *rows) {
-  memset(rows->slot, 0, sizeof rows->slot);
-  rows->used = 0;
-  rows->extra = NULL;
-  rows->relation_extra = NULL;
-}
-
-static SHELL_NONNULL(1, 4) shell_flow_soft_limit_index_t *limit_row(
+static SHELL_NONNULL(1, 4) shell_flow_resource_limit_range_t *limit_row(
     limit_rows_t *rows, unsigned role, uint64_t eligible, sg_error_t *error) {
   uint8_t slot = rows->slot[role];
   if (!slot) {
@@ -36351,7 +36343,7 @@ static SHELL_NONNULL(1, 4) shell_flow_soft_limit_index_t *limit_row(
       size_t count = 0;
       for (; eligible; eligible &= eligible - 1u)
         ++count;
-      rows->extra = malloc((count - 1u) * sizeof(*rows->extra));
+      rows->extra = malloc((count - 1u) * rows->owners * sizeof(*rows->extra));
       if (!rows->extra) {
         *error = SG_ERR_MEMORY;
         return NULL;
@@ -36359,12 +36351,10 @@ static SHELL_NONNULL(1, 4) shell_flow_soft_limit_index_t *limit_row(
     }
     slot = rows->slot[role] = ++rows->used;
   }
-  return slot == 1u ? &rows->first : &rows->extra[slot - 2u];
+  return slot == 1u ? rows->first : rows->extra + (slot - 2u) * rows->owners;
 }
 
-/* Relation rows belong to an ordered resource, not to an endpoint or
- * its position in execution. Allocate additional rows only when a second
- * seeded resource in this plan actually needs a relation. */
+/* Relations belong to the resource, not to an endpoint. */
 static SHELL_NONNULL(1, 4) uint8_t *limit_relation_row(limit_rows_t *rows,
                                                        uint32_t bit,
                                                        uint32_t eligible,
@@ -36379,13 +36369,13 @@ static SHELL_NONNULL(1, 4) uint8_t *limit_relation_row(limit_rows_t *rows,
     unsigned extras = 0;
     for (eligible &= eligible - 1u; eligible; eligible &= eligible - 1u)
       ++extras;
-    rows->relation_extra = malloc(extras * sizeof(*rows->relation_extra));
+    rows->relation_extra = malloc(extras * rows->owners);
     if (!rows->relation_extra) {
       *error = SG_ERR_MEMORY;
       return NULL;
     }
   }
-  return rows->relation_extra[slot - 1u];
+  return rows->relation_extra + (slot - 1u) * rows->owners;
 }
 
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
@@ -37201,13 +37191,14 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
       continue;
     }
     if (queries & (SG_FLOW_UNARY_COMMAND | SG_FLOW_SETUP_LIMIT)) {
-      const shell_flow_soft_limit_index_t *limit_index = NULL;
-      shell_flow_soft_limit_index_t *launch_gap = NULL, *setup_gap = NULL;
+      const shell_flow_resource_limit_range_t *limit_index = NULL;
+      shell_flow_resource_limit_range_t *launch_gap = NULL, *setup_gap = NULL;
       bool setup_limit = queries & SG_FLOW_SETUP_LIMIT;
       shell_flow_soft_limit_resource_t resource =
           setup_limit ? setup_limit_resource(&step->rule.first)
                       : soft_limit_resource(step->rule.first.kind);
-      shell_flow_soft_limit_index_t *setup_row = NULL, *hard_setup_row = NULL;
+      shell_flow_resource_limit_range_t *setup_row = NULL,
+                                        *hard_setup_row = NULL;
       uint8_t *relation_row = NULL, *setup_relation_row = NULL;
       if (modeled && resource != SHELL_FLOW_SOFT_LIMIT_COUNT) {
         uint32_t bit = UINT32_C(1) << resource;
@@ -37266,7 +37257,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
                << SHELL_FLOW_SOFT_LIMIT_COUNT) |
               ((uint64_t)(limit_seeds & plan->launch_limit_headroom)
                << (2u * SHELL_FLOW_SOFT_LIMIT_COUNT));
-          shell_flow_soft_limit_index_t *soft = NULL, *hard = NULL;
+          shell_flow_resource_limit_range_t *soft = NULL, *hard = NULL;
           if (plan->soft_launch_limits & bit) {
             soft = limit_row(limit_rows, resource, eligible, &error);
             if (error != SG_OK)
@@ -37288,14 +37279,14 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
             visits += flow.point_count;
             ensure_flow_schedule(&flow, &reached, &schedule);
             const shell_flow_resource_limit_outputs_t outputs = {
-                .soft_launch = soft ? soft->launch : NULL,
-                .hard_launch = hard ? hard->launch : NULL,
-                .soft_setup = setup_row ? setup_row->launch : NULL,
-                .hard_setup = hard_setup_row ? hard_setup_row->launch : NULL,
+                .soft_launch = soft,
+                .hard_launch = hard,
+                .soft_setup = setup_row,
+                .hard_setup = hard_setup_row,
                 .relation_launch = relation_row,
                 .relation_setup = setup_relation_row,
-                .headroom_launch = launch_gap ? launch_gap->launch : NULL,
-                .headroom_setup = setup_gap ? setup_gap->launch : NULL};
+                .headroom_launch = launch_gap,
+                .headroom_setup = setup_gap};
             shell_flow_resource_limit_index_build_outputs(
                 graph, &flow, &commands, &schedule.value, limit_seeds, resource,
                 &outputs);
@@ -37306,13 +37297,12 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
       }
       bool decided = false;
       if (setup_limit) {
-        const shell_flow_soft_limit_index_t *row =
+        const shell_flow_resource_limit_range_t *row =
             step->rule.first.resource_hard_limit ? hard_setup_row : setup_row;
-        error = eval_open_setup_limit(
-            step, graph, modeled ? &commands : NULL, row ? row->launch : NULL,
-            setup_gap ? setup_gap->launch : NULL, setup_relation_row,
-            &setup_opens, &subjects, &visits, &best, &rank, &decided,
-            &data_form);
+        error = eval_open_setup_limit(step, graph, modeled ? &commands : NULL,
+                                      row, setup_gap, setup_relation_row,
+                                      &setup_opens, &subjects, &visits, &best,
+                                      &rank, &decided, &data_form);
       } else {
         env_flow_context_t context = {graph, modeled ? &flow : NULL,
                                       modeled ? &commands : NULL, &reached,
@@ -37588,9 +37578,22 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
                    graph->scalar_assignment_count &&
                    !(graph->status & ~SHELL_DEP_STATUS_SAIR_CASE);
   void *environment_rows = NULL;
-  limit_rows_t limit_rows, setup_limit_rows;
-  init_limit_rows(&limit_rows);
-  init_limit_rows(&setup_limit_rows);
+  size_t owners = graph->node_count ? graph->node_count : 1u;
+  size_t launch_owners =
+      plan->soft_launch_limits || plan->hard_launch_limits ? owners : 1u;
+  size_t setup_owners =
+      plan->setup_limit_resources || plan->setup_hard_limit_resources ? owners
+                                                                      : 1u;
+  shell_flow_resource_limit_range_t launch_range[launch_owners],
+      setup_range[setup_owners];
+  uint8_t launch_relation[plan->launch_limit_relations ? owners : 1u],
+      setup_relation[plan->setup_limit_relations ? owners : 1u];
+  limit_rows_t limit_rows = {.first = launch_range,
+                             .relation_first = launch_relation,
+                             .owners = owners},
+               setup_limit_rows = {.first = setup_range,
+                                   .relation_first = setup_relation,
+                                   .owners = owners};
   shell_flow_umask_cover_index_t *covers =
       plan->umask_cover_violations ? malloc(sizeof(*covers)) : NULL;
   if (plan->umask_cover_violations && !covers)
