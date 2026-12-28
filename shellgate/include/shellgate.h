@@ -3050,6 +3050,10 @@ typedef struct {
    * requesting an enclosing directory cannot certify protection for an
    * enclosed path. "." protects the whole declared root. Copied on install. */
   sg_effect_operand_bytes_t traversal_excluded_subtrees;
+  /* Copied canonical root-relative subtree frames. Each target must be
+   * inside at least one frame when the union is present; "." admits all
+   * otherwise-valid descendants. This is not a filesystem containment check. */
+  sg_effect_operand_bytes_t traversal_allowed_subtrees;
   /* Disallow selecting the containing approved root itself. Another
    * approved ancestor may prove strict containment. Lexical only. */
   bool traversal_root_strict;

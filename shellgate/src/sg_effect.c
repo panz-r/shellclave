@@ -2721,7 +2721,8 @@ static SHELL_NONNULL(1) bool traversal_needs_target_keys(
 static SHELL_NONNULL(1) bool traversal_unary_targets(
     const sg_effect_clause_t *clause) {
   return traversal_needs_target_keys(clause) ||
-         clause->traversal_excluded_subtrees.length;
+         clause->traversal_excluded_subtrees.length ||
+         clause->traversal_allowed_subtrees.length;
 }
 
 static SHELL_NONNULL(1, 2) bool valid_operand_clause(
@@ -3607,6 +3608,12 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
       (!excluded_targets.data ||
        !valid_anchored_path_root_frames(excluded_targets.data,
                                         excluded_targets.length, true)))
+    return false;
+  sg_effect_operand_bytes_t allowed_targets = c->traversal_allowed_subtrees;
+  if ((allowed_targets.data || allowed_targets.length) &&
+      (!allowed_targets.data ||
+       !valid_anchored_path_root_frames(allowed_targets.data,
+                                        allowed_targets.length, true)))
     return false;
   if ((requires_traversal_root_origin(c) || c->traversal_target_request_form ||
        c->maximum_traversal_root_depth || c->minimum_traversal_root_depth ||
@@ -7666,6 +7673,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) size_t
   text += clause->helper_binding_descriptor_prefix.length;
   text += clause->traversal_root_allowed_expansions.length;
   text += clause->traversal_excluded_subtrees.length;
+  text += clause->traversal_allowed_subtrees.length;
   if (!clause->operand_model)
     return text;
   ++*models;
@@ -7694,6 +7702,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) void compile_clause(
   copy_operand_bytes(&c->helper_binding_descriptor_prefix, next_text);
   copy_operand_bytes(&c->traversal_root_allowed_expansions, next_text);
   copy_operand_bytes(&c->traversal_excluded_subtrees, next_text);
+  copy_operand_bytes(&c->traversal_allowed_subtrees, next_text);
   if (c->operand_model) {
     sg_installed_operand_model_t *installed = (*next_model)++;
     sg_effect_operand_model_t *model = &installed->spec;
@@ -15691,21 +15700,28 @@ static SHELL_NONNULL(1) fact_truth_t
 typedef struct {
   sg_effect_operand_bytes_t roots[EFFECT_PATH_ROOT_LIMIT];
   size_t count;
-} traversal_exclusions_t;
+  sg_effect_operand_bytes_t allowed[EFFECT_PATH_ROOT_LIMIT];
+  size_t allowed_count;
+} traversal_subtrees_t;
 
-static SHELL_NONNULL(1, 2) void prepare_traversal_exclusions(
-    const sg_effect_clause_t *clause, traversal_exclusions_t *exclusions) {
+static SHELL_NONNULL(1, 2) void prepare_traversal_subtrees(
+    const sg_effect_clause_t *clause, traversal_subtrees_t *exclusions) {
   sg_effect_operand_bytes_t spec = clause->traversal_excluded_subtrees;
   exclusions->count =
       spec.length
           ? read_framed_path_roots(spec.data, spec.length, exclusions->roots)
           : 0u;
+  spec = clause->traversal_allowed_subtrees;
+  exclusions->allowed_count =
+      spec.length
+          ? read_framed_path_roots(spec.data, spec.length, exclusions->allowed)
+          : 0u;
 }
 
-static SHELL_NONNULL(1) bool traversal_exclusions_intersect(
-    const traversal_exclusions_t *exclusions, sg_effect_operand_bytes_t root,
+static SHELL_NONNULL(1) bool traversal_target_outside_subtrees(
+    const traversal_subtrees_t *exclusions, sg_effect_operand_bytes_t root,
     sg_effect_operand_bytes_t target) {
-  if (!exclusions->count)
+  if (!exclusions->count && !exclusions->allowed_count)
     return false;
   size_t start = root.length + (root.length != 1u);
   const char *relative = target.data + start;
@@ -15717,7 +15733,13 @@ static SHELL_NONNULL(1) bool traversal_exclusions_intersect(
         path_in_lexical_tree(tree.data, tree.length, relative, length))
       return true;
   }
-  return false;
+  for (size_t j = 0; j < exclusions->allowed_count; ++j) {
+    sg_effect_operand_bytes_t tree = exclusions->allowed[j];
+    if ((tree.length == 1u && tree.data[0] == '.') ||
+        path_in_lexical_tree(relative, length, tree.data, tree.length))
+      return false;
+  }
+  return exclusions->allowed_count != 0u;
 }
 
 /* An authored root's admission and its target membership are distinct.
@@ -16934,6 +16956,8 @@ static SHELL_NONNULL(1, 2) bool same_pathname_window_contract(
              b->traversal_requires_nonoverlapping_targets &&
          equal_operand_bytes(a->traversal_excluded_subtrees,
                              b->traversal_excluded_subtrees) &&
+         equal_operand_bytes(a->traversal_allowed_subtrees,
+                             b->traversal_allowed_subtrees) &&
          a->maximum_path_tail_depth == b->maximum_path_tail_depth;
 }
 
@@ -20783,8 +20807,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 7, 8, 9) fact_truth_t
         unanchored |= declared[j].roots.members[k].valid == FACT_UNKNOWN;
   }
   independently_check_targets &= traversal && traversal_root.data;
-  traversal_exclusions_t exclusions;
-  prepare_traversal_exclusions(clause, &exclusions);
+  traversal_subtrees_t exclusions;
+  prepare_traversal_subtrees(clause, &exclusions);
   shell_dep_doc_t doc;
   fact_truth_t field;
   while ((active || independently_check_targets) &&
@@ -20837,7 +20861,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 7, 8, 9) fact_truth_t
                                       file.length},
           clause);
       if (within_traversal == FACT_YES &&
-          traversal_exclusions_intersect(
+          traversal_target_outside_subtrees(
               &exclusions, traversal_root,
               (sg_effect_operand_bytes_t){file.path, file.length}))
         return FACT_NO;
@@ -25793,8 +25817,8 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t project_helper_targets_below_root(
   fact_truth_t root_grade = helper_declared_root_grade(clause, root);
   if (root_grade != FACT_YES || !remaining)
     return root_grade;
-  traversal_exclusions_t exclusions;
-  prepare_traversal_exclusions(clause, &exclusions);
+  traversal_subtrees_t exclusions;
+  prepare_traversal_subtrees(clause, &exclusions);
   shell_netstring_iter_t iter;
   shell_netstring_iter_init(&iter, first->record,
                             (size_t)(end - first->record));
@@ -25809,7 +25833,7 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t project_helper_targets_below_root(
         helper_declared_target_grade(root_grade, root, target, clause);
     if (member == FACT_NO ||
         (member == FACT_YES &&
-         traversal_exclusions_intersect(&exclusions, root, target)))
+         traversal_target_outside_subtrees(&exclusions, root, target)))
       return FACT_NO;
     if (member == FACT_UNKNOWN)
       result = FACT_UNKNOWN;

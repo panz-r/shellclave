@@ -35476,6 +35476,25 @@ static void test_direct_traversal_root_in_workspace(void) {
       (sg_effect_operand_bytes_t)OPERAND_TEXT("6:../log,");
   CHECK(sg_gate_set_effect_rules(gate, &protected_tail, 1) == SG_ERR_INVALID);
 
+  sg_effect_rule_t scoped_tail = protected_tail;
+  scoped_tail.id++;
+  scoped_tail.first.traversal_excluded_subtrees =
+      (sg_effect_operand_bytes_t){0};
+  scoped_tail.first.traversal_allowed_subtrees =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("5:cache,4:temp,");
+  CHECK(sg_gate_set_effect_rules(gate, &scoped_tail, 1) == SG_OK);
+  check_with_limits(gate,
+                    "WORK_ROOTS=jobs prune_fixture jobs/stage "
+                    "jobs/stage/cache jobs/stage/temp/item note",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd \"$unknown\" || exit 1; WORK_ROOTS=jobs "
+                    "prune_fixture jobs/stage jobs/stage/cache-old note",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, scoped_tail.id);
+  scoped_tail.first.traversal_allowed_subtrees =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("6:/cache,");
+  CHECK(sg_gate_set_effect_rules(gate, &scoped_tail, 1) == SG_ERR_INVALID);
+
   sg_effect_rule_t anchored = rule;
   anchored.id += 1000u;
   anchored.first.path_tail_common_root = true;
@@ -45101,6 +45120,18 @@ static void test_helper_declared_staged_replacement(void) {
         "delegate_fixture -- publish_fixture --root=/project/stage "
         "--target=/project/stage/.git-backup/HEAD",
         SG_EFFECT_NO_MATCH, 0, 0);
+
+  protected_helper.first.traversal_allowed_subtrees =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("6:export,");
+  CHECK(sg_gate_set_effect_rules(gate, &protected_helper, 1) == SG_OK);
+  check(gate,
+        "delegate_fixture -- publish_fixture --root=/project/stage "
+        "--target=/project/stage/export/build",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "delegate_fixture -- publish_fixture --root=/project/stage "
+        "--target=/project/stage/authoring",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, protected_helper.id);
 
   rule.action = SG_EFFECT_DENY_IF;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
