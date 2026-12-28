@@ -9587,6 +9587,16 @@ static SHELL_NONNULL(1) fact_truth_t
              : FACT_NO;
 }
 
+/* Both operands are normalized component spans. An unknown directory can
+ * supply the prefix, but cannot change a parent-free relative tail. */
+static bool canonical_component_suffix(sg_effect_operand_bytes_t absolute,
+                                       sg_effect_operand_bytes_t tail) {
+  return absolute.length > tail.length &&
+         absolute.data[absolute.length - tail.length - 1u] == '/' &&
+         !memcmp(absolute.data + absolute.length - tail.length, tail.data,
+                 tail.length);
+}
+
 /* Shellsplit owns wrapper selection and lexical normalization. This
  * checks a requested path before executable lookup, not the result of it. */
 static SHELL_NONNULL(1, 3, 4, 5) fact_truth_t
@@ -13162,11 +13172,13 @@ size_t sg_test_profile_path_projections(void) {
 #endif
 
 /* A helper request borrows the wrapper lane only when its admitted
- * directory operand is explicitly declared relative to that lane. */
+ * directory operand is explicitly declared relative to that lane. An optional
+ * tail width retains normalized evidence even without an absolute anchor. */
 static SHELL_NONNULL(3, 4) fact_truth_t
     profile_path_in_lane(setting_origin_view_t origin,
                          sg_effect_operand_bytes_t profile,
-                         char path[SG_EFFECT_MAX_PATH + 1u], size_t *width) {
+                         char path[SG_EFFECT_MAX_PATH + 1u], size_t *width,
+                         size_t *tail_width) {
 #ifdef SHELLGATE_TEST_ALLOCATOR
   ++test_profile_path_projections;
 #endif
@@ -13192,20 +13204,61 @@ static SHELL_NONNULL(3, 4) fact_truth_t
   uint32_t cwd =
       origin.profile_alternate ? cmd->cwd_alternate - 1u : cmd->cwd_offset;
   bool absolute = cmd->cwd_alternate || (cmd->cwd_known && cmd->cwd_absolute);
-  return canonical_file_request(origin.graph, profile.data, profile.length, cwd,
-                                absolute, path, width);
+  if (absolute)
+    return canonical_file_request(origin.graph, profile.data, profile.length,
+                                  cwd, true, path, width);
+  /* Root a temporary request only to preserve its lexical components.
+   * Strip the synthetic anchor; it is not evidence about the real CWD.
+   * Parent components and directory requests still cannot supply a tail. */
+  if (tail_width && profile.length < SG_EFFECT_MAX_PATH) {
+    char rooted[SG_EFFECT_MAX_PATH];
+    rooted[0] = '/';
+    memcpy(rooted + 1u, profile.data, profile.length);
+    size_t rooted_width;
+    if (canonical_file_request(origin.graph, rooted, profile.length + 1u, 0u,
+                               false, path, &rooted_width) == FACT_YES)
+      *tail_width = rooted_width - 1u;
+  }
+  return FACT_UNKNOWN;
+}
+
+/* An unresolved selector is still opaque. Only exclude an explicit-layer
+ * reset when the normalized tail rules out all resetting rows. The caller
+ * has already consulted the option-only bitmap. */
+static SHELL_NONNULL(1) bool profile_tail_matches_reset(
+    const sg_installed_operand_model_t *model, uint8_t slot,
+    sg_effect_operand_bytes_t tail) {
+  const char *table = model->spec.setting_named_profile_values.data;
+  for (uint8_t j = 0; j < model->profile_count; ++j) {
+    const sg_installed_profile_t *row = &model->profiles[j];
+    if (row->option == slot && row->profile_length &&
+        (row->flags & SETTING_ROW_RESET_EXPLICIT) &&
+        canonical_component_suffix(
+            (sg_effect_operand_bytes_t){table + row->profile_offset,
+                                        row->profile_length},
+            tail))
+      return true;
+  }
+  return false;
 }
 
 static SHELL_NONNULL(1, 5) const sg_installed_profile_t
     *lookup_requested_profile(const sg_installed_operand_model_t *model,
                               uint8_t canonical,
                               sg_effect_operand_bytes_t bytes,
-                              setting_origin_view_t origin, bool *unresolved) {
+                              setting_origin_view_t origin, bool *may_reset) {
   if (bytes.length && model->spec.setting_named_profile_lexical_path) {
     char path[SG_EFFECT_MAX_PATH + 1u];
-    size_t width;
-    if (profile_path_in_lane(origin, bytes, path, &width) != FACT_YES) {
-      *unresolved = true;
+    size_t width, tail_width = 0u;
+    bool resetting =
+        model->pathname_profile_resets & pathname_reset_bit(canonical);
+    if (profile_path_in_lane(origin, bytes, path, &width,
+                             resetting ? &tail_width : NULL) != FACT_YES) {
+      *may_reset = resetting &&
+                   (!tail_width ||
+                    profile_tail_matches_reset(
+                        model, canonical,
+                        (sg_effect_operand_bytes_t){path + 1u, tail_width}));
       return NULL;
     }
     return find_named_profile(model, canonical,
@@ -13221,12 +13274,9 @@ static SHELL_NONNULL(1, 2) bool select_named_profile(
     uint8_t slot, sg_effect_operand_bytes_t profile, bool eligible,
     setting_origin_view_t origin) {
   uint8_t canonical = canonical_profile_slot(model, slot);
-  bool unresolved = false;
+  bool may_reset = false;
   const sg_installed_profile_t *row =
-      lookup_requested_profile(model, canonical, profile, origin, &unresolved);
-  /* Only a nonempty lexical path can be unresolved here. */
-  bool may_reset = unresolved && (model->pathname_profile_resets &
-                                  pathname_reset_bit(canonical));
+      lookup_requested_profile(model, canonical, profile, origin, &may_reset);
   uint8_t flags = row ? row->flags : 0u;
   sg_effect_operand_bytes_t value = {0};
   uint8_t named_row = 0u;
@@ -17726,12 +17776,16 @@ static fact_truth_t unanchored_tail_membership(
   if (!relative.length || path.length == FILE_KEY_UNKNOWN || path.parent ||
       !path.length || path.path[0] != '/')
     return FACT_UNKNOWN;
+  if (relation == LAUNCH_PATH_EXACT)
+    return canonical_component_suffix(
+               (sg_effect_operand_bytes_t){path.path, path.length}, relative)
+               ? FACT_UNKNOWN
+               : FACT_NO;
   for (size_t first = 1u; first + relative.length <= path.length;) {
     size_t end = first + relative.length;
     bool exact = end == path.length;
     bool boundary = exact || path.path[end] == '/';
-    if (boundary && (relation != LAUNCH_PATH_EXACT || exact) &&
-        (relation != LAUNCH_PATH_STRICT_TREE || !exact) &&
+    if (boundary && (relation != LAUNCH_PATH_STRICT_TREE || !exact) &&
         !memcmp(path.path + first, relative.data, relative.length) &&
         relative_target_depth_allowed(path.path, path.length, end,
                                       maximum_depth))

@@ -47459,6 +47459,26 @@ static void test_named_setting_profile_path_at_launch(void) {
   check(gate,
         "cd \"$unknown\"; transport --config=profile.cfg --profile=strict",
         SG_EFFECT_NO_MATCH, 0, 0);
+  /* A relative tail can eliminate a reset without identifying the winning
+   * configuration row or treating byte suffixes as component matches. */
+  check(gate,
+        "cd \"$unknown\"; transport --profile=strict --config=./different.cfg",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "cd \"$unknown\"; transport --profile=strict --config=file.cfg",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "cd \"$unknown\"; transport --profile=strict "
+        "--config=./team//profile.cfg",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "cd \"$unknown\"; transport --profile=strict "
+        "--config=other/../profile.cfg",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "cd \"$unknown\"; transport --profile=old --config=./different.cfg",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "cd \"$unknown\"; transport --config=./different.cfg",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   model.setting_named_profile_values = (sg_effect_operand_bytes_t)OPERAND_TEXT(
       "9:!--config,0:,3:old,9:--config=,0:,3:old,");
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
@@ -47617,6 +47637,21 @@ static void test_helper_profile_path_uses_admitted_directory(void) {
       "if probe_fixture; then cd ./team || exit 1; else cd ./legacy || exit 1; "
       "fi; relay_fixture /project/team -- transport --config=profile.cfg",
       SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  model.helper_file_relative_to_invocation = false;
+  rule.first.helper_directory_argument = 1u;
+  rule.first.helper_directory_relative_to_wrapper = true;
+  model.setting_explicit_over_opaque = true;
+  model.setting_named_profile_values = (sg_effect_operand_bytes_t)OPERAND_TEXT(
+      "9:!--config,25:/project/team/profile.cfg,3:old,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "cd \"$unknown\"; relay_fixture team -- transport "
+        "--profile=strict --config=profile.cfg",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "cd \"$unknown\"; relay_fixture teammate -- transport "
+        "--profile=strict --config=profile.cfg",
+        SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(flow);
   st_policy_free(peer);
