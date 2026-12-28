@@ -3827,6 +3827,15 @@ typedef struct {
    * Values are the selected literal prefixes, not runtime collation semantics.
    */
   sg_effect_operand_bytes_t pipe_environment_pairs;
+  /* Direct layered setting rules only: interpret a winning environment
+   * value as a profile operand of this one-based authored opaque option,
+   * rather than comparing it as the effective setting itself. The option
+   * comes from first.operand_model->setting_opaque_value_options. Missing
+   * names still use ordinary precedence/defaults. An unlisted profile
+   * or a row with no value remains unknown; it does not skip to another
+   * name. An explicit KEEP_EMPTY value uses the empty-operand row. */
+  uint8_t environment_fallback_profile_option;
+
   /* On pipe-key compatibility, compare directory requests after lexical
    * normalization rather than opaque bytes or a relation table. Relative
    * requests use that endpoint's represented launch CWD; on a helper

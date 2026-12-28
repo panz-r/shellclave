@@ -2280,6 +2280,44 @@ static SHELL_NONNULL(1, 2) bool valid_setting_named_profiles(
   return count != 0;
 }
 
+/* An environment name may select the same authored profile vocabulary as
+ * one value-taking argv option. Check that the selected slot exists and is
+ * backed by at least one named row (including through a declared alias). */
+static SHELL_NONNULL(1) bool valid_environment_fallback_profile(
+    const sg_effect_rule_t *rule) {
+  unsigned slot = rule->environment_fallback_profile_option;
+  const sg_effect_operand_model_t *model = rule->first.operand_model;
+  if (!layered_setting_rule(rule) || !declared_setting_kind(rule->first.kind) ||
+      !model || !model->setting_named_profile_values.length)
+    return false;
+  shell_netstring_iter_t iter;
+  shell_netstring_iter_init(&iter, model->setting_opaque_value_options.data,
+                            model->setting_opaque_value_options.length);
+  shell_netstring_view_t field;
+  unsigned count = 0;
+  while (shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK)
+    ++count;
+  if (slot > count)
+    return false;
+  uint32_t aliases;
+  if (!compile_profile_aliases(model, &aliases))
+    return false;
+  unsigned target = setting_alias_target(aliases, slot);
+  if (target)
+    slot = target;
+  shell_netstring_iter_init(&iter, model->setting_named_profile_values.data,
+                            model->setting_named_profile_values.length);
+  while (iter.offset < iter.length) {
+    setting_profile_value_t row;
+    if (!read_setting_profile(&iter, &row))
+      return false;
+    uint8_t row_slot = setting_profile_slot(model, &row);
+    if (row_slot == slot || row_slot == slot + SETTING_PROFILE_EMPTY)
+      return true;
+  }
+  return false;
+}
+
 static SHELL_NONNULL(1) bool valid_setting_opaque_value_options(
     const sg_effect_clause_t *clause) {
   const sg_effect_operand_model_t *model = clause->operand_model;
@@ -4464,6 +4502,8 @@ static bool temporal_path_tail_kind(sg_effect_kind_t kind) {
 
 static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
                                            uint8_t *pipe_rows) {
+  if (r->environment_fallback_profile_option && !layered_setting_rule(r))
+    return false;
   bool background_literal_key =
       r->action == SG_EFFECT_REQUIRE_BACKGROUND_PENDING_LIMIT &&
       command_byte_key_kind(r->first.kind);
@@ -5615,6 +5655,9 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   bool environment_origin =
       setting_environment_origin(r->first.setting_value_origin);
   if (environment_origin && !layered_setting_rule(r))
+    return false;
+  if (r->environment_fallback_profile_option &&
+      !valid_environment_fallback_profile(r))
     return false;
   if (layered_setting_rule(r))
     return (!r->first.setting_value_origin ||
@@ -10543,6 +10586,8 @@ typedef struct {
   /* An active profile can share the last expected comparison across rules.
    * Zero is untested; otherwise stores fact_truth_t plus one. */
   setting_test_t expected_profile;
+  const sg_installed_operand_model_t *profile_model;
+  uint8_t profile_option;
   bool profile_keeps_empty, profile_test_ready, profile_requires_local;
   uint8_t profile_fallback_grade; /* fact_truth_t */
   uint8_t profile_comparison[SHELL_DEP_MAX_NODES];
@@ -12323,28 +12368,37 @@ static SHELL_NONNULL(3, 4) fact_truth_t
               : FACT_UNKNOWN;
 }
 
+static SHELL_NONNULL(1, 5) const sg_installed_profile_t
+    *lookup_requested_profile(const sg_installed_operand_model_t *model,
+                              uint8_t canonical,
+                              sg_effect_operand_bytes_t bytes,
+                              setting_origin_view_t origin, bool *unresolved) {
+  if (bytes.length && model->spec.setting_named_profile_lexical_path) {
+    char path[SG_EFFECT_MAX_PATH + 1u];
+    size_t width;
+    if (profile_path_in_lane(origin, bytes, path, &width) != FACT_YES) {
+      *unresolved = true;
+      return NULL;
+    }
+    return find_named_profile(model, canonical,
+                              (sg_effect_operand_bytes_t){path, width});
+  }
+  return find_named_profile(model, canonical, bytes);
+}
+
 /* Apply a configuration selection only after decoding the full operand.
  * A declared empty overlay is a no-op, not an unknown selection or reset. */
 static SHELL_NONNULL(1, 2) bool select_named_profile(
     setting_selection_t *selection, const sg_installed_operand_model_t *model,
     uint8_t slot, sg_effect_operand_bytes_t profile, bool eligible,
     setting_origin_view_t origin) {
-  unsigned canonical = canonical_profile_slot(model, slot);
-  const sg_installed_profile_t *row = NULL;
-  bool may_reset = false;
-  if (profile.length && model->spec.setting_named_profile_lexical_path) {
-    char path[SG_EFFECT_MAX_PATH + 1u];
-    size_t width;
-    if (profile_path_in_lane(origin, profile, path, &width) == FACT_YES) {
-      row = find_named_profile(model, (uint8_t)canonical,
-                               (sg_effect_operand_bytes_t){path, width});
-    } else {
-      may_reset =
-          model->pathname_profile_resets & pathname_reset_bit(canonical);
-    }
-  } else {
-    row = find_named_profile(model, (uint8_t)canonical, profile);
-  }
+  uint8_t canonical = canonical_profile_slot(model, slot);
+  bool unresolved = false;
+  const sg_installed_profile_t *row =
+      lookup_requested_profile(model, canonical, profile, origin, &unresolved);
+  /* Only a nonempty lexical path can be unresolved here. */
+  bool may_reset = unresolved && (model->pathname_profile_resets &
+                                  pathname_reset_bit(canonical));
   uint8_t flags = row ? row->flags : 0u;
   sg_effect_operand_bytes_t value = {0};
   uint8_t named_row = 0u;
@@ -16229,15 +16283,61 @@ static SHELL_NONNULL(2) fact_truth_t
   return compare_setting_value(value, *(const setting_test_t *)test);
 }
 
+typedef struct {
+  const sg_installed_operand_model_t *model;
+  const setting_test_t *expected;
+  setting_origin_view_t origin;
+  uint8_t slot;
+} environment_profile_request_t;
+
+/* The environment reducer chooses the name first. Selecting an unlisted
+ * profile is unknown, not evidence that a lower-priority source wins. */
+static SHELL_NONNULL(2) fact_truth_t
+    test_environment_profile_request(sg_effect_operand_bytes_t request,
+                                     const void *context) {
+  const environment_profile_request_t *test = context;
+  const sg_installed_operand_model_t *model = test->model;
+  uint8_t slot = canonical_profile_slot(
+      model, test->slot + (!request.length ? SETTING_PROFILE_EMPTY : 0u));
+  setting_origin_view_t origin = test->origin;
+  bool alternate = model->spec.setting_named_profile_lexical_path &&
+                   request.length && request.data[0] != '/' &&
+                   origin.node->cmd.cwd_alternate;
+  fact_truth_t first = FACT_UNKNOWN;
+  for (unsigned j = 0; j <= (unsigned)alternate; ++j) {
+    origin.profile_alternate = j != 0u;
+    bool unresolved = false;
+    const sg_installed_profile_t *row =
+        lookup_requested_profile(model, slot, request, origin, &unresolved);
+    if (!row ||
+        (!row->value_length && !(row->flags & SETTING_ROW_PRESENT_EMPTY)))
+      return FACT_UNKNOWN;
+    sg_effect_operand_bytes_t value = {
+        model->spec.setting_named_profile_values.data + row->value_offset,
+        row->value_length};
+    fact_truth_t grade = compare_setting_value(value, *test->expected);
+    if (grade == FACT_UNKNOWN || (j && grade != first))
+      return FACT_UNKNOWN;
+    first = grade;
+  }
+  return first;
+}
+
 static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
     effective_env_profile_test(const env_flow_context_t *ctx,
                                env_prefix_index_t *index, uint8_t owner,
                                uint32_t *visits, sg_error_t *error) {
+  environment_profile_request_t request = {
+      .model = index->profile_model,
+      .expected = &index->expected_profile,
+      .origin = {.node = &ctx->graph->nodes[owner], .graph = ctx->graph},
+      .slot = index->profile_option};
   return effective_env_winners_with_origin(
-      ctx, index, owner, visits, error, test_effective_setting,
-      &index->expected_profile, index->profile_keeps_empty,
-      (fact_truth_t)index->profile_fallback_grade, NULL,
-      index->profile_requires_local);
+      ctx, index, owner, visits, error,
+      request.model ? test_environment_profile_request : test_effective_setting,
+      request.model ? (const void *)&request : &index->expected_profile,
+      index->profile_keeps_empty, (fact_truth_t)index->profile_fallback_grade,
+      NULL, index->profile_requires_local);
 }
 
 static SHELL_NONNULL(1, 2, 3, 4, 6) sg_error_t prepare_effective_profile(
@@ -16249,11 +16349,22 @@ static SHELL_NONNULL(1, 2, 3, 4, 6) sg_error_t prepare_effective_profile(
       index_env_profile(graph, names, step->env_profile_count, index, visits);
   if (error != SG_OK)
     return error;
-  if (!index->profile_test_ready || index->profile_keeps_empty != keep_empty ||
+  uint8_t option = step->rule.environment_fallback_profile_option;
+  const sg_installed_operand_model_t *model =
+      option
+          ? (const sg_installed_operand_model_t *)step->rule.first.operand_model
+          : NULL;
+  if (!index->profile_test_ready || index->profile_option != option ||
+      (model && model != index->profile_model &&
+       (!index->profile_model ||
+        !equal_operand_model(&model->spec, &index->profile_model->spec))) ||
+      index->profile_keeps_empty != keep_empty ||
       index->profile_fallback_grade != fallback_grade ||
       index->profile_requires_local != requires_local ||
       !same_setting_test(index->expected_profile, expected)) {
     index->profile_test_ready = true;
+    index->profile_option = option;
+    index->profile_model = model;
     index->profile_keeps_empty = keep_empty;
     index->profile_fallback_grade = (uint8_t)fallback_grade;
     index->profile_requires_local = requires_local;
