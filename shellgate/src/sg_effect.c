@@ -2545,6 +2545,12 @@ static SHELL_NONNULL(1) bool valid_file_scope(const sg_effect_clause_t *c) {
                  : !tree && !c->path_length;
 }
 
+static bool setting_environment_origin(uint8_t origin) {
+  return origin == SG_EFFECT_SETTING_ORIGIN_ENVIRONMENT ||
+         origin == SG_EFFECT_SETTING_ORIGIN_LOCAL_ENVIRONMENT ||
+         origin == SG_EFFECT_SETTING_ORIGIN_INHERITED_ENVIRONMENT;
+}
+
 static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     const sg_effect_clause_t *c, const sg_effect_operand_model_t *model,
     bool option_key) {
@@ -2835,7 +2841,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
        (named_setting_origin && !model->setting_named_profile_values.length)))
     return false;
   if (c->setting_required_named_row &&
-      (!named_setting_origin ||
+      ((!named_setting_origin &&
+        !setting_environment_origin(c->setting_value_origin)) ||
        c->setting_required_named_row >
            installed_profile_count(model->setting_named_profile_values)))
     return false;
@@ -3381,12 +3388,6 @@ static SHELL_NONNULL(1) unsigned helper_binding_open_origin(
 
 /* For a pipe option key, validate the corresponding last-option grammar
  * without requiring the value predicate that the pipe comparison replaces. */
-static bool setting_environment_origin(uint8_t origin) {
-  return origin == SG_EFFECT_SETTING_ORIGIN_ENVIRONMENT ||
-         origin == SG_EFFECT_SETTING_ORIGIN_LOCAL_ENVIRONMENT ||
-         origin == SG_EFFECT_SETTING_ORIGIN_INHERITED_ENVIRONMENT;
-}
-
 static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
   if (c->auxiliary_operand_open_origin &&
       ((c->kind != SG_EFFECT_AUX_FD_FILE_IS_OPERAND &&
@@ -4119,7 +4120,7 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     return valid_clause_layout(c, false);
   if (!c->operand_model || c->operand_model->setting_allowed_prefixes ||
       (c->setting_value_origin == SG_EFFECT_SETTING_ORIGIN_ENVIRONMENT &&
-       !c->environment_precedence) ||
+       (!c->environment_precedence || c->setting_required_named_row)) ||
       c->setting_value_origin == SG_EFFECT_SETTING_ORIGIN_LOCAL_ENVIRONMENT ||
       c->setting_value_origin ==
           SG_EFFECT_SETTING_ORIGIN_INHERITED_ENVIRONMENT ||
@@ -4725,7 +4726,9 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   bool named_fallback =
       r->environment_fallback_profile_option || profile_row_options;
   if ((named_fallback && !layered_setting_rule(r)) ||
-      (r->environment_fallback_profile_skip_absent && !named_fallback))
+      (r->environment_fallback_profile_skip_absent && !named_fallback) ||
+      (setting_environment_origin(r->first.setting_value_origin) &&
+       r->first.setting_required_named_row && !named_fallback))
     return false;
   if ((r->pathname_budget_checkpoint_phases &&
        (!r->pathname_budget_checkpoint ||
@@ -10981,7 +10984,7 @@ typedef struct {
   const sg_effect_clause_t *profile_clause;
   uint32_t profile_options;
   bool profile_keeps_empty, profile_test_ready, profile_skip_absent;
-  uint8_t profile_binding_origin, profile_required_row;
+  uint8_t profile_binding_origin, profile_required_row, profile_named_row;
   uint8_t profile_fallback_grade; /* fact_truth_t */
   uint8_t profile_comparison[SHELL_DEP_MAX_NODES];
   /* Names borrow installed clause bytes. These exact graph facts only
@@ -16856,6 +16859,7 @@ typedef struct {
   const setting_test_t *expected;
   setting_origin_view_t origin;
   uint32_t options;
+  uint8_t named_row;
   bool skip_absent;
 } environment_profile_request_t;
 
@@ -16868,7 +16872,9 @@ static SHELL_NONNULL(2) unsigned test_environment_profile_request(
   const sg_installed_operand_model_t *model = test->model;
   uint8_t option = (uint8_t)(test->options >> (8u * row_index));
   if (!option)
-    return 1u << compare_setting_value(request, *test->expected);
+    return test->named_row
+               ? 1u << FACT_NO
+               : 1u << compare_setting_value(request, *test->expected);
   uint8_t slot = canonical_profile_slot(
       model, option + (!request.length ? SETTING_PROFILE_EMPTY : 0u));
   setting_origin_view_t origin = test->origin;
@@ -16892,7 +16898,11 @@ static SHELL_NONNULL(2) unsigned test_environment_profile_request(
     sg_effect_operand_bytes_t value = {
         model->spec.setting_named_profile_values.data + row->value_offset,
         row->value_length};
-    fact_truth_t grade = compare_setting_value(value, *test->expected);
+    fact_truth_t grade =
+        test->named_row &&
+                test->named_row != (size_t)(row - model->profiles) + 1u
+            ? FACT_NO
+            : compare_setting_value(value, *test->expected);
     outcomes |= 1u << grade;
   }
   return outcomes;
@@ -16915,6 +16925,7 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
                  .graph = ctx->graph,
                  .profile_in_helper = helper_last_setting_kind(clause->kind)},
       .options = index->profile_options,
+      .named_row = index->profile_named_row,
       .skip_absent = index->profile_skip_absent};
   char directory[SG_EFFECT_MAX_PATH + 1u];
   if (helper_pathname_setting(clause) && clause->helper_directory_argument) {
@@ -16978,8 +16989,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 6) sg_error_t prepare_effective_profile(
       index->profile_test_ready ? index->profile_clause : NULL;
   bool skip_absent = step->rule.environment_fallback_profile_skip_absent;
   uint8_t required_row = step->rule.setting_required_environment_row;
+  uint8_t named_row = clause ? clause->setting_required_named_row : 0u;
   if (!index->profile_test_ready || index->profile_options != options ||
       index->profile_required_row != required_row ||
+      index->profile_named_row != named_row ||
       index->profile_skip_absent != skip_absent ||
       (clause && prior != clause &&
        (!prior || prior->kind != clause->kind ||
@@ -16992,6 +17005,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 6) sg_error_t prepare_effective_profile(
     index->profile_test_ready = true;
     index->profile_options = options;
     index->profile_required_row = required_row;
+    index->profile_named_row = named_row;
     index->profile_clause = clause;
     index->profile_keeps_empty = keep_empty;
     index->profile_skip_absent = skip_absent;

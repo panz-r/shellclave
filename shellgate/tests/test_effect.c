@@ -46286,6 +46286,22 @@ static void test_environment_selected_configuration_profile(void) {
   check_with_limits(gate,
                     "export CONFIG=team/a BACKUP=team/a && transport peer",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, pinned.id);
+  sg_effect_rule_t named[] = {pinned, pinned};
+  named[1].id++;
+  named[1].first.setting_required_named_row = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, named, 2) == SG_OK);
+  check_with_limits(gate,
+                    "export BACKUP=team/a && CONFIG=team/n transport peer",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export BACKUP=team/x && CONFIG=team/n transport peer",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, named[1].id);
+  check_with_limits(gate,
+                    "export BACKUP=unlisted && CONFIG=team/n transport peer",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, named[0].id);
+  named[1].environment_fallback_profile_option = 0u;
+  named[1].environment_fallback_profile_skip_absent = false;
+  CHECK(sg_gate_set_effect_rules(gate, named + 1, 1) == SG_ERR_INVALID);
   sg_effect_rule_t omission_rules[] = {rule, rule};
   omission_rules[1].id++;
   omission_rules[1].environment_fallback_profile_skip_absent = false;

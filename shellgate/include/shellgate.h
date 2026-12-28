@@ -2574,7 +2574,10 @@ typedef struct {
   /* With a named-profile accepting origin, optionally require this
    * one-based row if a named profile supplies the winning value. Aliases name
    * the same canonical row; equal bytes supplied by a different row do not
-   * qualify. Zero accepts any named row. This does not read a config file. */
+   * qualify. With an environment-only origin and typed layered fallback,
+   * applies instead to the named row selected by the winning environment
+   * value; a directly compared fallback value cannot qualify. Zero accepts
+   * any row. This does not read a config file. */
   uint8_t setting_required_named_row;
 
   /* Helper pathname, file-binding, executable or pathname-selected
