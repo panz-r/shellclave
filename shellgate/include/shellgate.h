@@ -1774,6 +1774,10 @@ typedef enum {
    * May check soft, hard or modeled equality, independently of command
    * launch state and without claiming CPU consumption. */
   SG_EFFECT_FILE_SETUP_CPU_SOFT_LIMIT,
+  /* Select a typed Shellsplit resource at the original pathname open.
+   * Supported interval and endpoint evidence comes from the same
+   * resource model as command-launch policies. */
+  SG_EFFECT_FILE_SETUP_RESOURCE_LIMIT,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -2763,18 +2767,17 @@ typedef struct {
    * Matching policy labels say nothing about actual configuration files. */
   bool pipe_option_key_named_profile;
 
-  /* On modeled COMMAND_*_SOFT_LIMIT kinds select the inherited hard cap
-   * instead. Same resource and interval units, but a soft limit within
-   * the requested interval does not establish a matching hard cap.
-   * FILE_SETUP_NOFILE_SOFT_LIMIT and FILE_SETUP_CPU_SOFT_LIMIT also
-   * accept this flag at original pathname setup. FSIZE does not. */
+  /* A shell_flow_soft_limit_resource_t for FILE_SETUP_RESOURCE_LIMIT.
+   * CPU is index zero; other selectors leave this field zero. */
+  uint8_t setup_limit_resource;
+  /* Select the inherited hard bound, not the soft operating limit.
+   * A modeled resource must actually track a hard endpoint; FSIZE
+   * does not. Interval units are those of the selected resource. */
   bool resource_hard_limit;
-  /* CPU and NOFILE only: the selected child must have no room to
-   * raise its soft limit without changing its hard limit. Selects the
-   * modeled launch relation in addition to the requested numeric interval,
-   * not runtime usage or the ability to replace the hard cap. For
-   * FILE_SETUP_NOFILE_SOFT_LIMIT or FILE_SETUP_CPU_SOFT_LIMIT select
-   * that relation at pathname setup, before the body's own changes. */
+  /* Also require the soft bound to equal its hard endpoint at the
+   * selected launch or pathname setup. Only ordered-count resources
+   * supply this relation. This does not claim that the process cannot
+   * change its hard cap or that it consumed the bounded resource. */
   union {
     bool resource_soft_equals_hard;
     bool cpu_soft_equals_hard; /* Retained spelling for CPU callers. */

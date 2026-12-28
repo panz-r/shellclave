@@ -14228,6 +14228,55 @@ static void test_cpu_limit_at_original_pathname_setup(void) {
   st_policy_free(commands);
 }
 
+static void test_typed_resource_limit_at_original_setup(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  st_policy_t *commands = command_policy("ulimit *");
+  add_command_pattern(commands, "worker");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t rules[] = {
+      {.id = 60647,
+       .outcome = SG_VERDICT_DENY,
+       .action = SG_EFFECT_REQUIRE,
+       .first = {.kind = SG_EFFECT_FILE_SETUP_RESOURCE_LIMIT,
+                 .setup_limit_resource = SHELL_FLOW_SOFT_LIMIT_NPROC,
+                 .resource_soft_equals_hard = true,
+                 .maximum_soft_limit = 16u}},
+      {.id = 60648,
+       .outcome = SG_VERDICT_DENY,
+       .action = SG_EFFECT_REQUIRE,
+       .first = {.kind = SG_EFFECT_FILE_SETUP_RESOURCE_LIMIT,
+                 .setup_limit_resource = SHELL_FLOW_SOFT_LIMIT_SIGPENDING,
+                 .resource_hard_limit = true,
+                 .maximum_soft_limit = 48u}},
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_input_opens = limits.capture_output_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  check_with_limits(gate, "ulimit -u16 && ulimit -i48 && worker >fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "ulimit -u16 && ulimit -i80 && worker >fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[1].id);
+  check_with_limits(
+      gate, "ulimit -u16 && ulimit -Su8 && ulimit -i48 && worker <fixture",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[0].id);
+  check_with_limits(gate, "ulimit -u32 && ulimit -i48 && ulimit -u16 >fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[0].id);
+  CHECK(sg_gate_set_effect_rules(gate, rules + 1, 1) == SG_OK);
+  check_with_limits(gate, "ulimit -u16 && worker >fixture", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rules[1].id);
+  rules[0].first.setup_limit_resource = SHELL_FLOW_SOFT_LIMIT_COUNT;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_ERR_INVALID);
+  rules[0].first.setup_limit_resource = SHELL_FLOW_SOFT_LIMIT_AS;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_ERR_INVALID);
+  rules[0].first.resource_soft_equals_hard = false;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check_with_limits(gate, "ulimit -v16 && worker >fixture", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+}
+
 static void test_launch_descriptor_ordered_limit_writes(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -64352,6 +64401,7 @@ int main(void) {
   test_soft_only_resource_queue_keeps_hard_ceiling();
   test_launch_descriptor_hard_limit();
   test_cpu_limit_at_original_pathname_setup();
+  test_typed_resource_limit_at_original_setup();
   test_launch_descriptor_ordered_limit_writes();
   test_launch_descriptor_limit_relation_with_setup();
   test_ordered_limit_relations_keep_resource_identity();
