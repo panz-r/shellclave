@@ -24654,6 +24654,13 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8, 10, 11) sg_error_t
                                intern, projected, visits, &scope);
 }
 
+static SHELL_NONNULL(1, 3, 5, 6) uint16_t
+    helper_bound_document_labels(const shell_dep_graph_t *graph, uint8_t owner,
+                                 const sg_effect_clause_t *selector,
+                                 unsigned fd, route_keys_t *keys,
+                                 document_key_context_t *context, bool create,
+                                 uint8_t possible_lanes);
+
 static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 9, 10) fact_truth_t
     background_declared_role(const shell_dep_graph_t *graph,
                              const sg_effect_clause_t *selector, uint32_t owner,
@@ -24672,6 +24679,22 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 9, 10) fact_truth_t
     fact_truth_t subject = selected_wrapper_subject_with_fd(
         node, selector, &operands, subjects, error, &binding);
     *unresolved = subject == FACT_UNKNOWN;
+    if (subject == FACT_UNKNOWN && *error == SG_OK && binding.possible_lanes) {
+      /* A complete finite matching cover is not an opaque read/write role.
+       * Keep its lexical candidates without upgrading a possible launch. */
+      uint8_t before = paths->keys.count;
+      uint16_t labels = helper_bound_document_labels(
+          graph, (uint8_t)owner, selector, binding.fd, &paths->keys,
+          subjects->document_keys, !read, binding.possible_lanes);
+      if (labels != UINT16_MAX) {
+        *unresolved = false;
+        for (; labels; labels >>= 8) {
+          fact_truth_t collision = background_record_label(
+              (uint8_t)labels, before, owner, read, paths, memo, false);
+          *unresolved |= collision == FACT_UNKNOWN;
+        }
+      }
+    }
     if (subject != FACT_YES || *error != SG_OK)
       return subject;
     /* The helper request selects the binding. Join the original captured
@@ -26496,13 +26519,6 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint16_t
                               route_keys_t *keys, operand_storage_t *storage,
                               command_subject_index_t *subjects,
                               sg_error_t *error, bool create);
-
-static SHELL_NONNULL(1, 3, 5, 6) uint16_t
-    helper_bound_document_labels(const shell_dep_graph_t *graph, uint8_t owner,
-                                 const sg_effect_clause_t *selector,
-                                 unsigned fd, route_keys_t *keys,
-                                 document_key_context_t *context, bool create,
-                                 uint8_t possible_lanes);
 
 typedef struct {
   uint8_t certain, possible[2];

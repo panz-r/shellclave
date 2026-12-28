@@ -37873,7 +37873,45 @@ static void test_background_roles_with_surviving_file_bindings(void) {
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   rule.second.helper_binding_open_modes = 1u << SHELL_DEP_PATH_OPEN_APPEND;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  st_policy_t *helper = command_policy("produce_fixture *");
+  add_command_pattern(commands, "write_fixture -- produce_fixture *");
+  add_command_pattern(writer, "write_fixture -- produce_fixture *");
+  sg_effect_operand_model_t helper_model = {
+      .shape_policy = writer,
+      .command = OPERAND_TEXT("write_fixture"),
+      .argument = 1u,
+      .helper_window_marker = OPERAND_TEXT("--"),
+  };
+  rule.first = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_IS_FILE,
+      .owner_policy = writer,
+      .peer_policy = helper,
+      .operand_model = &helper_model,
+      .helper_binding_descriptor = 3,
+      .helper_path_argument = 1u,
+      .helper_binding_open_modes = 1u << SHELL_DEP_PATH_OPEN_APPEND,
+  };
+  rule.second = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_AUX_FILE_IN_TREE,
+      .owner_policy = reader,
+      .auxiliary_descriptor = 4,
+      .auxiliary_open_modes = 1u << SHELL_DEP_PATH_OPEN_READ,
+      .path = "/project",
+      .path_length = sizeof("/project") - 1u,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "write_fixture -- produce_fixture /project/left/a 3>>a & "
+                    "read_fixture 4</project/right/a &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "write_fixture -- produce_fixture /project/left/a 3>>a & "
+                    "read_fixture 4</project/left/a &",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
+  st_policy_free(helper);
   st_policy_free(wrapper);
   st_policy_free(writer_helper);
   st_policy_free(reader_helper);
