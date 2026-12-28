@@ -8069,6 +8069,46 @@ static void parent_overlap_stops_before_unrelated_tail(void) {
 #endif
 }
 
+static void parent_indexed_access_accepts_only_reached_pairs(void) {
+  shell_flow_graph_t graph = {
+      .point_count = 132,
+      .points = {
+          {.kind = SHELL_FLOW_ENTRY, .successor_count = 1, .successor = {64}},
+          [64] = {.kind = SHELL_FLOW_ASYNC_LAUNCH,
+                  .owner = 4,
+                  .successor_count = 1,
+                  .successor = {129}},
+          [129] = {.kind = SHELL_FLOW_ASYNC_LAUNCH, .owner = 1},
+          [131] = {.kind = SHELL_FLOW_ASYNC_LAUNCH, .owner = 5}}};
+  uint16_t launches[7];
+  memset(launches, 0xff, sizeof launches);
+  launches[4] = 64;
+  launches[1] = 129;
+  launches[5] = 131;
+  for (unsigned trial = 0; trial < 2; ++trial) {
+    shell_flow_point_set_t reached;
+    shell_flow_forward_index(&graph, 0, &reached);
+    const uint8_t owners[] = {1, 4, 5, 6}; /* unreachable and absent too */
+    for (unsigned w = 0; w < 16; ++w)
+      for (unsigned r = 0; r < 16; ++r) {
+        shell_flow_owner_set_t writers = {0}, readers = {0};
+        for (unsigned i = 0; i < 4; ++i) {
+          if (w & (1u << i))
+            shell_flow_owner_insert(&writers, owners[i]);
+          if (r & (1u << i))
+            shell_flow_owner_insert(&readers, owners[i]);
+        }
+        CHECK(shell_flow_parent_may_share_access_route_indexed(
+                  &graph, &reached, &writers, &readers, launches) ==
+              shell_flow_parent_may_share_access_route(&graph, &reached,
+                                                       &writers, &readers));
+      }
+    /* A repeated writer requires a nonempty walk to the same point. */
+    graph.points[129].successor_count = 1;
+    graph.points[129].successor[0] = 64;
+  }
+}
+
 static void parent_async_launch_inherits_export_snapshot(void) {
   static shell_dep_graph_t dep;
   shell_flow_graph_t graph;
@@ -16247,6 +16287,7 @@ int main(void) {
   fixed_return_omissions();
   parent_queued_origins_share_successor_scan();
   parent_overlap_stops_before_unrelated_tail();
+  parent_indexed_access_accepts_only_reached_pairs();
   parent_async_launch_inherits_export_snapshot();
   parent_async_launch_continuation();
   parent_distinct_owner_routes();

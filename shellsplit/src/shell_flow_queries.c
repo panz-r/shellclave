@@ -1510,69 +1510,104 @@ static SHELL_NONNULL(1, 2, 3) uint16_t
   return shell_flow_first_intersection(graph, targets, &reached);
 }
 
-/* A NULL writer set selects every launch; NULL readers disable that
- * role. Seed successors, not the launches themselves, so one visit
- * cannot make a same-owner conflict. */
+typedef struct {
+  shell_flow_point_set_t writes, reads, writer_targets, after_write, after_read;
+  bool any_write, any_read;
+} flow_parent_pair_seeds_t;
+
+/* Seed successors, not the launches themselves, so one visit cannot make
+ * a same-owner conflict. If both roles include this source, writer->writer
+ * already covers it for the access query. The exact cross-role query seeds
+ * both. */
+static inline SHELL_NONNULL(1, 2) void flow_parent_pair_seed(
+    flow_parent_pair_seeds_t *seed, const shell_flow_point_t *point,
+    uint16_t at, bool write, bool read, bool include_writer_pairs) {
+  if (read || include_writer_pairs)
+    shell_flow_point_insert(&seed->writer_targets, at);
+  bool read_start = read && (!write || !include_writer_pairs);
+  if (read_start)
+    shell_flow_point_insert(&seed->reads, at);
+  seed->any_read |= read_start;
+  seed->any_write |= write;
+  if (write)
+    shell_flow_point_insert(&seed->writes, at);
+  for (uint8_t edge = 0; edge < point->successor_count; ++edge) {
+    if (write)
+      shell_flow_point_insert(&seed->after_write, point->successor[edge]);
+    if (read_start)
+      shell_flow_point_insert(&seed->after_read, point->successor[edge]);
+  }
+}
+
+/* A NULL writer set selects every launch; NULL readers disable that role.
+ * An indexed caller supplies both explicit role sets. */
 static SHELL_NONNULL(1, 2) bool flow_parent_may_pair(
     const shell_flow_graph_t *graph, const shell_flow_point_set_t *reached,
     const shell_flow_owner_set_t *writers,
     const shell_flow_owner_set_t *readers, bool include_writer_pairs,
-    uint8_t *witness) {
-  shell_flow_point_set_t writes = {0}, reads = {0}, writer_targets = {0};
-  shell_flow_point_set_t after_write = {0}, after_read = {0};
-  bool any_write = false, any_read = false;
-  for (uint16_t i = 0; i < graph->point_count; ++i) {
-    const shell_flow_point_t *point = &graph->points[i];
-    if (point->kind != SHELL_FLOW_ASYNC_LAUNCH ||
-        !shell_flow_point_contains(reached, i))
-      continue;
-    bool write = !writers || shell_flow_owner_contains(writers, point->owner);
-    bool read = readers && shell_flow_owner_contains(readers, point->owner);
-    if (!write && !read)
-      continue;
-    if (read || include_writer_pairs)
-      shell_flow_point_insert(&writer_targets, i);
-    /* If both roles include this source, writer->writer already covers
-     * it for the access query. The exact cross-role query seeds both. */
-    bool read_start = read && (!write || !include_writer_pairs);
-    if (read_start)
-      shell_flow_point_insert(&reads, i);
-    any_read |= read_start;
-    any_write |= write;
-    if (write)
-      shell_flow_point_insert(&writes, i);
-    for (uint8_t edge = 0; edge < point->successor_count; ++edge) {
-      if (write)
-        shell_flow_point_insert(&after_write, point->successor[edge]);
-      if (read_start)
-        shell_flow_point_insert(&after_read, point->successor[edge]);
+    const uint16_t *launch_points, uint8_t *witness) {
+  flow_parent_pair_seeds_t seed = {0};
+  if (launch_points) {
+    shell_flow_owner_set_t selected;
+    for (unsigned i = 0; i < sizeof selected.bits; ++i)
+      selected.bits[i] = writers->bits[i] | readers->bits[i];
+    for (uint8_t owner = shell_flow_owner_next(&selected, 0);
+         owner != SHELL_FLOW_NO_OWNER;
+         owner = shell_flow_owner_next(&selected, (uint8_t)(owner + 1u))) {
+      uint16_t at = launch_points[owner];
+      if (at != SHELL_FLOW_NO_POINT && shell_flow_point_contains(reached, at))
+        flow_parent_pair_seed(&seed, &graph->points[at], at,
+                              shell_flow_owner_contains(writers, owner),
+                              shell_flow_owner_contains(readers, owner),
+                              include_writer_pairs);
+    }
+  } else {
+    for (uint16_t at = 0; at < graph->point_count; ++at) {
+      const shell_flow_point_t *point = &graph->points[at];
+      if (point->kind != SHELL_FLOW_ASYNC_LAUNCH ||
+          !shell_flow_point_contains(reached, at))
+        continue;
+      bool write = !writers || shell_flow_owner_contains(writers, point->owner);
+      bool read = readers && shell_flow_owner_contains(readers, point->owner);
+      if (write || read)
+        flow_parent_pair_seed(&seed, point, at, write, read,
+                              include_writer_pairs);
     }
   }
-  if (!any_write)
+  if (!seed.any_write)
     return false;
-  uint16_t target = flow_parent_pair_target(graph, &after_write,
-                                            &writer_targets, witness != NULL);
+  uint16_t target = flow_parent_pair_target(
+      graph, &seed.after_write, &seed.writer_targets, witness != NULL);
   bool from_writer = target != SHELL_FLOW_NO_POINT;
-  if (!from_writer && any_read)
-    target =
-        flow_parent_pair_target(graph, &after_read, &writes, witness != NULL);
+  if (!from_writer && seed.any_read)
+    target = flow_parent_pair_target(graph, &seed.after_read, &seed.writes,
+                                     witness != NULL);
   if (target == SHELL_FLOW_NO_POINT)
     return false;
   return !witness ||
-         flow_parent_pair_witness(graph, from_writer ? &writes : &reads, target,
-                                  witness);
+         flow_parent_pair_witness(
+             graph, from_writer ? &seed.writes : &seed.reads, target, witness);
 }
 
 bool shell_flow_parent_may_launch_pair(const shell_flow_graph_t *graph,
                                        const shell_flow_point_set_t *reached) {
-  return flow_parent_may_pair(graph, reached, NULL, NULL, true, NULL);
+  return flow_parent_may_pair(graph, reached, NULL, NULL, true, NULL, NULL);
 }
 
 bool shell_flow_parent_may_share_access_route(
     const shell_flow_graph_t *graph, const shell_flow_point_set_t *reached,
     const shell_flow_owner_set_t *writers,
     const shell_flow_owner_set_t *readers) {
-  return flow_parent_may_pair(graph, reached, writers, readers, true, NULL);
+  return flow_parent_may_pair(graph, reached, writers, readers, true, NULL,
+                              NULL);
+}
+
+bool shell_flow_parent_may_share_access_route_indexed(
+    const shell_flow_graph_t *graph, const shell_flow_point_set_t *reached,
+    const shell_flow_owner_set_t *writers,
+    const shell_flow_owner_set_t *readers, const uint16_t *launch_points) {
+  return flow_parent_may_pair(graph, reached, writers, readers, true,
+                              launch_points, NULL);
 }
 
 /* Two real sources suffice: a target can exclude only its own owner.
@@ -1698,7 +1733,8 @@ bool shell_flow_parent_access_witness(const shell_flow_graph_t *graph,
                                       const shell_flow_owner_set_t *writers,
                                       const shell_flow_owner_set_t *readers,
                                       uint8_t witness[2]) {
-  return flow_parent_may_pair(graph, reached, writers, readers, true, witness);
+  return flow_parent_may_pair(graph, reached, writers, readers, true, NULL,
+                              witness);
 }
 
 bool shell_flow_parent_cross_role_witness(const shell_flow_graph_t *graph,
@@ -1706,7 +1742,8 @@ bool shell_flow_parent_cross_role_witness(const shell_flow_graph_t *graph,
                                           const shell_flow_owner_set_t *first,
                                           const shell_flow_owner_set_t *second,
                                           uint8_t witness[2]) {
-  return flow_parent_may_pair(graph, reached, first, second, false, witness);
+  return flow_parent_may_pair(graph, reached, first, second, false, NULL,
+                              witness);
 }
 
 void shell_flow_forward_edge_cut_index(const shell_flow_graph_t *graph,

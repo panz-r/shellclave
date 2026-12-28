@@ -25354,8 +25354,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 9) sg_error_t
       if (error != SG_OK)
         return error;
     }
-    cache->role_excluded = !shell_flow_parent_may_share_access_route(
-        &cache->graph, &cache->reached, &writers, &readers);
+    cache->role_excluded = !shell_flow_parent_may_share_access_route_indexed(
+        &cache->graph, &cache->reached, &writers, &readers,
+        cache->launch_point);
     cache->writer = writer;
     cache->reader = reader;
     cache->role_exits = exits;

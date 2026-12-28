@@ -596,6 +596,17 @@ bool shell_flow_parent_may_share_access_route(
     const shell_flow_owner_set_t *writers,
     const shell_flow_owner_set_t *readers) SHELL_NONNULL(1, 2, 3, 4);
 
+/* Same pair relation, reusing a complete owner-indexed table of async
+ * launch points for this unchanged graph. For every selected owner the
+ * table contains its unique launch point or NO_POINT if none; the
+ * query filters by reached. Use the unindexed form when a selected owner
+ * can have more than one launch point. */
+bool shell_flow_parent_may_share_access_route_indexed(
+    const shell_flow_graph_t *graph, const shell_flow_point_set_t *reached,
+    const shell_flow_owner_set_t *writers,
+    const shell_flow_owner_set_t *readers, const uint16_t *launch_points)
+    SHELL_NONNULL(1, 2, 3, 4, 5);
+
 /* Return the dependency owners of one represented pair in route order,
  * or false without modifying the two-element output. Same selection and
  * aliasing constraints as the boolean query; pairs may repeat an owner
