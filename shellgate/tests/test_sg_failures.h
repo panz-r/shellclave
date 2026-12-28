@@ -32,6 +32,7 @@ size_t sg_test_background_role_owner_tests(void);
 unsigned sg_test_background_parent_hot_keys(void);
 unsigned sg_test_background_completion_root_probes(void);
 unsigned sg_test_background_completion_owners(void);
+size_t sg_test_pathname_window_scans(void);
 size_t sg_test_background_raw_censuses(void);
 size_t sg_test_background_exit_projections(void);
 void sg_test_set_background_parent_witness_limit(unsigned limit);

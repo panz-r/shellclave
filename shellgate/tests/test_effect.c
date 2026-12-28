@@ -32279,6 +32279,13 @@ static void test_erased_pathname_words_count_on_traversal_routes(void) {
       "ROOTS=/jobs prune_fixture /jobs/stage --data /jobs/stage/*.fixture; "
       "ROOTS=/jobs prune_fixture /jobs/stage --data /jobs/stage/*.fixture";
   check_source_fields(gate, twice, buffer, bytes, SG_EFFECT_MATCH, rule.id);
+  rule.first.path_tail_empty_requires_glob_erasure = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  size_t scans = sg_test_pathname_window_scans();
+  check_source_fields(gate, twice, buffer, bytes, SG_EFFECT_MATCH, rule.id);
+  CHECK(sg_test_pathname_window_scans() - scans == 2u);
+  rule.first.path_tail_empty_requires_glob_erasure = false;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_source_fields(
       gate,
       "if probe_fixture; then ROOTS=/jobs prune_fixture /jobs/stage --data "
@@ -32331,6 +32338,16 @@ static void test_erased_pathname_words_count_on_traversal_routes(void) {
       "ROOTS=/jobs relay_fixture /jobs -- prune_fixture stage --data "
       "/jobs/stage/*.fixture /jobs/stage/*.fixture",
       buffer, bytes, SG_EFFECT_MATCH, rule.id);
+  rule.first.path_tail_empty_requires_glob_erasure = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  scans = sg_test_pathname_window_scans();
+  check_source_fields(
+      gate,
+      "ROOTS=/jobs relay_fixture /jobs -- prune_fixture stage --data "
+      "/jobs/stage/*.fixture /jobs/stage/*.fixture",
+      buffer, bytes, SG_EFFECT_MATCH, rule.id);
+  CHECK(sg_test_pathname_window_scans() - scans == 1u);
+  rule.first.path_tail_empty_requires_glob_erasure = false;
   rule.first.path_footer_fields = 1u;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_source_fields(
