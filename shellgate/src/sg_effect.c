@@ -18746,6 +18746,51 @@ static SHELL_NONNULL(1, 2, 4) fact_truth_t
   return key->length == FILE_KEY_UNKNOWN ? FACT_UNKNOWN : FACT_YES;
 }
 
+/* Accumulate the common component prefix of canonical absolute argv.
+ * One scratch pathname suffices across all workspace alternatives. Other
+ * independently anchored capabilities retain their separate cover. */
+static SHELL_NONNULL(1, 2) void tighten_workspace_argv_prefix(
+    char *prefix, size_t *length, document_key_view_t file) {
+  if (file.length == FILE_KEY_UNKNOWN || file.parent || !file.length ||
+      file.path[0] != '/')
+    return;
+  if (!*length) {
+    memcpy(prefix, file.path, file.length);
+    *length = file.length;
+    return;
+  }
+  size_t end = *length < file.length ? *length : file.length;
+  size_t i = 1u;
+  while (i < end && prefix[i] == file.path[i])
+    ++i;
+  if ((i < *length && prefix[i] != '/') ||
+      (i < file.length && file.path[i] != '/')) {
+    while (i > 1u && prefix[i - 1u] != '/')
+      --i;
+    if (i > 1u)
+      --i;
+  }
+  *length = i;
+}
+
+static SHELL_NONNULL(2) fact_truth_t
+    intersect_unanchored_argv_prefix(document_key_view_t prefix,
+                                     batch_workspace_root_t *entry) {
+  uint8_t candidates = entry->possible_roots;
+  while (candidates) {
+    unsigned lane = shell_ctz32(candidates);
+    uint8_t bit = (uint8_t)(1u << lane);
+    candidates &= (uint8_t)~bit;
+    launch_environment_root_t root = entry->roots.members[lane];
+    if (root.valid == FACT_UNKNOWN &&
+        unanchored_tail_membership(prefix, root.relative, LAUNCH_PATH_TREE,
+                                   0u) == FACT_NO)
+      entry->possible_roots &= (uint8_t)~bit;
+  }
+  return workspace_root_mask_grade(
+      (workspace_root_masks_t){entry->possible_roots, entry->proved_roots});
+}
+
 static SHELL_NONNULL(1, 2, 3, 4, 7, 8, 9) fact_truth_t
     scan_workspace_tail(const shell_dep_graph_t *graph,
                         const shell_dep_cmd_t *cmd, path_tail_t *tail,
@@ -18757,10 +18802,16 @@ static SHELL_NONNULL(1, 2, 3, 4, 7, 8, 9) fact_truth_t
   bool executable = helper_workspace_executable_kind(clause->kind);
   bool traversal = workspace_traversal_kind(clause->kind);
   uint8_t active = 0;
-  bool independently_check_targets = opaque;
+  bool independently_check_targets = opaque, unanchored = false;
+  char common_prefix[SG_EFFECT_MAX_PATH + 1u];
+  size_t common_length = 0u;
   for (uint8_t j = 0; j < count; ++j) {
     active += declared[j].validity == FACT_YES && declared[j].result != FACT_NO;
     independently_check_targets |= declared[j].result == FACT_UNKNOWN;
+    if (clause->path_tail_common_root && !traversal &&
+        declared[j].validity == FACT_YES)
+      for (uint8_t k = 0; k < declared[j].roots.count; ++k)
+        unanchored |= declared[j].roots.members[k].valid == FACT_UNKNOWN;
   }
   independently_check_targets &= traversal && traversal_root.data;
   shell_dep_doc_t doc;
@@ -18787,6 +18838,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 7, 8, 9) fact_truth_t
             : FACT_UNKNOWN;
     document_key_view_t file = {key.bytes, key.length,
                                 key.has_parent_component};
+    if (unanchored)
+      tighten_workspace_argv_prefix(common_prefix, &common_length, file);
     fact_truth_t within_traversal = FACT_UNKNOWN;
     if (traversal && identity == FACT_YES) {
       within_traversal = helper_declared_target_grade(
@@ -18828,10 +18881,15 @@ static SHELL_NONNULL(1, 2, 3, 4, 7, 8, 9) fact_truth_t
   bool outside = relation == WORKSPACE_TAIL_OUTSIDE;
   unsigned grades = (opaque ? 1u << FACT_UNKNOWN : 0u) |
                     (absent ? 1u << (outside ? FACT_UNKNOWN : FACT_NO) : 0u);
-  for (uint8_t j = 0; j < count; ++j)
-    grades |= 1u << (outside && declared[j].validity != FACT_YES
-                         ? FACT_UNKNOWN
-                         : declared[j].result);
+  for (uint8_t j = 0; j < count; ++j) {
+    batch_workspace_root_t *entry = &declared[j];
+    if (unanchored && common_length && entry->validity == FACT_YES &&
+        entry->result == FACT_UNKNOWN)
+      entry->result = intersect_unanchored_argv_prefix(
+          (document_key_view_t){common_prefix, common_length, false}, entry);
+    grades |= 1u << (outside && entry->validity != FACT_YES ? FACT_UNKNOWN
+                                                            : entry->result);
+  }
   return grades == (1u << FACT_YES)  ? FACT_YES
          : grades == (1u << FACT_NO) ? FACT_NO
                                      : FACT_UNKNOWN;

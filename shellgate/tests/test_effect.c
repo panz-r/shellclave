@@ -54200,6 +54200,22 @@ static void test_workspace_union_uses_known_root_with_unanchored_peer(void) {
                     "clean_paths -- /project/a/nested/one /project/a/two",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   rule.first.maximum_path_tail_depth = 0u;
+  check_with_limits(gate,
+                    "cd \"$unknown\"; ROOTS=./a:/project/a "
+                    "clean_paths -- /left/a/one /right/a/two",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "cd \"$unknown\"; ROOTS=./a:/project/a "
+                    "clean_paths -- /left/a/one /left/a/two",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "cd \"$unknown\"; ROOTS=./a:/project/a "
+                    "clean_paths -- /left/a/one /left/a-other/a/two",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "cd \"$unknown\"; ROOTS=./left/a:/project/a "
+                    "clean_paths -- /left/a /left/a/two",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   rule.first.workspace_root_position = 2u;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate,
