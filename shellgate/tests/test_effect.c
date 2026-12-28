@@ -41015,6 +41015,7 @@ static void test_helper_declared_executable_scope(void) {
   add_command_pattern(owner, "delegate_fixture * * * * *");
   add_command_pattern(owner, "delegate_fixture * * * *");
   st_policy_t *helper = command_policy("/opt/tools/release publish");
+  add_command_pattern(helper, "/opt/tool/bin/release publish");
   add_command_pattern(helper, "release publish");
   add_command_pattern(helper, "/opt/tools/inspect publish");
   add_command_pattern(helper, "/opt//tools/./release publish");
@@ -41220,6 +41221,9 @@ static void test_helper_declared_executable_scope(void) {
       &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, roots.id);
   check_with_limits(
       gate, "cd work && delegate_fixture tool -- /opt/tools/release publish",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, roots.id);
+  check_with_limits(
+      gate, "cd work && delegate_fixture tool -- /opt/tool/bin/release publish",
       &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, roots.id);
   sg_gate_free(gate);
   st_policy_free(owner);
@@ -52508,6 +52512,29 @@ static void test_executable_suffix_under_same_root(void) {
   check(gate, "cd workspace && ./alias/../bin/worker", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, rule.id);
   check(gate, "cd workspace && /tools/bin/worker", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  rule.first.path = "5:tools,";
+  rule.first.path_length = sizeof "5:tools," - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "cd workspace && /tools/bin/worker", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  rule.first.executable_root_suffix = (sg_effect_operand_bytes_t){0};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "cd workspace && /tools/bin/worker", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  rule.first.maximum_path_tail_depth = 2u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "cd workspace && /tools/bin/worker", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "cd workspace && /backup/bin/worker", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  rule.first.path = "5:tools,3:bin,";
+  rule.first.path_length = sizeof "5:tools,3:bin," - 1u;
+  rule.first.maximum_path_tail_depth = 1u;
+  rule.first.executable_root_suffix =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("worker");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "cd workspace && /backup/bin/worker", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, rule.id);
   rule.first.executable_root_suffix =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("bin/../worker");

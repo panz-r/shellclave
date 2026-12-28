@@ -9678,6 +9678,16 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) fact_truth_t
              : grade;
 }
 
+enum launch_path_relation {
+  LAUNCH_PATH_TREE,
+  LAUNCH_PATH_STRICT_TREE,
+  LAUNCH_PATH_EXACT,
+};
+
+static fact_truth_t unanchored_tail_membership(
+    document_key_view_t path, sg_effect_operand_bytes_t relative,
+    enum launch_path_relation relation, unsigned maximum_depth);
+
 static SHELL_NONNULL(3) uint8_t
     relative_root_candidates(document_key_view_t file,
                              sg_effect_operand_bytes_t cwd,
@@ -9800,6 +9810,48 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
   return FACT_NO;
 }
 
+/* A canonical absolute request fixes the only possible root boundary for
+ * an exact nonempty role. No filesystem-based prefix is inferred. */
+static SHELL_NONNULL(3) bool executable_role_root(
+    document_key_view_t request, sg_effect_operand_bytes_t role,
+    document_key_view_t *root) {
+  if (request.length <= role.length)
+    return false;
+  size_t end = request.length - role.length - 1u;
+  if (request.path[end] != '/' ||
+      memcmp(request.path + end + 1u, role.data, role.length))
+    return false;
+  *root = (document_key_view_t){request.path, end ? end : 1u, false};
+  return true;
+}
+
+/* The request itself is absolute, but the root list has an unknown common
+ * anchor. A candidate can stay possible only at a compatible component
+ * boundary. A possible boundary does not identify the launch directory. */
+static SHELL_NONNULL(2) fact_truth_t
+    executable_unknown_relative_roots(document_key_view_t request,
+                                      const sg_effect_clause_t *clause) {
+  sg_effect_operand_bytes_t suffix = clause->executable_root_suffix;
+  unsigned depth = clause->maximum_path_tail_depth;
+  enum launch_path_relation relation = LAUNCH_PATH_STRICT_TREE;
+  if (suffix.length) {
+    if ((depth &&
+         bounded_suffix_depth(suffix.data, suffix.length, depth) > depth) ||
+        !executable_role_root(request, suffix, &request))
+      return FACT_NO;
+    relation = LAUNCH_PATH_EXACT;
+  }
+  sg_effect_operand_bytes_t roots[EFFECT_PATH_ROOT_LIMIT];
+  size_t count = executable_fixed_roots(clause, roots);
+  for (size_t j = 0; j < count; ++j) {
+    if ((roots[j].length == 1u && roots[j].data[0] == '.') ||
+        unanchored_tail_membership(request, roots[j], relation, depth) !=
+            FACT_NO)
+      return FACT_UNKNOWN;
+  }
+  return FACT_NO;
+}
+
 static SHELL_NONNULL(1, 4) fact_truth_t
     executable_request_scope(const shell_dep_graph_t *graph, uint32_t offset,
                              bool known, const char *path, size_t path_length,
@@ -9812,7 +9864,8 @@ static SHELL_NONNULL(1, 4) fact_truth_t
                : FACT_NO;
   if (clause->scope_path_at_command_cwd) {
     if (!known)
-      return FACT_UNKNOWN;
+      return executable_unknown_relative_roots(
+          (document_key_view_t){path, path_length, false}, clause);
     const char *cwd_path = graph->cwd_buf.data + offset;
     size_t width = strlen(cwd_path);
     if (!valid_path_components(cwd_path, width, true))
@@ -17716,12 +17769,6 @@ static bool projected_environment_path_in_tree(launch_environment_root_t path,
                                         depth) <= depth;
 }
 
-enum launch_path_relation {
-  LAUNCH_PATH_TREE,
-  LAUNCH_PATH_STRICT_TREE,
-  LAUNCH_PATH_EXACT,
-};
-
 static fact_truth_t launch_path_in_environment_scope(
     document_key_view_t path, launch_environment_root_t root,
     enum launch_path_relation relation, unsigned maximum_depth);
@@ -17959,17 +18006,11 @@ static SHELL_NONNULL(3) fact_truth_t
         bounded_suffix_depth(suffix.data, suffix.length, depth) > depth)
       return FACT_NO;
     if (request.length != FILE_KEY_UNKNOWN && !request.parent) {
-      if (request.length <= suffix.length)
+      document_key_view_t required_root;
+      if (!executable_role_root(request, suffix, &required_root))
         return FACT_NO;
-      size_t separator = request.length - suffix.length - 1u;
-      if (request.path[separator] != '/' ||
-          memcmp(request.path + separator + 1u, suffix.data, suffix.length))
-        return FACT_NO;
-      /* An exact suffix pins the only possible root boundary. A relative
-       * declaration merely occurring elsewhere in the request cannot
-       * satisfy that boundary, even if the CWD is unresolved. */
-      document_key_view_t required_root = {request.path,
-                                           separator ? separator : 1u, false};
+      /* A relative declaration occurring elsewhere in the request cannot
+       * satisfy the boundary implied by its exact suffix. */
       if (root.valid == FACT_UNKNOWN &&
           unanchored_tail_membership(required_root, root.relative,
                                      LAUNCH_PATH_EXACT, 0u) == FACT_NO)
