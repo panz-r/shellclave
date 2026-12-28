@@ -18786,6 +18786,11 @@ static SHELL_NONNULL(1, 4) void prepare_batch_workspace_root(
     uint8_t position) {
   entry->validity = project_selected_workspace_roots(bytes, cwd, clause, lists,
                                                      &entry->roots, position);
+  /* A complete list may contain individually unanchored relative roots.
+   * Keep those roots possible, but let a retained absolute root itself
+   * witness the whole conjunction. A truncated list has no root rows. */
+  if (entry->validity == FACT_UNKNOWN && entry->roots.count)
+    entry->validity = FACT_YES;
   entry->result = entry->validity == FACT_YES && !entry->roots.count
                       ? FACT_NO
                       : entry->validity;

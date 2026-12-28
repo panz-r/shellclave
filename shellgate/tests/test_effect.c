@@ -54089,6 +54089,61 @@ static void test_helper_file_tail_under_effective_workspace(void) {
   st_policy_free(owner);
 }
 
+static void test_workspace_union_uses_known_root_with_unanchored_peer(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  st_policy_t *commands = command_policy("clean_paths -- * *");
+  add_command_pattern(commands, "cd *");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *owner = command_policy("clean_paths -- * *");
+  const sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("clean_paths"),
+      .argument = 1u,
+      .path_window_marker = OPERAND_TEXT("--")};
+  sg_effect_rule_t rule = {
+      .id = 60143,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST,
+                .owner_policy = owner,
+                .operand_model = &model,
+                .environment_name = "ROOTS",
+                .environment_name_length = 5u,
+                .relative_environment_root = true,
+                .path_tail_common_root = true}};
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "cd \"$unknown\"; ROOTS=./other:/project/a "
+                    "clean_paths -- /project/a/one /project/a/two",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd \"$unknown\"; ROOTS=./other:/project/a "
+                    "clean_paths -- /project/a/one /project/b/two",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "cd \"$unknown\"; ROOTS=./other:/project/a:../invalid "
+                    "clean_paths -- /project/a/one /project/a/two",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.workspace_root_position = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "cd \"$unknown\"; ROOTS=./other:/project/a "
+                    "clean_paths -- /project/a/one /project/a/two",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.workspace_root_position = 2u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "cd \"$unknown\"; ROOTS=./other:/project/a "
+                    "clean_paths -- /project/a/one /project/a/two",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(owner);
+}
+
 static void test_one_workspace_for_descriptors_and_declared_paths(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -62521,6 +62576,7 @@ int main(void) {
   test_helper_executable_source_provenance();
   test_helper_file_tail_under_effective_workspace();
   test_one_workspace_for_descriptors_and_declared_paths();
+  test_workspace_union_uses_known_root_with_unanchored_peer();
   test_helper_directory_shares_target_workspace();
   test_declared_file_tail_under_effective_workspace();
   test_declared_file_tail_depth_under_effective_workspace();
