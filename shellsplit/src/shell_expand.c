@@ -235,47 +235,56 @@ static SHELL_NONNULL(1) bool expand_pathname_substring(const char *text,
          expand_pathname_decimal_offset(text, end, &cursor) && cursor == end;
 }
 
-/* A trim or case selector may name an inert matcher. Parameter and
- * command substitutions in the matcher are not certified by this path. */
-static SHELL_NONNULL(1) bool expand_pathname_literal_matcher(const char *text,
-                                                             size_t cursor,
-                                                             size_t end) {
+/* Scan a self-contained scalar operand, not an outer pathname pattern.
+ * Only trim/case/replacement matchers can contain unquoted wildcard
+ * syntax here. Ordinary replacement bytes still need the literal grammar.
+ * The fragment scanner rejects nested evaluations, even inside quotes. */
+static SHELL_NONNULL(1, 6) bool expand_pathname_scalar_operand(
+    const char *text, size_t cursor, size_t end, bool matcher,
+    bool slash_terminates, size_t *stop) {
+  size_t start = cursor;
+  while (cursor < end && !(slash_terminates && text[cursor] == '/')) {
+    unsigned char byte = (unsigned char)text[cursor];
+    if (byte == '\'' || byte == '"') {
+      size_t after;
+      if (!shell_source_skip_complete_quoted_text(text, end, cursor, (char)byte,
+                                                  &after))
+        return false;
+      cursor = after;
+    } else if (matcher && byte && strchr("*?[]!^", byte)) {
+      if (!shell_source_work_charge(1))
+        return false;
+      ++cursor;
+    } else if (!expand_pathname_literal_byte(text, end, &cursor)) {
+      return false;
+    }
+  }
   shell_word_fragment_scan_t scan = {0};
   shell_word_fragment_view_t fragment;
-  size_t width = end - cursor;
-  if (shell_source_next_word_fragment(text + cursor, width, &scan, &fragment) ||
+  size_t width = cursor - start;
+  if (shell_source_next_word_fragment(text + start, width, &scan, &fragment) ||
       scan.position != width || scan.quote)
     return false;
-  return expand_pathname_literal_prefix(text, end, end, &cursor);
+  *stop = cursor;
+  return true;
 }
 
-/* A literal replacement can retain active bytes from its original scalar.
- * Only the first unprotected slash after the matcher separates its operands;
- * later directory separators belong to the replacement. Use the same
- * literal-word grammar as trim selectors, not a byte search through quotes. */
+/* The first unprotected slash after the matcher separates its operands;
+ * later directory separators belong to the replacement. The matcher
+ * controls transformations of the scalar but is not itself expanded as
+ * a pathname, and supplies no evidence about the resulting fields. */
 static SHELL_NONNULL(1) bool expand_pathname_literal_replacement(
     const char *text, size_t end, size_t cursor) {
   if (cursor < end &&
       (text[cursor] == '/' || text[cursor] == '#' || text[cursor] == '%'))
     ++cursor;
-  size_t start = cursor;
-  while (cursor < end && text[cursor] != '/') {
-    char current = text[cursor];
-    if (current == '\'' || current == '"') {
-      size_t after;
-      if (!shell_source_skip_complete_quoted_text(text, end, cursor, current,
-                                                  &after))
-        return false;
-      cursor = after;
-    } else if (!expand_pathname_literal_byte(text, end, &cursor)) {
-      return false;
-    }
-  }
-  if (cursor == start || !expand_pathname_literal_matcher(text, start, cursor))
+  size_t stop;
+  if (!expand_pathname_scalar_operand(text, cursor, end, true, true, &stop) ||
+      stop == cursor)
     return false;
-  return cursor == end ||
-         (shell_source_work_charge(1) &&
-          expand_pathname_literal_matcher(text, cursor + 1u, end));
+  return stop == end || (shell_source_work_charge(1) &&
+                         expand_pathname_scalar_operand(text, stop + 1u, end,
+                                                        false, false, &stop));
 }
 
 /* A nonmutating default can pass through the original scalar. An alternate
@@ -311,7 +320,9 @@ static SHELL_NONNULL(1) bool expand_pathname_scalar_selection(const char *text,
   if (op == '#' || op == '%' || op == '^' || op == ',') {
     if (cursor < end && (unsigned char)text[cursor] == op)
       ++cursor;
-    return expand_pathname_literal_matcher(text, cursor, end);
+    size_t stop;
+    return expand_pathname_scalar_operand(text, cursor, end, true, false,
+                                          &stop);
   }
   if (op != '+' && op != '-')
     return false;
