@@ -33175,6 +33175,18 @@ static void test_fixed_pathname_tails_require_glob_evidence(void) {
     fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_ERASED;
     check_source_fields(gate, both_spellings[j], buffer, size,
                         SG_EFFECT_NO_MATCH, 0);
+    /* The compiled spelling rows borrow plan-owned bytes and preserve all
+     * row bits when one authored spelling appears more than once. */
+    char mutable_rows[] =
+        "15:/jobs/*.fixture,15:/jobs/?.fixture,15:/jobs/*.fixture,";
+    spelled.pathname_window_allowed_expansions =
+        (sg_effect_operand_bytes_t){mutable_rows, sizeof mutable_rows - 1u};
+    CHECK(sg_gate_set_effect_rules(gate, &required_spellings, 1) == SG_OK);
+    memset(mutable_rows, 'x', sizeof mutable_rows - 1u);
+    check_source_fields(gate, both_spellings[j], buffer, size,
+                        SG_EFFECT_NO_MATCH, 0);
+    check_source_fields(gate, all_erased[j], buffer, size, SG_EFFECT_MATCH,
+                        required_spellings.id);
     sg_effect_rule_t resolved_cap = rule;
     resolved_cap.first.path_tail_pathname_cap_kind =
         SG_EFFECT_PATHNAME_WINDOW_CAP_RESOLVED_WORDS;

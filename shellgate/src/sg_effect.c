@@ -54,6 +54,7 @@ typedef enum {
   SETTING_OPAQUE_FLAG,
   SETTING_OPAQUE_OPTION,
   SETTING_VALUE_FLAG,
+  SETTING_PATHNAME_SPELLING,
   SETTING_GROUP_COUNT,
 } sg_setting_group_t;
 
@@ -7230,9 +7231,10 @@ static SHELL_NONNULL(2) void window_option_view(
         (const char *)field.payload, field.payload_length};
 }
 
-/* All seven groups use offsets into the one retained byte copy. Every
- * value flag contributes two consecutive fields, marker then value. */
-_Static_assert(SG_EFFECT_MAX_OPERAND_TEXT + 5u <= UINT16_MAX,
+/* Groups use offsets into one retained copy. Every value flag contributes
+ * two fields. Pathname spellings share this pool with option groups. */
+_Static_assert(EFFECT_SETTING_SET_LIMIT *(SG_EFFECT_MAX_OPERAND_TEXT + 5u) <=
+                   UINT16_MAX,
                "compiled setting field width");
 
 static SHELL_NONNULL(1, 2) void setting_groups(const sg_effect_clause_t *clause,
@@ -7247,6 +7249,7 @@ static SHELL_NONNULL(1, 2) void setting_groups(const sg_effect_clause_t *clause,
   out[SETTING_OPAQUE_FLAG] = model->setting_opaque_markers;
   out[SETTING_OPAQUE_OPTION] = model->setting_opaque_value_options;
   out[SETTING_VALUE_FLAG] = model->setting_marker_values;
+  out[SETTING_PATHNAME_SPELLING] = model->pathname_window_allowed_expansions;
 }
 
 static bool setting_grammar_kind(sg_effect_kind_t kind) {
@@ -7258,12 +7261,12 @@ static bool setting_grammar_kind(sg_effect_kind_t kind) {
 
 static SHELL_NONNULL(1) size_t
     setting_fields_count(const sg_effect_clause_t *clause) {
-  if (!setting_grammar_kind(clause->kind))
-    return 0;
   sg_effect_operand_bytes_t groups[SETTING_GROUP_COUNT];
   setting_groups(clause, groups);
   size_t count = 0;
-  for (unsigned j = 0; j < SETTING_GROUP_COUNT; ++j) {
+  unsigned first =
+      setting_grammar_kind(clause->kind) ? 0u : SETTING_PATHNAME_SPELLING;
+  for (unsigned j = first; j < SETTING_GROUP_COUNT; ++j) {
     shell_netstring_iter_t iter;
     shell_netstring_iter_init(&iter, groups[j].data, groups[j].length);
     shell_netstring_view_t field;
@@ -7278,11 +7281,11 @@ static SHELL_NONNULL(1, 2, 3) void compile_setting_fields(
     sg_installed_setting_field_t **next) {
   memset(installed->setting_counts, 0, sizeof installed->setting_counts);
   installed->setting_fields = *next;
-  if (!setting_grammar_kind(clause->kind))
-    return;
   sg_effect_operand_bytes_t groups[SETTING_GROUP_COUNT];
   setting_groups(clause, groups);
-  for (unsigned j = 0; j < SETTING_GROUP_COUNT; ++j) {
+  unsigned first =
+      setting_grammar_kind(clause->kind) ? 0u : SETTING_PATHNAME_SPELLING;
+  for (unsigned j = first; j < SETTING_GROUP_COUNT; ++j) {
     shell_netstring_iter_t iter;
     shell_netstring_iter_init(&iter, groups[j].data, groups[j].length);
     shell_netstring_view_t field;
@@ -17005,28 +17008,25 @@ static fact_truth_t traversal_target_origin(const shell_dep_word_value_t *value,
                               : FACT_UNKNOWN;
 }
 
-/* The installed source-spelling set is bounded and validated. Parse
- * it once when the caller needs per-spelling coverage, not once per word. */
-static SHELL_NONNULL(2) unsigned pathname_spelling_rows(
-    sg_effect_operand_bytes_t frames,
-    sg_effect_operand_bytes_t rows[EFFECT_SETTING_SET_LIMIT]) {
-  shell_netstring_iter_t iter;
-  shell_netstring_iter_init(&iter, (const unsigned char *)frames.data,
-                            frames.length);
-  unsigned count = 0;
-  shell_netstring_view_t field;
-  while (shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK)
-    rows[count++] = (sg_effect_operand_bytes_t){(const char *)field.payload,
-                                                field.payload_length};
-  return count;
+/* Borrow the compiled, trailing pathname group without constructing
+ * option groups or decoding the plan's text during policy evaluation. */
+static SHELL_NONNULL(1) installed_setting_group_t
+    pathname_spelling_group(const sg_installed_operand_model_t *model) {
+  const sg_installed_setting_field_t *fields = model->setting_fields;
+  for (unsigned j = 0; j < SETTING_PATHNAME_SPELLING; ++j)
+    fields += model->setting_counts[j];
+  return (installed_setting_group_t){
+      model->spec.pathname_window_allowed_expansions.data, fields,
+      model->setting_counts[SETTING_PATHNAME_SPELLING]};
 }
 
-static SHELL_NONNULL(1) unsigned pathname_spelling_bits(
-    const sg_effect_operand_bytes_t *rows, unsigned count,
-    sg_effect_operand_bytes_t word) {
+/* Repeated authored spellings may occupy several rows. Mark them all so
+ * boolean membership and individual required-row coverage agree. */
+static unsigned pathname_spelling_bits(installed_setting_group_t group,
+                                       sg_effect_operand_bytes_t word) {
   unsigned bits = 0;
-  for (unsigned j = 0; j < count; ++j)
-    if (equal_operand_bytes(rows[j], word))
+  for (unsigned j = 0; j < group.count; ++j)
+    if (equal_operand_bytes(setting_group_field(group, j), word))
       bits |= 1u << j;
   return bits;
 }
@@ -17043,16 +17043,14 @@ static SHELL_NONNULL(1, 2) fact_truth_t
   source_field_count_t *erased = erasures ? erasures : &erased_storage;
   *erased = (source_field_count_t){0, 0};
   unsigned minimum_resolved = clause->path_tail_minimum_resolved_pathname_words;
-  sg_effect_operand_bytes_t allowed =
-      clause->operand_model->pathname_window_allowed_expansions;
-  const setting_test_t spellings = {.kind = SETTING_SET, .bytes = allowed};
-  sg_effect_operand_bytes_t rows[EFFECT_SETTING_SET_LIMIT];
+  installed_setting_group_t spellings = pathname_spelling_group(
+      (const sg_installed_operand_model_t *)clause->operand_model);
   unsigned row_count = clause->path_tail_requires_each_allowed_expansion
-                           ? pathname_spelling_rows(allowed, rows)
+                           ? (unsigned)spellings.count
                            : 0u;
   unsigned certain_spellings = 0, possible_spellings = 0;
   bool all_erasures =
-      clause->path_tail_requires_all_erasures_certified || allowed.length;
+      clause->path_tail_requires_all_erasures_certified || spellings.count;
   unsigned minimum_matches =
       fields ? clause->path_tail_minimum_pathname_matches : 0u;
   unsigned minimum_words =
@@ -17093,15 +17091,16 @@ static SHELL_NONNULL(1, 2) fact_truth_t
         ++erased->upper; /* An uncertified erasure may have another cause. */
         erased->lower += certified;
       }
-      unsigned bits =
-          row_count ? pathname_spelling_bits(rows, row_count, source) : 0u;
-      possible_spellings |= bits;
+      unsigned bits = (certified || row_count)
+                          ? pathname_spelling_bits(spellings, source)
+                          : 0u;
+      if (row_count)
+        possible_spellings |= bits;
       if (certified) {
-        if (allowed.length &&
-            (row_count ? !bits
-                       : compare_setting_value(source, spellings) != FACT_YES))
+        if (spellings.count && !bits)
           return FACT_NO;
-        certain_spellings |= bits;
+        if (row_count)
+          certain_spellings |= bits;
         saw_erasure = true;
         if (!fields && !all_erasures && !count_erasures)
           return FACT_YES;
@@ -17122,23 +17121,22 @@ static SHELL_NONNULL(1, 2) fact_truth_t
           result = proof;
       }
       if (minimum_matches || minimum_words || minimum_resolved || cap_words ||
-          cap_kind == SG_EFFECT_PATHNAME_WINDOW_CAP_MATCHES || allowed.length) {
+          cap_kind == SG_EFFECT_PATHNAME_WINDOW_CAP_MATCHES ||
+          spellings.count) {
         source_field_count_t local =
             source_window_pathname_count(value, low - field, high - low, false);
-        if (allowed.length && local.upper) {
-          unsigned bits =
-              row_count ? pathname_spelling_bits(rows, row_count, source) : 0u;
-          bool admitted =
-              row_count ? bits != 0u
-                        : compare_setting_value(source, spellings) == FACT_YES;
-          if (!admitted) {
+        if (spellings.count && local.upper) {
+          unsigned bits = pathname_spelling_bits(spellings, source);
+          if (!bits) {
             if (local.lower)
               return FACT_NO;
             result = FACT_UNKNOWN;
           }
-          possible_spellings |= bits;
-          if (local.lower)
-            certain_spellings |= bits;
+          if (row_count) {
+            possible_spellings |= bits;
+            if (local.lower)
+              certain_spellings |= bits;
+          }
         }
         if (cap_words || minimum_words || minimum_resolved) {
           words.lower += local.lower != 0u;
