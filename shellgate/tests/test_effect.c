@@ -35690,6 +35690,56 @@ static void test_pending_background_budget_by_workspace(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   rule.background_pending_by_workspace = false;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  rule.background_pending_by_workspace = true;
+  rule.background_completion_policy = NULL;
+  rule.background_completion_phases = 0u;
+  rule.max_attempts = 1u;
+  rule.first.kind = SG_EFFECT_COMMAND_CWD_IN_ENV_PATH_LIST;
+  rule.first.workspace_root_position = 2u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char positional[] = "WORK=/other:/project worker_fixture one & "
+                            "WORK=/:/project worker_fixture two &";
+  check_with_limits(gate, positional, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    rule.id);
+  check_with_limits(gate,
+                    "WORK=/other:/project worker_fixture one & "
+                    "WORK=/project:/ worker_fixture two &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "WORK=/other:/project worker_fixture one & "
+                    "WORK=/project worker_fixture two &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "WORK=/other:/project worker_fixture one & "
+                    "WORK=/other:/project:relative worker_fixture two &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  other_completion = completion;
+  other_completion.kind = SG_EFFECT_COMMAND_CWD_IN_ENV_PATH_LIST;
+  other_completion.workspace_root_position = 2u;
+  rule.background_completion_selector = &other_completion;
+  rule.background_completion_phases =
+      SG_EFFECT_BACKGROUND_COMPLETION_ANY_RETURN;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char positioned_completion[] =
+      "WORK=/other:/project worker_fixture one & "
+      "BARRIER=/:/project finish_fixture; "
+      "WORK=/:/project worker_fixture two &";
+  check_with_limits(gate, positioned_completion, &limits, SG_EFFECT_NO_MATCH, 0,
+                    0);
+  sg_effect_clause_t first_completion = other_completion;
+  first_completion.workspace_root_position = 1u;
+  sg_effect_rule_t positions[] = {rule, rule};
+  positions[1].id++;
+  positions[1].background_completion_selector = &first_completion;
+  CHECK(sg_gate_set_effect_rules(gate, positions, 2) == SG_OK);
+  check_with_limits(gate, positioned_completion, &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, positions[1].id);
+  other_completion.workspace_root_position = 0u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.background_completion_selector = NULL;
+  rule.background_completion_phases = 0u;
+  rule.first.workspace_root_position = 0u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(flow);
   st_policy_free(done);

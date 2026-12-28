@@ -233,6 +233,13 @@ static bool env_workspace_cwd_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_CWD_IN_ENV_PATH_LIST;
 }
 
+static SHELL_NONNULL(1) bool background_workspace_key_selector(
+    const sg_effect_clause_t *clause) {
+  return clause->kind == SG_EFFECT_COMMAND_CWD_IN_ENV_TREE ||
+         (clause->kind == SG_EFFECT_COMMAND_CWD_IN_ENV_PATH_LIST &&
+          clause->workspace_root_position);
+}
+
 /* Positive one-path workspace proofs share the containment reducer.
  * Equality selectors and outside-tree complements have different meanings. */
 static bool env_workspace_membership_kind(sg_effect_kind_t kind) {
@@ -4757,7 +4764,7 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
     return false;
   if (r->background_pending_by_workspace &&
       (r->action != SG_EFFECT_REQUIRE_BACKGROUND_PENDING_LIMIT ||
-       r->first.kind != SG_EFFECT_COMMAND_CWD_IN_ENV_TREE ||
+       !background_workspace_key_selector(&r->first) ||
        r->first.workspace_root_precedence ||
        r->first.relative_environment_root || !unary_effect_rule(r) ||
        r->max_attempts > SHELL_FLOW_MAX_ATTEMPT_LIMIT))
@@ -5119,7 +5126,7 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       pending_background && command_byte_key_kind(r->first.kind);
   bool completion_workspace_key =
       r->background_pending_by_workspace && completion_selector &&
-      completion_selector->kind == SG_EFFECT_COMMAND_CWD_IN_ENV_TREE;
+      background_workspace_key_selector(completion_selector);
   if ((completion_key || completion_workspace_key) &&
       (r->background_completion_requires_wait_all ||
        r->background_completion_bound_file))
@@ -24581,10 +24588,11 @@ static bool same_background_completion_selector(const sg_effect_clause_t *a,
     return true;
   if (!a || !b || a->kind != b->kind)
     return false;
-  if (a->kind == SG_EFFECT_COMMAND_CWD_IN_ENV_TREE)
+  if (background_workspace_key_selector(a))
     return a->owner_policy == b->owner_policy &&
            a->workspace_root_requires_command_assignment ==
                b->workspace_root_requires_command_assignment &&
+           a->workspace_root_position == b->workspace_root_position &&
            a->path_tail_strict == b->path_tail_strict &&
            a->maximum_path_tail_depth == b->maximum_path_tail_depth &&
            equal_operand_bytes(
@@ -24764,7 +24772,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
     unsigned fd = 0;
     fact_truth_t scope =
         helper && helper->kind != SG_EFFECT_COMMAND_FILE_OPERAND &&
-                helper->kind != SG_EFFECT_COMMAND_CWD_IN_ENV_TREE
+                !background_workspace_key_selector(helper)
             ? selected_wrapper_subject_with_fd(node, helper, &storage, subjects,
                                                &error, &fd)
             : memoized_command_test(subjects, node,
@@ -24772,9 +24780,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
                                     &error);
     if (error != SG_OK)
       return error;
-    bool selective =
-        helper && (command_byte_key_kind(helper->kind) ||
-                   helper->kind == SG_EFFECT_COMMAND_CWD_IN_ENV_TREE);
+    bool selective = helper && (command_byte_key_kind(helper->kind) ||
+                                background_workspace_key_selector(helper));
     if (scope == FACT_NO || (!selective && scope != FACT_YES))
       continue;
     if (literal_argument) {
@@ -25214,29 +25221,41 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 7, 8, 9) uint16_t
   const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
   document_key_view_t cwd = {0}, alternate = {0};
   bool known_cwd = command_workspace_cwd_paths(graph, cmd, &cwd, &alternate);
-  workspace_winner_t test = {
-      selector, cwd, cmd->cwd_alternate ? &alternate : NULL, {0}};
+  bool list = selector->kind == SG_EFFECT_COMMAND_CWD_IN_ENV_PATH_LIST;
+  enum launch_path_relation mode =
+      selector->path_tail_strict ? LAUNCH_PATH_STRICT_TREE : LAUNCH_PATH_TREE;
   bool certain = !values.may_be_absent;
   uint16_t packed = 0u;
   for (uint8_t j = 0; j < values.count; ++j) {
     shell_flow_env_literal_t value = values.literals[j];
-    if (!value.length ||
-        !valid_path_components(value.data, value.length, true)) {
+    launch_environment_root_list_t roots;
+    fact_truth_t shape = project_selected_workspace_roots(
+        (sg_effect_operand_bytes_t){value.data, value.length},
+        (sg_effect_operand_bytes_t){0}, false, list, &roots,
+        selector->workspace_root_position);
+    if (shape == FACT_UNKNOWN)
+      return UINT16_MAX;
+    if (shape == FACT_NO || !roots.count) {
       certain = false;
       continue;
     }
+    launch_environment_root_t root = roots.members[0];
     fact_truth_t match =
-        known_cwd
-            ? test_workspace_winner(
-                  (sg_effect_operand_bytes_t){value.data, value.length}, &test)
-            : FACT_UNKNOWN;
+        known_cwd ? launch_path_in_environment_scope(
+                        cwd, root, mode, selector->maximum_path_tail_depth)
+                  : FACT_UNKNOWN;
+    if (known_cwd && cmd->cwd_alternate &&
+        launch_path_in_environment_scope(
+            alternate, root, mode, selector->maximum_path_tail_depth) != match)
+      match = FACT_UNKNOWN;
     if (match != FACT_YES)
       certain = false;
     if (match == FACT_NO)
       continue;
-    uint8_t label =
-        create ? route_key_label(keys, value.data, (uint16_t)value.length)
-               : route_key_lookup(keys, value.data, (uint16_t)value.length);
+    uint8_t label = create ? route_key_label(keys, root.base.data,
+                                             (uint16_t)root.base.length)
+                           : route_key_lookup(keys, root.base.data,
+                                              (uint16_t)root.base.length);
     if (!label) {
       if (create)
         return UINT16_MAX;
@@ -25286,7 +25305,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
     bool possible_only =
         shell_flow_point_contains(&parent->completion_possible_only, at);
     uint16_t labels;
-    if (selector->kind == SG_EFFECT_COMMAND_CWD_IN_ENV_TREE) {
+    if (background_workspace_key_selector(selector)) {
       bool proved = false;
       labels = project_background_workspace_key(graph, selector, parent,
                                                 &workspace, keys, owner, visits,
@@ -25478,7 +25497,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
       step->rule.background_completion_selector;
   bool selective =
       completion && (command_byte_key_kind(completion->kind) ||
-                     completion->kind == SG_EFFECT_COMMAND_CWD_IN_ENV_TREE);
+                     background_workspace_key_selector(completion));
   bool cacheable = !selective && !step->rule.join &&
                    !step->rule.background_pending_by_workspace;
   route_keys_t local_keys;

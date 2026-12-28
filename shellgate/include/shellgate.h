@@ -3927,9 +3927,11 @@ typedef struct {
     bool background_conflict_proof_only;
     bool background_pending_proof_only;
   };
-  /* With a pending limit and a single canonical absolute workspace
-   * environment root (COMMAND_CWD_IN_ENV_TREE), count separately for
-   * each selected workspace rather than across all admitted launches.
+  /* With a pending limit and a canonical absolute workspace selected
+   * from the environment, count separately for each workspace rather
+   * than across all admitted launches. Use COMMAND_CWD_IN_ENV_TREE or
+   * COMMAND_CWD_IN_ENV_PATH_LIST with workspace_root_position to select
+   * one explicit list entry. Other list entries are not substitutes.
    * Each covered launch CWD must be in that workspace for a proved
    * launch. Ambiguous workspaces contribute only possible counts. Cap
    * 1..8; a whole-launch completion still resets every workspace. */
@@ -3952,11 +3954,12 @@ typedef struct {
   /* Alternative to background_completion_policy: an independently
    * admitted wrapper/helper selector or, for a bound-file cut, a direct
    * SG_EFFECT_COMMAND_FILE_OPERAND selector. A workspace pending cap can
-   * choose COMMAND_CWD_IN_ENV_TREE here to complete only its own modeled
-   * workspace, using that selector's independently declared environment
-   * name at the completion invocation. Only the original command's
-   * selected raw outcomes certify completion per the same authored contract.
-   * Selector data is copied at installation; command policies are borrowed. */
+   * choose a scalar or positional workspace CWD selector here to complete
+   * only its own modeled workspace, using that selector's independently
+   * declared environment name and position at the completion invocation. Only
+   * the original command's selected raw outcomes certify completion per the
+   * same authored contract. Selector data is copied at installation; command
+   * policies are borrowed. */
   const sg_effect_clause_t *background_completion_selector;
   /* Explicit union of SG_EFFECT_BACKGROUND_COMPLETION_RAW_* outcomes.
    * Zero retains the success-only contract. A raw failure may count when
