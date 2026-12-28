@@ -6501,6 +6501,36 @@ static void test_pipe_effective_option_keys(void) {
   typed_profile.first.pipe_option_key_environment_profile = 2u;
   CHECK(sg_gate_set_effect_rules(gate, &typed_profile, 1) == SG_ERR_INVALID);
 
+  sg_effect_operand_model_t pathname_profile = producer;
+  pathname_profile.setting_named_profile_lexical_path = true;
+  pathname_profile.setting_named_profile_values =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT(
+          "8:--config,20:/project/managed.cfg,7:compact,"
+          "8:--config,25:/project/team/managed.cfg,7:compact,");
+  typed_profile.first.pipe_option_key_environment_profile = 1u;
+  typed_profile.first.pipe_option_key_named_profile = false;
+  typed_profile.first.operand_model = &pathname_profile;
+  const char both_profile_paths[] =
+      "if cd ./team; then cd .; fi; OUT_LAYOUT=./managed.cfg "
+      "render_fixture --stdout | IN_CODEC=compact ingest_fixture --stdin";
+  CHECK(sg_gate_set_effect_rules(gate, &typed_profile, 1) == SG_OK);
+  check(gate, both_profile_paths, SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "cd ./team && OUT_LAYOUT=../managed.cfg render_fixture --stdout | "
+        "IN_CODEC=compact ingest_fixture --stdin",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, typed_profile.id);
+  pathname_profile.setting_named_profile_values =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT(
+          "8:--config,20:/project/managed.cfg,7:compact,"
+          "8:--config,25:/project/team/managed.cfg,6:packed,");
+  CHECK(sg_gate_set_effect_rules(gate, &typed_profile, 1) == SG_OK);
+  check(gate, both_profile_paths, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        typed_profile.id);
+  check(gate,
+        "cd ./team && OUT_LAYOUT=./managed.cfg render_fixture --stdout | "
+        "IN_CODEC=packed ingest_fixture --stdin",
+        SG_EFFECT_NO_MATCH, 0, 0);
+
   sg_effect_rule_t profile_only = rule;
   profile_only.id += 50u;
   profile_only.first.setting_value_origin =

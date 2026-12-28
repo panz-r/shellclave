@@ -3596,7 +3596,6 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
     return false;
   if (c->pipe_option_key_environment_profile &&
       (!option_key || !c->operand_model ||
-       c->operand_model->setting_named_profile_lexical_path ||
        c->pipe_option_key_environment_profile > EFFECT_SETTING_SET_LIMIT ||
        !setting_profile_slots_have_rows(
            c->operand_model, 1u << c->pipe_option_key_environment_profile)))
@@ -18399,6 +18398,28 @@ _Static_assert(FACT_YES + 1 <= ENV_PROFILE_GRADE_MASK,
 /* SETTING_ABSENT from a helper was issued only after wrapper, shape,
  * helper and directory admission. Read that field from the same argv
  * journal; do not reconstruct the frame or retain a pathname per owner. */
+static SHELL_NONNULL(1, 2, 3) bool setting_profile_directory_origin(
+    const sg_effect_clause_t *clause, setting_origin_view_t *origin,
+    char directory[SG_EFFECT_MAX_PATH + 1u]) {
+  if (!helper_pathname_setting(clause))
+    return true;
+  origin->profile_in_helper =
+      !clause->operand_model->helper_file_relative_to_invocation;
+  if (!clause->helper_directory_argument)
+    return true;
+  size_t position = clause->helper_directory_argument, length;
+  shell_command_field_cursor_t cursor = shell_command_field_cursor();
+  if (!shell_command_seek_certified_field(origin->node, origin->arguments,
+                                          position, &cursor) ||
+      !copy_certified_field(&origin->node->cmd, cursor.token, cursor.value,
+                            directory, SG_EFFECT_MAX_PATH + 1u, &length,
+                            position - cursor.first, NULL))
+    return false;
+  origin->profile_helper_directory =
+      (sg_effect_operand_bytes_t){directory, length};
+  return true;
+}
+
 static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
     test_effective_named_profile(const env_flow_context_t *ctx,
                                  env_prefix_index_t *index, uint8_t owner,
@@ -18411,28 +18432,15 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
   environment_profile_request_t request = {
       .model = (const sg_installed_operand_model_t *)clause->operand_model,
       .expected = &index->expected_profile,
-      .origin =
-          {.node = node,
-           .graph = ctx->graph,
-           .profile_cwd_read = &cwd_read,
-           .profile_in_helper =
-               helper_last_setting_kind(clause->kind) &&
-               !clause->operand_model->helper_file_relative_to_invocation},
+      .origin = {.node = node,
+                 .graph = ctx->graph,
+                 .profile_cwd_read = &cwd_read,
+                 .arguments = arguments},
       .named_rows = index->profile_named_rows,
       .skip_absent = index->profile_skip_absent};
   char directory[SG_EFFECT_MAX_PATH + 1u];
-  if (helper_pathname_setting(clause) && clause->helper_directory_argument) {
-    size_t position = clause->helper_directory_argument, length;
-    shell_command_field_cursor_t cursor = shell_command_field_cursor();
-    if (!shell_command_seek_certified_field(node, arguments, position,
-                                            &cursor) ||
-        !copy_certified_field(&node->cmd, cursor.token, cursor.value, directory,
-                              sizeof directory, &length,
-                              position - cursor.first, NULL))
-      return FACT_UNKNOWN;
-    request.origin.profile_helper_directory =
-        (sg_effect_operand_bytes_t){directory, length};
-  }
+  if (!setting_profile_directory_origin(clause, &request.origin, directory))
+    return FACT_UNKNOWN;
   effective_env_value_reducer_t reducer = {
       .classify = test_environment_profile_request,
       .profile_options = index->profile_options,
@@ -32770,15 +32778,17 @@ size_t sg_test_pipe_key_projections(void) { return test_pipe_key_projections; }
 
 /* A fallback profile is not raw key text. Use the same canonical slot,
  * row identity and empty-value semantics as the declared setting model. */
-static SHELL_NONNULL(1, 3) bool pipe_environment_profile_key(
+static SHELL_NONNULL(1, 3) bool pipe_environment_profile_key_at_lane(
     const sg_effect_clause_t *clause, sg_effect_operand_bytes_t request,
-    sg_effect_operand_bytes_t *key) {
+    sg_effect_operand_bytes_t *key, setting_origin_view_t origin) {
   const sg_installed_operand_model_t *model =
       (const sg_installed_operand_model_t *)clause->operand_model;
   uint8_t option = clause->pipe_option_key_environment_profile;
   uint8_t slot = canonical_profile_slot(
       model, option + (!request.length ? SETTING_PROFILE_EMPTY : 0u));
-  const sg_installed_profile_t *row = find_named_profile(model, slot, request);
+  bool may_reset = false;
+  const sg_installed_profile_t *row =
+      lookup_requested_profile(model, slot, request, origin, &may_reset);
   if (!row ||
       (!row->value_length && !(row->flags & SETTING_ROW_PRESENT_EMPTY)) ||
       !setting_named_row_allowed(setting_named_rows(clause),
@@ -32794,6 +32804,30 @@ static SHELL_NONNULL(1, 3) bool pipe_environment_profile_key(
     *key = (sg_effect_operand_bytes_t){table + row->value_offset,
                                        row->value_length};
   return true;
+}
+
+/* A pathname may name different profiles on the two admitted launch
+ * lanes. Accept a byte key only if both lanes project the same key. */
+static SHELL_NONNULL(1, 2, 4, 5) bool pipe_environment_profile_key(
+    const sg_effect_clause_t *clause, const shell_dep_node_t *node,
+    sg_effect_operand_bytes_t request, command_subject_index_t *subjects,
+    sg_effect_operand_bytes_t *key) {
+  bool cwd_read = false;
+  setting_origin_view_t origin = {.node = node,
+                                  .arguments = subjects->arguments,
+                                  .graph = subjects->graph,
+                                  .profile_cwd_read = &cwd_read};
+  char directory[SG_EFFECT_MAX_PATH + 1u];
+  if (!setting_profile_directory_origin(clause, &origin, directory) ||
+      !pipe_environment_profile_key_at_lane(clause, request, key, origin))
+    return false;
+  if (!cwd_read || !node->cmd.cwd_alternate)
+    return true;
+  origin.profile_alternate = true;
+  sg_effect_operand_bytes_t other;
+  return pipe_environment_profile_key_at_lane(clause, request, &other,
+                                              origin) &&
+         equal_operand_bytes(*key, other);
 }
 
 static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
@@ -32837,7 +32871,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
       return FACT_UNKNOWN;
     values[role] = (sg_effect_operand_bytes_t){storage[role].data, length};
     if (endpoint->pipe_option_key_environment_profile &&
-        !pipe_environment_profile_key(endpoint, values[role], &values[role]))
+        !pipe_environment_profile_key(endpoint, node, values[role], subjects,
+                                      &values[role]))
       return FACT_UNKNOWN;
   }
   return rule->pipe_key_lexical_directory
