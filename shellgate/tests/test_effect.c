@@ -19629,6 +19629,32 @@ static void test_auxiliary_descriptor_scope_and_mode(void) {
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 60135);
   check_with_limits(gate, "worker_fixture 4<private/../public", &limits,
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60135);
+  st_policy_t *external = command_policy("worker_fixture");
+  rule.first.owner_policy = external;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  limits.capture_launch_fd_covers = true;
+  check_with_limits(gate,
+                    "if probe; then exec 4<private/a || exit 1; "
+                    "else exec 4<private/b || exit 1; fi; worker_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "if probe; then exec 4<private/a || exit 1; "
+                    "else exec 4<public/b || exit 1; fi; worker_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "if probe; then exec 4<public/a || exit 1; "
+                    "else exec 4<public/b || exit 1; fi; worker_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then exec 4>private/a || exit 1; "
+                    "else exec 4>private/b || exit 1; fi; worker_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then exec 4<private/a || exit 1; "
+                    "else exec 4>private/b || exit 1; fi; worker_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  limits.capture_launch_fd_covers = false;
+  rule.first.owner_policy = commands;
   rule.first.auxiliary_descriptor = 2;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   rule.first.auxiliary_descriptor = 0;
@@ -19655,6 +19681,7 @@ static void test_auxiliary_descriptor_scope_and_mode(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "worker_fixture", &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
+  st_policy_free(external);
   st_policy_free(commands);
 }
 

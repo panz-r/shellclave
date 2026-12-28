@@ -8891,17 +8891,17 @@ typedef struct {
 /* Selection is independent of the lexical predicate. An unresolved
  * binding or mode can be selected, but never proves a selected capability. */
 static SHELL_NONNULL(1, 3) fact_truth_t
-    select_auxiliary_file(const shell_dep_graph_t *graph, uint16_t file,
+    select_auxiliary_file(const shell_dep_graph_t *graph, uint16_t cover,
                           const sg_effect_clause_t *selector, uint32_t slot) {
   uint32_t fd = slot + SHELL_DEP_LAUNCH_FD_FIRST;
-  if (file == SHELL_DEP_LAUNCH_FILE_NONE ||
+  if (cover == SHELL_DEP_LAUNCH_FILE_NONE ||
       (selector->auxiliary_descriptor && selector->auxiliary_descriptor != fd))
     return FACT_NO;
-  if (file == SHELL_DEP_LAUNCH_FILE_UNKNOWN)
+  if (cover == SHELL_DEP_LAUNCH_FILE_UNKNOWN)
     return FACT_UNKNOWN;
   if (!selector->auxiliary_open_modes)
     return FACT_YES;
-  uint8_t mode = graph->nodes[file - 1u].doc.path_open_mode;
+  uint8_t mode = graph->nodes[(uint8_t)cover - 1u].doc.path_open_mode;
   if (mode == SHELL_DEP_PATH_OPEN_NONE)
     return FACT_UNKNOWN;
   return selector->auxiliary_open_modes & (1u << mode) ? FACT_YES : FACT_NO;
@@ -8926,13 +8926,18 @@ static SHELL_NONNULL(1, 2, 3) launch_file_slot_span_t
     }
   }
   for (uint32_t slot = 0; slot < SHELL_DEP_LAUNCH_FD_COUNT; ++slot) {
-    uint16_t file = shell_dep_auxiliary_launch_file(cmd, slot);
-    fact_truth_t selected = select_auxiliary_file(graph, file, selector, slot);
+    uint16_t cover = shell_dep_auxiliary_launch_cover(cmd, slot);
+    fact_truth_t selected = select_auxiliary_file(graph, cover, selector, slot);
     if (selected == FACT_NO)
       continue;
-    fact_truth_t match = file != SHELL_DEP_LAUNCH_FILE_UNKNOWN && scope
-                             ? retained_path_test(graph, scope, file - 1u, keys)
-                             : FACT_UNKNOWN;
+    fact_truth_t match = FACT_UNKNOWN;
+    if (cover && scope) {
+      match = retained_path_test(graph, scope, (uint8_t)cover - 1u, keys);
+      unsigned other = cover >> 8;
+      if (other && match != FACT_UNKNOWN &&
+          retained_path_test(graph, scope, other - 1u, keys) != match)
+        match = FACT_UNKNOWN;
+    }
     if (selected < match)
       match = selected;
     count.lower += match == FACT_YES;
@@ -9041,6 +9046,12 @@ static uint16_t launch_binding_documents(uint16_t common, uint16_t pair) {
   if (common == SHELL_DEP_LAUNCH_FILE_NONE)
     return 0;
   return common ? common : pair ? pair : UINT16_MAX;
+}
+
+/* Auxiliary covers already exclude mixed non-file alternatives. Translate
+ * their public sentinels to the shared packed binding query representation. */
+static uint16_t auxiliary_binding_documents(uint16_t cover) {
+  return cover == SHELL_DEP_LAUNCH_FILE_NONE ? 0u : cover ? cover : UINT16_MAX;
 }
 
 typedef struct {
@@ -18548,15 +18559,11 @@ static SHELL_NONNULL(1, 2, 3, 4) workspace_tail_bindings_t
                           slot < SHELL_DEP_LAUNCH_FD_COUNT;
        ++slot) {
     uint16_t cover = shell_dep_auxiliary_launch_cover(cmd, slot);
-    uint16_t file =
-        cover == SHELL_DEP_LAUNCH_FILE_NONE ? cover : (uint8_t)cover;
-    fact_truth_t selected = select_auxiliary_file(graph, file, clause, slot);
+    fact_truth_t selected = select_auxiliary_file(graph, cover, clause, slot);
     add_workspace_live_binding(
         &result, cmd, SHELL_DEP_LAUNCH_FD_FIRST + slot,
-        (workspace_tail_binding_t){
-            launch_binding_documents(shell_dep_auxiliary_launch_file(cmd, slot),
-                                     cover),
-            selected},
+        (workspace_tail_binding_t){auxiliary_binding_documents(cover),
+                                   selected},
         clause->path_tail_workspace_binding_origin);
   }
   return result;
