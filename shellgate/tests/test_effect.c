@@ -54504,6 +54504,28 @@ static void test_glob_evidence_from_unquoted_parameter(void) {
   fields.spelling = "\"$1\"";
   CHECK(sg_gate_evaluate(gate, quoted_positional, sizeof quoted_positional - 1u,
                          buffer, bytes, &result) == SG_ERR_EXPAND);
+  const char inert_default[] = "collect_fixture -- ${PATTERN:-'plain'}";
+  const char positional_default[] = "collect_fixture -- ${1-plain}";
+  model.source_spelling = (sg_effect_operand_bytes_t)OPERAND_TEXT(
+      "19:${PATTERN:-'plain'},10:${1-plain},");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  fields.spelling = "${PATTERN:-'plain'}";
+  fields.fields = "9:a.fixture,";
+  check_source_fields(gate, inert_default, buffer, bytes, SG_EFFECT_NO_MATCH,
+                      0);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_LITERAL_FIELDS;
+  fields.fields = "5:plain,";
+  check_source_fields(gate, inert_default, buffer, bytes, SG_EFFECT_NO_MATCH,
+                      0);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_UNMATCHED;
+  fields.fields = "9:*.fixture,";
+  fields.spelling = "${1-plain}";
+  check_source_fields(gate, positional_default, buffer, bytes, SG_EFFECT_MATCH,
+                      rule.id);
+  const char inert_alternate[] = "collect_fixture -- ${PATTERN:+plain}";
+  fields.spelling = "${PATTERN:+plain}";
+  CHECK(sg_gate_evaluate(gate, inert_alternate, sizeof inert_alternate - 1u,
+                         buffer, bytes, &result) == SG_ERR_EXPAND);
   model.source_spelling =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("21:${PATTERN:-*.fixture},");
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);

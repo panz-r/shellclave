@@ -76,7 +76,9 @@ typedef enum {
    * Matching patterns and error-message operands do not supply glob
    * syntax to the enclosing word. A composition of unquoted ordinary named or
    * positional parameters with inert literals or quote-protected scalars
-   * and literals is also eligible. The application certifies this exact
+   * and literals is also eligible. A scalar with a nonmutating inert
+   * default is still eligible through its selected-value branch.
+   * The application certifies this exact
    * expansion at every reaching state under the effective pathname-expansion
    * options. MATCHES requires only nonempty NUL-free matched paths and at least
    * one result. UNMATCHED requires one retained nonempty NUL-free fallback

@@ -172,6 +172,36 @@ static SHELL_NONNULL(1, 4) bool expand_pathname_literal_prefix(const char *text,
   return true;
 }
 
+/* A nonmutating default can pass through the selected scalar when
+ * present. Even an inert fallback does not make that branch literal.
+ * Keep the alternate, errors, transformations and nested computations
+ * out of this proof; active literal globs have a separate source path. */
+static SHELL_NONNULL(1) bool expand_pathname_scalar_default(const char *text,
+                                                            size_t length) {
+  if (length < 5u || text[0] != '$' || text[1] != '{')
+    return false;
+  unsigned char first = (unsigned char)text[2];
+  if (!shell_ascii_alnum(first) && first != '_')
+    return false;
+  size_t end = length - 1u, cursor;
+  bool indirect, length_query;
+  if (shell_source_skip_parameter_head(text, length, 2u, &cursor, &indirect,
+                                       &length_query) !=
+      SHELL_SOURCE_PARAMETER_COMPLETE)
+    return false;
+  if (cursor < end && text[cursor] == ':')
+    ++cursor;
+  if (cursor >= end || text[cursor++] != '-')
+    return false;
+  shell_word_fragment_scan_t scan = {0};
+  shell_word_fragment_view_t fragment;
+  size_t width = end - cursor;
+  if (shell_source_next_word_fragment(text + cursor, width, &scan, &fragment) ||
+      scan.position != width || scan.quote)
+    return false;
+  return expand_pathname_literal_prefix(text, end, end, &cursor);
+}
+
 /* Ordinary scalars may be joined with quote-protected ordinary scalars
  * or literals. At least one unquoted reference can introduce a pattern;
  * caller evidence classifies the entire word at every reaching state. */
@@ -184,12 +214,13 @@ static SHELL_NONNULL(1) bool expand_pathname_scalar_fragments(const char *word,
   while (shell_source_next_word_fragment(word, length, &scan, &fragment)) {
     const char *name;
     size_t name_length;
+    const char *part = word + fragment.start;
+    size_t width = fragment.after - fragment.start;
     if (fragment.kind != SHELL_WORD_FRAGMENT_PARAMETER ||
         !expand_pathname_literal_prefix(word, length, fragment.start,
                                         &cursor) ||
-        !shell_source_word_parameter_name(word + fragment.start,
-                                          fragment.after - fragment.start,
-                                          &name, &name_length))
+        (!shell_source_word_parameter_name(part, width, &name, &name_length) &&
+         !expand_pathname_scalar_default(part, width)))
       return false;
     if (!fragment.quote) {
       cursor = fragment.after;
