@@ -2537,13 +2537,13 @@ typedef struct {
    * distinct from the allowlist on target-window source words. The plan
    * owns the bytes; matching expanded pathname text does not qualify. */
   sg_effect_operand_bytes_t traversal_root_allowed_expansions;
-  /* On direct/helper last-option set and range conditions, require the
-   * winning selection to come from this declared origin as well as pass
-   * the value comparison. A reset or shadowed selection is not evidence.
-   * On a layered rule the environment origins require a value from the
-   * stated profile, without a modeled default. ENVIRONMENT also applies to
-   * an option-key endpoint with a declared command-local fallback profile.
-   * Other nonzero origins do not admit environment fallback. */
+  /* On direct/helper last-option set, range and paired-flag conditions, require
+   * the winning selection to come from this declared origin as well as pass the
+   * value comparison. A reset or shadowed selection is not evidence. On a
+   * layered rule the environment origins require a value from the stated
+   * profile, without a modeled default. ENVIRONMENT also applies to an
+   * option-key endpoint with a declared command-local fallback profile. Other
+   * nonzero origins do not admit environment fallback. */
   uint8_t setting_value_origin; /* sg_effect_setting_origin_t. */
   /* With a named-profile accepting origin, optionally require this
    * one-based row if a named profile supplies the winning value. Aliases name

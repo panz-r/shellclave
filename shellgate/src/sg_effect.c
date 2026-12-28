@@ -2826,7 +2826,9 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
         c->kind != SG_EFFECT_COMMAND_LAST_SHORT_OPTION_IN_SET &&
         c->kind != SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE &&
         c->kind != SG_EFFECT_COMMAND_HELPER_LAST_OPTION_IN_SET &&
-        c->kind != SG_EFFECT_COMMAND_HELPER_LAST_OPTION_DECIMAL_RANGE) ||
+        c->kind != SG_EFFECT_COMMAND_HELPER_LAST_OPTION_DECIMAL_RANGE &&
+        c->kind != SG_EFFECT_COMMAND_LAST_MARKER_IS &&
+        c->kind != SG_EFFECT_COMMAND_HELPER_LAST_MARKER_IS) ||
        (named_setting_origin && !model->setting_named_profile_values.length)))
     return false;
   if (c->setting_required_named_row &&
@@ -12853,7 +12855,9 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
           return SETTING_MISMATCH;
         value = selection.opaque_value;
       } else if (setting_environment_origin(clause->setting_value_origin)) {
-        if (value.data)
+        /* Paired flags prove a choice directly instead of supplying bytes. */
+        if (value.data || selection.last == SETTING_MATCH ||
+            selection.last == SETTING_MISMATCH)
           return SETTING_MISMATCH;
       } else if (clause->setting_value_origin &&
                  selection.last != SETTING_UNPROVED &&

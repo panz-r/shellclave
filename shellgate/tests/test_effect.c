@@ -47022,6 +47022,43 @@ static void test_helper_setting_environment_fallback(void) {
       gate,
       "VERIFY=off launcher_fixture -- inspect_fixture --config=legacy --verify",
       SG_EFFECT_NO_MATCH, 0, 0);
+  verification.setting_fallback_markers =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("7:--reset,");
+  rule.first.setting_value_origin = SG_EFFECT_SETTING_ORIGIN_ENVIRONMENT;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "VERIFY=on launcher_fixture -- inspect_fixture",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "VERIFY=on launcher_fixture -- inspect_fixture --verify",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "VERIFY=on launcher_fixture -- inspect_fixture --verify --reset",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "VERIFY=on launcher_fixture -- inspect_fixture --config=managed",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "VERIFY=on launcher_fixture -- inspect_fixture --config=unknown",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+
+  rule.first.kind = SG_EFFECT_COMMAND_LAST_MARKER_IS;
+  rule.first.owner_policy = helper;
+  rule.first.peer_policy = NULL;
+  rule.first.operand_model = &direct;
+  rule.second.owner_policy = helper;
+  rule.first.setting_value_origin = SG_EFFECT_SETTING_ORIGIN_LOCAL_ENVIRONMENT;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "VERIFY=on inspect_fixture --verify", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "VERIFY=on inspect_fixture --verify --reset", SG_EFFECT_NO_MATCH,
+        0, 0);
+  rule.action = SG_EFFECT_REQUIRE;
+  rule.second = (sg_effect_clause_t){0};
+  rule.first.setting_value_origin = SG_EFFECT_SETTING_ORIGIN_NAMED_PROFILE;
+  direct.setting_fallback_markers = (sg_effect_operand_bytes_t){0};
+  rule.first.setting_required_named_row = 2u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "inspect_fixture --config=managed", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "inspect_fixture --load-config", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "inspect_fixture --config=managed --verify", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
   sg_effect_operand_model_t declared = model;
   declared.setting_opaque_value_options =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("8:--config,");
