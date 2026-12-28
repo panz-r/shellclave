@@ -33859,6 +33859,39 @@ static void test_fixed_pathname_tails_require_glob_evidence(void) {
                         SG_EFFECT_NO_MATCH, 0);
     check_source_fields(gate, all_erased[j], buffer, size, SG_EFFECT_MATCH,
                         required_spellings.id);
+    sg_effect_rule_t unique_spelling = restricted;
+    unique_spelling.id += 91u;
+    unique_spelling.first.path_tail_requires_unique_allowed_expansions = true;
+    spelled.pathname_window_allowed_expansions =
+        (sg_effect_operand_bytes_t)OPERAND_TEXT(
+            "15:/jobs/*.fixture,15:/jobs/?.fixture,15:/jobs/*.fixture,");
+    spelling_rules[0] = restricted;
+    spelling_rules[0].outcome = SG_VERDICT_DENY_ESCALATE;
+    spelling_rules[1] = unique_spelling;
+    CHECK(sg_gate_set_effect_rules(gate, spelling_rules, 2) == SG_OK);
+    check_source_fields(gate, both_spellings[j], buffer, size,
+                        SG_EFFECT_NO_MATCH, 0);
+    check_source_fields(gate, all_erased[j], buffer, size, SG_EFFECT_MATCH,
+                        unique_spelling.id);
+    CHECK(sg_gate_set_effect_rules(gate, &unique_spelling, 1) == SG_OK);
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED;
+    check_source_fields(gate, all_erased[j], buffer, size, SG_EFFECT_UNKNOWN,
+                        unique_spelling.id);
+    fields.fields = "16:/jobs/in.fixture,17:/jobs/out.fixture,";
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+    check_source_fields(gate, script[j], buffer, size, SG_EFFECT_NO_MATCH, 0);
+    fields.fields = "16:/jobs/in.fixture,";
+    check_source_fields(gate, all_erased[j], buffer, size, SG_EFFECT_MATCH,
+                        unique_spelling.id);
+    unique_spelling.first.path_tail_requires_each_allowed_expansion = true;
+    CHECK(sg_gate_set_effect_rules(gate, &unique_spelling, 1) == SG_OK);
+    check_source_fields(gate, both_spellings[j], buffer, size,
+                        SG_EFFECT_NO_MATCH, 0);
+    check_source_fields(gate, script[j], buffer, size, SG_EFFECT_MATCH,
+                        unique_spelling.id);
+    fields.fields = NULL;
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_ERASED;
+
     sg_effect_rule_t resolved_cap = rule;
     resolved_cap.first.path_tail_pathname_cap_kind =
         SG_EFFECT_PATHNAME_WINDOW_CAP_RESOLVED_WORDS;

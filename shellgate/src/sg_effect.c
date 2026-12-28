@@ -2655,6 +2655,7 @@ static SHELL_NONNULL(1) bool pathname_window_has_field_contract(
          clause->path_tail_minimum_matching_words ||
          clause->path_tail_minimum_resolved_pathname_words ||
          clause->path_tail_requires_each_allowed_expansion ||
+         clause->path_tail_requires_unique_allowed_expansions ||
          clause->path_tail_pathname_cap_kind;
 }
 
@@ -3857,7 +3858,8 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
       (!c->path_tail_requires_no_glob_fallback ||
        (c->path_tail_allow_empty && !c->path_tail_empty_requires_glob_erasure)))
     return false;
-  if (c->path_tail_requires_each_allowed_expansion &&
+  if ((c->path_tail_requires_each_allowed_expansion ||
+       c->path_tail_requires_unique_allowed_expansions) &&
       (!c->operand_model ||
        !c->operand_model->pathname_window_allowed_expansions.length ||
        (c->path_tail_allow_empty && !c->path_tail_empty_requires_glob_erasure)))
@@ -16818,6 +16820,8 @@ static SHELL_NONNULL(1, 2) bool same_pathname_window_contract(
              b->path_tail_minimum_resolved_pathname_words &&
          a->path_tail_requires_each_allowed_expansion ==
              b->path_tail_requires_each_allowed_expansion &&
+         a->path_tail_requires_unique_allowed_expansions ==
+             b->path_tail_requires_unique_allowed_expansions &&
          a->path_tail_pathname_cap == b->path_tail_pathname_cap &&
          a->path_tail_pathname_cap_kind == b->path_tail_pathname_cap_kind &&
          a->path_tail_empty_requires_glob_erasure ==
@@ -17603,6 +17607,21 @@ size_t sg_test_pathname_window_scans(void) {
 }
 #endif
 
+typedef struct {
+  unsigned certain, possible;
+  bool maybe_repeated, repeated;
+} pathname_spelling_cover_t;
+
+static SHELL_NONNULL(1) void pathname_note_spelling(
+    pathname_spelling_cover_t *cover, unsigned bits, bool certain) {
+  cover->maybe_repeated |= (cover->possible & bits) != 0u;
+  cover->possible |= bits;
+  if (certain) {
+    cover->repeated |= (cover->certain & bits) != 0u;
+    cover->certain |= bits;
+  }
+}
+
 /* With the exact argv already admitted, walk the sorted source spans once.
  * An erased word can prove only its own insertion boundary. */
 static SHELL_NONNULL(1, 2) fact_truth_t
@@ -17620,10 +17639,10 @@ static SHELL_NONNULL(1, 2) fact_truth_t
   unsigned minimum_resolved = clause->path_tail_minimum_resolved_pathname_words;
   installed_setting_group_t spellings = pathname_spelling_group(
       (const sg_installed_operand_model_t *)clause->operand_model);
-  unsigned row_count = clause->path_tail_requires_each_allowed_expansion
-                           ? (unsigned)spellings.count
-                           : 0u;
-  unsigned certain_spellings = 0, possible_spellings = 0;
+  bool each = clause->path_tail_requires_each_allowed_expansion;
+  bool unique = clause->path_tail_requires_unique_allowed_expansions;
+  unsigned row_count = each || unique ? (unsigned)spellings.count : 0u;
+  pathname_spelling_cover_t coverage = {0};
   bool all_erasures =
       clause->path_tail_requires_all_erasures_certified || spellings.count;
   unsigned minimum_matches =
@@ -17670,12 +17689,10 @@ static SHELL_NONNULL(1, 2) fact_truth_t
                           ? pathname_spelling_bits(spellings, source)
                           : 0u;
       if (row_count)
-        possible_spellings |= bits;
+        pathname_note_spelling(&coverage, bits, certified);
       if (certified) {
         if (spellings.count && !bits)
           return FACT_NO;
-        if (row_count)
-          certain_spellings |= bits;
         saw_erasure = true;
         if (!fields && !all_erasures && !count_erasures)
           return FACT_YES;
@@ -17707,11 +17724,8 @@ static SHELL_NONNULL(1, 2) fact_truth_t
               return FACT_NO;
             result = FACT_UNKNOWN;
           }
-          if (row_count) {
-            possible_spellings |= bits;
-            if (local.lower)
-              certain_spellings |= bits;
-          }
+          if (row_count)
+            pathname_note_spelling(&coverage, bits, local.lower != 0u);
         }
         if (cap_words || minimum_words || minimum_resolved) {
           words.lower += local.lower != 0u;
@@ -17754,11 +17768,17 @@ static SHELL_NONNULL(1, 2) fact_truth_t
                                    words.upper + erased->upper};
   if (cap_resolved)
     capped = resolved;
-  unsigned required = (1u << row_count) - 1u;
-  if (possible_spellings != required)
+  if (unique && coverage.repeated)
     return FACT_NO;
-  if (certain_spellings != required)
+  if (unique && coverage.maybe_repeated)
     result = FACT_UNKNOWN;
+  if (each) {
+    unsigned required = (1u << row_count) - 1u;
+    if (coverage.possible != required)
+      return FACT_NO;
+    if (coverage.certain != required)
+      result = FACT_UNKNOWN;
+  }
   if (resolved.upper < minimum_resolved)
     return FACT_NO;
   if (resolved.lower < minimum_resolved)

@@ -2688,6 +2688,11 @@ typedef struct {
    * Repeating one spelling cannot supply another mandatory source word.
    * Requires pathname_window_allowed_expansions in the operand model. */
   bool path_tail_requires_each_allowed_expansion;
+  /* Bound each allowed spelling to one contributing source occurrence.
+   * Count both certified matches and erasures, not the number of fields
+   * produced. May be combined with requires_each to require exactly one
+   * of each spelling. A repeat with incomplete evidence remains unknown. */
+  bool path_tail_requires_unique_allowed_expansions;
   /* Cap one class of fields in the same declared nonempty window, or count
    * source words that erased or contributed a pathname match there. A zero
    * cap excludes only the specified class.
