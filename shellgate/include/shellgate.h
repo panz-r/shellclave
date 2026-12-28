@@ -2358,6 +2358,11 @@ typedef struct {
    * For unary workspace pathname attempt budgets, a known invocation with
    * no eligible local winner is outside the counted scope. */
   bool workspace_root_requires_command_assignment;
+  /* On unary positive direct workspace CWD and pathname checks, require
+   * the winning root to come from carried export state rather than a
+   * command-local assignment. An equal override still fails provenance.
+   * Inherited values are not automatically trusted or resolved. */
+  bool workspace_root_requires_inherited_export;
 
   /* For *_IN_ENV_TREE launch predicates only. A canonical relative root
    * (or .) in the named effective value can be anchored at the invocation's

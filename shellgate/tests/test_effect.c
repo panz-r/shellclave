@@ -51165,6 +51165,31 @@ static void test_cwd_within_launch_environment_workspace(void) {
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, local.id);
   check_with_limits(gate, "JOB_ROOT=$root worker", &limits, SG_EFFECT_UNKNOWN,
                     SG_VERDICT_DENY, local.id);
+  sg_effect_rule_t carried = rule;
+  carried.id += 3;
+  carried.first.workspace_root_requires_inherited_export = true;
+  CHECK(sg_gate_set_effect_rules(gate, &carried, 1) == SG_OK);
+  check_with_limits(gate, "export JOB_ROOT=/project && worker", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export JOB_ROOT=/project && JOB_ROOT=/project worker",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, carried.id);
+  check_with_limits(gate,
+                    "export JOB_ROOT=/project && DEFAULT_ROOT=/outside worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export DEFAULT_ROOT=/project && JOB_ROOT=/project worker",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, carried.id);
+  carried.first.workspace_root_precedence = false;
+  carried.first.environment_name = "JOB_ROOT";
+  carried.first.environment_name_length = sizeof "JOB_ROOT" - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &carried, 1) == SG_OK);
+  check_with_limits(gate, "export JOB_ROOT=/project && worker", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "JOB_ROOT=/project worker", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, carried.id);
+  carried.first.workspace_root_requires_command_assignment = true;
+  CHECK(sg_gate_set_effect_rules(gate, &carried, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(owner);
@@ -51550,6 +51575,19 @@ static void test_launch_files_under_effective_workspace(void) {
                     "export JOB_ROOT=/outside && JOB_ROOT=/project/stage "
                     "emit_fixture --output=stage/a 2>stage/log",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t carried = local[1];
+  carried.id += 7;
+  carried.first.workspace_root_requires_command_assignment = false;
+  carried.first.workspace_root_requires_inherited_export = true;
+  CHECK(sg_gate_set_effect_rules(gate, &carried, 1) == SG_OK);
+  check_with_limits(gate,
+                    "export JOB_ROOT=/project/stage && "
+                    "emit_fixture --output=stage/a 2>stage/log",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export JOB_ROOT=/project/stage && JOB_ROOT=/project/stage "
+                    "emit_fixture --output=stage/a 2>stage/log",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, carried.id);
   rules[0].first.maximum_path_tail_depth = 1u;
   rules[1].first.maximum_path_tail_depth = 1u;
   CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);

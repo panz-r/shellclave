@@ -233,6 +233,13 @@ static bool env_workspace_cwd_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_CWD_IN_ENV_PATH_LIST;
 }
 
+static bool workspace_direct_binding_origin_kind(sg_effect_kind_t kind) {
+  return !protected_workspace_path_kind(kind) &&
+         (env_workspace_cwd_kind(kind) || env_workspace_operand_kind(kind) ||
+          env_workspace_input_kind(kind) || env_workspace_output_kind(kind) ||
+          kind == SG_EFFECT_COMMAND_AUX_FILE_IS_ENV_PATH);
+}
+
 static SHELL_NONNULL(1) bool background_workspace_key_selector(
     const sg_effect_clause_t *clause) {
   return clause->kind == SG_EFFECT_COMMAND_CWD_IN_ENV_TREE ||
@@ -3867,16 +3874,16 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
       !fixed_env_path_list_kind(c->kind))
     return false;
   if (c->workspace_root_requires_command_assignment &&
-      ((!workspace_path_set_kind(c->kind) && !env_workspace_cwd_kind(c->kind) &&
+      ((!workspace_path_set_kind(c->kind) &&
         !executable_environment_roots_kind(c->kind) &&
         !helper_workspace_executable_kind(c->kind) &&
-        !env_workspace_operand_kind(c->kind) &&
-        !env_workspace_input_kind(c->kind) &&
-        !env_workspace_output_kind(c->kind) &&
-        c->kind != SG_EFFECT_COMMAND_AUX_FILE_IS_ENV_PATH) ||
-       protected_workspace_path_kind(c->kind) ||
+        !workspace_direct_binding_origin_kind(c->kind)) ||
        c->kind == SG_EFFECT_COMMAND_FILE_TAIL_OUTSIDE_ENV_PATH_LIST ||
        c->kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_OUTSIDE_ENV_PATH_LIST))
+    return false;
+  if (c->workspace_root_requires_inherited_export &&
+      (c->workspace_root_requires_command_assignment ||
+       !workspace_direct_binding_origin_kind(c->kind)))
     return false;
   if (c->helper_environment_root_at_declared_directory &&
       (!c->relative_environment_root || !c->helper_directory_argument ||
@@ -4891,6 +4898,11 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
        !background_launch_scope_rule(r)) ||
       (r->invalidator &&
        r->invalidator->workspace_root_requires_command_assignment))
+    return false;
+  if ((r->first.workspace_root_requires_inherited_export && !unary_path) ||
+      r->second.workspace_root_requires_inherited_export ||
+      (r->invalidator &&
+       r->invalidator->workspace_root_requires_inherited_export))
     return false;
   if ((r->first.helper_environment_root_at_declared_directory && !unary_path) ||
       r->second.helper_environment_root_at_declared_directory ||
@@ -16740,6 +16752,21 @@ enum env_binding_origin {
   ENV_BINDING_LOCAL,
   ENV_BINDING_INHERITED,
 };
+static SHELL_NONNULL(1) enum env_binding_origin
+    workspace_binding_origin(const sg_effect_clause_t *clause) {
+  if (clause->workspace_root_requires_command_assignment)
+    return ENV_BINDING_LOCAL;
+  return clause->workspace_root_requires_inherited_export
+             ? ENV_BINDING_INHERITED
+             : ENV_BINDING_ANY;
+}
+
+static bool wrong_environment_binding_origin(enum env_binding_origin origin,
+                                             bool local) {
+  return (origin == ENV_BINDING_LOCAL && !local) ||
+         (origin == ENV_BINDING_INHERITED && local);
+}
+
 typedef struct {
   effective_env_value_test_t test;
   unsigned (*classify)(sg_effect_operand_bytes_t, const void *, unsigned);
@@ -16794,8 +16821,7 @@ static inline SHELL_NONNULL(1, 2, 4, 5, 7) fact_truth_t
       }
       sg_effect_operand_bytes_t bytes = {value.data, value.length};
       bool wrong_origin =
-          (binding_origin == ENV_BINDING_LOCAL && !local) ||
-          (binding_origin == ENV_BINDING_INHERITED && local) ||
+          wrong_environment_binding_origin(binding_origin, local) ||
           (reducer.required_row && reducer.required_row != row + 1u);
       unsigned possible =
           reducer.classify
@@ -17944,12 +17970,12 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
   fact_truth_t absence =
       protected_workspace_path_kind(clause->kind) ? FACT_UNKNOWN : FACT_NO;
   if (clause->workspace_root_precedence)
-    return effective_env_winners_with_origin(
-        ctx, index, owner, visits, error, test, paths, true, absence, NULL,
-        clause->workspace_root_requires_command_assignment ? ENV_BINDING_LOCAL
-                                                           : ENV_BINDING_ANY);
+    return effective_env_winners_with_origin(ctx, index, owner, visits, error,
+                                             test, paths, true, absence, NULL,
+                                             workspace_binding_origin(clause));
   const shell_dep_doc_t *local = index->latest[0][owner];
-  if (!local && clause->workspace_root_requires_command_assignment)
+  if (wrong_environment_binding_origin(workspace_binding_origin(clause),
+                                       local != NULL))
     return FACT_NO;
   if (!local && ctx->flow) {
     *error = prepare_env_row(ctx, index, 0, visits);
@@ -18178,9 +18204,7 @@ static SHELL_NONNULL(1, 2, 3, 8, 9, 10) fact_truth_t workspace_winners_test(
   return effective_env_winners_with_origin(
       ctx, index, owner, visits, error, test_workspace_winner, &test, true,
       protected_workspace_path_kind(clause->kind) ? FACT_UNKNOWN : FACT_NO,
-      NULL,
-      clause->workspace_root_requires_command_assignment ? ENV_BINDING_LOCAL
-                                                         : ENV_BINDING_ANY);
+      NULL, workspace_binding_origin(clause));
 }
 
 /* Keep complete root alternatives separate. One root list may reject
@@ -19107,9 +19131,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
       continue;
     }
     fact_truth_t subject = FACT_UNKNOWN;
-    bool missing_local_root = c->workspace_root_requires_command_assignment &&
-                              !c->workspace_root_precedence &&
-                              !index->latest[0][i];
+    bool wrong_root_origin =
+        !c->workspace_root_precedence &&
+        wrong_environment_binding_origin(workspace_binding_origin(c),
+                                         index->latest[0][i] != NULL);
     fact_truth_t lookup = fixed_list && !c->path_list_binds_executable &&
                                   (c->executable_request_wrappers ||
                                    c->executable_standard_path_request)
@@ -19136,7 +19161,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
                      c->path_list_exec_accepts_entry_export ||
                      c->path_list_exec_requires_entry_export) &&
                     !wrong_setup_origin && !missing_launch_value &&
-                    !missing_local_root && !presence_only &&
+                    !wrong_root_origin && !presence_only &&
                     (need_absence || effective) && flow && !inherited &&
                     (report || !index->latest[0][i]);
     document_key_view_t path = {.length = FILE_KEY_UNKNOWN};
@@ -19265,7 +19290,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
       inherited = index->active_inherited[0];
     }
     fact_truth_t predicate;
-    if (path_disproved || missing_local_root || missing_launch_value) {
+    if (path_disproved || wrong_root_origin || missing_launch_value) {
       predicate = FACT_NO;
     } else if (descriptor_cover) {
       predicate = descriptor_workspace_cover(
