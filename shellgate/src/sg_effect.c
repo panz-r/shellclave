@@ -24618,10 +24618,13 @@ typedef struct {
   bool checked, available, all_checked, all_excluded, role_checked;
   bool role_excluded;
   uint8_t candidates; /* Count capped at two; UINT8_MAX until examined. */
-  uint8_t join_exits, pending_exits, role_exits;
+  uint8_t join_exits, pending_replace, role_exits;
   bool join_ready;
   shell_flow_point_set_t unjoined_completion, optimistically_unjoined;
-  shell_flow_point_set_t pending_completion;
+  struct {
+    shell_flow_point_set_t closure;
+    uint8_t exits;
+  } pending_completion[2];
   bool complete_launch_index, ordered, reverse_indexed;
   shell_flow_owner_set_t enclosing_setup, candidate_launches, reached_launches;
   shell_flow_owner_set_t unjoined_launches, optimistically_unjoined_launches;
@@ -26687,7 +26690,8 @@ static SHELL_NONNULL(1, 3, 4) sg_error_t
   cache->pair.forward_ready = cache->pair.reverse_ready = false;
   cache->all_checked = false;
   cache->join_ready = false;
-  cache->pending_exits = 0;
+  cache->pending_completion[0].exits = cache->pending_completion[1].exits = 0;
+  cache->pending_replace = 0;
   return SG_OK;
 }
 
@@ -27517,6 +27521,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) uint16_t
                                 sg_error_t *error,
                                 command_subject_index_t *subjects, bool create);
 
+#ifdef SHELLGATE_TEST_ALLOCATOR
+static _Thread_local size_t test_background_exit_projections;
+size_t sg_test_background_exit_projections(void) {
+  return test_background_exit_projections;
+}
+#endif
+
 /* No second CFG is needed for either total or keyed counts. A cap can
  * optionally ignore prefixes that cannot extend to the selected exits. */
 static SHELL_NONNULL(1, 3, 4) sg_error_t
@@ -27526,18 +27537,37 @@ static SHELL_NONNULL(1, 3, 4) sg_error_t
   *live = NULL;
   if (!exits)
     return SG_OK;
-  if (exits != parent->pending_exits) {
+  unsigned slot = parent->pending_completion[0].exits == exits ? 0u
+                  : parent->pending_completion[1].exits == exits
+                      ? 1u
+                      : parent->pending_replace;
+  unsigned other = slot ^ 1u;
+  if (parent->pending_completion[slot].exits != exits) {
     sg_error_t error = background_completion_reverse(parent, visits);
     if (error != SG_OK)
       return error;
+    /* Widen from a cached subset if available, but never borrow points
+     * from an exit class the current policy did not select. */
+    uint8_t prior = parent->pending_completion[slot].exits;
+    uint8_t alternate = parent->pending_completion[other].exits;
+    if (alternate && !(alternate & ~exits) &&
+        (!prior || (prior & ~exits) || !(prior & ~alternate))) {
+      parent->pending_completion[slot].closure =
+          parent->pending_completion[other].closure;
+      prior = alternate;
+    }
     uint16_t roots[3];
     uint16_t count = select_flow_exit_roots(&parent->graph, exits, roots);
-    project_exit_closure(&parent->graph, &parent->reverse, roots, count,
-                         parent->pending_exits, exits, NULL,
-                         &parent->pending_completion);
-    parent->pending_exits = exits;
+    project_exit_closure(&parent->graph, &parent->reverse, roots, count, prior,
+                         exits, NULL,
+                         &parent->pending_completion[slot].closure);
+    parent->pending_completion[slot].exits = exits;
+#ifdef SHELLGATE_TEST_ALLOCATOR
+    ++test_background_exit_projections;
+#endif
   }
-  *live = &parent->pending_completion;
+  parent->pending_replace = (uint8_t)other;
+  *live = &parent->pending_completion[slot].closure;
   return SG_OK;
 }
 

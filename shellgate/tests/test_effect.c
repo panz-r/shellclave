@@ -36265,6 +36265,17 @@ static void test_background_declared_writes_against_setup_reads(void) {
   check_with_limits(gate, separated, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
                     both[1].id);
   CHECK(sg_test_background_conflict_scans() == scans + 2u);
+  sg_effect_rule_t alternating[] = {both[0], both[1], both[0]};
+  alternating[2].id += 2u;
+  CHECK(sg_gate_set_effect_rules(gate, alternating, 3) == SG_OK);
+  size_t exits_built = sg_test_background_exit_projections();
+  check_with_limits(gate,
+                    "assemble_fixture out & inspect_fixture <other & "
+                    "if probe; then true; else false; fi",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  /* Each evaluator builds two exit closures, not a third when switching
+   * back to successful completion. */
+  CHECK(sg_test_background_exit_projections() - exits_built == 4u);
   scoped.route_conflict_exits = SG_EFFECT_CLEANUP_EXIT_TERMINATED;
   CHECK(sg_gate_set_effect_rules(gate, &scoped, 1) == SG_OK);
   check_with_limits(gate,
