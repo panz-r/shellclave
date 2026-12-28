@@ -2270,6 +2270,10 @@ typedef struct {
      * or start of its option scan when helper_data_marker is set. */
     uint32_t helper_key_argument;
     uint32_t helper_path_argument; /* Positive offset from the helper head. */
+    /* Helper-relative argument, or for a single-field helper origin guard
+     * with marked_field_from_end, distance from the admitted helper argv's
+     * last field. Tail guards and helper-local marker scans retain their
+     * existing forward coordinates. */
     uint32_t helper_value_argument;
     /* Final argv index, or a zero-based distance from its last field
      * when marked_field_from_end is set. Neither form selects argv[0]. */
@@ -2312,7 +2316,9 @@ typedef struct {
     uint8_t minimum_auxiliary_files; /* Inclusive for auxiliary file counts. */
     uint8_t helper_second_path_argument; /* Positive helper-relative index. */
     uint8_t helper_binding_descriptor;   /* Helper operand binding: fixed fd. */
-    uint8_t helper_marked_field_argument; /* Positive helper-relative index. */
+    /* Positive helper-relative index, or a zero-based distance from its
+     * last field when marked_field_from_end is set. */
+    uint8_t helper_marked_field_argument;
     /* For helper source glob/count rules: a positive parser word index in
      * the wrapper source, before expansion; zero selects by spelling only.
      * With marked_field_from_end this is instead a distance from the last
@@ -2419,9 +2425,11 @@ typedef struct {
    * shorter list has no eligible root. Only the selected root requires
    * CWD resolution. This selects an authored role, not a search order. */
   uint8_t workspace_root_position;
-  /* ARG_IN_MARKED_TAIL only: count the selected final argument from the
-   * end. An origin guard joined to this placement must count from the
-   * same boundary and use the same distance. */
+  /* For ARG_IN_MARKED_TAIL, HELPER_ARG_IN_MARKED_TAIL and single-field
+   * helper origin guards, count the selected final argument from the
+   * end. A joined origin and placement must use the same boundary and
+   * distance. Helper-local marker discovery still scans forward. Helper
+   * source glob/count rules instead count parser words (see their selector). */
   bool marked_field_from_end;
   /* On COMMAND_PATH_TAIL_IN_{TREE,TREES,CWD_TREE} and
    * COMMAND_FILE_TAIL_IN_ENV_{TREE,PATH_LIST}, and the helper file tail

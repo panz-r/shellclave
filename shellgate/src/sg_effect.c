@@ -2915,7 +2915,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
         c->kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_IS_FILE;
     bool valid_constraint =
         helper_literal_origin_kind(c->kind)
-            ? !c->path && !c->path_length && c->helper_value_argument
+            ? !c->path && !c->path_length &&
+                  (c->helper_value_argument || c->marked_field_from_end)
         : origin ? valid_environment_name(c->protected_parameter,
                                           c->protected_parameter_length)
         : c->kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE
@@ -3023,8 +3024,9 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
       valid_constraint =
           !c->path && !c->path_length && model->helper_data_marker.length &&
           !model->helper_value_prefix.length &&
-          c->helper_marked_field_argument >=
-              c->helper_value_argument + !model->helper_data_positional &&
+          (c->marked_field_from_end ||
+           c->helper_marked_field_argument >=
+               c->helper_value_argument + !model->helper_data_positional) &&
           c->helper_marked_field_argument < SHELL_DEP_MAX_TOKENS;
     if (c->kind == SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PREFIX)
       valid_constraint = !c->path && !c->path_length &&
@@ -3808,7 +3810,10 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
     return false;
   if (c->marked_field_from_end &&
       c->kind != SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL &&
-      !helper_glob_kind(c->kind))
+      c->kind != SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL &&
+      !helper_glob_kind(c->kind) &&
+      !(helper_origin_kind(c->kind) && !helper_tail_origin_kind(c->kind) &&
+        c->operand_model && !c->operand_model->helper_data_marker.length))
     return false;
   if (auxiliary_pipe_scope_kind(c->kind))
     return c->peer_policy &&
@@ -6056,6 +6061,8 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       return false;
     if (r->second.kind == SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL)
       return r->first.peer_policy == r->second.peer_policy &&
+             r->first.marked_field_from_end ==
+                 r->second.marked_field_from_end &&
              r->first.helper_value_argument ==
                  r->second.helper_marked_field_argument &&
              !origin->helper_data_marker.length &&
@@ -15035,14 +15042,10 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t helper_argument_test(
     if (located != FACT_YES)
       return proved_helper_only ? FACT_UNKNOWN : located;
     if (marked_field) {
-      size_t target = clause->helper_marked_field_argument;
-      return target >= index &&
-                     framed_operand_view(
-                         (const char *)field.record,
-                         tail_length - (size_t)(field.record - head->record),
-                         target - index, &field, NULL)
-                 ? FACT_YES
-                 : FACT_NO;
+      size_t target = logical_operand_slot(argv_fields - head_index,
+                                           clause->helper_marked_field_argument,
+                                           clause->marked_field_from_end);
+      return target && target >= index ? FACT_YES : FACT_NO;
     }
     return framed_prefix_test(
         field.record, tail_length - (size_t)(field.record - head->record),
@@ -15054,6 +15057,11 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t helper_argument_test(
     sg_effect_operand_model_t location = *model;
     location.from_end = false;
     size_t position = clause->helper_value_argument;
+    if (clause->marked_field_from_end) {
+      position = logical_operand_slot(argv_fields - head_index, position, true);
+      if (!position)
+        return FACT_UNKNOWN; /* Never substitute the helper's executable. */
+    }
     if (model->helper_data_marker.length) {
       shell_netstring_view_t field;
       fact_truth_t located = locate_helper_field(
@@ -15068,7 +15076,8 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t helper_argument_test(
                              (sg_effect_operand_bytes_t){0}, true, 0);
     bool prove_nonliteral =
         proved_helper_only && helper_literal_origin_kind(clause->kind);
-    if (clause->helper_value_argument && !helper_tail_origin_kind(clause->kind))
+    if ((clause->helper_value_argument || clause->marked_field_from_end) &&
+        !helper_tail_origin_kind(clause->kind))
       return origin_word_proof(node, selected.source_token, clause, subjects,
                                error, prove_nonliteral, selected.source_field,
                                false);
@@ -15725,7 +15734,8 @@ static SHELL_NONNULL(1,
   if (a->kind == SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL)
     return a->peer_policy == b->peer_policy &&
            a->helper_value_argument == b->helper_value_argument &&
-           a->helper_marked_field_argument == b->helper_marked_field_argument;
+           a->helper_marked_field_argument == b->helper_marked_field_argument &&
+           a->marked_field_from_end == b->marked_field_from_end;
   if (a->kind == SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PREFIX)
     return a->peer_policy == b->peer_policy &&
            a->helper_value_argument == b->helper_value_argument;
@@ -15808,11 +15818,13 @@ static SHELL_NONNULL(1,
   if (literal_source_kind(a->kind))
     return !helper_literal_origin_kind(a->kind) ||
            (a->peer_policy == b->peer_policy &&
-            a->helper_value_argument == b->helper_value_argument);
+            a->helper_value_argument == b->helper_value_argument &&
+            a->marked_field_from_end == b->marked_field_from_end);
   if (protected_parameter_kind(a->kind))
     return (!helper_origin_kind(a->kind) ||
             (a->peer_policy == b->peer_policy &&
-             a->helper_value_argument == b->helper_value_argument)) &&
+             a->helper_value_argument == b->helper_value_argument &&
+             a->marked_field_from_end == b->marked_field_from_end)) &&
            equal_operand_bytes(
                (sg_effect_operand_bytes_t){a->protected_parameter,
                                            a->protected_parameter_length},

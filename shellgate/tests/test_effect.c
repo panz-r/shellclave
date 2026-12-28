@@ -42391,6 +42391,48 @@ test_protected_helper_argument_requires_same_field_data_placement(void) {
   window.helper_window_marker = source.helper_window_marker;
   rule.second.helper_marked_field_argument = 4;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.helper_value_argument = 2;
+  rule.second.helper_marked_field_argument = 2;
+  sg_effect_rule_t end_rules[] = {rule, rule};
+  end_rules[1].id += 1000;
+  end_rules[1].first.marked_field_from_end = true;
+  CHECK(sg_gate_set_effect_rules(gate, end_rules + 1, 1) == SG_ERR_INVALID);
+  end_rules[1].second.marked_field_from_end = true;
+  add_command_pattern(owner, "delegate_fixture * * * * * * * *");
+  add_command_pattern(helper, "archive_fixture * * * * * *");
+  CHECK(sg_gate_set_effect_rules(gate, end_rules, 2) == SG_OK);
+  check_source_fields(gate,
+                      "delegate_fixture -- archive_fixture --label --data "
+                      "\"$PRIVATE_LABEL\" --data member",
+                      buffer, bytes, SG_EFFECT_MATCH, end_rules[1].id);
+  check_source_fields(gate,
+                      "delegate_fixture -- archive_fixture --label --data tag "
+                      "\"$PRIVATE_LABEL\" --data member",
+                      buffer, bytes, SG_EFFECT_MATCH, end_rules[1].id);
+  check_source_fields(gate,
+                      "delegate_fixture -- archive_fixture --data safe tag "
+                      "\"$PRIVATE_LABEL\" --label member",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate,
+                      "delegate_fixture -- archive_fixture --label --data tag "
+                      "literal --data \"$PRIVATE_LABEL\"",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  /* A zero distance selects the final helper operand, not the whole tail. */
+  end_rules[1].first.helper_value_argument = 0;
+  end_rules[1].second.helper_marked_field_argument = 0;
+  CHECK(sg_gate_set_effect_rules(gate, end_rules + 1, 1) == SG_OK);
+  check_source_fields(gate,
+                      "delegate_fixture -- archive_fixture --label --data tag "
+                      "literal --data \"$PRIVATE_LABEL\"",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  /* An out-of-range distance must not wrap into the outer command. */
+  end_rules[1].first.helper_value_argument = 6;
+  end_rules[1].second.helper_marked_field_argument = 6;
+  CHECK(sg_gate_set_effect_rules(gate, end_rules + 1, 1) == SG_OK);
+  check_source_fields(gate,
+                      "delegate_fixture -- archive_fixture --label --data tag "
+                      "\"$PRIVATE_LABEL\" --data member",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(owner);
