@@ -57907,6 +57907,10 @@ static void test_glob_evidence_from_unquoted_parameter(void) {
       "${*+./$PATTERN}",
       "${@-${MISSING:-plain}}",
       "${*:+${PATTERN%tail}}",
+      "${ENABLE:+$@}",
+      "${ENABLE-${*}}",
+      "${ENABLE:+${@#pre}}",
+      "${MISSING:-${@:-plain}}",
   };
   for (size_t j = 0; j < sizeof combined_lists / sizeof *combined_lists; ++j) {
     char source[96], spelling[96];
@@ -57956,7 +57960,11 @@ static void test_glob_evidence_from_unquoted_parameter(void) {
                                       "${@:+plain}",
                                       "${*:+\"$PATTERN\"}",
                                       "${@-$*}",
-                                      "${@-${FALLBACK:=prefix}}"};
+                                      "${@-${FALLBACK:=prefix}}",
+                                      "${ENABLE:+\"$@\"}",
+                                      "${ENABLE:+prefix$@}",
+                                      "${ENABLE:+$@}$*",
+                                      "${ENABLE:=$@}"};
   for (size_t j = 0; j < sizeof opaque_lists / sizeof *opaque_lists; ++j) {
     char source[80];
     fields.spelling = opaque_lists[j];

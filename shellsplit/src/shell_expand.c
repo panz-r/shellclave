@@ -436,6 +436,31 @@ static SHELL_NONNULL(1) bool expand_pathname_positional_list(const char *text,
          expand_pathname_substring(text, end, cursor, true);
 }
 
+/* A whole unquoted scalar selection may return one complete positional
+ * list instead of scalar bytes. Keep the list as the entire selected
+ * operand: no nested list expressions among scalar affixes or matchers. */
+static SHELL_NONNULL(1) bool expand_pathname_list_selection(const char *text,
+                                                            size_t length) {
+  if (length < 7u || text[0] != '$' || text[1] != '{' ||
+      text[length - 1u] != '}' ||
+      (!shell_ascii_alnum((unsigned char)text[2]) && text[2] != '_'))
+    return false;
+  size_t cursor;
+  bool indirect, length_query;
+  if (shell_source_skip_parameter_head(text, length, 2u, &cursor, &indirect,
+                                       &length_query) !=
+          SHELL_SOURCE_PARAMETER_COMPLETE ||
+      indirect || length_query)
+    return false;
+  size_t end = length - 1u;
+  if (cursor < end && text[cursor] == ':')
+    ++cursor;
+  if (cursor >= end || (text[cursor] != '+' && text[cursor] != '-'))
+    return false;
+  ++cursor;
+  return expand_pathname_positional_list(text + cursor, end - cursor);
+}
+
 /* Ordinary scalars may be joined with quote-protected ordinary scalars
  * or literals. At least one unquoted reference can introduce a pattern;
  * caller evidence classifies the entire word at every reaching state. */
@@ -467,7 +492,11 @@ static SHELL_NONNULL(1) bool expand_pathname_scalar_fragments(
      * field, and a substitution may contribute no bytes. Only the exact
      * resolver attests resulting fields. A list is not a scalar operand
      * and cannot appear inside a matcher, replacement or another list. */
-    if (expand_pathname_positional_list(part, width)) {
+    bool whole_selection = selection_depth == PATHNAME_SELECTION_DEPTH &&
+                           !fragment.quote && fragment.start == 0u &&
+                           fragment.after == length &&
+                           expand_pathname_list_selection(part, width);
+    if (expand_pathname_positional_list(part, width) || whole_selection) {
       if (positional || fragment.quote ||
           selection_depth != PATHNAME_SELECTION_DEPTH)
         return false;
