@@ -2581,6 +2581,7 @@ static SHELL_NONNULL(1) bool pathname_window_has_field_contract(
     const sg_effect_clause_t *clause) {
   return clause->path_tail_requires_no_glob_fallback ||
          clause->path_tail_minimum_pathname_matches ||
+         clause->path_tail_minimum_matching_words ||
          clause->path_tail_pathname_cap_kind;
 }
 
@@ -3697,8 +3698,9 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
   if (c->path_tail_requires_pathname_matches &&
       !c->path_tail_requires_no_glob_fallback)
     return false;
-  if (c->path_tail_minimum_pathname_matches && c->path_tail_allow_empty &&
-      !c->path_tail_empty_requires_glob_erasure &&
+  if ((c->path_tail_minimum_pathname_matches ||
+       c->path_tail_minimum_matching_words) &&
+      c->path_tail_allow_empty && !c->path_tail_empty_requires_glob_erasure &&
       !c->path_tail_empty_requires_no_source_words)
     return false;
   if (c->path_tail_pathname_cap_kind >
@@ -3709,7 +3711,11 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
       (c->path_tail_pathname_cap && !c->path_tail_pathname_cap_kind) ||
       (c->path_tail_pathname_cap_kind ==
            SG_EFFECT_PATHNAME_WINDOW_CAP_MATCHES &&
-       c->path_tail_pathname_cap < c->path_tail_minimum_pathname_matches))
+       (c->path_tail_pathname_cap < c->path_tail_minimum_pathname_matches ||
+        c->path_tail_pathname_cap < c->path_tail_minimum_matching_words)) ||
+      (c->path_tail_pathname_cap_kind ==
+           SG_EFFECT_PATHNAME_WINDOW_CAP_MATCHING_WORDS &&
+       c->path_tail_pathname_cap < c->path_tail_minimum_matching_words))
     return false;
   if ((pathname_window_has_field_contract(c) ||
        c->path_tail_empty_requires_glob_erasure ||
@@ -16106,6 +16112,8 @@ static SHELL_NONNULL(1, 2) bool same_pathname_window_contract(
              b->path_tail_requires_pathname_matches &&
          a->path_tail_minimum_pathname_matches ==
              b->path_tail_minimum_pathname_matches &&
+         a->path_tail_minimum_matching_words ==
+             b->path_tail_minimum_matching_words &&
          a->path_tail_pathname_cap == b->path_tail_pathname_cap &&
          a->path_tail_pathname_cap_kind == b->path_tail_pathname_cap_kind &&
          a->path_tail_empty_requires_glob_erasure ==
@@ -16835,6 +16843,8 @@ static SHELL_NONNULL(1, 2) fact_truth_t
       clause->path_tail_requires_all_erasures_certified || allowed.length;
   unsigned minimum_matches =
       fields ? clause->path_tail_minimum_pathname_matches : 0u;
+  unsigned minimum_words =
+      fields ? clause->path_tail_minimum_matching_words : 0u;
   unsigned cap_kind = clause->path_tail_pathname_cap_kind;
   bool cap_empty =
       cap_kind == SG_EFFECT_PATHNAME_WINDOW_CAP_ERASED_WORDS_INCLUDING_EMPTY;
@@ -16847,7 +16857,7 @@ static SHELL_NONNULL(1, 2) fact_truth_t
   size_t field = 1u, end = first + fields;
   fact_truth_t result = FACT_YES;
   bool saw_erasure = false;
-  source_field_count_t matched = {0, 0}, capped = {0, 0};
+  source_field_count_t matched = {0, 0}, words = {0, 0}, capped = {0, 0};
   for (uint32_t token = 1u;
        token < node->cmd.token_count &&
        (field < end || ((!fields || all_erasures || cap_erasures || erasures) &&
@@ -16895,7 +16905,7 @@ static SHELL_NONNULL(1, 2) fact_truth_t
         if (proof < result)
           result = proof;
       }
-      if (minimum_matches || cap_words ||
+      if (minimum_matches || minimum_words || cap_words ||
           cap_kind == SG_EFFECT_PATHNAME_WINDOW_CAP_MATCHES || allowed.length) {
         source_field_count_t local =
             source_window_pathname_count(value, low - field, high - low, false);
@@ -16908,9 +16918,9 @@ static SHELL_NONNULL(1, 2) fact_truth_t
             return FACT_NO;
           result = FACT_UNKNOWN;
         }
-        if (cap_words) {
-          capped.lower += local.lower != 0u;
-          capped.upper += local.upper != 0u;
+        if (cap_words || minimum_words) {
+          words.lower += local.lower != 0u;
+          words.upper += local.upper != 0u;
         }
         matched.lower += local.lower;
         matched.upper += local.upper;
@@ -16932,9 +16942,13 @@ static SHELL_NONNULL(1, 2) fact_truth_t
   }
   if (cap_kind == SG_EFFECT_PATHNAME_WINDOW_CAP_MATCHES)
     capped = matched;
-  if (matched.upper < minimum_matches || (cap_kind && capped.lower > maximum))
+  if (cap_words)
+    capped = words;
+  if (matched.upper < minimum_matches || words.upper < minimum_words ||
+      (cap_kind && capped.lower > maximum))
     return FACT_NO;
-  if (matched.lower < minimum_matches || (cap_kind && capped.upper > maximum))
+  if (matched.lower < minimum_matches || words.lower < minimum_words ||
+      (cap_kind && capped.upper > maximum))
     return FACT_UNKNOWN;
   return fields || saw_erasure ||
                  clause->path_tail_empty_requires_no_source_words

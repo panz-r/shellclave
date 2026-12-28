@@ -2589,6 +2589,10 @@ typedef struct {
    * Positions outside the window do not count. Empty windows must be
    * separately admitted by certified erasure or no source words. */
   uint16_t path_tail_minimum_pathname_matches;
+  /* Require this many distinct source-word occurrences to each contribute
+   * a pathname match within the selected nonempty window. Multiple matches
+   * from one occurrence contribute one. Zero disables the requirement. */
+  uint16_t path_tail_minimum_matching_words;
   /* Cap one class of fields in the same declared nonempty window, or count
    * source words that erased or contributed a pathname match there. A zero
    * cap excludes only the specified class.
