@@ -4701,16 +4701,18 @@ static bool temporal_path_tail_kind(sg_effect_kind_t kind) {
 
 static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
                                            uint8_t *pipe_rows) {
+  bool setup_lifecycle = r->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT ||
+                         r->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED;
   if ((direct_open_scope_kind(r->first.kind) &&
        r->first.original_open_descriptor_plus_one &&
        r->action != SG_EFFECT_DENY_IF &&
        r->action != SG_EFFECT_RESTRICT_ON_MATCH &&
        !open_budget_action(r->action) && !prior_return_action(r->action) &&
-       !pipeline_setup_open_rule(r)) ||
+       !pipeline_setup_open_rule(r) && !setup_lifecycle) ||
       (pathname_budget_kind(r->first.kind) &&
        r->first.original_open_descriptor_plus_one &&
        !open_budget_action(r->action) && !prior_return_action(r->action) &&
-       !pipeline_setup_open_rule(r)) ||
+       !pipeline_setup_open_rule(r) && !setup_lifecycle) ||
       ((direct_open_scope_kind(r->second.kind) ||
         pathname_budget_kind(r->second.kind)) &&
        r->second.original_open_descriptor_plus_one) ||
@@ -5151,7 +5153,7 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
     return false;
   if ((direct_open_scope_kind(r->first.kind) && r->first.path_open_modes &&
        !pipeline_setup_open_rule(r) && !combined_open_budget(r) &&
-       !prior_return_action(r->action) &&
+       !prior_return_action(r->action) && !setup_lifecycle &&
        !((r->action == SG_EFFECT_DENY_IF ||
           r->action == SG_EFFECT_RESTRICT_ON_MATCH) &&
          unary_effect_rule(r))) ||

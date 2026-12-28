@@ -17043,6 +17043,21 @@ static void test_mode_scoped_open_cleanup(void) {
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60262);
   check_with_limits(gate, "cd ./job && : >>a >/project/b", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t descriptor = rule;
+  descriptor.first.kind = SG_EFFECT_OUTPUT_OPEN;
+  descriptor.first.path = "/project/job";
+  descriptor.first.path_length = sizeof("/project/job") - 1u;
+  descriptor.first.file_path_match = SG_EFFECT_PATH_IN_TREE;
+  descriptor.first.original_open_descriptor_plus_one = 8u;
+  CHECK(sg_gate_set_effect_rules(gate, &descriptor, 1) == SG_OK);
+  check_with_limits(gate, "cd ./job && { : 7>a 7>>b; clean_fixture a; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "cd ./job && { : 7>a 7>>b; clean_fixture b; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "cd ./job && : 8>a 7>&8", &limits, SG_EFFECT_NO_MATCH,
+                    0, 0);
+  check_with_limits(gate, "cd ./job && : 7>a 7>&-", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, rule.id);
   rule.cleanup_exits = SG_EFFECT_CLEANUP_EXIT_SUCCESS;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate, "cd ./job && { : >a; false; }", &limits,
@@ -25475,6 +25490,26 @@ static void test_fresh_input_open(void) {
       "cd /project/left || cd /project/right || exit 1; : >\"$UNKNOWN\"; "
       "inspect_fixture </project/artifacts/a; }",
       &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_effect_rule_t by_fd[] = {rule, rule};
+  by_fd[0].id += 10;
+  by_fd[0].first.original_open_descriptor_plus_one = 9u;
+  by_fd[0].first.path_open_modes = 1u << SHELL_DEP_PATH_OPEN_READ;
+  by_fd[1].first.original_open_descriptor_plus_one = 8u;
+  by_fd[1].first.path_open_modes = 1u << SHELL_DEP_PATH_OPEN_READ;
+  CHECK(sg_gate_set_effect_rules(gate, by_fd, 2) == SG_OK);
+  check_with_limits(
+      gate,
+      "produce_path artifacts/a && inspect_fixture 8<artifacts/a 7<artifacts/b",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  CHECK(sg_gate_set_effect_rules(gate, by_fd + 1, 1) == SG_OK);
+  check_with_limits(
+      gate,
+      "produce_path artifacts/a && inspect_fixture 7<artifacts/a 8<artifacts/b",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "produce_path artifacts/a && { : >artifacts/a; "
+                    "inspect_fixture 7<artifacts/a; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_effect_rule_t both[] = {rule, rule};
   both[0].action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS;
   both[0].id = 60120;
