@@ -11085,6 +11085,7 @@ enum { EFFECT_JOIN_BUCKETS = 128u };
 
 typedef struct {
   uint16_t head[EFFECT_JOIN_BUCKETS], next[SHELL_DEP_MAX_EDGES], unknown;
+  uint16_t all[SHELL_DEP_MAX_EDGES], count;
   sg_effect_kind_t kind;
   const sg_effect_operand_model_t *model;
 } effect_file_join_t;
@@ -11114,6 +11115,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
   *visits += count;
   memset(index->head, 0xff, sizeof(index->head));
   index->unknown = UINT16_MAX;
+  index->count = 0u;
   for (uint32_t j = count; j; --j) {
     uint16_t at = (uint16_t)(j - 1u);
     effect_fact_t fact;
@@ -11140,6 +11142,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
                                                                     : edge->to;
       key = retained_document_key(graph, doc, keys, &scratch);
     }
+    index->all[index->count++] = at;
     uint16_t *head =
         key.length == FILE_KEY_UNKNOWN
             ? &index->unknown
@@ -35299,17 +35302,24 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10, 11) sg_error_t
       }
       uint32_t j = 0, end = second_count;
       uint16_t lane = UINT16_MAX;
-      bool use_incidence = false, use_file = false;
+      bool use_incidence = false, use_file = false, all_file = false;
       uint16_t exact = UINT16_MAX, unknown = UINT16_MAX;
       if (step->rule.join == SG_EFFECT_JOIN_FILE &&
           ((!second_node && graph_file_kind(step->rule.second.kind)) ||
            step->rule.second.kind == SG_EFFECT_COMMAND_FILE_OPERAND)) {
         resolve_file_key(graph, a.document, &ka);
-        if (ka.length != FILE_KEY_UNKNOWN) {
-          error = effect_file_join_prepare(graph, &step->rule.second, &subjects,
-                                           document_keys, &file_join, &visits);
-          if (error != SG_OK)
-            return error;
+        /* A possibly matching first path still needs the peer clause.
+         * Use only projected file facts, preserving their source order. */
+        all_file = ka.length == FILE_KEY_UNKNOWN;
+        if (all_file && step->rule.action == SG_EFFECT_DENY_IF)
+          continue;
+        error = effect_file_join_prepare(graph, &step->rule.second, &subjects,
+                                         document_keys, &file_join, &visits);
+        if (error != SG_OK)
+          return error;
+        if (all_file) {
+          j = file_join.count;
+        } else {
           exact = file_join.head[effect_file_join_bucket(ka.bytes, ka.length)];
           /* Unresolved lexical identity cannot establish DENY_IF. */
           if (step->rule.action != SG_EFFECT_DENY_IF)
@@ -35329,11 +35339,14 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10, 11) sg_error_t
           use_incidence = true;
         }
       }
-      while (use_file        ? exact != UINT16_MAX || unknown != UINT16_MAX
+      while (all_file        ? j != 0u
+             : use_file      ? exact != UINT16_MAX || unknown != UINT16_MAX
              : use_incidence ? lane != UINT16_MAX
                              : j < end) {
         uint32_t candidate;
-        if (use_file) {
+        if (all_file) {
+          candidate = file_join.all[--j];
+        } else if (use_file) {
           uint16_t *cursor = exact < unknown ? &exact : &unknown;
           candidate = *cursor;
           *cursor = file_join.next[candidate];

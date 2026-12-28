@@ -30485,6 +30485,33 @@ test_declared_file_join_uses_installed_operand_shape(sg_gate_t *gate) {
   st_policy_free(emitter);
 }
 
+static void
+test_opaque_first_file_join_uses_projected_peer_order(sg_gate_t *gate) {
+  static sg_effect_rule_t rules[5000];
+  for (size_t j = 0; j < sizeof(rules) / sizeof(*rules); ++j)
+    rules[j] = (sg_effect_rule_t){.id = j + 1u,
+                                  .outcome = SG_VERDICT_DENY,
+                                  .join = SG_EFFECT_JOIN_FILE,
+                                  .first = {.kind = SG_EFFECT_FILE_OUTPUT},
+                                  .second = {.kind = SG_EFFECT_FILE_READ}};
+  CHECK(sg_gate_set_effect_rules(gate, rules, 5000) == SG_OK);
+  const char read[] = "echo x >\"$target\"; true; ";
+  const char write[] = "cat first <possible; cat second <other";
+  char source[30u * (sizeof(read) - 1u) + sizeof(write)];
+  for (unsigned j = 0; j < 30u; ++j)
+    memcpy(source + j * (sizeof(read) - 1u), read, sizeof(read));
+  check(gate, source, SG_EFFECT_NO_MATCH, 0, 0);
+  memcpy(source + 30u * (sizeof(read) - 1u), write, sizeof(write));
+  sg_effect_result_t possible =
+      check(gate, source, SG_EFFECT_UNKNOWN, SG_VERDICT_REVIEW, 1u);
+  CHECK(!memcmp(graph.nodes[possible.second_owner].cmd.tokens[1], "first", 5u));
+  for (size_t j = 0; j < sizeof(rules) / sizeof(*rules); ++j)
+    rules[j].action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 5000) == SG_OK);
+  check(gate, source, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_effect_rules(gate, NULL, 0) == SG_OK);
+}
+
 static void test_output_tie(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -63165,6 +63192,7 @@ int main(void) {
   test_effect_outside_argv_stop(gate);
   test_work_limit(gate);
   test_declared_file_join_uses_installed_operand_shape(gate);
+  test_opaque_first_file_join_uses_projected_peer_order(gate);
   test_output_tie();
   test_deciding_policy();
   CHECK(sg_gate_set_effect_rules(gate, NULL, 0) == SG_OK);
