@@ -14165,6 +14165,23 @@ static void test_launch_descriptor_hard_limit(void) {
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check_with_limits(gate, "ulimit -Sn16 && worker >fixture", &limits,
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.resource_hard_limit = false;
+  rule.first.resource_soft_equals_hard = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "ulimit -n24 && ulimit -Sn16 && worker >fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "ulimit -n24 && ulimit -Sn16 && ulimit -Hn16 >fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate, "ulimit -n24 && ulimit -Sn16 && ulimit -Hn16 && worker >fixture",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "ulimit -Sn16 && worker >fixture", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "if probe; then ulimit -n12 || exit 1; else "
+                    "ulimit -n24 || exit 1; fi; worker >fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(worker);
   st_policy_free(commands);

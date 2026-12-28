@@ -1211,7 +1211,7 @@ void shell_flow_resource_limit_index_build_relational(
 typedef struct {
   shell_flow_resource_limit_range_t *soft_launch, *hard_launch;
   shell_flow_resource_limit_range_t *soft_setup, *hard_setup;
-  uint8_t *relation_launch;
+  uint8_t *relation_launch, *relation_setup;
 } shell_flow_resource_limit_outputs_t;
 
 void shell_flow_resource_limit_index_build_outputs(

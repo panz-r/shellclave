@@ -2739,7 +2739,9 @@ typedef struct {
   /* CPU and NOFILE only: the selected child must have no room to
    * raise its soft limit without changing its hard limit. Selects the
    * modeled launch relation in addition to the requested numeric interval,
-   * not runtime usage or the ability to replace the hard cap. */
+   * not runtime usage or the ability to replace the hard cap. For
+   * FILE_SETUP_NOFILE_SOFT_LIMIT select that relation at the original
+   * pathname setup, before the command body's own changes. */
   union {
     bool resource_soft_equals_hard;
     bool cpu_soft_equals_hard; /* Retained spelling for CPU callers. */

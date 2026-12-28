@@ -104,7 +104,7 @@ struct sg_effect_plan {
   uint32_t setup_limit_resources, launch_limit_relations;
   bool setup_umask, umask_cover_violations, file_projection_reuse;
   bool exact_environment, source_origins;
-  bool scalar_origins, setup_nofile_hard;
+  bool scalar_origins, setup_nofile_hard, setup_nofile_relation;
   sg_effect_step_t steps[];
 };
 
@@ -3642,6 +3642,7 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
            valid_open_path_scope(c, false);
   }
   if (c->resource_soft_equals_hard &&
+      c->kind != SG_EFFECT_FILE_SETUP_NOFILE_SOFT_LIMIT &&
       (!soft_limit_kind(c->kind) ||
        !shell_dep_resource_ordered_counts(soft_limit_resource(c->kind))))
     return false;
@@ -7424,7 +7425,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
   plan->pipeline_proof_phases = 0;
   plan->setup_umask = plan->umask_cover_violations = false;
   plan->setup_limit_resources = 0;
-  plan->setup_nofile_hard = false;
+  plan->setup_nofile_hard = plan->setup_nofile_relation = false;
   plan->file_projection_reuse = false;
   plan->exact_environment = false;
   plan->source_origins = false;
@@ -7460,6 +7461,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     shell_flow_soft_limit_resource_t resource =
         setup_limit_resource(step->rule.first.kind);
     if (resource != SHELL_FLOW_SOFT_LIMIT_COUNT) {
+      plan->setup_nofile_relation |= step->rule.first.resource_soft_equals_hard;
       if (step->rule.first.resource_hard_limit)
         plan->setup_nofile_hard = true;
       else
@@ -16720,6 +16722,13 @@ static fact_truth_t soft_limit_interval(shell_flow_soft_limit_range_t range,
   return FACT_UNKNOWN;
 }
 
+static fact_truth_t resource_limit_with_relation(fact_truth_t interval,
+                                                 uint8_t options) {
+  if (interval == FACT_NO || options == SHELL_FLOW_RESOURCE_BELOW_HARD)
+    return FACT_NO;
+  return options == SHELL_FLOW_RESOURCE_AT_HARD ? interval : FACT_UNKNOWN;
+}
+
 static SHELL_NONNULL(1) fact_truth_t
     launch_soft_limit_test(const sg_effect_clause_t *clause,
                            const shell_flow_soft_limit_index_t *index,
@@ -16729,22 +16738,19 @@ static SHELL_NONNULL(1) fact_truth_t
   fact_truth_t interval =
       soft_limit_interval(index->launch[owner], clause->minimum_soft_limit,
                           clause->maximum_soft_limit);
-  if (!clause->resource_soft_equals_hard || interval == FACT_NO)
-    return interval;
-  uint8_t options = relation[owner];
-  return options == SHELL_FLOW_RESOURCE_BELOW_HARD ? FACT_NO
-         : options == SHELL_FLOW_RESOURCE_AT_HARD  ? interval
-                                                   : FACT_UNKNOWN;
+  return !clause->resource_soft_equals_hard
+             ? interval
+             : resource_limit_with_relation(interval, relation[owner]);
 }
 
 /* Use the original pathname-open census and its setup coverage, not the
  * command's launch-state range. Missing capture cannot pass a strict rule. */
-static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11) sg_error_t
+static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11, 12) sg_error_t
     eval_open_setup_limit(const sg_effect_step_t *step,
                           const shell_dep_graph_t *graph,
                           const shell_flow_command_index_t *phases,
                           const shell_flow_soft_limit_setup_index_t *limits,
-                          setup_open_index_t *opens,
+                          const uint8_t *relation, setup_open_index_t *opens,
                           command_subject_index_t *subjects, uint32_t *visits,
                           sg_effect_result_t *best, int *rank, bool *decided,
                           argv_property_memo_t *memo) {
@@ -16787,6 +16793,9 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11) sg_error_t
                                   clause->minimum_setup_soft_limit,
                                   clause->maximum_soft_limit)
             : FACT_UNKNOWN;
+    if (clause->resource_soft_equals_hard && relation &&
+        opens->phase_truth[j] == FACT_YES)
+      proof = resource_limit_with_relation(proof, relation[owner]);
     if (proof == FACT_YES || (proof_only && proof == FACT_UNKNOWN))
       continue;
     fact_truth_t scope = setup_attribute_scope(graph, opens, clause, j);
@@ -35271,6 +35280,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10, 11) sg_error_t
   shell_flow_umask_bits_t any_umask[2];
   shell_flow_umask_index_t umask;
   shell_flow_soft_limit_setup_index_t setup_limits[2], setup_hard_nofile;
+  uint8_t setup_nofile_relations[SHELL_DEP_MAX_NODES];
   uint32_t limit_indexed = 0, limit_seeds = 0;
   bool limit_seeds_checked = false;
   shell_flow_umask_setup_index_t setup_umask;
@@ -35929,7 +35939,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10, 11) sg_error_t
                       : soft_limit_resource(step->rule.first.kind);
       shell_flow_soft_limit_setup_index_t *setup_row = NULL,
                                           *hard_setup_row = NULL;
-      uint8_t *relation_row = NULL;
+      uint8_t *relation_row = NULL, *setup_relation_row = NULL;
       if (modeled && resource != SHELL_FLOW_SOFT_LIMIT_COUNT) {
         uint32_t bit = UINT32_C(1) << resource;
         if (!limit_seeds_checked) {
@@ -35946,6 +35956,9 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10, 11) sg_error_t
           if (plan->setup_nofile_hard &&
               resource == SHELL_FLOW_SOFT_LIMIT_NOFILE)
             hard_setup_row = &setup_hard_nofile;
+          if (plan->setup_nofile_relation &&
+              resource == SHELL_FLOW_SOFT_LIMIT_NOFILE)
+            setup_relation_row = setup_nofile_relations;
           if (plan->launch_limit_relations & bit) {
             relation_row = limit_relation_row(
                 limit_rows, bit, limit_seeds & plan->launch_limit_relations,
@@ -35978,7 +35991,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10, 11) sg_error_t
                 .hard_launch = hard ? hard->launch : NULL,
                 .soft_setup = setup_row ? setup_row->setup : NULL,
                 .hard_setup = hard_setup_row ? hard_setup_row->setup : NULL,
-                .relation_launch = relation_row};
+                .relation_launch = relation_row,
+                .relation_setup = setup_relation_row};
             shell_flow_resource_limit_index_build_outputs(
                 graph, &flow, &commands, &schedule.value, limit_seeds, resource,
                 &outputs);
@@ -35992,8 +36006,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10, 11) sg_error_t
         error = eval_open_setup_limit(
             step, graph, modeled ? &commands : NULL,
             step->rule.first.resource_hard_limit ? hard_setup_row : setup_row,
-            &setup_opens, &subjects, &visits, &best, &rank, &decided,
-            &data_form);
+            setup_relation_row, &setup_opens, &subjects, &visits, &best, &rank,
+            &decided, &data_form);
       else {
         env_flow_context_t context = {graph, modeled ? &flow : NULL,
                                       modeled ? &commands : NULL, &reached,

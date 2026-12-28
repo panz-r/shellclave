@@ -3066,10 +3066,12 @@ static SHELL_NONNULL(1, 2, 3, 4) void flow_resource_limit_project(
     shell_flow_resource_limit_range_t *hard_launch,
     shell_flow_resource_limit_range_t *soft_setup,
     shell_flow_resource_limit_range_t *hard_setup, uint8_t *relation_launch,
-    uint8_t *relations) {
+    uint8_t *relation_setup, uint8_t *relations) {
   size_t bytes = dep->node_count * sizeof(shell_flow_resource_limit_range_t);
   if (relation_launch)
     memset(relation_launch, 0, dep->node_count);
+  if (relation_setup)
+    memset(relation_setup, 0, dep->node_count);
   if (soft_launch)
     memset(soft_launch, 0, bytes);
   if (hard_launch)
@@ -3090,13 +3092,15 @@ static SHELL_NONNULL(1, 2, 3, 4) void flow_resource_limit_project(
       if (relation_launch)
         relation_launch[owner] = SHELL_FLOW_RESOURCE_RELATION_EITHER;
     }
-    if (soft_setup || hard_setup)
+    if (soft_setup || hard_setup || relation_setup)
       for (uint16_t j = 0; j < commands->setup_count; ++j) {
         uint8_t owner = graph->points[commands->setup[j]].owner;
         if (soft_setup)
           soft_setup[owner] = unknown;
         if (hard_setup)
           hard_setup[owner] = unknown;
+        if (relation_setup)
+          relation_setup[owner] = SHELL_FLOW_RESOURCE_RELATION_EITHER;
       }
     return;
   }
@@ -3140,7 +3144,7 @@ static SHELL_NONNULL(1, 2, 3, 4) void flow_resource_limit_project(
                                    ? flow_resource_relation_at(relations, id)
                                    : SHELL_FLOW_RESOURCE_RELATION_EITHER;
   }
-  if (soft_setup || hard_setup)
+  if (soft_setup || hard_setup || relation_setup)
     for (uint16_t j = 0; j < commands->setup_count; ++j) {
       uint16_t id = commands->setup[j];
       uint8_t owner = graph->points[id].owner;
@@ -3150,6 +3154,10 @@ static SHELL_NONNULL(1, 2, 3, 4) void flow_resource_limit_project(
         soft_setup[owner] = incoming[id].soft;
       if (hard_setup)
         hard_setup[owner] = incoming[id].hard;
+      if (relation_setup)
+        relation_setup[owner] = shell_dep_resource_tracks_hard(resource)
+                                    ? flow_resource_relation_at(relations, id)
+                                    : SHELL_FLOW_RESOURCE_RELATION_EITHER;
     }
 }
 
@@ -3163,7 +3171,7 @@ void shell_flow_resource_limit_index_build(
     shell_flow_resource_limit_range_t *soft_setup) {
   flow_resource_limit_project(dep, graph, commands, schedule, seeds, resource,
                               soft_launch, hard_launch, soft_setup, NULL, NULL,
-                              NULL);
+                              NULL, NULL);
 }
 
 void shell_flow_resource_limit_index_build_relational(
@@ -3177,7 +3185,7 @@ void shell_flow_resource_limit_index_build_relational(
   uint8_t relations[(SHELL_FLOW_MAX_POINTS + 3u) / 4u];
   flow_resource_limit_project(dep, graph, commands, schedule, seeds, resource,
                               soft_launch, hard_launch, soft_setup, NULL,
-                              relation_launch, relations);
+                              relation_launch, NULL, relations);
 }
 
 void shell_flow_resource_limit_index_build_outputs(
@@ -3190,7 +3198,8 @@ void shell_flow_resource_limit_index_build_outputs(
   flow_resource_limit_project(
       dep, graph, commands, schedule, seeds, resource, outputs->soft_launch,
       outputs->hard_launch, outputs->soft_setup, outputs->hard_setup,
-      outputs->relation_launch, outputs->relation_launch ? relations : NULL);
+      outputs->relation_launch, outputs->relation_setup,
+      outputs->relation_launch || outputs->relation_setup ? relations : NULL);
 }
 
 void shell_flow_soft_limit_index_build_phases(
