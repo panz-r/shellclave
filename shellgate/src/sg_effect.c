@@ -26548,6 +26548,14 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) uint16_t
                           sg_error_t *error, bool create);
 
 static SHELL_NONNULL(1, 3, 4, 5, 6) uint16_t
+    helper_binding_key_cover(const shell_dep_graph_t *graph, uint8_t owner,
+                             const sg_effect_clause_t *selector,
+                             route_keys_t *keys,
+                             command_subject_index_t *subjects,
+                             sg_error_t *error, bool create,
+                             bool allow_possible);
+
+static SHELL_NONNULL(1, 3, 4, 5, 6) uint16_t
     invalidation_binding_keys(const shell_dep_graph_t *graph, uint8_t owner,
                               const sg_effect_clause_t *selector,
                               route_keys_t *keys,
@@ -28034,6 +28042,9 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
             verify_scalar ? possible_scalar_path_keys(graph, owner, operand,
                                                       &stream->keys, &storage,
                                                       subjects, &error, true)
+            : project_helper_binding && !proof_only && operand == clause
+                ? helper_binding_key_cover(graph, owner, operand, &stream->keys,
+                                           subjects, &error, true, true)
             : verify_bindings
                 ? possible_binding_keys(graph, owner, operand, &stream->keys,
                                         subjects, &error, true)
@@ -30693,8 +30704,12 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) sg_error_t
     uint8_t key;
     bool possible_alternatives = false;
     if (binding) {
-      uint16_t possible = possible_binding_keys(graph, owner, selector, &keys,
-                                                subjects, &error, true);
+      uint16_t possible =
+          flow && helper_wrapper_file_operand_kind(selector->kind)
+              ? helper_binding_key_cover(graph, owner, selector, &keys,
+                                         subjects, &error, true, true)
+              : possible_binding_keys(graph, owner, selector, &keys, subjects,
+                                      &error, true);
       key = possible == UINT16_MAX ? ROUTE_KEY_UNRESOLVED : (uint8_t)possible;
       possible_alternatives = possible != UINT16_MAX && (possible >> 8) != 0;
     } else if (flow && !one_key) {

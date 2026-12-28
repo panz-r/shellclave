@@ -22859,6 +22859,23 @@ static void test_live_file_binding_route_budgets(void) {
                     "relay_fixture -- log_fixture a <a; "
                     "relay_fixture -- log_fixture a <a",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  const char partial_binding[] =
+      "cd /project/left || cd /project/right || exit 1; "
+      "relay_fixture -- log_fixture /project/left/a <a; "
+      "relay_fixture -- log_fixture /project/left/a </project/left/a";
+  check_with_limits(gate, partial_binding, &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate,
+      "cd /project/left || cd /project/right || exit 1; "
+      "relay_fixture -- log_fixture /project/left/a <a; "
+      "relay_fixture -- log_fixture /project/right/a </project/right/a",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t proved_repeat = rule;
+  proved_repeat.action = SG_EFFECT_DENY_IF_PATH_ATTEMPTS_PER_KEY_EXCEED;
+  proved_repeat.max_attempts = 1;
+  CHECK(sg_gate_set_effect_rules(gate, &proved_repeat, 1) == SG_OK);
+  check_with_limits(gate, partial_binding, &limits, SG_EFFECT_NO_MATCH, 0, 0);
   rule.action = SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate,
