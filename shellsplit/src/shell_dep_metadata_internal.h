@@ -231,6 +231,24 @@ shell_dep_soft_limit_exact(shell_dep_soft_limit_transfer_t limit) {
                               limit.value != SHELL_DEP_SOFT_LIMIT_UNKNOWN));
 }
 
+#define SHELL_DEP_RESOURCE_PAIR_AMOUNT_MAX UINT32_C(0x00ffffff)
+
+/* Canonical order frees the former resource IDs for larger amounts without
+ * growing the per-command transfer. There is only one operation per resource
+ * and failure already joins its possible before/after states independently. */
+static inline shell_dep_soft_limit_transfer_t
+shell_dep_soft_limit_pair(uint32_t cpu, uint32_t nofile, bool writes_hard,
+                          bool caps_soft) {
+  return (shell_dep_soft_limit_transfer_t){
+      .value = cpu | (nofile << 24),
+      .resource = SHELL_DEP_SOFT_LIMIT_PAIR,
+      .caps_soft = caps_soft,
+      .writes_hard = writes_hard,
+      .may_write_on_failure = true,
+      .cpu_queue_extreme = (uint16_t)(nofile >> 8),
+  };
+}
+
 /* Decode a compact two-resource transfer into the same representation as
  * a single setter in the shared queue mode. Other resource queries get no
  * write. Exact amounts apply on raw success; failure joins incoming state. */
@@ -239,11 +257,12 @@ shell_dep_soft_limit_for_resource(shell_dep_soft_limit_transfer_t effect,
                                   shell_flow_soft_limit_resource_t resource) {
   if (effect.resource != SHELL_DEP_SOFT_LIMIT_PAIR)
     return effect;
-  uint8_t first = (uint8_t)effect.cpu_queue_extreme;
-  uint8_t second = (uint8_t)(effect.cpu_queue_extreme >> 8);
-  uint32_t amount = resource == first    ? (uint16_t)effect.value
-                    : resource == second ? effect.value >> 16
-                                         : 0u;
+  uint32_t amount =
+      resource == SHELL_FLOW_SOFT_LIMIT_CPU
+          ? effect.value & SHELL_DEP_RESOURCE_PAIR_AMOUNT_MAX
+      : resource == SHELL_FLOW_SOFT_LIMIT_NOFILE
+          ? (effect.value >> 24) | ((uint32_t)effect.cpu_queue_extreme << 8)
+          : 0u;
   return (shell_dep_soft_limit_transfer_t){.value = amount,
                                            .resource = (uint8_t)resource,
                                            .caps_soft = effect.caps_soft,

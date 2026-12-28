@@ -145,8 +145,9 @@ typedef struct {
 enum { SHELL_DEP_SOFT_LIMIT_PAIR = SHELL_FLOW_SOFT_LIMIT_COUNT + 1u };
 
 typedef struct {
-  /* Encoded amount, a footprint for COUNT, or two packed encoded amounts
-   * (low/high 16 bits, in execution order) for SHELL_DEP_SOFT_LIMIT_PAIR. */
+  /* Encoded amount, a footprint for COUNT, or CPU (low 24 bits) and
+   * the low eight bits of NOFILE (high eight bits) for PAIR. Both values
+   * retain the usual amount-plus-one convention. */
   uint32_t value;
   uint8_t resource;
   /* Distinguish exact infinity on raw success from an opaque UNKNOWN amount
@@ -178,8 +179,8 @@ typedef struct {
    * soft or joint request,
    * or smallest hard-only request, plus one. Zero when no representable
    * extremum is retained. The final amount remains in value. */
-  /* For SHELL_DEP_SOFT_LIMIT_PAIR the low/high bytes instead identify
-   * the two resources in order; each has exactly one finite write. */
+  /* For SHELL_DEP_SOFT_LIMIT_PAIR this holds the upper sixteen bits
+   * of the NOFILE amount. CPU and NOFILE each have exactly one write. */
   uint16_t cpu_queue_extreme; /* Historical member name. */
 } shell_dep_soft_limit_transfer_t;
 

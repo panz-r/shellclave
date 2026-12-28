@@ -2848,8 +2848,8 @@ shell_flow_soft_limit_seed_mask(const shell_dep_graph_t *dep,
     shell_dep_soft_limit_transfer_t effect =
         dep->nodes[owner].cmd.status_soft_limit;
     if (effect.resource == SHELL_DEP_SOFT_LIMIT_PAIR)
-      seeds |= (UINT32_C(1) << (uint8_t)effect.cpu_queue_extreme) |
-               (UINT32_C(1) << (effect.cpu_queue_extreme >> 8));
+      seeds |= (UINT32_C(1) << SHELL_FLOW_SOFT_LIMIT_CPU) |
+               (UINT32_C(1) << SHELL_FLOW_SOFT_LIMIT_NOFILE);
     else if (shell_dep_soft_limit_exact(effect) || effect.caps_soft)
       seeds |= UINT32_C(1) << effect.resource;
   }

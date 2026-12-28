@@ -13318,8 +13318,7 @@ static void test_distinct_soft_limits_in_one_bash_queue(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "ulimit -St 6 && { ulimit -St 8 -n 16 || worker; }",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, limits[0].id);
-  check(gate, "ulimit -St 7 -n 99999 && worker", SG_EFFECT_UNKNOWN,
-        SG_VERDICT_DENY, limits[0].id);
+  check(gate, "ulimit -St 7 -n 99999 && worker", SG_EFFECT_NO_MATCH, 0, 0);
   /* Bash's final mode applies to both resources, not just to the last
    * argument. Hard-only success supplies ceilings; a joint request also
    * assigns the soft endpoints. */
@@ -13339,6 +13338,17 @@ static void test_distinct_soft_limits_in_one_bash_queue(void) {
   check(gate, "ulimit -t 7 -n 16 && worker", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "ulimit -Sn 24 && { ulimit -Ht 7 -n 16 || worker; }",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, limits[1].id);
+  limits[0].first.maximum_soft_limit = 65536u;
+  limits[1].first.maximum_soft_limit = 1048576u;
+  CHECK(sg_gate_set_effect_rules(gate, limits, 2) == SG_OK);
+  check(gate, "ulimit -Sn1048576 -t65536 && worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -St65537 -n1048576 && worker", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, limits[0].id);
+  check(gate, "ulimit -St65536 -n1048577 && worker", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, limits[1].id);
+  CHECK(sg_gate_set_effect_rules(gate, limits, 1) == SG_OK);
+  check(gate, "ulimit -St7 -n16777215 && worker", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, limits[0].id);
   sg_gate_free(gate);
   st_policy_free(worker);
   st_policy_free(commands);

@@ -8152,7 +8152,7 @@ TEST(validation_checks_both_packed_soft_limit_writes) {
   ASSERT(shell_dep_graph_validate(&graph).valid);
   shell_dep_soft_limit_transfer_t *pair = &graph.nodes[0].cmd.status_soft_limit;
   ASSERT(pair->resource == SHELL_DEP_SOFT_LIMIT_PAIR);
-  ASSERT(pair->value == (UINT32_C(17) << 16 | 8u));
+  ASSERT(pair->value == ((UINT32_C(17) << 24) | 8u));
   shell_dep_soft_limit_transfer_t saved = *pair;
   pair->value ^= UINT32_C(1) << 16;
   ASSERT(!shell_dep_graph_validate(&graph).valid);
@@ -8160,6 +8160,12 @@ TEST(validation_checks_both_packed_soft_limit_writes) {
   pair->cpu_queue_extreme ^= UINT16_C(1) << 8;
   ASSERT(!shell_dep_graph_validate(&graph).valid);
   *pair = saved;
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("ulimit -Sn1048576 -t65536 && worker", &graph) == SHELL_DEP_OK);
+  pair = &graph.nodes[0].cmd.status_soft_limit;
+  ASSERT(pair->resource == SHELL_DEP_SOFT_LIMIT_PAIR);
+  ASSERT(pair->value == ((UINT32_C(1) << 24) | UINT32_C(65537)));
+  ASSERT(pair->cpu_queue_extreme == 4096u);
   ASSERT(shell_dep_graph_validate(&graph).valid);
   pass_count++;
 }
