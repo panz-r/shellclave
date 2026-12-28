@@ -3903,6 +3903,12 @@ typedef struct {
    * value to fall through to the next name/default. An opaque profile,
    * explicit reset, or present empty setting is never an omission. */
   bool environment_fallback_profile_skip_absent;
+  /* Alternative to one uniform profile option: type each precedence
+   * name separately, in declaration order. Zero compares the effective
+   * environment value directly; a nonzero entry selects that authored
+   * opaque option's profile table. Trailing unused entries are zero.
+   * The declaration's default stays an effective setting, not a profile. */
+  uint8_t environment_fallback_profile_by_name[4];
 
   /* On pipe-key compatibility, compare directory requests after lexical
    * normalization rather than opaque bytes or a relation table. Relative

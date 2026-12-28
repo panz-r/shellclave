@@ -44996,6 +44996,40 @@ static void test_environment_selected_configuration_profile(void) {
   CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
   check(gate, "CONFIG=team/profile.cfg transport peer", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, rules[1].id);
+  sg_effect_rule_t typed = rule;
+  typed.environment_fallback_profile_option = 0u;
+  typed.environment_fallback_profile_by_name[0] = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &typed, 1) == SG_OK);
+  check(gate, "CONFIG=team/profile.cfg BACKUP=old transport peer",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "unset CONFIG && BACKUP=strict transport peer",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "unset CONFIG && BACKUP=team/profile.cfg transport peer",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, typed.id);
+  check(gate, "CONFIG=unknown BACKUP=strict transport peer", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, typed.id);
+  check_with_limits(gate, "unset CONFIG BACKUP && transport peer", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t typed_pair[] = {typed, typed};
+  typed_pair[1].id++;
+  typed_pair[1].environment_fallback_profile_by_name[0] = 2u;
+  CHECK(sg_gate_set_effect_rules(gate, typed_pair, 2) == SG_OK);
+  check(gate, "CONFIG=team/profile.cfg transport peer", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, typed_pair[1].id);
+  typed_pair[1] = typed;
+  typed_pair[1].id++;
+  typed_pair[1].environment_fallback_profile_by_name[1] = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, typed_pair, 2) == SG_OK);
+  check_with_limits(gate, "unset CONFIG && BACKUP=strict transport peer",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+                    typed_pair[1].id);
+  typed.environment_fallback_profile_by_name[2] = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &typed, 1) == SG_ERR_INVALID);
+  typed.environment_fallback_profile_by_name[2] = 0u;
+  typed.environment_fallback_profile_option = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &typed, 1) == SG_ERR_INVALID);
+
   model.setting_named_profile_values = (sg_effect_operand_bytes_t)OPERAND_TEXT(
       "8:--config,15:/project/team/a,6:strict,"
       "8:--config,17:/project/legacy/a,3:old,"

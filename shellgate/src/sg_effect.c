@@ -2299,18 +2299,62 @@ static SHELL_NONNULL(1, 2) bool valid_setting_named_profiles(
   return count != 0;
 }
 
-/* An environment name may select the same authored profile vocabulary as
- * one value-taking argv option. Check that the selected slot exists and is
- * backed by at least one named row (including through a declared alias). */
-static SHELL_NONNULL(1) bool valid_environment_fallback_profile(
+_Static_assert(ENV_PREFIX_WIDTH == sizeof((sg_effect_rule_t *)0)
+                                       ->environment_fallback_profile_by_name,
+               "one profile slot per declared precedence name");
+
+static SHELL_NONNULL(1) bool environment_profile_has_row_slots(
     const sg_effect_rule_t *rule) {
-  unsigned slot = rule->environment_fallback_profile_option;
+  for (unsigned j = 0; j < ENV_PREFIX_WIDTH; ++j)
+    if (rule->environment_fallback_profile_by_name[j])
+      return true;
+  return false;
+}
+
+/* Every selected option must exist and have at least one named row
+ * (including through an explicitly declared alias). Validate the
+ * vocabulary once regardless of how many names use it. */
+static SHELL_NONNULL(1) bool valid_environment_fallback_profile(
+    const sg_effect_rule_t *rule, bool row_options) {
   const sg_effect_operand_model_t *model = rule->first.operand_model;
   if (!layered_setting_rule(rule) ||
       (!declared_setting_kind(rule->first.kind) &&
        !helper_last_setting_kind(rule->first.kind)) ||
       !model || !model->setting_named_profile_values.length)
     return false;
+  unsigned wanted = 0u;
+  if (row_options) {
+    if (rule->environment_fallback_profile_option)
+      return false;
+    const sg_effect_clause_t *env = &rule->second;
+    if (!env->environment_precedence || !env->environment_precedence_length)
+      return false;
+    size_t length = env->environment_precedence_length;
+    if (setting_env_default_kind(env->kind)) {
+      const char *separator = memchr(env->environment_precedence, '=', length);
+      if (!separator)
+        return false;
+      length = (size_t)(separator - env->environment_precedence);
+    }
+    sg_effect_operand_bytes_t names[ENV_PREFIX_WIDTH];
+    size_t count =
+        split_env_profile(env->environment_precedence, length, names);
+    if (!count)
+      return false;
+    for (unsigned j = 0; j < ENV_PREFIX_WIDTH; ++j) {
+      unsigned slot = rule->environment_fallback_profile_by_name[j];
+      if (!slot)
+        continue;
+      if (j >= count || slot > EFFECT_SETTING_SET_LIMIT)
+        return false;
+      wanted |= 1u << slot;
+    }
+  } else {
+    unsigned slot = rule->environment_fallback_profile_option;
+    if (!slot || slot > EFFECT_SETTING_SET_LIMIT)
+      return false;
+    wanted = 1u << slot;
+  }
   shell_netstring_iter_t iter;
   shell_netstring_iter_init(&iter, model->setting_opaque_value_options.data,
                             model->setting_opaque_value_options.length);
@@ -2318,25 +2362,28 @@ static SHELL_NONNULL(1) bool valid_environment_fallback_profile(
   unsigned count = 0;
   while (shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK)
     ++count;
-  if (slot > count)
+  if (count > EFFECT_SETTING_SET_LIMIT || wanted >> (count + 1u))
     return false;
   uint32_t aliases;
   if (!compile_profile_aliases(model, &aliases))
     return false;
-  unsigned target = setting_alias_target(aliases, slot);
-  if (target)
-    slot = target;
+  unsigned canonical = 0u;
+  for (unsigned slot = 1; slot <= count; ++slot)
+    if (wanted & (1u << slot)) {
+      unsigned target = setting_alias_target(aliases, slot);
+      canonical |= 1u << (target ? target : slot);
+    }
   shell_netstring_iter_init(&iter, model->setting_named_profile_values.data,
                             model->setting_named_profile_values.length);
-  while (iter.offset < iter.length) {
+  while (iter.offset < iter.length && canonical) {
     setting_profile_value_t row;
     if (!read_setting_profile(&iter, &row))
       return false;
-    uint8_t row_slot = setting_profile_slot(model, &row);
-    if (row_slot == slot || row_slot == slot + SETTING_PROFILE_EMPTY)
-      return true;
+    uint8_t slot = setting_profile_slot(model, &row);
+    if (slot && slot < SETTING_PROFILE_FLAG)
+      canonical &= ~(1u << (slot % SETTING_PROFILE_EMPTY));
   }
-  return false;
+  return !canonical;
 }
 
 static SHELL_NONNULL(1) bool valid_setting_opaque_value_options(
@@ -4564,9 +4611,11 @@ static bool temporal_path_tail_kind(sg_effect_kind_t kind) {
 
 static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
                                            uint8_t *pipe_rows) {
-  if ((r->environment_fallback_profile_option && !layered_setting_rule(r)) ||
-      (r->environment_fallback_profile_skip_absent &&
-       !r->environment_fallback_profile_option))
+  bool profile_row_options = environment_profile_has_row_slots(r);
+  bool named_fallback =
+      r->environment_fallback_profile_option || profile_row_options;
+  if ((named_fallback && !layered_setting_rule(r)) ||
+      (r->environment_fallback_profile_skip_absent && !named_fallback))
     return false;
   if ((r->pathname_budget_checkpoint_phases &&
        (!r->pathname_budget_checkpoint ||
@@ -5759,8 +5808,8 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       setting_environment_origin(r->first.setting_value_origin);
   if (environment_origin && !layered_setting_rule(r))
     return false;
-  if (r->environment_fallback_profile_option &&
-      !valid_environment_fallback_profile(r))
+  if (named_fallback &&
+      !valid_environment_fallback_profile(r, profile_row_options))
     return false;
   if (layered_setting_rule(r))
     return (!r->first.setting_value_origin ||
@@ -10692,7 +10741,7 @@ typedef struct {
    * Zero is untested; otherwise stores fact_truth_t plus one. */
   setting_test_t expected_profile;
   const sg_effect_clause_t *profile_clause;
-  uint8_t profile_option;
+  uint32_t profile_options;
   bool profile_keeps_empty, profile_test_ready, profile_requires_local,
       profile_skip_absent;
   uint8_t profile_fallback_grade; /* fact_truth_t */
@@ -16337,7 +16386,7 @@ typedef fact_truth_t (*effective_env_value_test_t)(
 enum { ENV_VALUE_MAY_FALL_THROUGH = 1u << 3 };
 typedef struct {
   effective_env_value_test_t test;
-  unsigned (*classify)(sg_effect_operand_bytes_t, const void *);
+  unsigned (*classify)(sg_effect_operand_bytes_t, const void *, unsigned);
 } effective_env_value_reducer_t;
 
 /* Reduce each potentially winning value before the next row reuses its
@@ -16373,10 +16422,11 @@ static inline SHELL_NONNULL(1, 2, 4, 5, 7) fact_truth_t
         continue;
       }
       sg_effect_operand_bytes_t bytes = {value.data, value.length};
-      unsigned possible = command_local_only && !local ? 1u << FACT_NO
-                          : reducer.classify
-                              ? reducer.classify(bytes, test_context)
-                              : 1u << reducer.test(bytes, test_context);
+      unsigned possible =
+          command_local_only && !local ? 1u << FACT_NO
+          : reducer.classify
+              ? reducer.classify(bytes, test_context, (unsigned)row)
+              : 1u << reducer.test(bytes, test_context);
       if (possible & (1u << FACT_UNKNOWN))
         return FACT_UNKNOWN;
       fallback |= (possible & ENV_VALUE_MAY_FALL_THROUGH) != 0;
@@ -16428,18 +16478,22 @@ typedef struct {
   const sg_installed_operand_model_t *model;
   const setting_test_t *expected;
   setting_origin_view_t origin;
-  uint8_t slot;
+  uint32_t options;
   bool skip_absent;
 } environment_profile_request_t;
 
 /* The environment reducer chooses the name first. Selecting an unlisted
  * profile is unknown, not evidence that a lower-priority source wins. */
 static SHELL_NONNULL(2) unsigned test_environment_profile_request(
-    sg_effect_operand_bytes_t request, const void *context) {
+    sg_effect_operand_bytes_t request, const void *context,
+    unsigned row_index) {
   const environment_profile_request_t *test = context;
   const sg_installed_operand_model_t *model = test->model;
+  uint8_t option = (uint8_t)(test->options >> (8u * row_index));
+  if (!option)
+    return 1u << compare_setting_value(request, *test->expected);
   uint8_t slot = canonical_profile_slot(
-      model, test->slot + (!request.length ? SETTING_PROFILE_EMPTY : 0u));
+      model, option + (!request.length ? SETTING_PROFILE_EMPTY : 0u));
   setting_origin_view_t origin = test->origin;
   bool alternate = model->spec.setting_named_profile_lexical_path &&
                    request.length && request.data[0] != '/' &&
@@ -16483,7 +16537,7 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
       .origin = {.node = node,
                  .graph = ctx->graph,
                  .profile_in_helper = helper_last_setting_kind(clause->kind)},
-      .slot = index->profile_option,
+      .options = index->profile_options,
       .skip_absent = index->profile_skip_absent};
   char directory[SG_EFFECT_MAX_PATH + 1u];
   if (helper_pathname_setting(clause) && clause->helper_directory_argument) {
@@ -16531,12 +16585,18 @@ static SHELL_NONNULL(1, 2, 3, 4, 6) sg_error_t prepare_effective_profile(
       index_env_profile(graph, names, step->env_profile_count, index, visits);
   if (error != SG_OK)
     return error;
-  uint8_t option = step->rule.environment_fallback_profile_option;
-  const sg_effect_clause_t *clause = option ? &step->rule.first : NULL;
+  uint32_t options = 0u;
+  for (unsigned j = 0; j < step->env_profile_count; ++j) {
+    uint8_t option = step->rule.environment_fallback_profile_option;
+    if (!option)
+      option = step->rule.environment_fallback_profile_by_name[j];
+    options |= (uint32_t)option << (8u * j);
+  }
+  const sg_effect_clause_t *clause = options ? &step->rule.first : NULL;
   const sg_effect_clause_t *prior =
       index->profile_test_ready ? index->profile_clause : NULL;
   bool skip_absent = step->rule.environment_fallback_profile_skip_absent;
-  if (!index->profile_test_ready || index->profile_option != option ||
+  if (!index->profile_test_ready || index->profile_options != options ||
       index->profile_skip_absent != skip_absent ||
       (clause && prior != clause &&
        (!prior || prior->kind != clause->kind ||
@@ -16547,7 +16607,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 6) sg_error_t prepare_effective_profile(
       index->profile_requires_local != requires_local ||
       !same_setting_test(index->expected_profile, expected)) {
     index->profile_test_ready = true;
-    index->profile_option = option;
+    index->profile_options = options;
     index->profile_clause = clause;
     index->profile_keeps_empty = keep_empty;
     index->profile_skip_absent = skip_absent;
