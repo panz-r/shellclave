@@ -17375,6 +17375,15 @@ static SHELL_NONNULL(2) sg_effect_operand_bytes_t
   return (sg_effect_operand_bytes_t){list.data + start, end - start};
 }
 
+/* Each unresolved component can credit at most one authored root. */
+static bool unresolved_entries_can_cover(unsigned roots, size_t entries) {
+  while (roots && entries) {
+    roots &= roots - 1u;
+    --entries;
+  }
+  return !roots;
+}
+
 /* Root declarations are already framed and bounded by installation. A
  * path-list entry is checked against the union, with segment boundaries. */
 static SHELL_NONNULL(2) fact_truth_t
@@ -17401,7 +17410,8 @@ static SHELL_NONNULL(2) fact_truth_t
   unsigned wanted_position = clause->path_list_executable_directory_position;
   fact_truth_t placed = FACT_UNKNOWN;
   size_t unknown_entries = 0;
-  uint8_t represented = 0;
+  uint8_t required = clause->path_list_required_roots;
+  bool ordered = clause->path_list_preserves_root_order;
   bool seen_request_dir = !request_dir.length;
   fact_truth_t verdict = request;
   for (size_t next = 0; next <= value.length;) {
@@ -17437,9 +17447,18 @@ static SHELL_NONNULL(2) fact_truth_t
                                              clause->maximum_path_tail_depth)) {
         matching |= bit;
         if (!clause->path_tail_common_root) {
-          if (clause->path_list_preserves_root_order && j < prior_root)
-            return FACT_NO;
-          prior_root = j;
+          if (ordered) {
+            /* Lower root classes cannot be credited after this known
+             * component. Only the unknowns in the preceding gap could
+             * have supplied the still-missing classes below it. */
+            unsigned lower = (1u << j) - 1u;
+            if (j < prior_root || !unresolved_entries_can_cover(
+                                      required & lower, unknown_entries))
+              return FACT_NO;
+            required &= (uint8_t)~lower;
+            unknown_entries = 0;
+            prior_root = j;
+          }
           break;
         }
       }
@@ -17447,7 +17466,7 @@ static SHELL_NONNULL(2) fact_truth_t
     if (!matching)
       return FACT_NO;
     common = matching;
-    represented |= matching;
+    required &= (uint8_t)~matching;
     if (!seen_request_dir &&
         (!wanted_position || position == wanted_position)) {
       placed = launch_path_in_environment_scope(
@@ -17465,15 +17484,8 @@ static SHELL_NONNULL(2) fact_truth_t
   } else if (!seen_request_dir && !unknown_entries) {
     return FACT_NO;
   }
-  /* Each unresolved entry could supply at most one missing root class.
-   * If there cannot be enough entries, the requirement is already false. */
-  for (unsigned missing = clause->path_list_required_roots & ~represented;
-       missing; missing &= missing - 1u) {
-    if (!unknown_entries)
-      return FACT_NO;
-    --unknown_entries;
-  }
-  return verdict;
+  return unresolved_entries_can_cover(required, unknown_entries) ? verdict
+                                                                 : FACT_NO;
 }
 
 static fact_truth_t launch_path_in_environment_scope(

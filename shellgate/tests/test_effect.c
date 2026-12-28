@@ -54727,6 +54727,16 @@ static void test_fixed_toolchain_path_list_with_cwd_alternatives(void) {
                     "else cd ./vendor || exit 1; fi; "
                     "TOOL_PATH=bin:/project/vendor worker",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, coverage.id);
+  check_with_limits(gate,
+                    "cd \"$unknown\"; TOOL_PATH=/project/vendor:bin worker",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, coverage.id);
+  check_with_limits(gate, "cd \"$unknown\"; TOOL_PATH=bin:/project/tool worker",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, coverage.id);
+  check_with_limits(gate, "cd \"$unknown\"; TOOL_PATH=/project/tool:bin worker",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, coverage.id);
+  check_with_limits(
+      gate, "cd \"$unknown\"; TOOL_PATH=/project/tool:bin:/project/tool worker",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, coverage.id);
   coverage.first.path_list_required_roots = 4u;
   CHECK(sg_gate_set_effect_rules(gate, &coverage, 1) == SG_ERR_INVALID);
   add_command_pattern(owner, "command -p worker");
