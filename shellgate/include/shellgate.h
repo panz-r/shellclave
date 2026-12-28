@@ -3872,13 +3872,13 @@ typedef struct {
   /* A unary total workspace pathname budget with workspace_root_position:
    * check the bound independently for each represented lexical workspace
    * on a route, rather than sharing a global count. Use a cap in the
-   * bounded per-key range. A complete cover of up to two possible roots
-   * retains a separate upper count for each. Aggregating proved charges
-   * from different invocations requires one identified root. One invocation
-   * alone can prove excess if it exceeds the bound for every represented
-   * selected root. These roots do not identify runtime filesystem objects.
-   * By default a checkpoint resets all workspace counts. Incompatible with
-   * per-invocation path dedup. */
+   * bounded per-key range. Finite covered workspace alternatives retain
+   * separate upper counts within the shared sparse evidence bound. Aggregating
+   * proved charges from different invocations requires one identified root. One
+   * invocation alone can prove excess if it exceeds the bound for every
+   * represented selected root. These roots do not identify runtime filesystem
+   * objects. By default a checkpoint resets all workspace counts. Incompatible
+   * with per-invocation path dedup. */
   bool pathname_budget_per_workspace;
   /* Instead, a checkpoint resets only its own selected lexical root,
    * projected from the same declared root list/position at its launch.

@@ -26663,6 +26663,7 @@ static SHELL_NONNULL(1, 2, 3, 4) uint16_t
 enum {
   OPEN_STREAM_INVOKE = 1u << 15,
   OPEN_AGGREGATE_FIELD_LIMIT = 8u * SHELL_DEP_MAX_NODES,
+  OPEN_WORKSPACE_FAMILY_LIMIT = 2u * SHELL_DEP_MAX_NODES,
 };
 _Static_assert(SHELL_DEP_MAX_EDGES < OPEN_STREAM_INVOKE &&
                    SHELL_DEP_MAX_NODES < OPEN_STREAM_INVOKE - 1u,
@@ -26672,19 +26673,29 @@ _Static_assert(OPEN_AGGREGATE_FIELD_LIMIT +
                    UINT16_MAX,
                "aggregate observation offsets leave the no-witness sentinel");
 
+_Static_assert(OPEN_WORKSPACE_FAMILY_LIMIT <= UINT8_MAX + 1u &&
+                   2u * WORKSPACE_WINNER_CAP <= UINT8_MAX,
+               "a workspace owner range packs count and start in two bytes");
+
 typedef struct {
   uint16_t offsets[SHELL_FLOW_MAX_POINTS + 1u];
-  uint16_t edges[SHELL_DEP_MAX_NODES];
+  union {
+    uint16_t edges[SHELL_DEP_MAX_NODES];
+    /* Per-workspace aggregates have no setup observations; borrow their
+     * edge slots for sparse owner ranges (count:high, start:low). */
+    uint16_t workspace_families_of_owner[SHELL_DEP_MAX_NODES];
+  };
   union {
     uint8_t labels[SHELL_DEP_MAX_NODES];
-    /* A unary per-workspace aggregate has no setup observations. */
-    uint16_t workspace_family[SHELL_DEP_MAX_NODES][2];
+    /* Pool the former two fixed lanes per owner without growing storage.
+     * Each record keeps its own saturated weight, not a copied maximum. */
+    uint16_t workspace_family[OPEN_WORKSPACE_FAMILY_LIMIT];
     /* Aggregate streams store only real opens in edges. This sorted map
      * resolves their virtual positions; other positions name a phase. */
     uint16_t setup_offsets[SHELL_DEP_MAX_NODES];
   };
   uint16_t count, unproved, only_setup, setup_count;
-  uint16_t workspace_intrinsic_count;
+  uint16_t workspace_intrinsic_count, workspace_families_used;
   uint8_t workspace_intrinsic_owner;
   bool any_attempt_key;
   route_keys_t keys;
@@ -26835,7 +26846,8 @@ static SHELL_NONNULL(1, 2) fact_truth_t
 
 typedef struct {
   uint16_t count, examined;
-  uint16_t family[2]; /* low byte is key; high byte is count capped at 9. */
+  uint16_t family[2u * WORKSPACE_WINNER_CAP]; /* key:low, weight:high */
+  uint8_t families;
   bool complete, unbounded_families;
 } distinct_lane_tally_t;
 
@@ -26847,15 +26859,19 @@ static SHELL_NONNULL(1) void remember_workspace_attempts(
   }
   unsigned cap = SHELL_FLOW_MAX_ATTEMPT_LIMIT + 1u;
   unsigned amount = count > cap ? cap : count;
-  for (unsigned j = 0; j < 2; ++j) {
+  for (unsigned j = 0; j < tally->families; ++j) {
     uint16_t existing = tally->family[j];
-    if (existing && (uint8_t)existing != family)
+    if ((uint8_t)existing != family)
       continue;
     if ((existing >> 8) < amount)
       tally->family[j] = (uint16_t)((amount << 8) | family);
     return;
   }
-  tally->unbounded_families = true;
+  if (tally->families == sizeof tally->family / sizeof *tally->family) {
+    tally->unbounded_families = true;
+    return;
+  }
+  tally->family[tally->families++] = (uint16_t)((amount << 8) | family);
 }
 
 static SHELL_NONNULL(1, 2) uint8_t
@@ -27153,9 +27169,11 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
                     mode == OPEN_STREAM_PROVED_TOTAL_PER_WORKSPACE;
   bool aggregate = per_workspace || mode == OPEN_STREAM_TOTAL ||
                    mode == OPEN_STREAM_PROVED_TOTAL;
-  if (per_workspace)
-    memset(stream->workspace_family, 0,
-           graph->node_count * sizeof stream->workspace_family[0]);
+  if (per_workspace) {
+    memset(stream->workspace_families_of_owner, 0,
+           graph->node_count * sizeof stream->workspace_families_of_owner[0]);
+    stream->workspace_families_used = 0;
+  }
   stream->workspace_intrinsic_count = 0u;
   stream->count = 0;
   stream->unproved = UINT16_MAX;
@@ -27602,8 +27620,10 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
             stream->workspace_intrinsic_count = tally.count;
             stream->workspace_intrinsic_owner = owner;
           }
-          if (tally.unbounded_families || !tally.family[0] ||
-              (proof_only && tally.family[1])) {
+          if (tally.unbounded_families || !tally.families ||
+              (proof_only && tally.families > 1u) ||
+              tally.families > OPEN_WORKSPACE_FAMILY_LIMIT -
+                                   stream->workspace_families_used) {
             if (proof_only)
               continue;
             stream->unproved = OPEN_STREAM_INVOKE | owner;
@@ -27616,8 +27636,12 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
             tally.family[0] =
                 (uint16_t)((amount << 8) | (uint8_t)tally.family[0]);
           }
-          stream->workspace_family[owner][0] = tally.family[0];
-          stream->workspace_family[owner][1] = tally.family[1];
+          uint16_t first = stream->workspace_families_used;
+          stream->workspace_families_of_owner[owner] =
+              (uint16_t)(first | ((uint16_t)tally.families << 8));
+          memcpy(stream->workspace_family + first, tally.family,
+                 tally.families * sizeof tally.family[0]);
+          stream->workspace_families_used += tally.families;
         }
         if (!proof_only && !tally.complete) {
           stream->unproved = OPEN_STREAM_INVOKE | owner;
@@ -27988,7 +28012,7 @@ static SHELL_NONNULL(1, 2, 3, 4) uint16_t cached_open_attempt_edge(
   return edge;
 }
 
-/* Each point borrows at most two charged roots from the aggregate stream.
+/* Points borrow the sparse evidence ranges of their respective owners.
  * Selective acyclic histories stay packed; in a cyclic graph only labels
  * with their own cuts need a retained schedule. */
 static SHELL_NONNULL(1, 2, 3, 4, 8, 9) sg_error_t
@@ -28010,10 +28034,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 8, 9) sg_error_t
     if (stream->offsets[at + 1u] == stream->offsets[at])
       continue;
     uint8_t owner = flow->points[at].owner;
-    for (unsigned j = 0; j < 2; ++j) {
-      uint16_t entry = stream->workspace_family[owner][j];
-      if (!entry)
-        break;
+    uint16_t span = stream->workspace_families_of_owner[owner];
+    unsigned first = (uint8_t)span, end = first + (span >> 8);
+    if (end - first > sizeof labels - used)
+      return SG_ERR_TRUNC;
+    for (unsigned j = first; j < end; ++j) {
+      uint16_t entry = stream->workspace_family[j];
       owners[used] = owner;
       labels[used] = (uint8_t)entry;
       weights[used++] = (uint8_t)(entry >> 8);
@@ -28308,7 +28334,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8, 9, 11) sg_error_t
       step->rule.pathname_budget_checkpoint_workspace_argument;
   bool literal_root =
       step->rule.pathname_budget_checkpoint_workspace_require_source_literal;
-  if (checkpoint->selective != selective || checkpoint->policy != policy ||
+  if (checkpoint->policy != policy || checkpoint->selective != selective ||
       checkpoint->phases != phases || checkpoint->proof_only != proof_only ||
       checkpoint->root_argument != root_argument ||
       checkpoint->literal_root != literal_root) {

@@ -26790,6 +26790,21 @@ static void test_path_attempts_are_bounded_by_lexical_workspace(void) {
       "publish_fixture blue/outer blue/nested/a; "
       "ROOTS=/shared:/project/blue publish_fixture blue/nested/b",
       &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  const char three_workspaces[] =
+      "if probe_fixture; then export ROOTS=/shared:/project || exit 1; "
+      "elif probe_fixture; then export ROOTS=/shared:/project/blue || exit 1; "
+      "else export ROOTS=/shared:/project/blue/nested || exit 1; fi; "
+      "publish_fixture blue/outer blue/nested/a; "
+      "ROOTS=/shared:/project/blue/nested publish_fixture blue/nested/b";
+  check_with_limits(gate, three_workspaces, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "if probe_fixture; then export ROOTS=/shared:/project || exit 1; "
+      "elif probe_fixture; then export ROOTS=/shared:/project/blue || exit 1; "
+      "else export ROOTS=/shared:/project/blue/nested || exit 1; fi; "
+      "publish_fixture blue/outer blue/nested/a; "
+      "ROOTS=/shared:/project publish_fixture blue/nested/b",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   rule.max_attempts = 1u;
   rule.budget_exits = SG_EFFECT_CLEANUP_EXIT_SUCCESS;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
