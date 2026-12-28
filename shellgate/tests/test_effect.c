@@ -26689,6 +26689,7 @@ static void test_path_attempts_are_bounded_by_lexical_workspace(void) {
   add_command_pattern(flow, "exit 1");
   add_command_pattern(flow, "true");
   add_command_pattern(flow, "false");
+  add_command_pattern(flow, "checkpoint_fixture *");
   CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
   CHECK(sg_gate_add_policy_borrowed(gate, flow, SG_VERDICT_ALLOW) == SG_OK);
   const sg_effect_operand_model_t model = {
@@ -26799,7 +26800,6 @@ static void test_path_attempts_are_bounded_by_lexical_workspace(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   rule.max_attempts = 1u;
   st_policy_t *checkpoint = command_policy("checkpoint_fixture named");
-  add_command_pattern(flow, "checkpoint_fixture *");
   rule.pathname_budget_checkpoint = checkpoint;
   rule.action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
@@ -26841,6 +26841,43 @@ static void test_path_attempts_are_bounded_by_lexical_workspace(void) {
         rule.id);
   check(gate, success, SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, failure, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.pathname_budget_checkpoint_per_workspace = true;
+  rule.action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char same_checkpoint[] =
+      "ROOTS=/shared:blue publish_fixture blue/a; "
+      "if ROOTS=/shared:/project/blue checkpoint_fixture named; then "
+      "ROOTS=/shared:blue publish_fixture blue/b; true; else false; fi";
+  const char disjoint_checkpoint[] =
+      "ROOTS=/shared:blue publish_fixture blue/a; "
+      "if ROOTS=/shared:green checkpoint_fixture named; then "
+      "ROOTS=/shared:blue publish_fixture blue/b; true; else false; fi";
+  const char one_reset[] =
+      "ROOTS=/shared:blue publish_fixture blue/a; "
+      "ROOTS=/shared:green publish_fixture green/a; "
+      "if ROOTS=/shared:blue checkpoint_fixture named; then "
+      "ROOTS=/shared:blue publish_fixture blue/b; "
+      "ROOTS=/shared:green publish_fixture green/b; true; else false; fi";
+  const char ambiguous_root[] =
+      "ROOTS=/shared:blue publish_fixture blue/a; "
+      "if ROOTS=\"$unknown\" checkpoint_fixture named; then "
+      "ROOTS=/shared:blue publish_fixture blue/b; true; else false; fi";
+  check(gate, same_checkpoint, SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, disjoint_checkpoint, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "ROOTS=/shared:blue publish_fixture blue/a; "
+        "if ROOTS=/shared checkpoint_fixture named; then "
+        "ROOTS=/shared:blue publish_fixture blue/b; true; else false; fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, one_reset, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, ambiguous_root, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, ambiguous_root, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, one_reset, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, same_checkpoint, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.pathname_budget_per_workspace = false;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(checkpoint);
   st_policy_free(flow);

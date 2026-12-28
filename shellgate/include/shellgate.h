@@ -3859,9 +3859,15 @@ typedef struct {
    * from different invocations requires one identified root. One invocation
    * alone can prove excess if it exceeds the bound for every represented
    * selected root. These roots do not identify runtime filesystem objects.
-   * A checkpoint resets all workspace counts. Incompatible with
+   * By default a checkpoint resets all workspace counts. Incompatible with
    * per-invocation path dedup. */
   bool pathname_budget_per_workspace;
+  /* Instead, a checkpoint resets only its own selected lexical root,
+   * projected from the same declared root list/position at its launch.
+   * For a proof of excess, include possible same-root resets; to prove
+   * compliance, credit only a guaranteed same-root reset. This is a
+   * counting boundary, not a claim about state or cleanup. */
+  bool pathname_budget_checkpoint_per_workspace;
   /* Optional for a pipe equality or precedence policy. A sequence of up to four
    * netstrings, each containing one to eight netstring values. Empty is
    * permitted when at least one endpoint uses a KEEP_EMPTY precedence profile.

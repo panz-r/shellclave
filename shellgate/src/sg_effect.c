@@ -4574,6 +4574,9 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
        r->action != SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS &&
        r->action != SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED))
     return false;
+  if (r->pathname_budget_checkpoint_per_workspace &&
+      (!r->pathname_budget_checkpoint || !r->pathname_budget_per_workspace))
+    return false;
   bool background_literal_key =
       r->action == SG_EFFECT_REQUIRE_BACKGROUND_PENDING_LIMIT &&
       command_byte_key_kind(r->first.kind);
@@ -26469,7 +26472,7 @@ static SHELL_NONNULL(1) void remember_workspace_attempts(
 static SHELL_NONNULL(1, 2) uint8_t
     workspace_world_budget_key(const workspace_owner_roots_t *workspace,
                                route_keys_t *keys, unsigned lane,
-                               unsigned world) {
+                               unsigned world, bool create) {
   if (world >= workspace->count ||
       workspace->validity[lane][world] != FACT_YES ||
       workspace->roots[lane][world].count != 1u)
@@ -26484,6 +26487,8 @@ static SHELL_NONNULL(1, 2) uint8_t
       return ROUTE_KEY_UNRESOLVED;
     path = (sg_effect_operand_bytes_t){joined, width};
   }
+  if (!create)
+    return route_key_lookup(keys, path.data, (uint16_t)path.length);
   uint8_t label = route_key_label(keys, path.data, (uint16_t)path.length);
   return label ? label : ROUTE_KEY_UNRESOLVED;
 }
@@ -26706,7 +26711,8 @@ static SHELL_NONNULL(1, 2, 6, 7, 11) sg_error_t covered_path_tail_tally(
       tally.count += pathname_word_quota_count(&quota, proof_only);
       if (workspace && per_workspace && tally.count)
         remember_workspace_attempts(
-            &combined, workspace_world_budget_key(workspace, keys, lane, world),
+            &combined,
+            workspace_world_budget_key(workspace, keys, lane, world, true),
             tally.count);
       if (proof_only ? tally.count < combined.count
                      : tally.count > combined.count)
@@ -27434,7 +27440,7 @@ typedef struct {
   shell_flow_edge_cuts_t cuts;
   uint16_t edge;
   uint8_t phases, result_cap, smallest_passing;
-  bool proof_only, has_cuts;
+  bool proof_only, has_cuts, selective;
 } pathname_checkpoint_memo_t;
 
 typedef struct {
@@ -27593,14 +27599,18 @@ static SHELL_NONNULL(1, 2, 3, 4) uint16_t cached_open_attempt_edge(
   return edge;
 }
 
-/* The aggregate stream retains the count at each graph point. Supply
- * weighted labels on the requested schedule, not a graph per root. */
-static SHELL_NONNULL(1, 2, 3) uint16_t
+/* Each point borrows at most two charged roots from the aggregate stream.
+ * Selective acyclic histories stay packed; in a cyclic graph only labels
+ * with their own cuts need a retained schedule. */
+static SHELL_NONNULL(1, 2, 3, 4, 8, 9) sg_error_t
     workspace_attempt_edge_on_schedule(const shell_flow_graph_t *flow,
+                                       const shell_flow_point_set_t *reached,
                                        const shell_flow_schedule_t *schedule,
                                        const open_route_stream_t *stream,
                                        const shell_flow_edge_cuts_t *cuts,
-                                       uint8_t limit) {
+                                       const uint16_t (*key_cuts)[2],
+                                       uint8_t limit, uint32_t *visits,
+                                       uint16_t *edge) {
   uint16_t offsets[SHELL_FLOW_MAX_POINTS + 1u];
   uint16_t owners[2u * SHELL_FLOW_MAX_POINTS];
   uint8_t weights[2u * SHELL_FLOW_MAX_POINTS],
@@ -27621,12 +27631,38 @@ static SHELL_NONNULL(1, 2, 3) uint16_t
     }
   }
   offsets[flow->point_count] = used;
-  uint16_t observation =
-      shell_flow_sparse_weighted_label_attempt_limit_on_schedule(
-          flow, schedule, cuts, offsets, labels, weights, limit);
-  return observation == SHELL_FLOW_NO_POINT
-             ? UINT16_MAX
-             : OPEN_STREAM_INVOKE | owners[observation];
+  uint16_t observation = SHELL_FLOW_NO_POINT;
+  if (!key_cuts) {
+    observation = shell_flow_sparse_weighted_label_attempt_limit_on_schedule(
+        flow, schedule, cuts, offsets, labels, weights, limit);
+  } else if (schedule->acyclic) {
+    observation = shell_flow_sparse_weighted_selective_limit_ordered(
+        flow, &schedule->order, cuts, key_cuts, offsets, labels, weights,
+        limit);
+  } else {
+    uint8_t packed[2u * SHELL_FLOW_MAX_POINTS];
+    shell_flow_key_partition_t partition;
+    shell_flow_partition_selective_keys(flow, key_cuts, offsets, labels, packed,
+                                        &partition);
+    if (partition.any_packed)
+      observation = shell_flow_sparse_weighted_label_attempt_limit_on_schedule(
+          flow, schedule, cuts, offsets, packed, weights, limit);
+    for (unsigned j = 0;
+         observation == SHELL_FLOW_NO_POINT && j < partition.selective_count;
+         ++j) {
+      uint32_t cost = 7u * flow->point_count + used;
+      if (cost > SG_EFFECT_MAX_VISITS - *visits)
+        return SG_ERR_TRUNC;
+      *visits += cost;
+      observation = shell_flow_sparse_weighted_family_interval_limit(
+          flow, reached, cuts, key_cuts, offsets, labels, weights,
+          partition.selective[j], limit, false, NULL);
+    }
+  }
+  *edge = observation == SHELL_FLOW_NO_POINT
+              ? UINT16_MAX
+              : OPEN_STREAM_INVOKE | owners[observation];
+  return SG_OK;
 }
 
 static SHELL_NONNULL(1, 2, 3, 4, 6, 7) sg_error_t
@@ -27648,8 +27684,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 7) sg_error_t
       return SG_ERR_TRUNC;
     *visits += charge;
     ensure_flow_schedule(flow, reached, schedule);
-    attempts->conflicts[index] = workspace_attempt_edge_on_schedule(
-        flow, &schedule->value, &memo->stream, NULL, limit);
+    sg_error_t error = workspace_attempt_edge_on_schedule(
+        flow, reached, &schedule->value, &memo->stream, NULL, NULL, limit,
+        visits, &attempts->conflicts[index]);
+    if (error != SG_OK)
+      return error;
     attempts->known |= (uint8_t)bit;
     if (attempts->conflicts[index] == UINT16_MAX)
       attempts->tightest_proved = limit;
@@ -27658,40 +27697,170 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 7) sg_error_t
   return SG_OK;
 }
 
+/* Only already observed workspace keys matter. Unknown scope can cut
+ * every lower-bound history, never an upper-bound history. A finite
+ * cover cuts up to two possible lower-bound histories without joining
+ * unrelated keys. Known uncharged roots do not need a history at all. */
+static SHELL_NONNULL(1, 2, 3, 4, 6) sg_error_t
+    workspace_checkpoint_keys(const workspace_path_scan_t *workspace,
+                              const shell_dep_node_t *node,
+                              const sg_effect_clause_t *selector,
+                              route_keys_t *keys, bool proof_only,
+                              uint16_t *out) {
+  workspace_tail_winners_t winners;
+  workspace_owner_roots_t roots;
+  sg_error_t error = prepare_workspace_owner_roots(
+      &workspace->context, node, selector, workspace->index, &winners, &roots,
+      workspace->visits);
+  if (error != SG_OK)
+    return error;
+  *out = 0u;
+  if (roots.opaque || !roots.count) {
+    *out = proof_only ? UINT16_MAX : 0u;
+    return SG_OK;
+  }
+  unsigned lanes = 1u + !!node->cmd.cwd_alternate;
+  uint8_t first = 0u, second = 0u, constant = 0u;
+  for (unsigned lane = 0; lane < lanes; ++lane)
+    for (unsigned world = 0; world < roots.count; ++world) {
+      /* A parsed shorter list leaves the selected slot unoccupied. It
+       * is not a wildcard that can reset another workspace's history. */
+      uint8_t key =
+          roots.validity[lane][world] == FACT_YES &&
+                  !roots.roots[lane][world].count
+              ? 0u
+              : workspace_world_budget_key(&roots, keys, lane, world, false);
+      if (key == ROUTE_KEY_UNRESOLVED) {
+        *out = proof_only ? UINT16_MAX : 0u;
+        return SG_OK;
+      }
+      if (!lane && !world)
+        constant = key;
+      if (!proof_only && key != constant)
+        return SG_OK;
+      if (!key || key == first || key == second)
+        continue;
+      if (!first)
+        first = key;
+      else if (!second)
+        second = key;
+      else {
+        *out = UINT16_MAX;
+        return SG_OK;
+      }
+    }
+  *out = (uint16_t)(first | ((uint16_t)second << 8));
+  return SG_OK;
+}
+
+/* Return only on the already selected raw phase in this shell context. */
+static unsigned pathname_checkpoint_phase(const shell_flow_point_t *point,
+                                          const shell_dep_cmd_t *cmd) {
+  if (cmd->backgrounded || cmd->status_pipeline ||
+      (cmd->group_kinds & SHELL_GROUP_SUBSHELL))
+    return 0u;
+  return point->kind == SHELL_FLOW_RETURN_SUCCESS
+             ? SG_EFFECT_BACKGROUND_COMPLETION_RAW_SUCCESS
+         : point->kind == SHELL_FLOW_RETURN_FAILURE
+             ? SG_EFFECT_BACKGROUND_COMPLETION_RAW_FAILURE
+             : 0u;
+}
+
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8, 9) sg_error_t
+    workspace_checkpoint_attempt_edge(
+        const sg_effect_step_t *step, const shell_flow_graph_t *flow,
+        const shell_flow_point_set_t *reached, flow_schedule_cache_t *schedule,
+        open_route_index_t *memo, const workspace_path_scan_t *workspace,
+        uint8_t limit, uint32_t *visits, uint16_t *edge) {
+  pathname_checkpoint_memo_t *checkpoint = &memo->checkpoint;
+  const sg_effect_clause_t *selector = &step->rule.first;
+  sg_error_t error = prepare_workspace_path_names(
+      workspace->context.graph, selector, workspace->index, visits);
+  if (error != SG_OK)
+    return error;
+  uint16_t reset_keys[SHELL_FLOW_MAX_POINTS][2] = {{0}};
+  shell_flow_edge_cuts_t all = {0};
+  bool any_selective = false, any_global = false;
+  for (uint16_t at = 0; at < flow->point_count; ++at) {
+    const shell_flow_point_t *point = &flow->points[at];
+    if (!shell_flow_point_contains(&checkpoint->cuts.edge[0], at))
+      continue;
+    const shell_dep_node_t *node =
+        &workspace->context.graph->nodes[point->owner];
+    uint16_t keys;
+    error =
+        workspace_checkpoint_keys(workspace, node, selector, &memo->stream.keys,
+                                  checkpoint->proof_only, &keys);
+    if (error != SG_OK)
+      return error;
+    if (!keys)
+      continue;
+    for (unsigned e = 0; e < point->successor_count; ++e)
+      if (keys == UINT16_MAX) {
+        shell_flow_point_insert(&all.edge[e], at);
+        any_global = true;
+      } else {
+        reset_keys[at][e] = keys;
+        any_selective = true;
+      }
+  }
+  if (!any_selective && !any_global)
+    return workspace_attempt_edge(flow, reached, schedule, memo, limit, visits,
+                                  edge);
+  uint32_t charge = flow->point_count *
+                    ((3u + limit) * ROUTE_KEY_PLANES + (any_global ? 7u : 0u));
+  if (charge > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += charge;
+  const shell_flow_schedule_t *chosen;
+  shell_flow_schedule_t retained;
+  if (any_global) {
+    shell_flow_schedule_build_between_resets(flow, reached, &all, &retained);
+    chosen = &retained;
+  } else {
+    ensure_flow_schedule(flow, reached, schedule);
+    chosen = &schedule->value;
+  }
+  return workspace_attempt_edge_on_schedule(
+      flow, reached, chosen, &memo->stream, any_global ? &all : NULL,
+      any_selective ? (const uint16_t (*)[2])reset_keys : NULL, limit, visits,
+      edge);
+}
+
 /* A possible checkpoint is omitted from the upper-bound history, since
  * there may be no reset. Include it in a lower-bound history, so an
  * uncertain command can never cause a spurious proved excess. */
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8, 9) sg_error_t
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8, 9, 11) sg_error_t
     checkpoint_open_attempt_edge(
         const sg_effect_step_t *step, const shell_flow_graph_t *flow,
         const shell_flow_point_set_t *reached, flow_schedule_cache_t *schedule,
         open_route_index_t *memo, command_subject_index_t *subjects,
         const shell_flow_point_set_t *completion_live, uint32_t *visits,
-        uint16_t *edge, bool proof_only) {
+        uint16_t *edge, bool proof_only,
+        const workspace_path_scan_t *workspace) {
   pathname_checkpoint_memo_t *checkpoint = &memo->checkpoint;
   const st_policy_t *policy = step->rule.pathname_budget_checkpoint;
   uint8_t phases = step->rule.pathname_budget_checkpoint_phases
                        ? step->rule.pathname_budget_checkpoint_phases
                        : SG_EFFECT_BACKGROUND_COMPLETION_RAW_SUCCESS;
-  if (checkpoint->policy != policy || checkpoint->phases != phases ||
-      checkpoint->proof_only != proof_only) {
+  bool selective = step->rule.pathname_budget_checkpoint_per_workspace;
+  if (checkpoint->selective != selective || checkpoint->policy != policy ||
+      checkpoint->phases != phases || checkpoint->proof_only != proof_only) {
     if (flow->point_count > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
     *visits += flow->point_count;
-    *checkpoint = (pathname_checkpoint_memo_t){
-        .policy = policy, .phases = phases, .proof_only = proof_only};
+    *checkpoint = (pathname_checkpoint_memo_t){.policy = policy,
+                                               .phases = phases,
+                                               .proof_only = proof_only,
+                                               .selective = selective};
     for (uint16_t at = 0; at < flow->point_count; ++at) {
       const shell_flow_point_t *point = &flow->points[at];
-      unsigned phase = point->kind == SHELL_FLOW_RETURN_SUCCESS
-                           ? SG_EFFECT_BACKGROUND_COMPLETION_RAW_SUCCESS
-                       : point->kind == SHELL_FLOW_RETURN_FAILURE
-                           ? SG_EFFECT_BACKGROUND_COMPLETION_RAW_FAILURE
-                           : 0u;
-      if (!(phases & phase) || !shell_flow_point_contains(reached, at))
+      if (point->kind != SHELL_FLOW_RETURN_SUCCESS &&
+          point->kind != SHELL_FLOW_RETURN_FAILURE)
         continue;
       const shell_dep_node_t *node = &subjects->graph->nodes[point->owner];
-      if (node->cmd.backgrounded || node->cmd.status_pipeline ||
-          (node->cmd.group_kinds & SHELL_GROUP_SUBSHELL))
+      if (!shell_flow_point_contains(reached, at) ||
+          !(phases & pathname_checkpoint_phase(point, &node->cmd)))
         continue;
       sg_error_t error = SG_OK;
       fact_truth_t subject =
@@ -27720,7 +27889,16 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8, 9) sg_error_t
     *edge = UINT16_MAX;
     return SG_OK;
   }
-  if (checkpoint->result_cap != limit) {
+  if (checkpoint->result_cap != limit && selective) {
+    sg_error_t error = workspace_checkpoint_attempt_edge(
+        step, flow, reached, schedule, memo, workspace, limit, visits,
+        &checkpoint->edge);
+    if (error != SG_OK)
+      return error;
+    checkpoint->result_cap = limit;
+    if (checkpoint->edge == UINT16_MAX)
+      checkpoint->smallest_passing = limit;
+  } else if (checkpoint->result_cap != limit) {
     uint32_t charge =
         flow->point_count *
         (7u + (per_workspace ? (3u + limit) * ROUTE_KEY_PLANES : 0u));
@@ -27731,8 +27909,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8, 9) sg_error_t
     shell_flow_schedule_build_between_resets(flow, reached, &checkpoint->cuts,
                                              &retained);
     if (per_workspace) {
-      checkpoint->edge = workspace_attempt_edge_on_schedule(
-          flow, &retained, &memo->stream, &checkpoint->cuts, limit);
+      sg_error_t error = workspace_attempt_edge_on_schedule(
+          flow, reached, &retained, &memo->stream, &checkpoint->cuts, NULL,
+          limit, visits, &checkpoint->edge);
+      if (error != SG_OK)
+        return error;
     } else {
       uint16_t witness = shell_flow_sparse_total_attempt_limit_on_schedule(
           flow, &retained, &checkpoint->cuts, memo->stream.offsets, limit,
@@ -27857,7 +28038,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
     else if (step->rule.pathname_budget_checkpoint) {
       error = checkpoint_open_attempt_edge(step, flow, reached, schedule, memo,
                                            subjects, completion_live, visits,
-                                           &edge, proof_only);
+                                           &edge, proof_only, &workspace);
       if (error != SG_OK)
         return error;
     } else if (step->rule.pathname_budget_per_workspace) {
