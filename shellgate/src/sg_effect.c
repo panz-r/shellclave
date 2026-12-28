@@ -14862,7 +14862,9 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t
     fact_truth_t binding = helper_descriptor_matches_path(
         subjects->graph, &node->cmd, clause, &field, subjects->document_keys,
         directory, fd);
-    if (binding == FACT_YES && selected_fd)
+    /* The helper form and descriptor selection are exact even when the
+     * lexical binding is only possible. Callers must still use the grade. */
+    if (binding != FACT_NO && selected_fd)
       *selected_fd = fd;
     return binding;
   }

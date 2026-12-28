@@ -37560,6 +37560,28 @@ static void test_declared_background_completion_boundary(void) {
       "emit_fixture b & if relay_fixture -- join_fixture 4 /project/a "
       "4>>a 5>>b; then read_fixture b & fi",
       &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, dynamic_cut.id);
+  const char mixed_descriptor_join[] =
+      "emit_fixture /project/left/a & if probe; then cd ./left || exit 1; "
+      "else cd ./right || exit 1; fi; "
+      "if relay_fixture -- join_fixture 4 /project/left/a 4>>a; "
+      "then read_fixture /project/left/a & fi";
+  check_with_limits(gate, mixed_descriptor_join, &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, dynamic_cut.id);
+  sg_effect_rule_t mixed_descriptor_grades[] = {dynamic_cut, dynamic_cut};
+  mixed_descriptor_grades[0].background_conflict_proof_only = true;
+  mixed_descriptor_grades[0].outcome = SG_VERDICT_DENY_ESCALATE;
+  mixed_descriptor_grades[1].id++;
+  CHECK(sg_gate_set_effect_rules(gate, mixed_descriptor_grades, 2) == SG_OK);
+  check_with_limits(gate, mixed_descriptor_join, &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, mixed_descriptor_grades[1].id);
+  check_with_limits(
+      gate,
+      "emit_fixture /project/other/a & if probe; then cd ./left || exit 1; "
+      "else cd ./right || exit 1; fi; "
+      "if relay_fixture -- join_fixture 4 /project/left/a 4>>a; "
+      "then read_fixture /project/other/a & fi",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY_ESCALATE,
+      mixed_descriptor_grades[0].id);
   sg_effect_rule_t scoped_descriptor = dynamic_cut;
   scoped_descriptor.background_completion_cwd_trees =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("13:/project/left,");
