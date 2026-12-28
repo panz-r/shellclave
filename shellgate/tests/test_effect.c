@@ -41013,6 +41013,7 @@ static void test_helper_declared_executable_scope(void) {
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *owner = command_policy("delegate_fixture * * *");
   add_command_pattern(owner, "delegate_fixture * * * * *");
+  add_command_pattern(owner, "delegate_fixture * * * *");
   st_policy_t *helper = command_policy("/opt/tools/release publish");
   add_command_pattern(helper, "release publish");
   add_command_pattern(helper, "/opt/tools/inspect publish");
@@ -41192,8 +41193,34 @@ static void test_helper_declared_executable_scope(void) {
   check(gate,
         "cd /opt/tools; delegate_fixture -- /opt/tools/bin/release publish",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, roots.id);
+  check_with_limits(gate,
+                    "cd work && delegate_fixture -- ./bin/release publish",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd work && delegate_fixture -- ./bin/inspect publish",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd work && delegate_fixture -- ./bin/../release publish",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, roots.id);
   model.helper_file_relative_to_invocation = false;
   CHECK(sg_gate_set_effect_rules(gate, &roots, 1) == SG_ERR_INVALID);
+  roots.first.helper_directory_argument = 1u;
+  roots.first.helper_directory_relative_to_wrapper = true;
+  roots.first.helper_directory_require_source_literal = true;
+  roots.first.path = "8:tool/bin,";
+  roots.first.path_length = sizeof "8:tool/bin," - 1u;
+  roots.first.executable_root_suffix =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("release");
+  CHECK(sg_gate_set_effect_rules(gate, &roots, 1) == SG_OK);
+  check_with_limits(gate,
+                    "cd work && delegate_fixture tool -- ./bin/release publish",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "cd work && delegate_fixture other -- ./bin/release publish",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, roots.id);
+  check_with_limits(
+      gate, "cd work && delegate_fixture tool -- /opt/tools/release publish",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, roots.id);
   sg_gate_free(gate);
   st_policy_free(owner);
   st_policy_free(helper);
@@ -52473,6 +52500,15 @@ static void test_executable_suffix_under_same_root(void) {
         "if probe; then cd /tools || exit 1; else cd /backup || exit 1; fi; "
         "/tools/bin/worker",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "cd workspace && ./bin/worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "cd workspace && ./other/bin/worker", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "cd workspace && ./bin/other", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "cd workspace && ./alias/../bin/worker", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "cd workspace && /tools/bin/worker", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
   rule.first.executable_root_suffix =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("bin/../worker");
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);

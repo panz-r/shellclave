@@ -2398,7 +2398,9 @@ typedef struct {
    * anchored at the original open's proved absolute CWD. "." is the CWD
    * itself. Otherwise these selectors keep the absolute-path contract. */
   /* Explicit executable root lists also accept invocation-relative roots.
-   * For a helper executable list, the wrapper must declare its CWD contract. */
+   * A parent-free relative request can be compared in that same anchor
+   * even when its absolute spelling is unknown. A helper executable list
+   * needs the wrapper's CWD contract. This is not a filesystem check. */
   /* PATH_TAIL_{IN,OUTSIDE}_TREES and unary HELPER_FILE_TAIL_{IN,OUTSIDE}_TREES
    * may instead frame canonical relative roots, checked in the same CWD
    * lane as their fields. A helper must declare the invocation-CWD contract.

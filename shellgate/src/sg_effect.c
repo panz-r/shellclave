@@ -9731,6 +9731,23 @@ static SHELL_NONNULL(1, 2) size_t executable_fixed_roots(
   return 1u;
 }
 
+static SHELL_NONNULL(1, 3) fact_truth_t
+    executable_request_under_relative_roots(const char *path, size_t length,
+                                            const sg_effect_clause_t *clause,
+                                            sg_effect_operand_bytes_t cwd) {
+  sg_effect_operand_bytes_t roots[EFFECT_PATH_ROOT_LIMIT];
+  size_t count = executable_fixed_roots(clause, roots);
+  uint8_t candidates = relative_root_candidates(
+      (document_key_view_t){path, length, false}, cwd, roots,
+      (uint8_t)((1u << count) - 1u), true, clause->maximum_path_tail_depth);
+  sg_effect_operand_bytes_t suffix = clause->executable_root_suffix;
+  return candidates && (!suffix.length ||
+                        executable_root_suffix_candidates(
+                            path, length, roots, candidates, cwd, suffix))
+             ? FACT_YES
+             : FACT_NO;
+}
+
 /* Compare a relative tail against the virtual absolute root/role spelling.
  * If the tail spans the join, its prefix must end at a component boundary
  * in that same root. Do not copy or form a path for every candidate root. */
@@ -9763,8 +9780,14 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
                tail)
                ? FACT_UNKNOWN
                : FACT_NO;
+  /* Both spans are relative to the same launch directory. Substituting
+   * the neutral synthetic root for their common prefix preserves lexical
+   * containment, depth and exact suffix without inventing that directory. */
+  if (clause->scope_path_at_command_cwd)
+    return executable_request_under_relative_roots(
+        path, tail.length + 1u, clause, (sg_effect_operand_bytes_t){"/", 1u});
   sg_effect_operand_bytes_t suffix = clause->executable_root_suffix;
-  if (!suffix.length || clause->scope_path_at_command_cwd)
+  if (!suffix.length)
     return FACT_UNKNOWN;
   unsigned depth = clause->maximum_path_tail_depth;
   if (depth && bounded_suffix_depth(suffix.data, suffix.length, depth) > depth)
@@ -9787,11 +9810,6 @@ static SHELL_NONNULL(1, 4) fact_truth_t
                    !memcmp(path, clause->path, path_length)
                ? FACT_YES
                : FACT_NO;
-  sg_effect_operand_bytes_t roots[EFFECT_PATH_ROOT_LIMIT];
-  size_t count = executable_fixed_roots(clause, roots);
-  sg_effect_operand_bytes_t suffix = clause->executable_root_suffix;
-  uint8_t candidates = (uint8_t)((1u << count) - 1u);
-  unsigned depth = clause->maximum_path_tail_depth;
   if (clause->scope_path_at_command_cwd) {
     if (!known)
       return FACT_UNKNOWN;
@@ -9799,16 +9817,15 @@ static SHELL_NONNULL(1, 4) fact_truth_t
     size_t width = strlen(cwd_path);
     if (!valid_path_components(cwd_path, width, true))
       return FACT_UNKNOWN;
-    sg_effect_operand_bytes_t cwd = {cwd_path, width};
-    candidates = relative_root_candidates(
-        (document_key_view_t){path, path_length, false}, cwd, roots, candidates,
-        true, depth);
-    return candidates && (!suffix.length || executable_root_suffix_candidates(
-                                                path, path_length, roots,
-                                                candidates, cwd, suffix))
-               ? FACT_YES
-               : FACT_NO;
+    return executable_request_under_relative_roots(
+        path, path_length, clause,
+        (sg_effect_operand_bytes_t){cwd_path, width});
   }
+  sg_effect_operand_bytes_t roots[EFFECT_PATH_ROOT_LIMIT];
+  size_t count = executable_fixed_roots(clause, roots);
+  sg_effect_operand_bytes_t suffix = clause->executable_root_suffix;
+  uint8_t candidates = (uint8_t)((1u << count) - 1u);
+  unsigned depth = clause->maximum_path_tail_depth;
   if (!suffix.length)
     return path_in_root_union(path, path_length, roots, count, true, depth)
                ? FACT_YES
