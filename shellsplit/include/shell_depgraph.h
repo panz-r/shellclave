@@ -147,7 +147,8 @@ enum { SHELL_DEP_SOFT_LIMIT_PAIR = SHELL_FLOW_SOFT_LIMIT_COUNT + 1u };
 typedef struct {
   /* Encoded amount, a footprint for COUNT, or CPU (low 24 bits) and
    * the low eight bits of NOFILE (high eight bits) for PAIR. Both values
-   * retain the usual amount-plus-one convention. */
+   * use amount-plus-one; a saturated 24-bit field instead denotes that
+   * lower bound without representing the full amount. */
   uint32_t value;
   uint8_t resource;
   /* Distinguish exact infinity on raw success from an opaque UNKNOWN amount

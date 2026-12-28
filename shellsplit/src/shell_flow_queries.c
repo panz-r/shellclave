@@ -2609,13 +2609,12 @@ flow_resource_ranges(shell_flow_soft_limit_range_t soft,
   return (flow_resource_bounds_t){soft, hard, relation};
 }
 
-static inline flow_resource_bounds_t
-flow_limit_apply(flow_resource_bounds_t before,
-                 shell_dep_soft_limit_transfer_t effect,
-                 shell_flow_soft_limit_resource_t resource) {
+static inline flow_resource_bounds_t flow_limit_apply(
+    flow_resource_bounds_t before, shell_dep_soft_limit_transfer_t effect,
+    shell_flow_soft_limit_resource_t resource, uint32_t minimum_opaque_amount) {
   shell_flow_soft_limit_range_t amount =
       effect.value == SHELL_DEP_SOFT_LIMIT_UNKNOWN && !effect.unlimited
-          ? (shell_flow_soft_limit_range_t){1, UINT32_MAX}
+          ? (shell_flow_soft_limit_range_t){minimum_opaque_amount, UINT32_MAX}
           : (shell_flow_soft_limit_range_t){effect.value, effect.value};
   if (effect.writes_hard)
     before.hard = effect.hard_from_soft ? before.soft : amount;
@@ -2680,13 +2679,16 @@ static inline SHELL_NONNULL(1, 2) flow_resource_bounds_t
       shell_dep_soft_limit_for_resource(retained, resource);
   if (!effect.value)
     return before;
+  bool pair = retained.resource == SHELL_DEP_SOFT_LIMIT_PAIR;
+  bool saturated = pair && effect.value == SHELL_DEP_SOFT_LIMIT_UNKNOWN;
+  uint32_t opaque_minimum = saturated ? SHELL_DEP_RESOURCE_PAIR_AMOUNT_MAX : 1u;
   /* A complete pair attempts each resource only once. Failure may leave
    * an applied write, but a one-sided request cannot cross the untouched
-   * endpoint. A resource with an impossible write retains its prior state. */
-  if (retained.resource == SHELL_DEP_SOFT_LIMIT_PAIR &&
-      phase == SHELL_FLOW_RETURN_FAILURE &&
-      ((!effect.writes_hard && effect.value > before.hard.upper) ||
-       (effect.caps_soft && effect.value < before.soft.lower)))
+   * endpoint. Saturation retains only a lower bound, never an exact cap. */
+  if (pair && phase == SHELL_FLOW_RETURN_FAILURE &&
+      ((!effect.writes_hard &&
+        (saturated ? opaque_minimum : effect.value) > before.hard.upper) ||
+       (effect.caps_soft && !saturated && effect.value < before.soft.lower)))
     return before;
   /* An opaque invocation can write on failure. Invalidate its possible
    * write footprint at invocation, but do not invalidate on failed setup. */
@@ -2706,6 +2708,9 @@ static inline SHELL_NONNULL(1, 2) flow_resource_bounds_t
   /* A finite one-sided ordered count cannot cross its untouched
    * counterpart. Complete queues can prove an impossible success from
    * an interior request even if their final amount would be admissible. */
+  if (phase == SHELL_FLOW_RETURN_SUCCESS && saturated && !effect.writes_hard &&
+      opaque_minimum > before.hard.upper)
+    return flow_resource_bottom;
   if (phase == SHELL_FLOW_RETURN_SUCCESS &&
       shell_dep_resource_ordered_counts(resource) && !effect.unlimited &&
       effect.value != SHELL_DEP_SOFT_LIMIT_UNKNOWN) {
@@ -2748,7 +2753,8 @@ static inline SHELL_NONNULL(1, 2) flow_resource_bounds_t
     return flow_resource_ranges((shell_flow_soft_limit_range_t){1, ceiling},
                                 before.hard);
   }
-  flow_resource_bounds_t after = flow_limit_apply(before, effect, resource);
+  flow_resource_bounds_t after =
+      flow_limit_apply(before, effect, resource, opaque_minimum);
   if (phase == SHELL_FLOW_RETURN_FAILURE)
     return (flow_resource_bounds_t){flow_limit_join(after.soft, before.soft),
                                     flow_limit_join(after.hard, before.hard),

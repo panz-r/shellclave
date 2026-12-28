@@ -13813,16 +13813,13 @@ static SHELL_NONNULL(1) dep_ulimit_plan_t
    * not combine quantities expressed in different units. Only ordered
    * count resources (CPU and NOFILE) qualify. Bash uses one mode for the
    * complete queue; a failed second operation can leave the first. */
-  plan.numeric_pair =
-      !all && plan.settings == 2u && plan.first_numeric &&
-      plan.resource != plan.last_resource &&
-      plan.resource < SHELL_FLOW_SOFT_LIMIT_COUNT &&
-      plan.last_resource < SHELL_FLOW_SOFT_LIMIT_COUNT &&
-      shell_dep_resource_ordered_counts(plan.resource) &&
-      shell_dep_resource_ordered_counts(plan.last_resource) &&
-      plan.minimum_amount < SHELL_DEP_RESOURCE_PAIR_AMOUNT_MAX &&
-      plan.last_numeric &&
-      plan.amount.decimal.amount < SHELL_DEP_RESOURCE_PAIR_AMOUNT_MAX;
+  plan.numeric_pair = !all && plan.settings == 2u && plan.first_numeric &&
+                      plan.resource != plan.last_resource &&
+                      plan.resource < SHELL_FLOW_SOFT_LIMIT_COUNT &&
+                      plan.last_resource < SHELL_FLOW_SOFT_LIMIT_COUNT &&
+                      shell_dep_resource_ordered_counts(plan.resource) &&
+                      shell_dep_resource_ordered_counts(plan.last_resource) &&
+                      plan.last_numeric;
   if (all || !plan.settings)
     plan.mode = DEP_ULIMIT_REPORT;
   else if (plan.settings == 1u ||

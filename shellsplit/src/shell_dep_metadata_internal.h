@@ -239,6 +239,10 @@ shell_dep_soft_limit_exact(shell_dep_soft_limit_transfer_t limit) {
 static inline shell_dep_soft_limit_transfer_t
 shell_dep_soft_limit_pair(uint32_t cpu, uint32_t nofile, bool writes_hard,
                           bool caps_soft) {
+  if (cpu > SHELL_DEP_RESOURCE_PAIR_AMOUNT_MAX)
+    cpu = SHELL_DEP_RESOURCE_PAIR_AMOUNT_MAX;
+  if (nofile > SHELL_DEP_RESOURCE_PAIR_AMOUNT_MAX)
+    nofile = SHELL_DEP_RESOURCE_PAIR_AMOUNT_MAX;
   return (shell_dep_soft_limit_transfer_t){
       .value = cpu | (nofile << 24),
       .resource = SHELL_DEP_SOFT_LIMIT_PAIR,
@@ -263,6 +267,8 @@ shell_dep_soft_limit_for_resource(shell_dep_soft_limit_transfer_t effect,
       : resource == SHELL_FLOW_SOFT_LIMIT_NOFILE
           ? (effect.value >> 24) | ((uint32_t)effect.cpu_queue_extreme << 8)
           : 0u;
+  if (amount == SHELL_DEP_RESOURCE_PAIR_AMOUNT_MAX)
+    amount = SHELL_DEP_SOFT_LIMIT_UNKNOWN;
   return (shell_dep_soft_limit_transfer_t){.value = amount,
                                            .resource = (uint8_t)resource,
                                            .caps_soft = effect.caps_soft,

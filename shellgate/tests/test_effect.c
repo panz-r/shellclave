@@ -13347,8 +13347,18 @@ static void test_distinct_soft_limits_in_one_bash_queue(void) {
   check(gate, "ulimit -St65536 -n1048577 && worker", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, limits[1].id);
   CHECK(sg_gate_set_effect_rules(gate, limits, 1) == SG_OK);
+  check(gate, "ulimit -St7 -n16777215 && worker", SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_effect_rules(gate, limits + 1, 1) == SG_OK);
+  check(gate, "ulimit -St7 -n16777215 && worker", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, limits[1].id);
+  limits[1].first.maximum_soft_limit = 20000000u;
+  CHECK(sg_gate_set_effect_rules(gate, limits + 1, 1) == SG_OK);
   check(gate, "ulimit -St7 -n16777215 && worker", SG_EFFECT_UNKNOWN,
-        SG_VERDICT_DENY, limits[0].id);
+        SG_VERDICT_DENY, limits[1].id);
+  limits[1].first.maximum_soft_limit = 16u;
+  CHECK(sg_gate_set_effect_rules(gate, limits + 1, 1) == SG_OK);
+  check(gate, "ulimit -n16 && { ulimit -St7 -n16777215; worker; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(worker);
   st_policy_free(commands);
