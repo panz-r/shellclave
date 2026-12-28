@@ -2585,6 +2585,17 @@ static SHELL_NONNULL(1) bool pathname_window_has_field_contract(
          clause->path_tail_pathname_cap_kind;
 }
 
+static SHELL_NONNULL(1) unsigned setting_named_rows(
+    const sg_effect_clause_t *c) {
+  unsigned row = c->setting_required_named_row;
+  return row && row <= EFFECT_SETTING_SET_LIMIT ? 1u << (row - 1u)
+                                                : c->setting_allowed_named_rows;
+}
+
+static bool setting_named_row_allowed(unsigned rows, size_t one_based) {
+  return !rows || (one_based && (rows & (1u << (one_based - 1u))));
+}
+
 static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     const sg_effect_clause_t *c, const sg_effect_operand_model_t *model,
     bool option_key) {
@@ -2875,12 +2886,17 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
         c->kind != SG_EFFECT_COMMAND_HELPER_LAST_MARKER_IS) ||
        (named_setting_origin && !model->setting_named_profile_values.length)))
     return false;
-  if (c->setting_required_named_row &&
-      ((!named_setting_origin &&
-        !setting_environment_origin(c->setting_value_origin)) ||
-       c->setting_required_named_row >
-           installed_profile_count(model->setting_named_profile_values)))
-    return false;
+  if (c->setting_required_named_row || c->setting_allowed_named_rows) {
+    if ((!named_setting_origin &&
+         !setting_environment_origin(c->setting_value_origin)) ||
+        (c->setting_required_named_row && c->setting_allowed_named_rows))
+      return false;
+    size_t count = installed_profile_count(model->setting_named_profile_values);
+    if (count > EFFECT_SETTING_SET_LIMIT ||
+        c->setting_required_named_row > count ||
+        (c->setting_allowed_named_rows >> count))
+      return false;
+  }
   if (declared_setting_kind(c->kind) && !valid_setting_stop(c))
     return false;
   if (model->setting_empty_is_value && !setting_set_kind(c->kind) &&
@@ -3978,7 +3994,7 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
     return operand_kind(c->kind) &&
            valid_operand_clause(c, c->operand_model, option_key);
   if (operand_kind(c->kind) || c->setting_value_origin ||
-      c->setting_required_named_row)
+      c->setting_required_named_row || c->setting_allowed_named_rows)
     return false;
   if (pipe_kind(c->kind))
     return !c->path && !c->path_length;
@@ -4203,7 +4219,7 @@ static bool valid_clause(const sg_effect_clause_t *c) {
     return valid_clause_layout(c, false);
   if (!c->operand_model || c->operand_model->setting_allowed_prefixes ||
       (c->setting_value_origin == SG_EFFECT_SETTING_ORIGIN_ENVIRONMENT &&
-       (!c->environment_precedence || c->setting_required_named_row)) ||
+       (!c->environment_precedence || setting_named_rows(c))) ||
       c->setting_value_origin == SG_EFFECT_SETTING_ORIGIN_LOCAL_ENVIRONMENT ||
       c->setting_value_origin ==
           SG_EFFECT_SETTING_ORIGIN_INHERITED_ENVIRONMENT ||
@@ -4836,7 +4852,7 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   if ((named_fallback && !layered_setting_rule(r)) ||
       (r->environment_fallback_profile_skip_absent && !named_fallback) ||
       (setting_environment_origin(r->first.setting_value_origin) &&
-       r->first.setting_required_named_row && !named_fallback))
+       setting_named_rows(&r->first) && !named_fallback))
     return false;
   if ((r->pathname_budget_checkpoint_phases &&
        (!r->pathname_budget_checkpoint ||
@@ -6900,7 +6916,7 @@ static SHELL_NONNULL(1,
              b->helper_setting_require_literal_boundary &&
          same_helper_directory_contract(a, b) &&
          a->setting_value_origin == b->setting_value_origin &&
-         a->setting_required_named_row == b->setting_required_named_row &&
+         setting_named_rows(a) == setting_named_rows(b) &&
          a->pipe_option_key_named_profile == b->pipe_option_key_named_profile &&
          a->pipe_key_require_source_literal ==
              b->pipe_key_require_source_literal &&
@@ -11553,7 +11569,7 @@ typedef struct {
   const sg_effect_clause_t *profile_clause;
   uint32_t profile_options;
   bool profile_keeps_empty, profile_test_ready, profile_skip_absent;
-  uint8_t profile_binding_origin, profile_required_row, profile_named_row;
+  uint8_t profile_binding_origin, profile_required_row, profile_named_rows;
   uint8_t profile_fallback_grade; /* fact_truth_t */
   uint8_t profile_comparison[SHELL_DEP_MAX_NODES];
   /* Names borrow installed clause bytes. These exact graph facts only
@@ -13694,8 +13710,8 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
           return SETTING_UNPROVED;
         if (clause->setting_value_origin == SG_EFFECT_SETTING_ORIGIN_EXPLICIT ||
             setting_environment_origin(clause->setting_value_origin) ||
-            (clause->setting_required_named_row &&
-             clause->setting_required_named_row != selection.named_row))
+            !setting_named_row_allowed(setting_named_rows(clause),
+                                       selection.named_row))
           return SETTING_MISMATCH;
         value = selection.opaque_value;
       } else if (setting_environment_origin(clause->setting_value_origin)) {
@@ -16147,7 +16163,7 @@ static SHELL_NONNULL(1,
     return true;
   if (a->kind != b->kind || a->owner_policy != b->owner_policy ||
       a->setting_value_origin != b->setting_value_origin ||
-      a->setting_required_named_row != b->setting_required_named_row ||
+      setting_named_rows(a) != setting_named_rows(b) ||
       a->helper_setting_require_literal_boundary !=
           b->helper_setting_require_literal_boundary ||
       (helper_pathname_setting(a) && !same_helper_directory_contract(a, b)) ||
@@ -16553,7 +16569,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) setting_projection_t
        old->owner_policy != clause->owner_policy ||
        old->peer_policy != clause->peer_policy ||
        old->setting_value_origin != clause->setting_value_origin ||
-       old->setting_required_named_row != clause->setting_required_named_row ||
+       setting_named_rows(old) != setting_named_rows(clause) ||
        old->helper_setting_require_literal_boundary !=
            clause->helper_setting_require_literal_boundary ||
        (helper_pathname_setting(clause) &&
@@ -17589,7 +17605,7 @@ typedef struct {
   const sg_installed_operand_model_t *model;
   const setting_test_t *expected;
   setting_origin_view_t origin;
-  uint8_t named_row;
+  uint8_t named_rows;
   bool skip_absent;
 } environment_profile_request_t;
 
@@ -17600,7 +17616,7 @@ static SHELL_NONNULL(2) unsigned test_environment_profile_request(
   const environment_profile_request_t *test = context;
   const sg_installed_operand_model_t *model = test->model;
   if (!option)
-    return test->named_row
+    return test->named_rows
                ? 1u << FACT_NO
                : 1u << compare_setting_value(request, *test->expected);
   uint8_t slot = canonical_profile_slot(
@@ -17618,7 +17634,8 @@ static SHELL_NONNULL(2) unsigned test_environment_profile_request(
       model->spec.setting_named_profile_values.data + row->value_offset,
       row->value_length};
   fact_truth_t grade =
-      test->named_row && test->named_row != (size_t)(row - model->profiles) + 1u
+      !setting_named_row_allowed(test->named_rows,
+                                 (size_t)(row - model->profiles) + 1u)
           ? FACT_NO
           : compare_setting_value(value, *test->expected);
   return 1u << grade;
@@ -17656,7 +17673,7 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
            .profile_in_helper =
                helper_last_setting_kind(clause->kind) &&
                !clause->operand_model->helper_file_relative_to_invocation},
-      .named_row = index->profile_named_row,
+      .named_rows = index->profile_named_rows,
       .skip_absent = index->profile_skip_absent};
   char directory[SG_EFFECT_MAX_PATH + 1u];
   if (helper_pathname_setting(clause) && clause->helper_directory_argument) {
@@ -17736,10 +17753,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 6) sg_error_t prepare_effective_profile(
       index->profile_test_ready ? index->profile_clause : NULL;
   bool skip_absent = step->rule.environment_fallback_profile_skip_absent;
   uint8_t required_row = step->rule.setting_required_environment_row;
-  uint8_t named_row = clause ? clause->setting_required_named_row : 0u;
+  uint8_t named_rows = clause ? (uint8_t)setting_named_rows(clause) : 0u;
   if (!index->profile_test_ready || index->profile_options != options ||
       index->profile_required_row != required_row ||
-      index->profile_named_row != named_row ||
+      index->profile_named_rows != named_rows ||
       index->profile_skip_absent != skip_absent ||
       (clause && prior != clause &&
        (!prior || prior->kind != clause->kind ||
@@ -17752,7 +17769,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 6) sg_error_t prepare_effective_profile(
     index->profile_test_ready = true;
     index->profile_options = options;
     index->profile_required_row = required_row;
-    index->profile_named_row = named_row;
+    index->profile_named_rows = named_rows;
     index->profile_clause = clause;
     index->profile_keeps_empty = keep_empty;
     index->profile_skip_absent = skip_absent;

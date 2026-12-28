@@ -2635,6 +2635,10 @@ typedef struct {
    * value; a directly compared fallback value cannot qualify. Zero accepts
    * any row. This does not read a config file. */
   uint8_t setting_required_named_row;
+  /* Alternative to a single required row: bit zero selects row one,
+   * bit one row two, etc. Applicable to the same named-profile origins.
+   * Zero disables the set restriction; the two selectors cannot mix. */
+  uint8_t setting_allowed_named_rows;
 
   /* Helper pathname, file-binding, executable or pathname-selected
    * setting requirements, and eligible helper pathname budgets: a

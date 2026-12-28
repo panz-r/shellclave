@@ -47525,6 +47525,27 @@ static void test_present_empty_named_profile_setting(void) {
   CHECK(sg_gate_set_effect_rules(gate, rows, 2) == SG_OK);
   check(gate, "transport --config=managed", SG_EFFECT_MATCH, SG_VERDICT_DENY,
         rows[1].id);
+  sg_effect_rule_t accepted = rule;
+  accepted.first.setting_required_named_row = 0u;
+  accepted.first.setting_allowed_named_rows = 3u;
+  model.setting_named_profile_values = (sg_effect_operand_bytes_t)OPERAND_TEXT(
+      "8:--config,7:managed,6:strict,8:--config,7:adhoc-x,6:strict,"
+      "8:--config,5:local,6:strict,");
+  CHECK(sg_gate_set_effect_rules(gate, &accepted, 1) == SG_OK);
+  check(gate, "transport --config=managed", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport --config=adhoc-x", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport --config=local", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        accepted.id);
+  check(gate, "transport --config=unknown", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        accepted.id);
+  accepted.first.setting_required_named_row = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &accepted, 1) == SG_ERR_INVALID);
+  accepted.first.setting_required_named_row = 0u;
+  accepted.first.setting_allowed_named_rows = 8u;
+  CHECK(sg_gate_set_effect_rules(gate, &accepted, 1) == SG_ERR_INVALID);
+  model.setting_named_profile_values = (sg_effect_operand_bytes_t)OPERAND_TEXT(
+      "8:--config,7:managed,6:strict,8:--config,7:adhoc-x,6:strict,"
+      "8:--config,5:clear,0:,");
   rule.first.setting_required_named_row = 4u;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   rule.first.setting_required_named_row = 0u;
@@ -48236,6 +48257,20 @@ static void test_environment_selected_configuration_profile(void) {
   check_with_limits(gate,
                     "export BACKUP=unlisted && CONFIG=team/n transport peer",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, named[0].id);
+  named[1].first.setting_required_named_row = 0;
+  named[1].first.setting_allowed_named_rows = 1u | (1u << 5u);
+  CHECK(sg_gate_set_effect_rules(gate, named, 2) == SG_OK);
+  check_with_limits(gate,
+                    "export BACKUP=team/x && CONFIG=team/n transport peer",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export BACKUP=team/a && CONFIG=team/n transport peer",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  named[1].first.setting_allowed_named_rows = 1u << 5u;
+  CHECK(sg_gate_set_effect_rules(gate, named, 2) == SG_OK);
+  check_with_limits(gate,
+                    "export BACKUP=team/a && CONFIG=team/n transport peer",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, named[1].id);
   named[1].environment_fallback_profile_option = 0u;
   named[1].environment_fallback_profile_skip_absent = false;
   CHECK(sg_gate_set_effect_rules(gate, named + 1, 1) == SG_ERR_INVALID);
