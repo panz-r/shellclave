@@ -54827,6 +54827,27 @@ static void test_one_workspace_for_descriptors_and_declared_paths(void) {
       &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "ROOTS=/project/a clean_paths -- >b/side >&-",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "cd staging && ROOTS=a:b clean_paths -- a/out >'a/log'",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "cd staging && ROOTS=a:b clean_paths -- a/out >b/side >a/log",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "cd staging && ROOTS=a:b clean_paths -- a/out >a/../log",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  shell_dep_limits_t no_setup_capture = limits;
+  no_setup_capture.capture_output_opens = false;
+  const char missing_setup[] =
+      "cd staging && ROOTS=a:b clean_paths -- a/out >'a/log'";
+  CHECK(shell_dep_graph_parse(missing_setup, sizeof missing_setup - 1u,
+                              "/project", &no_setup_capture,
+                              &graph) == SHELL_DEP_OK);
+  sg_effect_result_t missing_setup_result;
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK,
+                                 &missing_setup_result) == SG_OK);
+  CHECK(missing_setup_result.status == SG_EFFECT_UNKNOWN &&
+        missing_setup_result.rule_id == rule.id);
   rule.first.path_tail_workspace_setup_modes = 1u << SHELL_DEP_PATH_OPEN_READ;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(

@@ -19559,10 +19559,69 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void intersect_workspace_tail_binding(
   }
 }
 
+/* Only the reached setup edge certifies that a captured original open
+ * and these argv fields share the incoming directory. The same spelling
+ * on a retained descriptor does not establish that fact. */
+static SHELL_NONNULL(1, 2, 3) bool symbolic_workspace_setup_open(
+    const shell_dep_graph_t *graph, const sg_effect_clause_t *clause,
+    batch_workspace_root_t *declared, uint8_t count,
+    workspace_tail_binding_t binding) {
+  if (binding.selected != FACT_YES || !binding.documents ||
+      binding.documents > SHELL_DEP_MAX_NODES)
+    return false;
+  const shell_dep_doc_t *doc = &graph->nodes[binding.documents - 1u].doc;
+  if (doc->cwd_alternate || (doc->cwd_known && doc->cwd_absolute) ||
+      (doc->flags &
+       (SHELL_DEP_DOC_FLAG_DYNAMIC_NAME | SHELL_DEP_DOC_FLAG_EXPANSION_FAILED |
+        SHELL_DEP_DOC_FLAG_IMPLICIT)))
+    return false;
+  char decoded[SG_EFFECT_MAX_PATH];
+  const char *path = doc->value;
+  size_t width = doc->value_len;
+  if (!(doc->flags & SHELL_DEP_DOC_FLAG_RESOLVED_PATH)) {
+    if (shell_process_write_word_value(doc->path, doc->path_len, decoded,
+                                       sizeof decoded,
+                                       &width) != SHELL_PROCESS_OK)
+      return false;
+    path = decoded;
+  }
+  if (!width || path[0] == '/')
+    return false;
+  char normalized[SG_EFFECT_MAX_PATH + 1u];
+  sg_effect_operand_bytes_t relative;
+  if (relative_file_tail(graph, path, width, normalized, &relative) != FACT_YES)
+    return false;
+  document_key_view_t file = {normalized, relative.length + 1u, false};
+  enum launch_path_relation relation =
+      clause->path_tail_strict ? LAUNCH_PATH_STRICT_TREE : LAUNCH_PATH_TREE;
+  for (uint8_t j = 0; j < count; ++j) {
+    batch_workspace_root_t *entry = &declared[j];
+    if (entry->validity != FACT_YES || entry->result == FACT_NO)
+      continue;
+    uint8_t candidates = entry->possible_roots;
+    while (candidates) {
+      unsigned lane = shell_ctz32(candidates);
+      uint8_t bit = (uint8_t)(1u << lane);
+      candidates &= (uint8_t)~bit;
+      fact_truth_t member =
+          workspace_path_membership(file, entry->roots.members[lane], relation,
+                                    clause->maximum_path_tail_depth, true);
+      if (member == FACT_NO)
+        entry->possible_roots &= (uint8_t)~bit;
+      if (member != FACT_YES)
+        entry->proved_roots &= (uint8_t)~bit;
+    }
+    entry->result = workspace_root_mask_grade(
+        (workspace_root_masks_t){entry->possible_roots, entry->proved_roots});
+  }
+  return true;
+}
+
 static SHELL_NONNULL(1, 2, 3, 4, 5) void seed_workspace_tail_bindings(
     const shell_dep_graph_t *graph, const shell_dep_cmd_t *cmd,
     const sg_effect_clause_t *clause, const workspace_tail_bindings_t *bindings,
-    batch_workspace_root_t *declared, uint8_t count, uint32_t offset) {
+    batch_workspace_root_t *declared, uint8_t count, uint32_t offset,
+    bool symbolic_setup) {
   for (unsigned k = 0; k < bindings->count; ++k)
     intersect_workspace_tail_binding(graph, cmd, clause, bindings->keys,
                                      declared, count, offset, bindings->owner,
@@ -19577,7 +19636,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void seed_workspace_tail_bindings(
     uint16_t slot = link - 1u;
     workspace_tail_binding_t binding =
         select_workspace_setup_binding(graph, bindings->setup, bindings, slot);
-    if (binding.selected != FACT_NO)
+    if (binding.selected != FACT_NO &&
+        (!symbolic_setup || !symbolic_workspace_setup_open(
+                                graph, clause, declared, count, binding)))
       intersect_workspace_tail_binding(graph, cmd, clause, bindings->keys,
                                        declared, count, offset, bindings->owner,
                                        binding);
@@ -19754,7 +19815,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 8, 9) fact_truth_t workspace_tail_values(
         (tail->directory.data
              ? tail->directory.data[0] != '/'
              : clause->operand_model->helper_file_relative_to_invocation);
-    bool symbolic_basis = !aux && !cwd.data && !cmd->cwd_alternate &&
+    bool setup_only = aux && aux->setup && !aux->count && !aux->missing_setup &&
+                      !clause->helper_environment_root_at_declared_directory;
+    bool symbolic_basis = (!aux || setup_only) && !cwd.data &&
+                          !cmd->cwd_alternate &&
                           clause->relative_environment_root &&
                           (direct_symbolic || helper_symbolic);
     uint8_t root_position = helper_workspace_executable_kind(clause->kind)
@@ -19813,7 +19877,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 8, 9) fact_truth_t workspace_tail_values(
         binding_clause.maximum_path_tail_depth = 0u;
       }
       seed_workspace_tail_bindings(graph, cmd, &binding_clause, aux, declared,
-                                   count, offset);
+                                   count, offset, symbolic_basis && setup_only);
     }
     path_tail_t cursor = *tail;
     fact_truth_t proof = scan_workspace_tail(
