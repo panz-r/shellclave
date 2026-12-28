@@ -54526,6 +54526,43 @@ static void test_glob_evidence_from_unquoted_parameter(void) {
   fields.spelling = "${PATTERN:+plain}";
   CHECK(sg_gate_evaluate(gate, inert_alternate, sizeof inert_alternate - 1u,
                          buffer, bytes, &result) == SG_ERR_EXPAND);
+  st_policy_t *list_shape = command_policy("collect_fixture --");
+  add_command_pattern(list_shape, "collect_fixture -- * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, list_shape, SG_VERDICT_ALLOW) ==
+        SG_OK);
+  sg_effect_operand_model_t list = model;
+  list.shape_policy = list_shape;
+  list.source_spelling =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("2:$@,4:${*},");
+  sg_effect_rule_t list_rule = rule;
+  list_rule.first.owner_policy = list_shape;
+  list_rule.first.operand_model = &list;
+  list_rule.first.source_require_pathname_erasure = true;
+  CHECK(sg_gate_set_effect_rules(gate, &list_rule, 1) == SG_OK);
+  fields.spelling = "$@";
+  fields.fields = "9:a.fixture,9:*.fixture,";
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+  check_source_fields(gate, "collect_fixture -- $@", buffer, bytes,
+                      SG_EFFECT_NO_MATCH, 0);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MIXED;
+  check_source_fields(gate, "collect_fixture -- $@", buffer, bytes,
+                      SG_EFFECT_MATCH, list_rule.id);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED;
+  fields.fields = "";
+  check_source_fields(gate, "collect_fixture -- $@", buffer, bytes,
+                      SG_EFFECT_UNKNOWN, list_rule.id);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_ERASED;
+  check_source_fields(gate, "collect_fixture -- $@", buffer, bytes,
+                      SG_EFFECT_NO_MATCH, 0);
+  fields.spelling = "${*}";
+  fields.fields = "9:a.fixture,9:b.fixture,";
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+  check_source_fields(gate, "collect_fixture -- ${*}", buffer, bytes,
+                      SG_EFFECT_NO_MATCH, 0);
+  const char quoted_list[] = "collect_fixture -- \"$@\"";
+  fields.spelling = "\"$@\"";
+  CHECK(sg_gate_evaluate(gate, quoted_list, sizeof quoted_list - 1u, buffer,
+                         bytes, &result) == SG_ERR_EXPAND);
   model.source_spelling =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("21:${PATTERN:-*.fixture},");
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
@@ -54591,6 +54628,7 @@ static void test_glob_evidence_from_unquoted_parameter(void) {
                       SG_EFFECT_UNKNOWN, rule.id);
   free(buffer);
   sg_gate_free(gate);
+  st_policy_free(list_shape);
   st_policy_free(shape);
 }
 

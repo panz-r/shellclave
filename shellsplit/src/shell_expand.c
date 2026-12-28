@@ -231,6 +231,16 @@ static SHELL_NONNULL(1) bool expand_pathname_scalar_fragments(const char *word,
          expand_pathname_literal_prefix(word, length, length, &cursor);
 }
 
+/* An independent unquoted positional list can undergo splitting and
+ * pathname expansion. Concatenated lists do not inherit this admission. */
+static SHELL_NONNULL(1) bool expand_pathname_positional_list(const char *text,
+                                                             size_t length) {
+  return (length == 2u && text[0] == '$' &&
+          (text[1] == '@' || text[1] == '*')) ||
+         (length == 4u && text[0] == '$' && text[1] == '{' && text[3] == '}' &&
+          (text[2] == '@' || text[2] == '*'));
+}
+
 /* Quoted fragments may be joined with inert literal bytes without
  * introducing a pathname pattern. Do not look through an unquoted
  * expansion, brace, tilde or metacharacter. The shared quote walker
@@ -351,7 +361,8 @@ shell_expand_resolve(const shell_dep_expand_request_t *request, void *context) {
          !shell_source_word_has_parameter_value_glob(request->word,
                                                      request->word_length) &&
          !expand_pathname_scalar_fragments(request->word,
-                                           request->word_length)))
+                                           request->word_length) &&
+         !expand_pathname_positional_list(request->word, request->word_length)))
       goto rejected;
     switch (status) {
     case SHELL_EXPAND_RESOLVED_PATHNAME_ERASED:
