@@ -884,8 +884,9 @@ static SHELL_NONNULL(1) uint8_t
       (launch_output_mode_tree_kind(kind) &&
        (!clause->path || clause->scope_path_at_command_cwd)))
     return SG_CAPTURE_OUTPUT_OPENS;
-  if (kind == SG_EFFECT_COMMAND_AUX_FILE_IN_TREE &&
-      clause->scope_path_at_command_cwd)
+  if ((kind == SG_EFFECT_COMMAND_AUX_FILE_IN_TREE &&
+       clause->scope_path_at_command_cwd) ||
+      (kind == SG_EFFECT_AUX_FD_FILES_IN_TREE && !clause->path))
     return SG_CAPTURE_INPUT_OPENS | SG_CAPTURE_OUTPUT_OPENS;
   return 0;
 }
@@ -8884,6 +8885,13 @@ static SHELL_NONNULL(1, 2,
                                              const shell_dep_cmd_t *cmd,
                                              sg_effect_clause_t *tree);
 
+static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
+    retained_launch_path_alternatives(const shell_dep_graph_t *graph,
+                                      const shell_dep_cmd_t *cmd,
+                                      const sg_effect_clause_t *clause,
+                                      uint16_t pair,
+                                      document_key_context_t *keys);
+
 typedef struct {
   uint8_t lower, upper;
 } launch_file_slot_span_t;
@@ -8915,29 +8923,23 @@ static SHELL_NONNULL(1, 2, 3) launch_file_slot_span_t
                           const sg_effect_clause_t *selector,
                           document_key_context_t *keys) {
   launch_file_slot_span_t count = {0};
-  sg_effect_clause_t lexical;
-  const sg_effect_clause_t *scope = selector;
-  if (!selector->path && selector->kind == SG_EFFECT_AUX_FD_FILES_IN_TREE) {
-    if (launch_cwd_tree(graph, cmd, &lexical)) {
-      lexical.kind = selector->kind;
-      scope = &lexical;
-    } else {
-      scope = NULL;
-    }
-  }
+  static const sg_effect_clause_t outside_cwd = {
+      .kind = SG_EFFECT_AUX_FD_FILES_IN_TREE,
+      .scope_path_at_command_cwd = true,
+      .path = ".",
+      .path_length = 1u,
+  };
+  const sg_effect_clause_t *scope =
+      !selector->path && selector->kind == SG_EFFECT_AUX_FD_FILES_IN_TREE
+          ? &outside_cwd
+          : selector;
   for (uint32_t slot = 0; slot < SHELL_DEP_LAUNCH_FD_COUNT; ++slot) {
     uint16_t cover = shell_dep_auxiliary_launch_cover(cmd, slot);
     fact_truth_t selected = select_auxiliary_file(graph, cover, selector, slot);
     if (selected == FACT_NO)
       continue;
-    fact_truth_t match = FACT_UNKNOWN;
-    if (cover && scope) {
-      match = retained_path_test(graph, scope, (uint8_t)cover - 1u, keys);
-      unsigned other = cover >> 8;
-      if (other && match != FACT_UNKNOWN &&
-          retained_path_test(graph, scope, other - 1u, keys) != match)
-        match = FACT_UNKNOWN;
-    }
+    fact_truth_t match =
+        retained_launch_path_alternatives(graph, cmd, scope, cover, keys);
     if (selected < match)
       match = selected;
     count.lower += match == FACT_YES;

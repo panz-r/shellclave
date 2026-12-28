@@ -19685,6 +19685,56 @@ static void test_auxiliary_descriptor_scope_and_mode(void) {
   st_policy_free(commands);
 }
 
+static void test_auxiliary_files_use_each_invocation_directory(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("worker_fixture");
+  st_policy_t *commands = command_policy("probe");
+  add_command_pattern(commands, "cd *");
+  add_command_pattern(commands, "exec");
+  add_command_pattern(commands, "exit 1");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t rule = {
+      .id = 60266,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_AUX_FD_FILES_IN_TREE,
+                .owner_policy = owner,
+                .auxiliary_descriptor = 3,
+                .auxiliary_open_modes = 1u << SHELL_DEP_PATH_OPEN_READ},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_fds = limits.capture_input_opens =
+      limits.capture_output_opens = true;
+  const char both_outside[] =
+      "if probe; then cd ./a || exit 1; else cd ./b || exit 1; fi; "
+      "worker_fixture 3</shared";
+  check_with_limits(gate, both_outside, &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, rule.id);
+  const char one_outside[] =
+      "if probe; then cd ./a || exit 1; else cd ./b || exit 1; fi; "
+      "worker_fixture 3</project/a/in";
+  check_with_limits(gate, one_outside, &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, rule.id);
+  const char both_inside[] =
+      "if probe; then cd ./a || exit 1; else cd ./b || exit 1; fi; "
+      "worker_fixture 3<in";
+  check_with_limits(gate, both_inside, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  /* A relative inherited open is not rebased in the child. */
+  const char inherited[] =
+      "exec 3<in || exit 1; "
+      "if probe; then cd ./a || exit 1; else cd ./b || exit 1; fi; "
+      "worker_fixture";
+  check_with_limits(gate, inherited, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    rule.id);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(owner);
+}
+
 static void test_auxiliary_stdio_lexical_separation(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -61981,6 +62031,7 @@ int main(void) {
   test_auxiliary_selected_slots_pairwise_distinct();
   test_invocation_relative_auxiliary_binding();
   test_declared_tail_outside_environment_roots();
+  test_auxiliary_files_use_each_invocation_directory();
   test_auxiliary_stdio_lexical_separation();
   test_stdout_stderr_separate_lexical_files();
   test_launch_stdin_output_files_distinct();
