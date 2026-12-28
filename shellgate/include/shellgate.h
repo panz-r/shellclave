@@ -2602,6 +2602,13 @@ typedef struct {
    * a pathname match within the selected nonempty window. Multiple matches
    * from one occurrence contribute one. Zero disables the requirement. */
   uint16_t path_tail_minimum_matching_words;
+  /* Require this many distinct source words to supply a certified match
+   * inside the window or a certified zero-field pathname erasure at its
+   * boundary. Retained patterns and ordinary fields do not qualify. Unlike
+   * the matching-only minimum this also applies to an admitted empty
+   * window. Requires no_glob_fallback, and an empty window needs the
+   * explicit glob-erasure contract. */
+  uint16_t path_tail_minimum_resolved_pathname_words;
   /* Cap one class of fields in the same declared nonempty window, or count
    * source words that erased or contributed a pathname match there. A zero
    * cap excludes only the specified class.

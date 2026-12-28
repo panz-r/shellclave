@@ -32869,6 +32869,31 @@ static void test_fixed_pathname_tails_require_glob_evidence(void) {
     check_source_fields(gate, script[j], buffer, size, SG_EFFECT_NO_MATCH, 0);
     check_source_fields(gate, no_targets[j], buffer, size, SG_EFFECT_UNKNOWN,
                         rule.id);
+    sg_effect_rule_t resolved_words = rule;
+    resolved_words.first.path_tail_minimum_resolved_pathname_words = 2u;
+    CHECK(sg_gate_set_effect_rules(gate, &resolved_words, 1) == SG_OK);
+    check_source_fields(gate, all_erased[j], buffer, size, SG_EFFECT_NO_MATCH,
+                        0);
+    check_source_fields(gate, one_erased[j], buffer, size, SG_EFFECT_MATCH,
+                        rule.id);
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED;
+    check_source_fields(gate, all_erased[j], buffer, size, SG_EFFECT_UNKNOWN,
+                        rule.id);
+    fields.fields = "16:/jobs/in.fixture,17:/jobs/out.fixture,";
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+    check_source_fields(gate, script[j], buffer, size, SG_EFFECT_MATCH,
+                        rule.id);
+    fields.fields = "16:/jobs/in.fixture,";
+    check_source_fields(gate, all_erased[j], buffer, size, SG_EFFECT_NO_MATCH,
+                        0);
+    sg_effect_rule_t different_minima[] = {rule, resolved_words};
+    different_minima[0].outcome = SG_VERDICT_DENY_ESCALATE;
+    different_minima[1].id++;
+    CHECK(sg_gate_set_effect_rules(gate, different_minima, 2) == SG_OK);
+    check_source_fields(gate, script[j], buffer, size, SG_EFFECT_MATCH,
+                        different_minima[1].id);
+    resolved_words.first.path_tail_requires_no_glob_fallback = false;
+    CHECK(sg_gate_set_effect_rules(gate, &resolved_words, 1) == SG_ERR_INVALID);
     sg_effect_rule_t cap = rule;
     cap.first.path_tail_requires_no_glob_fallback = false;
     cap.first.path_tail_pathname_cap_kind =
