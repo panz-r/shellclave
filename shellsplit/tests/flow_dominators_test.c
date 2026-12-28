@@ -14820,7 +14820,7 @@ static void bounded_occurrence_product_oracle(void) {
       CHECK(got == SHELL_FLOW_NO_POINT
                 ? !expected
                 : got < offsets[n] && sparse_witness[got]);
-      if (retained.acyclic) {
+      {
         bool any_family = false;
         /* Three named families and a fresh one containing only wildcards. */
         for (uint8_t k = 1u; k <= 4u; ++k)
@@ -14829,9 +14829,31 @@ static void bounded_occurrence_product_oracle(void) {
                   &graph, &reached, &resets, (const uint8_t (*)[2])keyed_reset,
                   offsets, uncertain, k, limit, true,
                   NULL) != SHELL_FLOW_NO_POINT;
-        uint16_t packed = shell_flow_sparse_key_selective_limit_ordered(
-            &graph, &retained.order, &resets, (const uint8_t (*)[2])keyed_reset,
-            offsets, uncertain, limit);
+        uint16_t packed;
+        if (retained.acyclic) {
+          packed = shell_flow_sparse_key_selective_limit_ordered(
+              &graph, &retained.order, &resets,
+              (const uint8_t (*)[2])keyed_reset, offsets, uncertain, limit);
+        } else {
+          uint8_t fixed[3u * ATTEMPT_ORACLE_POINTS];
+          shell_flow_key_partition_t partition;
+          shell_flow_partition_selective_keys(
+              &graph, (const uint8_t (*)[2])keyed_reset, offsets, uncertain,
+              fixed, &partition);
+          CHECK(partition.selective_count <= 3u);
+          packed =
+              partition.any_packed
+                  ? shell_flow_sparse_key_attempt_limit_with_reset_schedule(
+                        &graph, &retained, &resets, offsets, fixed, limit)
+                  : SHELL_FLOW_NO_POINT;
+          for (unsigned k = 0;
+               packed == SHELL_FLOW_NO_POINT && k < partition.selective_count;
+               ++k)
+            packed = shell_flow_sparse_key_family_interval_limit(
+                &graph, &reached, &resets, (const uint8_t (*)[2])keyed_reset,
+                offsets, uncertain, partition.selective[k], limit,
+                partition.wildcard, NULL);
+        }
         CHECK((packed != SHELL_FLOW_NO_POINT) == any_family);
         if (any_family)
           CHECK(packed < offsets[n] && uncertain[packed]);

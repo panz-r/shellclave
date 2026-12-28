@@ -4400,6 +4400,32 @@ uint16_t shell_flow_sparse_key_selective_limit_ordered(
                                   offsets, true, resets, key_cuts);
 }
 
+void shell_flow_partition_selective_keys(const shell_flow_graph_t *graph,
+                                         const uint8_t (*key_cuts)[2],
+                                         const uint16_t *offsets,
+                                         const uint8_t *keys, uint8_t *packed,
+                                         shell_flow_key_partition_t *result) {
+  enum { CUT_FAMILY = 1u, SEEN_FAMILY = 2u };
+  uint8_t flags[UINT8_MAX + 1u] = {0};
+  uint16_t points = graph->point_count, used = offsets[points];
+  result->selective_count = 0;
+  result->any_packed = result->wildcard = false;
+  for (uint16_t at = 0; at < points; ++at)
+    for (unsigned e = 0; e < graph->points[at].successor_count; ++e)
+      flags[key_cuts[at][e]] |= CUT_FAMILY;
+  for (uint16_t i = 0; i < used; ++i) {
+    uint8_t key = keys[i];
+    flags[key] |= SEEN_FAMILY;
+    packed[i] = flags[key] & CUT_FAMILY ? 0u : key;
+    result->any_packed |= packed[i] != 0u;
+  }
+  result->wildcard = (flags[SHELL_FLOW_ANY_ATTEMPT_KEY] & SEEN_FAMILY) != 0;
+  for (unsigned key = 1u; key < SHELL_FLOW_ANY_ATTEMPT_KEY; ++key)
+    if ((flags[key] & CUT_FAMILY) &&
+        (result->wildcard || (flags[key] & SEEN_FAMILY)))
+      result->selective[result->selective_count++] = (uint8_t)key;
+}
+
 /* A single-cap caller stops at its first crossing. A frontier caller
  * records only new maxima in the same visit order, so each cap is filled
  * once and its witness is identical to the single-cap query. */

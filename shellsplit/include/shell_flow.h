@@ -1906,6 +1906,24 @@ uint16_t shell_flow_sparse_key_selective_limit_ordered(
     const uint16_t *offsets, const uint8_t *keys, uint8_t limit)
     SHELL_NONNULL(1, 2, 4, 5, 6);
 
+/* Split sparse key observations for a selective-reset query on cycles.
+ * Preserve original observation indices in packed (zeroing only families
+ * needing selective schedules). The wildcard stays in the packed query,
+ * including its fresh-family lane, and also contributes to each listed
+ * selective family. Input uses the sparse key and edge-label contracts
+ * above. packed needs offsets[point_count] bytes; it may alias keys. */
+typedef struct {
+  uint8_t selective[SHELL_FLOW_ANY_ATTEMPT_KEY - 1u];
+  uint8_t selective_count;
+  bool any_packed, wildcard;
+} shell_flow_key_partition_t;
+void shell_flow_partition_selective_keys(const shell_flow_graph_t *graph,
+                                         const uint8_t (*key_cuts)[2],
+                                         const uint16_t *offsets,
+                                         const uint8_t *keys, uint8_t *packed,
+                                         shell_flow_key_partition_t *result)
+    SHELL_NONNULL(1, 2, 3, 4, 5, 6);
+
 /* Test one key family under shared resets and an additional reset on
  * each edge whose declared label equals key. Zero means no keyed reset;
  * 255 is reserved for unknown observations, never a reset label. Branches
