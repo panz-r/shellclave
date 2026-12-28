@@ -57536,13 +57536,20 @@ static void test_glob_evidence_from_unquoted_parameter(void) {
       "20:${PATTERN#pre}$@/end,20:./$@${OTHER:-suffix},16:${DIR:-prefix}$@,");
   CHECK(sg_gate_set_effect_rules(gate, &list_rule, 1) == SG_OK);
   static const char *const combined_lists[] = {
-      "${PATTERN#pre}$@/end",
-      "./$@${OTHER:-suffix}",
-      "${DIR:-prefix}$@",
+      "${PATTERN#pre}$@/end", "./$@${OTHER:-suffix}",
+      "${DIR:-prefix}$@",     "${@#pre}",
+      "${*//pre/}",           "${@,,}",
+      "${@/%$EXT/.out}",      "./${*#${PREFIX:-pre}}",
   };
   for (size_t j = 0; j < sizeof combined_lists / sizeof *combined_lists; ++j) {
-    char source[80];
+    char source[96], spelling[96];
     fields.spelling = combined_lists[j];
+    int framed = snprintf(spelling, sizeof spelling, "%zu:%s,",
+                          strlen(fields.spelling), fields.spelling);
+    CHECK(framed > 0 && (size_t)framed < sizeof spelling);
+    list.source_spelling =
+        (sg_effect_operand_bytes_t){spelling, (size_t)framed};
+    CHECK(sg_gate_set_effect_rules(gate, &list_rule, 1) == SG_OK);
     int length = snprintf(source, sizeof source, "collect_fixture -- %s",
                           fields.spelling);
     CHECK(length > 0 && (size_t)length < sizeof source);
@@ -57563,8 +57570,10 @@ static void test_glob_evidence_from_unquoted_parameter(void) {
   fields.fields = "9:a.fixture,";
   fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
   const char *const opaque_lists[] = {
-      "./\"$@\"",  "$@$*",        "${DIR:-$@}/prefix", "${DIR:=prefix}$@",
-      "${@:2:-1}", "${@:OFFSET}", "${@:2}$@"};
+      "./\"$@\"",         "$@$*",           "${DIR:-$@}/prefix",
+      "${DIR:=prefix}$@", "${@:2:-1}",      "${@:OFFSET}",
+      "${@:2}$@",         "${@#pre}$*",     "${@#${PREFIX:=pre}}",
+      "${*//pre/$@}",     "./\"${@#pre}\"", "${@@Q}"};
   for (size_t j = 0; j < sizeof opaque_lists / sizeof *opaque_lists; ++j) {
     char source[80];
     fields.spelling = opaque_lists[j];

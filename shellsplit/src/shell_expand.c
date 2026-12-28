@@ -307,8 +307,10 @@ static SHELL_NONNULL(1, 7) bool expand_pathname_scalar_operand(
  * later directory separators belong to the replacement. The matcher
  * controls transformations of the scalar but is not itself expanded as
  * a pathname, and supplies no evidence about the resulting fields. */
-static SHELL_NONNULL(1) bool expand_pathname_scalar_replacement(
-    const char *text, size_t end, size_t cursor, unsigned depth) {
+static SHELL_NONNULL(1) bool expand_pathname_replacement(const char *text,
+                                                         size_t end,
+                                                         size_t cursor,
+                                                         unsigned depth) {
   if (cursor < end &&
       (text[cursor] == '/' || text[cursor] == '#' || text[cursor] == '%'))
     ++cursor;
@@ -320,6 +322,28 @@ static SHELL_NONNULL(1) bool expand_pathname_scalar_replacement(
   return stop == end || (shell_source_work_charge(1) &&
                          expand_pathname_scalar_operand(
                              text, stop + 1u, end, true, false, depth, &stop));
+}
+
+/* These transformations may leave or introduce pathname syntax in
+ * the resulting word. A positional-list matcher and replacement obey
+ * the same bounded scalar operand grammar as a named scalar; this
+ * never declares how many fields an element contributes. */
+static SHELL_NONNULL(1) bool expand_pathname_pattern_transform(const char *text,
+                                                               size_t end,
+                                                               size_t cursor,
+                                                               unsigned char op,
+                                                               unsigned depth) {
+  if (op == '/')
+    return expand_pathname_replacement(text, end, cursor, depth);
+  if (cursor < end && (unsigned char)text[cursor] == op)
+    ++cursor;
+  size_t stop;
+  return expand_pathname_scalar_operand(text, cursor, end, false, false, depth,
+                                        &stop);
+}
+
+static bool expand_pathname_pattern_operator(unsigned char op) {
+  return op == '/' || op == '#' || op == '%' || op == '^' || op == ',';
 }
 
 /* A nonmutating default can pass through the original scalar. An alternate
@@ -345,19 +369,12 @@ static SHELL_NONNULL(1) bool expand_pathname_scalar_selection(
   if (cursor >= end)
     return false;
   unsigned char op = (unsigned char)text[cursor++];
-  if (op == '/')
-    return expand_pathname_scalar_replacement(text, end, cursor, depth - 1u);
+  if (expand_pathname_pattern_operator(op))
+    return expand_pathname_pattern_transform(text, end, cursor, op, depth - 1u);
   /* A case-only transformation can retain pattern bytes after changing
    * the scalar. Other @ transformations may quote or reframe the result. */
   if (op == '@')
     return end - cursor == 1u && strchr("ULu", text[cursor]);
-  if (op == '#' || op == '%' || op == '^' || op == ',') {
-    if (cursor < end && (unsigned char)text[cursor] == op)
-      ++cursor;
-    size_t stop;
-    return expand_pathname_scalar_operand(text, cursor, end, false, false,
-                                          depth - 1u, &stop);
-  }
   if (op != '+' && op != '-')
     return false;
   return expand_pathname_scalar_fragments(
@@ -386,9 +403,9 @@ static SHELL_NONNULL(1) size_t
                                                                          : 0;
 }
 
-/* A literal slice of the positional list is still one list. A sign
- * adjacent to the first colon is selection syntax, not an offset.
- * Reject arithmetic operands and negative list lengths. */
+/* An outer list can be plain, have a literal slice or use an element
+ * transformation with bounded scalar operands. No nested list, indirect
+ * form, reframing operator or computed slice is admitted here. */
 static SHELL_NONNULL(1) bool expand_pathname_positional_list(const char *text,
                                                              size_t length) {
   if (length == 2u)
@@ -398,7 +415,12 @@ static SHELL_NONNULL(1) bool expand_pathname_positional_list(const char *text,
     return false;
   if (length == 4u)
     return true;
-  return length >= 6u && text[3] == ':' && text[4] != '+' && text[4] != '-' &&
+  unsigned char op = (unsigned char)text[3];
+  if (expand_pathname_pattern_operator(op))
+    return expand_pathname_pattern_transform(text, length - 1u, 4u, op,
+                                             PATHNAME_SELECTION_DEPTH - 1u);
+  /* A sign adjacent to the first colon is selection syntax, not an offset. */
+  return length >= 6u && op == ':' && text[4] != '+' && text[4] != '-' &&
          expand_pathname_substring(text, length - 1u, 4u, true);
 }
 
@@ -432,7 +454,7 @@ static SHELL_NONNULL(1) bool expand_pathname_scalar_fragments(
      * nonmutating scalar expansions. An affix need not apply to every
      * field, and a substitution may contribute no bytes. Only the exact
      * resolver attests resulting fields. A list is not a scalar operand
-     * and cannot appear inside a transformation or beside another list. */
+     * and cannot appear inside a matcher, replacement or another list. */
     if (expand_pathname_positional_list(part, width)) {
       if (positional || fragment.quote ||
           selection_depth != PATHNAME_SELECTION_DEPTH)
