@@ -1770,6 +1770,10 @@ typedef enum {
    * prefixes and cannot borrow inherited values or assert runtime defaults. */
   SG_EFFECT_COMMAND_OPTION_KEY,
   SG_EFFECT_COMMAND_HELPER_OPTION_KEY,
+  /* Inherited CPU-time bound in seconds at an original pathname open.
+   * May check soft, hard or modeled equality, independently of command
+   * launch state and without claiming CPU consumption. */
+  SG_EFFECT_FILE_SETUP_CPU_SOFT_LIMIT,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -2742,15 +2746,15 @@ typedef struct {
   /* On modeled COMMAND_*_SOFT_LIMIT kinds select the inherited hard cap
    * instead. Same resource and interval units, but a soft limit within
    * the requested interval does not establish a matching hard cap.
-   * FILE_SETUP_NOFILE_SOFT_LIMIT also accepts this flag to check the
-   * original pathname setup's hard descriptor cap. FSIZE does not. */
+   * FILE_SETUP_NOFILE_SOFT_LIMIT and FILE_SETUP_CPU_SOFT_LIMIT also
+   * accept this flag at original pathname setup. FSIZE does not. */
   bool resource_hard_limit;
   /* CPU and NOFILE only: the selected child must have no room to
    * raise its soft limit without changing its hard limit. Selects the
    * modeled launch relation in addition to the requested numeric interval,
    * not runtime usage or the ability to replace the hard cap. For
-   * FILE_SETUP_NOFILE_SOFT_LIMIT select that relation at the original
-   * pathname setup, before the command body's own changes. */
+   * FILE_SETUP_NOFILE_SOFT_LIMIT or FILE_SETUP_CPU_SOFT_LIMIT select
+   * that relation at pathname setup, before the body's own changes. */
   union {
     bool resource_soft_equals_hard;
     bool cpu_soft_equals_hard; /* Retained spelling for CPU callers. */

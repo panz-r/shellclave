@@ -101,10 +101,11 @@ struct sg_effect_plan {
   size_t count;
   uint32_t soft_launch_limits, hard_launch_limits;
   uint8_t launch_captures, pipeline_proof_phases, env_cache_width;
-  uint32_t setup_limit_resources, launch_limit_relations;
+  uint32_t setup_limit_resources, setup_hard_limit_resources;
+  uint32_t launch_limit_relations, setup_limit_relations;
   bool setup_umask, umask_cover_violations, file_projection_reuse;
   bool exact_environment, source_origins;
-  bool scalar_origins, setup_nofile_hard, setup_nofile_relation;
+  bool scalar_origins;
   sg_effect_step_t steps[];
 };
 
@@ -737,6 +738,8 @@ setup_limit_resource(sg_effect_kind_t kind) {
     return SHELL_FLOW_SOFT_LIMIT_FSIZE;
   case SG_EFFECT_FILE_SETUP_NOFILE_SOFT_LIMIT:
     return SHELL_FLOW_SOFT_LIMIT_NOFILE;
+  case SG_EFFECT_FILE_SETUP_CPU_SOFT_LIMIT:
+    return SHELL_FLOW_SOFT_LIMIT_CPU;
   default:
     return SHELL_FLOW_SOFT_LIMIT_COUNT;
   }
@@ -1141,7 +1144,7 @@ static SHELL_NONNULL(1) uint8_t
     setup_limit_captures(const sg_effect_clause_t *clause) {
   if (clause->kind == SG_EFFECT_FILE_SETUP_FSIZE_SOFT_LIMIT)
     return SG_CAPTURE_OUTPUT_OPENS;
-  if (clause->kind != SG_EFFECT_FILE_SETUP_NOFILE_SOFT_LIMIT)
+  if (!setup_limit_kind(clause->kind))
     return 0;
   uint8_t modes = clause->setup_path_open_modes;
   if (!modes)
@@ -1317,9 +1320,11 @@ static SHELL_NONNULL(1) bool valid_open_path_scope(
 
 static SHELL_NONNULL(1) bool valid_setup_path_scope(
     const sg_effect_clause_t *clause) {
-  unsigned allowed = clause->kind == SG_EFFECT_FILE_SETUP_NOFILE_SOFT_LIMIT
-                         ? OPEN_BUDGET_MODES
-                         : OPEN_BUDGET_WRITE | OPEN_BUDGET_RDWR;
+  unsigned allowed =
+      setup_limit_kind(clause->kind) &&
+              clause->kind != SG_EFFECT_FILE_SETUP_FSIZE_SOFT_LIMIT
+          ? OPEN_BUDGET_MODES
+          : OPEN_BUDGET_WRITE | OPEN_BUDGET_RDWR;
   return !(clause->setup_path_open_modes & ~allowed) &&
          valid_open_path_scope(clause, true);
 }
@@ -3669,9 +3674,10 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
            valid_open_path_scope(c, false);
   }
   if (c->resource_soft_equals_hard &&
-      c->kind != SG_EFFECT_FILE_SETUP_NOFILE_SOFT_LIMIT &&
-      (!soft_limit_kind(c->kind) ||
-       !shell_dep_resource_ordered_counts(soft_limit_resource(c->kind))))
+      !(setup_limit_kind(c->kind)
+            ? shell_dep_resource_ordered_counts(setup_limit_resource(c->kind))
+            : soft_limit_kind(c->kind) && shell_dep_resource_ordered_counts(
+                                              soft_limit_resource(c->kind))))
     return false;
   if (c->kind == SG_EFFECT_COMMAND_EDITOR_OPTION_STATE) {
     return c->owner_policy && c->editor_option_required &&
@@ -3904,9 +3910,10 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
        (c->inherited_output_destinations & ~((1u << 10u) - 1u))))
     return false;
   if (c->resource_hard_limit &&
-      c->kind != SG_EFFECT_FILE_SETUP_NOFILE_SOFT_LIMIT &&
-      (!soft_limit_kind(c->kind) ||
-       !shell_dep_resource_tracks_hard(soft_limit_resource(c->kind))))
+      !(setup_limit_kind(c->kind)
+            ? shell_dep_resource_tracks_hard(setup_limit_resource(c->kind))
+            : soft_limit_kind(c->kind) &&
+                  shell_dep_resource_tracks_hard(soft_limit_resource(c->kind))))
     return false;
   if (c->kind == SG_EFFECT_COMMAND_PIPELINE_COMPLETION) {
     if (c->required_umask)
@@ -7451,8 +7458,8 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
   plan->launch_captures = 0;
   plan->pipeline_proof_phases = 0;
   plan->setup_umask = plan->umask_cover_violations = false;
-  plan->setup_limit_resources = 0;
-  plan->setup_nofile_hard = plan->setup_nofile_relation = false;
+  plan->setup_limit_resources = plan->setup_hard_limit_resources = 0;
+  plan->setup_limit_relations = 0;
   plan->file_projection_reuse = false;
   plan->exact_environment = false;
   plan->source_origins = false;
@@ -7488,11 +7495,13 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     shell_flow_soft_limit_resource_t resource =
         setup_limit_resource(step->rule.first.kind);
     if (resource != SHELL_FLOW_SOFT_LIMIT_COUNT) {
-      plan->setup_nofile_relation |= step->rule.first.resource_soft_equals_hard;
+      uint32_t bit = UINT32_C(1) << resource;
+      if (step->rule.first.resource_soft_equals_hard)
+        plan->setup_limit_relations |= bit;
       if (step->rule.first.resource_hard_limit)
-        plan->setup_nofile_hard = true;
+        plan->setup_hard_limit_resources |= bit;
       else
-        plan->setup_limit_resources |= UINT32_C(1) << resource;
+        plan->setup_limit_resources |= bit;
       plan->launch_captures |= setup_limit_captures(&step->rule.first);
     } else {
       resource = soft_limit_resource(step->rule.first.kind);
@@ -35309,8 +35318,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10, 11) sg_error_t
   uint8_t umask_union_indexed = 0;
   shell_flow_umask_bits_t any_umask[2];
   shell_flow_umask_index_t umask;
-  shell_flow_soft_limit_setup_index_t setup_limits[2], setup_hard_nofile;
-  uint8_t setup_nofile_relations[SHELL_DEP_MAX_NODES];
+  shell_flow_soft_limit_setup_index_t setup_limits[3], setup_hard_limits[2];
+  uint8_t setup_limit_relations[2][SHELL_DEP_MAX_NODES];
   uint32_t limit_indexed = 0, limit_seeds = 0;
   bool limit_seeds_checked = false;
   shell_flow_umask_setup_index_t setup_umask;
@@ -35981,14 +35990,17 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10, 11) sg_error_t
           limit_seeds_checked = true;
         }
         if (limit_seeds & bit) {
+          /* FSIZE owns the soft-only slot; NOFILE and CPU also have
+           * optional hard and relation projections from the same pass. */
+          unsigned tracked = resource == SHELL_FLOW_SOFT_LIMIT_CPU;
           if (plan->setup_limit_resources & bit)
-            setup_row = &setup_limits[resource == SHELL_FLOW_SOFT_LIMIT_NOFILE];
-          if (plan->setup_nofile_hard &&
-              resource == SHELL_FLOW_SOFT_LIMIT_NOFILE)
-            hard_setup_row = &setup_hard_nofile;
-          if (plan->setup_nofile_relation &&
-              resource == SHELL_FLOW_SOFT_LIMIT_NOFILE)
-            setup_relation_row = setup_nofile_relations;
+            setup_row = &setup_limits[resource == SHELL_FLOW_SOFT_LIMIT_FSIZE
+                                          ? 2u
+                                          : tracked];
+          if (plan->setup_hard_limit_resources & bit)
+            hard_setup_row = &setup_hard_limits[tracked];
+          if (plan->setup_limit_relations & bit)
+            setup_relation_row = setup_limit_relations[tracked];
           if (plan->launch_limit_relations & bit) {
             relation_row = limit_relation_row(
                 limit_rows, bit, limit_seeds & plan->launch_limit_relations,
