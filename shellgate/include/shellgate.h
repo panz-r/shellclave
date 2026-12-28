@@ -3854,8 +3854,10 @@ typedef struct {
   /* A unary total workspace pathname budget with workspace_root_position:
    * check the bound independently for each represented lexical workspace
    * on a route, rather than sharing a global count. Use a cap in the
-   * bounded per-key range. Ambiguous workspace identities are unresolved;
-   * selecting a root does not identify a runtime filesystem object.
+   * bounded per-key range. A complete cover of up to two possible roots
+   * retains a separate upper count for each. A proved charge requires
+   * one identified root; an incomplete cover is unresolved. None of
+   * these lexical roots identify a runtime filesystem object.
    * Incompatible with checkpoint resets and per-invocation path dedup. */
   bool pathname_budget_per_workspace;
   /* Optional for a pipe equality or precedence policy. A sequence of up to four

@@ -26686,6 +26686,7 @@ static void test_path_attempts_are_bounded_by_lexical_workspace(void) {
   add_command_pattern(owner, "publish_fixture * *");
   st_policy_t *flow = command_policy("probe_fixture");
   add_command_pattern(flow, "export *");
+  add_command_pattern(flow, "exit 1");
   add_command_pattern(flow, "true");
   add_command_pattern(flow, "false");
   CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
@@ -26742,6 +26743,26 @@ static void test_path_attempts_are_bounded_by_lexical_workspace(void) {
   check_with_limits(gate, ambiguous, &limits, SG_EFFECT_UNKNOWN,
                     SG_VERDICT_DENY, rule.id);
   check(gate, separate, SG_EFFECT_NO_MATCH, 0, 0);
+  /* The broad workspace may contribute two paths; the narrow workspace
+   * can contribute only the nested one. Do not copy the broad maximum
+   * into the narrow bucket. */
+  rule.max_attempts = 2u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate,
+      "if probe_fixture; then export ROOTS=/shared:/project/blue || exit 1; "
+      "else export ROOTS=/shared:/project/blue/nested || exit 1; fi; "
+      "publish_fixture blue/outer blue/nested/a; "
+      "ROOTS=/shared:/project/blue/nested publish_fixture blue/nested/b",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "if probe_fixture; then export ROOTS=/shared:/project/blue || exit 1; "
+      "else export ROOTS=/shared:/project/blue/nested || exit 1; fi; "
+      "publish_fixture blue/outer blue/nested/a; "
+      "ROOTS=/shared:/project/blue publish_fixture blue/nested/b",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.max_attempts = 1u;
   rule.budget_exits = SG_EFFECT_CLEANUP_EXIT_SUCCESS;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "ROOTS=/shared:blue publish_fixture blue/a blue/b; false",

@@ -26287,7 +26287,7 @@ typedef struct {
   union {
     uint8_t labels[SHELL_DEP_MAX_NODES];
     /* A unary per-workspace aggregate has no setup observations. */
-    uint8_t workspace_family[SHELL_DEP_MAX_NODES];
+    uint16_t workspace_family[SHELL_DEP_MAX_NODES][2];
     /* Aggregate streams store only real opens in edges. This sorted map
      * resolves their virtual positions; other positions name a phase. */
     uint16_t setup_offsets[SHELL_DEP_MAX_NODES];
@@ -26442,9 +26442,28 @@ static SHELL_NONNULL(1, 2) fact_truth_t
 
 typedef struct {
   uint16_t count, examined;
-  uint8_t family;
-  bool complete;
+  uint16_t family[2]; /* low byte is key; high byte is count capped at 9. */
+  bool complete, unbounded_families;
 } distinct_lane_tally_t;
+
+static SHELL_NONNULL(1) void remember_workspace_attempts(
+    distinct_lane_tally_t *tally, uint8_t family, uint16_t count) {
+  if (family == ROUTE_KEY_UNRESOLVED) {
+    tally->unbounded_families = true;
+    return;
+  }
+  unsigned cap = SHELL_FLOW_MAX_ATTEMPT_LIMIT + 1u;
+  unsigned amount = count > cap ? cap : count;
+  for (unsigned j = 0; j < 2; ++j) {
+    uint16_t existing = tally->family[j];
+    if (existing && (uint8_t)existing != family)
+      continue;
+    if ((existing >> 8) < amount)
+      tally->family[j] = (uint16_t)((amount << 8) | family);
+    return;
+  }
+  tally->unbounded_families = true;
+}
 
 static SHELL_NONNULL(1, 2) uint8_t
     workspace_world_budget_key(const workspace_owner_roots_t *workspace,
@@ -26684,14 +26703,10 @@ static SHELL_NONNULL(1, 2, 6, 7, 11) sg_error_t covered_path_tail_tally(
         }
       }
       tally.count += pathname_word_quota_count(&quota, proof_only);
-      if (workspace && per_workspace && tally.count) {
-        uint8_t family =
-            workspace_world_budget_key(workspace, keys, lane, world);
-        if (!combined.family)
-          combined.family = family;
-        else if (family != combined.family)
-          combined.family = ROUTE_KEY_UNRESOLVED;
-      }
+      if (workspace && per_workspace && tally.count)
+        remember_workspace_attempts(
+            &combined, workspace_world_budget_key(workspace, keys, lane, world),
+            tally.count);
       if (proof_only ? tally.count < combined.count
                      : tally.count > combined.count)
         combined.count = tally.count;
@@ -27181,20 +27196,29 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
             erasures_only ? &erasures : NULL, per_workspace);
         if (error != SG_OK)
           return error;
-        if (per_workspace && tally.count &&
-            (!tally.family || tally.family == ROUTE_KEY_UNRESOLVED)) {
-          if (proof_only)
-            continue;
-          stream->unproved = OPEN_STREAM_INVOKE | owner;
-          return SG_OK;
+        if (per_workspace && tally.count) {
+          if (tally.unbounded_families || !tally.family[0] ||
+              (proof_only && tally.family[1])) {
+            if (proof_only)
+              continue;
+            stream->unproved = OPEN_STREAM_INVOKE | owner;
+            return SG_OK;
+          }
+          if (proof_only) {
+            /* The stored world maxima are not the proved lower bound. */
+            unsigned cap = SHELL_FLOW_MAX_ATTEMPT_LIMIT + 1u;
+            unsigned amount = tally.count > cap ? cap : tally.count;
+            tally.family[0] =
+                (uint16_t)((amount << 8) | (uint8_t)tally.family[0]);
+          }
+          stream->workspace_family[owner][0] = tally.family[0];
+          stream->workspace_family[owner][1] = tally.family[1];
         }
         if (!proof_only && !tally.complete) {
           stream->unproved = OPEN_STREAM_INVOKE | owner;
           return SG_OK;
         }
         fields += tally.examined;
-        if (per_workspace)
-          stream->workspace_family[owner] = tally.family;
         invocation_count[owner] = tally.count;
         stream->count += tally.count;
         continue;
@@ -27675,22 +27699,34 @@ static SHELL_NONNULL(1, 2, 3, 4) uint16_t
   unsigned index = limit - 1u;
   unsigned bit = 1u << index;
   if (!(attempts->known & bit)) {
-    uint8_t weights[SHELL_FLOW_MAX_POINTS], labels[SHELL_FLOW_MAX_POINTS];
+    uint16_t offsets[SHELL_FLOW_MAX_POINTS + 1u];
+    uint16_t owners[2u * SHELL_FLOW_MAX_POINTS];
+    uint8_t weights[2u * SHELL_FLOW_MAX_POINTS],
+        labels[2u * SHELL_FLOW_MAX_POINTS];
+    uint16_t used = 0;
     for (uint16_t at = 0; at < flow->point_count; ++at) {
-      unsigned count = memo->stream.offsets[at + 1u] - memo->stream.offsets[at];
-      weights[at] = count > limit ? (uint8_t)(limit + 1u) : (uint8_t)count;
-      labels[at] =
-          count ? memo->stream.workspace_family[flow->points[at].owner] : 0u;
+      offsets[at] = used;
+      if (memo->stream.offsets[at + 1u] == memo->stream.offsets[at])
+        continue;
+      uint8_t owner = flow->points[at].owner;
+      for (unsigned j = 0; j < 2; ++j) {
+        uint16_t entry = memo->stream.workspace_family[owner][j];
+        if (!entry)
+          break;
+        owners[used] = owner;
+        labels[used] = (uint8_t)entry;
+        weights[used++] = (uint8_t)(entry >> 8);
+      }
     }
+    offsets[flow->point_count] = used;
     ensure_flow_schedule(flow, reached, schedule);
-    uint16_t point = shell_flow_weighted_label_attempt_limit(
-        flow, &schedule->value, labels, weights, limit);
-    attempts->conflicts[index] =
-        point == SHELL_FLOW_NO_POINT
-            ? UINT16_MAX
-            : OPEN_STREAM_INVOKE | flow->points[point].owner;
+    uint16_t observation = shell_flow_sparse_weighted_label_attempt_limit(
+        flow, &schedule->value, offsets, labels, weights, limit);
+    attempts->conflicts[index] = observation == SHELL_FLOW_NO_POINT
+                                     ? UINT16_MAX
+                                     : OPEN_STREAM_INVOKE | owners[observation];
     attempts->known |= (uint8_t)bit;
-    if (point == SHELL_FLOW_NO_POINT)
+    if (observation == SHELL_FLOW_NO_POINT)
       attempts->tightest_proved = limit;
   }
   return attempts->conflicts[index];
