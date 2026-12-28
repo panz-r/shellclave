@@ -9124,6 +9124,31 @@ TEST(resolved_command_standard_path_request) {
   pass_count++;
 }
 
+TEST(exec_launch_environment_certificate) {
+  shell_dep_graph_t graph;
+  const char *scripts[] = {
+      "exec -c worker",    "builtin exec -ca alias worker",
+      "exec -ac worker",   "exec -a -c worker",
+      "exec -- worker -c", "command worker",
+      "exec 3>&-",
+  };
+  for (size_t i = 0; i < sizeof scripts / sizeof *scripts; ++i) {
+    ASSERT(parse(scripts[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int index = find_first_cmd(&graph);
+    ASSERT(index >= 0);
+    shell_dep_cmd_t *cmd = &graph.nodes[index].cmd;
+    ASSERT(cmd->effective_exec_environment ==
+           (i < 2   ? SHELL_DEP_EXEC_ENV_CLEARED
+            : i < 5 ? SHELL_DEP_EXEC_ENV_PRESERVED
+                    : SHELL_DEP_EXEC_ENV_UNPROVED));
+    cmd->effective_exec_environment =
+        i < 2 ? SHELL_DEP_EXEC_ENV_PRESERVED : SHELL_DEP_EXEC_ENV_CLEARED;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
+  }
+  pass_count++;
+}
+
 TEST(validation_rejects_inconsistent_effective_command_position) {
   shell_dep_graph_t graph;
   ASSERT(parse("echo x", &graph) == SHELL_DEP_OK);
@@ -18221,6 +18246,7 @@ TEST(validation_rejects_concealed_bash_stdin_prefix) {
     graph.status |= SHELL_DEP_STATUS_TRUNCATED;
     cmd->status_shell_exit = SHELL_DEP_SHELL_EXIT_NONE;
     cmd->effective_command_known = false;
+    cmd->effective_exec_environment = SHELL_DEP_EXEC_ENV_UNPROVED;
     cmd->effective_command_token = 0;
     cmd->effective_command_wrapper = SHELL_DEP_COMMAND_DIRECT;
     if (cmd->status_search_return)
@@ -18342,6 +18368,7 @@ TEST(validation_rejects_concealed_nonexport_assignment) {
     graph.status |= SHELL_DEP_STATUS_TRUNCATED;
     owner->status_shell_exit = SHELL_DEP_SHELL_EXIT_NONE;
     owner->effective_command_known = false;
+    owner->effective_exec_environment = SHELL_DEP_EXEC_ENV_UNPROVED;
     owner->effective_command_token = 0;
     owner->effective_command_wrapper = SHELL_DEP_COMMAND_DIRECT;
     /* Truncating the target also removes any derived return certificate.
@@ -42654,6 +42681,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_close_without_redirect_metadata);
   RUN(validation_rejects_inconsistent_effective_command_position);
   RUN(resolved_command_standard_path_request);
+  RUN(exec_launch_environment_certificate);
   RUN(validation_rejects_duplicate_single_primary_observations);
   RUN(validation_rejects_invalid_terminal_pipe_reader);
   RUN(validation_rejects_contradictory_conditional_summaries);

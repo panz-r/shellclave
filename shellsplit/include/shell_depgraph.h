@@ -614,6 +614,12 @@ typedef enum {
   SHELL_DEP_COMMAND_EXEC = 3, /* `exec` replaces the shell with its target. */
 } shell_dep_command_wrapper_t;
 
+typedef enum {
+  SHELL_DEP_EXEC_ENV_UNPROVED = 0,
+  SHELL_DEP_EXEC_ENV_PRESERVED,
+  SHELL_DEP_EXEC_ENV_CLEARED,
+} shell_dep_exec_environment_t;
+
 /* Expression truth before redirection/setup failures. UNKNOWN retains both
  * return outcomes; ZERO means failure and NONZERO means success. */
 typedef enum {
@@ -1037,6 +1043,9 @@ typedef struct {
    * search path via -p. False for other, unknown or inspection-only forms.
    * This says nothing about which executable is found. */
   bool effective_command_standard_path_requested;
+  /* Environment supplied to a resolved exec replacement, not the environment
+   * used by Bash to find the executable. Zero outside a proved exec form. */
+  uint8_t effective_exec_environment; /* shell_dep_exec_environment_t */
   /* A certified external target of a resolved command wrapper or a direct
    * lookup in a subshell, with literal argv and supported local setup. This
    * does not identify a runtime executable. If invoked it can return either

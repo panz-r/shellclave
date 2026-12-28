@@ -5402,6 +5402,7 @@ typedef struct {
   bool persistent_redirects;
   bool terminal_option_error;
   bool literal_options;
+  uint8_t environment;
   uint8_t outcomes;
 } dep_exec_analysis_t;
 
@@ -8071,7 +8072,7 @@ static SHELL_NONNULL(1) dep_exec_analysis_t
   enum { OPTIONS = 1u, ALIAS = 2u, OPERAND = 4u };
   unsigned phases = OPTIONS;
   uint8_t outcomes = 0;
-  bool have_target = false, unknown_target = false;
+  bool have_target = false, unknown_target = false, clear_environment = false;
   for (uint32_t i = command + 1; i < tokens->count; i++) {
     if (dep_skip_nonargument(tokens, &i))
       continue;
@@ -8115,13 +8116,13 @@ static SHELL_NONNULL(1) dep_exec_analysis_t
           next |= OPERAND;
         } else if (!option.valid) {
           outcomes |= DEP_STATUS_MAY_FAIL;
-        } else if (option.tail_is_argv0) {
-          if (option.attached_static || option.attached_dynamic)
-            next |= OPTIONS;
-          if (!option.attached_static)
-            next |= ALIAS;
         } else {
-          next |= OPTIONS;
+          clear_environment |= option.clear_env;
+          if (!option.tail_is_argv0 || option.attached_static ||
+              option.attached_dynamic)
+            next |= OPTIONS;
+          if (option.tail_is_argv0 && !option.attached_static)
+            next |= ALIAS;
         }
       }
       if (replacement) {
@@ -8152,6 +8153,9 @@ static SHELL_NONNULL(1) dep_exec_analysis_t
       persistent && (outcomes & DEP_STATUS_MAY_SUCCEED) != 0;
   if (outcomes == DEP_STATUS_TERMINAL && !unknown_target && have_target) {
     result.kind = DEP_EXEC_REPLACE;
+    if (result.literal_options)
+      result.environment = clear_environment ? SHELL_DEP_EXEC_ENV_CLEARED
+                                             : SHELL_DEP_EXEC_ENV_PRESERVED;
   } else if (outcomes == DEP_STATUS_MAY_FAIL) {
     result.kind = DEP_EXEC_OPTION_ERROR;
   } else if (outcomes != DEP_STATUS_MAY_SUCCEED) {
@@ -37608,6 +37612,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     node->cmd.effective_command_token = 0;
     node->cmd.effective_command_known = false;
     node->cmd.effective_command_standard_path_requested = false;
+    node->cmd.effective_exec_environment = SHELL_DEP_EXEC_ENV_UNPROVED;
     node->cmd.effective_command_wrapper = SHELL_DEP_COMMAND_DIRECT;
     owner_assignment_stop[cmd_node_idx] = assignment_stop;
     /* Install each inline document once before expanding later redirect
@@ -38888,6 +38893,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           node->cmd.effective_command_token = token;
           node->cmd.effective_command_known = true;
           node->cmd.effective_command_wrapper = execution_wrapper;
+          node->cmd.effective_exec_environment = exec_analysis.environment;
           node->cmd.effective_command_standard_path_requested =
               execution_wrapper == SHELL_DEP_COMMAND_SEARCH &&
               command_resume->standard_path;
@@ -39843,6 +39849,7 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
           node->cmd.effective_command_token >= node->cmd.token_count) {
         node->cmd.effective_command_known = false;
         node->cmd.effective_command_standard_path_requested = false;
+        node->cmd.effective_exec_environment = SHELL_DEP_EXEC_ENV_UNPROVED;
         node->cmd.effective_command_token = 0;
         node->cmd.effective_command_wrapper = SHELL_DEP_COMMAND_DIRECT;
       }
@@ -48405,6 +48412,7 @@ static bool dep_validation_wrapper_matches(const shell_dep_cmd_t *cmd) {
       return false;
     dep_exec_analysis_t exec = dep_analyze_exec(&argv, effective, persistent);
     return exec.kind == DEP_EXEC_REPLACE &&
+           exec.environment == cmd->effective_exec_environment &&
            exec.target.start == cmd->tokens[cmd->effective_command_token] &&
            exec.target.len == cmd->token_lens[cmd->effective_command_token];
   }
@@ -55733,7 +55741,9 @@ dep_validate_graph(const shell_dep_graph_t *g) {
                       n->cmd.effective_command_standard_path_requested ||
                       n->cmd.effective_command_wrapper !=
                           SHELL_DEP_COMMAND_DIRECT) ||
-           n->cmd.effective_command_wrapper > SHELL_DEP_COMMAND_EXEC)) {
+           n->cmd.effective_command_wrapper > SHELL_DEP_COMMAND_EXEC ||
+           (n->cmd.effective_exec_environment != SHELL_DEP_EXEC_ENV_UNPROVED &&
+            n->cmd.effective_command_wrapper != SHELL_DEP_COMMAND_EXEC))) {
         dep_validation_error(&r, "CMD node %u: invalid effective command", i);
       }
       if (r.error_count < SHELL_DEP_MAX_VALIDATE_ERRORS &&
