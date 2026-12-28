@@ -21471,6 +21471,25 @@ static void test_truncation_of_surviving_auxiliary_path(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "transform_fixture 4<in/data >>in/data", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
+  limits.capture_launch_fd_covers = true;
+  const char disjoint[] =
+      "if probe; then exec 4<in/a || exit 1; "
+      "else exec 4<in/b || exit 1; fi; transform_fixture >in/c";
+  const char overlap[] =
+      "if probe; then exec 4<in/a || exit 1; "
+      "else exec 4<in/b || exit 1; fi; transform_fixture >in/b";
+  check_with_limits(gate, disjoint, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, overlap, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_RESTRICT_ON_MATCH;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, disjoint, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, overlap, &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_REVIEW, rule.id);
+  check_with_limits(gate,
+                    "if probe; then exec 4>in/a || exit 1; "
+                    "else exec 4>in/b || exit 1; fi; transform_fixture >in/b",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  limits.capture_launch_fd_covers = false;
   rule.action = SG_EFFECT_RESTRICT_ON_MATCH;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate, "transform_fixture 4<\"$INPUT\" >in/data", &limits,

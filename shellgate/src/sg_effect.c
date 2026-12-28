@@ -22330,13 +22330,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
     uint16_t files;
     if (auxiliary) {
       unsigned slot = input->auxiliary_descriptor - SHELL_DEP_LAUNCH_FD_FIRST;
-      uint16_t file = shell_dep_auxiliary_launch_file(&node->cmd, slot);
-      fact_truth_t mode = select_auxiliary_file(graph, file, input, slot);
+      uint16_t cover = shell_dep_auxiliary_launch_cover(&node->cmd, slot);
+      fact_truth_t mode = select_auxiliary_file(graph, cover, input, slot);
       if (mode == FACT_NO)
         return FACT_NO;
       if (mode < selected)
         selected = mode;
-      files = launch_binding_documents(file, 0);
+      files = auxiliary_binding_documents(cover);
     } else {
       files = launch_binding_documents(common_launch_input_document(&node->cmd),
                                        whole_launch_stdin_pair(&node->cmd));
