@@ -2567,6 +2567,12 @@ typedef struct {
    * Zero leaves the position unconstrained. Requires the directory and
    * explicit executable checks; this does not assert runtime lookup. */
   uint8_t path_list_executable_directory_position;
+  /* Require the bound executable's exact directory in the absolute
+   * prefix of the list, before the first CWD-dependent fallback (including
+   * an admitted empty component). Other absolute directories may precede
+   * it. When a position is selected, that slot must be in the prefix.
+   * This checks the declared list, not which image the shell would run. */
+  bool path_list_executable_precedes_relative;
 
   /* On fixed environment search lists and executable-request environment
    * lists admitting relative entries, interpret a zero-width component as the

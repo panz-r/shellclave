@@ -58999,6 +58999,36 @@ static void test_fixed_toolchain_path_list_with_cwd_alternatives(void) {
       &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, exact_directory.id);
   exact_directory.first.path_list_includes_executable_directory = false;
   CHECK(sg_gate_set_effect_rules(gate, &exact_directory, 1) == SG_ERR_INVALID);
+  exact_directory.first.path_list_includes_executable_directory = true;
+  exact_directory.first.path_list_executable_directory_position = 0u;
+  exact_directory.first.path_list_executable_precedes_relative = true;
+  exact_directory.first.path_list_empty_component_is_cwd = true;
+  CHECK(sg_gate_set_effect_rules(gate, &exact_directory, 1) == SG_OK);
+  check_with_limits(gate,
+                    "cd ./tool && TOOL_OVERRIDE=/project/tool/lib:"
+                    "/project/tool/bin:extras /project/tool/bin/worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd ./tool && TOOL_OVERRIDE=extras:"
+                    "/project/tool/bin /project/tool/bin/worker",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    exact_directory.id);
+  check_with_limits(gate,
+                    "cd ./tool/lib && TOOL_OVERRIDE=:/project/tool/bin "
+                    "/project/tool/bin/worker",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    exact_directory.id);
+  check_with_limits(gate,
+                    "cd ./tool/lib && TOOL_OVERRIDE=/project/tool/bin: "
+                    "/project/tool/bin/worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  exact_directory.first.path_list_executable_directory_position = 2u;
+  CHECK(sg_gate_set_effect_rules(gate, &exact_directory, 1) == SG_OK);
+  check_with_limits(gate,
+                    "TOOL_OVERRIDE=/project/tool/bin:/project/tool/lib "
+                    "/project/tool/bin/worker",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    exact_directory.id);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
 
   check_with_limits(gate,

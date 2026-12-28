@@ -4092,7 +4092,8 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
         c->kind != SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_ENV_PATH_LIST) ||
        !c->relative_environment_root))
     return false;
-  if (c->path_list_executable_directory_position &&
+  if ((c->path_list_executable_directory_position ||
+       c->path_list_executable_precedes_relative) &&
       !c->path_list_includes_executable_directory)
     return false;
   if (c->path_list_includes_executable_directory &&
@@ -19108,7 +19109,7 @@ static fact_truth_t search_directory_suffix(launch_environment_root_t root,
 static SHELL_NONNULL(1, 2, 3) void advance_fixed_path_lane(
     const fixed_env_path_cover_t *test, fixed_env_path_lane_t *lane,
     const sg_effect_operand_bytes_t *roots, size_t count, size_t position,
-    unsigned role, launch_environment_root_t component) {
+    unsigned role, launch_environment_root_t component, bool absolute_prefix) {
   const sg_effect_clause_t *clause = test->clause;
   launch_environment_root_t anchored =
       anchor_environment_root(component, test->cwd[role]);
@@ -19188,21 +19189,30 @@ static SHELL_NONNULL(1, 2, 3) void advance_fixed_path_lane(
   lane->common = matching;
   lane->required &= (uint8_t)~matching;
   unsigned wanted = clause->path_list_executable_directory_position;
-  if (!lane->seen_request_dir && (!wanted || position == wanted)) {
+  if (!lane->seen_request_dir && (!wanted || position == wanted) &&
+      (!clause->path_list_executable_precedes_relative || absolute_prefix)) {
     sg_effect_operand_bytes_t dir = test->directory[role];
-    lane->placed = launch_path_in_environment_scope(
-        (document_key_view_t){dir.data, (uint32_t)dir.length, false}, anchored,
-        LAUNCH_PATH_EXACT, 0);
+    fact_truth_t placed =
+        !dir.data && clause->path_list_executable_precedes_relative
+            ? FACT_UNKNOWN
+            : launch_path_in_environment_scope(
+                  (document_key_view_t){dir.data, (uint32_t)dir.length, false},
+                  anchored, LAUNCH_PATH_EXACT, 0);
+    if (!clause->path_list_executable_precedes_relative ||
+        placed > lane->placed)
+      lane->placed = placed;
     lane->seen_request_dir = lane->placed == FACT_YES;
   }
 }
 
 static SHELL_NONNULL(1) fact_truth_t
     finish_fixed_path_lane(const fixed_env_path_lane_t *lane, size_t position,
-                           unsigned wanted) {
+                           unsigned wanted, bool absolute_prefix) {
   if (lane->verdict == FACT_NO ||
       !unresolved_entries_can_cover(lane->required, lane->unknown_entries))
     return FACT_NO;
+  if (absolute_prefix)
+    return lane->placed < lane->verdict ? lane->placed : lane->verdict;
   if (wanted)
     return position < wanted || lane->placed == FACT_NO ? FACT_NO
            : lane->placed == FACT_UNKNOWN               ? FACT_UNKNOWN
@@ -19238,16 +19248,23 @@ static SHELL_NONNULL(2) fact_truth_t
   fixed_env_path_lane_t lane[2];
   for (unsigned j = 0; j < lanes; ++j) {
     lane[j].prior_root = lane[j].unknown_entries = lane[j].seen_count = 0u;
-    lane[j].common = all & test->mask[j];
+    lane[j].common = clause->path_list_executable_precedes_relative &&
+                             test->request[j] == FACT_UNKNOWN
+                         ? all
+                         : all & test->mask[j];
     lane[j].required = clause->path_list_required_roots;
-    lane[j].placed = FACT_UNKNOWN;
+    lane[j].placed =
+        clause->path_list_executable_precedes_relative ? FACT_NO : FACT_UNKNOWN;
     lane[j].verdict = test->request[j];
-    lane[j].seen_request_dir = !test->directory[j].length;
+    lane[j].seen_request_dir =
+        !clause->path_list_executable_precedes_relative &&
+        !test->directory[j].length;
   }
   unsigned pending_forms = clause->path_list_absolute_components |
                            clause->path_list_relative_components;
   unsigned pending_empty = clause->path_list_required_empty_slots;
   unsigned allowed_empty = clause->path_list_allowed_empty_slots;
+  bool absolute_prefix = true;
   size_t position = 0u;
   for (size_t next = 0; next <= value.length;) {
     bool empty;
@@ -19262,6 +19279,7 @@ static SHELL_NONNULL(2) fact_truth_t
       return FACT_NO;
     bool absolute = entry.length && entry.data[0] == '/';
     unsigned form_bit = position <= 8u ? 1u << (position - 1u) : 0u;
+    absolute_prefix &= absolute;
     if ((empty && allowed_empty && !(allowed_empty & form_bit)) ||
         (!empty && (pending_empty & form_bit)))
       return FACT_NO;
@@ -19284,7 +19302,7 @@ static SHELL_NONNULL(2) fact_truth_t
     for (unsigned j = 0; j < lanes; ++j)
       if (lane[j].verdict != FACT_NO)
         advance_fixed_path_lane(test, &lane[j], roots, count, position, j,
-                                parsed);
+                                parsed, absolute_prefix);
     if (lane[0].verdict == FACT_NO &&
         (!test->alternate || lane[1].verdict == FACT_NO))
       return FACT_NO;
@@ -19295,9 +19313,11 @@ static SHELL_NONNULL(2) fact_truth_t
       position < test->roots->last_suffix)
     return FACT_NO;
   unsigned wanted = clause->path_list_executable_directory_position;
-  fact_truth_t first = finish_fixed_path_lane(&lane[0], position, wanted);
-  return test->alternate &&
-                 first != finish_fixed_path_lane(&lane[1], position, wanted)
+  bool precedes = clause->path_list_executable_precedes_relative;
+  fact_truth_t first =
+      finish_fixed_path_lane(&lane[0], position, wanted, precedes);
+  return test->alternate && first != finish_fixed_path_lane(&lane[1], position,
+                                                            wanted, precedes)
              ? FACT_UNKNOWN
              : first;
 }
