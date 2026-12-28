@@ -9947,11 +9947,11 @@ static SHELL_NONNULL(1, 3, 4, 5) fact_truth_t
 /* A selected relative request uses the lexical CWD for that alternative.
  * Absolute operands do not depend on the directory. */
 static SHELL_NONNULL(1, 2, 6, 7) fact_truth_t
-    canonical_file_request(const shell_dep_graph_t *graph, const char *word,
+    canonical_path_request(const shell_dep_graph_t *graph, const char *word,
                            size_t length, uint32_t cwd_offset,
                            bool absolute_cwd,
                            char path[SG_EFFECT_MAX_PATH + 1u],
-                           size_t *path_length) {
+                           size_t *path_length, bool allow_directory) {
   if (!length || length > SG_EFFECT_MAX_PATH || memchr(word, 0, length) ||
       (word[0] != '/' && !absolute_cwd))
     return FACT_UNKNOWN;
@@ -9961,33 +9961,51 @@ static SHELL_NONNULL(1, 2, 6, 7) fact_truth_t
   if (!resolved_effect_path(graph, &request, path, &identity) ||
       identity.has_parent_component)
     return FACT_UNKNOWN;
-  if (identity.requires_directory)
+  if (identity.requires_directory && !allow_directory)
     return FACT_NO;
   *path_length = identity.length;
   return FACT_YES;
+}
+
+static inline SHELL_NONNULL(1, 2, 6, 7) fact_truth_t
+    canonical_file_request(const shell_dep_graph_t *graph, const char *word,
+                           size_t length, uint32_t cwd_offset,
+                           bool absolute_cwd,
+                           char path[SG_EFFECT_MAX_PATH + 1u],
+                           size_t *path_length) {
+  return canonical_path_request(graph, word, length, cwd_offset, absolute_cwd,
+                                path, path_length, false);
 }
 
 /* A temporary lexical root lets the shared Shellsplit normalizer retain
  * a parent-free relative tail when the real directory is unknown. Its
  * slash is not evidence that the actual request is absolute. */
 static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
-    relative_file_tail(const shell_dep_graph_t *graph, const char *word,
-                       size_t length, char path[SG_EFFECT_MAX_PATH + 1u],
-                       sg_effect_operand_bytes_t *out) {
+    relative_request_tail(const shell_dep_graph_t *graph, const char *word,
+                          size_t length, char path[SG_EFFECT_MAX_PATH + 1u],
+                          sg_effect_operand_bytes_t *out,
+                          bool allow_directory) {
   if (!length || length >= SG_EFFECT_MAX_PATH)
     return FACT_UNKNOWN;
   char rooted[SG_EFFECT_MAX_PATH];
   rooted[0] = '/';
   memcpy(rooted + 1u, word, length);
   size_t width;
-  fact_truth_t grade = canonical_file_request(graph, rooted, length + 1u, 0u,
-                                              false, path, &width);
+  fact_truth_t grade = canonical_path_request(
+      graph, rooted, length + 1u, 0u, false, path, &width, allow_directory);
   if (grade == FACT_YES) {
-    if (width == 1u)
+    if (width == 1u && !allow_directory)
       return FACT_NO;
     *out = (sg_effect_operand_bytes_t){path + 1u, width - 1u};
   }
   return grade;
+}
+
+static inline SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
+    relative_file_tail(const shell_dep_graph_t *graph, const char *word,
+                       size_t length, char path[SG_EFFECT_MAX_PATH + 1u],
+                       sg_effect_operand_bytes_t *out) {
+  return relative_request_tail(graph, word, length, path, out, false);
 }
 
 /* A known relative working directory lengthens the guaranteed lexical
@@ -20096,10 +20114,10 @@ static SHELL_NONNULL(1, 2, 4) fact_truth_t
  * Compare relative operands in the wrapper basis when the environment
  * declaration uses that basis, or in the helper basis when explicitly
  * selected. Actual absolute directories never use the synthetic path. */
-static SHELL_NONNULL(1, 2, 3, 5) bool symbolic_workspace_tail_key(
+static SHELL_NONNULL(1, 2, 3, 5) bool symbolic_workspace_path_key(
     const shell_dep_graph_t *graph, const shell_dep_doc_t *doc,
     const sg_effect_clause_t *clause, sg_effect_operand_bytes_t directory,
-    effect_file_key_t *key) {
+    effect_file_key_t *key, bool allow_directory) {
   const char *path = doc->value;
   size_t width = doc->value_len;
   char combined[2u * SG_EFFECT_MAX_PATH + 2u];
@@ -20111,7 +20129,8 @@ static SHELL_NONNULL(1, 2, 3, 5) bool symbolic_workspace_tail_key(
     path = combined;
   }
   sg_effect_operand_bytes_t relative;
-  if (relative_file_tail(graph, path, width, key->bytes, &relative) != FACT_YES)
+  if (relative_request_tail(graph, path, width, key->bytes, &relative,
+                            allow_directory) != FACT_YES)
     return false;
   key->length = relative.length + 1u;
   key->has_parent_component = false;
@@ -20139,7 +20158,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool symbolic_traversal_root_key(
     return false;
   shell_dep_doc_t doc =
       operand_file_document(cmd, request.data, (uint32_t)request.length);
-  return symbolic_workspace_tail_key(graph, &doc, clause, tail->directory, key);
+  /* A traversal root names a directory. Dot is the shared origin; a
+   * trailing slash is a lexical directory request, not a file identity. */
+  return symbolic_workspace_path_key(graph, &doc, clause, tail->directory, key,
+                                     true);
 }
 
 /* Accumulate the common component prefix of canonical absolute argv.
@@ -20270,7 +20292,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 7, 8, 9) fact_truth_t
     bool symbolic =
         symbolic_basis && field == FACT_YES && identity == FACT_UNKNOWN &&
         (!doc.cwd_known || !doc.cwd_absolute) && doc.value[0] != '/' &&
-        symbolic_workspace_tail_key(graph, &doc, clause, tail->directory, &key);
+        symbolic_workspace_path_key(graph, &doc, clause, tail->directory, &key,
+                                    false);
     if (symbolic)
       identity = FACT_YES;
     document_key_view_t file = {key.bytes, key.length,
@@ -30753,8 +30776,8 @@ static SHELL_NONNULL(1, 2, 6, 7, 11) sg_error_t covered_path_tail_tally(
           sg_effect_operand_bytes_t target = {0};
           if (symbolic) {
             if (field == FACT_YES && doc.value[0] != '/' &&
-                symbolic_workspace_tail_key(graph, &doc, workspace_selector,
-                                            tail.directory, &key))
+                symbolic_workspace_path_key(graph, &doc, workspace_selector,
+                                            tail.directory, &key, false))
               target = (sg_effect_operand_bytes_t){key.bytes, key.length};
           } else if (view.length != FILE_KEY_UNKNOWN && !view.parent) {
             target = (sg_effect_operand_bytes_t){view.path, view.length};

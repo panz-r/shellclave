@@ -34990,6 +34990,27 @@ static void test_direct_traversal_root_in_workspace(void) {
                     "cd \"$unknown\" || exit 1; WORK_ROOTS=$maybe "
                     "prune_fixture jobs/stage jobs/other/a note",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, symbolic.id);
+  symbolic.first.traversal_root_strict = false;
+  symbolic.first.minimum_traversal_root_depth = 0u;
+  CHECK(sg_gate_set_effect_rules(gate, &symbolic, 1) == SG_OK);
+  check_with_limits(gate,
+                    "cd \"$unknown\" || exit 1; WORK_ROOTS=. "
+                    "prune_fixture . item note",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd \"$unknown\" || exit 1; WORK_ROOTS=. "
+                    "prune_fixture stage/ stage/item note",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd \"$unknown\" || exit 1; WORK_ROOTS=. "
+                    "prune_fixture . /item note",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, symbolic.id);
+  symbolic.first.traversal_root_strict = true;
+  CHECK(sg_gate_set_effect_rules(gate, &symbolic, 1) == SG_OK);
+  check_with_limits(gate,
+                    "cd \"$unknown\" || exit 1; WORK_ROOTS=. "
+                    "prune_fixture . item note",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, symbolic.id);
   sg_effect_rule_t anchored = rule;
   anchored.id += 1000u;
   anchored.first.path_tail_common_root = true;
@@ -35240,6 +35261,11 @@ static void test_helper_traversal_root_in_workspace(void) {
       "relay_fixture --directory jobs -- prune_fixture --root=stage "
       "--target=stage/item";
   check_with_limits(gate, relative_helper, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd \"$unknown\" || exit 1; WORK_ROOTS=. "
+                    "relay_fixture --directory jobs -- "
+                    "prune_fixture --root=. --target=item",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   symbolic.first.path_tail_workspace_directories |=
       SG_EFFECT_WORKSPACE_DIRECTORY_LAUNCH;
   CHECK(sg_gate_set_effect_rules(gate, &symbolic, 1) == SG_OK);
