@@ -44684,6 +44684,101 @@ static void test_environment_selected_configuration_profile(void) {
   st_policy_free(owner);
 }
 
+static void test_helper_environment_profile_uses_its_own_directory(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("relay_fixture * -- * *");
+  add_command_pattern(owner, "relay_fixture * * -- * *");
+  st_policy_t *peer = command_policy("transport_fixture *");
+  st_policy_t *flow = command_policy("cd *");
+  add_command_pattern(flow, "probe_fixture");
+  add_command_pattern(flow, "exit 1");
+  add_command_pattern(flow, "unset -v CONFIG");
+  add_command_pattern(flow, "export *");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, flow, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("relay_fixture"),
+      .argument = 1u,
+      .helper_window_marker = OPERAND_TEXT("--"),
+      .helper_value_prefix = OPERAND_TEXT("--profile"),
+      .helper_data_marker = OPERAND_TEXT("--"),
+      .setting_opaque_value_options = OPERAND_TEXT("8:--config,"),
+      .setting_named_profile_lexical_path = true,
+      .setting_named_profile_values =
+          OPERAND_TEXT("8:--config,25:/project/team/profile.cfg,6:strict,"
+                       "8:--config,27:/project/legacy/profile.cfg,3:old,"),
+  };
+  sg_effect_rule_t rule = {
+      .id = 62777,
+      .action = SG_EFFECT_REQUIRE_SETTING_WITH_ENV_FALLBACK,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_HELPER_LAST_OPTION_IN_SET,
+                .owner_policy = owner,
+                .peer_policy = peer,
+                .operand_model = &model,
+                .setting_value = "6:strict,",
+                .setting_value_length = sizeof "6:strict," - 1u},
+      .second = {.kind = SG_EFFECT_COMMAND_ENV_PRECEDENCE,
+                 .owner_policy = owner,
+                 .environment_precedence = "CONFIG:BACKUP",
+                 .environment_precedence_length = sizeof "CONFIG:BACKUP" - 1u},
+      .environment_fallback_profile_option = 1u,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "cd ./team && CONFIG=profile.cfg relay_fixture /project/team -- "
+        "transport_fixture --",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "CONFIG=/project/team/profile.cfg relay_fixture /project/legacy -- "
+        "transport_fixture --",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.helper_directory_argument = 1u;
+  rule.first.helper_directory_relative_to_wrapper = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "cd ./legacy && CONFIG=profile.cfg relay_fixture /project/team -- "
+        "transport_fixture --",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "CONFIG=profile.cfg relay_fixture team -- transport_fixture --",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "CONFIG=profile.cfg relay_fixture legacy -- transport_fixture --",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "CONFIG=profile.cfg relay_fixture team -- transport_fixture "
+        "--config=not-declared",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "CONFIG=profile.cfg relay_fixture team -- transport_fixture "
+        "--profile=old",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(
+      gate,
+      "if probe_fixture; then cd ./team || exit 1; else cd ./legacy || exit 1; "
+      "fi; CONFIG=profile.cfg relay_fixture . -- transport_fixture --",
+      SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  check_with_limits(gate,
+                    "unset -v CONFIG && export BACKUP=profile.cfg && "
+                    "relay_fixture team -- transport_fixture --",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t paired[] = {rule, rule};
+  paired[1].id++;
+  paired[1].first.helper_directory_argument = 2u;
+  CHECK(sg_gate_set_effect_rules(gate, paired, 2) == SG_OK);
+  check(gate,
+        "CONFIG=profile.cfg relay_fixture team legacy -- transport_fixture --",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, paired[1].id);
+  sg_gate_free(gate);
+  st_policy_free(flow);
+  st_policy_free(peer);
+  st_policy_free(owner);
+}
+
 static void test_declared_named_setting_profiles(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -57711,6 +57806,7 @@ int main(void) {
   test_named_setting_profile_path_at_launch();
   test_helper_profile_path_uses_admitted_directory();
   test_environment_selected_configuration_profile();
+  test_helper_environment_profile_uses_its_own_directory();
   test_declared_named_setting_profiles();
   test_direct_typed_value_in_declared_data_tail();
   test_declared_deadline_operand();

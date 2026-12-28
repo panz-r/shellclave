@@ -2306,7 +2306,9 @@ static SHELL_NONNULL(1) bool valid_environment_fallback_profile(
     const sg_effect_rule_t *rule) {
   unsigned slot = rule->environment_fallback_profile_option;
   const sg_effect_operand_model_t *model = rule->first.operand_model;
-  if (!layered_setting_rule(rule) || !declared_setting_kind(rule->first.kind) ||
+  if (!layered_setting_rule(rule) ||
+      (!declared_setting_kind(rule->first.kind) &&
+       !helper_last_setting_kind(rule->first.kind)) ||
       !model || !model->setting_named_profile_values.length)
     return false;
   shell_netstring_iter_t iter;
@@ -10665,7 +10667,7 @@ typedef struct {
   /* An active profile can share the last expected comparison across rules.
    * Zero is untested; otherwise stores fact_truth_t plus one. */
   setting_test_t expected_profile;
-  const sg_installed_operand_model_t *profile_model;
+  const sg_effect_clause_t *profile_clause;
   uint8_t profile_option;
   bool profile_keeps_empty, profile_test_ready, profile_requires_local;
   uint8_t profile_fallback_grade; /* fact_truth_t */
@@ -16412,21 +16414,56 @@ static SHELL_NONNULL(2) fact_truth_t
   return first;
 }
 
+/* SETTING_ABSENT from a helper was issued only after wrapper, shape,
+ * helper and directory admission. Read that field from the same argv
+ * journal; do not reconstruct the frame or retain a pathname per owner. */
+static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
+    test_effective_named_profile(const env_flow_context_t *ctx,
+                                 env_prefix_index_t *index, uint8_t owner,
+                                 uint32_t *visits, sg_error_t *error,
+                                 const shell_command_arguments_t *arguments) {
+  const sg_effect_clause_t *clause = index->profile_clause;
+  const shell_dep_node_t *node = &ctx->graph->nodes[owner];
+  environment_profile_request_t request = {
+      .model = (const sg_installed_operand_model_t *)clause->operand_model,
+      .expected = &index->expected_profile,
+      .origin = {.node = node,
+                 .graph = ctx->graph,
+                 .profile_in_helper = helper_last_setting_kind(clause->kind)},
+      .slot = index->profile_option};
+  char directory[SG_EFFECT_MAX_PATH + 1u];
+  if (helper_pathname_setting(clause) && clause->helper_directory_argument) {
+    size_t position = clause->helper_directory_argument, length;
+    shell_command_field_cursor_t cursor = shell_command_field_cursor();
+    if (!shell_command_seek_certified_field(node, arguments, position,
+                                            &cursor) ||
+        !copy_certified_field(&node->cmd, cursor.token, cursor.value, directory,
+                              sizeof directory, &length,
+                              position - cursor.first, NULL))
+      return FACT_UNKNOWN;
+    request.origin.profile_helper_directory =
+        (sg_effect_operand_bytes_t){directory, length};
+  }
+  return effective_env_winners_with_origin(
+      ctx, index, owner, visits, error, test_environment_profile_request,
+      &request, index->profile_keeps_empty,
+      (fact_truth_t)index->profile_fallback_grade, NULL,
+      index->profile_requires_local);
+}
+
 static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
     effective_env_profile_test(const env_flow_context_t *ctx,
                                env_prefix_index_t *index, uint8_t owner,
-                               uint32_t *visits, sg_error_t *error) {
-  environment_profile_request_t request = {
-      .model = index->profile_model,
-      .expected = &index->expected_profile,
-      .origin = {.node = &ctx->graph->nodes[owner], .graph = ctx->graph},
-      .slot = index->profile_option};
+                               uint32_t *visits, sg_error_t *error,
+                               const shell_command_arguments_t *arguments) {
+  if (index->profile_clause)
+    return test_effective_named_profile(ctx, index, owner, visits, error,
+                                        arguments);
   return effective_env_winners_with_origin(
-      ctx, index, owner, visits, error,
-      request.model ? test_environment_profile_request : test_effective_setting,
-      request.model ? (const void *)&request : &index->expected_profile,
-      index->profile_keeps_empty, (fact_truth_t)index->profile_fallback_grade,
-      NULL, index->profile_requires_local);
+      ctx, index, owner, visits, error, test_effective_setting,
+      &index->expected_profile, index->profile_keeps_empty,
+      (fact_truth_t)index->profile_fallback_grade, NULL,
+      index->profile_requires_local);
 }
 
 static SHELL_NONNULL(1, 2, 3, 4, 6) sg_error_t prepare_effective_profile(
@@ -16439,21 +16476,21 @@ static SHELL_NONNULL(1, 2, 3, 4, 6) sg_error_t prepare_effective_profile(
   if (error != SG_OK)
     return error;
   uint8_t option = step->rule.environment_fallback_profile_option;
-  const sg_installed_operand_model_t *model =
-      option
-          ? (const sg_installed_operand_model_t *)step->rule.first.operand_model
-          : NULL;
+  const sg_effect_clause_t *clause = option ? &step->rule.first : NULL;
+  const sg_effect_clause_t *prior =
+      index->profile_test_ready ? index->profile_clause : NULL;
   if (!index->profile_test_ready || index->profile_option != option ||
-      (model && model != index->profile_model &&
-       (!index->profile_model ||
-        !equal_operand_model(&model->spec, &index->profile_model->spec))) ||
+      (clause && prior != clause &&
+       (!prior || prior->kind != clause->kind ||
+        !same_helper_directory_contract(prior, clause) ||
+        !equal_operand_model(prior->operand_model, clause->operand_model))) ||
       index->profile_keeps_empty != keep_empty ||
       index->profile_fallback_grade != fallback_grade ||
       index->profile_requires_local != requires_local ||
       !same_setting_test(index->expected_profile, expected)) {
     index->profile_test_ready = true;
     index->profile_option = option;
-    index->profile_model = model;
+    index->profile_clause = clause;
     index->profile_keeps_empty = keep_empty;
     index->profile_fallback_grade = (uint8_t)fallback_grade;
     index->profile_requires_local = requires_local;
@@ -16464,15 +16501,15 @@ static SHELL_NONNULL(1, 2, 3, 4, 6) sg_error_t prepare_effective_profile(
   return SG_OK;
 }
 
-static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
-    memoized_effective_profile_test(const env_flow_context_t *ctx,
-                                    env_prefix_index_t *index, uint8_t owner,
-                                    uint32_t *visits, sg_error_t *error) {
+static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t memoized_effective_profile_test(
+    const env_flow_context_t *ctx, env_prefix_index_t *index, uint8_t owner,
+    uint32_t *visits, sg_error_t *error,
+    const shell_command_arguments_t *arguments) {
   uint8_t memo = index->profile_comparison[owner];
   if (memo)
     return (fact_truth_t)(memo - 1u);
   fact_truth_t proof =
-      effective_env_profile_test(ctx, index, owner, visits, error);
+      effective_env_profile_test(ctx, index, owner, visits, error, arguments);
   if (*error == SG_OK)
     index->profile_comparison[owner] = (uint8_t)(proof + 1u);
   return proof;
@@ -18681,7 +18718,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
         return error;
     } else if (profile) {
       predicate = memoized_effective_profile_test(ctx, index, (uint8_t)i,
-                                                  visits, &error);
+                                                  visits, &error, NULL);
       if (error != SG_OK)
         return error;
     } else if (presence_only) {
@@ -18867,7 +18904,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
         profile_ready = true;
       }
       proof = memoized_effective_profile_test(ctx, env, (uint8_t)owner, visits,
-                                              &error);
+                                              &error, subjects->arguments);
       if (error != SG_OK)
         return error;
     }
