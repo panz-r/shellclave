@@ -24707,6 +24707,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
         &uncertain, &has_uncertain);
     if (error != SG_OK)
       return error;
+    ensure_flow_schedule(&parent->graph, &parent->reached, &parent->schedule);
+    schedule = &parent->schedule.value;
   } else if (parent->has_completion_cuts) {
     resets = &parent->completion_cuts;
     schedule = background_reset_schedule(parent);
@@ -24756,7 +24758,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
     if (!used)
       continue;
     uint16_t witness = SHELL_FLOW_NO_POINT;
-    if (selective) {
+    if (selective && schedule->acyclic) {
+      witness = shell_flow_sparse_key_selective_limit_ordered(
+          &parent->graph, &schedule->order,
+          !pass && has_uncertain ? &uncertain : NULL,
+          (const uint8_t (*)[2])reset_keys, offsets, labels, limit);
+    } else if (selective) {
       /* The extra unused label represents a fresh family consisting
        * solely of wildcard observations. It has no selective reset. */
       unsigned families = local_keys.count + (pass != 0u);

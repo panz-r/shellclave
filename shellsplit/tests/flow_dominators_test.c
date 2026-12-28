@@ -14820,6 +14820,22 @@ static void bounded_occurrence_product_oracle(void) {
       CHECK(got == SHELL_FLOW_NO_POINT
                 ? !expected
                 : got < offsets[n] && sparse_witness[got]);
+      if (retained.acyclic) {
+        bool any_family = false;
+        /* Three named families and a fresh one containing only wildcards. */
+        for (uint8_t k = 1u; k <= 4u; ++k)
+          any_family |=
+              shell_flow_sparse_key_family_interval_limit(
+                  &graph, &reached, &resets, (const uint8_t (*)[2])keyed_reset,
+                  offsets, uncertain, k, limit, true,
+                  NULL) != SHELL_FLOW_NO_POINT;
+        uint16_t packed = shell_flow_sparse_key_selective_limit_ordered(
+            &graph, &retained.order, &resets, (const uint8_t (*)[2])keyed_reset,
+            offsets, uncertain, limit);
+        CHECK((packed != SHELL_FLOW_NO_POINT) == any_family);
+        if (any_family)
+          CHECK(packed < offsets[n] && uncertain[packed]);
+      }
       memset(sparse_witness, 0, sizeof sparse_witness);
       bounded_attempt_oracle(&graph, root, aggregate, limit, sparse_witness,
                              NULL, offsets, false, NULL);
@@ -14893,6 +14909,15 @@ static void sparse_occurrence_second_bank(void) {
                                               labels, 1) == 129);
   CHECK(shell_flow_sparse_label_attempt_limit(
             &graph, &schedule, offsets, labels, 2) == SHELL_FLOW_NO_POINT);
+  uint8_t keyed[4][2] = {{0}};
+  keyed[1][0] = 65u;
+  CHECK(shell_flow_sparse_key_selective_limit_ordered(
+            &graph, &schedule.order, NULL, (const uint8_t (*)[2])keyed, offsets,
+            labels, 1) == SHELL_FLOW_NO_POINT);
+  keyed[1][0] = 64u;
+  CHECK(shell_flow_sparse_key_selective_limit_ordered(
+            &graph, &schedule.order, NULL, (const uint8_t (*)[2])keyed, offsets,
+            labels, 1) == 129u);
   labels[129] = SHELL_FLOW_ANY_ATTEMPT_KEY;
   CHECK(shell_flow_sparse_key_attempt_limit(&graph, &schedule, offsets, labels,
                                             1) == 129);

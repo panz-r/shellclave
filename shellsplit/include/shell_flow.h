@@ -1894,6 +1894,18 @@ uint16_t shell_flow_sparse_key_attempt_limit_with_reset_schedule(
     const shell_flow_edge_cuts_t *resets, const uint16_t *offsets,
     const uint8_t *keys, uint8_t limit) SHELL_NONNULL(1, 2, 4, 5);
 
+/* Acyclic fast path for selective resets. order is a topological order
+ * of the rooted graph before these additional cuts, or with only its
+ * all-key reset edges removed. Each edge kills only the indicated lane;
+ * the independent wildcard family is never named by a selective reset.
+ * Supply labels 0 (none) or 1..253, and a cap from 1 to 8. Uses the same
+ * packed histories as sparse_key_attempt_limit. */
+uint16_t shell_flow_sparse_key_selective_limit_ordered(
+    const shell_flow_graph_t *graph, const shell_flow_order_t *order,
+    const shell_flow_edge_cuts_t *resets, const uint8_t (*key_cuts)[2],
+    const uint16_t *offsets, const uint8_t *keys, uint8_t limit)
+    SHELL_NONNULL(1, 2, 4, 5, 6);
+
 /* Test one key family under shared resets and an additional reset on
  * each edge whose declared label equals key. Zero means no keyed reset;
  * 255 is reserved for unknown observations, never a reset label. Branches
