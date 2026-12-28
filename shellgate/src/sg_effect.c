@@ -18277,8 +18277,8 @@ static SHELL_NONNULL(1) bool descriptor_needs_workspace_cover(
     const shell_dep_graph_t *graph, uint16_t docs, bool split_roots) {
   if (!docs || docs == UINT16_MAX)
     return false;
-  return split_roots || graph->nodes[(uint8_t)docs - 1u].doc.cwd_alternate ||
-         ((docs >> 8) && graph->nodes[(docs >> 8) - 1u].doc.cwd_alternate);
+  return split_roots || (docs >> 8) ||
+         graph->nodes[(uint8_t)docs - 1u].doc.cwd_alternate;
 }
 
 /* Retain each descriptor alternative for this owner only. As with a
@@ -19337,9 +19337,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
     }
     if (c->kind == SG_EFFECT_COMMAND_AUX_FILE_IS_ENV_PATH) {
       uint32_t slot = c->auxiliary_descriptor - SHELL_DEP_LAUNCH_FD_FIRST;
+      uint16_t cover = shell_dep_auxiliary_launch_cover(&node->cmd, slot);
       uint16_t file = shell_dep_auxiliary_launch_file(&node->cmd, slot);
-      descriptor_documents = launch_binding_documents(file, 0);
-      mode = select_auxiliary_file(graph, file, c, slot);
+      descriptor_documents = auxiliary_binding_documents(cover);
+      mode = select_auxiliary_file(graph, cover, c, slot);
       path_disproved = mode == FACT_NO;
       if (!path_disproved && file != SHELL_DEP_LAUNCH_FILE_UNKNOWN)
         path = retained_document_key(graph, file - 1u, subjects->document_keys,

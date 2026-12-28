@@ -19821,6 +19821,30 @@ static void test_exact_auxiliary_environment_path(void) {
       "if probe; then exec 4<in || exit 1; "
       "else exec 4<>./in || exit 1; fi; ARTIFACT=./in worker_fixture",
       &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60295);
+  limits.capture_launch_fd_covers = true;
+  const char both_wrong[] =
+      "if probe; then exec 4<other/a || exit 1; "
+      "else exec 4<other/b || exit 1; fi; ARTIFACT=./in worker_fixture";
+  check_with_limits(gate, both_wrong, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    rule.id);
+  check_with_limits(gate,
+                    "if probe; then exec 4<in || exit 1; "
+                    "else exec 4<other/b || exit 1; fi; "
+                    "ARTIFACT=./in worker_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "if probe; then exec 4>in || exit 1; "
+                    "else exec 4>other/b || exit 1; fi; "
+                    "ARTIFACT=./in worker_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.workspace_descriptor_open_origin = SG_EFFECT_AUX_OPEN_AT_COMMAND;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "if probe; then exec 4<in || exit 1; "
+                    "else exec 4<other/b || exit 1; fi; "
+                    "ARTIFACT=./in worker_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.workspace_descriptor_open_origin = 0u;
   rule.first.workspace_root_precedence = true;
   rule.first.environment_precedence = "ARTIFACT:DEFAULT_ARTIFACT";
   rule.first.environment_precedence_length =
@@ -19832,6 +19856,13 @@ static void test_exact_auxiliary_environment_path(void) {
   check_with_limits(
       gate, "ARTIFACT=./different DEFAULT_ARTIFACT=./in worker_fixture 4<in",
       &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60295);
+  check_with_limits(gate,
+                    "if probe; then exec 4<other/a || exit 1; "
+                    "else exec 4<other/b || exit 1; fi; "
+                    "unset -v ARTIFACT || exit 1; "
+                    "DEFAULT_ARTIFACT=./in worker_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  limits.capture_launch_fd_covers = false;
   rule.action = SG_EFFECT_DENY_IF;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate, "ARTIFACT=\"$UNKNOWN_ROOT\" worker_fixture 4<in",
