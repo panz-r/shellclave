@@ -56075,6 +56075,10 @@ static void test_glob_evidence_from_unquoted_parameter(void) {
       "${PATTERN/%.[b]ackup?/}",
       "${PATTERN/${REMOVE}/new/root}",
       "${PATTERN/\"$REMOVE\"/new/root}",
+      "${PATTERN/pre/$X}",
+      "${PATTERN/pre/\"$X\"}",
+      "${PATTERN/pre/./*}",
+      "${PATTERN/pre/&.keep}",
   };
   for (size_t j = 0;
        j < sizeof replacement_requests / sizeof *replacement_requests; ++j) {
@@ -56093,13 +56097,15 @@ static void test_glob_evidence_from_unquoted_parameter(void) {
     fields.fields = "9:*.fixture,";
     fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_UNMATCHED;
     check_source_fields(gate, source, buffer, bytes, SG_EFFECT_MATCH, rule.id);
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED;
+    check_source_fields(gate, source, buffer, bytes, SG_EFFECT_UNKNOWN,
+                        rule.id);
   }
-  const char computed_replacement[] = "collect_fixture -- ${PATTERN/pre/$X}";
-  fields.spelling = "${PATTERN/pre/$X}";
+  const char list_replacement[] = "collect_fixture -- ${PATTERN/pre/\"$@\"}";
+  fields.spelling = "${PATTERN/pre/\"$@\"}";
   fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
-  CHECK(sg_gate_evaluate(gate, computed_replacement,
-                         sizeof computed_replacement - 1u, buffer, bytes,
-                         &result) == SG_ERR_EXPAND);
+  CHECK(sg_gate_evaluate(gate, list_replacement, sizeof list_replacement - 1u,
+                         buffer, bytes, &result) == SG_ERR_EXPAND);
   const char quoted_replacement[] = "collect_fixture -- \"${PATTERN/pre/}\"";
   fields.spelling = "\"${PATTERN/pre/}\"";
   CHECK(sg_gate_evaluate(gate, quoted_replacement,
@@ -56143,8 +56149,8 @@ static void test_glob_evidence_from_unquoted_parameter(void) {
         SG_OK);
   sg_effect_operand_model_t list = model;
   list.shape_policy = list_shape;
-  list.source_spelling =
-      (sg_effect_operand_bytes_t)OPERAND_TEXT("2:$@,4:${*},");
+  list.source_spelling = (sg_effect_operand_bytes_t)OPERAND_TEXT(
+      "2:$@,4:${*},17:${PATTERN/pre/$X},");
   sg_effect_rule_t list_rule = rule;
   list_rule.first.owner_policy = list_shape;
   list_rule.first.operand_model = &list;
@@ -56170,6 +56176,16 @@ static void test_glob_evidence_from_unquoted_parameter(void) {
   fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
   check_source_fields(gate, "collect_fixture -- ${*}", buffer, bytes,
                       SG_EFFECT_NO_MATCH, 0);
+  fields.spelling = "${PATTERN/pre/$X}";
+  fields.fields = "";
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED;
+  check_source_fields(gate, "collect_fixture -- ${PATTERN/pre/$X}", buffer,
+                      bytes, SG_EFFECT_UNKNOWN, list_rule.id);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_ERASED;
+  check_source_fields(gate, "collect_fixture -- ${PATTERN/pre/$X}", buffer,
+                      bytes, SG_EFFECT_NO_MATCH, 0);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+  fields.fields = "9:a.fixture,";
   const char quoted_list[] = "collect_fixture -- \"$@\"";
   fields.spelling = "\"$@\"";
   CHECK(sg_gate_evaluate(gate, quoted_list, sizeof quoted_list - 1u, buffer,

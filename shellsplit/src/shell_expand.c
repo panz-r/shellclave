@@ -235,7 +235,7 @@ static SHELL_NONNULL(1) bool expand_pathname_substring(const char *text,
          expand_pathname_decimal_offset(text, end, &cursor) && cursor == end;
 }
 
-static SHELL_NONNULL(1, 2) bool expand_pathname_matcher_reference(
+static SHELL_NONNULL(1, 2) bool expand_pathname_operand_reference(
     const char *text, const shell_word_fragment_view_t *fragment) {
   const char *name;
   size_t name_length;
@@ -245,13 +245,13 @@ static SHELL_NONNULL(1, 2) bool expand_pathname_matcher_reference(
                                           &name, &name_length);
 }
 
-/* Scan a self-contained scalar operand, not an outer pathname pattern.
- * Only trim/case/replacement matchers can contain unquoted wildcard
- * syntax or ordinary scalar reads. Ordinary replacement bytes still need
- * the literal grammar. No command, arithmetic, list or modifying reads
- * are admitted here, even inside quotes. */
+/* A scalar matcher consumes its pattern; replacement data can introduce
+ * new pattern bytes into the outer word. Either may read an ordinary scalar.
+ * An unquoted ampersand in replacement data can replay the matched bytes
+ * under patsub_replacement. This is eligibility for outer-word attestation,
+ * never a local guess about the setting, replacement or pathname result. */
 static SHELL_NONNULL(1, 6) bool expand_pathname_scalar_operand(
-    const char *text, size_t cursor, size_t end, bool matcher,
+    const char *text, size_t cursor, size_t end, bool replacement,
     bool slash_terminates, size_t *stop) {
   size_t start = cursor;
   while (cursor < end && !(slash_terminates && text[cursor] == '/')) {
@@ -262,15 +262,16 @@ static SHELL_NONNULL(1, 6) bool expand_pathname_scalar_operand(
                                                   &after))
         return false;
       cursor = after;
-    } else if (matcher && byte == '$') {
+    } else if (byte == '$') {
       shell_word_fragment_scan_t scan = {.position = cursor};
       shell_word_fragment_view_t fragment;
       if (!shell_source_next_word_fragment(text, end, &scan, &fragment) ||
           fragment.start != cursor ||
-          !expand_pathname_matcher_reference(text, &fragment))
+          !expand_pathname_operand_reference(text, &fragment))
         return false;
       cursor = fragment.after;
-    } else if (matcher && byte && strchr("*?[]!^", byte)) {
+    } else if (byte &&
+               (strchr("*?[]!^", byte) || (replacement && byte == '&'))) {
       if (!shell_source_work_charge(1))
         return false;
       ++cursor;
@@ -282,7 +283,7 @@ static SHELL_NONNULL(1, 6) bool expand_pathname_scalar_operand(
   shell_word_fragment_view_t fragment;
   size_t width = cursor - start;
   while (shell_source_next_word_fragment(text + start, width, &scan, &fragment))
-    if (!matcher || !expand_pathname_matcher_reference(text + start, &fragment))
+    if (!expand_pathname_operand_reference(text + start, &fragment))
       return false;
   if (scan.position != width || scan.quote)
     return false;
@@ -294,18 +295,18 @@ static SHELL_NONNULL(1, 6) bool expand_pathname_scalar_operand(
  * later directory separators belong to the replacement. The matcher
  * controls transformations of the scalar but is not itself expanded as
  * a pathname, and supplies no evidence about the resulting fields. */
-static SHELL_NONNULL(1) bool expand_pathname_literal_replacement(
+static SHELL_NONNULL(1) bool expand_pathname_scalar_replacement(
     const char *text, size_t end, size_t cursor) {
   if (cursor < end &&
       (text[cursor] == '/' || text[cursor] == '#' || text[cursor] == '%'))
     ++cursor;
   size_t stop;
-  if (!expand_pathname_scalar_operand(text, cursor, end, true, true, &stop) ||
+  if (!expand_pathname_scalar_operand(text, cursor, end, false, true, &stop) ||
       stop == cursor)
     return false;
   return stop == end || (shell_source_work_charge(1) &&
                          expand_pathname_scalar_operand(text, stop + 1u, end,
-                                                        false, false, &stop));
+                                                        true, false, &stop));
 }
 
 /* A nonmutating default can pass through the original scalar. An alternate
@@ -333,7 +334,7 @@ static SHELL_NONNULL(1) bool expand_pathname_scalar_selection(const char *text,
     return false;
   unsigned char op = (unsigned char)text[cursor++];
   if (op == '/')
-    return expand_pathname_literal_replacement(text, end, cursor);
+    return expand_pathname_scalar_replacement(text, end, cursor);
   /* A case-only transformation can retain pattern bytes after changing
    * the scalar. Other @ transformations may quote or reframe the result. */
   if (op == '@')
@@ -342,7 +343,7 @@ static SHELL_NONNULL(1) bool expand_pathname_scalar_selection(const char *text,
     if (cursor < end && (unsigned char)text[cursor] == op)
       ++cursor;
     size_t stop;
-    return expand_pathname_scalar_operand(text, cursor, end, true, false,
+    return expand_pathname_scalar_operand(text, cursor, end, false, false,
                                           &stop);
   }
   if (op != '+' && op != '-')
