@@ -12850,6 +12850,39 @@ static void sparse_component_activation_crosses_summary_words(void) {
 #endif
 }
 
+static void blocked_labels_do_not_activate_components(void) {
+  shell_flow_graph_t graph = {
+      .point_count = 6,
+      .points = {{.successor = {1, 3}, .successor_count = 2},
+                 {.successor = {2}, .successor_count = 1},
+                 {.successor = {1}, .successor_count = 1},
+                 {.successor = {4, 5}, .successor_count = 2},
+                 {.successor = {3}, .successor_count = 1},
+                 {.successor_count = 0}}};
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(&graph, 0, &reached);
+  shell_flow_components_t index;
+  shell_flow_components_build(&graph, &reached, &index);
+  uint64_t seeds[6] = {UINT64_C(1)};
+  uint8_t observe[6] = {[2] = 1, [5] = 1}, barrier[6] = {[1] = 1};
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  CHECK(shell_flow_label_barrier_components(&graph, &index, seeds, observe,
+                                            barrier, 1) == 5);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  CHECK(shellsplit_test_metadata_work(
+            SHELLSPLIT_TEST_WORK_FLOW_COMPONENT_ACTIVATE) == 3);
+#endif
+  CHECK(shell_flow_label_barrier(&graph, &reached, seeds, observe, barrier,
+                                 1) == 5);
+  /* Static seeds at a barrier are screened as well as arriving labels. */
+  seeds[1] = UINT64_C(1);
+  observe[5] = 0;
+  CHECK(shell_flow_label_barrier_components(&graph, &index, seeds, observe,
+                                            barrier, 1) == SHELL_FLOW_NO_POINT);
+}
+
 static void conflict_max_label(void) {
   shell_flow_graph_t graph = {
       .point_count = 4,
@@ -15652,6 +15685,7 @@ int main(void) {
   conflict_max_label();
   conflict_skips_sibling_component();
   sparse_component_activation_crosses_summary_words();
+  blocked_labels_do_not_activate_components();
   conflict_zero_inside_component();
   conflict_target_after_join();
   conflict_alternative_cycle();

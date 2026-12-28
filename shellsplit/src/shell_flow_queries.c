@@ -4127,34 +4127,42 @@ static SHELL_NONNULL(1, 4, 5) uint16_t
                                 const uint64_t *seeds, const uint8_t *observe,
                                 flow_barrier_view_t barrier,
                                 uint8_t first_label, const uint16_t *offsets) {
-  uint64_t incoming[SHELL_FLOW_MAX_POINTS];
+  /* The worklist stores the state after the point barrier, rather than
+   * queuing poisoned arrivals only to discard them when the point pops.
+   * Static seeds use the same filter. An edge cut applies first. */
+  uint64_t after[SHELL_FLOW_MAX_POINTS];
   uint16_t n = graph->point_count;
-  memset(incoming, 0, n * sizeof(*incoming));
+  memset(after, 0, n * sizeof(*after));
   flow_scheduled_work_t work;
   flow_scheduled_work_reset(&work, n, index, false);
-  for (uint16_t id = 0; id < n; ++id)
-    if (seeds[id] &&
-        flow_label_transfer(0, seeds[id], barrier, id, first_label) &&
-        (index ? index->component[id] != SHELL_FLOW_NO_POINT
-               : shell_flow_point_contains(reached, id)))
+  for (uint16_t id = 0; id < n; ++id) {
+    if (!seeds[id] || !(index ? index->component[id] != SHELL_FLOW_NO_POINT
+                              : shell_flow_point_contains(reached, id)))
+      continue;
+    uint64_t seed = flow_label_transfer(0, seeds[id], barrier, id, first_label);
+    if (seed) {
+      after[id] = seed;
       flow_scheduled_queue(&work, id);
+    }
+  }
 
   uint16_t id;
   while ((id = flow_scheduled_next(&work)) != SHELL_FLOW_NO_POINT) {
-    uint64_t bits =
-        flow_label_transfer(incoming[id], seeds[id], barrier, id, first_label);
+    uint64_t bits = after[id];
     uint16_t witness =
         flow_matching_observation(observe, offsets, id, bits, first_label);
     if (witness != SHELL_FLOW_NO_POINT)
       return witness;
-    if (!bits)
-      continue;
     shell_flow_adjacency_t next = shell_flow_outgoing(graph, id);
     for (uint16_t e = 0; e < next.count; ++e) {
       uint16_t to = next.points[e];
-      uint64_t carried = flow_label_edge_transfer(barrier, id, e, bits);
-      if (carried & ~incoming[to]) {
-        incoming[to] |= carried;
+      uint64_t added =
+          flow_label_edge_transfer(barrier, id, e, bits) & ~after[to];
+      if (!added)
+        continue;
+      added &= ~flow_stop_mask(barrier, to, first_label);
+      if (added) {
+        after[to] |= added;
         flow_scheduled_queue(&work, to);
       }
     }
