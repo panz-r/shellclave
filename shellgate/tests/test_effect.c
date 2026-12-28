@@ -34751,6 +34751,85 @@ static void test_keyed_background_budget_between_joins(void) {
                padding, padding);
   CHECK(width > 0 && (size_t)width < sizeof large - cursor);
   check(gate, large, SG_EFFECT_MATCH, SG_VERDICT_DENY, scoped.id);
+  st_policy_t *finish = command_policy("finish_fixture *");
+  CHECK(sg_gate_add_policy_borrowed(gate, finish, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t finish_model = {
+      .shape_policy = finish,
+      .command = OPERAND_TEXT("finish_fixture"),
+      .argument = 1u};
+  const sg_effect_clause_t finish_key = {.kind = SG_EFFECT_COMMAND_KEY,
+                                         .owner_policy = finish,
+                                         .operand_model = &finish_model};
+  sg_effect_rule_t selective = rule;
+  selective.background_completion_policy = NULL;
+  selective.background_completion_requires_wait_all = false;
+  selective.background_completion_selector = &finish_key;
+  CHECK(sg_gate_set_effect_rules(gate, &selective, 1) == SG_OK);
+  check(gate,
+        "worker_fixture blue & if finish_fixture blue; then worker_fixture "
+        "blue & fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "worker_fixture blue & if finish_fixture green; then worker_fixture "
+        "blue & fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, selective.id);
+  check(gate,
+        "worker_fixture blue & worker_fixture green & if finish_fixture blue; "
+        "then "
+        "worker_fixture blue & worker_fixture green & fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, selective.id);
+  check(gate,
+        "worker_fixture blue & if finish_fixture blue; then true; else "
+        "worker_fixture blue & fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, selective.id);
+  check(gate,
+        "worker_fixture blue & if finish_fixture \"$key\"; then worker_fixture "
+        "blue & fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, selective.id);
+  selective.background_completion_workspace_name =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("TEAM_ROOT");
+  selective.background_completion_workspace_requires_local = true;
+  CHECK(sg_gate_set_effect_rules(gate, &selective, 1) == SG_OK);
+  const char mixed_completion[] =
+      "worker_fixture blue & if TEAM_ROOT=$opaque finish_fixture blue; "
+      "then worker_fixture blue & fi";
+  check_with_limits(gate, mixed_completion, &scope_limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, selective.id);
+  check_with_limits(gate,
+                    "worker_fixture blue & if TEAM_ROOT=$opaque finish_fixture "
+                    "green; then worker_fixture blue & fi",
+                    &scope_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    selective.id);
+  check_with_limits(
+      gate,
+      "worker_fixture blue & if TEAM_ROOT=/outside finish_fixture "
+      "blue; then worker_fixture blue & fi",
+      &scope_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, selective.id);
+  check_with_limits(
+      gate,
+      "worker_fixture blue & if TEAM_ROOT=/project finish_fixture "
+      "blue; then worker_fixture blue & fi",
+      &scope_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  selective.background_pending_proof_only = true;
+  CHECK(sg_gate_set_effect_rules(gate, &selective, 1) == SG_OK);
+  check_with_limits(gate, mixed_completion, &scope_limits, SG_EFFECT_NO_MATCH,
+                    0, 0);
+  selective.background_completion_workspace_name =
+      (sg_effect_operand_bytes_t){0};
+  selective.background_completion_workspace_requires_local = false;
+  selective.background_pending_proof_only = false;
+  selective.background_completion_cwd_trees =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("5:/team,");
+  add_command_pattern(flow, "exit 1");
+  CHECK(sg_gate_set_effect_rules(gate, &selective, 1) == SG_OK);
+  check(gate,
+        "worker_fixture blue & if probe_fixture; then cd /team || exit 1; "
+        "else cd /other || exit 1; fi; if finish_fixture blue; then "
+        "worker_fixture blue & fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, selective.id);
+  selective.first =
+      (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND, .owner_policy = job};
+  CHECK(sg_gate_set_effect_rules(gate, &selective, 1) == SG_ERR_INVALID);
   rule.attempt_exits = SG_EFFECT_CLEANUP_EXIT_SUCCESS;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate,
@@ -34768,6 +34847,7 @@ static void test_keyed_background_budget_between_joins(void) {
   sg_gate_free(gate);
   st_policy_free(flow);
   st_policy_free(done);
+  st_policy_free(finish);
   st_policy_free(job);
 }
 

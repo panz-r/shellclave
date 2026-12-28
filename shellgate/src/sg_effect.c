@@ -4877,9 +4877,15 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   bool completion_operand =
       completion_selector &&
       completion_selector->kind == SG_EFFECT_COMMAND_FILE_OPERAND;
+  bool completion_key =
+      completion_selector && command_byte_key_kind(completion_selector->kind) &&
+      pending_background && command_byte_key_kind(r->first.kind);
+  if (completion_key && (r->background_completion_requires_wait_all ||
+                         r->background_completion_bound_file))
+    return false;
   if (completion_selector &&
       (r->background_completion_policy ||
-       (!completion_operand &&
+       (!completion_operand && !completion_key &&
         completion_selector->kind != SG_EFFECT_COMMAND_ARGV_TAIL &&
         !helper_wrapper_file_operand_kind(completion_selector->kind)) ||
        !completion_selector->owner_policy ||
@@ -22010,6 +22016,7 @@ typedef struct {
   /* Written only for positively admitted, reached binding completions. */
   uint8_t completion_fd[SHELL_DEP_MAX_NODES];
   shell_flow_edge_cuts_t completion_cuts;
+  shell_flow_point_set_t completion_possible_only;
   uint8_t anchor_cut_key;
   bool has_completion_cuts, completion_bound_file, completion_file_tree;
   uint8_t completion_tree_scope;
@@ -23992,8 +23999,8 @@ typedef struct {
 } background_workspace_scope_t;
 
 /* A workspace selector uses the environment and CWD at this parent
- * occurrence. Uncertainty can select a possible launch, never a proved
- * launch or a barrier. A local override needs no inherited environment row. */
+ * occurrence. Uncertainty is not proof of a launch or a barrier. A local
+ * override needs no inherited environment row. */
 static SHELL_NONNULL(1, 2, 3, 5, 6) fact_truth_t
     background_workspace_member(background_parent_cache_t *parent,
                                 background_workspace_scope_t *scope,
@@ -24074,6 +24081,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
                                           ? parent->completion_cuts
                                           : (shell_flow_edge_cuts_t){0};
   parent->completion_cuts = (shell_flow_edge_cuts_t){0};
+  parent->completion_possible_only = (shell_flow_point_set_t){0};
   parent->has_completion_cuts = false;
   parent->owner_forward_ready = parent->owner_reverse_ready = false;
   if ((!policy && !helper) || !parent->complete_launch_index)
@@ -24115,23 +24123,38 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
                                     &error);
     if (error != SG_OK)
       return error;
-    if (scope != FACT_YES ||
-        (literal_argument &&
-         source_literal_argv_field(node, subjects->arguments,
-                                   literal_argument) != FACT_YES))
+    bool selective = helper && command_byte_key_kind(helper->kind);
+    if (scope == FACT_NO || (!selective && scope != FACT_YES))
       continue;
-    if (cwd_trees.length && property_test(graph, &cwd_scope, point->owner,
-                                          subjects->document_keys) != FACT_YES)
-      continue;
+    if (literal_argument) {
+      fact_truth_t literal = source_literal_argv_field(
+          node, subjects->arguments, literal_argument);
+      if (literal == FACT_NO || (!selective && literal != FACT_YES))
+        continue;
+      if (literal == FACT_UNKNOWN)
+        scope = FACT_UNKNOWN;
+    }
+    if (cwd_trees.length) {
+      fact_truth_t cwd = property_test(graph, &cwd_scope, point->owner,
+                                       subjects->document_keys);
+      if (cwd == FACT_NO || (!selective && cwd != FACT_YES))
+        continue;
+      if (cwd == FACT_UNKNOWN)
+        scope = FACT_UNKNOWN;
+    }
     if (workspace_name.length &&
         completion_tree_scope != BACKGROUND_TREE_WORKSPACE) {
       fact_truth_t proof = background_workspace_member(
           parent, &workspace, &workspace_scope, point->owner, visits, &error);
       if (error != SG_OK)
         return error;
-      if (proof != FACT_YES)
+      if (proof == FACT_NO || (!selective && proof != FACT_YES))
         continue;
+      if (proof == FACT_UNKNOWN)
+        scope = FACT_UNKNOWN;
     }
+    if (scope == FACT_UNKNOWN)
+      shell_flow_point_insert(&parent->completion_possible_only, at);
     if (completion_bound_file && helper_wrapper_file_operand_kind(helper->kind))
       parent->completion_fd[point->owner] = (uint8_t)fd;
     for (unsigned j = 0; j < point->successor_count; ++j) {
@@ -24486,6 +24509,61 @@ static SHELL_NONNULL(1, 3, 4) sg_error_t
   return SG_OK;
 }
 
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) uint8_t
+    classified_command_key(const shell_dep_graph_t *graph,
+                           const shell_dep_node_t *node,
+                           const sg_effect_clause_t *selector,
+                           route_keys_t *keys, operand_storage_t *storage,
+                           sg_error_t *error, command_subject_index_t *subjects,
+                           bool create);
+
+/* Candidate barrier edges establish the phase and scope. Only an exact
+ * requested key in the launch dictionary qualifies a selective reset. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
+    prepare_background_key_resets(const background_parent_cache_t *parent,
+                                  const shell_dep_graph_t *graph,
+                                  const sg_effect_clause_t *selector,
+                                  route_keys_t *keys,
+                                  command_subject_index_t *subjects,
+                                  uint32_t *visits, uint8_t (*reset_keys)[2],
+                                  shell_flow_edge_cuts_t *uncertain,
+                                  bool *has_uncertain) {
+  if (!parent->has_completion_cuts)
+    return SG_OK;
+  for (uint16_t at = 0; at < parent->graph.point_count; ++at) {
+    if (++*visits > SG_EFFECT_MAX_VISITS)
+      return SG_ERR_TRUNC;
+    bool first =
+        shell_flow_point_contains(&parent->completion_cuts.edge[0], at);
+    bool second =
+        shell_flow_point_contains(&parent->completion_cuts.edge[1], at);
+    if (!first && !second)
+      continue;
+    operand_storage_t scratch;
+    sg_error_t error = SG_OK;
+    uint8_t owner = parent->graph.points[at].owner;
+    uint8_t label =
+        classified_command_key(graph, &graph->nodes[owner], selector, keys,
+                               &scratch, &error, subjects, false);
+    if (error != SG_OK)
+      return error;
+    if (label == ROUTE_KEY_UNRESOLVED) {
+      if (first)
+        shell_flow_point_insert(&uncertain->edge[0], at);
+      if (second)
+        shell_flow_point_insert(&uncertain->edge[1], at);
+      *has_uncertain = true;
+      continue;
+    }
+    if (label &&
+        shell_flow_point_contains(&parent->completion_possible_only, at))
+      *has_uncertain = true;
+    reset_keys[at][0] = first ? label : 0u;
+    reset_keys[at][1] = second ? label : 0u;
+  }
+  return SG_OK;
+}
+
 /* Equal policy bodies receive the same transaction-local label universe.
  * Thresholds, completion classes and barrier cuts consume it independently. */
 static SHELL_NONNULL(1, 2) bool same_pending_key_projection(
@@ -24497,17 +24575,19 @@ static SHELL_NONNULL(1, 2) bool same_pending_key_projection(
          same_argv_property(a, b);
 }
 
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
-    prepare_background_key_census(
-        const shell_dep_graph_t *graph, const sg_effect_rule_t *rule,
-        background_parent_cache_t *parent, command_subject_index_t *subjects,
-        env_prefix_index_t *environment, uint32_t *visits,
-        background_pending_key_census_t *out, uint8_t *unmodeled) {
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
+    prepare_background_key_census(const shell_dep_graph_t *graph,
+                                  const sg_effect_rule_t *rule,
+                                  background_parent_cache_t *parent,
+                                  command_subject_index_t *subjects,
+                                  env_prefix_index_t *environment,
+                                  uint32_t *visits,
+                                  background_pending_key_census_t *out,
+                                  uint8_t *unmodeled, route_keys_t *keys) {
 #ifdef SHELLGATE_TEST_ALLOCATOR
   ++test_background_pending_key_censuses;
 #endif
-  route_keys_t keys;
-  route_keys_init(&keys);
+  route_keys_init(keys);
   *out = (background_pending_key_census_t){0};
   *unmodeled = UINT8_MAX;
   bool modeled = parent->available && parent->complete_launch_index;
@@ -24537,7 +24617,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
     }
     operand_storage_t scratch;
     uint16_t packed = possible_command_cover_keys(
-        graph, node, selector, &keys, &scratch, &error, subjects, true);
+        graph, node, selector, keys, &scratch, &error, subjects, true);
     if (error != SG_OK)
       return error;
     if (!packed)
@@ -24567,9 +24647,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
                                         env_prefix_index_t *environment,
                                         uint32_t *visits,
                                         sg_effect_result_t *best, int *rank) {
+  const sg_effect_clause_t *completion =
+      step->rule.background_completion_selector;
+  bool selective = completion && command_byte_key_kind(completion->kind);
+  bool cacheable = !selective && !step->rule.join;
+  route_keys_t local_keys;
   background_reset_schedule_t *memo = parent->reset_schedule;
   if (!memo->key_census_attempted && parent->available &&
-      parent->complete_launch_index && !step->rule.join) {
+      parent->complete_launch_index && cacheable) {
     memo->key_census_attempted = true;
     memo->key_census = malloc(sizeof(*memo->key_census));
     if (memo->key_census)
@@ -24577,17 +24662,17 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
   }
   background_pending_key_census_t local;
   background_pending_key_census_t *census =
-      !step->rule.join && memo->key_census ? memo->key_census : &local;
-  if (!step->rule.join && memo->key_census && census->selector &&
+      cacheable && memo->key_census ? memo->key_census : &local;
+  if (cacheable && memo->key_census && census->selector &&
       same_pending_key_projection(census->selector, &step->rule.first)) {
     if (graph->node_count > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
     *visits += graph->node_count;
   } else {
     uint8_t unmodeled;
-    sg_error_t projected =
-        prepare_background_key_census(graph, &step->rule, parent, subjects,
-                                      environment, visits, census, &unmodeled);
+    sg_error_t projected = prepare_background_key_census(
+        graph, &step->rule, parent, subjects, environment, visits, census,
+        &unmodeled, &local_keys);
     if (projected != SG_OK)
       return projected;
     if (unmodeled != UINT8_MAX) {
@@ -24609,10 +24694,20 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
   if (error != SG_OK ||
       (live && !shell_flow_point_contains(live, SHELL_FLOW_ENTRY_ID)))
     return error;
+  uint8_t reset_keys[SHELL_FLOW_MAX_POINTS][2];
+  shell_flow_edge_cuts_t uncertain = {0};
+  bool has_uncertain = false;
   const shell_flow_edge_cuts_t *resets = NULL;
-  const shell_flow_schedule_t *schedule;
+  const shell_flow_schedule_t *schedule = NULL;
   shell_flow_schedule_t cold;
-  if (parent->has_completion_cuts) {
+  if (selective) {
+    memset(reset_keys, 0, parent->graph.point_count * sizeof(reset_keys[0]));
+    error = prepare_background_key_resets(
+        parent, graph, completion, &local_keys, subjects, visits, reset_keys,
+        &uncertain, &has_uncertain);
+    if (error != SG_OK)
+      return error;
+  } else if (parent->has_completion_cuts) {
     resets = &parent->completion_cuts;
     schedule = background_reset_schedule(parent);
     if (!schedule) {
@@ -24628,8 +24723,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
   uint8_t labels[2u * SHELL_DEP_MAX_NODES], owners[2u * SHELL_DEP_MAX_NODES];
   uint16_t points = parent->graph.point_count;
   uint8_t limit = (uint8_t)step->rule.max_attempts;
-  bool possible =
-      census->conditional && !step->rule.background_pending_proof_only;
+  bool possible = (census->conditional || has_uncertain) &&
+                  !step->rule.background_pending_proof_only;
   for (unsigned pass = 0; pass <= (unsigned)possible; ++pass) {
     uint32_t charge = points * (3u + limit) * ROUTE_KEY_PLANES;
     if (charge > SG_EFFECT_MAX_VISITS - *visits)
@@ -24638,6 +24733,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
     uint16_t used = 0;
     for (uint16_t at = 0; at < points; ++at) {
       offsets[at] = used;
+      if (pass && selective &&
+          shell_flow_point_contains(&parent->completion_possible_only, at))
+        reset_keys[at][0] = reset_keys[at][1] = 0u;
       const shell_flow_point_t *point = &parent->graph.points[at];
       if (point->kind != SHELL_FLOW_ASYNC_LAUNCH ||
           (live && !shell_flow_point_contains(live, at)))
@@ -24657,8 +24755,28 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
     offsets[points] = used;
     if (!used)
       continue;
-    uint16_t witness = shell_flow_sparse_key_attempt_limit_with_reset_schedule(
-        &parent->graph, schedule, resets, offsets, labels, limit);
+    uint16_t witness = SHELL_FLOW_NO_POINT;
+    if (selective) {
+      /* The extra unused label represents a fresh family consisting
+       * solely of wildcard observations. It has no selective reset. */
+      unsigned families = local_keys.count + (pass != 0u);
+      for (uint8_t label = 1u; label <= families; ++label) {
+        uint32_t family_cost = 7u * points + used;
+        if (family_cost > SG_EFFECT_MAX_VISITS - *visits)
+          return SG_ERR_TRUNC;
+        *visits += family_cost;
+        witness = shell_flow_sparse_key_family_interval_limit(
+            &parent->graph, &parent->reached,
+            !pass && has_uncertain ? &uncertain : NULL,
+            (const uint8_t (*)[2])reset_keys, offsets, labels, label, limit,
+            pass != 0u, live);
+        if (witness != SHELL_FLOW_NO_POINT)
+          break;
+      }
+    } else {
+      witness = shell_flow_sparse_key_attempt_limit_with_reset_schedule(
+          &parent->graph, schedule, resets, offsets, labels, limit);
+    }
     if (witness != SHELL_FLOW_NO_POINT) {
       consider(best, rank, step, pass ? FACT_UNKNOWN : FACT_YES, UINT32_MAX,
                UINT32_MAX, owners[witness], UINT32_MAX);
@@ -25639,14 +25757,6 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) uint16_t finite_binding_keys(
     const sg_effect_clause_t *selector, const sg_effect_clause_t *extra_scope,
     route_keys_t *keys, command_subject_index_t *subjects, sg_error_t *error,
     bool create, bool aggregate, bool prove_all, uint16_t optional_documents);
-
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) uint8_t
-    classified_command_key(const shell_dep_graph_t *graph,
-                           const shell_dep_node_t *node,
-                           const sg_effect_clause_t *selector,
-                           route_keys_t *keys, operand_storage_t *storage,
-                           sg_error_t *error, command_subject_index_t *subjects,
-                           bool create);
 
 static SHELL_NONNULL(1) command_phase_span_t
     command_budget_span(const shell_flow_command_index_t *phases,

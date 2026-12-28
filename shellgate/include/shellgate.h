@@ -3601,6 +3601,10 @@ typedef enum {
    * apply max_attempts (1..8) independently per declared key between joins.
    * A keyed rule may also join a second same-owner CWD or workspace CWD
    * selector. Ambiguous scope does not become a proved key observation.
+   * With a separate COMMAND_KEY or COMMAND_HELPER_KEY completion selector,
+   * its admitted raw return resets only the exactly matching declared key,
+   * not every job. An unresolved reset key leaves a possible crossing
+   * without establishing definite excess. This is not a runtime job handle.
    * Unresolved identities cannot prove a cap satisfied or identify a job. */
   SG_EFFECT_REQUIRE_BACKGROUND_PENDING_LIMIT,
 
