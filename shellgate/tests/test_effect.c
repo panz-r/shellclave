@@ -39295,6 +39295,25 @@ static void test_declared_background_completion_boundary(void) {
   invalid.background_completion_file = (sg_effect_operand_bytes_t){0};
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
 
+  sg_effect_rule_t bounded_tree = tree_cut;
+  bounded_tree.background_completion_file =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("/project/inside");
+  bounded_tree.background_completion_file_tree_maximum_depth = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &bounded_tree, 1) == SG_OK);
+  check(gate, descendant, SG_EFFECT_NO_MATCH, 0, 0);
+  const char deeper[] =
+      "emit_fixture inside/deep/a & if finish_jobs_fixture; then "
+      "read_fixture inside/deep/a & fi";
+  check(gate, deeper, SG_EFFECT_MATCH, SG_VERDICT_DENY, bounded_tree.id);
+  both[0] = both[1] = bounded_tree;
+  both[0].background_completion_file_tree_maximum_depth = 0u;
+  both[0].outcome = SG_VERDICT_DENY_ESCALATE;
+  both[1].id++;
+  CHECK(sg_gate_set_effect_rules(gate, both, 2) == SG_OK);
+  check(gate, deeper, SG_EFFECT_MATCH, SG_VERDICT_DENY, both[1].id);
+  bounded_tree.background_completion_file_tree = false;
+  CHECK(sg_gate_set_effect_rules(gate, &bounded_tree, 1) == SG_ERR_INVALID);
+
   sg_effect_rule_t cwd_cut = rule;
   cwd_cut.background_completion_literal_argument = 0u;
   cwd_cut.background_completion_at_cwd_tree = true;

@@ -4267,6 +4267,10 @@ typedef struct {
    * below that root. Unknown paths or adjacent prefix spellings never
    * use the cut. Incompatible with background_completion_bound_file. */
   bool background_completion_file_tree;
+  /* With a fixed lexical completion tree, also bound the key's relative
+   * component depth. Zero is unbounded, one covers immediate children.
+   * Deeper keys retain their uncut routes even under the same prefix. */
+  uint16_t background_completion_file_tree_maximum_depth;
   /* Scope each admitted completion to known keys strictly below that
    * invocation's covered absolute working directory. Every covered
    * directory must contain the key. Unresolved or disjoint directories

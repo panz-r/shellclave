@@ -5601,7 +5601,9 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
        r->background_completion_bound_file ||
        r->background_completion_at_cwd_tree))
     return false;
-  if (r->background_completion_file_tree && !completion_file.length)
+  if ((r->background_completion_file_tree && !completion_file.length) ||
+      (r->background_completion_file_tree_maximum_depth &&
+       !r->background_completion_file_tree))
     return false;
   /* Bound-subtree qualification shares the same proved pathname
    * candidates as exact bound-file completion, including retained opens. */
@@ -24991,6 +24993,7 @@ typedef struct {
   uint16_t used;
   uint8_t count;
   sg_effect_operand_bytes_t scope_root;
+  uint16_t scope_maximum_depth;
   uint64_t scope_keys[ROUTE_KEY_PLANES];
   /* An optional borrowed reverse map, fed by the same label insertion. */
   uint16_t *slot_by_label;
@@ -24999,6 +25002,7 @@ typedef struct {
 static SHELL_NONNULL(1) void route_keys_init(route_keys_t *keys) {
   keys->used = keys->count = 0;
   keys->scope_root = (sg_effect_operand_bytes_t){0};
+  keys->scope_maximum_depth = 0u;
   keys->slot_by_label = NULL;
 }
 
@@ -25038,7 +25042,9 @@ static SHELL_NONNULL(1, 2) uint8_t
     keys->slot_by_label[label - 1u] = (uint16_t)slot;
   if (keys->scope_root.length &&
       file_tree_membership(bytes, len, false, keys->scope_root.data,
-                           keys->scope_root.length, true) == FACT_YES) {
+                           keys->scope_root.length, true) == FACT_YES &&
+      relative_target_depth_allowed(bytes, len, keys->scope_root.length,
+                                    keys->scope_maximum_depth)) {
     unsigned bit = label - 1u;
     keys->scope_keys[bit / 64u] |= UINT64_C(1) << (bit % 64u);
   }
@@ -25460,6 +25466,7 @@ typedef struct {
   uint8_t captures, completion_phases;
   bool uses_parent, completion_bound_file, completion_file_tree;
   uint8_t completion_tree_scope;
+  uint16_t completion_file_tree_maximum_depth;
   bool completion_workspace_precedence;
   uint8_t completion_workspace_origin; /* enum env_binding_origin */
   uint8_t completion_workspace_rows;
@@ -29656,7 +29663,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
     command_subject_index_t *subjects, uint32_t *visits,
     background_output_memo_t *memo, background_parent_cache_t *parent,
     env_prefix_index_t *environment, uint8_t exits,
-    const shell_flow_point_set_t *completion_live) {
+    const shell_flow_point_set_t *completion_live, uint16_t maximum_depth) {
   /* A global or fixed lexical contract has one possible cut mask.
    * For a fixed scope, only a matching key will use that mask. */
   bool possible_fixed = parent && parent->has_possible_completion &&
@@ -29682,6 +29689,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
   uint64_t literal_argv = has_cut ? parent->completion_literal_argv : 0u;
   bool bound_file = has_cut && parent->completion_bound_file;
   bool file_tree = has_cut && parent->completion_file_tree;
+  uint16_t tree_depth = file_tree ? maximum_depth : 0u;
   bool workspace_precedence =
       has_cut && parent->completion_workspace_precedence;
   uint8_t workspace_origin =
@@ -29702,6 +29710,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
       equal_operand_bytes(memo->completion_file, completion_file) &&
       memo->completion_bound_file == bound_file &&
       memo->completion_file_tree == file_tree &&
+      memo->completion_file_tree_maximum_depth == tree_depth &&
       memo->completion_tree_scope == tree_scope &&
       memo->completion_workspace_precedence == workspace_precedence &&
       memo->completion_workspace_origin == workspace_origin &&
@@ -29746,6 +29755,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
   route_keys_init(&paths.keys);
   if (file_tree) {
     paths.keys.scope_root = completion_file;
+    paths.keys.scope_maximum_depth = tree_depth;
     memset(paths.keys.scope_keys, 0, sizeof paths.keys.scope_keys);
   }
   paths.witness_count = paths.hot_count = paths.completion_file_label = 0;
@@ -29785,6 +29795,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
       .completion_file = completion_file,
       .completion_bound_file = bound_file,
       .completion_file_tree = file_tree,
+      .completion_file_tree_maximum_depth = tree_depth,
       .completion_tree_scope = tree_scope,
       .completion_workspace_precedence = workspace_precedence,
       .completion_workspace_origin = workspace_origin,
@@ -37002,7 +37013,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
       }
       error = background_output_conflict(
           graph, &step->rule.first, reader, captures, &subjects, &visits,
-          &background_outputs, parent, &env_prefix, exits, suffix);
+          &background_outputs, parent, &env_prefix, exits, suffix,
+          step->rule.background_completion_file_tree_maximum_depth);
       if (error != SG_OK)
         return error;
       fact_truth_t conflict = background_outputs.conflict;
