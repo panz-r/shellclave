@@ -55983,6 +55983,10 @@ static void test_glob_evidence_from_unquoted_parameter(void) {
       "${PATTERN//pre/}",
       "${PATTERN/#pre/}",
       "${PATTERN/%end/}",
+      "${PATTERN/old\\/sub/new/root}",
+      "${PATTERN/old/'new/root'}",
+      "${PATTERN/'old/sub'/new/root}",
+      "${PATTERN//old/./new}",
   };
   for (size_t j = 0;
        j < sizeof replacement_requests / sizeof *replacement_requests; ++j) {

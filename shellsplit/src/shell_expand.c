@@ -235,34 +235,6 @@ static SHELL_NONNULL(1) bool expand_pathname_substring(const char *text,
          expand_pathname_decimal_offset(text, end, &cursor) && cursor == end;
 }
 
-/* A literal replacement can leave active pattern bytes from the original
- * unquoted scalar. The delimiter and anchors are syntax, not pathname
- * patterns. Keep computed matchers, replacement expansions and shell-option
- * dependent ampersands outside this proof. */
-static SHELL_NONNULL(1) bool expand_pathname_literal_replacement(
-    const char *text, size_t end, size_t cursor) {
-  if (cursor < end &&
-      (text[cursor] == '/' || text[cursor] == '#' || text[cursor] == '%'))
-    ++cursor;
-  size_t start = cursor;
-  while (cursor < end && text[cursor] != '/') {
-    unsigned char byte = (unsigned char)text[cursor++];
-    if (!expand_pathname_inert_byte(byte) || !shell_source_work_charge(1))
-      return false;
-  }
-  if (cursor == start)
-    return false;
-  if (cursor == end)
-    return true;
-  if (!shell_source_work_charge(1))
-    return false;
-  while (++cursor < end)
-    if (!expand_pathname_inert_byte((unsigned char)text[cursor]) ||
-        !shell_source_work_charge(1))
-      return false;
-  return true;
-}
-
 /* A trim or case selector may name an inert matcher. Parameter and
  * command substitutions in the matcher are not certified by this path. */
 static SHELL_NONNULL(1) bool expand_pathname_literal_matcher(const char *text,
@@ -275,6 +247,35 @@ static SHELL_NONNULL(1) bool expand_pathname_literal_matcher(const char *text,
       scan.position != width || scan.quote)
     return false;
   return expand_pathname_literal_prefix(text, end, end, &cursor);
+}
+
+/* A literal replacement can retain active bytes from its original scalar.
+ * Only the first unprotected slash after the matcher separates its operands;
+ * later directory separators belong to the replacement. Use the same
+ * literal-word grammar as trim selectors, not a byte search through quotes. */
+static SHELL_NONNULL(1) bool expand_pathname_literal_replacement(
+    const char *text, size_t end, size_t cursor) {
+  if (cursor < end &&
+      (text[cursor] == '/' || text[cursor] == '#' || text[cursor] == '%'))
+    ++cursor;
+  size_t start = cursor;
+  while (cursor < end && text[cursor] != '/') {
+    char current = text[cursor];
+    if (current == '\'' || current == '"') {
+      size_t after;
+      if (!shell_source_skip_complete_quoted_text(text, end, cursor, current,
+                                                  &after))
+        return false;
+      cursor = after;
+    } else if (!expand_pathname_literal_byte(text, end, &cursor)) {
+      return false;
+    }
+  }
+  if (cursor == start || !expand_pathname_literal_matcher(text, start, cursor))
+    return false;
+  return cursor == end ||
+         (shell_source_work_charge(1) &&
+          expand_pathname_literal_matcher(text, cursor + 1u, end));
 }
 
 /* A nonmutating default can pass through the original scalar. An alternate
