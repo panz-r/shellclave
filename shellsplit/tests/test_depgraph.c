@@ -9148,6 +9148,32 @@ TEST(exec_launch_environment_certificate) {
         i < 2 ? SHELL_DEP_EXEC_ENV_PRESERVED : SHELL_DEP_EXEC_ENV_CLEARED;
     ASSERT(!shell_dep_graph_validate(&graph).valid);
   }
+  static const struct {
+    const char *source;
+    uint8_t expected;
+  } dynamic_alias[] = {
+      {"exec -a \"$display\" -c /tools/worker", SHELL_DEP_EXEC_ENV_CLEARED},
+      {"exec -c -a \"$display\" /tools/worker", SHELL_DEP_EXEC_ENV_CLEARED},
+      {"exec -a \"$display\" -- /tools/worker", SHELL_DEP_EXEC_ENV_PRESERVED},
+      {"exec -a $display -c /tools/worker", SHELL_DEP_EXEC_ENV_UNPROVED},
+      {"exec -a\"$display\" -c /tools/worker", SHELL_DEP_EXEC_ENV_UNPROVED},
+  };
+  for (size_t j = 0; j < sizeof dynamic_alias / sizeof *dynamic_alias; ++j) {
+    ASSERT(parse(dynamic_alias[j].source, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int index = find_first_cmd(&graph);
+    ASSERT(index >= 0);
+    const shell_dep_cmd_t *cmd = &graph.nodes[index].cmd;
+    ASSERT(cmd->effective_exec_environment == dynamic_alias[j].expected);
+    if (dynamic_alias[j].expected != SHELL_DEP_EXEC_ENV_UNPROVED) {
+      ASSERT(cmd->effective_command_known);
+      ASSERT(cmd->effective_command_wrapper == SHELL_DEP_COMMAND_EXEC);
+      uint32_t target = cmd->effective_command_token;
+      ASSERT(cmd->token_lens[target] == sizeof("/tools/worker") - 1u);
+      ASSERT(!memcmp(cmd->tokens[target], "/tools/worker",
+                     sizeof("/tools/worker") - 1u));
+    }
+  }
   pass_count++;
 }
 
@@ -16434,24 +16460,29 @@ TEST(validation_rejects_assignment_after_unrelated_argv) {
 
 TEST(exec_replacement_retains_temporary_environment) {
   shell_dep_graph_t graph;
-  const char *scripts[] = {
-      "TOKEN=hello exec worker",
-      "TOKEN=hello command exec -a -c worker",
-      "TOKEN=hello exec printf hello",
-      "TOKEN=hello builtin exec -c worker",
-      "TOKEN=hello exec -a \"$alias\" worker",
+  static const struct {
+    const char *source;
+    uint32_t flags;
+  } scripts[] = {
+      {"TOKEN=hello exec worker", SHELL_DEP_EDGE_FLAG_ENV_PREFIX},
+      {"TOKEN=hello command exec -a -c worker", SHELL_DEP_EDGE_FLAG_ENV_PREFIX},
+      {"TOKEN=hello exec printf hello", SHELL_DEP_EDGE_FLAG_ENV_PREFIX},
+      {"TOKEN=hello builtin exec -c worker",
+       SHELL_DEP_EDGE_FLAG_ENV_EXEC_SETUP},
+      {"TOKEN=hello exec -a \"$alias\" worker", SHELL_DEP_EDGE_FLAG_ENV_PREFIX},
+      {"TOKEN=hello exec -a \"$alias\" -c worker",
+       SHELL_DEP_EDGE_FLAG_ENV_EXEC_SETUP},
+      {"TOKEN=hello exec -a\"$alias\" -c worker", 0},
   };
   for (size_t i = 0; i < sizeof scripts / sizeof *scripts; ++i) {
-    ASSERT(parse(scripts[i], &graph) == SHELL_DEP_OK);
+    ASSERT(parse(scripts[i].source, &graph) == SHELL_DEP_OK);
     ASSERT(shell_dep_graph_validate(&graph).valid);
     uint32_t edge = round4_edge(&graph, SHELL_EDGE_ENV);
     ASSERT(edge != UINT32_MAX);
-    ASSERT(graph.edges[edge].flags == (i < 3 ? SHELL_DEP_EDGE_FLAG_ENV_PREFIX
-                                       : i == 3
-                                           ? SHELL_DEP_EDGE_FLAG_ENV_EXEC_SETUP
-                                           : 0));
-    graph.edges[edge].flags = i < 3 ? SHELL_DEP_EDGE_FLAG_ENV_EXEC_SETUP
-                                    : SHELL_DEP_EDGE_FLAG_ENV_PREFIX;
+    ASSERT(graph.edges[edge].flags == scripts[i].flags);
+    graph.edges[edge].flags = scripts[i].flags == SHELL_DEP_EDGE_FLAG_ENV_PREFIX
+                                  ? SHELL_DEP_EDGE_FLAG_ENV_EXEC_SETUP
+                                  : SHELL_DEP_EDGE_FLAG_ENV_PREFIX;
     ASSERT(!shell_dep_graph_validate(&graph).valid);
   }
   pass_count++;

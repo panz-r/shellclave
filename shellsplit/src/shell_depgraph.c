@@ -8092,6 +8092,7 @@ static SHELL_NONNULL(1) dep_exec_analysis_t
   unsigned phases = OPTIONS;
   uint8_t outcomes = 0;
   bool have_target = false, unknown_target = false, clear_environment = false;
+  bool known_environment = true;
   for (uint32_t i = command + 1; i < tokens->count; i++) {
     if (dep_skip_nonargument(tokens, &i))
       continue;
@@ -8101,6 +8102,10 @@ static SHELL_NONNULL(1) dep_exec_analysis_t
         word->start, word->len, dep_exec_option_byte, dep_exec_option_dynamic,
         &option);
     result.literal_options &= single && !option.dynamic;
+    /* A proved one-field display name cannot supply a -c flag. Keep
+     * the flag proof even if the alias text is unavailable. Attached
+     * dynamic option tails can still affect delivery of later flags. */
+    known_environment &= single && (!option.dynamic || phases == ALIAS);
     unsigned next = 0;
     bool replacement = false;
     if (!single) {
@@ -8172,7 +8177,7 @@ static SHELL_NONNULL(1) dep_exec_analysis_t
       persistent && (outcomes & DEP_STATUS_MAY_SUCCEED) != 0;
   if (outcomes == DEP_STATUS_TERMINAL && !unknown_target && have_target) {
     result.kind = DEP_EXEC_REPLACE;
-    if (result.literal_options)
+    if (known_environment)
       result.environment = clear_environment ? SHELL_DEP_EXEC_ENV_CLEARED
                                              : SHELL_DEP_EXEC_ENV_PRESERVED;
   } else if (outcomes == DEP_STATUS_MAY_FAIL) {
