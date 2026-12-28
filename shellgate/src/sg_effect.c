@@ -12819,6 +12819,7 @@ typedef struct {
   const shell_dep_graph_t *graph;
   sg_effect_operand_bytes_t profile_helper_directory;
   setting_evidence_t *alternate_evidence;
+  bool *profile_cwd_read;
   bool profile_alternate, profile_in_helper;
 } setting_origin_view_t;
 
@@ -12834,30 +12835,47 @@ static SHELL_NONNULL(1, 2, 3) sg_effect_operand_bytes_t
                                       size_t head_index,
                                       shell_netstring_view_t *projection);
 
+#ifdef SHELLGATE_TEST_ALLOCATOR
+static _Thread_local size_t test_profile_path_projections;
+
+size_t sg_test_profile_path_projections(void) {
+  return test_profile_path_projections;
+}
+#endif
+
 /* A helper request borrows the wrapper lane only when its admitted
  * directory operand is explicitly declared relative to that lane. */
 static SHELL_NONNULL(3, 4) fact_truth_t
     profile_path_in_lane(setting_origin_view_t origin,
                          sg_effect_operand_bytes_t profile,
                          char path[SG_EFFECT_MAX_PATH + 1u], size_t *width) {
+#ifdef SHELLGATE_TEST_ALLOCATOR
+  ++test_profile_path_projections;
+#endif
+  if (!origin.graph)
+    return FACT_UNKNOWN;
+  char combined[2u * SG_EFFECT_MAX_PATH + 2u];
+  if (origin.profile_in_helper && profile.data[0] != '/') {
+    sg_effect_operand_bytes_t directory = origin.profile_helper_directory;
+    if (!directory.data)
+      return FACT_UNKNOWN;
+    size_t used = helper_directory_request(profile.data, profile.length,
+                                           directory, combined);
+    if (!used)
+      return FACT_UNKNOWN;
+    profile = (sg_effect_operand_bytes_t){combined, used};
+  }
+  if (profile.data[0] == '/')
+    return canonical_file_request(origin.graph, profile.data, profile.length,
+                                  0u, false, path, width);
+  if (origin.profile_cwd_read)
+    *origin.profile_cwd_read = true;
   const shell_dep_cmd_t *cmd = &origin.node->cmd;
   uint32_t cwd =
       origin.profile_alternate ? cmd->cwd_alternate - 1u : cmd->cwd_offset;
   bool absolute = cmd->cwd_alternate || (cmd->cwd_known && cmd->cwd_absolute);
-  if (!origin.graph)
-    return FACT_UNKNOWN;
-  if (!origin.profile_in_helper || profile.data[0] == '/')
-    return canonical_file_request(origin.graph, profile.data, profile.length,
-                                  cwd, absolute, path, width);
-  sg_effect_operand_bytes_t directory = origin.profile_helper_directory;
-  if (!directory.data)
-    return FACT_UNKNOWN;
-  char combined[2u * SG_EFFECT_MAX_PATH + 2u];
-  size_t used = helper_directory_request(profile.data, profile.length,
-                                         directory, combined);
-  return used ? canonical_file_request(origin.graph, combined, used, cwd,
-                                       absolute, path, width)
-              : FACT_UNKNOWN;
+  return canonical_file_request(origin.graph, profile.data, profile.length, cwd,
+                                absolute, path, width);
 }
 
 static SHELL_NONNULL(1, 5) const sg_installed_profile_t
@@ -13387,10 +13405,11 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
                        const sg_installed_operand_model_t *installed,
                        setting_origin_view_t origin,
                        sg_effect_operand_bytes_t *key) {
+  bool cwd_read = false;
+  origin.profile_cwd_read = &cwd_read;
   setting_evidence_t first =
       scan_explicit_setting(clause, frames, length, installed, origin, key);
-  if (!installed->spec.setting_named_profile_lexical_path ||
-      !origin.node->cmd.cwd_alternate || first == SETTING_UNPROVED)
+  if (!cwd_read || !origin.node->cmd.cwd_alternate || first == SETTING_UNPROVED)
     return first;
   origin.profile_alternate = true;
   sg_effect_operand_bytes_t other_key = {0};
@@ -16990,11 +17009,13 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
                                  unsigned lane) {
   const sg_effect_clause_t *clause = index->profile_clause;
   const shell_dep_node_t *node = &ctx->graph->nodes[owner];
+  bool cwd_read = false;
   environment_profile_request_t request = {
       .model = (const sg_installed_operand_model_t *)clause->operand_model,
       .expected = &index->expected_profile,
       .origin = {.node = node,
                  .graph = ctx->graph,
+                 .profile_cwd_read = &cwd_read,
                  .profile_in_helper = helper_last_setting_kind(clause->kind)},
       .named_row = index->profile_named_row,
       .skip_absent = index->profile_skip_absent};
@@ -17022,9 +17043,7 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
       index->profile_keeps_empty, fallback, NULL,
       index->profile_binding_origin);
   if (lane != ENV_PROFILE_BOTH_LANES || *error != SG_OK ||
-      result == FACT_UNKNOWN ||
-      !request.model->spec.setting_named_profile_lexical_path ||
-      !node->cmd.cwd_alternate)
+      result == FACT_UNKNOWN || !cwd_read || !node->cmd.cwd_alternate)
     return result;
   /* Keep the same CWD lane throughout the precedence chain. The primary
    * can contribute in one lane and fall through in another; in that case

@@ -46440,6 +46440,27 @@ static void test_environment_selected_configuration_profile(void) {
                     "transport peer",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
 
+  const char absolute_argv[] =
+      "if probe_fixture; then cd ./team || exit 1; "
+      "else cd ./legacy || exit 1; fi; "
+      "transport peer --config=/project/team/profile.cfg";
+  const char absolute_env[] = "if probe_fixture; then cd ./team || exit 1; "
+                              "else cd ./legacy || exit 1; fi; "
+                              "CONFIG=/project/team/profile.cfg transport peer";
+  size_t paths = sg_test_profile_path_projections();
+  check_with_limits(gate, absolute_argv, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_test_profile_path_projections() - paths == 2u);
+  paths = sg_test_profile_path_projections();
+  check_with_limits(gate, absolute_env, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_test_profile_path_projections() - paths == 2u);
+  paths = sg_test_profile_path_projections();
+  check_with_limits(gate,
+                    "if probe_fixture; then cd ./team || exit 1; "
+                    "else cd ./legacy || exit 1; fi; "
+                    "CONFIG=profile.cfg transport peer",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  CHECK(sg_test_profile_path_projections() - paths == 4u);
+
   sg_effect_rule_t rules[] = {rule, rule};
   rules[1].id++;
   rules[1].environment_fallback_profile_option = 2u;

@@ -33,6 +33,8 @@ unsigned sg_test_background_completion_owners(void);
 void sg_test_set_background_parent_witness_limit(unsigned limit);
 void sg_test_set_aggregate_path_field_limit(unsigned limit);
 /* Count hits on operation-local exact invocation frames, not policy matches. */
+/* Count lexical named-profile path projections, not policy evaluations. */
+size_t sg_test_profile_path_projections(void);
 size_t sg_test_effect_argv_frame_hits(void);
 size_t sg_test_background_reset_schedule_builds(void);
 size_t sg_test_background_pending_sweeps(void);
