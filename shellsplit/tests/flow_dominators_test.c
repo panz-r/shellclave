@@ -15345,6 +15345,51 @@ static void selective_family_projection_skips_empty_and_dead_owners(void) {
                                                     1u, true, NULL) == 2u);
 }
 
+static void selective_family_schedule_excludes_other_exit_components(void) {
+  enum { POINTS = 600, LIVE = 3, OTHER = 4 };
+  shell_flow_graph_t graph = {
+      .point_count = POINTS,
+      .points = {
+          {.successor = {1, OTHER}, .successor_count = 2},
+          {.successor = {2}, .successor_count = 1},
+          {.successor = {1, LIVE}, .successor_count = 2},
+      }};
+  for (uint16_t at = OTHER; at < POINTS; ++at) {
+    graph.points[at].successor_count = 1u;
+    graph.points[at].successor[0] = at + 1u < POINTS ? at + 1u : OTHER;
+  }
+  shell_flow_point_set_t reached, live;
+  shell_flow_forward_index(&graph, 0, &reached);
+  shell_flow_reverse_t reverse;
+  const uint16_t end = LIVE;
+  shell_flow_reverse_build(&graph, &reverse);
+  shell_flow_reverse_index(&graph, &reverse, &end, 1, &live);
+  uint16_t offsets[POINTS + 1u] = {0, 0, 2};
+  for (unsigned at = LIVE; at <= POINTS; ++at)
+    offsets[at] = at <= OTHER ? 4u : 5u;
+  const uint16_t key_cuts[POINTS][2] = {[2] = {1u}};
+  const uint8_t keys[] = {1, 2, 1, 2, 1};
+  const uint8_t families[] = {1, 2};
+  unsigned tested;
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  size_t activations = shellsplit_test_metadata_work(
+      SHELLSPLIT_TEST_WORK_FLOW_COMPONENT_ACTIVATE);
+#endif
+  CHECK(shell_flow_sparse_family_interval_limit_batch(
+            &graph, &reached, NULL, key_cuts, offsets, keys, NULL, families, 2,
+            2u, false, &live, &tested) < 4u);
+  CHECK(tested == 2u);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  CHECK(shellsplit_test_metadata_work(
+            SHELLSPLIT_TEST_WORK_FLOW_COMPONENT_ACTIVATE) -
+            activations <=
+        LIVE + 1u);
+#endif
+  CHECK(shell_flow_sparse_key_family_interval_limit(&graph, &reached, NULL,
+                                                    key_cuts, offsets, keys, 1u,
+                                                    2u, false, NULL) == 4u);
+}
+
 static void reverse_closure_widens_without_rescanning_its_members(void) {
   shell_flow_graph_t graph = {.point_count = 8,
                               .points = {
@@ -16226,6 +16271,7 @@ int main(void) {
   selective_family_batches_share_only_topology();
   single_family_owner_uses_cut_revisit_or_local_rank();
   selective_family_projection_skips_empty_and_dead_owners();
+  selective_family_schedule_excludes_other_exit_components();
   selective_partition_skips_bounded_uncut_families();
   reverse_closure_widens_without_rescanning_its_members();
   bounded_occurrence_product_oracle();

@@ -2043,7 +2043,9 @@ void shell_flow_partition_selective_keys_for_limit(
  * keep independent histories, and a reset clears history but not reachability.
  * When include_unresolved is true, count each wildcard as one possible
  * occurrence of this key. completion_live optionally restricts the bound
- * to prefixes extending to the desired exits in the original graph.
+ * to prefixes extending to the desired exits in the original graph; it
+ * must be their backward closure before resets. Neither excluded branches
+ * nor resets make an originally reached live point unavailable as a start.
  * Return the crossing index in the original sparse array, or NO_POINT.
  * Time is linear in points, edges and observations, independent of cap;
  * scratch is linear in points, without materializing another graph. */
