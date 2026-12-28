@@ -423,7 +423,14 @@ static SHELL_NONNULL(1) bool helper_pathname_setting(
          clause->operand_model->setting_named_profile_lexical_path;
 }
 
-static SHELL_NONNULL(1, 2) bool same_setting_helper_directory(
+static SHELL_NONNULL(1) bool helper_executable_key(
+    const sg_effect_clause_t *clause) {
+  return clause->kind == SG_EFFECT_COMMAND_HELPER_KEY &&
+         clause->operand_model &&
+         clause->operand_model->command_key_from_explicit_executable;
+}
+
+static SHELL_NONNULL(1, 2) bool same_helper_directory_contract(
     const sg_effect_clause_t *a, const sg_effect_clause_t *b) {
   return a->helper_directory_argument == b->helper_directory_argument &&
          a->helper_directory_relative_to_wrapper ==
@@ -1304,7 +1311,7 @@ static bool equal_operand_bytes(sg_effect_operand_bytes_t a,
 static SHELL_NONNULL(1) bool valid_operand_model(
     const sg_effect_operand_model_t *m) {
   return m->shape_policy &&
-         (m->command_key_from_explicit_executable
+         (m->command_key_from_explicit_executable && !m->command.length
               ? (!m->command.data && !m->command.length && !m->from_end &&
                  !m->argument)
               : (m->command.length && (m->from_end || m->argument) &&
@@ -2772,7 +2779,15 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
       c->kind != SG_EFFECT_COMMAND_HELPER_LAST_OPTION_IN_SET)
     return false;
   if (model->command_key_from_explicit_executable) {
-    if (c->kind != SG_EFFECT_COMMAND_KEY ||
+    bool helper = helper_executable_key(c);
+    if ((!helper &&
+         (c->kind != SG_EFFECT_COMMAND_KEY || model->command.length)) ||
+        (helper &&
+         (!model->command.length || c->helper_key_argument ||
+          model->helper_key_prefix.length || model->helper_key_suffix.length ||
+          model->helper_data_marker.length ||
+          (c->helper_directory_relative_to_wrapper &&
+           !model->route_key_relative_to_invocation))) ||
         !model->lexical_absolute_route_key || model->data_window_marker.data ||
         model->data_window_marker.length || model->data_window_offset ||
         model->file_prefix.data || model->file_prefix.length ||
@@ -2788,7 +2803,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
   if (model->route_key_relative_to_invocation &&
       (!model->lexical_absolute_route_key ||
        (c->kind == SG_EFFECT_COMMAND_HELPER_KEY &&
-        !model->helper_file_relative_to_invocation)))
+        !model->helper_file_relative_to_invocation &&
+        !(helper_executable_key(c) && c->helper_directory_argument))))
     return false;
   if (model->strip_key_suffix && c->kind != SG_EFFECT_COMMAND_KEY)
     return false;
@@ -3038,7 +3054,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
       return false;
     sg_effect_operand_model_t location = *model;
     if (c->kind == SG_EFFECT_COMMAND_HELPER_KEY) {
-      if (!c->helper_key_argument)
+      if (!c->helper_key_argument && !helper_executable_key(c))
         return false;
       location.helper_key_prefix = (sg_effect_operand_bytes_t){0};
     }
@@ -3386,7 +3402,8 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
          helper_workspace_directory_kind(c->kind) ||
          helper_executable_kind(c->kind) ||
          helper_workspace_executable_kind(c->kind) ||
-         helper_workspace_tail_kind(c->kind) || helper_pathname_setting(c))))
+         helper_workspace_tail_kind(c->kind) || helper_pathname_setting(c) ||
+         helper_executable_key(c))))
     return false;
   if (c->helper_executable_require_source_literal &&
       !helper_executable_kind(c->kind))
@@ -3403,7 +3420,7 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
         !helper_workspace_selector_kind(c->kind) &&
         !helper_path_pair_kind(c->kind) &&
         !helper_wrapper_file_operand_kind(c->kind) &&
-        !helper_pathname_setting(c) &&
+        !helper_pathname_setting(c) && !helper_executable_key(c) &&
         c->kind != SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE) ||
        c->helper_directory_argument >= SHELL_DEP_MAX_TOKENS ||
        !c->operand_model ||
@@ -4600,12 +4617,19 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       (batch_invocation_verification(r) &&
        (helper_attempt_path_kind(r->first.kind) ||
         workspace_path_set_role(&r->first)));
+  bool keyed_verification = prior_return_action(r->action) ||
+                            r->action == SG_EFFECT_REQUIRE_FRESH_KEY;
+  if (keyed_verification) {
+    directory_writer |= helper_executable_key(&r->first);
+    directory_reader |= helper_executable_key(&r->second);
+  }
   if ((r->first.helper_directory_argument && !directory_writer &&
        ((r->action != SG_EFFECT_REQUIRE && r->action != SG_EFFECT_DENY_IF) ||
         r->second.kind != SG_EFFECT_NONE)) ||
       (r->second.helper_directory_argument && !directory_reader) ||
       (r->invalidator && r->invalidator->helper_directory_argument &&
-       !helper_invalidator_tail))
+       !helper_invalidator_tail &&
+       !(keyed_verification && helper_executable_key(r->invalidator))))
     return false;
 
   bool unary_path =
@@ -6490,7 +6514,7 @@ static SHELL_NONNULL(1,
            equal_operand_model(a->operand_model, b->operand_model))) &&
          a->helper_setting_require_literal_boundary ==
              b->helper_setting_require_literal_boundary &&
-         same_setting_helper_directory(a, b) &&
+         same_helper_directory_contract(a, b) &&
          a->setting_value_origin == b->setting_value_origin &&
          a->setting_required_named_row == b->setting_required_named_row &&
          a->pipe_option_key_named_profile == b->pipe_option_key_named_profile &&
@@ -14980,7 +15004,7 @@ static SHELL_NONNULL(1,
       a->setting_required_named_row != b->setting_required_named_row ||
       a->helper_setting_require_literal_boundary !=
           b->helper_setting_require_literal_boundary ||
-      (helper_pathname_setting(a) && !same_setting_helper_directory(a, b)) ||
+      (helper_pathname_setting(a) && !same_helper_directory_contract(a, b)) ||
       !equal_operand_model(a->operand_model, b->operand_model))
     return false;
   if (a->kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_DESCRIPTOR_ROUTES)
@@ -15385,7 +15409,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) setting_projection_t
        old->helper_setting_require_literal_boundary !=
            clause->helper_setting_require_literal_boundary ||
        (helper_pathname_setting(clause) &&
-        !same_setting_helper_directory(old, clause)) ||
+        !same_helper_directory_contract(old, clause)) ||
        !equal_operand_model(old->operand_model, clause->operand_model) ||
        !same_setting_test(explicit_setting_test(old),
                           explicit_setting_test(clause)))) {
@@ -19665,6 +19689,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t
   if (allowed != FACT_YES)
     return allowed;
 
+  if (helper_model->command_key_from_explicit_executable) {
+    *requested = *head;
+    if (field_position)
+      *field_position = head_position;
+    return FACT_YES;
+  }
   size_t helper_position;
   located = locate_helper_field(
       helper_model, head, tail, helper->helper_key_argument, requested,
@@ -22279,6 +22309,7 @@ static SHELL_NONNULL(1,
          (a->kind != SG_EFFECT_COMMAND_HELPER_KEY ||
           (a->peer_policy == b->peer_policy &&
            a->helper_key_argument == b->helper_key_argument &&
+           same_helper_directory_contract(a, b) &&
            equal_operand_bytes(
                (sg_effect_operand_bytes_t){a->argument_marker,
                                            a->argument_marker_length},
@@ -27463,13 +27494,46 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
   size_t position;
   fact_truth_t selected = framed_helper_key_field(
       selector, argv, &cursor, &head, &field, error,
-      selector->pipe_key_require_source_literal ? &position : NULL);
+      selector->pipe_key_require_source_literal ||
+              model->command_key_from_explicit_executable
+          ? &position
+          : NULL);
   if (selected != FACT_YES)
     return selected;
-  if (selector->pipe_key_require_source_literal &&
+  if ((selector->pipe_key_require_source_literal ||
+       model->command_key_from_explicit_executable) &&
       source_literal_argv_field(node, subjects->arguments, position) !=
           FACT_YES)
     return FACT_UNKNOWN;
+  if (model->command_key_from_explicit_executable) {
+    const char *path = (const char *)head.payload;
+    size_t length = head.payload_length;
+    sg_effect_operand_bytes_t directory = {0};
+    if (!length || !memchr(path, '/', length))
+      return FACT_UNKNOWN; /* Never treat a bare name as an explicit path. */
+    if (selector->helper_directory_argument) {
+      directory = helper_declared_directory_operand(selector, argv, &head,
+                                                    position, NULL);
+      if (!directory.data ||
+          (selector->helper_directory_require_source_literal &&
+           source_literal_argv_field(node, subjects->arguments,
+                                     selector->helper_directory_argument) !=
+               FACT_YES))
+        return FACT_UNKNOWN;
+    }
+    if (path[0] != '/' && directory.data) {
+      char combined[2u * SG_EFFECT_MAX_PATH + 2u];
+      size_t width =
+          helper_directory_request(path, length, directory, combined);
+      if (!width || width > SG_EFFECT_MAX_PATH)
+        return FACT_UNKNOWN;
+      memcpy(storage->data, combined, width);
+      *key = (sg_effect_operand_bytes_t){storage->data, width};
+      return FACT_YES;
+    }
+    if (path[0] != '/' && !model->helper_file_relative_to_invocation)
+      return FACT_UNKNOWN;
+  }
   if (!project_helper_key_bytes(model, &field, key))
     return FACT_UNKNOWN;
   return FACT_YES;
