@@ -41025,6 +41025,7 @@ static void test_helper_declared_executable_scope(void) {
   add_command_pattern(helper, "/opt/tools/../release publish");
   add_command_pattern(helper, "/srv/toolchain/bin/release publish");
   add_command_pattern(helper, "./bin/release publish");
+  add_command_pattern(helper, "./bin/inspect publish");
   add_command_pattern(helper, "./bin/../release publish");
   CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
   sg_effect_operand_model_t model = {
@@ -41162,6 +41163,12 @@ static void test_helper_declared_executable_scope(void) {
   check_with_limits(gate,
                     "cd /project/tools || exit 1; "
                     "delegate_fixture -- ./bin/../release publish",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, exact.id);
+  check_with_limits(gate,
+                    "cd work && delegate_fixture -- ./bin/inspect publish",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, exact.id);
+  check_with_limits(gate,
+                    "cd work && delegate_fixture -- ./bin/release publish",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, exact.id);
   const char split[] = "cd /project/left || cd /project/right || exit 1; "
                        "delegate_fixture -- ./bin/release publish";
@@ -52407,6 +52414,10 @@ static void test_executable_suffix_under_same_root(void) {
   add_command_pattern(owner, "/other/bin/worker");
   add_command_pattern(owner, "/tools/bin//./worker");
   add_command_pattern(owner, "./bin/worker");
+  add_command_pattern(owner, "./other/bin/worker");
+  add_command_pattern(owner, "./tools/bin/worker");
+  add_command_pattern(owner, "./bin/other");
+  add_command_pattern(owner, "./alias/../bin/worker");
   st_policy_t *shell = command_policy("cd *");
   add_command_pattern(shell, "probe");
   add_command_pattern(shell, "exit 1");
@@ -52432,6 +52443,16 @@ static void test_executable_suffix_under_same_root(void) {
   check(gate, "'/tools/bin//./worker'", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "/tools/bin/other", SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate, "/other/bin/worker", SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "cd workspace && ./bin/worker", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "cd workspace && ./tools/bin/worker", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "cd workspace && ./other/bin/worker", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "cd workspace && ./bin/other", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "cd workspace && ./alias/../bin/worker", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
   rule.first.maximum_path_tail_depth = 1;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "/tools/bin/worker", SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
@@ -52485,6 +52506,8 @@ static void test_exact_executable_request(void) {
   add_command_pattern(subject, "./worker");
   add_command_pattern(subject, "worker");
   add_command_pattern(subject, "command -- /project/bin/worker");
+  add_command_pattern(subject, "./bin/other");
+  add_command_pattern(subject, "./worker/.");
   sg_effect_rule_t rule = {
       .id = 60603,
       .outcome = SG_VERDICT_DENY,
@@ -52505,6 +52528,10 @@ static void test_exact_executable_request(void) {
   check(gate, "/project/bin/other", SG_EFFECT_MATCH, SG_VERDICT_DENY, 60603);
   check(gate, "/project/bin/worker/", SG_EFFECT_MATCH, SG_VERDICT_DENY, 60603);
   check(gate, "worker", SG_EFFECT_MATCH, SG_VERDICT_DENY, 60603);
+  check(gate, "cd bin && ./bin/other", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "cd bin && ./worker/.", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
   rule.action = SG_EFFECT_DENY_IF;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "cd ./bin; ./worker", SG_EFFECT_NO_MATCH, 0, 0);

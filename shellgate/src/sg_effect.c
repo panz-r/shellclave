@@ -9639,6 +9639,29 @@ static SHELL_NONNULL(1, 2, 6, 7) fact_truth_t
   return FACT_YES;
 }
 
+/* A temporary lexical root lets the shared Shellsplit normalizer retain
+ * a parent-free relative tail when the real directory is unknown. Its
+ * slash is not evidence that the actual request is absolute. */
+static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
+    relative_file_tail(const shell_dep_graph_t *graph, const char *word,
+                       size_t length, char path[SG_EFFECT_MAX_PATH + 1u],
+                       sg_effect_operand_bytes_t *out) {
+  if (!length || length >= SG_EFFECT_MAX_PATH)
+    return FACT_UNKNOWN;
+  char rooted[SG_EFFECT_MAX_PATH];
+  rooted[0] = '/';
+  memcpy(rooted + 1u, word, length);
+  size_t width;
+  fact_truth_t grade = canonical_file_request(graph, rooted, length + 1u, 0u,
+                                              false, path, &width);
+  if (grade == FACT_YES) {
+    if (width == 1u)
+      return FACT_NO;
+    *out = (sg_effect_operand_bytes_t){path + 1u, width - 1u};
+  }
+  return grade;
+}
+
 static SHELL_NONNULL(1, 2, 4, 5, 6) fact_truth_t
     executable_request_identity(const shell_dep_graph_t *graph,
                                 const shell_dep_cmd_t *cmd, bool absolute_only,
@@ -9695,6 +9718,65 @@ static SHELL_NONNULL(1, 3) uint8_t
   return matched;
 }
 
+static SHELL_NONNULL(1, 2) size_t executable_fixed_roots(
+    const sg_effect_clause_t *clause,
+    sg_effect_operand_bytes_t roots[EFFECT_PATH_ROOT_LIMIT]) {
+  bool framed =
+      clause->kind == SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IN_TREES ||
+      (clause->kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE &&
+       clause->launch_root_union);
+  if (framed)
+    return read_framed_path_roots(clause->path, clause->path_length, roots);
+  roots[0] = (sg_effect_operand_bytes_t){clause->path, clause->path_length};
+  return 1u;
+}
+
+/* Compare a relative tail against the virtual absolute root/role spelling.
+ * If the tail spans the join, its prefix must end at a component boundary
+ * in that same root. Do not copy or form a path for every candidate root. */
+static bool executable_join_tail_possible(sg_effect_operand_bytes_t root,
+                                          sg_effect_operand_bytes_t role,
+                                          sg_effect_operand_bytes_t tail) {
+  if (tail.length == role.length)
+    return !memcmp(tail.data, role.data, role.length);
+  if (tail.length < role.length)
+    return canonical_component_suffix(role, tail);
+  size_t before = tail.length - role.length - 1u;
+  return before && tail.data[before] == '/' &&
+         !memcmp(tail.data + before + 1u, role.data, role.length) &&
+         canonical_component_suffix(
+             root, (sg_effect_operand_bytes_t){tail.data, before});
+}
+
+static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
+    executable_unknown_anchor(const shell_dep_graph_t *graph, const char *word,
+                              size_t length, const sg_effect_clause_t *clause,
+                              char path[SG_EFFECT_MAX_PATH + 1u]) {
+  sg_effect_operand_bytes_t tail;
+  fact_truth_t grade = relative_file_tail(graph, word, length, path, &tail);
+  if (grade != FACT_YES)
+    return grade;
+  if (clause->kind == SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IS ||
+      clause->kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IS)
+    return canonical_component_suffix(
+               (sg_effect_operand_bytes_t){clause->path, clause->path_length},
+               tail)
+               ? FACT_UNKNOWN
+               : FACT_NO;
+  sg_effect_operand_bytes_t suffix = clause->executable_root_suffix;
+  if (!suffix.length || clause->scope_path_at_command_cwd)
+    return FACT_UNKNOWN;
+  unsigned depth = clause->maximum_path_tail_depth;
+  if (depth && bounded_suffix_depth(suffix.data, suffix.length, depth) > depth)
+    return FACT_NO;
+  sg_effect_operand_bytes_t roots[EFFECT_PATH_ROOT_LIMIT];
+  size_t count = executable_fixed_roots(clause, roots);
+  for (size_t j = 0; j < count; ++j)
+    if (executable_join_tail_possible(roots[j], suffix, tail))
+      return FACT_UNKNOWN;
+  return FACT_NO;
+}
+
 static SHELL_NONNULL(1, 4) fact_truth_t
     executable_request_scope(const shell_dep_graph_t *graph, uint32_t offset,
                              bool known, const char *path, size_t path_length,
@@ -9705,15 +9787,8 @@ static SHELL_NONNULL(1, 4) fact_truth_t
                    !memcmp(path, clause->path, path_length)
                ? FACT_YES
                : FACT_NO;
-  bool framed =
-      clause->kind == SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IN_TREES ||
-      (clause->kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE &&
-       clause->launch_root_union);
-  sg_effect_operand_bytes_t roots[EFFECT_PATH_ROOT_LIMIT] = {
-      {clause->path, clause->path_length}};
-  size_t count =
-      framed ? read_framed_path_roots(clause->path, clause->path_length, roots)
-             : 1;
+  sg_effect_operand_bytes_t roots[EFFECT_PATH_ROOT_LIMIT];
+  size_t count = executable_fixed_roots(clause, roots);
   sg_effect_operand_bytes_t suffix = clause->executable_root_suffix;
   uint8_t candidates = (uint8_t)((1u << count) - 1u);
   unsigned depth = clause->maximum_path_tail_depth;
@@ -9759,6 +9834,8 @@ static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
                            : cmd->cwd_alternate;
   bool known = (cmd->cwd_known && cmd->cwd_absolute) || alternate;
   char path[SG_EFFECT_MAX_PATH + 1u];
+  if (!known && word[0] != '/')
+    return executable_unknown_anchor(graph, word, length, clause, path);
   size_t path_length;
   fact_truth_t grade = canonical_file_request(
       graph, word, length, cmd->cwd_offset, known, path, &path_length);
@@ -13207,17 +13284,11 @@ static SHELL_NONNULL(3, 4) fact_truth_t
   if (absolute)
     return canonical_file_request(origin.graph, profile.data, profile.length,
                                   cwd, true, path, width);
-  /* Root a temporary request only to preserve its lexical components.
-   * Strip the synthetic anchor; it is not evidence about the real CWD.
-   * Parent components and directory requests still cannot supply a tail. */
-  if (tail_width && profile.length < SG_EFFECT_MAX_PATH) {
-    char rooted[SG_EFFECT_MAX_PATH];
-    rooted[0] = '/';
-    memcpy(rooted + 1u, profile.data, profile.length);
-    size_t rooted_width;
-    if (canonical_file_request(origin.graph, rooted, profile.length + 1u, 0u,
-                               false, path, &rooted_width) == FACT_YES)
-      *tail_width = rooted_width - 1u;
+  if (tail_width) {
+    sg_effect_operand_bytes_t tail;
+    if (relative_file_tail(origin.graph, profile.data, profile.length, path,
+                           &tail) == FACT_YES)
+      *tail_width = tail.length;
   }
   return FACT_UNKNOWN;
 }
