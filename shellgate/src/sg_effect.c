@@ -3772,7 +3772,15 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
        (c->path_tail_allow_empty && !c->path_tail_empty_requires_glob_erasure)))
     return false;
   if (c->path_tail_pathname_cap_kind >
-          SG_EFFECT_PATHNAME_WINDOW_CAP_LITERAL_FIELDS ||
+          SG_EFFECT_PATHNAME_WINDOW_CAP_RESOLVED_WORDS ||
+      (c->path_tail_pathname_cap_kind ==
+           SG_EFFECT_PATHNAME_WINDOW_CAP_RESOLVED_WORDS &&
+       (!c->path_tail_requires_no_glob_fallback ||
+        (c->path_tail_allow_empty &&
+         !c->path_tail_empty_requires_glob_erasure) ||
+        c->path_tail_pathname_cap <
+            c->path_tail_minimum_resolved_pathname_words ||
+        c->path_tail_pathname_cap < c->path_tail_minimum_matching_words)) ||
       (c->path_tail_pathname_cap_kind ==
            SG_EFFECT_PATHNAME_WINDOW_CAP_ERASED_WORDS_INCLUDING_EMPTY &&
        !c->path_tail_empty_requires_glob_erasure) ||
@@ -17052,12 +17060,15 @@ static SHELL_NONNULL(1, 2) fact_truth_t
   unsigned cap_kind = clause->path_tail_pathname_cap_kind;
   bool cap_empty =
       cap_kind == SG_EFFECT_PATHNAME_WINDOW_CAP_ERASED_WORDS_INCLUDING_EMPTY;
-  if (!fields && !cap_empty)
+  bool cap_resolved = cap_kind == SG_EFFECT_PATHNAME_WINDOW_CAP_RESOLVED_WORDS;
+  if (!fields && !cap_empty && !cap_resolved)
     cap_kind = SG_EFFECT_PATHNAME_WINDOW_CAP_NONE;
   bool cap_erasures =
       cap_kind == SG_EFFECT_PATHNAME_WINDOW_CAP_ERASED_WORDS || cap_empty;
-  bool cap_words = cap_kind == SG_EFFECT_PATHNAME_WINDOW_CAP_MATCHING_WORDS;
-  bool count_erasures = cap_erasures || erasures || minimum_resolved;
+  bool cap_words =
+      cap_kind == SG_EFFECT_PATHNAME_WINDOW_CAP_MATCHING_WORDS || cap_resolved;
+  bool count_erasures =
+      cap_erasures || erasures || minimum_resolved || cap_resolved;
   unsigned maximum = clause->path_tail_pathname_cap;
   size_t field = 1u, end = first + fields;
   fact_truth_t result = FACT_YES;
@@ -17157,14 +17168,18 @@ static SHELL_NONNULL(1, 2) fact_truth_t
     capped = words;
   if (cap_erasures)
     capped = *erased;
+  source_field_count_t resolved = {words.lower + erased->lower,
+                                   words.upper + erased->upper};
+  if (cap_resolved)
+    capped = resolved;
   unsigned required = (1u << row_count) - 1u;
   if (possible_spellings != required)
     return FACT_NO;
   if (certain_spellings != required)
     result = FACT_UNKNOWN;
-  if (words.upper + erased->upper < minimum_resolved)
+  if (resolved.upper < minimum_resolved)
     return FACT_NO;
-  if (words.lower + erased->lower < minimum_resolved)
+  if (resolved.lower < minimum_resolved)
     result = FACT_UNKNOWN;
   if (matched.upper < minimum_matches || words.upper < minimum_words ||
       (cap_kind && capped.lower > maximum))
@@ -25771,13 +25786,12 @@ static SHELL_NONNULL(1, 2, 5, 6) fact_truth_t
       owner, read, paths, memo);
 }
 
-/* Keep a proved disallowed erasure distinct from an ambiguous empty
- * argv. Existing empty-window contracts retain their coverage rule. */
-static SHELL_NONNULL(1, 3) fact_truth_t
-    record_empty_pathname_origin(const sg_effect_operand_model_t *model,
-                                 fact_truth_t origin, path_tail_t *tail) {
-  if (origin != FACT_YES &&
-      !(origin == FACT_NO && model->pathname_window_allowed_expansions.length))
+/* An exact empty window can fail its authored source contract. A
+ * missing certificate remains UNKNOWN, but a proved failure must reach
+ * the policy as a violation rather than as missing operand evidence. */
+static SHELL_NONNULL(2) fact_truth_t
+    record_empty_pathname_origin(fact_truth_t origin, path_tail_t *tail) {
+  if (origin == FACT_UNKNOWN)
     return FACT_UNKNOWN;
   tail->disproved_launch_origin |= origin == FACT_NO;
   return FACT_YES;
@@ -25914,7 +25928,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
                                           .root_origin = root_origin}
                           : (path_tail_t){.directory = directory};
         tail->disproved_launch_origin = directory_origin == FACT_NO;
-        return record_empty_pathname_origin(model, origin, tail);
+        return record_empty_pathname_origin(origin, tail);
       }
       return FACT_UNKNOWN;
     }
@@ -25942,8 +25956,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
     tail->directory = directory;
     tail->absolute_only =
         !directory.data && !model->helper_file_relative_to_invocation;
-    return fields ? FACT_YES
-                  : record_empty_pathname_origin(model, origin, tail);
+    return fields ? FACT_YES : record_empty_pathname_origin(origin, tail);
   }
   size_t index = 0;
   sg_effect_operand_bytes_t root = {0};
@@ -25976,7 +25989,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
             selector, node, subjects->arguments, index, 0, cursor.fields);
         *tail =
             (path_tail_t){.declared_root = root, .root_origin = root_origin};
-        return record_empty_pathname_origin(model, origin, tail);
+        return record_empty_pathname_origin(origin, tail);
       }
       if (located != FACT_YES)
         return FACT_UNKNOWN;
@@ -25997,7 +26010,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
         fact_truth_t origin = pathname_tail_origin(
             selector, node, subjects->arguments, index, 0, cursor.fields);
         *tail = (path_tail_t){0};
-        return record_empty_pathname_origin(model, origin, tail);
+        return record_empty_pathname_origin(origin, tail);
       }
       return FACT_UNKNOWN;
     }
@@ -26024,7 +26037,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
     tail->prefix = model->traversal_target_prefix;
   tail->remaining = fields;
   tail->target_origin = origin;
-  return fields ? FACT_YES : record_empty_pathname_origin(model, origin, tail);
+  return fields ? FACT_YES : record_empty_pathname_origin(origin, tail);
 }
 
 static SHELL_NONNULL(1) void background_open_unproved(

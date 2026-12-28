@@ -1818,6 +1818,10 @@ typedef enum {
   /* Count ordinary fields, excluding certified matches and retained
    * unmatched patterns. "Ordinary" is not a source-literal certificate. */
   SG_EFFECT_PATHNAME_WINDOW_CAP_LITERAL_FIELDS,
+  /* Bound match-producing and certified erased source occurrences together,
+   * counting each word once. An admitted empty window must explicitly
+   * require pathname erasure. Requires the no-fallback contract. */
+  SG_EFFECT_PATHNAME_WINDOW_CAP_RESOLVED_WORDS,
 } sg_effect_pathname_window_cap_t;
 
 typedef enum {

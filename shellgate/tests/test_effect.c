@@ -31890,6 +31890,17 @@ static void test_direct_traversal_erasure_guard(void) {
       (sg_effect_operand_bytes_t)OPERAND_TEXT("20:jobs/stage/*.fixture,");
   CHECK(sg_gate_set_effect_rules(gate, &spelling, 1) == SG_OK);
   check_source_fields(gate, glob, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  sg_effect_rule_t empty_cap = rule;
+  empty_cap.first.path_tail_pathname_cap_kind =
+      SG_EFFECT_PATHNAME_WINDOW_CAP_RESOLVED_WORDS;
+  CHECK(sg_gate_set_effect_rules(gate, &empty_cap, 1) == SG_OK);
+  check_source_fields(gate, glob, buffer, size, SG_EFFECT_MATCH, rule.id);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED;
+  check_source_fields(gate, glob, buffer, size, SG_EFFECT_UNKNOWN, rule.id);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_ERASED;
+  empty_cap.first.path_tail_pathname_cap = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &empty_cap, 1) == SG_OK);
+  check_source_fields(gate, glob, buffer, size, SG_EFFECT_NO_MATCH, 0);
   sg_effect_rule_t strict[2] = {rule, rule};
   strict[1].id++;
   strict[1].first.path_tail_requires_all_erasures_certified = true;
@@ -32518,6 +32529,19 @@ static void test_helper_traversal_erasure_guard(void) {
   fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_UNMATCHED;
   check_source_fields(gate, glob, buffer, size, SG_EFFECT_MATCH, rule.id);
   fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+  check_source_fields(gate, glob, buffer, size, SG_EFFECT_NO_MATCH, 0);
+  sg_effect_rule_t empty_cap = rule;
+  empty_cap.first.path_tail_pathname_cap_kind =
+      SG_EFFECT_PATHNAME_WINDOW_CAP_RESOLVED_WORDS;
+  CHECK(sg_gate_set_effect_rules(gate, &empty_cap, 1) == SG_OK);
+  fields.fields = NULL;
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_ERASED;
+  check_source_fields(gate, glob, buffer, size, SG_EFFECT_MATCH, rule.id);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED;
+  check_source_fields(gate, glob, buffer, size, SG_EFFECT_UNKNOWN, rule.id);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_ERASED;
+  empty_cap.first.path_tail_pathname_cap = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &empty_cap, 1) == SG_OK);
   check_source_fields(gate, glob, buffer, size, SG_EFFECT_NO_MATCH, 0);
   sg_effect_rule_t strict = rule;
   strict.first.path_tail_requires_all_erasures_certified = true;
@@ -33151,6 +33175,27 @@ static void test_fixed_pathname_tails_require_glob_evidence(void) {
     fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_ERASED;
     check_source_fields(gate, both_spellings[j], buffer, size,
                         SG_EFFECT_NO_MATCH, 0);
+    sg_effect_rule_t resolved_cap = rule;
+    resolved_cap.first.path_tail_pathname_cap_kind =
+        SG_EFFECT_PATHNAME_WINDOW_CAP_RESOLVED_WORDS;
+    resolved_cap.first.path_tail_pathname_cap = 1u;
+    CHECK(sg_gate_set_effect_rules(gate, &resolved_cap, 1) == SG_OK);
+    check_source_fields(gate, all_erased[j], buffer, size, SG_EFFECT_MATCH,
+                        resolved_cap.id); /* Two certified erasures. */
+    check_source_fields(gate, one_erased[j], buffer, size, SG_EFFECT_NO_MATCH,
+                        0); /* The ordinary target does not count. */
+    fields.fields = "16:/jobs/in.fixture,17:/jobs/out.fixture,";
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+    check_source_fields(gate, script[j], buffer, size, SG_EFFECT_NO_MATCH,
+                        0); /* One producer can supply multiple fields. */
+    check_source_fields(gate, both_spellings[j], buffer, size, SG_EFFECT_MATCH,
+                        resolved_cap.id); /* One producer and one erasure. */
+    fields.other_evidence = SHELL_EXPAND_RESOLVED;
+    check_source_fields(gate, both_spellings[j], buffer, size,
+                        SG_EFFECT_UNKNOWN, resolved_cap.id);
+    resolved_cap.first.path_tail_minimum_resolved_pathname_words = 2u;
+    CHECK(sg_gate_set_effect_rules(gate, &resolved_cap, 1) == SG_ERR_INVALID);
+    fields.other_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_ERASED;
     spelled.pathname_window_allowed_expansions = (sg_effect_operand_bytes_t){0};
     CHECK(sg_gate_set_effect_rules(gate, &required_spellings, 1) ==
           SG_ERR_INVALID);
