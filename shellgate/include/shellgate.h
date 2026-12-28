@@ -2394,8 +2394,9 @@ typedef struct {
    * Helper attempt budgets use that same per-field scope. */
   /* BACKGROUND_OPEN_IN_SCOPE also accepts this for each captured open. */
   union {
-    /* Also applies to selected pipeline setup-status and prior pipeline
-     * outcome requirements, before the original open. */
+    /* Also applies to selected pipeline setup-status, prior outcomes,
+     * and captured-open cleanup/freshness. A relative scope yields one
+     * resolved lexical key per occurrence, not a single relative key. */
     bool setup_path_at_open_cwd;
     bool scope_path_at_command_cwd; /* Declared tail or retained file scope. */
     /* SG_EFFECT_EDITOR_OPTION_WRITE only. Require proof that a selected

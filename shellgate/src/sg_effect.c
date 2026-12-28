@@ -4234,7 +4234,10 @@ static SHELL_NONNULL(1) bool batch_invocation_verification(
 
 static SHELL_NONNULL(1) bool exact_open_scope(
     const sg_effect_clause_t *clause) {
-  return clause->path && scope_path_match(clause) == SG_EFFECT_PATH_EXACT;
+  /* A relative scope can be exact per occurrence without carrying one
+   * globally fixed lexical key for the stream or its cleanup clause. */
+  return clause->path && !clause->setup_path_at_open_cwd &&
+         scope_path_match(clause) == SG_EFFECT_PATH_EXACT;
 }
 
 static bool creator_cleanup_action(sg_effect_action_t action) {
@@ -5477,11 +5480,13 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   }
   /* Relative opens use the reached setup census. A metadata prerequisite
    * also joins the selected occurrence's resolved lexical identity.
-   * Pipeline predicates consume the setup census without a file join. */
+   * Lifecycle rules derive that identity per occurrence, instead of
+   * interning the configured relative spelling as a global key. */
   if (r->first.setup_path_at_open_cwd &&
       direct_open_scope_kind(r->first.kind) && r->action != SG_EFFECT_DENY_IF &&
       r->action != SG_EFFECT_RESTRICT_ON_MATCH &&
       !pipeline_setup_open_rule(r) && !prior_pipeline_rule(r) &&
+      !setup_lifecycle &&
       !(prior_return_action(r->action) &&
         file_observation_kind(r->second.kind)))
     return false;

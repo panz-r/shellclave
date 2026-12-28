@@ -15925,6 +15925,30 @@ static void test_scoped_open_cleanup(void) {
     check_with_limits(gate, aliases_unproved[j], &limits, SG_EFFECT_UNKNOWN,
                       SG_VERDICT_DENY, 4826);
 
+  sg_effect_rule_t relative = rule;
+  relative.first.path = "token";
+  relative.first.path_length = sizeof("token") - 1u;
+  relative.first.setup_path_at_open_cwd = true;
+  relative.cleanup_exits = SG_EFFECT_CLEANUP_EXIT_SUCCESS;
+  st_policy_t *cd_policy = command_policy("cd *");
+  CHECK(sg_gate_add_policy_borrowed(gate, cd_policy, SG_VERDICT_ALLOW) ==
+        SG_OK);
+  CHECK(sg_gate_set_effect_rules(gate, &relative, 1) == SG_OK);
+  check_with_limits(gate,
+                    "cd /project/one && { : >token; cd /project/two && "
+                    "clear_token /project/one/token; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "cd /project/one && { : >token; cd /project/two && clear_token token; }",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "cd /project/one && { : >/project/two/token; true; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  relative.second.path = "/project/one/token";
+  relative.second.path_length = sizeof("/project/one/token") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &relative, 1) == SG_ERR_INVALID);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+
   const char *branch_covered[] = {
       "if probe; then : >a; clear_token a; else : >b; clear_token b; fi",
       ": >a; if probe; then clear_token a; else clear_token ./a; fi"};
@@ -16128,6 +16152,7 @@ static void test_scoped_open_cleanup(void) {
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_gate_free(gate);
+  st_policy_free(cd_policy);
   st_policy_free(clean);
   st_policy_free(commands);
 }
@@ -25510,6 +25535,24 @@ static void test_fresh_input_open(void) {
                     "produce_path artifacts/a && { : >artifacts/a; "
                     "inspect_fixture 7<artifacts/a; }",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_effect_rule_t relative = rule;
+  relative.first.path = "artifact";
+  relative.first.path_length = sizeof("artifact") - 1u;
+  relative.first.file_path_match = SG_EFFECT_PATH_EXACT;
+  relative.first.setup_path_at_open_cwd = true;
+  CHECK(sg_gate_set_effect_rules(gate, &relative, 1) == SG_OK);
+  check_with_limits(gate,
+                    "produce_path /project/job/artifact && cd /project/job && "
+                    "inspect_fixture <artifact",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "produce_path /project/artifact && cd /project/job && "
+                    "inspect_fixture <artifact",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "produce_path /project/job/artifact && cd /project/job && "
+                    "inspect_fixture </project/artifact",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_effect_rule_t both[] = {rule, rule};
   both[0].action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS;
   both[0].id = 60120;
