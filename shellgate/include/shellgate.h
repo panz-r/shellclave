@@ -2940,6 +2940,11 @@ typedef struct {
    * Zero places no root-depth bound. Target depth is measured from the
    * declared traversal root, never from the approved containing root. */
   uint16_t maximum_traversal_root_depth;
+  /* Independently require the declared traversal root this many lexical
+   * components below a containing approved root. Zero leaves the minimum
+   * unbounded. Both endpoints and any common-root requirement must use
+   * the same candidate root. This is not a bound on the target suffix. */
+  uint16_t minimum_traversal_root_depth;
   /* Disallow selecting the containing approved root itself. Another
    * approved ancestor may prove strict containment. Lexical only. */
   bool traversal_root_strict;

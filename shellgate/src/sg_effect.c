@@ -3519,11 +3519,15 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
        !valid_setting_set(root_expansions)))
     return false;
   if ((requires_traversal_root_origin(c) || c->maximum_traversal_root_depth ||
-       c->traversal_root_strict) &&
+       c->minimum_traversal_root_depth || c->traversal_root_strict) &&
       !workspace_traversal_kind(c->kind) && !helper_root_target_kind(c->kind))
     return false;
-  if ((c->maximum_traversal_root_depth || c->traversal_root_strict) &&
+  if ((c->maximum_traversal_root_depth || c->minimum_traversal_root_depth ||
+       c->traversal_root_strict) &&
       helper_root_target_kind(c->kind) && !c->path)
+    return false;
+  if (c->maximum_traversal_root_depth &&
+      c->minimum_traversal_root_depth > c->maximum_traversal_root_depth)
     return false;
   if (c->helper_binding_open_origin > SG_EFFECT_AUX_OPEN_ELSEWHERE ||
       (c->helper_binding_open_origin && c->helper_binding_require_local_open))
@@ -8266,6 +8270,20 @@ static SHELL_NONNULL(1) bool relative_target_depth_allowed(const char *path,
   size_t offset = root_length + (root_length != 1u);
   return bounded_suffix_depth(path + offset, length - offset, maximum) <=
          maximum;
+}
+
+/* As above, the caller has already proved containment in this root. */
+static SHELL_NONNULL(1) bool relative_target_depth_at_least(const char *path,
+                                                            size_t length,
+                                                            size_t root_length,
+                                                            unsigned minimum) {
+  if (!minimum)
+    return true;
+  if (length == root_length)
+    return false;
+  size_t offset = root_length + (root_length != 1u);
+  return bounded_suffix_depth(path + offset, length - offset, minimum - 1u) >=
+         minimum;
 }
 
 static SHELL_NONNULL(1, 3) bool path_in_root_union(
@@ -15314,11 +15332,17 @@ static SHELL_NONNULL(1) fact_truth_t
       clause->launch_root_union
           ? read_framed_path_roots(clause->path, clause->path_length, allowed)
           : 1u;
-  return path_in_root_union(root.data, root.length, allowed, count,
-                            clause->traversal_root_strict,
-                            clause->maximum_traversal_root_depth)
-             ? FACT_YES
-             : FACT_NO;
+  for (size_t j = 0; j < count; ++j)
+    if ((!clause->traversal_root_strict || root.length > allowed[j].length) &&
+        path_in_lexical_tree(root.data, root.length, allowed[j].data,
+                             allowed[j].length) &&
+        relative_target_depth_allowed(root.data, root.length, allowed[j].length,
+                                      clause->maximum_traversal_root_depth) &&
+        relative_target_depth_at_least(root.data, root.length,
+                                       allowed[j].length,
+                                       clause->minimum_traversal_root_depth))
+      return FACT_YES;
+  return FACT_NO;
 }
 
 /* An authored root's admission and its target membership are distinct.
@@ -16527,6 +16551,7 @@ static SHELL_NONNULL(1, 2) bool same_pathname_window_contract(
                              b->traversal_root_allowed_expansions) &&
          a->traversal_root_strict == b->traversal_root_strict &&
          a->maximum_traversal_root_depth == b->maximum_traversal_root_depth &&
+         a->minimum_traversal_root_depth == b->minimum_traversal_root_depth &&
          a->maximum_path_tail_depth == b->maximum_path_tail_depth;
 }
 
@@ -18944,6 +18969,41 @@ static SHELL_NONNULL(2, 3) workspace_root_masks_t
   return mask;
 }
 
+/* A declared traversal root has its own bounds. The projected workspace
+ * root that supplies a minimum must also supply the maximum and, if
+ * requested, remain a candidate for the other workspace roles. */
+static SHELL_NONNULL(2, 3) workspace_root_masks_t
+    traversal_root_scope_masks(document_key_view_t file,
+                               const launch_environment_root_list_t *roots,
+                               const sg_effect_clause_t *clause,
+                               uint8_t candidates) {
+  workspace_root_masks_t result = {0, 0};
+  for (uint8_t i = 0; candidates; ++i, candidates >>= 1) {
+    if (!(candidates & 1u))
+      continue;
+    launch_environment_root_t root = roots->members[i];
+    fact_truth_t member = launch_path_in_environment_scope(
+        file, root,
+        clause->traversal_root_strict ? LAUNCH_PATH_STRICT_TREE
+                                      : LAUNCH_PATH_TREE,
+        clause->maximum_traversal_root_depth);
+    if (member == FACT_YES && clause->minimum_traversal_root_depth) {
+      size_t root_length = root.base.length;
+      if (root.relative.length)
+        root_length += (root_length != 1u) + root.relative.length;
+      if (!relative_target_depth_at_least(file.path, file.length, root_length,
+                                          clause->minimum_traversal_root_depth))
+        member = FACT_NO;
+    }
+    uint8_t bit = (uint8_t)(1u << i);
+    if (member != FACT_NO)
+      result.possible |= bit;
+    if (member == FACT_YES)
+      result.proved |= bit;
+  }
+  return result;
+}
+
 /* The optional second path comes from the same widened descriptor summary.
  * Resolve each environment value once, including its validation, before
  * checking every candidate against that value. Mixed pairs stay unknown. */
@@ -20536,10 +20596,6 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 8, 9) fact_truth_t workspace_tail_values(
       fact_truth_t declared_root = declared_root_at_launch(
           graph, clause, cmd, tail->declared_root, lane, &root_scratch,
           &traversal_root, tail->directory);
-      sg_effect_clause_t root_clause = *clause;
-      root_clause.path_tail_strict = clause->traversal_root_strict;
-      root_clause.maximum_path_tail_depth =
-          clause->maximum_traversal_root_depth;
       document_key_view_t selected_root = {
           traversal_root.data,
           declared_root == FACT_YES ? traversal_root.length : FILE_KEY_UNKNOWN,
@@ -20548,15 +20604,20 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 8, 9) fact_truth_t workspace_tail_values(
         batch_workspace_root_t *entry = &declared[j];
         if (entry->validity != FACT_YES || entry->result == FACT_NO)
           continue;
-        if (clause->path_tail_common_root)
-          entry->result = batch_workspace_common_root(entry, selected_root,
-                                                      &root_clause, false);
-        else if (declared_root == FACT_YES)
-          entry->result = path_in_environment_root_list(
-              selected_root, &entry->roots, clause->traversal_root_strict,
-              clause->maximum_traversal_root_depth);
-        else
+        if (clause->path_tail_common_root) {
+          workspace_root_masks_t proof = traversal_root_scope_masks(
+              selected_root, &entry->roots, clause, entry->possible_roots);
+          entry->possible_roots &= proof.possible;
+          entry->proved_roots &= proof.proved;
+          entry->result = workspace_root_mask_grade((workspace_root_masks_t){
+              entry->possible_roots, entry->proved_roots});
+        } else if (declared_root == FACT_YES) {
+          uint8_t all = (uint8_t)((1u << entry->roots.count) - 1u);
+          entry->result = workspace_root_mask_grade(traversal_root_scope_masks(
+              selected_root, &entry->roots, clause, all));
+        } else {
           entry->result = declared_root;
+        }
       }
     }
     if (clause->path_tail_workspace_directories) {
@@ -25509,11 +25570,14 @@ static SHELL_NONNULL(1, 2) fact_truth_t
   if (file.length == FILE_KEY_UNKNOWN || file.parent)
     return FACT_UNKNOWN;
   bool traversal = workspace_traversal_kind(selector->kind);
-  fact_truth_t member = path_in_environment_root_list(
-      file, &workspace->roots[lane][world],
-      traversal ? selector->traversal_root_strict : selector->path_tail_strict,
-      traversal ? selector->maximum_traversal_root_depth
-                : selector->maximum_path_tail_depth);
+  const launch_environment_root_list_t *roots = &workspace->roots[lane][world];
+  fact_truth_t member =
+      traversal
+          ? workspace_root_mask_grade(traversal_root_scope_masks(
+                file, roots, selector, (uint8_t)((1u << roots->count) - 1u)))
+          : path_in_environment_root_list(file, roots,
+                                          selector->path_tail_strict,
+                                          selector->maximum_path_tail_depth);
   if (workspace->outside && member != FACT_UNKNOWN)
     member = member == FACT_YES ? FACT_NO : FACT_YES;
   return member;
