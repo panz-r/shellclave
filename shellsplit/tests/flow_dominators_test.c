@@ -13157,6 +13157,43 @@ static void cut_successor_backedge(void) {
   CHECK(shell_flow_point_contains(&reached, 2));
 }
 
+static void sparse_cut_roots_span_complete_words(void) {
+  shell_flow_graph_t graph = {.point_count = 515};
+  graph.points[0] =
+      (shell_flow_point_t){.successor = {63}, .successor_count = 1};
+  graph.points[128] =
+      (shell_flow_point_t){.successor = {255}, .successor_count = 1};
+  graph.points[511] =
+      (shell_flow_point_t){.successor = {513}, .successor_count = 1};
+  shell_flow_point_set_t roots = {0}, cuts = {0}, reached;
+  const uint16_t offered[] = {0, 64, 128, 511, 512, 514};
+  for (unsigned j = 0; j < sizeof offered / sizeof *offered; ++j)
+    shell_flow_point_insert(&roots, offered[j]);
+  shell_flow_point_insert(&cuts, 64);
+  shell_flow_point_insert(&cuts, 255);
+  shell_flow_point_insert(&cuts, 512);
+  roots.bits[64] |= 0xf8; /* Bits beyond point_count are not roots. */
+  memset(&reached, 0xff, sizeof reached);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  size_t before =
+      shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_FLOW_SEED_WORD);
+#endif
+  shell_flow_forward_cut_index(&graph, &roots, &cuts, &reached);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  CHECK(shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_FLOW_SEED_WORD) -
+            before ==
+        3);
+#endif
+  const uint16_t expected[] = {0, 63, 128, 511, 513, 514};
+  for (uint16_t at = 0; at < graph.point_count; ++at) {
+    bool want = false;
+    for (unsigned j = 0; j < sizeof expected / sizeof *expected; ++j)
+      want |= at == expected[j];
+    CHECK(shell_flow_point_contains(&reached, at) == want);
+  }
+  CHECK(!(reached.bits[64] & 0xf8));
+}
+
 static void cut_matches_one_key_planes(void) {
   uint32_t random = 0xc07b58e1u;
   for (unsigned trial = 0; trial < 2400; ++trial) {
@@ -15857,6 +15894,7 @@ int main(void) {
   find_target_across_diamond();
   find_disconnected_target();
   find_target_at_root();
+  sparse_cut_roots_span_complete_words();
   cut_matches_one_key_planes();
   edge_cut_planes_match_individual_byte_bitmap_walks();
   cut_successor_backedge();

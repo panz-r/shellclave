@@ -221,6 +221,15 @@ void shell_flow_point_union(const shell_flow_graph_t *graph,
     set->bits[i] |= other->bits[i];
 }
 
+/* Point sets can have byte alignment. Native words are used only on
+ * wholly live byte ranges, and are never read through a misaligned cast. */
+static inline SHELL_NONNULL(1) uint64_t
+    flow_bitmap_word(const shell_flow_point_set_t *set, unsigned byte) {
+  uint64_t word;
+  memcpy(&word, set->bits + byte, sizeof(word));
+  return word;
+}
+
 uint16_t shell_flow_first_intersection(const shell_flow_graph_t *graph,
                                        const shell_flow_point_set_t *a,
                                        const shell_flow_point_set_t *b) {
@@ -230,11 +239,8 @@ uint16_t shell_flow_first_intersection(const shell_flow_graph_t *graph,
   /* Skip empty words even from byte-aligned point sets. Never load a
    * partial final byte as part of a word: its padding is not a point. */
   for (; byte + sizeof(uint64_t) <= complete; byte += sizeof(uint64_t)) {
-    uint64_t left, right;
-    memcpy(&left, a->bits + byte, sizeof(left));
-    memcpy(&right, b->bits + byte, sizeof(right));
     ORIGIN_WORK(SHELLSPLIT_TEST_WORK_FLOW_INTERSECTION_WORD);
-    uint64_t common = left & right;
+    uint64_t common = flow_bitmap_word(a, byte) & flow_bitmap_word(b, byte);
     if (common) {
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
       return (uint16_t)(byte * 8u + shell_ctz64(common));
@@ -1397,7 +1403,34 @@ static inline SHELL_NONNULL(1, 2, 5) uint16_t flow_forward_filtered_search(
   uint16_t pending[SHELL_FLOW_MAX_POINTS], count = 0;
   unsigned bytes = (graph->point_count + 7u) / 8u;
   unsigned tail = graph->point_count % 8u;
-  for (unsigned byte = 0; byte < bytes; ++byte) {
+  unsigned complete = graph->point_count / 8u, byte = 0;
+  /* The complemented cut set never contributes a seed on its own.
+   * Keep the original increasing enqueue order: the DFS consumes it
+   * as a stack and boolean callers can stop at the first witness. */
+  for (; byte + sizeof(uint64_t) <= complete; byte += sizeof(uint64_t)) {
+    uint64_t seed = flow_bitmap_word(roots, byte);
+    if (cuts)
+      seed &= ~flow_bitmap_word(cuts, byte);
+    memcpy(out->bits + byte, &seed, sizeof(seed));
+    if (!seed)
+      continue;
+    ORIGIN_WORK(SHELLSPLIT_TEST_WORK_FLOW_SEED_WORD);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    while (seed) {
+      pending[count++] = (uint16_t)(8u * byte + shell_ctz64(seed));
+      seed &= seed - 1u;
+    }
+#else
+    for (unsigned offset = 0; offset < sizeof(seed); ++offset) {
+      unsigned bits = out->bits[byte + offset];
+      while (bits) {
+        pending[count++] = (uint16_t)(8u * (byte + offset) + shell_ctz32(bits));
+        bits &= bits - 1u;
+      }
+    }
+#endif
+  }
+  for (; byte < bytes; ++byte) {
     unsigned seed = flow_live_bits(roots, byte, bytes, tail);
     if (cuts)
       seed &= (unsigned)~cuts->bits[byte];
