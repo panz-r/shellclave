@@ -55577,9 +55577,16 @@ static void test_glob_evidence_from_unquoted_parameter(void) {
   CHECK(sg_gate_evaluate(gate, inert_alternate, sizeof inert_alternate - 1u,
                          buffer, bytes, &result) == SG_ERR_EXPAND);
   static const char *const scalar_selections[] = {
-      "${ENABLE:+$PATTERN}",   "${ENABLE+${PATTERN}}", "${ENABLE:+$1}",
-      "${ENABLE:-$PATTERN}",   "${ENABLE-${PATTERN}}", "${ENABLE:-./$PATTERN}",
+      "${ENABLE:+$PATTERN}",
+      "${ENABLE+${PATTERN}}",
+      "${ENABLE:+$1}",
+      "${ENABLE:-$PATTERN}",
+      "${ENABLE-${PATTERN}}",
+      "${ENABLE:-./$PATTERN}",
       "${ENABLE:+./$PATTERN}",
+      "${ENABLE:+${EMPTY:-$PATTERN}}",
+      "${EMPTY:-${ENABLE:+$PATTERN}}",
+      "${ENABLE:+${EMPTY:-${PATTERN%tail}}}",
   };
   for (size_t j = 0; j < sizeof scalar_selections / sizeof *scalar_selections;
        ++j) {
@@ -55603,6 +55610,27 @@ static void test_glob_evidence_from_unquoted_parameter(void) {
     fields.pathname_evidence = SHELL_EXPAND_RESOLVED;
     check_source_fields(gate, source, buffer, bytes, SG_EFFECT_UNKNOWN,
                         rule.id);
+  }
+  static const char *const opaque_selections[] = {
+      "${ENABLE:+${EMPTY:=$PATTERN}}",
+      "${ENABLE:+${EMPTY:+\"$PATTERN\"}}",
+      "${A:+${B:+${C:+${D:+$PATTERN}}}}",
+  };
+  for (size_t j = 0; j < sizeof opaque_selections / sizeof *opaque_selections;
+       ++j) {
+    char source[96];
+    fields.spelling = opaque_selections[j];
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+    fields.fields = "9:a.fixture,";
+    int line = snprintf(source, sizeof source, "collect_fixture -- %s",
+                        fields.spelling);
+    CHECK(line > 0 && (size_t)line < sizeof source);
+    sg_error_t got =
+        sg_gate_evaluate(gate, source, (size_t)line, buffer, bytes, &result);
+    sg_error_t expected = j ? SG_ERR_EXPAND : SG_ERR_PARSE;
+    if (got != expected)
+      fprintf(stderr, "opaque selection %s: %d\n", fields.spelling, got);
+    CHECK(got == expected);
   }
   const char quoted_alternate[] = "collect_fixture -- ${ENABLE:+\"$PATTERN\"}";
   fields.spelling = "${ENABLE:+\"$PATTERN\"}";

@@ -191,8 +191,12 @@ static SHELL_NONNULL(1, 4) bool expand_pathname_literal_prefix(const char *text,
   return true;
 }
 
+/* Keep nested value syntax within one bounded lexical attestation. */
+enum { PATHNAME_SELECTION_DEPTH = 3 };
+
 static SHELL_NONNULL(1) bool expand_pathname_scalar_fragments(
-    const char *word, size_t length, bool allow_selection, bool need_unquoted);
+    const char *word, size_t length, unsigned selection_depth,
+    bool need_unquoted);
 
 /* Substring indices are lexically bounded canonical decimal fields, not
  * expressions to evaluate here. Keep arithmetic, names and substitutions
@@ -264,8 +268,9 @@ static SHELL_NONNULL(1) bool expand_pathname_literal_replacement(
  * scalar there can introduce a pattern, while literal or quoted bytes cannot.
  * The callback must still attest the entire word, not just the branch. */
 static SHELL_NONNULL(1) bool expand_pathname_scalar_selection(const char *text,
-                                                              size_t length) {
-  if (length < 5u || text[0] != '$' || text[1] != '{')
+                                                              size_t length,
+                                                              unsigned depth) {
+  if (!depth || length < 5u || text[0] != '$' || text[1] != '{')
     return false;
   unsigned char first = (unsigned char)text[2];
   if (!shell_ascii_alnum(first) && first != '_')
@@ -300,8 +305,8 @@ static SHELL_NONNULL(1) bool expand_pathname_scalar_selection(const char *text,
   }
   if (op != '+' && op != '-')
     return false;
-  return expand_pathname_scalar_fragments(text + cursor, end - cursor, false,
-                                          op == '+');
+  return expand_pathname_scalar_fragments(text + cursor, end - cursor,
+                                          depth - 1u, op == '+');
 }
 
 /* Leading home and directory prefixes are separate from pattern-bearing
@@ -330,10 +335,12 @@ static SHELL_NONNULL(1) size_t
  * or literals. At least one unquoted reference can introduce a pattern;
  * caller evidence classifies the entire word at every reaching state. */
 static SHELL_NONNULL(1) bool expand_pathname_scalar_fragments(
-    const char *word, size_t length, bool allow_selection, bool need_unquoted) {
-  size_t cursor = allow_selection && length && word[0] == '~'
-                      ? expand_pathname_tilde_affix(word, length)
-                      : 0;
+    const char *word, size_t length, unsigned selection_depth,
+    bool need_unquoted) {
+  size_t cursor =
+      selection_depth == PATHNAME_SELECTION_DEPTH && length && word[0] == '~'
+          ? expand_pathname_tilde_affix(word, length)
+          : 0;
   shell_word_fragment_scan_t scan = {.position = cursor};
   shell_word_fragment_view_t fragment;
   bool unquoted = false;
@@ -350,7 +357,7 @@ static SHELL_NONNULL(1) bool expand_pathname_scalar_fragments(
     }
     if (fragment.kind != SHELL_WORD_FRAGMENT_PARAMETER ||
         (!shell_source_word_parameter_name(part, width, &name, &name_length) &&
-         (!allow_selection || !expand_pathname_scalar_selection(part, width))))
+         !expand_pathname_scalar_selection(part, width, selection_depth)))
       return false;
     if (!fragment.quote) {
       cursor = fragment.after;
@@ -497,7 +504,7 @@ shell_expand_resolve(const shell_dep_expand_request_t *request, void *context) {
          !shell_source_word_has_parameter_value_glob(request->word,
                                                      request->word_length) &&
          !expand_pathname_scalar_fragments(request->word, request->word_length,
-                                           true, true) &&
+                                           PATHNAME_SELECTION_DEPTH, true) &&
          !expand_pathname_positional_list(request->word, request->word_length)))
       goto rejected;
     switch (status) {
