@@ -5416,7 +5416,8 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       pending_background && command_byte_key_kind(r->first.kind);
   bool completion_workspace_key =
       r->background_pending_by_workspace && completion_selector &&
-      background_workspace_key_selector(completion_selector);
+      (completion_operand ||
+       background_workspace_key_selector(completion_selector));
   if ((completion_key || completion_workspace_key) &&
       (r->background_completion_requires_wait_all ||
        r->background_completion_bound_file))
@@ -5429,7 +5430,8 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
        !completion_selector->owner_policy ||
        !valid_clause(completion_selector)))
     return false;
-  if (completion_operand && !r->background_completion_bound_file)
+  if (completion_operand && !completion_workspace_key &&
+      !r->background_completion_bound_file)
     return false;
   bool completion = r->background_completion_policy || completion_selector;
   sg_effect_operand_bytes_t completion_cwd = r->background_completion_cwd_trees;
@@ -7006,6 +7008,17 @@ static SHELL_NONNULL(1, 2) bool same_pending_workspace_projection(
                                          b->environment_precedence_length});
 }
 
+static SHELL_NONNULL(1,
+                     2) bool equal_route_selector(const sg_effect_clause_t *a,
+                                                  const sg_effect_clause_t *b);
+
+static SHELL_NONNULL(1, 2) bool same_pending_workspace_completion(
+    const sg_effect_clause_t *a, const sg_effect_clause_t *b) {
+  return a->kind == SG_EFFECT_COMMAND_FILE_OPERAND
+             ? equal_route_selector(a, b)
+             : same_pending_workspace_projection(a, b);
+}
+
 static SHELL_NONNULL(1) bool selective_pending_projection(
     const sg_effect_rule_t *rule) {
   const sg_effect_clause_t *completion = rule->background_completion_selector;
@@ -7013,7 +7026,8 @@ static SHELL_NONNULL(1) bool selective_pending_projection(
     return false;
   return rule->background_pending_by_workspace
              ? background_pending_workspace_role(rule) &&
-                   background_workspace_key_selector(completion)
+                   (completion->kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
+                    background_workspace_key_selector(completion))
              : !rule->join && command_byte_key_kind(rule->first.kind) &&
                    command_byte_key_kind(completion->kind);
 }
@@ -7039,7 +7053,7 @@ static SHELL_NONNULL(1, 2) bool same_selective_pending_projection(
                 background_pending_workspace_role(b)) &&
                 (!a->join || (a->first.peer_policy == b->first.peer_policy &&
                               same_argv_property(&a->first, &b->first))) &&
-                same_pending_workspace_projection(
+                same_pending_workspace_completion(
                     a->background_completion_selector,
                     b->background_completion_selector)
           : same_pending_key_projection(&a->first, &b->first) &&
@@ -26992,7 +27006,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
                                             .environment = environment};
   sg_error_t error = SG_OK;
   bool selective = helper && (command_byte_key_kind(helper->kind) ||
-                              background_workspace_key_selector(helper));
+                              background_workspace_key_selector(helper) ||
+                              (helper->kind == SG_EFFECT_COMMAND_FILE_OPERAND &&
+                               !completion_bound_file));
   uint8_t owner_grade[SHELL_DEP_MAX_NODES] = {0};
   unsigned bytes = (parent->graph.point_count + 7u) / 8u;
   for (unsigned byte = 0; byte < bytes; ++byte) {
@@ -27792,6 +27808,19 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 7, 8, 9) uint16_t
   return packed;
 }
 
+static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint16_t
+    possible_scalar_path_keys(const shell_dep_graph_t *graph, uint8_t owner,
+                              const sg_effect_clause_t *selector,
+                              route_keys_t *keys, operand_storage_t *storage,
+                              command_subject_index_t *subjects,
+                              sg_error_t *error, bool create);
+
+static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint16_t scalar_path_route_label_cover(
+    const shell_dep_graph_t *graph, uint8_t owner,
+    const sg_effect_clause_t *selector, route_keys_t *keys,
+    operand_storage_t *storage, command_subject_index_t *subjects,
+    sg_error_t *error, bool create, bool *one_identity);
+
 /* A finite lexical projection qualifies only those possible keyed cuts,
  * even when other alternatives do not appear in the launch dictionary.
  * An unbounded projection can only clear every count in the proof bound. */
@@ -27829,6 +27858,16 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
                                                 &workspace, keys, owner, visits,
                                                 &error, &proved, false);
       possible_only |= !proved;
+    } else if (selector->kind == SG_EFFECT_COMMAND_FILE_OPERAND) {
+      /* Grade the complete lexical cover before dictionary lookup.
+       * One tracked alternative is not one known workspace when another
+       * path has no pending launches in this census. */
+      operand_storage_t scratch;
+      bool one_identity = false;
+      labels =
+          scalar_path_route_label_cover(graph, owner, selector, keys, &scratch,
+                                        subjects, &error, false, &one_identity);
+      possible_only |= !one_identity;
     } else {
       operand_storage_t scratch;
       labels = classified_command_key(graph, node, selector, keys, &scratch,
@@ -28066,9 +28105,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
                                          background_pending_witness_t *result) {
   const sg_effect_clause_t *completion =
       step->rule.background_completion_selector;
-  bool selective =
-      completion && (command_byte_key_kind(completion->kind) ||
-                     background_workspace_key_selector(completion));
+  bool selective = selective_pending_projection(&step->rule);
   bool cacheable = !selective && !step->rule.join &&
                    !step->rule.background_pending_by_workspace;
   const shell_flow_point_set_t *live;
@@ -28600,13 +28637,6 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) uint16_t
                               route_keys_t *keys,
                               command_subject_index_t *subjects,
                               sg_error_t *error);
-
-static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint16_t
-    possible_scalar_path_keys(const shell_dep_graph_t *graph, uint8_t owner,
-                              const sg_effect_clause_t *selector,
-                              route_keys_t *keys, operand_storage_t *storage,
-                              command_subject_index_t *subjects,
-                              sg_error_t *error, bool create);
 
 typedef struct {
   uint8_t certain, possible[2];
@@ -32463,9 +32493,10 @@ static SHELL_NONNULL(1, 3, 4) uint16_t
 }
 
 static SHELL_NONNULL(1, 2, 4) uint16_t
-    operand_file_route_labels(const shell_dep_graph_t *graph,
-                              const shell_dep_doc_t *doc, uint16_t alternate,
-                              route_keys_t *keys, bool create) {
+    operand_file_route_label_cover(const shell_dep_graph_t *graph,
+                                   const shell_dep_doc_t *doc,
+                                   uint16_t alternate, route_keys_t *keys,
+                                   bool create, bool *one_identity) {
   effect_file_key_t scratch[2];
   scratch[0].length = FILE_KEY_UNREAD;
   resolve_file_key(graph, doc, &scratch[0]);
@@ -32475,22 +32506,46 @@ static SHELL_NONNULL(1, 2, 4) uint16_t
                                scratch[0].has_parent_component};
   original_file_cover_t cover =
       lexical_file_cover(graph, &lexical, first, scratch);
-  return file_cover_route_labels(&cover, keys, 0, create);
+  uint16_t packed = file_cover_route_labels(&cover, keys, 0, create);
+  if (one_identity)
+    *one_identity =
+        packed != UINT16_MAX &&
+        (cover.count == 1u || (cover.file[0].length == cover.file[1].length &&
+                               !memcmp(cover.file[0].path, cover.file[1].path,
+                                       cover.file[0].length)));
+  return packed;
 }
 
+static SHELL_NONNULL(1, 2, 4) uint16_t
+    operand_file_route_labels(const shell_dep_graph_t *graph,
+                              const shell_dep_doc_t *doc, uint16_t alternate,
+                              route_keys_t *keys, bool create) {
+  return operand_file_route_label_cover(graph, doc, alternate, keys, create,
+                                        NULL);
+}
+
+static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint16_t scalar_path_route_label_cover(
+    const shell_dep_graph_t *graph, uint8_t owner,
+    const sg_effect_clause_t *selector, route_keys_t *keys,
+    operand_storage_t *storage, command_subject_index_t *subjects,
+    sg_error_t *error, bool create, bool *one_identity) {
+  const shell_dep_doc_t *doc = NULL;
+  fact_truth_t subject = selected_file_operand(graph, owner, selector, storage,
+                                               &doc, error, subjects);
+  if (subject != FACT_YES)
+    return subject == FACT_NO ? 0 : UINT16_MAX;
+  return operand_file_route_label_cover(graph, doc,
+                                        graph->nodes[owner].cmd.cwd_alternate,
+                                        keys, create, one_identity);
+}
 static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint16_t
     possible_scalar_path_keys(const shell_dep_graph_t *graph, uint8_t owner,
                               const sg_effect_clause_t *selector,
                               route_keys_t *keys, operand_storage_t *storage,
                               command_subject_index_t *subjects,
                               sg_error_t *error, bool create) {
-  const shell_dep_doc_t *doc = NULL;
-  fact_truth_t subject = selected_file_operand(graph, owner, selector, storage,
-                                               &doc, error, subjects);
-  if (subject != FACT_YES)
-    return subject == FACT_NO ? 0 : UINT16_MAX;
-  return operand_file_route_labels(
-      graph, doc, graph->nodes[owner].cmd.cwd_alternate, keys, create);
+  return scalar_path_route_label_cover(graph, owner, selector, keys, storage,
+                                       subjects, error, create, NULL);
 }
 
 /* Lift a positively selected binding or its finite matching original-open

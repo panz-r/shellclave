@@ -37407,6 +37407,51 @@ static void test_pending_background_budget_by_workspace(void) {
                     "if BARRIER=/project finish_fixture; then true; else "
                     "WORK=/project worker_fixture two & true; fi",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  add_command_pattern(done, "finish_fixture * *");
+  const sg_effect_operand_model_t pathname = {
+      .shape_policy = done,
+      .command = OPERAND_TEXT("finish_fixture"),
+      .argument = 1u};
+  const sg_effect_clause_t pathname_completion = {
+      .kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+      .owner_policy = done,
+      .operand_model = &pathname};
+  sg_effect_rule_t pathname_rule = rule;
+  pathname_rule.background_completion_selector = &pathname_completion;
+  CHECK(sg_gate_set_effect_rules(gate, &pathname_rule, 1) == SG_OK);
+  const char explicit_root[] = "WORK=/project worker_fixture one & "
+                               "if finish_fixture /project /other; then "
+                               "WORK=/project worker_fixture two & fi";
+  check_with_limits(gate, explicit_root, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "WORK=/project worker_fixture one & "
+                    "if finish_fixture /other /project; then "
+                    "WORK=/project worker_fixture two & fi",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    pathname_rule.id);
+  check_with_limits(gate,
+                    "cd ./inside || exit 1; "
+                    "WORK=/project/inside worker_fixture one & "
+                    "if probe_fixture; then cd /project || exit 1; "
+                    "else cd /project/elsewhere || exit 1; fi; "
+                    "if finish_fixture ./inside /other; then "
+                    "cd /project/inside || exit 1; "
+                    "WORK=/project/inside worker_fixture two & fi",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+                    pathname_rule.id);
+  const sg_effect_clause_t second_pathname = {
+      .kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+      .owner_policy = done,
+      .operand_model = &(sg_effect_operand_model_t){
+          .shape_policy = done,
+          .command = OPERAND_TEXT("finish_fixture"),
+          .argument = 2u}};
+  sg_effect_rule_t path_pair[] = {pathname_rule, pathname_rule};
+  path_pair[1].id++;
+  path_pair[1].background_completion_selector = &second_pathname;
+  CHECK(sg_gate_set_effect_rules(gate, path_pair, 2) == SG_OK);
+  check_with_limits(gate, explicit_root, &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, path_pair[1].id);
   sg_effect_clause_t other_completion = completion;
   other_completion.environment_name = "ANOTHER";
   other_completion.environment_name_length = 7u;

@@ -4131,7 +4131,10 @@ typedef struct {
    * SG_EFFECT_COMMAND_FILE_OPERAND selector. A workspace pending cap can
    * choose a scalar or positional workspace CWD selector here to complete
    * only its own modeled workspace, using that selector's independently
-   * declared environment name and position at the completion invocation. Only
+   * declared environment name and position at the completion invocation.
+   * A direct declared file operand can instead name the workspace exactly
+   * in the completion's own lexical launch directory. An unresolved
+   * operand cannot clear a proved upper count on another workspace. Only
    * the original command's selected raw outcomes certify completion per the
    * same authored contract. Selector data is copied at installation; command
    * policies are borrowed. */
