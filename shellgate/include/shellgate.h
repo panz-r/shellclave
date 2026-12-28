@@ -3876,9 +3876,11 @@ typedef struct {
    * separate upper counts within the shared sparse evidence bound. Aggregating
    * proved charges from different invocations requires one identified root. One
    * invocation alone can prove excess if it exceeds the bound for every
-   * represented selected root. These roots do not identify runtime filesystem
-   * objects. By default a checkpoint resets all workspace counts. Incompatible
-   * with per-invocation path dedup. */
+   * represented selected root. A bounded unknown workspace may spend its
+   * maximum in any one workspace, without also adding a known alternative.
+   * These roots do not identify runtime filesystem objects. By default a
+   * checkpoint resets all workspace counts. Incompatible with per-invocation
+   * path dedup. */
   bool pathname_budget_per_workspace;
   /* Instead, a checkpoint resets only its own selected lexical root,
    * projected from the same declared root list/position at its launch.

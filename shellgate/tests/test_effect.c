@@ -26805,6 +26805,22 @@ static void test_path_attempts_are_bounded_by_lexical_workspace(void) {
       "publish_fixture blue/outer blue/nested/a; "
       "ROOTS=/shared:/project publish_fixture blue/nested/b",
       &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "ROOTS=\"$unknown\" publish_fixture blue/a blue/b",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "ROOTS=\"$unknown\" publish_fixture blue/a blue/b; "
+        "ROOTS=/shared:blue publish_fixture blue/c",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.max_attempts = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "ROOTS=\"$unknown\" publish_fixture blue/a", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate,
+        "if probe_fixture; then ROOTS=\"$unknown\" publish_fixture blue/a; "
+        "else ROOTS=/shared:blue publish_fixture blue/b; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ROOTS=\"$unknown\" publish_fixture blue/a blue/b",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   rule.max_attempts = 1u;
   rule.budget_exits = SG_EFFECT_CLEANUP_EXIT_SUCCESS;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);

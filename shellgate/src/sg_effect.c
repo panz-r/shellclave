@@ -27620,14 +27620,26 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
             stream->workspace_intrinsic_count = tally.count;
             stream->workspace_intrinsic_owner = owner;
           }
-          if (tally.unbounded_families || !tally.families ||
-              (proof_only && tally.families > 1u) ||
-              tally.families > OPEN_WORKSPACE_FAMILY_LIMIT -
-                                   stream->workspace_families_used) {
-            if (proof_only)
-              continue;
-            stream->unproved = OPEN_STREAM_INVOKE | owner;
-            return SG_OK;
+          if (proof_only &&
+              (tally.unbounded_families || tally.families != 1u ||
+               stream->workspace_families_used == OPEN_WORKSPACE_FAMILY_LIMIT))
+            continue;
+          if (!proof_only &&
+              (tally.unbounded_families || !tally.families ||
+               tally.families > OPEN_WORKSPACE_FAMILY_LIMIT -
+                                    stream->workspace_families_used)) {
+            if (stream->workspace_families_used ==
+                OPEN_WORKSPACE_FAMILY_LIMIT) {
+              stream->unproved = OPEN_STREAM_INVOKE | owner;
+              return SG_OK;
+            }
+            /* A workspace is chosen once. Replace all alternatives with
+             * one possible key, charging at most the invocation maximum. */
+            unsigned cap = SHELL_FLOW_MAX_ATTEMPT_LIMIT + 1u;
+            unsigned amount = tally.count > cap ? cap : tally.count;
+            tally.families = 1u;
+            tally.family[0] =
+                (uint16_t)((amount << 8) | SHELL_FLOW_ANY_ATTEMPT_KEY);
           }
           if (proof_only) {
             /* The stored world maxima are not the proved lower bound. */
@@ -28048,10 +28060,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 8, 9) sg_error_t
   offsets[flow->point_count] = used;
   uint16_t observation = SHELL_FLOW_NO_POINT;
   if (!key_cuts) {
-    observation = shell_flow_sparse_weighted_label_attempt_limit_on_schedule(
+    observation = shell_flow_sparse_weighted_key_attempt_limit_on_schedule(
         flow, schedule, cuts, offsets, labels, weights, limit);
   } else if (schedule->acyclic) {
-    observation = shell_flow_sparse_weighted_selective_limit_ordered(
+    observation = shell_flow_sparse_weighted_key_selective_limit_ordered(
         flow, &schedule->order, cuts, key_cuts, offsets, labels, weights,
         limit);
   } else {
@@ -28060,7 +28072,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 8, 9) sg_error_t
     shell_flow_partition_selective_keys(flow, key_cuts, offsets, labels, packed,
                                         &partition);
     if (partition.any_packed)
-      observation = shell_flow_sparse_weighted_label_attempt_limit_on_schedule(
+      observation = shell_flow_sparse_weighted_key_attempt_limit_on_schedule(
           flow, schedule, cuts, offsets, packed, weights, limit);
     for (unsigned j = 0;
          observation == SHELL_FLOW_NO_POINT && j < partition.selective_count;
@@ -28071,7 +28083,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 8, 9) sg_error_t
       *visits += cost;
       observation = shell_flow_sparse_weighted_family_interval_limit(
           flow, reached, cuts, key_cuts, offsets, labels, weights,
-          partition.selective[j], limit, false, NULL);
+          partition.selective[j], limit, partition.wildcard, NULL);
     }
   }
   *edge = observation == SHELL_FLOW_NO_POINT
