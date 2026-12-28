@@ -13033,6 +13033,7 @@ static void test_inherited_process_soft_limit(void) {
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *commands = command_policy("ulimit * * *");
+  add_command_pattern(commands, "ulimit * * * *");
   add_command_pattern(commands, "ulimit * *");
   add_command_pattern(commands, "ulimit *");
   add_command_pattern(commands, "command ulimit * * *");
@@ -13076,6 +13077,24 @@ static void test_inherited_process_soft_limit(void) {
     check(gate, covered[j], SG_EFFECT_NO_MATCH, 0, 0);
     CHECK(shell_dep_graph_validate(&graph).valid);
   }
+  /* The ordered process-count transfer eliminates a contradictory raw
+   * success after one-sided changes or an impossible queue prefix.
+   * This is about inherited RLIMIT_NPROC values, not kernel enforcement
+   * for privileged children or a prediction of running-process counts. */
+  check(gate, "ulimit -u512 && ulimit -Su768 && worker", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "ulimit -u512 && ulimit -Su768 -u512 && worker",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -Su768 && ulimit -Hu512 && worker", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "ulimit -Su768 && ulimit -Hu512 -u1024 && worker",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -Su768 && ulimit -Hu1024 && worker", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, limits[0].id);
+  check(gate, "ulimit -u512 && { ulimit -Su768 -u512 || worker; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -u768 && ulimit -Su256 && ulimit -Su hard && worker",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, limits[0].id);
   static const char *unproved[] = {
       "worker",
       "ulimit -S -u 512; worker",
@@ -13128,6 +13147,9 @@ static void test_inherited_process_soft_limit(void) {
   sg_effect_rule_t invalid = limits[0];
   invalid.first.maximum_processes = UINT32_MAX;
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  CHECK(sg_gate_set_effect_rules(gate, limits + 2, 1) == SG_OK);
+  check(gate, "ulimit -St7 && { ulimit -Sn16 -u768; worker; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(worker);
   st_policy_free(commands);

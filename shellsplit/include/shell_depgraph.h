@@ -122,7 +122,8 @@ shell_dep_resource_tracks_hard(shell_flow_soft_limit_resource_t resource) {
 static inline bool
 shell_dep_resource_ordered_counts(shell_flow_soft_limit_resource_t resource) {
   return resource == SHELL_FLOW_SOFT_LIMIT_CPU ||
-         resource == SHELL_FLOW_SOFT_LIMIT_NOFILE;
+         resource == SHELL_FLOW_SOFT_LIMIT_NOFILE ||
+         resource == SHELL_FLOW_SOFT_LIMIT_NPROC;
 }
 
 /* Trusted bounds on the caller shell at entry, indexed by resource. A

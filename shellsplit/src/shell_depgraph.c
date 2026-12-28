@@ -13863,15 +13863,15 @@ static SHELL_NONNULL(1) dep_ulimit_plan_t
     if (shell_source_argument_has_dynamic_syntax(words[i]->start,
                                                  words[i]->len))
       return plan;
-  /* A pair requires a fully decoded write to each of two ordered-count
-   * resources. Other queues retain their existing footprint bounds. */
+  /* The packed format belongs to CPU and NOFILE only. Adding other
+   * ordered resources to the single-setting transfer must not let them
+   * impersonate a CPU or NOFILE lane in this format. */
+  unsigned cpu = SHELL_FLOW_SOFT_LIMIT_CPU,
+           nofile = SHELL_FLOW_SOFT_LIMIT_NOFILE;
   plan.decoded_pair = !all && plan.settings == 2u && plan.first_pair_amount &&
                       plan.second_pair_amount &&
-                      plan.resource != plan.last_resource &&
-                      plan.resource < SHELL_FLOW_SOFT_LIMIT_COUNT &&
-                      plan.last_resource < SHELL_FLOW_SOFT_LIMIT_COUNT &&
-                      shell_dep_resource_ordered_counts(plan.resource) &&
-                      shell_dep_resource_ordered_counts(plan.last_resource);
+                      ((plan.resource == cpu && plan.last_resource == nofile) ||
+                       (plan.resource == nofile && plan.last_resource == cpu));
   if (all || !plan.settings)
     plan.mode = DEP_ULIMIT_REPORT;
   else if (plan.settings == 1u ||

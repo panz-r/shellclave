@@ -33529,6 +33529,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t eval_pipe_failures(
 typedef struct {
   shell_flow_soft_limit_index_t first, *extra;
   uint8_t slot[2u * SHELL_FLOW_SOFT_LIMIT_COUNT], used;
+  uint8_t relation_first[SHELL_DEP_MAX_NODES];
+  uint8_t (*relation_extra)[SHELL_DEP_MAX_NODES];
 } limit_rows_t;
 
 _Static_assert(2u * SHELL_FLOW_SOFT_LIMIT_COUNT <= 32,
@@ -33551,6 +33553,32 @@ static SHELL_NONNULL(1, 4) shell_flow_soft_limit_index_t *limit_row(
     slot = rows->slot[role] = ++rows->used;
   }
   return slot == 1u ? &rows->first : &rows->extra[slot - 2u];
+}
+
+/* Relation rows belong to an ordered resource, not to an endpoint or
+ * its position in execution. Allocate additional rows only when a second
+ * seeded resource in this plan actually needs a relation. */
+static SHELL_NONNULL(1, 4) uint8_t *limit_relation_row(limit_rows_t *rows,
+                                                       uint32_t bit,
+                                                       uint32_t eligible,
+                                                       sg_error_t *error) {
+  unsigned slot = 0;
+  for (uint32_t earlier = eligible & (bit - 1u); earlier;
+       earlier &= earlier - 1u)
+    ++slot;
+  if (!slot)
+    return rows->relation_first;
+  if (!rows->relation_extra) {
+    unsigned extras = 0;
+    for (eligible &= eligible - 1u; eligible; eligible &= eligible - 1u)
+      ++extras;
+    rows->relation_extra = malloc(extras * sizeof(*rows->relation_extra));
+    if (!rows->relation_extra) {
+      *error = SG_ERR_MEMORY;
+      return NULL;
+    }
+  }
+  return rows->relation_extra[slot - 1u];
 }
 
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
@@ -33690,7 +33718,6 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10, 11) sg_error_t
   shell_flow_editor_write_index_t editor_writes;
   bool editor_state_ready = false;
   shell_flow_editor_state_index_t editor_state;
-  uint8_t launch_limit_relations[2][SHELL_DEP_MAX_NODES];
   uint8_t pipe_failures_indexed = 0;
   uint8_t first_pipe_failure[SG_PIPE_QUERY_COUNT];
   shell_flow_pipeline_masking_t
@@ -34384,9 +34411,13 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10, 11) sg_error_t
         if (limit_seeds & bit) {
           if (plan->setup_limit_resources & bit)
             setup_row = &setup_limits[resource == SHELL_FLOW_SOFT_LIMIT_NOFILE];
-          if (plan->launch_limit_relations & bit)
-            relation_row = launch_limit_relations[resource ==
-                                                  SHELL_FLOW_SOFT_LIMIT_NOFILE];
+          if (plan->launch_limit_relations & bit) {
+            relation_row = limit_relation_row(
+                limit_rows, bit, limit_seeds & plan->launch_limit_relations,
+                &error);
+            if (error != SG_OK)
+              return error;
+          }
           uint32_t eligible = (limit_seeds & plan->soft_launch_limits) |
                               ((limit_seeds & plan->hard_launch_limits)
                                << SHELL_FLOW_SOFT_LIMIT_COUNT);
@@ -34642,6 +34673,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   memset(limit_rows.slot, 0, sizeof limit_rows.slot);
   limit_rows.used = 0;
   limit_rows.extra = NULL;
+  limit_rows.relation_extra = NULL;
   shell_flow_umask_cover_index_t *covers =
       plan->umask_cover_violations ? malloc(sizeof(*covers)) : NULL;
   if (plan->umask_cover_violations && !covers)
@@ -34657,6 +34689,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   free(reset_schedule.key_census);
   free(argv_cache.arena);
   free(covers);
+  free(limit_rows.relation_extra);
   free(limit_rows.extra);
   free(environment_rows);
   free(keys.arena);
