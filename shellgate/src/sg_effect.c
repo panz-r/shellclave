@@ -3883,7 +3883,10 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
     return false;
   if (c->workspace_root_requires_inherited_export &&
       (c->workspace_root_requires_command_assignment ||
-       !workspace_direct_binding_origin_kind(c->kind)))
+       (!workspace_direct_binding_origin_kind(c->kind) &&
+        !env_workspace_tail_kind(c->kind)) ||
+       c->kind == SG_EFFECT_COMMAND_FILE_TAIL_OUTSIDE_ENV_PATH_LIST ||
+       c->kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_OUTSIDE_ENV_PATH_LIST))
     return false;
   if (c->helper_environment_root_at_declared_directory &&
       (!c->relative_environment_root || !c->helper_directory_argument ||
@@ -15424,6 +15427,8 @@ static SHELL_NONNULL(1, 2) bool same_pathname_window_contract(
              b->executable_environment_root_position &&
          a->workspace_root_requires_command_assignment ==
              b->workspace_root_requires_command_assignment &&
+         a->workspace_root_requires_inherited_export ==
+             b->workspace_root_requires_inherited_export &&
          a->workspace_root_position == b->workspace_root_position &&
          a->helper_environment_root_at_declared_directory ==
              b->helper_environment_root_at_declared_directory &&
@@ -18752,11 +18757,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 7, 8) fact_truth_t
   winners.count = 0;
   bool absent = false;
   collect_workspace_roots_t options = {&winners};
-  bool local_only = clause->workspace_root_requires_command_assignment;
+  enum env_binding_origin binding_origin = workspace_binding_origin(clause);
   fact_truth_t origin = effective_env_winners_with_origin(
       ctx, index, owner, visits, error, collect_workspace_winner, &options,
-      true, local_only ? FACT_NO : FACT_YES, &absent,
-      local_only ? ENV_BINDING_LOCAL : ENV_BINDING_ANY);
+      true, binding_origin == ENV_BINDING_ANY ? FACT_YES : FACT_NO, &absent,
+      binding_origin);
   if (origin != FACT_YES)
     return origin;
   return workspace_tail_values(ctx->graph, cmd, clause, winners.values, tail,
@@ -18853,7 +18858,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 7) fact_truth_t
                                      owner, visits, error, bindings);
   else {
     const shell_dep_doc_t *local = index->latest[0][owner];
-    if (!local && clause->workspace_root_requires_command_assignment) {
+    if (wrong_environment_binding_origin(workspace_binding_origin(clause),
+                                         local != NULL)) {
       path = FACT_NO;
     } else {
       if (!local && ctx->flow) {

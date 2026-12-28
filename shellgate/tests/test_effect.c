@@ -52697,6 +52697,31 @@ static void test_helper_directory_shares_target_workspace(void) {
                     "ROOTS=/project/a wrap_fixture /project/a -- "
                     "worker_fixture -- out </project/a/in",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t carried = rule;
+  carried.id += 101;
+  carried.first.workspace_root_requires_inherited_export = true;
+  CHECK(sg_gate_set_effect_rules(gate, &carried, 1) == SG_OK);
+  check_with_limits(gate, same, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    carried.id);
+  check_with_limits(gate,
+                    "export ROOTS=/project/a:/project/b && "
+                    "wrap_fixture a -- worker_fixture -- out",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "ROOTS=/project/a wrap_fixture a -- worker_fixture --",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, carried.id);
+  carried.first.workspace_root_precedence = true;
+  carried.first.environment_precedence = "ROOTS:BACKUP";
+  carried.first.environment_precedence_length = sizeof "ROOTS:BACKUP" - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &carried, 1) == SG_OK);
+  check_with_limits(gate,
+                    "export ROOTS=/project/a && "
+                    "BACKUP=/outside wrap_fixture a -- worker_fixture --",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export BACKUP=/project/a && "
+                    "ROOTS=/project/a wrap_fixture a -- worker_fixture --",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, carried.id);
   rule.first.path_tail_workspace_directories |=
       SG_EFFECT_WORKSPACE_DIRECTORY_LAUNCH;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
