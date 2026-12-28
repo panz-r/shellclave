@@ -2349,8 +2349,10 @@ typedef struct {
    * directory, not the wrapper CWD. Values still come from the wrapper's
    * effective environment; absolute roots are unchanged. */
   bool helper_environment_root_at_declared_directory;
-  /* For positive effective workspace tails and executable requests, require
-   * a command-local assignment to supply the winning value. Neither an
+  /* For positive effective workspace CWD, declared pathname, retained
+   * binding and executable requests, require a command-local assignment
+   * to supply the winning value. This does not select the FILE open's
+   * provenance; an earlier open may supply the checked pathname. Neither an
    * earlier export nor an ambient value can discharge the requirement.
    * In a precedence list, a local later name cannot override an earlier one.
    * For unary workspace pathname attempt budgets, a known invocation with

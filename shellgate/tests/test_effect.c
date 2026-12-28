@@ -51039,6 +51039,31 @@ static void test_cwd_within_launch_environment_workspace(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "cd /other; JOB_ROOT=./nested worker", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 60137);
+  sg_effect_rule_t local = rule;
+  local.id++;
+  local.first.workspace_root_requires_command_assignment = true;
+  CHECK(sg_gate_set_effect_rules(gate, &local, 1) == SG_OK);
+  check_with_limits(gate, "JOB_ROOT=/project worker", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "export JOB_ROOT=/project && worker", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, local.id);
+  check_with_limits(gate,
+                    "export JOB_ROOT=/project && DEFAULT_ROOT=/project worker",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, local.id);
+  check_with_limits(gate, "unset -v JOB_ROOT && DEFAULT_ROOT=/project worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "DEFAULT_ROOT=/project worker", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, local.id);
+  local.first.workspace_root_precedence = false;
+  local.first.environment_name = "JOB_ROOT";
+  local.first.environment_name_length = sizeof "JOB_ROOT" - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &local, 1) == SG_OK);
+  check_with_limits(gate, "JOB_ROOT=/project worker", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "export JOB_ROOT=/project && worker", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, local.id);
+  check_with_limits(gate, "JOB_ROOT=$root worker", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, local.id);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(owner);
@@ -51391,6 +51416,39 @@ static void test_launch_files_under_effective_workspace(void) {
   check_with_limits(gate,
                     "JOB_ROOT=stage emit_fixture --output=stage/a 2>stage/log",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60140);
+  sg_effect_rule_t local[] = {rules[0], rules[1]};
+  local[0].id += 500;
+  local[1].id += 500;
+  local[0].first.workspace_root_requires_command_assignment = true;
+  local[1].first.workspace_root_requires_command_assignment = true;
+  CHECK(sg_gate_set_effect_rules(gate, local, 2) == SG_OK);
+  check_with_limits(gate,
+                    "exec 3>stage/log && cd ./stage && "
+                    "JOB_ROOT=/project/stage emit_fixture --output=a 2>&3",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export JOB_ROOT=/project/stage && "
+                    "emit_fixture --output=stage/a 2>stage/log",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, local[0].id);
+  CHECK(sg_gate_set_effect_rules(gate, local + 1, 1) == SG_OK);
+  check_with_limits(gate,
+                    "export JOB_ROOT=/project/stage && "
+                    "emit_fixture --output=stage/a 2>stage/log",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, local[1].id);
+  local[1].first.workspace_root_precedence = true;
+  local[1].first.environment_precedence = "JOB_ROOT:DEFAULT_ROOT";
+  local[1].first.environment_precedence_length =
+      sizeof "JOB_ROOT:DEFAULT_ROOT" - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, local + 1, 1) == SG_OK);
+  check_with_limits(
+      gate,
+      "export JOB_ROOT=/project/stage && DEFAULT_ROOT=/project/stage "
+      "emit_fixture --output=stage/a 2>stage/log",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, local[1].id);
+  check_with_limits(gate,
+                    "export JOB_ROOT=/outside && JOB_ROOT=/project/stage "
+                    "emit_fixture --output=stage/a 2>stage/log",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   rules[0].first.maximum_path_tail_depth = 1u;
   rules[1].first.maximum_path_tail_depth = 1u;
   CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);

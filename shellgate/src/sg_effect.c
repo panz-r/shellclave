@@ -3865,7 +3865,12 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
   if (c->workspace_root_requires_command_assignment &&
       ((!workspace_path_set_kind(c->kind) && !env_workspace_cwd_kind(c->kind) &&
         !executable_environment_roots_kind(c->kind) &&
-        !helper_workspace_executable_kind(c->kind)) ||
+        !helper_workspace_executable_kind(c->kind) &&
+        !env_workspace_operand_kind(c->kind) &&
+        !env_workspace_input_kind(c->kind) &&
+        !env_workspace_output_kind(c->kind) &&
+        c->kind != SG_EFFECT_COMMAND_AUX_FILE_IS_ENV_PATH) ||
+       protected_workspace_path_kind(c->kind) ||
        c->kind == SG_EFFECT_COMMAND_FILE_TAIL_OUTSIDE_ENV_PATH_LIST ||
        c->kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_OUTSIDE_ENV_PATH_LIST))
     return false;
@@ -4845,10 +4850,8 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
                               env_workspace_cwd_kind(r->first.kind);
   bool local_budget = directory_budget && unary_effect_rule(r) &&
                       workspace_path_set_role(&r->first);
-  if ((r->first.workspace_root_requires_command_assignment &&
-       (env_workspace_cwd_kind(r->first.kind)
-            ? !workspace_background
-            : !unary_path && !local_budget)) ||
+  if ((r->first.workspace_root_requires_command_assignment && !unary_path &&
+       !workspace_background && !local_budget) ||
       (r->second.workspace_root_requires_command_assignment &&
        !background_launch_scope_rule(r)) ||
       (r->invalidator &&
