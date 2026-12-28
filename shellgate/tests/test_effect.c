@@ -35750,6 +35750,12 @@ static void test_await_selected_background_launches_at_exit(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "worker_fixture job & wait -f", SG_EFFECT_MATCH, SG_VERDICT_DENY,
         rule.id);
+  sg_effect_rule_t widened[] = {rule, rule};
+  widened[0].cleanup_exits = SG_EFFECT_CLEANUP_EXIT_SUCCESS;
+  widened[1].id++;
+  CHECK(sg_gate_set_effect_rules(gate, widened, 2) == SG_OK);
+  check(gate, "worker_fixture job & wait -f", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        widened[1].id);
   rule.background_completion_file =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("/project/job");
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
@@ -35774,6 +35780,14 @@ static void test_await_selected_background_launches_at_exit(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "worker_fixture job & cd ./right || exit 1; finish_jobs_fixture",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  /* The optimistic success closure must not weaken the widened
+   * terminated-exit supervisor obligation. */
+  widened[0] = rule;
+  widened[1] = rule;
+  widened[1].id++;
+  widened[1].cleanup_exits |= SG_EFFECT_CLEANUP_EXIT_TERMINATED;
+  CHECK(sg_gate_set_effect_rules(gate, widened, 2) == SG_OK);
+  check(gate, mixed, SG_EFFECT_MATCH, SG_VERDICT_DENY, widened[1].id);
   sg_effect_rule_t grades[] = {rule, rule};
   grades[0].background_join_proof_only = true;
   grades[0].outcome = SG_VERDICT_DENY_ESCALATE;

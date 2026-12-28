@@ -22477,14 +22477,22 @@ static SHELL_NONNULL(1, 2) void ensure_cleanup_reverse(
 /* A widening exit selection preserves the old closed set. Shrinking or
  * exchanging exits must start fresh: a member can reach several classes
  * without a unique owner. Keep only the last set, not a table per mask. */
-static SHELL_NONNULL(1, 2, 3, 7) void project_exit_closure(
+static SHELL_NONNULL(1, 2, 3, 8) void project_exit_closure(
     const shell_flow_graph_t *flow, const shell_flow_reverse_t *reverse,
     const uint16_t *roots, uint16_t count, uint8_t previous, uint8_t selected,
-    shell_flow_point_set_t *out) {
-  if (previous && !(previous & ~selected))
+    const shell_flow_edge_cuts_t *cuts, shell_flow_point_set_t *out) {
+  bool extends = previous && !(previous & ~selected);
+  if (cuts) {
+    if (extends)
+      shell_flow_reverse_edge_cut_extend(flow, reverse, roots, count, cuts,
+                                         out);
+    else
+      shell_flow_reverse_edge_cut_index(flow, reverse, roots, count, cuts, out);
+  } else if (extends) {
     shell_flow_reverse_extend(flow, reverse, roots, count, out);
-  else
+  } else {
     shell_flow_reverse_index(flow, reverse, roots, count, out);
+  }
 }
 
 /* Shared uncut completion closure for both route budgets and cleanup. */
@@ -22493,7 +22501,8 @@ static SHELL_NONNULL(1, 2) const shell_flow_point_set_t *cleanup_uncut(
   ensure_cleanup_reverse(flow, index);
   if (index->uncut_exits != index->exit_mask) {
     project_exit_closure(flow, &index->reverse, index->roots, index->root_count,
-                         index->uncut_exits, index->exit_mask, &index->uncut);
+                         index->uncut_exits, index->exit_mask, NULL,
+                         &index->uncut);
     index->uncut_exits = index->exit_mask;
   }
   return &index->uncut;
@@ -25720,10 +25729,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
           return error;
         uint16_t selected[3];
         uint16_t used = select_flow_exit_roots(&parent->graph, exits, selected);
-        const shell_flow_edge_cuts_t empty = {0};
-        shell_flow_reverse_edge_cut_index(
-            &parent->graph, &parent->reverse, selected, used,
-            parent->has_completion_cuts ? &parent->completion_cuts : &empty,
+        /* A changed definite or possible cut invalidates join_ready.
+         * Otherwise widen each closure on its own unchanged topology. */
+        uint8_t previous = parent->join_ready ? parent->join_exits : 0u;
+        project_exit_closure(
+            &parent->graph, &parent->reverse, selected, used, previous, exits,
+            parent->has_completion_cuts ? &parent->completion_cuts : NULL,
             &parent->unjoined_completion);
         if (parent->has_possible_completion) {
           if (parent->graph.point_count > SG_EFFECT_MAX_VISITS - *visits)
@@ -25731,9 +25742,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
           *visits += parent->graph.point_count;
           shell_flow_edge_cuts_t optimistic;
           background_assume_possible_completions(parent, &optimistic);
-          shell_flow_reverse_edge_cut_index(&parent->graph, &parent->reverse,
-                                            selected, used, &optimistic,
-                                            &parent->optimistically_unjoined);
+          project_exit_closure(&parent->graph, &parent->reverse, selected, used,
+                               previous, exits, &optimistic,
+                               &parent->optimistically_unjoined);
         }
         parent->join_exits = exits;
         parent->join_ready = true;
@@ -25918,7 +25929,7 @@ static SHELL_NONNULL(1, 3, 4) sg_error_t
     uint16_t roots[3];
     uint16_t count = select_flow_exit_roots(&parent->graph, exits, roots);
     project_exit_closure(&parent->graph, &parent->reverse, roots, count,
-                         parent->pending_exits, exits,
+                         parent->pending_exits, exits, NULL,
                          &parent->pending_completion);
     parent->pending_exits = exits;
   }
