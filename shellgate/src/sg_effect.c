@@ -3561,7 +3561,8 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
        !c->operand_model || c->operand_model->literal_fallback.length))
     return false;
   if (c->count_only_literal_fields &&
-      (!(helper_field_cardinality(c->kind) ||
+      (!(workspace_traversal_kind(c->kind) ||
+         helper_field_cardinality(c->kind) ||
          (source_field_bounds(c->kind) &&
           c->kind != SG_EFFECT_COMMAND_SOURCE_TAIL_NO_GLOB_FALLBACK)) ||
        c->count_only_pathname_matches || c->count_only_pathname_fallbacks ||
@@ -3569,11 +3570,13 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
     return false;
   if (c->count_pathname_contributing_words &&
       (!workspace_traversal_kind(c->kind) ||
-       !(c->count_only_pathname_matches || c->count_only_pathname_fallbacks)))
+       !(c->count_only_pathname_matches || c->count_only_pathname_fallbacks ||
+         c->count_only_literal_fields)))
     return false;
   if (c->count_only_pathname_erasures &&
       (!workspace_traversal_kind(c->kind) || !c->operand_model ||
        c->count_only_pathname_matches || c->count_only_pathname_fallbacks ||
+       c->count_only_literal_fields ||
        c->operand_model->literal_fallback.length ||
        c->path_tail_requires_no_glob_fallback ||
        c->path_tail_pathname_cap_kind))
@@ -4904,7 +4907,8 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
     const sg_effect_clause_t *role = counted[j];
     if (role && workspace_traversal_kind(role->kind) &&
         (role->count_only_pathname_matches ||
-         role->count_only_pathname_fallbacks) &&
+         role->count_only_pathname_fallbacks ||
+         role->count_only_literal_fields) &&
         (!directory_budget || role == r->invalidator))
       return false;
   }
@@ -24305,6 +24309,7 @@ static SHELL_NONNULL(1,
            a->count_only_pathname_matches == b->count_only_pathname_matches &&
            a->count_only_pathname_fallbacks ==
                b->count_only_pathname_fallbacks &&
+           a->count_only_literal_fields == b->count_only_literal_fields &&
            a->count_only_pathname_erasures == b->count_only_pathname_erasures &&
            a->count_pathname_contributing_words ==
                b->count_pathname_contributing_words &&
@@ -29147,7 +29152,7 @@ typedef struct {
   const shell_command_arguments_t *arguments;
   size_t base, position;
   uint32_t token;
-  bool fallbacks_only, count_once;
+  bool fallbacks_only, literals_only, count_once;
   const shell_dep_word_value_t *field_word;
 } pathname_count_cursor_t;
 
@@ -29168,8 +29173,12 @@ static SHELL_NONNULL(1, 2) fact_truth_t
       continue;
     }
     cursor->field_word = value;
-    source_field_count_t range = source_window_pathname_count(
-        value, position - cursor->base, 1u, cursor->fallbacks_only);
+    size_t field = position - cursor->base;
+    source_field_count_t range =
+        cursor->literals_only
+            ? source_window_literal_count(value, field, width, 1u)
+            : source_window_pathname_count(value, field, 1u,
+                                           cursor->fallbacks_only);
     return range.lower ? FACT_YES : range.upper ? FACT_UNKNOWN : FACT_NO;
   }
   return FACT_UNKNOWN;
@@ -29230,12 +29239,9 @@ typedef struct {
 static SHELL_NONNULL(1) size_t
     pathname_word_quota_count(const pathname_word_quota_t *quota,
                               bool proof_only) {
-  size_t omitted = quota->width - quota->eligible;
-  size_t count =
-      proof_only
-          ? (quota->range.lower > omitted ? quota->range.lower - omitted : 0u)
-          : (quota->range.upper < quota->eligible ? quota->range.upper
-                                                  : quota->eligible);
+  source_field_count_t subset =
+      bound_source_count_to_window(quota->range, quota->width, quota->eligible);
+  size_t count = proof_only ? subset.lower : subset.upper;
   return quota->count_once ? count != 0u || quota->certain_or_possible_field
                            : count;
 }
@@ -29255,7 +29261,9 @@ static SHELL_NONNULL(1, 2, 3) bool grow_pathname_word_quota(
           word->pathname_evidence ==
               SHELL_WORD_PATHNAME_MATCHES_WITH_LITERALS))) {
       quota->width = word->count;
-      quota->range = cursor->fallbacks_only
+      quota->range = cursor->literals_only
+                         ? source_word_literal_fields(word, quota->width)
+                     : cursor->fallbacks_only
                          ? source_word_pathname_fallbacks(word, quota->width)
                          : source_word_pathname_matches(word, quota->width);
     }
@@ -29857,7 +29865,8 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
       bool filter_pathname_fields = multiple &&
                                     workspace_traversal_kind(operand->kind) &&
                                     (operand->count_only_pathname_matches ||
-                                     operand->count_only_pathname_fallbacks);
+                                     operand->count_only_pathname_fallbacks ||
+                                     operand->count_only_literal_fields);
       unsigned char argv[EFFECT_ARGV_CAPACITY];
       const shell_dep_doc_t *doc = NULL;
       effect_file_key_t scratch;
@@ -29936,6 +29945,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
             .position = field_start,
             .token = 1u,
             .fallbacks_only = operand->count_only_pathname_fallbacks,
+            .literals_only = operand->count_only_literal_fields,
             .count_once = operand->count_pathname_contributing_words};
         error = covered_path_tail_tally(
             graph, &node->cmd, clause == operand ? NULL : clause,

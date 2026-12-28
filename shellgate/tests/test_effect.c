@@ -32254,6 +32254,26 @@ static void test_counted_pathname_words_use_selected_scope_and_route(void) {
   paired[1].id++;
   CHECK(sg_gate_set_effect_rules(gate, paired, 2) == SG_OK);
   check_source_fields(gate, one, buffer, bytes, SG_EFFECT_MATCH, paired[1].id);
+  rule.first.count_only_pathname_fallbacks = false;
+  rule.first.count_only_literal_fields = true;
+  fields.fields = "13:/jobs/stage/a,10:/outside/b,";
+  fields.pathname_evidence =
+      SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES_WITH_LITERALS;
+  fields.pathname_match_mask = 1u; /* the ordinary field is outside scope */
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, two, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  fields.pathname_match_mask = 2u; /* the ordinary field is in scope */
+  check_source_fields(gate, one, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate, two, buffer, bytes, SG_EFFECT_MATCH, rule.id);
+  fields.pathname_match_count = 1u;
+  fields.pathname_match_mask = 0u;
+  check_source_fields(gate, two, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  rule.action = SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, two, buffer, bytes, SG_EFFECT_UNKNOWN, rule.id);
+  rule.first.count_only_pathname_fallbacks = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.count_only_pathname_fallbacks = false;
   rule.distinct_invocation_paths = true;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   free(buffer);
