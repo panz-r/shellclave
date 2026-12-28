@@ -9666,6 +9666,32 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
   return grade;
 }
 
+/* A known relative working directory lengthens the guaranteed lexical
+ * tail, but still does not identify its absolute origin. If that directory
+ * cannot be conservatively normalized, the original parent-free operand tail
+ * is still enough to eliminate incompatible absolute names. */
+static SHELL_NONNULL(1, 2, 3, 5, 6) fact_truth_t
+    relative_launch_file_tail(const shell_dep_graph_t *graph,
+                              const shell_dep_cmd_t *cmd, const char *word,
+                              size_t length, char path[SG_EFFECT_MAX_PATH + 1u],
+                              sg_effect_operand_bytes_t *out) {
+  if (cmd->cwd_known && !cmd->cwd_absolute) {
+    const char *cwd = graph->cwd_buf.data + cmd->cwd_offset;
+    size_t width = strlen(cwd);
+    if (width && width < SG_EFFECT_MAX_PATH - 2u &&
+        length < SG_EFFECT_MAX_PATH - width - 1u) {
+      char joined[SG_EFFECT_MAX_PATH];
+      memcpy(joined, cwd, width);
+      joined[width] = '/';
+      memcpy(joined + width + 1u, word, length);
+      if (relative_file_tail(graph, joined, width + 1u + length, path, out) ==
+          FACT_YES)
+        return FACT_YES;
+    }
+  }
+  return relative_file_tail(graph, word, length, path, out);
+}
+
 static SHELL_NONNULL(1, 2, 4, 5, 6) fact_truth_t
     executable_request_identity(const shell_dep_graph_t *graph,
                                 const shell_dep_cmd_t *cmd, bool absolute_only,
@@ -13374,8 +13400,8 @@ static SHELL_NONNULL(3, 4) fact_truth_t
                                   cwd, true, path, width);
   if (tail_width) {
     sg_effect_operand_bytes_t tail;
-    if (relative_file_tail(origin.graph, profile.data, profile.length, path,
-                           &tail) == FACT_YES)
+    if (relative_launch_file_tail(origin.graph, cmd, profile.data,
+                                  profile.length, path, &tail) == FACT_YES)
       *tail_width = tail.length;
   }
   return FACT_UNKNOWN;

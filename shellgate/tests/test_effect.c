@@ -47660,6 +47660,26 @@ static void test_named_setting_profile_path_at_launch(void) {
   check(gate,
         "cd \"$unknown\"; transport --profile=strict --system=profile.cfg",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  size_t bytes = sg_gate_evaluate_size_hint(128);
+  char *buffer = malloc(bytes);
+  CHECK(buffer);
+  CHECK(sg_gate_set_cwd(gate, "legacy") == SG_OK);
+  check_source_fields(gate, "transport --profile=strict --system=profile.cfg",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate, "transport --system=profile.cfg", buffer, bytes,
+                      SG_EFFECT_UNKNOWN, rule.id);
+  check_source_fields(gate,
+                      "transport --profile=strict --system=../team/profile.cfg",
+                      buffer, bytes, SG_EFFECT_UNKNOWN, rule.id);
+  CHECK(sg_gate_set_cwd(gate, "./team") == SG_OK);
+  check_source_fields(gate, "transport --profile=strict --system=./profile.cfg",
+                      buffer, bytes, SG_EFFECT_UNKNOWN, rule.id);
+  CHECK(sg_gate_set_cwd(gate, "../legacy") == SG_OK);
+  check_source_fields(gate, "transport --profile=strict --system=profile.cfg",
+                      buffer, bytes, SG_EFFECT_UNKNOWN, rule.id);
+  check_source_fields(gate, "transport --profile=strict --system=different.cfg",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  free(buffer);
   model.setting_named_profile_values = (sg_effect_operand_bytes_t)OPERAND_TEXT(
       "8:--config,11:profile.cfg,6:strict,");
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
