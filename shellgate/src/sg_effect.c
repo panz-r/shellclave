@@ -18132,6 +18132,33 @@ static SHELL_NONNULL(6) fact_truth_t
   return valid;
 }
 
+/* A fixed absolute root and an unanchored relative target may be
+ * incompatible even without a CWD. If the target tail exceeds the depth
+ * limit, the root must consume some prefix of that tail at component
+ * boundaries. Enumerate only the last depth boundaries, including the
+ * whole target only for a non-strict tree. */
+static bool symbolic_target_may_fit_absolute_root(
+    sg_effect_operand_bytes_t tail, sg_effect_operand_bytes_t root,
+    enum launch_path_relation relation, unsigned depth) {
+  if (relation == LAUNCH_PATH_EXACT)
+    return canonical_component_suffix(root, tail);
+  if (!depth || bounded_suffix_depth(tail.data, tail.length, depth) <= depth)
+    return true;
+  if (relation != LAUNCH_PATH_STRICT_TREE &&
+      canonical_component_suffix(root, tail))
+    return true;
+  for (size_t end = tail.length; end && depth;) {
+    --end;
+    if (tail.data[end] != '/')
+      continue;
+    if (canonical_component_suffix(root,
+                                   (sg_effect_operand_bytes_t){tail.data, end}))
+      return true;
+    --depth;
+  }
+  return false;
+}
+
 /* A source pathname relative to the invocation and a relative root in
  * its effective environment share one anchor. The synthetic slash only
  * supports comparison in that basis. Never compare it as an absolute
@@ -18140,8 +18167,15 @@ static fact_truth_t workspace_path_membership(
     document_key_view_t file, launch_environment_root_t root,
     enum launch_path_relation relation, unsigned depth, bool symbolic) {
   if (symbolic) {
-    if (root.valid != FACT_UNKNOWN)
-      return root.valid == FACT_YES ? FACT_UNKNOWN : FACT_NO;
+    if (root.valid == FACT_NO)
+      return FACT_NO;
+    if (root.valid == FACT_YES) {
+      sg_effect_operand_bytes_t tail = {file.path + 1u, file.length - 1u};
+      return symbolic_target_may_fit_absolute_root(tail, root.base, relation,
+                                                   depth)
+                 ? FACT_UNKNOWN
+                 : FACT_NO;
+    }
     root.base = (sg_effect_operand_bytes_t){"/", 1u};
     root.valid = FACT_YES;
   }

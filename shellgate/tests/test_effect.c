@@ -55244,6 +55244,25 @@ static void test_declared_file_tail_under_effective_workspace(void) {
   check_with_limits(
       gate, "cd staging && JOB_ROOT=a:b clean_paths -- a/item a/child/item",
       &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.maximum_path_tail_depth = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate, "cd staging && JOB_ROOT=/fixed clean_paths -- a/item a/child/item",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "cd staging && JOB_ROOT=/fixed/a/child clean_paths -- "
+                    "a/child/item a/child/other",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate, "cd staging && JOB_ROOT=/fixed/a/item clean_paths -- a/item a/item",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.path_tail_strict = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate, "cd staging && JOB_ROOT=/fixed/a/item clean_paths -- a/item a/item",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.path_tail_strict = false;
+  rule.first.maximum_path_tail_depth = 0u;
   rule.first.path_tail_common_root = false;
   rule.first.workspace_root_precedence = true;
   rule.first.environment_precedence = "JOB_ROOT:DEFAULT_ROOT";
@@ -55299,6 +55318,14 @@ static void test_declared_file_tail_under_effective_workspace(void) {
       &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(
       gate, "cd staging && JOB_ROOT=a/x clean_paths --label note -- a/x ./a/y",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate,
+      "cd staging && JOB_ROOT=/fixed/a/x clean_paths --label note -- a/x a/x",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate,
+      "cd staging && JOB_ROOT=/fixed/ab/x clean_paths --label note -- a/x a/x",
       &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   model.setting_stop_at_operand = true;
   model.window_positional_data = true;
