@@ -230,6 +230,20 @@ static inline SHELL_NONNULL(1) uint64_t
   return word;
 }
 
+/* A native word is nonzero. Its first point is in bitmap byte order. */
+static inline uint16_t flow_first_word_point(uint64_t word, unsigned byte) {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+  return (uint16_t)(byte * 8u + shell_ctz64(word));
+#else
+  const unsigned char *bits = (const unsigned char *)&word;
+  while (!*bits) {
+    ++bits;
+    ++byte;
+  }
+  return (uint16_t)(byte * 8u + shell_ctz32(*bits));
+#endif
+}
+
 uint16_t shell_flow_first_intersection(const shell_flow_graph_t *graph,
                                        const shell_flow_point_set_t *a,
                                        const shell_flow_point_set_t *b) {
@@ -241,16 +255,8 @@ uint16_t shell_flow_first_intersection(const shell_flow_graph_t *graph,
   for (; byte + sizeof(uint64_t) <= complete; byte += sizeof(uint64_t)) {
     ORIGIN_WORK(SHELLSPLIT_TEST_WORK_FLOW_INTERSECTION_WORD);
     uint64_t common = flow_bitmap_word(a, byte) & flow_bitmap_word(b, byte);
-    if (common) {
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-      return (uint16_t)(byte * 8u + shell_ctz64(common));
-#else
-      /* Emptiness is endian independent; locate the first byte in
-       * source order on big-endian and unknown-endian compilers. */
-      length = byte + sizeof(uint64_t);
-      break;
-#endif
-    }
+    if (common)
+      return flow_first_word_point(common, byte);
   }
   for (; byte < length; ++byte) {
     unsigned common = a->bits[byte] & b->bits[byte];
@@ -1411,6 +1417,13 @@ static inline SHELL_NONNULL(1, 2, 5) uint16_t flow_forward_filtered_search(
     uint64_t seed = flow_bitmap_word(roots, byte);
     if (cuts)
       seed &= ~flow_bitmap_word(cuts, byte);
+    /* Boolean parent queries can hit a root without a second sweep
+     * over the bitmaps or popping any unrelated point. */
+    if (targets && seed) {
+      uint64_t hit = seed & flow_bitmap_word(targets, byte);
+      if (hit)
+        return flow_first_word_point(hit, byte);
+    }
     memcpy(out->bits + byte, &seed, sizeof(seed));
     if (!seed)
       continue;
@@ -1434,6 +1447,9 @@ static inline SHELL_NONNULL(1, 2, 5) uint16_t flow_forward_filtered_search(
     unsigned seed = flow_live_bits(roots, byte, bytes, tail);
     if (cuts)
       seed &= (unsigned)~cuts->bits[byte];
+    unsigned hit = targets ? seed & targets->bits[byte] : 0u;
+    if (hit)
+      return (uint16_t)(byte * 8u + shell_ctz32(hit));
     /* Seed seen in bulk, then enqueue only surviving roots. */
     out->bits[byte] = (uint8_t)seed;
     while (seed) {
@@ -1487,13 +1503,9 @@ static SHELL_NONNULL(1, 2, 3) uint16_t
                             const shell_flow_point_set_t *targets,
                             bool collect_witness) {
   shell_flow_point_set_t reached;
-  if (!collect_witness) {
-    uint16_t direct = shell_flow_first_intersection(graph, roots, targets);
-    if (direct != SHELL_FLOW_NO_POINT)
-      return direct;
+  if (!collect_witness)
     return flow_forward_filtered_search(graph, roots, NULL, NULL, &reached,
                                         targets);
-  }
   (void)flow_forward_filtered_search(graph, roots, NULL, NULL, &reached, NULL);
   return shell_flow_first_intersection(graph, targets, &reached);
 }

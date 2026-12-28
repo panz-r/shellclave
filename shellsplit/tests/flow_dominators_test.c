@@ -8064,6 +8064,8 @@ static void parent_overlap_stops_before_unrelated_tail(void) {
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   CHECK(shellsplit_test_metadata_work(
             SHELLSPLIT_TEST_WORK_FLOW_FORWARD_VISIT) == 2);
+  CHECK(shellsplit_test_metadata_work(
+            SHELLSPLIT_TEST_WORK_FLOW_INTERSECTION_WORD) == 0);
 #endif
 }
 
