@@ -24637,6 +24637,54 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
   return SG_OK;
 }
 
+/* Most families in a cyclic graph have no selective cuts. Keep the
+ * packed SCC sweep for them, including the anonymous wildcard lane;
+ * build a separate retained schedule only for an observed, cut family. */
+static SHELL_NONNULL(1, 2, 4, 5, 6, 9, 10) sg_error_t
+    background_selective_cyclic_witness(const background_parent_cache_t *parent,
+                                        const shell_flow_schedule_t *base,
+                                        const shell_flow_edge_cuts_t *all_cuts,
+                                        const uint8_t (*key_cuts)[2],
+                                        const uint16_t *offsets,
+                                        const uint8_t *labels, uint8_t limit,
+                                        const shell_flow_point_set_t *live,
+                                        uint32_t *visits, uint16_t *witness) {
+  uint16_t points = parent->graph.point_count;
+  uint8_t packed[2u * SHELL_DEP_MAX_NODES];
+  shell_flow_key_partition_t partition;
+  shell_flow_partition_selective_keys(&parent->graph, key_cuts, offsets, labels,
+                                      packed, &partition);
+  if (partition.any_packed) {
+    const shell_flow_schedule_t *schedule = base;
+    shell_flow_schedule_t filtered;
+    if (all_cuts) {
+      uint32_t cost = 7u * points;
+      if (cost > SG_EFFECT_MAX_VISITS - *visits)
+        return SG_ERR_TRUNC;
+      *visits += cost;
+      shell_flow_schedule_build_between_resets(&parent->graph, &parent->reached,
+                                               all_cuts, &filtered);
+      schedule = &filtered;
+    }
+    *witness = shell_flow_sparse_key_attempt_limit_with_reset_schedule(
+        &parent->graph, schedule, all_cuts, offsets, packed, limit);
+    if (*witness != SHELL_FLOW_NO_POINT)
+      return SG_OK;
+  }
+  for (unsigned i = 0; i < partition.selective_count; ++i) {
+    uint32_t cost = 7u * points + offsets[points];
+    if (cost > SG_EFFECT_MAX_VISITS - *visits)
+      return SG_ERR_TRUNC;
+    *visits += cost;
+    *witness = shell_flow_sparse_key_family_interval_limit(
+        &parent->graph, &parent->reached, all_cuts, key_cuts, offsets, labels,
+        partition.selective[i], limit, partition.wildcard, live);
+    if (*witness != SHELL_FLOW_NO_POINT)
+      break;
+  }
+  return SG_OK;
+}
+
 /* A finite ambiguous identity contributes each possible key at most once
  * to its own lane. No lane treats a wildcard as a proved identity. */
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
@@ -24764,22 +24812,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
           !pass && has_uncertain ? &uncertain : NULL,
           (const uint8_t (*)[2])reset_keys, offsets, labels, limit);
     } else if (selective) {
-      /* The extra unused label represents a fresh family consisting
-       * solely of wildcard observations. It has no selective reset. */
-      unsigned families = local_keys.count + (pass != 0u);
-      for (uint8_t label = 1u; label <= families; ++label) {
-        uint32_t family_cost = 7u * points + used;
-        if (family_cost > SG_EFFECT_MAX_VISITS - *visits)
-          return SG_ERR_TRUNC;
-        *visits += family_cost;
-        witness = shell_flow_sparse_key_family_interval_limit(
-            &parent->graph, &parent->reached,
-            !pass && has_uncertain ? &uncertain : NULL,
-            (const uint8_t (*)[2])reset_keys, offsets, labels, label, limit,
-            pass != 0u, live);
-        if (witness != SHELL_FLOW_NO_POINT)
-          break;
-      }
+      error = background_selective_cyclic_witness(
+          parent, schedule, !pass && has_uncertain ? &uncertain : NULL,
+          (const uint8_t (*)[2])reset_keys, offsets, labels, limit, live,
+          visits, &witness);
+      if (error != SG_OK)
+        return error;
     } else {
       witness = shell_flow_sparse_key_attempt_limit_with_reset_schedule(
           &parent->graph, schedule, resets, offsets, labels, limit);

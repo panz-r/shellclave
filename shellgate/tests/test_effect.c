@@ -34827,6 +34827,18 @@ static void test_keyed_background_budget_between_joins(void) {
         "else cd /other || exit 1; fi; if finish_fixture blue; then "
         "worker_fixture blue & fi",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, selective.id);
+  selective.background_completion_cwd_trees = (sg_effect_operand_bytes_t){0};
+  CHECK(sg_gate_set_effect_rules(gate, &selective, 1) == SG_OK);
+  check(gate,
+        "worker_fixture blue & if finish_fixture blue; then worker_fixture "
+        "blue & worker_fixture green & if finish_fixture green; then "
+        "worker_fixture green & fi; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "worker_fixture blue & if finish_fixture green; then worker_fixture "
+        "blue & worker_fixture green & if finish_fixture blue; then "
+        "worker_fixture green & fi; fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, selective.id);
   selective.first =
       (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND, .owner_policy = job};
   CHECK(sg_gate_set_effect_rules(gate, &selective, 1) == SG_ERR_INVALID);
