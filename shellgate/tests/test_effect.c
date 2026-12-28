@@ -56050,9 +56050,19 @@ static void test_glob_evidence_from_unquoted_parameter(void) {
   CHECK(sg_gate_evaluate(gate, protected_tilde, sizeof protected_tilde - 1u,
                          buffer, bytes, &result) == SG_ERR_EXPAND);
   static const char *const trim_requests[] = {
-      "${PATTERN#pre}",  "${PATTERN##pre}",      "${PATTERN%end}",
-      "${PATTERN%%end}", "${PATTERN#pre*[0-9]}", "${PATTERN%%.backup?}",
-      "${PATTERN^^[p]}", "${PATTERN#$REMOVE}",   "${PATTERN#\"${REMOVE}\"}",
+      "${PATTERN#pre}",
+      "${PATTERN##pre}",
+      "${PATTERN%end}",
+      "${PATTERN%%end}",
+      "${PATTERN#pre*[0-9]}",
+      "${PATTERN%%.backup?}",
+      "${PATTERN^^[p]}",
+      "${PATTERN#$REMOVE}",
+      "${PATTERN#\"${REMOVE}\"}",
+      "${PATTERN#$'pre\\t'}",
+      "${PATTERN%%$'end\\n'}",
+      "${PATTERN#${REMOVE:-pre}}",
+      "${PATTERN#\"${REMOVE:+pre}\"}",
   };
   for (size_t j = 0; j < sizeof trim_requests / sizeof *trim_requests; ++j) {
     char framed[80], source[96];
@@ -56092,7 +56102,12 @@ static void test_glob_evidence_from_unquoted_parameter(void) {
       "${PATTERN/pre/$X}",
       "${PATTERN/pre/\"$X\"}",
       "${PATTERN/pre/./*}",
+      "${PATTERN/$'pre/sub'/new}",
+      "${PATTERN/$'pre\\x2fsub'/$'new/root'}",
+      "${PATTERN/pre/$'dir\\x2f'&}",
       "${PATTERN/pre/&.keep}",
+      "${PATTERN/${REMOVE:-old/sub}/${X:-new/root}}",
+      "${PATTERN/pre/\"${X:+prefix}\"}",
   };
   for (size_t j = 0;
        j < sizeof replacement_requests / sizeof *replacement_requests; ++j) {
@@ -56120,6 +56135,22 @@ static void test_glob_evidence_from_unquoted_parameter(void) {
   fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
   CHECK(sg_gate_evaluate(gate, list_replacement, sizeof list_replacement - 1u,
                          buffer, bytes, &result) == SG_ERR_EXPAND);
+  const char *const rejected_operands[] = {
+      "${PATTERN#${REMOVE:=pre}}",
+      "${PATTERN/pre/${X:-\"$@\"}}",
+      "${PATTERN/pre/${X:-${Y:-${Z:-prefix}}}}",
+  };
+  for (size_t j = 0; j < sizeof rejected_operands / sizeof *rejected_operands;
+       ++j) {
+    char source[100];
+    fields.spelling = rejected_operands[j];
+    int line = snprintf(source, sizeof source, "collect_fixture -- %s",
+                        fields.spelling);
+    CHECK(line > 0 && (size_t)line < sizeof source);
+    sg_error_t error =
+        sg_gate_evaluate(gate, source, (size_t)line, buffer, bytes, &result);
+    CHECK(error == SG_ERR_EXPAND || error == SG_ERR_PARSE);
+  }
   const char quoted_replacement[] = "collect_fixture -- \"${PATTERN/pre/}\"";
   fields.spelling = "\"${PATTERN/pre/}\"";
   CHECK(sg_gate_evaluate(gate, quoted_replacement,
