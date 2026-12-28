@@ -2567,6 +2567,12 @@ typedef struct {
   uint16_t path_list_minimum_components;
   uint16_t path_list_maximum_components;
 
+  /* Require pairwise different lexical directories in a fixed search list.
+   * For this proof, author a maximum of at most eight components.
+   * Raw spelling differences do not distinguish relative and absolute
+   * aliases on the same CWD lane. Filesystem aliases remain out of scope. */
+  bool path_list_requires_distinct_components;
+
   /* On ENV_PATH_LIST_IN_TREES instead of path_tail_common_root:
    * classify each requested directory by its first containing approved
    * tree. Require the resulting indices to be nondecreasing. Overlapping

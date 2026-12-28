@@ -3837,6 +3837,10 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
        (c->path_list_maximum_components &&
         c->path_list_minimum_components > c->path_list_maximum_components)))
     return false;
+  if (c->path_list_requires_distinct_components &&
+      (!fixed_env_path_list_kind(c->kind) || !c->path_list_maximum_components ||
+       c->path_list_maximum_components > EFFECT_PATH_ROOT_LIMIT))
+    return false;
   if ((c->path_list_preserves_root_order || c->path_list_required_roots) &&
       (c->kind != SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREES ||
        c->path_tail_common_root))
@@ -5251,9 +5255,12 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   if (r->second.path_list_required_roots ||
       r->second.path_list_minimum_components ||
       r->second.path_list_maximum_components ||
-      (r->invalidator && (r->invalidator->path_list_required_roots ||
-                          r->invalidator->path_list_minimum_components ||
-                          r->invalidator->path_list_maximum_components)))
+      r->second.path_list_requires_distinct_components ||
+      (r->invalidator &&
+       (r->invalidator->path_list_required_roots ||
+        r->invalidator->path_list_minimum_components ||
+        r->invalidator->path_list_maximum_components ||
+        r->invalidator->path_list_requires_distinct_components)))
     return false;
   if ((r->first.path_list_at_exec_setup && !unary_effect_rule(r)) ||
       r->second.path_list_at_exec_setup ||
@@ -18281,6 +18288,25 @@ static bool unresolved_entries_can_cover(unsigned roots, size_t entries) {
   return !roots;
 }
 
+/* Both relative components use the same (possibly symbolic) launch
+ * anchor. A concrete absolute component is compared against a relative
+ * one only through its known anchor. No text joining or filesystem lookup. */
+static bool same_projected_search_directory(launch_environment_root_t a,
+                                            launch_environment_root_t b) {
+  if (a.valid != b.valid)
+    return false;
+  if (a.valid == FACT_UNKNOWN || (a.relative.length && b.relative.length))
+    return equal_operand_bytes(a.relative, b.relative);
+  if (!a.relative.length && !b.relative.length)
+    return equal_operand_bytes(a.base, b.base);
+  const launch_environment_root_t path = a.relative.length ? b : a;
+  const launch_environment_root_t root = a.relative.length ? a : b;
+  return launch_path_in_environment_scope(
+             (document_key_view_t){path.base.data, (uint32_t)path.base.length,
+                                   false},
+             root, LAUNCH_PATH_EXACT, 0u) == FACT_YES;
+}
+
 /* Root declarations are already framed and bounded by installation. A
  * path-list entry is checked against the union, with segment boundaries. */
 static SHELL_NONNULL(2) fact_truth_t
@@ -18311,6 +18337,8 @@ static SHELL_NONNULL(2) fact_truth_t
   bool ordered = clause->path_list_preserves_root_order;
   bool seen_request_dir = !request_dir.length;
   fact_truth_t verdict = request;
+  launch_environment_root_t seen[EFFECT_PATH_ROOT_LIMIT];
+  size_t seen_count = 0u;
   for (size_t next = 0; next <= value.length;) {
     sg_effect_operand_bytes_t component = next_colon_component(
         value, &next, clause->path_list_empty_component_is_cwd);
@@ -18330,6 +18358,13 @@ static SHELL_NONNULL(2) fact_truth_t
         component, cwd, clause->relative_environment_root);
     if (anchored.valid == FACT_NO)
       return FACT_NO;
+    if (clause->path_list_requires_distinct_components) {
+      /* Installation bounds position by the authored maximum above. */
+      for (size_t j = 0; j < seen_count; ++j)
+        if (same_projected_search_directory(seen[j], anchored))
+          return FACT_NO;
+      seen[seen_count++] = anchored;
+    }
     if (anchored.valid == FACT_UNKNOWN) {
       /* A known inversion remains a violation across an unresolved
        * entry; an unresolved entry never supplies an ordering proof. */
