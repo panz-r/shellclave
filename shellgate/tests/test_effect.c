@@ -55040,6 +55040,48 @@ static void test_helper_directory_shares_target_workspace(void) {
   CHECK(sg_gate_set_effect_rules(gate, both_roots, 2) == SG_OK);
   check_with_limits(gate, child_relative, &limits, SG_EFFECT_MATCH,
                     SG_VERDICT_DENY, both_roots[1].id);
+  sg_effect_rule_t symbolic = rule;
+  symbolic.id += 210u;
+  symbolic.first.helper_environment_root_at_declared_directory = false;
+  symbolic.first.path_tail_workspace_directories =
+      SG_EFFECT_WORKSPACE_DIRECTORY_HELPER;
+  CHECK(sg_gate_set_effect_rules(gate, &symbolic, 1) == SG_OK);
+  check_with_limits(
+      gate, "cd staging && ROOTS=a:b wrap_fixture a -- worker_fixture -- out",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "cd staging && ROOTS=a:b wrap_fixture a -- worker_fixture --",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd staging && ROOTS=b wrap_fixture a -- worker_fixture --",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, symbolic.id);
+  symbolic.first.path_tail_workspace_directories |=
+      SG_EFFECT_WORKSPACE_DIRECTORY_LAUNCH;
+  CHECK(sg_gate_set_effect_rules(gate, &symbolic, 1) == SG_OK);
+  check_with_limits(
+      gate, "cd staging && ROOTS=a:b wrap_fixture a -- worker_fixture -- out",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, symbolic.id);
+  check_with_limits(
+      gate, "cd staging && ROOTS=.:a wrap_fixture a -- worker_fixture -- out",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  symbolic.first.helper_environment_root_at_declared_directory = true;
+  CHECK(sg_gate_set_effect_rules(gate, &symbolic, 1) == SG_OK);
+  check_with_limits(
+      gate, "cd staging && ROOTS=. wrap_fixture a -- worker_fixture -- out",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, symbolic.id);
+  check_with_limits(
+      gate, "cd staging && ROOTS=. wrap_fixture . -- worker_fixture -- out",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "cd staging && ROOTS=/fixed:. wrap_fixture a -- worker_fixture -- out",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, symbolic.id);
+  symbolic.first.path_tail_workspace_directories =
+      SG_EFFECT_WORKSPACE_DIRECTORY_HELPER;
+  CHECK(sg_gate_set_effect_rules(gate, &symbolic, 1) == SG_OK);
+  check_with_limits(
+      gate, "cd staging && ROOTS=. wrap_fixture a -- worker_fixture -- out",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
   rule.first.helper_directory_require_source_literal = true;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   glob_fields_fixture_t directory = {.spelling = "\"$DIR\"",

@@ -19628,6 +19628,55 @@ static SHELL_NONNULL(1, 2, 3, 6) sg_effect_operand_bytes_t
              : (sg_effect_operand_bytes_t){0};
 }
 
+/* A selected launch or helper directory is a separate root filter, even
+ * with no pathname operands. In an opaque wrapper CWD, the launch sits
+ * at the neutral origin, and a declared canonical relative helper sits
+ * at its authored suffix. When the environment starts at a proper helper
+ * descendant, the launch is an ancestor and cannot fit any relative root. */
+static SHELL_NONNULL(1, 3) void seed_symbolic_workspace_directories(
+    const sg_effect_clause_t *clause, sg_effect_operand_bytes_t helper,
+    batch_workspace_root_t *declared, uint8_t count) {
+  sg_effect_clause_t directory_clause = *clause;
+  directory_clause.path_tail_strict = false;
+  directory_clause.maximum_path_tail_depth = 0u;
+  unsigned scope = clause->path_tail_workspace_directories;
+  bool distinct_helper =
+      helper.data && !(helper.length == 1u && helper.data[0] == '.');
+  bool helper_basis = clause->helper_environment_root_at_declared_directory;
+  char directory[SG_EFFECT_MAX_PATH + 1u];
+  document_key_view_t point[2] = {{"/", 1u, false}, {"/", 1u, false}};
+  if ((scope & SG_EFFECT_WORKSPACE_DIRECTORY_HELPER) && distinct_helper &&
+      !helper_basis) {
+    directory[0] = '/';
+    memcpy(directory + 1u, helper.data, helper.length);
+    point[1] = (document_key_view_t){directory, helper.length + 1u, false};
+  }
+  for (uint8_t j = 0; j < count; ++j) {
+    batch_workspace_root_t *entry = &declared[j];
+    if (entry->validity != FACT_YES)
+      continue;
+    for (unsigned role = 0; role < 2 && entry->result != FACT_NO; ++role) {
+      if (!(scope & (1u << role)))
+        continue;
+      if (role == 0u && helper_basis && distinct_helper) {
+        uint8_t candidates = entry->possible_roots;
+        while (candidates) {
+          unsigned lane = shell_ctz32(candidates);
+          uint8_t bit = (uint8_t)(1u << lane);
+          candidates &= (uint8_t)~bit;
+          if (entry->roots.members[lane].valid == FACT_UNKNOWN)
+            entry->possible_roots &= (uint8_t)~bit;
+        }
+        entry->proved_roots = 0u;
+        entry->result = entry->possible_roots ? FACT_UNKNOWN : FACT_NO;
+      } else {
+        entry->result = batch_workspace_common_root(entry, point[role],
+                                                    &directory_clause, true);
+      }
+    }
+  }
+}
+
 /* Directories can equal the enclosing root even when the file tail
  * restricts targets to strict descendants or a selected depth. */
 static SHELL_NONNULL(1, 2, 3, 5) void seed_workspace_tail_directories(
@@ -19691,6 +19740,23 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 8, 9) fact_truth_t workspace_tail_values(
     effect_file_key_t directory_scratch;
     sg_effect_operand_bytes_t cwd = workspace_tail_root_anchor(
         graph, cmd, clause, tail->directory, offset, &directory_scratch);
+    /* Only declared argv with a common policy basis uses this projection.
+     * Retained opens and traversal roots keep their own setup evidence. */
+    bool direct_symbolic =
+        clause->kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_TREE ||
+        clause->kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST ||
+        clause->kind == SG_EFFECT_COMMAND_FILE_TAIL_OUTSIDE_ENV_PATH_LIST ||
+        clause->kind == SG_EFFECT_COMMAND_FILE_TAIL_IS_ENV_PATH;
+    bool helper_symbolic =
+        (clause->kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_ENV_PATH_LIST ||
+         clause->kind ==
+             SG_EFFECT_COMMAND_HELPER_FILE_TAIL_OUTSIDE_ENV_PATH_LIST) &&
+        (tail->directory.data
+             ? tail->directory.data[0] != '/'
+             : clause->operand_model->helper_file_relative_to_invocation);
+    bool symbolic_basis = !aux && !cwd.data && !cmd->cwd_alternate &&
+                          clause->relative_environment_root &&
+                          (direct_symbolic || helper_symbolic);
     uint8_t root_position = helper_workspace_executable_kind(clause->kind)
                                 ? clause->executable_environment_root_position
                                 : clause->workspace_root_position;
@@ -19730,9 +19796,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 8, 9) fact_truth_t workspace_tail_values(
           entry->result = declared_root;
       }
     }
-    if (clause->path_tail_workspace_directories)
-      seed_workspace_tail_directories(graph, cmd, clause, tail->directory,
-                                      declared, count, offset);
+    if (clause->path_tail_workspace_directories) {
+      if (symbolic_basis)
+        seed_symbolic_workspace_directories(clause, tail->directory, declared,
+                                            count);
+      else
+        seed_workspace_tail_directories(graph, cmd, clause, tail->directory,
+                                        declared, count, offset);
+    }
     if (aux) {
       /* A wrapper-provided capability must share the workspace root,
        * not the traversal target's relative depth or strictness. */
@@ -19744,25 +19815,6 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 8, 9) fact_truth_t workspace_tail_values(
       seed_workspace_tail_bindings(graph, cmd, &binding_clause, aux, declared,
                                    count, offset);
     }
-    /* Only declared argv with a common policy basis uses this projection.
-     * Retained opens, independently scoped directories, and traversal
-     * roots keep their own setup evidence. */
-    bool direct_symbolic =
-        clause->kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_TREE ||
-        clause->kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST ||
-        clause->kind == SG_EFFECT_COMMAND_FILE_TAIL_OUTSIDE_ENV_PATH_LIST ||
-        clause->kind == SG_EFFECT_COMMAND_FILE_TAIL_IS_ENV_PATH;
-    bool helper_symbolic =
-        (clause->kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_ENV_PATH_LIST ||
-         clause->kind ==
-             SG_EFFECT_COMMAND_HELPER_FILE_TAIL_OUTSIDE_ENV_PATH_LIST) &&
-        (tail->directory.data
-             ? tail->directory.data[0] != '/'
-             : clause->operand_model->helper_file_relative_to_invocation);
-    bool symbolic_basis = !aux && !cwd.data && !cmd->cwd_alternate &&
-                          !clause->path_tail_workspace_directories &&
-                          clause->relative_environment_root &&
-                          (direct_symbolic || helper_symbolic);
     path_tail_t cursor = *tail;
     fact_truth_t proof = scan_workspace_tail(
         graph, cmd, &cursor, declared, count, absent, visits, error, clause,
