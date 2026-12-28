@@ -5467,8 +5467,10 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
     return false;
   if (r->background_completion_file_tree && !completion_file.length)
     return false;
+  /* Bound-subtree qualification shares the same proved pathname
+   * candidates as exact bound-file completion, including retained opens. */
   if (r->background_completion_bound_subtree &&
-      (!r->background_completion_bound_file || !completion_operand))
+      !r->background_completion_bound_file)
     return false;
   if (r->background_completion_bound_file &&
       (completion_file.length || !completion_selector ||

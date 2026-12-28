@@ -39228,8 +39228,33 @@ static void test_declared_background_completion_boundary(void) {
   both[1].id++;
   CHECK(sg_gate_set_effect_rules(gate, both, 2) == SG_OK);
   check(gate, joindescendant, SG_EFFECT_MATCH, SG_VERDICT_DENY, both[1].id);
-  invalid = bound_tree;
-  invalid.background_completion_selector = &descriptor;
+  sg_effect_rule_t retained_tree = dynamic_cut;
+  retained_tree.background_completion_bound_subtree = true;
+  CHECK(sg_gate_set_effect_rules(gate, &retained_tree, 1) == SG_OK);
+  check_with_limits(gate,
+                    "emit_fixture a/out & if relay_fixture -- join_fixture "
+                    "/project/a 3>>a 2>&3; then read_fixture a/out & fi",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, join_a, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    retained_tree.id); /* The root itself is not below it. */
+  check_with_limits(gate,
+                    "emit_fixture a-next/out & if relay_fixture -- "
+                    "join_fixture /project/a 2>>a; "
+                    "then read_fixture a-next/out & fi",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    retained_tree.id);
+  check_with_limits(gate,
+                    "emit_fixture a/out & if relay_fixture -- join_fixture "
+                    "/project/a 2>>a 2>>b; then read_fixture a/out & fi",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    retained_tree.id);
+  check_with_limits(gate,
+                    "emit_fixture a/out & if (relay_fixture -- join_fixture "
+                    "/project/a 2>>a); then read_fixture a/out & fi",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    retained_tree.id);
+  invalid = retained_tree;
+  invalid.background_completion_bound_file = false;
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
   st_policy_t *fd_joiner = command_policy("join_fixture * *");
   sg_effect_clause_t numbered = descriptor;
