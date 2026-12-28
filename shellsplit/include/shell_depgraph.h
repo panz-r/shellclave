@@ -139,8 +139,9 @@ typedef struct {
   uint32_t hard_lower[SHELL_FLOW_SOFT_LIMIT_COUNT];
 } shell_dep_entry_resource_limits_t;
 
-/* Two exact soft-only writes to distinct resources can share one retained
- * transfer without expanding every command node. */
+/* Two exact finite writes to distinct ordered-count resources can share
+ * one retained transfer without expanding every command node. The same
+ * setter mode applies to both. */
 enum { SHELL_DEP_SOFT_LIMIT_PAIR = SHELL_FLOW_SOFT_LIMIT_COUNT + 1u };
 
 typedef struct {

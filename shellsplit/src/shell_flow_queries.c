@@ -2681,10 +2681,12 @@ static inline SHELL_NONNULL(1, 2) flow_resource_bounds_t
   if (!effect.value)
     return before;
   /* A complete pair attempts each resource only once. Failure may leave
-   * an applied write, but never a finite soft value above its unchanged
-   * hard ceiling. Such a resource therefore retains its incoming state. */
+   * an applied write, but a one-sided request cannot cross the untouched
+   * endpoint. A resource with an impossible write retains its prior state. */
   if (retained.resource == SHELL_DEP_SOFT_LIMIT_PAIR &&
-      phase == SHELL_FLOW_RETURN_FAILURE && effect.value > before.hard.upper)
+      phase == SHELL_FLOW_RETURN_FAILURE &&
+      ((!effect.writes_hard && effect.value > before.hard.upper) ||
+       (effect.caps_soft && effect.value < before.soft.lower)))
     return before;
   /* An opaque invocation can write on failure. Invalidate its possible
    * write footprint at invocation, but do not invalidate on failed setup. */

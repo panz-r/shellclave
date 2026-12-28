@@ -13703,7 +13703,7 @@ typedef struct {
   uint32_t minimum_amount, maximum_amount;
   dep_ulimit_mode_t mode;
   bool typed_write, numeric_queue, repeated_exact, opaque_amount;
-  bool first_numeric, last_numeric, numeric_soft_pair;
+  bool first_numeric, last_numeric, numeric_pair;
   bool may_write_on_failure;
 } dep_ulimit_plan_t;
 
@@ -13810,18 +13810,17 @@ static SHELL_NONNULL(1) dep_ulimit_plan_t
       return plan;
   /* A complete pair with different numeric resources retains the first
    * amount in minimum_amount: the homogeneous-queue accumulator does
-   * not combine quantities expressed in different units. Only soft-only ordered
-   * count resources (CPU and NOFILE) qualify; a failed second operation can
-   * leave the first. */
-  plan.numeric_soft_pair =
-      !all && plan.settings == 2u && plan.modes == DEP_ULIMIT_SOFT &&
-      plan.first_numeric && plan.resource != plan.last_resource &&
-      plan.resource < SHELL_FLOW_SOFT_LIMIT_COUNT &&
-      plan.last_resource < SHELL_FLOW_SOFT_LIMIT_COUNT &&
-      shell_dep_resource_ordered_counts(plan.resource) &&
-      shell_dep_resource_ordered_counts(plan.last_resource) &&
-      plan.minimum_amount < UINT16_MAX && plan.last_numeric &&
-      plan.amount.decimal.amount < UINT16_MAX;
+   * not combine quantities expressed in different units. Only ordered
+   * count resources (CPU and NOFILE) qualify. Bash uses one mode for the
+   * complete queue; a failed second operation can leave the first. */
+  plan.numeric_pair = !all && plan.settings == 2u && plan.first_numeric &&
+                      plan.resource != plan.last_resource &&
+                      plan.resource < SHELL_FLOW_SOFT_LIMIT_COUNT &&
+                      plan.last_resource < SHELL_FLOW_SOFT_LIMIT_COUNT &&
+                      shell_dep_resource_ordered_counts(plan.resource) &&
+                      shell_dep_resource_ordered_counts(plan.last_resource) &&
+                      plan.minimum_amount < UINT16_MAX && plan.last_numeric &&
+                      plan.amount.decimal.amount < UINT16_MAX;
   if (all || !plan.settings)
     plan.mode = DEP_ULIMIT_REPORT;
   else if (plan.settings == 1u ||
@@ -13917,13 +13916,15 @@ static SHELL_NONNULL(1) shell_dep_soft_limit_transfer_t
   dep_ulimit_plan_t plan = dep_ulimit_plan(tokens, command);
   if (plan.mode != DEP_ULIMIT_UNDECIDED)
     return (shell_dep_soft_limit_transfer_t){0};
-  if (plan.numeric_soft_pair)
+  if (plan.numeric_pair)
     return (shell_dep_soft_limit_transfer_t){
         .resource = SHELL_DEP_SOFT_LIMIT_PAIR,
         .value = (plan.minimum_amount + 1u) |
                  ((plan.amount.decimal.amount + 1u) << 16),
         .cpu_queue_extreme =
             (uint16_t)(plan.resource | (plan.last_resource << 8)),
+        .caps_soft = plan.modes == DEP_ULIMIT_HARD,
+        .writes_hard = plan.modes != DEP_ULIMIT_SOFT,
         .may_write_on_failure = true,
     };
   dep_ulimit_setting_kind_t kind = dep_ulimit_setting(&plan);

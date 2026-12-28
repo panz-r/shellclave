@@ -232,8 +232,8 @@ shell_dep_soft_limit_exact(shell_dep_soft_limit_transfer_t limit) {
 }
 
 /* Decode a compact two-resource transfer into the same representation as
- * one soft-only setter. Other resource queries get no write. Exact amounts
- * are used on raw success; raw failure still joins the incoming state. */
+ * a single setter in the shared queue mode. Other resource queries get no
+ * write. Exact amounts apply on raw success; failure joins incoming state. */
 static inline shell_dep_soft_limit_transfer_t
 shell_dep_soft_limit_for_resource(shell_dep_soft_limit_transfer_t effect,
                                   shell_flow_soft_limit_resource_t resource) {
@@ -246,6 +246,8 @@ shell_dep_soft_limit_for_resource(shell_dep_soft_limit_transfer_t effect,
                                          : 0u;
   return (shell_dep_soft_limit_transfer_t){.value = amount,
                                            .resource = (uint8_t)resource,
+                                           .caps_soft = effect.caps_soft,
+                                           .writes_hard = effect.writes_hard,
                                            .may_write_on_failure = true};
 }
 
