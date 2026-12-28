@@ -1534,6 +1534,22 @@ bool shell_flow_parent_distinct_route_witness_indexed(
     const uint16_t *launch_points, const shell_flow_edge_cuts_t *cuts,
     uint8_t witness[2]) SHELL_NONNULL(1, 2, 3, 4, 5, 7);
 
+typedef enum {
+  SHELL_FLOW_PAIR_ABSENT,
+  SHELL_FLOW_PAIR_FOUND,
+  SHELL_FLOW_PAIR_BUDGET_EXHAUSTED,
+} shell_flow_pair_search_t;
+
+/* Same indexed query, charging one unit per selected seed examined and
+ * worklist point popped, against the shared remaining allowance across
+ * both directions. Exhaustion is not evidence that no pair exists.
+ * witness changes only on FOUND. No heap storage. */
+shell_flow_pair_search_t shell_flow_parent_distinct_route_search_indexed(
+    const shell_flow_graph_t *graph, const shell_flow_point_set_t *reached,
+    const shell_flow_owner_set_t *first, const shell_flow_owner_set_t *second,
+    const uint16_t *launch_points, const shell_flow_edge_cuts_t *cuts,
+    uint32_t *remaining, uint8_t witness[2]) SHELL_NONNULL(1, 2, 3, 4, 5, 7, 8);
+
 /* Same graph, initialized sets, non-overlap and bounds as point cuts above.
  * All roots remain initially reachable, regardless of outgoing cuts. */
 void shell_flow_forward_edge_cut_index(const shell_flow_graph_t *graph,

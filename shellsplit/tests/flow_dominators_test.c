@@ -7886,6 +7886,33 @@ static void parent_distinct_owner_routes(void) {
   shell_flow_forward_index(&graph, 0, &entry);
   shell_flow_reverse_t incoming;
   shell_flow_reverse_build(&graph, &incoming);
+  shell_flow_owner_set_t from = {0}, to = {0};
+  uint8_t bounded_witness[2] = {135, 136};
+  shell_flow_owner_insert(&from, 2);
+  shell_flow_owner_insert(&to, 4);
+  uint32_t allowance = 2;
+  CHECK(shell_flow_parent_distinct_route_search_indexed(
+            &graph, &entry, &from, &to, launch_points, NULL, &allowance,
+            bounded_witness) == SHELL_FLOW_PAIR_BUDGET_EXHAUSTED);
+  CHECK(!allowance && bounded_witness[0] == 135 && bounded_witness[1] == 136);
+  allowance = 3;
+  CHECK(shell_flow_parent_distinct_route_search_indexed(
+            &graph, &entry, &from, &to, launch_points, NULL, &allowance,
+            bounded_witness) == SHELL_FLOW_PAIR_FOUND);
+  CHECK(!allowance && bounded_witness[0] == 2 && bounded_witness[1] == 4);
+  /* A shared allowance covers either chronological order; cutting the
+   * only forward edge cannot turn exhaustion into an absence proof. */
+  shell_flow_edge_cuts_t bounded_cuts = {0};
+  shell_flow_point_insert(&bounded_cuts.edge[1], 1);
+  allowance = 2;
+  CHECK(shell_flow_parent_distinct_route_search_indexed(
+            &graph, &entry, &from, &to, launch_points, &bounded_cuts,
+            &allowance, bounded_witness) == SHELL_FLOW_PAIR_BUDGET_EXHAUSTED);
+  allowance = 16;
+  CHECK(shell_flow_parent_distinct_route_search_indexed(
+            &graph, &entry, &from, &to, launch_points, &bounded_cuts,
+            &allowance, bounded_witness) == SHELL_FLOW_PAIR_ABSENT);
+  CHECK(allowance && bounded_witness[0] == 2 && bounded_witness[1] == 4);
   /* Exhaust combinations of disjoint and overlapping cuts, including
    * an unreachable edge and a cut between entry and a new pair seed. */
   static const struct {
