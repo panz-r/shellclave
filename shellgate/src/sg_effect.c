@@ -5531,9 +5531,11 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
                 : r->join == SG_EFFECT_JOIN_FILE && valid_clause(&r->second));
   /* A relative union counts scoped occurrences, allowing aliases within
    * one admitted invocation. Standard file bindings retain the original
-   * file name but use this union at the selected launch. */
+   * file name but use this union at the selected launch. Lifecycle
+   * rules filter the same open stream, then retain each exact key. */
   if (r->first.kind == SG_EFFECT_PATHNAME_OPEN_BUDGET_IN_CWD_TREE &&
       lexical_tree_union_mode(scope_path_match(&r->first)) &&
+      !setup_lifecycle &&
       (!total_budget_action(r->action) ||
        (r->second.kind != SG_EFFECT_NONE &&
         r->second.kind != SG_EFFECT_COMMAND_FILE_OPERAND &&

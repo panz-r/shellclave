@@ -986,10 +986,10 @@ typedef enum {
    * working tree; a retained binding keeps the identity of the original
    * open. Omit file_path_match and path for the entire CWD tree, or supply
    * one canonical relative subtree such as "logs/archive". For total path
-   * attempts, IN_TREES or OUTSIDE_TREES accepts a netstring list of bounded
-   * canonical relative roots. Declared argument tails may deduplicate
-   * within each invocation; no shared identity across launches is implied.
-   * Unknown CWD cannot prove an event outside the scope. */
+   * attempts and cleanup/freshness, IN_TREES or OUTSIDE_TREES accepts a
+   * netstring list of bounded canonical relative roots. Declared argument tails
+   * may deduplicate within each invocation; no shared identity across launches
+   * is implied. Unknown CWD cannot prove an event outside the scope. */
   SG_EFFECT_PATHNAME_OPEN_BUDGET_IN_CWD_TREE,
   /* Unary REQUIRE or DENY_IF: count file-bearing slots among the tracked
    * auxiliary descriptors (or the selected slot). A duplicate descriptor

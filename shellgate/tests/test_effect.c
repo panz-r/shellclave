@@ -17083,6 +17083,29 @@ static void test_mode_scoped_open_cleanup(void) {
                     0, 0);
   check_with_limits(gate, "cd ./job && : 7>a 7>&-", &limits, SG_EFFECT_UNKNOWN,
                     SG_VERDICT_DENY, rule.id);
+  sg_effect_rule_t forest = rule;
+  forest.first.path = "4:keys,5:stage,";
+  forest.first.path_length = sizeof("4:keys,5:stage,") - 1u;
+  forest.first.file_path_match = SG_EFFECT_PATH_IN_TREES;
+  CHECK(sg_gate_set_effect_rules(gate, &forest, 1) == SG_OK);
+  check_with_limits(gate,
+                    "cd ./job && { : >keys/token >stage/token >log; "
+                    "clean_fixture keys/token; clean_fixture stage/token; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "cd ./job && { : >keys/token >stage/token; clean_fixture keys/token; }",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  forest.first.file_path_match = SG_EFFECT_PATH_OUTSIDE_TREES;
+  CHECK(sg_gate_set_effect_rules(gate, &forest, 1) == SG_OK);
+  check_with_limits(
+      gate,
+      "cd ./job && { : >keys/token >stage/token >log; clean_fixture log; }",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd ./job && { : >keys/token >stage/token >log; "
+                    "clean_fixture keys/token; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   rule.cleanup_exits = SG_EFFECT_CLEANUP_EXIT_SUCCESS;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate, "cd ./job && { : >a; false; }", &limits,
@@ -25552,6 +25575,25 @@ static void test_fresh_input_open(void) {
   check_with_limits(gate,
                     "produce_path /project/job/artifact && cd /project/job && "
                     "inspect_fixture </project/artifact",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t forest = rule;
+  forest.first.kind = SG_EFFECT_PATHNAME_OPEN_BUDGET_IN_CWD_TREE;
+  forest.first.path = "5:cache,5:stage,";
+  forest.first.path_length = sizeof("5:cache,5:stage,") - 1u;
+  forest.first.file_path_match = SG_EFFECT_PATH_IN_TREES;
+  forest.first.path_open_modes = 1u << SHELL_DEP_PATH_OPEN_READ;
+  CHECK(sg_gate_set_effect_rules(gate, &forest, 1) == SG_OK);
+  check_with_limits(gate,
+                    "cd /project/job && produce_path cache/a && "
+                    "inspect_fixture <cache/a 3<outside/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd /project/job && produce_path stage/a && "
+                    "inspect_fixture <stage/a 3<cache/a",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "cd /project/job && produce_path stage/a && { : >cache/a; "
+                    "inspect_fixture <stage/a; }",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_effect_rule_t both[] = {rule, rule};
   both[0].action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS;
