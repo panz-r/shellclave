@@ -48591,6 +48591,29 @@ static void test_named_profile_can_reset_prior_explicit_setting(void) {
                       size, SG_EFFECT_UNKNOWN, rule.id);
   check_source_fields(gate, "transport \"$SELECTOR\" --profile=strict", buffer,
                       size, SG_EFFECT_NO_MATCH, 0);
+  model.setting_first_explicit_wins = true;
+  model.setting_short_alias = (sg_effect_operand_bytes_t)OPERAND_TEXT("-P");
+  model.setting_override_reset_markers =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("16:--clear-explicit,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "transport --profile=strict -Pold", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport --profile=old -Pstrict", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "transport -Pold --clear-explicit --profile=strict",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport -Pold --config=reset --profile=strict",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport -Pold --profile=", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  check_source_fields(gate, "transport \"$SELECTOR\" --profile=strict", buffer,
+                      size, SG_EFFECT_NO_MATCH, 0);
+  model.setting_explicit_require_literal = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  fields.fields = "13:--profile=old,";
+  check_source_fields(gate, "transport \"$SELECTOR\" --profile=strict", buffer,
+                      size, SG_EFFECT_UNKNOWN, rule.id);
+  check_source_fields(gate, "transport --profile=strict \"$SELECTOR\"", buffer,
+                      size, SG_EFFECT_NO_MATCH, 0);
   model.setting_named_profile_values = (sg_effect_operand_bytes_t)OPERAND_TEXT(
       "9:!--config,5:reset,0:,8:--config,5:reset,3:old,");
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
@@ -50107,6 +50130,22 @@ static void test_helper_setting_environment_fallback(void) {
         SG_EFFECT_MATCH, SG_VERDICT_DENY, 60293);
   check(gate, "REGISTRY=internal launcher_fixture -- publish_fixture",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, 60293);
+  sg_effect_operand_model_t first = model;
+  first.setting_first_explicit_wins = true;
+  rule.first.operand_model = &first;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "REGISTRY=external launcher_fixture -- inspect_fixture "
+        "--registry=internal --registry=external",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "REGISTRY=internal launcher_fixture -- inspect_fixture "
+        "--registry=external --registry=internal",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "REGISTRY=internal launcher_fixture -- inspect_fixture "
+        "--registry=internal --registry",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_effect_operand_model_t config = model;
   config.setting_opaque_markers =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("13:--load-config,");

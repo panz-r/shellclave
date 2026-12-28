@@ -2230,6 +2230,11 @@ typedef struct {
    * selections and the declared resets still take effect. Independent
    * configuration selectors use setting_named_profile_require_literal. */
   bool setting_explicit_require_literal;
+  /* The first declared explicit request owns this layer until an authored
+   * explicit-layer reset. Later occurrences still obey the option grammar
+   * but do not replace the first choice or its unknown evidence. An
+   * ignored occurrence does not outrank a later configuration source. */
+  bool setting_first_explicit_wins;
   /* Require source-literal fields for selected setting grammar controls:
    * stop boundaries, resets, opaque option selectors and skipped value
    * options. The payload consumed by a skip is not itself a control.
