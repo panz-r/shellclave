@@ -15085,49 +15085,65 @@ static void sparse_distinct_product_oracle(void) {
     shell_flow_schedule_build(&graph, &reached, &schedule);
     cyclic += !schedule.acyclic;
     acyclic += schedule.acyclic;
-    for (uint8_t cap = 1; cap <= 3; ++cap) {
-      struct pair {
-        uint16_t at;
-        uint8_t mask;
-      };
-      struct pair queue[POINTS * MASKS] = {{start, 0}};
-      bool seen[POINTS][MASKS] = {{false}}, witnesses[OBS] = {false};
-      seen[start][0] = true;
-      unsigned queued = 1;
-      for (unsigned k = 0; k < queued; ++k) {
-        uint16_t at = queue[k].at;
-        unsigned mask = queue[k].mask;
-        bool crossing = false;
-        for (uint16_t j = offsets[at]; j < offsets[at + 1u]; ++j) {
-          if (labels[j])
-            mask |= 1u << (labels[j] - 1u);
-          unsigned count = 0;
-          for (unsigned bits = mask; bits; bits &= bits - 1u)
-            ++count;
-          if (count > cap) {
-            witnesses[j] = crossing = true;
-            break;
+    shell_flow_edge_cuts_t resets = {0};
+    for (uint16_t at = 0; at < n; ++at)
+      for (uint8_t e = 0; e < graph.points[at].successor_count; ++e)
+        if ((sample + 3u * at + e) % 4u == 0)
+          shell_flow_point_insert(&resets.edge[e], at);
+    shell_flow_schedule_t retained;
+    shell_flow_schedule_build_between_resets(&graph, &reached, &resets,
+                                             &retained);
+    for (unsigned reset = 0; reset < 2; ++reset)
+      for (uint8_t cap = 1; cap <= 3; ++cap) {
+        struct pair {
+          uint16_t at;
+          uint8_t mask;
+        };
+        struct pair queue[POINTS * MASKS] = {{start, 0}};
+        bool seen[POINTS][MASKS] = {{false}}, witnesses[OBS] = {false};
+        seen[start][0] = true;
+        unsigned queued = 1;
+        for (unsigned k = 0; k < queued; ++k) {
+          uint16_t at = queue[k].at;
+          unsigned mask = queue[k].mask;
+          bool crossing = false;
+          for (uint16_t j = offsets[at]; j < offsets[at + 1u]; ++j) {
+            if (labels[j])
+              mask |= 1u << (labels[j] - 1u);
+            unsigned count = 0;
+            for (unsigned bits = mask; bits; bits &= bits - 1u)
+              ++count;
+            if (count > cap) {
+              witnesses[j] = crossing = true;
+              if (!reset)
+                break;
+            }
+          }
+          if (crossing && !reset)
+            continue;
+          const shell_flow_point_t *point = &graph.points[at];
+          for (uint8_t j = 0; j < point->successor_count; ++j) {
+            uint16_t to = point->successor[j];
+            unsigned next =
+                reset && shell_flow_point_contains(&resets.edge[j], at) ? 0u
+                                                                        : mask;
+            if (!seen[to][next]) {
+              seen[to][next] = true;
+              queue[queued++] = (struct pair){to, (uint8_t)next};
+            }
           }
         }
-        if (crossing)
-          continue;
-        const shell_flow_point_t *point = &graph.points[at];
-        for (uint8_t j = 0; j < point->successor_count; ++j) {
-          uint16_t to = point->successor[j];
-          if (!seen[to][mask]) {
-            seen[to][mask] = true;
-            queue[queued++] = (struct pair){to, (uint8_t)mask};
-          }
-        }
+        bool any = false;
+        for (uint16_t j = 0; j < offsets[n]; ++j)
+          any |= witnesses[j];
+        uint16_t got =
+            reset ? shell_flow_sparse_distinct_limit_on_schedule(
+                        &graph, &retained, start, &resets, offsets, labels, cap)
+                  : shell_flow_sparse_distinct_limit(&graph, &schedule, start,
+                                                     offsets, labels, cap);
+        CHECK(got == SHELL_FLOW_NO_POINT ? !any
+                                         : got < offsets[n] && witnesses[got]);
       }
-      bool any = false;
-      for (uint16_t j = 0; j < offsets[n]; ++j)
-        any |= witnesses[j];
-      uint16_t got = shell_flow_sparse_distinct_limit(&graph, &schedule, start,
-                                                      offsets, labels, cap);
-      CHECK(got == SHELL_FLOW_NO_POINT ? !any
-                                       : got < offsets[n] && witnesses[got]);
-    }
   }
   CHECK(acyclic >= 1000 && cyclic >= 100);
 }

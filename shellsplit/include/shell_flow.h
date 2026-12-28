@@ -2075,6 +2075,17 @@ uint16_t shell_flow_sparse_distinct_limit(const shell_flow_graph_t *graph,
                                           const uint8_t *labels, uint8_t limit)
     SHELL_NONNULL(1, 2, 4, 5);
 
+/* Bound distinct keys inside each interval of an original rooted graph.
+ * The schedule retains all originally reached points with the reset
+ * edges removed. Each reset successor stays reachable with empty
+ * evidence; history is never joined across a cut. As above, cap is 1..3
+ * and the witness indexes the original sparse stream. */
+uint16_t shell_flow_sparse_distinct_limit_on_schedule(
+    const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
+    uint16_t start, const shell_flow_edge_cuts_t *resets,
+    const uint16_t *offsets, const uint8_t *labels, uint8_t limit)
+    SHELL_NONNULL(1, 2, 5, 6);
+
 /* Sparse observation layout as sparse_label_attempt_limit. Return the
  * observation index whose label can reach a modeled exit without a matching
  * stop, or NO_POINT. stop is a point_count-byte array (zero is no stop).

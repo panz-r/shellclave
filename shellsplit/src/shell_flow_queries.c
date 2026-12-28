@@ -3212,8 +3212,9 @@ static inline SHELL_NONNULL(1) bool flow_one_visit(uint8_t *history,
 static inline SHELL_NONNULL(1, 4) void flow_budget_one_successors(
     const shell_flow_graph_t *graph, uint16_t id, uint8_t history,
     uint8_t *incoming, flow_scheduled_work_t *work,
-    const shell_flow_components_t *exit_index) {
-  shell_flow_adjacency_t next = shell_flow_outgoing(graph, id);
+    const shell_flow_components_t *exit_index,
+    const shell_flow_edge_cuts_t *resets) {
+  shell_flow_adjacency_t next = flow_retained_outgoing(graph, id, resets);
   for (uint16_t e = 0; e < next.count; ++e) {
     uint16_t to = next.points[e];
     if (exit_index && exit_index->component[to] == work->component)
@@ -3240,14 +3241,16 @@ flow_observation_range(const uint16_t *offsets, uint16_t point) {
 static inline SHELL_NONNULL(1, 3, 5) uint16_t
     flow_label_one_step(const shell_flow_graph_t *graph, uint16_t id,
                         const uint8_t *labels, const uint16_t *offsets,
-                        uint8_t *incoming, flow_scheduled_work_t *work) {
+                        uint8_t *incoming, flow_scheduled_work_t *work,
+                        const shell_flow_edge_cuts_t *resets) {
   uint8_t history = incoming[id];
   flow_observation_range_t span = flow_observation_range(offsets, id);
   for (uint16_t k = span.first; k < span.end; ++k)
     if (!flow_one_visit(&history, labels[k]))
       return k;
   if (history)
-    flow_budget_one_successors(graph, id, history, incoming, work, NULL);
+    flow_budget_one_successors(graph, id, history, incoming, work, NULL,
+                               resets);
   return SHELL_FLOW_NO_POINT;
 }
 
@@ -3332,7 +3335,8 @@ static inline SHELL_NONNULL(1, 2) flow_budget_component_t
  * reaching any exit; the exact worklist is retained if adding them fails. */
 static inline SHELL_NONNULL(1, 2, 4, 5) bool flow_budget_one_sparse(
     const shell_flow_graph_t *graph, flow_scheduled_work_t *work,
-    flow_budget_component_t component, uint8_t *in, uint16_t *witness) {
+    flow_budget_component_t component, uint8_t *in, uint16_t *witness,
+    const shell_flow_edge_cuts_t *resets) {
   uint8_t joined = in[work->work.pending[0]];
   for (uint16_t j = 1; j < work->work.count; ++j)
     flow_one_join(&joined, in[work->work.pending[j]]);
@@ -3349,29 +3353,56 @@ static inline SHELL_NONNULL(1, 2, 4, 5) bool flow_budget_one_sparse(
   if (work->component)
     for (uint16_t j = 0; j < component.count; ++j)
       flow_budget_one_successors(graph, component.members[j], joined, in, work,
-                                 work->components);
+                                 work->components, resets);
   /* No cross-component edge can enqueue this component again. */
   work->work.count = 0;
   *witness = SHELL_FLOW_NO_POINT;
   return true;
 }
 
+/* With reset edges, every scheduled point represents an originally
+ * reachable prefix. Starting with empty evidence is safe: extending
+ * back to the last reset can only add distinct keys. */
+static SHELL_NONNULL(1) void flow_distinct_work_start(
+    flow_scheduled_work_t *work, uint16_t n, uint16_t start,
+    const shell_flow_components_t *index, const shell_flow_edge_cuts_t *resets,
+    uint8_t *single, shell_flow_point_set_t *seen) {
+  if (!resets || !index) {
+    flow_scheduled_work_start(work, n, start, index);
+    if (single)
+      single[start] = FLOW_ONE_EMPTY;
+    if (seen)
+      shell_flow_point_insert(seen, start);
+    return;
+  }
+  flow_scheduled_work_reset(work, n, index, false);
+  for (uint16_t j = 0; j < index->offsets[index->count]; ++j) {
+    uint16_t at = index->points[j];
+    flow_scheduled_seed(work, at);
+    if (single)
+      single[at] = FLOW_ONE_EMPTY;
+    if (seen)
+      shell_flow_point_insert(seen, at);
+  }
+}
+
 static inline SHELL_NONNULL(1, 4) uint16_t
     flow_label_conflict_work(const shell_flow_graph_t *graph,
                              const shell_flow_components_t *index,
                              uint16_t start, const uint8_t *labels,
-                             const uint16_t *offsets) {
+                             const uint16_t *offsets,
+                             const shell_flow_edge_cuts_t *resets) {
   uint8_t in[SHELL_FLOW_MAX_POINTS];
   flow_scheduled_work_t work;
   memset(in, 0, graph->point_count * sizeof(*in));
-  in[start] = FLOW_ONE_EMPTY;
-  flow_scheduled_work_start(&work, graph->point_count, start, index);
+  flow_distinct_work_start(&work, graph->point_count, start, index, resets, in,
+                           NULL);
   uint16_t id;
   if (!index) {
     while (work.work.count) {
       id = flow_label_pop(&work.work);
       uint16_t witness =
-          flow_label_one_step(graph, id, labels, offsets, in, &work);
+          flow_label_one_step(graph, id, labels, offsets, in, &work, resets);
       if (witness != SHELL_FLOW_NO_POINT)
         return witness;
     }
@@ -3380,7 +3411,7 @@ static inline SHELL_NONNULL(1, 4) uint16_t
       flow_budget_component_t component =
           flow_budget_project_component(&work, labels, offsets, NULL, NULL);
       if (component.count &&
-          flow_budget_one_sparse(graph, &work, component, in, &id)) {
+          flow_budget_one_sparse(graph, &work, component, in, &id, resets)) {
         if (id != SHELL_FLOW_NO_POINT)
           return id;
         continue;
@@ -3388,7 +3419,7 @@ static inline SHELL_NONNULL(1, 4) uint16_t
       do {
         id = flow_label_pop(&work.work);
         uint16_t witness =
-            flow_label_one_step(graph, id, labels, offsets, in, &work);
+            flow_label_one_step(graph, id, labels, offsets, in, &work, resets);
         if (witness != SHELL_FLOW_NO_POINT)
           return witness;
       } while (work.work.count);
@@ -3399,21 +3430,21 @@ static inline SHELL_NONNULL(1, 4) uint16_t
 
 uint16_t shell_flow_label_conflict(const shell_flow_graph_t *graph,
                                    uint16_t start, const uint8_t *labels) {
-  return flow_label_conflict_work(graph, NULL, start, labels, NULL);
+  return flow_label_conflict_work(graph, NULL, start, labels, NULL, NULL);
 }
 
 uint16_t
 shell_flow_label_conflict_components(const shell_flow_graph_t *graph,
                                      const shell_flow_components_t *index,
                                      uint16_t start, const uint8_t *labels) {
-  return flow_label_conflict_work(graph, index, start, labels, NULL);
+  return flow_label_conflict_work(graph, index, start, labels, NULL, NULL);
 }
 
 static inline SHELL_NONNULL(1, 2, 3) uint16_t
     flow_label_conflict_ordered(const shell_flow_graph_t *graph,
                                 const shell_flow_order_t *order,
-                                const uint8_t *labels,
-                                const uint16_t *offsets) {
+                                const uint8_t *labels, const uint16_t *offsets,
+                                const shell_flow_edge_cuts_t *resets) {
   uint8_t in[SHELL_FLOW_MAX_POINTS];
   memset(in, 0, graph->point_count * sizeof(*in));
   /* The order already excludes unreachable points. Propagate only
@@ -3421,7 +3452,7 @@ static inline SHELL_NONNULL(1, 2, 3) uint16_t
   for (uint16_t j = 0; j < order->count; ++j) {
     uint16_t id = order->points[j];
     uint16_t witness =
-        flow_label_one_step(graph, id, labels, offsets, in, NULL);
+        flow_label_one_step(graph, id, labels, offsets, in, NULL, resets);
     if (witness != SHELL_FLOW_NO_POINT)
       return witness;
   }
@@ -3431,7 +3462,7 @@ static inline SHELL_NONNULL(1, 2, 3) uint16_t
 uint16_t shell_flow_label_conflict_ordered(const shell_flow_graph_t *graph,
                                            const shell_flow_order_t *order,
                                            const uint8_t *labels) {
-  return flow_label_conflict_ordered(graph, order, labels, NULL);
+  return flow_label_conflict_ordered(graph, order, labels, NULL, NULL);
 }
 
 static inline SHELL_NONNULL(1, 2) bool flow_budget_join(
@@ -3449,8 +3480,9 @@ static inline SHELL_NONNULL(1, 2) bool flow_budget_join(
 static inline SHELL_NONNULL(1, 4, 5, 6) void flow_budget_two_successors(
     const shell_flow_graph_t *graph, uint16_t id, shell_budget_two_t history,
     shell_budget_two_t *in, shell_flow_point_set_t *seen,
-    flow_scheduled_work_t *work, const shell_flow_components_t *exit_index) {
-  shell_flow_adjacency_t next = shell_flow_outgoing(graph, id);
+    flow_scheduled_work_t *work, const shell_flow_components_t *exit_index,
+    const shell_flow_edge_cuts_t *resets) {
+  shell_flow_adjacency_t next = flow_retained_outgoing(graph, id, resets);
   for (uint16_t e = 0; e < next.count; ++e) {
     uint16_t to = next.points[e];
     if (exit_index && exit_index->component[to] == work->component)
@@ -3474,11 +3506,13 @@ static inline SHELL_NONNULL(1, 3, 5, 6, 7) uint16_t
     flow_label_two_step(const shell_flow_graph_t *graph, uint16_t id,
                         const uint8_t *labels, const uint16_t *offsets,
                         shell_budget_two_t *in, shell_flow_point_set_t *seen,
-                        flow_scheduled_work_t *work) {
+                        flow_scheduled_work_t *work,
+                        const shell_flow_edge_cuts_t *resets) {
   shell_budget_two_t history = in[id];
   uint16_t witness = flow_two_visit_range(&history, labels, offsets, id);
   if (witness == SHELL_FLOW_NO_POINT)
-    flow_budget_two_successors(graph, id, history, in, seen, work, NULL);
+    flow_budget_two_successors(graph, id, history, in, seen, work, NULL,
+                               resets);
   return witness;
 }
 
@@ -3495,7 +3529,7 @@ uint16_t shell_flow_label_third_distinct(const shell_flow_graph_t *graph,
   while (work.work.count) {
     uint16_t id = flow_label_pop(&work.work);
     uint16_t witness =
-        flow_label_two_step(graph, id, labels, NULL, in, &seen, &work);
+        flow_label_two_step(graph, id, labels, NULL, in, &seen, &work, NULL);
     if (witness != SHELL_FLOW_NO_POINT)
       return witness;
   }
@@ -3506,7 +3540,8 @@ static inline SHELL_NONNULL(1, 2, 3) uint16_t
     flow_label_third_distinct_ordered(const shell_flow_graph_t *graph,
                                       const shell_flow_order_t *order,
                                       const uint8_t *labels,
-                                      const uint16_t *offsets) {
+                                      const uint16_t *offsets,
+                                      const shell_flow_edge_cuts_t *resets) {
   shell_budget_two_t in[SHELL_FLOW_MAX_POINTS];
   memset(in, 0, graph->point_count * sizeof(*in));
   for (uint16_t j = 0; j < order->count; ++j) {
@@ -3519,7 +3554,7 @@ static inline SHELL_NONNULL(1, 2, 3) uint16_t
      * histories already containing a pair. */
     if (!history.singles.a)
       continue;
-    shell_flow_adjacency_t next = shell_flow_outgoing(graph, id);
+    shell_flow_adjacency_t next = flow_retained_outgoing(graph, id, resets);
     for (uint16_t e = 0; e < next.count; ++e)
       shell_budget_two_merge(&in[next.points[e]], history);
   }
@@ -3530,14 +3565,14 @@ uint16_t
 shell_flow_label_third_distinct_ordered(const shell_flow_graph_t *graph,
                                         const shell_flow_order_t *order,
                                         const uint8_t *labels) {
-  return flow_label_third_distinct_ordered(graph, order, labels, NULL);
+  return flow_label_third_distinct_ordered(graph, order, labels, NULL, NULL);
 }
 
 static inline SHELL_NONNULL(1, 2, 4, 5, 6) bool flow_budget_two_sparse(
     const shell_flow_graph_t *graph, flow_scheduled_work_t *work,
     flow_budget_component_t component, shell_budget_two_t *in,
     shell_flow_point_set_t *seen, uint16_t *witness,
-    const shell_budget_two_t *pair_exit) {
+    const shell_budget_two_t *pair_exit, const shell_flow_edge_cuts_t *resets) {
   shell_budget_two_t joined;
   if (component.second)
     joined = *pair_exit;
@@ -3555,7 +3590,7 @@ static inline SHELL_NONNULL(1, 2, 4, 5, 6) bool flow_budget_two_sparse(
   if (work->component)
     for (uint16_t j = 0; j < component.count; ++j)
       flow_budget_two_successors(graph, component.members[j], joined, in, seen,
-                                 work, work->components);
+                                 work, work->components, resets);
   work->work.count = 0;
   *witness = SHELL_FLOW_NO_POINT;
   return true;
@@ -3565,14 +3600,15 @@ static inline SHELL_NONNULL(1, 2, 4) uint16_t
     flow_label_third_distinct_components(const shell_flow_graph_t *graph,
                                          const shell_flow_components_t *index,
                                          uint16_t start, const uint8_t *labels,
-                                         const uint16_t *offsets) {
+                                         const uint16_t *offsets,
+                                         const shell_flow_edge_cuts_t *resets) {
   shell_budget_two_t in[SHELL_FLOW_MAX_POINTS];
   memset(in, 0, graph->point_count * sizeof(*in));
   shell_flow_point_set_t seen;
   memset(seen.bits, 0, (graph->point_count + 7u) / 8u);
-  shell_flow_point_insert(&seen, start);
   flow_scheduled_work_t work;
-  flow_scheduled_work_start(&work, graph->point_count, start, index);
+  flow_distinct_work_start(&work, graph->point_count, start, index, resets,
+                           NULL, &seen);
   while (flow_scheduled_ready(&work)) {
     shell_budget_two_t pair_exit;
     flow_budget_component_t component =
@@ -3580,15 +3616,15 @@ static inline SHELL_NONNULL(1, 2, 4) uint16_t
     uint16_t witness;
     if (component.count &&
         flow_budget_two_sparse(graph, &work, component, in, &seen, &witness,
-                               &pair_exit)) {
+                               &pair_exit, resets)) {
       if (witness != SHELL_FLOW_NO_POINT)
         return witness;
       continue;
     }
     do {
       uint16_t at = flow_label_pop(&work.work);
-      witness =
-          flow_label_two_step(graph, at, labels, offsets, in, &seen, &work);
+      witness = flow_label_two_step(graph, at, labels, offsets, in, &seen,
+                                    &work, resets);
       if (witness != SHELL_FLOW_NO_POINT)
         return witness;
     } while (work.work.count);
@@ -3599,7 +3635,7 @@ static inline SHELL_NONNULL(1, 2, 4) uint16_t
 uint16_t shell_flow_label_third_distinct_components(
     const shell_flow_graph_t *graph, const shell_flow_components_t *index,
     uint16_t start, const uint8_t *labels) {
-  return flow_label_third_distinct_components(graph, index, start, labels,
+  return flow_label_third_distinct_components(graph, index, start, labels, NULL,
                                               NULL);
 }
 
@@ -3611,7 +3647,8 @@ static SHELL_NONNULL(1, 3, 5) uint16_t
                           const uint8_t *labels, const uint16_t *offsets,
                           shell_budget_three_t *incoming,
                           flow_scheduled_work_t *work,
-                          shell_flow_point_set_t *seen) {
+                          shell_flow_point_set_t *seen,
+                          const shell_flow_edge_cuts_t *resets) {
   shell_budget_three_t history = incoming[at];
   flow_observation_range_t span = flow_observation_range(offsets, at);
   for (uint16_t j = span.first; j < span.end; ++j)
@@ -3619,7 +3656,7 @@ static SHELL_NONNULL(1, 3, 5) uint16_t
       return j;
   if (!history.singles[0] && !work)
     return SHELL_FLOW_NO_POINT;
-  shell_flow_adjacency_t next = shell_flow_outgoing(graph, at);
+  shell_flow_adjacency_t next = flow_retained_outgoing(graph, at, resets);
   for (uint16_t j = 0; j < next.count; ++j) {
     uint16_t to = next.points[j];
     bool changed = shell_budget_three_merge(&incoming[to], &history);
@@ -3635,27 +3672,28 @@ static SHELL_NONNULL(1, 2, 4) uint16_t
     flow_label_fourth_distinct(const shell_flow_graph_t *graph,
                                const shell_flow_schedule_t *schedule,
                                uint16_t start, const uint8_t *labels,
-                               const uint16_t *offsets) {
+                               const uint16_t *offsets,
+                               const shell_flow_edge_cuts_t *resets) {
   shell_budget_three_t incoming[SHELL_FLOW_MAX_POINTS];
   memset(incoming, 0, graph->point_count * sizeof(*incoming));
   if (schedule->acyclic) {
     const shell_flow_order_t *order = &schedule->order;
     for (uint16_t j = 0; j < order->count; ++j) {
-      uint16_t witness = flow_label_three_step(graph, order->points[j], labels,
-                                               offsets, incoming, NULL, NULL);
+      uint16_t witness =
+          flow_label_three_step(graph, order->points[j], labels, offsets,
+                                incoming, NULL, NULL, resets);
       if (witness != SHELL_FLOW_NO_POINT)
         return witness;
     }
   } else {
     shell_flow_point_set_t seen = {0};
-    shell_flow_point_insert(&seen, start);
     flow_scheduled_work_t work;
-    flow_scheduled_work_start(&work, graph->point_count, start,
-                              &schedule->components);
+    flow_distinct_work_start(&work, graph->point_count, start,
+                             &schedule->components, resets, NULL, &seen);
     uint16_t at;
     while ((at = flow_scheduled_next(&work)) != SHELL_FLOW_NO_POINT) {
       uint16_t witness = flow_label_three_step(graph, at, labels, offsets,
-                                               incoming, &work, &seen);
+                                               incoming, &work, &seen, resets);
       if (witness != SHELL_FLOW_NO_POINT)
         return witness;
     }
@@ -3667,7 +3705,7 @@ uint16_t shell_flow_label_fourth_distinct(const shell_flow_graph_t *graph,
                                           const shell_flow_schedule_t *schedule,
                                           uint16_t start,
                                           const uint8_t *labels) {
-  return flow_label_fourth_distinct(graph, schedule, start, labels, NULL);
+  return flow_label_fourth_distinct(graph, schedule, start, labels, NULL, NULL);
 }
 
 uint16_t shell_flow_sparse_distinct_limit(const shell_flow_graph_t *graph,
@@ -3676,19 +3714,29 @@ uint16_t shell_flow_sparse_distinct_limit(const shell_flow_graph_t *graph,
                                           const uint16_t *offsets,
                                           const uint8_t *labels,
                                           uint8_t limit) {
+  return shell_flow_sparse_distinct_limit_on_schedule(
+      graph, schedule, start, NULL, offsets, labels, limit);
+}
+
+uint16_t shell_flow_sparse_distinct_limit_on_schedule(
+    const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
+    uint16_t start, const shell_flow_edge_cuts_t *resets,
+    const uint16_t *offsets, const uint8_t *labels, uint8_t limit) {
   if (limit == 1)
     return schedule->acyclic
                ? flow_label_conflict_ordered(graph, &schedule->order, labels,
-                                             offsets)
+                                             offsets, resets)
                : flow_label_conflict_work(graph, &schedule->components, start,
-                                          labels, offsets);
+                                          labels, offsets, resets);
   if (limit == 3)
-    return flow_label_fourth_distinct(graph, schedule, start, labels, offsets);
+    return flow_label_fourth_distinct(graph, schedule, start, labels, offsets,
+                                      resets);
   return schedule->acyclic
              ? flow_label_third_distinct_ordered(graph, &schedule->order,
-                                                 labels, offsets)
+                                                 labels, offsets, resets)
              : flow_label_third_distinct_components(
-                   graph, &schedule->components, start, labels, offsets);
+                   graph, &schedule->components, start, labels, offsets,
+                   resets);
 }
 
 /* Small label universes keep the single-plane fast path. For wide
