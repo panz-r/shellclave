@@ -1871,6 +1871,15 @@ uint16_t shell_flow_sparse_label_attempt_limit(
     const uint16_t *offsets, const uint8_t *labels, uint8_t limit)
     SHELL_NONNULL(1, 2, 3, 4);
 
+/* Combine a sparse observation layout with a per-observation weight.
+ * A point may carry independent counts for several keys. Equal keys at
+ * the same point sum; different keys do not share capacity. Zero label
+ * or weight contributes nothing. Return the original observation index. */
+uint16_t shell_flow_sparse_weighted_label_attempt_limit(
+    const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
+    const uint16_t *offsets, const uint8_t *labels, const uint8_t *weights,
+    uint8_t limit) SHELL_NONNULL(1, 2, 3, 4, 5);
+
 /* The same sparse bound with unresolved key observations. Zero still
  * contributes nothing. SHELL_FLOW_ANY_ATTEMPT_KEY contributes once to
  * each key's possible count, including an otherwise unobserved key.

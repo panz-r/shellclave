@@ -4376,6 +4376,14 @@ uint16_t shell_flow_sparse_label_attempt_limit(
                                 false, NULL);
 }
 
+uint16_t shell_flow_sparse_weighted_label_attempt_limit(
+    const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
+    const uint16_t *offsets, const uint8_t *labels, const uint8_t *weights,
+    uint8_t limit) {
+  return flow_occurrences_wider(graph, schedule, labels, limit, weights,
+                                offsets, false, NULL);
+}
+
 uint16_t shell_flow_sparse_key_attempt_limit(
     const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
     const uint16_t *offsets, const uint8_t *keys, uint8_t limit) {

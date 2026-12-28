@@ -14737,6 +14737,9 @@ static void bounded_occurrence_product_oracle(void) {
     shell_flow_sparse_total_attempt_frontier(&graph, &retained, &resets,
                                              offsets, &completion_live,
                                              completing_frontier);
+    uint8_t sparse_weights[3u * ATTEMPT_ORACLE_POINTS];
+    for (uint16_t j = 0; j < offsets[n]; ++j)
+      sparse_weights[j] = (uint8_t)((sample + 7u * j) % 16u);
     for (uint8_t limit = 1; limit <= SHELL_FLOW_MAX_ATTEMPT_LIMIT; ++limit) {
       bool witness[ATTEMPT_ORACLE_POINTS] = {false};
       bounded_attempt_oracle(&graph, root, labels, limit, witness, NULL, NULL,
@@ -14761,6 +14764,17 @@ static void bounded_occurrence_product_oracle(void) {
                              offsets, false, NULL);
       got = shell_flow_sparse_label_attempt_limit(&graph, &schedule, offsets,
                                                   sparse, limit);
+      expected = false;
+      for (uint16_t j = 0; j < offsets[n]; ++j)
+        expected |= sparse_witness[j];
+      CHECK(got == SHELL_FLOW_NO_POINT
+                ? !expected
+                : got < offsets[n] && sparse_witness[got]);
+      memset(sparse_witness, 0, sizeof sparse_witness);
+      bounded_attempt_oracle(&graph, root, sparse, limit, sparse_witness,
+                             sparse_weights, offsets, false, NULL);
+      got = shell_flow_sparse_weighted_label_attempt_limit(
+          &graph, &schedule, offsets, sparse, sparse_weights, limit);
       expected = false;
       for (uint16_t j = 0; j < offsets[n]; ++j)
         expected |= sparse_witness[j];
