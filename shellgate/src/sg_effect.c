@@ -18035,7 +18035,9 @@ static SHELL_NONNULL(3) fact_truth_t
                                  launch_environment_root_t root,
                                  const sg_effect_clause_t *clause,
                                  bool symbolic_absolute_root) {
-  bool exact = clause->kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IS_ENV_PATH;
+  bool exact =
+      clause->kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IS_ENV_PATH ||
+      clause->kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IS_ENV_PATH;
   if (root.valid == FACT_NO)
     return FACT_NO;
   if (symbolic_absolute_root) {
@@ -18752,7 +18754,8 @@ static SHELL_NONNULL(2) fact_truth_t
                                        const void *context) {
   const workspace_winner_t *test = context;
   const sg_effect_clause_t *clause = test->clause;
-  if (clause->kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_PATH_LIST)
+  if (clause->kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_PATH_LIST ||
+      clause->kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_ENV_PATH_LIST)
     return executable_in_environment_roots(test->path, bytes, test->cwd, clause,
                                            true);
   return executable_environment_entry(
@@ -19664,6 +19667,55 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 7, 8) fact_truth_t
                                origin == FACT_UNKNOWN);
 }
 
+/* The helper has already passed independent argv and source-provenance
+ * checks. Compare only its relative request and the effective root value
+ * in their selected common basis. Never rebase unrelated wrapper opens. */
+static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8, 9) bool try_symbolic_helper_workspace(
+    const env_flow_context_t *ctx, env_prefix_index_t *index,
+    const sg_effect_clause_t *clause, uint8_t owner, const shell_dep_cmd_t *cmd,
+    const path_tail_t *tail, uint32_t *visits, sg_error_t *error,
+    fact_truth_t *result) {
+  if (!helper_workspace_executable_kind(clause->kind) ||
+      !clause->relative_environment_root || cmd->cwd_alternate ||
+      (cmd->cwd_known && cmd->cwd_absolute) || tail->remaining != 1u ||
+      (tail->directory.data && tail->directory.data[0] == '/'))
+    return false;
+  const char *path = (const char *)tail->field.payload;
+  size_t width = tail->field.payload_length;
+  if (!width || path[0] == '/' || !memchr(path, '/', width) ||
+      (!tail->directory.data &&
+       !clause->operand_model->helper_file_relative_to_invocation))
+    return false;
+  char combined[2u * SG_EFFECT_MAX_PATH + 2u];
+  if (tail->directory.data &&
+      !clause->helper_environment_root_at_declared_directory) {
+    width = helper_directory_request(path, width, tail->directory, combined);
+    if (!width)
+      return false;
+    path = combined;
+  }
+  char normalized[SG_EFFECT_MAX_PATH + 1u];
+  sg_effect_operand_bytes_t relative;
+  fact_truth_t grade =
+      relative_file_tail(ctx->graph, path, width, normalized, &relative);
+  if (grade == FACT_NO) {
+    *result = FACT_NO;
+    return true;
+  }
+  if (grade != FACT_YES)
+    return false;
+  if (++*visits > SG_EFFECT_MAX_VISITS) {
+    *error = SG_ERR_TRUNC;
+    *result = FACT_UNKNOWN;
+    return true;
+  }
+  workspace_winner_t test = {.clause = clause,
+                             .path = {normalized, relative.length + 1u, false}};
+  *result = workspace_values_test(ctx, index, clause, owner, visits, error,
+                                  test_symbolic_executable_workspace, &test);
+  return true;
+}
+
 /* NULL opens selects a scope-only peer without descriptor requirements.
  * A suffix needs its own framing scratch only when this policy selects it.
  * Do not grow the stack frame of the usual unary environment checks. */
@@ -19749,6 +19801,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 7) fact_truth_t
   if (origin == FACT_NO)
     return FACT_NO;
   fact_truth_t path;
+  if (!bindings && !clause->path_tail_workspace_directories &&
+      try_symbolic_helper_workspace(ctx, index, clause, owner, &node->cmd,
+                                    &tail, visits, error, &path))
+    return combine_path_tail_truth(origin, path);
   if (clause->workspace_root_precedence)
     path = workspace_tail_precedence(ctx, index, &node->cmd, clause, &tail,
                                      owner, visits, error, bindings);
@@ -25059,6 +25115,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
       /* Only argv[0] is the request. The rest of the admitted suffix
        * constrains the helper grammar but supplies no competing path. */
       path_tail_init(tail, &head, head.record_length);
+      tail->remaining = 1u;
       tail->directory = directory;
       fact_truth_t origin =
           selector->helper_executable_require_source_literal

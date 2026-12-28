@@ -54039,8 +54039,10 @@ static void test_helper_executable_under_effective_toolchain(void) {
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *owner = command_policy("wrap_cli -- * *");
   add_command_pattern(owner, "wrap_cli --tag * -- * *");
+  add_command_pattern(owner, "wrap_cli * -- * *");
   st_policy_t *commands = command_policy("wrap_cli -- * *");
   add_command_pattern(commands, "wrap_cli --tag * -- * *");
+  add_command_pattern(commands, "wrap_cli * -- * *");
   add_command_pattern(commands, "export *");
   add_command_pattern(commands, "cd *");
   add_command_pattern(commands, "exit 1");
@@ -54174,6 +54176,45 @@ static void test_helper_executable_under_effective_toolchain(void) {
                     "TOOLS=native DEFAULT_TOOLS=/away "
                     "wrap_cli -- native/cc task",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "cd work && TOOLS=native wrap_cli -- native/cc task",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "cd work && TOOLS=wrong wrap_cli -- native/cc task",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "cd work && TOOLS=/native wrap_cli -- native/cc task",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_effect_rule_t basis = rule;
+  basis.id += 210u;
+  model.helper_file_relative_to_invocation = false;
+  basis.first.helper_directory_argument = 1u;
+  basis.first.helper_directory_relative_to_wrapper = true;
+  basis.first.helper_directory_require_source_literal = true;
+  basis.first.executable_root_suffix =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("cc");
+  CHECK(sg_gate_set_effect_rules(gate, &basis, 1) == SG_OK);
+  check_with_limits(
+      gate, "cd work && TOOLS=tool/native wrap_cli tool -- native/cc task",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd work && TOOLS=native wrap_cli tool -- native/cc task",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, basis.id);
+  basis.first.helper_environment_root_at_declared_directory = true;
+  CHECK(sg_gate_set_effect_rules(gate, &basis, 1) == SG_OK);
+  check_with_limits(gate,
+                    "cd work && TOOLS=native wrap_cli tool -- native/cc task",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "cd work && TOOLS=tool/native wrap_cli tool -- native/cc task",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, basis.id);
+  basis.first.kind = SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IS_ENV_PATH;
+  basis.first.executable_root_suffix = (sg_effect_operand_bytes_t){0};
+  CHECK(sg_gate_set_effect_rules(gate, &basis, 1) == SG_OK);
+  check_with_limits(
+      gate, "cd work && TOOLS=native/cc wrap_cli tool -- native/cc task",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "cd work && TOOLS=tool/native/cc wrap_cli tool -- native/cc task",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, basis.id);
+  model.helper_file_relative_to_invocation = true;
   sg_effect_rule_t zero = rule;
   zero.id += 101;
   zero.first.path_list_empty_component_is_cwd = true;
