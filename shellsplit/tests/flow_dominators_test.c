@@ -15593,6 +15593,55 @@ static void selective_family_projection_skips_empty_and_dead_owners(void) {
                                                     1u, true, NULL) == 2u);
 }
 
+static void selective_family_observation_incidence_merges_original_order(void) {
+  enum { POINTS = 18, FAMILIES = 8, WILDCARD = 16 };
+  shell_flow_graph_t graph = {.point_count = POINTS};
+  const uint16_t reset_keys[POINTS][2] = {{0}};
+  const uint8_t families[FAMILIES] = {1, 2, 3, 4, 5, 6, 7, 8};
+  uint16_t offsets[POINTS + 1u] = {0};
+  uint8_t keys[WILDCARD + 1u];
+  uint8_t weights[WILDCARD + 1u];
+  for (uint16_t at = 0; at + 1u < POINTS; ++at) {
+    graph.points[at].successor_count = 1u;
+    graph.points[at].successor[0] = (uint16_t)(at + 1u);
+    offsets[at] = at;
+    keys[at] =
+        at < WILDCARD ? (uint8_t)(1u + at / 2u) : SHELL_FLOW_ANY_ATTEMPT_KEY;
+    weights[at] = 1u;
+  }
+  offsets[WILDCARD + 1u] = offsets[POINTS] = WILDCARD + 1u;
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(&graph, 0, &reached);
+  unsigned tested;
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  size_t owners = shellsplit_test_metadata_work(
+      SHELLSPLIT_TEST_WORK_FLOW_FAMILY_PROJECT_OWNER);
+#endif
+  CHECK(shell_flow_sparse_family_interval_limit_batch(
+            &graph, &reached, NULL, reset_keys, offsets, keys, weights,
+            families, FAMILIES, 3u, true, NULL,
+            &tested) == SHELL_FLOW_NO_POINT);
+  CHECK(tested == FAMILIES);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  CHECK(shellsplit_test_metadata_work(
+            SHELLSPLIT_TEST_WORK_FLOW_FAMILY_PROJECT_OWNER) -
+            owners ==
+        3u * FAMILIES);
+#endif
+  weights[WILDCARD - 1u] = 2u;
+  CHECK(shell_flow_sparse_family_interval_limit_batch(
+            &graph, &reached, NULL, reset_keys, offsets, keys, weights,
+            families, FAMILIES, 3u, true, NULL, &tested) == WILDCARD);
+  CHECK(tested == FAMILIES);
+  CHECK(shell_flow_sparse_weighted_family_interval_limit(
+            &graph, &reached, NULL, reset_keys, offsets, keys, weights, 8u, 3u,
+            true, NULL) == WILDCARD);
+  CHECK(shell_flow_sparse_family_interval_limit_batch(
+            &graph, &reached, NULL, reset_keys, offsets, keys, weights,
+            families, FAMILIES, 3u, false, NULL,
+            &tested) == SHELL_FLOW_NO_POINT);
+}
+
 static void selective_family_schedule_excludes_other_exit_components(void) {
   enum { POINTS = 599, LIVE = 3, OTHER = 4 };
   shell_flow_graph_t graph = {
@@ -16741,6 +16790,7 @@ int main(void) {
   single_family_owner_uses_cut_revisit_or_local_rank();
   metered_single_owner_visits_only_its_short_return();
   selective_family_projection_skips_empty_and_dead_owners();
+  selective_family_observation_incidence_merges_original_order();
   selective_family_schedule_excludes_other_exit_components();
   selective_partition_skips_bounded_uncut_families();
   reverse_closure_widens_without_rescanning_its_members();

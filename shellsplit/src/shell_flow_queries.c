@@ -5378,6 +5378,58 @@ static inline bool flow_family_spend(uint32_t *remaining, uint32_t cost) {
   return true;
 }
 
+/* Index only live owner/key incidences. Unresolved observations get one
+ * shared list rather than one replicated entry per family. The caller
+ * selects this path only when the observation arena fits this bound. */
+typedef struct {
+  uint16_t head[UINT8_MAX + 1u];
+  struct {
+    uint16_t owner, next;
+  } entries[SHELL_FLOW_MAX_POINTS];
+} flow_family_observation_index_t;
+
+static SHELL_NONNULL(1, 2, 3, 4) bool flow_family_index_observations(
+    const flow_family_projection_t *projection, const uint16_t *offsets,
+    const uint8_t *keys, flow_family_observation_index_t *index,
+    bool include_unresolved, uint32_t *remaining) {
+  memset(index->head, 0, sizeof index->head);
+  uint16_t used = 0u;
+  /* Prepending in reverse owner order gives two sorted streams which can
+   * be merged without changing the observation's original ordinal. */
+  for (uint16_t pos = projection->count; pos; --pos) {
+    uint16_t owner = projection->owners[pos - 1u];
+    for (uint16_t i = offsets[owner]; i < offsets[owner + 1u]; ++i) {
+      if (!flow_family_spend(remaining, 1u))
+        return false;
+      uint8_t key = keys[i];
+      if (!key || (key == SHELL_FLOW_ANY_ATTEMPT_KEY && !include_unresolved))
+        continue;
+      uint16_t previous = index->head[key];
+      if (previous && index->entries[previous - 1u].owner == owner)
+        continue;
+      index->entries[used].owner = owner;
+      index->entries[used].next = previous;
+      index->head[key] = ++used;
+    }
+  }
+  return true;
+}
+
+static SHELL_NONNULL(1, 2, 3) uint16_t flow_family_next_observation_owner(
+    const flow_family_observation_index_t *index, uint16_t *named,
+    uint16_t *wildcard) {
+  uint16_t a = *named ? index->entries[*named - 1u].owner : SHELL_FLOW_NO_POINT;
+  uint16_t b =
+      *wildcard ? index->entries[*wildcard - 1u].owner : SHELL_FLOW_NO_POINT;
+  if (a == SHELL_FLOW_NO_POINT && b == SHELL_FLOW_NO_POINT)
+    return SHELL_FLOW_NO_POINT;
+  if (a <= b)
+    *named = index->entries[*named - 1u].next;
+  if (b <= a)
+    *wildcard = index->entries[*wildcard - 1u].next;
+  return a < b ? a : b;
+}
+
 static SHELL_NONNULL(1, 2, 3, 4, 5, 10) uint32_t
     sparse_key_family_interval_limit(
         const shell_flow_graph_t *graph,
@@ -5385,7 +5437,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 10) uint32_t
         const uint16_t (*reset_keys)[2], const uint16_t *offsets,
         const uint8_t *keys, const uint8_t *weights, uint8_t key, uint8_t limit,
         bool include_unresolved, flow_family_schedules_t *memo,
-        const flow_family_reset_index_t *index, uint32_t *remaining) {
+        const flow_family_reset_index_t *index,
+        const flow_family_observation_index_t *observations,
+        uint32_t *remaining) {
   if (!key || key == SHELL_FLOW_ANY_ATTEMPT_KEY)
     return SHELL_FLOW_NO_POINT;
   shell_flow_edge_cuts_t cut = projection->cuts;
@@ -5400,8 +5454,17 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 10) uint32_t
     }
   uint16_t projected[SHELL_FLOW_MAX_POINTS + 1u];
   uint16_t count = 0, cursor = 0, only = SHELL_FLOW_NO_POINT;
-  for (uint16_t i = 0; i < projection->count; ++i) {
-    const uint16_t at = projection->owners[i];
+  uint16_t named = observations ? observations->head[key] : 0u;
+  uint16_t wildcard = observations && include_unresolved
+                          ? observations->head[SHELL_FLOW_ANY_ATTEMPT_KEY]
+                          : 0u;
+  for (uint16_t i = 0;; ++i) {
+    uint16_t at = observations ? flow_family_next_observation_owner(
+                                     observations, &named, &wildcard)
+                  : i < projection->count ? projection->owners[i]
+                                          : SHELL_FLOW_NO_POINT;
+    if (at == SHELL_FLOW_NO_POINT)
+      break;
     if (!flow_family_spend(remaining, 1u))
       return FLOW_FAMILY_BUDGET_EXHAUSTED;
     ORIGIN_WORK(SHELLSPLIT_TEST_WORK_FLOW_FAMILY_PROJECT_OWNER);
@@ -5562,7 +5625,7 @@ uint16_t shell_flow_sparse_key_family_interval_limit(
                                  reset_keys, offsets, &projection, NULL);
   return sparse_key_family_interval_limit(
       graph, &projection, reset_keys, offsets, keys, NULL, key, limit,
-      include_unresolved, &memo, NULL, NULL);
+      include_unresolved, &memo, NULL, NULL, NULL);
 }
 
 uint16_t shell_flow_sparse_weighted_family_interval_limit(
@@ -5580,7 +5643,7 @@ uint16_t shell_flow_sparse_weighted_family_interval_limit(
                                  reset_keys, offsets, &projection, NULL);
   return sparse_key_family_interval_limit(
       graph, &projection, reset_keys, offsets, keys, weights, key, limit,
-      include_unresolved, &memo, NULL, NULL);
+      include_unresolved, &memo, NULL, NULL, NULL);
 }
 
 static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 13) uint32_t
@@ -5608,13 +5671,23 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 13) uint32_t
   }
   flow_family_projection_prepare(graph, reached, completion_live, resets,
                                  reset_keys, offsets, &projection, index);
+  flow_family_observation_index_t observation_backing;
+  flow_family_observation_index_t *observations =
+      family_count >= 4u && projection.count >= 8u &&
+              offsets[graph->point_count] <= SHELL_FLOW_MAX_POINTS
+          ? &observation_backing
+          : NULL;
+  if (observations &&
+      !flow_family_index_observations(&projection, offsets, keys, observations,
+                                      include_unresolved, remaining))
+    return FLOW_FAMILY_BUDGET_EXHAUSTED;
   while (*tested < family_count) {
     if (!flow_family_spend(remaining, 1u))
       return FLOW_FAMILY_BUDGET_EXHAUSTED;
     uint8_t key = families[*tested];
     uint32_t witness = sparse_key_family_interval_limit(
         graph, &projection, reset_keys, offsets, keys, weights, key, limit,
-        include_unresolved, &memo, index, remaining);
+        include_unresolved, &memo, index, observations, remaining);
     if (witness == FLOW_FAMILY_BUDGET_EXHAUSTED)
       return witness;
     ++*tested;
