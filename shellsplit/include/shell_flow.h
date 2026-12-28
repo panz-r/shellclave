@@ -1958,6 +1958,18 @@ void shell_flow_partition_selective_keys(const shell_flow_graph_t *graph,
                                          shell_flow_key_partition_t *result)
     SHELL_NONNULL(1, 2, 3, 4, 5, 6);
 
+/* As above, restricted to the reached points of components, with a
+ * nonzero bound at most SHELL_FLOW_MAX_ATTEMPT_LIMIT. Use the existing
+ * component schedule with at most the shared reset edges removed, never
+ * a per-key schedule. Skip selective families whose total weight, even
+ * with unknown keys, cannot cross; positive cyclic weight may repeat.
+ * NULL weights mean one per observation. Scratch is fixed per key. */
+void shell_flow_partition_selective_keys_for_limit(
+    const shell_flow_graph_t *graph, const shell_flow_components_t *components,
+    const uint16_t (*key_cuts)[2], const uint16_t *offsets, const uint8_t *keys,
+    const uint8_t *weights, uint8_t limit, uint8_t *packed,
+    shell_flow_key_partition_t *result) SHELL_NONNULL(1, 2, 3, 4, 5, 8, 9);
+
 /* Test one key family under shared resets and an additional reset on
  * each edge whose low or high byte equals key. Zero means no keyed reset;
  * 255 is reserved for unknown observations, never a reset label. Branches

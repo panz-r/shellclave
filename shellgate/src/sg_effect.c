@@ -25633,8 +25633,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 9, 10) sg_error_t
   uint16_t points = parent->graph.point_count;
   uint8_t packed[2u * SHELL_DEP_MAX_NODES];
   shell_flow_key_partition_t partition;
-  shell_flow_partition_selective_keys(&parent->graph, key_cuts, offsets, labels,
-                                      packed, &partition);
+  shell_flow_partition_selective_keys_for_limit(
+      &parent->graph, &base->components, key_cuts, offsets, labels, NULL, limit,
+      packed, &partition);
   if (partition.any_packed) {
     const shell_flow_schedule_t *schedule = base;
     shell_flow_schedule_t filtered;
@@ -28134,8 +28135,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 8, 9) sg_error_t
   } else {
     uint8_t packed[2u * SHELL_FLOW_MAX_POINTS];
     shell_flow_key_partition_t partition;
-    shell_flow_partition_selective_keys(flow, key_cuts, offsets, labels, packed,
-                                        &partition);
+    shell_flow_partition_selective_keys_for_limit(
+        flow, &schedule->components, key_cuts, offsets, labels, weights, limit,
+        packed, &partition);
     if (partition.any_packed)
       observation = shell_flow_sparse_weighted_key_attempt_limit_on_schedule(
           flow, schedule, cuts, offsets, packed, weights, limit);

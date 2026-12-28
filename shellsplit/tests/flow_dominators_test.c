@@ -14660,7 +14660,7 @@ static void bounded_occurrence_product_oracle(void) {
 
   uint32_t random_state = UINT32_C(0xb35202e1);
   uint32_t weight_state = UINT32_C(0xb6785a91);
-  unsigned acyclic = 0, cyclic = 0;
+  unsigned acyclic = 0, cyclic = 0, pruned = 0;
   for (unsigned sample = 0; sample < 2400; ++sample) {
     shell_flow_graph_t graph = {.point_count = 1u + next_random(&random_state) %
                                                         ATTEMPT_ORACLE_POINTS};
@@ -14941,10 +14941,16 @@ static void bounded_occurrence_product_oracle(void) {
         } else {
           uint8_t fixed[3u * ATTEMPT_ORACLE_POINTS];
           shell_flow_key_partition_t partition;
+          shell_flow_partition_selective_keys_for_limit(
+              &graph, &retained.components, (const uint16_t (*)[2])keyed_reset,
+              offsets, uncertain, NULL, limit, fixed, &partition);
+          CHECK(partition.selective_count <= 3u);
+          uint8_t all_fixed[3u * ATTEMPT_ORACLE_POINTS];
+          shell_flow_key_partition_t all;
           shell_flow_partition_selective_keys(
               &graph, (const uint16_t (*)[2])keyed_reset, offsets, uncertain,
-              fixed, &partition);
-          CHECK(partition.selective_count <= 3u);
+              all_fixed, &all);
+          pruned += partition.selective_count < all.selective_count;
           packed =
               partition.any_packed
                   ? shell_flow_sparse_key_attempt_limit_with_reset_schedule(
@@ -14961,6 +14967,37 @@ static void bounded_occurrence_product_oracle(void) {
         CHECK((packed != SHELL_FLOW_NO_POINT) == any_family);
         if (any_family)
           CHECK(packed < offsets[n] && uncertain[packed]);
+      }
+      if (!retained.acyclic) {
+        uint8_t fixed[3u * ATTEMPT_ORACLE_POINTS];
+        shell_flow_key_partition_t partition;
+        shell_flow_partition_selective_keys_for_limit(
+            &graph, &retained.components, (const uint16_t (*)[2])keyed_reset,
+            offsets, uncertain, sparse_weights, limit, fixed, &partition);
+        uint16_t packed =
+            partition.any_packed
+                ? shell_flow_sparse_weighted_key_attempt_limit_on_schedule(
+                      &graph, &retained, &resets, offsets, fixed,
+                      sparse_weights, limit)
+                : SHELL_FLOW_NO_POINT;
+        for (unsigned k = 0;
+             packed == SHELL_FLOW_NO_POINT && k < partition.selective_count;
+             ++k)
+          packed = shell_flow_sparse_weighted_family_interval_limit(
+              &graph, &reached, &resets, (const uint16_t (*)[2])keyed_reset,
+              offsets, uncertain, sparse_weights, partition.selective[k], limit,
+              partition.wildcard, NULL);
+        bool any_weighted = false;
+        for (uint8_t k = 1u; k <= 4u; ++k)
+          any_weighted |=
+              shell_flow_sparse_weighted_family_interval_limit(
+                  &graph, &reached, &resets, (const uint16_t (*)[2])keyed_reset,
+                  offsets, uncertain, sparse_weights, k, limit, true,
+                  NULL) != SHELL_FLOW_NO_POINT;
+        CHECK((packed != SHELL_FLOW_NO_POINT) == any_weighted);
+        if (any_weighted)
+          CHECK(packed < offsets[n] && uncertain[packed] &&
+                sparse_weights[packed]);
       }
       memset(sparse_witness, 0, sizeof sparse_witness);
       bounded_attempt_oracle(&graph, root, aggregate, limit, sparse_witness,
@@ -15008,7 +15045,7 @@ static void bounded_occurrence_product_oracle(void) {
                 : got < offsets[n] && completing[got] && sparse_witness[got]);
     }
   }
-  CHECK(acyclic >= 1200 && cyclic >= 100);
+  CHECK(acyclic >= 1200 && cyclic >= 100 && pruned > 0u);
 }
 
 static void sparse_occurrence_second_bank(void) {

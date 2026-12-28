@@ -4497,14 +4497,15 @@ uint16_t shell_flow_sparse_weighted_selective_limit_ordered(
                                   offsets, false, resets, key_cuts);
 }
 
-void shell_flow_partition_selective_keys(const shell_flow_graph_t *graph,
-                                         const uint16_t (*key_cuts)[2],
-                                         const uint16_t *offsets,
-                                         const uint8_t *keys, uint8_t *packed,
-                                         shell_flow_key_partition_t *result) {
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6) void partition_selective_keys(
+    const shell_flow_graph_t *graph, const uint16_t (*key_cuts)[2],
+    const uint16_t *offsets, const uint8_t *keys, uint8_t *packed,
+    shell_flow_key_partition_t *result,
+    const shell_flow_components_t *components, const uint8_t *weights,
+    uint8_t limit) {
   enum { CUT_FAMILY = 1u, SEEN_FAMILY = 2u };
-  uint8_t flags[UINT8_MAX + 1u] = {0};
-  uint16_t points = graph->point_count, used = offsets[points];
+  uint8_t flags[UINT8_MAX + 1u] = {0}, upper[UINT8_MAX + 1u] = {0};
+  uint16_t points = graph->point_count;
   result->selective_count = 0;
   result->any_packed = result->wildcard = false;
   for (uint16_t at = 0; at < points; ++at)
@@ -4513,17 +4514,52 @@ void shell_flow_partition_selective_keys(const shell_flow_graph_t *graph,
       flags[(uint8_t)cut] |= CUT_FAMILY;
       flags[cut >> 8] |= CUT_FAMILY;
     }
-  for (uint16_t i = 0; i < used; ++i) {
-    uint8_t key = keys[i];
-    flags[key] |= SEEN_FAMILY;
-    packed[i] = flags[key] & CUT_FAMILY ? 0u : key;
-    result->any_packed |= packed[i] != 0u;
+  for (uint16_t at = 0; at < points; ++at) {
+    uint16_t component = components ? components->component[at] : 0u;
+    bool repeats = components && component != SHELL_FLOW_NO_POINT &&
+                   shell_flow_component_is_cyclic(components, component);
+    for (uint16_t i = offsets[at]; i < offsets[at + 1u]; ++i) {
+      uint8_t key = keys[i];
+      unsigned weight = weights ? weights[i] : 1u;
+      if (!key || !weight || component == SHELL_FLOW_NO_POINT) {
+        packed[i] = 0u;
+        continue;
+      }
+      flags[key] |= SEEN_FAMILY;
+      packed[i] = flags[key] & CUT_FAMILY ? 0u : key;
+      result->any_packed |= packed[i] != 0u;
+      if (components) {
+        unsigned sum = upper[key] + weight;
+        upper[key] =
+            repeats || sum > limit ? (uint8_t)(limit + 1u) : (uint8_t)sum;
+      }
+    }
   }
   result->wildcard = (flags[SHELL_FLOW_ANY_ATTEMPT_KEY] & SEEN_FAMILY) != 0;
+  unsigned unknown = upper[SHELL_FLOW_ANY_ATTEMPT_KEY];
   for (unsigned key = 1u; key < SHELL_FLOW_ANY_ATTEMPT_KEY; ++key)
     if ((flags[key] & CUT_FAMILY) &&
-        (result->wildcard || (flags[key] & SEEN_FAMILY)))
+        (result->wildcard || (flags[key] & SEEN_FAMILY)) &&
+        (!components || upper[key] + unknown > limit))
       result->selective[result->selective_count++] = (uint8_t)key;
+}
+
+void shell_flow_partition_selective_keys(const shell_flow_graph_t *graph,
+                                         const uint16_t (*key_cuts)[2],
+                                         const uint16_t *offsets,
+                                         const uint8_t *keys, uint8_t *packed,
+                                         shell_flow_key_partition_t *result) {
+  partition_selective_keys(graph, key_cuts, offsets, keys, packed, result, NULL,
+                           NULL, 0u);
+}
+
+void shell_flow_partition_selective_keys_for_limit(
+    const shell_flow_graph_t *graph, const shell_flow_components_t *components,
+    const uint16_t (*key_cuts)[2], const uint16_t *offsets, const uint8_t *keys,
+    const uint8_t *weights, uint8_t limit, uint8_t *packed,
+    shell_flow_key_partition_t *result) {
+  partition_selective_keys(graph, key_cuts, offsets, keys, packed, result,
+                           components, weights, limit);
 }
 
 /* A single-cap caller stops at its first crossing. A frontier caller
