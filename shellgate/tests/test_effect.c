@@ -42937,6 +42937,34 @@ static void test_admitted_helper_excludes_wrapper_auxiliary_file(void) {
                     rules[1].id);
   rules[1].first.auxiliary_descriptor = 2;
   CHECK(sg_gate_set_effect_rules(gate, &rules[1], 1) == SG_ERR_INVALID);
+  rules[0].action = SG_EFFECT_REQUIRE;
+  rules[0].first.path = "private";
+  rules[0].first.path_length = sizeof("private") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_ERR_INVALID);
+  rules[0].first.scope_path_at_command_cwd = true;
+  limits.capture_input_opens = limits.capture_output_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check_with_limits(gate,
+                    "cd ./job && delegate_fixture -- publish_fixture artifact "
+                    "4<private/key",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[0].id);
+  check_with_limits(gate,
+                    "exec 4<private/key || exit 1; cd ./job || exit 1; "
+                    "delegate_fixture -- publish_fixture artifact",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "cd ./a || cd ./b || exit 1; "
+      "delegate_fixture -- publish_fixture artifact 4<private/key",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[0].id);
+  check_with_limits(
+      gate,
+      "cd ./a || cd ./b || exit 1; delegate_fixture -- publish_fixture "
+      "artifact 4</project/a/private/key",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rules[0].id);
+  rules[0].first.path = "../private";
+  rules[0].first.path_length = sizeof("../private") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(helper);
   st_policy_free(owner);

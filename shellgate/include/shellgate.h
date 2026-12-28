@@ -1664,6 +1664,8 @@ typedef enum {
    * in path after shell setup. Optional auxiliary_descriptor and original
    * auxiliary_open_modes narrow the selection. Capture launch fds for a
    * retained graph. This does not assert forwarding, I/O, or actual identity.
+   * With scope_path_at_command_cwd, path is relative to the wrapper
+   * launch directory. A retained file keeps its original open anchor.
    */
   SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_LACKS_FILE_IN_TREE,
   /* REQUIRE or proof-only DENY_IF: the wrapper's selected final standard

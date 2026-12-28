@@ -884,7 +884,10 @@ static SHELL_NONNULL(1) uint8_t
       (launch_output_mode_tree_kind(kind) &&
        (!clause->path || clause->scope_path_at_command_cwd)))
     return SG_CAPTURE_OUTPUT_OPENS;
-  if ((kind == SG_EFFECT_COMMAND_AUX_FILE_IN_TREE &&
+  if (((kind == SG_EFFECT_COMMAND_AUX_FILE_IN_TREE ||
+        kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_LACKS_FILE_IN_TREE ||
+        kind == SG_EFFECT_AUX_FD_LACKS_FILE_IN_TREE ||
+        kind == SG_EFFECT_AUX_FD_FILES_IN_TREE) &&
        clause->scope_path_at_command_cwd) ||
       (kind == SG_EFFECT_AUX_FD_FILES_IN_TREE && !clause->path))
     return SG_CAPTURE_INPUT_OPENS | SG_CAPTURE_OUTPUT_OPENS;
@@ -2985,9 +2988,11 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
                : !c->helper_binding_output_modes);
     }
     if (wrapper_aux)
-      valid_constraint = c->path &&
-                         valid_path_components(c->path, c->path_length, true) &&
-                         valid_auxiliary_selector(c);
+      valid_constraint =
+          c->path && valid_auxiliary_selector(c) &&
+          (c->scope_path_at_command_cwd
+               ? valid_relative_setup_path(c->path, c->path_length)
+               : valid_path_components(c->path, c->path_length, true));
     if (helper_glob_kind(c->kind)) {
       bool cardinality = helper_field_cardinality(c->kind);
       valid_constraint =
@@ -3870,6 +3875,9 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
       !((c->kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE ||
          c->kind == SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE) &&
         c->launch_root_union) &&
+      c->kind != SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_LACKS_FILE_IN_TREE &&
+      c->kind != SG_EFFECT_AUX_FD_LACKS_FILE_IN_TREE &&
+      c->kind != SG_EFFECT_AUX_FD_FILES_IN_TREE &&
       !auxiliary_route_binding_kind(c->kind) &&
       !(launch_tree_union_kind(c->kind) && c->launch_root_union) &&
       !stdio_file_disjoint_kind(c->kind))
@@ -4008,6 +4016,11 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
                        : (launch_file_requirement_kind(c->kind) ||
                           c->kind == SG_EFFECT_AUX_FD_FILE_SLOT) &&
                              !c->path_length;
+    if (c->scope_path_at_command_cwd)
+      path_ok = c->path &&
+                (c->kind == SG_EFFECT_AUX_FD_LACKS_FILE_IN_TREE ||
+                 c->kind == SG_EFFECT_AUX_FD_FILES_IN_TREE) &&
+                valid_relative_setup_path(c->path, c->path_length);
     bool count = auxiliary_file_count_kind(c->kind);
     return path_ok &&
            ((!launch_file_requirement_kind(c->kind) &&
@@ -15705,6 +15718,7 @@ static SHELL_NONNULL(1,
     return a->peer_policy == b->peer_policy &&
            a->auxiliary_descriptor == b->auxiliary_descriptor &&
            a->auxiliary_open_modes == b->auxiliary_open_modes &&
+           a->scope_path_at_command_cwd == b->scope_path_at_command_cwd &&
            equal_operand_bytes(
                (sg_effect_operand_bytes_t){a->path, a->path_length},
                (sg_effect_operand_bytes_t){b->path, b->path_length});
