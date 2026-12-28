@@ -39231,7 +39231,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         outcomes = exec_analysis.outcomes;
         if (exec_analysis.kind == DEP_EXEC_REPLACE && !depth && !cwd_isolated &&
             dep_foreground_transfer(&node->cmd) &&
-            effective_wrapper == SHELL_DEP_COMMAND_DIRECT &&
+            (effective_wrapper == SHELL_DEP_COMMAND_DIRECT ||
+             exec_analysis.environment != SHELL_DEP_EXEC_ENV_UNPROVED) &&
             node->cmd.effective_command_wrapper == SHELL_DEP_COMMAND_EXEC) {
           /* The CFG does not prove that execfail is disabled on each path.
            * A replacement can terminate this shell or return failure, but
@@ -48305,11 +48306,13 @@ static SHELL_NONNULL(1) bool dep_validation_shell_exit(
                dep_child_exit_class(dep_analyze_exit(&argv, target));
   }
   if (cmd->effective_command_wrapper == SHELL_DEP_COMMAND_EXEC) {
-    /* The wrapper validator checks the retained target and exec options.
-     * Here require the direct builtin and the conservative failure lane. */
+    /* The effective-command and wrapper validator establishes that this is
+     * an exec target. A literal option certificate admits the wrapper as
+     * well as a direct builtin. Neither can return normally on success. */
     return cmd->tokens[0] &&
-           dep_token_static_equals(
-               &(dep_token_t){cmd->tokens[0], cmd->token_lens[0]}, "exec") &&
+           (cmd->effective_exec_environment != SHELL_DEP_EXEC_ENV_UNPROVED ||
+            dep_token_static_equals(
+                &(dep_token_t){cmd->tokens[0], cmd->token_lens[0]}, "exec")) &&
            cmd->status_shell_exit == SHELL_DEP_SHELL_EXIT_MAY;
   }
   dep_token_list_t argv;

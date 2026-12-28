@@ -1619,7 +1619,9 @@ static void replacement_routes(void) {
       {"exec; later", true, false},
       {"exec /app/worker & later", false, false},
       {"(exec /app/worker); later", false, false},
-      {"command exec /app/worker; later", false, false},
+      {"command exec /app/worker; later", true, true},
+      {"command -p exec -c /app/worker && later", false, true},
+      {"builtin exec -a name /app/worker || later", true, true},
       {"exec \"$target\"; later", false, false},
   };
   static shell_dep_graph_t graph;
@@ -12411,6 +12413,12 @@ static void wrapped_mask_redirect_failure(void) {
 static void searched_launch_environment(void) {
   CHECK(last_export("exec -c build", "TRACK") == SHELL_FLOW_ENV_ABSENT);
   CHECK(last_export("export TRACK=demo && exec -c build", "TRACK") ==
+        SHELL_FLOW_ENV_ABSENT);
+  CHECK(last_export("export TRACK=demo && command -- exec build", "TRACK") ==
+        SHELL_FLOW_ENV_PRESENT);
+  CHECK(last_export("unset -v TRACK && builtin exec -a -c build", "TRACK") ==
+        SHELL_FLOW_ENV_ABSENT);
+  CHECK(last_export("export TRACK=demo && command -p exec -c build", "TRACK") ==
         SHELL_FLOW_ENV_ABSENT);
   CHECK(last_export("export TRACK=demo && exec build", "TRACK") ==
         SHELL_FLOW_ENV_PRESENT);

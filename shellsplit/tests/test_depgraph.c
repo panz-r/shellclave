@@ -9138,6 +9138,8 @@ TEST(exec_launch_environment_certificate) {
     int index = find_first_cmd(&graph);
     ASSERT(index >= 0);
     shell_dep_cmd_t *cmd = &graph.nodes[index].cmd;
+    ASSERT(cmd->status_shell_exit ==
+           (i < 5 ? SHELL_DEP_SHELL_EXIT_MAY : SHELL_DEP_SHELL_EXIT_NONE));
     ASSERT(cmd->effective_exec_environment ==
            (i < 2   ? SHELL_DEP_EXEC_ENV_CLEARED
             : i < 5 ? SHELL_DEP_EXEC_ENV_PRESERVED
