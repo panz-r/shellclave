@@ -36567,6 +36567,25 @@ static void test_await_selected_background_launches_at_exit(void) {
   check(gate, "if false; then worker_fixture job & fi; true",
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "other_fixture & true", SG_EFFECT_NO_MATCH, 0, 0);
+  char mostly_foreground[512];
+  static const char prefix[] = "true; ";
+  static const char all_joined[] =
+      "worker_fixture first & worker_fixture second & worker_fixture third & "
+      "wait -f";
+  for (unsigned j = 0; j < 52u; ++j)
+    memcpy(mostly_foreground + j * (sizeof prefix - 1u), prefix,
+           sizeof prefix - 1u);
+  memcpy(mostly_foreground + 52u * (sizeof prefix - 1u), all_joined,
+         sizeof all_joined);
+  size_t launch_visits = sg_test_background_join_owner_visits();
+  check(gate, mostly_foreground, SG_EFFECT_NO_MATCH, 0, 0);
+  /* Discover the completion once after the first relevant owner. The
+   * remaining covered owners and all foreground nodes are not retested. */
+  CHECK(sg_test_background_join_owner_visits() - launch_visits == 2u);
+  sg_effect_result_t late = check(
+      gate, "worker_fixture first & wait -f && { worker_fixture late & true; }",
+      SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  CHECK(!memcmp(graph.nodes[late.first_owner].cmd.tokens[1], "late", 4u));
   rule.cleanup_exits = SG_EFFECT_CLEANUP_EXIT_ALL;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "worker_fixture job & wait -f", SG_EFFECT_MATCH, SG_VERDICT_DENY,

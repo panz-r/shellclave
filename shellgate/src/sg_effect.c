@@ -23730,7 +23730,8 @@ typedef struct {
   shell_flow_point_set_t unjoined_completion, optimistically_unjoined;
   shell_flow_point_set_t pending_completion;
   bool complete_launch_index, ordered, reverse_indexed;
-  shell_flow_owner_set_t enclosing_setup, reached_launches;
+  shell_flow_owner_set_t enclosing_setup, candidate_launches, reached_launches;
+  shell_flow_owner_set_t unjoined_launches, optimistically_unjoined_launches;
 } background_parent_cache_t;
 
 #ifdef SHELLGATE_TEST_ALLOCATOR
@@ -25688,11 +25689,14 @@ static SHELL_NONNULL(1, 3, 4) sg_error_t
                               background_parent_cache_t *cache) {
   if (cache->candidates == UINT8_MAX) {
     unsigned candidates = 0;
+    cache->candidate_launches = (shell_flow_owner_set_t){0};
     for (uint32_t i = 0; i < graph->node_count; ++i) {
       if (++*visits > SG_EFFECT_MAX_VISITS)
         return SG_ERR_TRUNC;
-      if (background_simple_invocation(&graph->nodes[i]) && ++candidates == 2)
-        break;
+      if (background_simple_invocation(&graph->nodes[i])) {
+        shell_flow_owner_insert(&cache->candidate_launches, (uint8_t)i);
+        candidates += candidates < 2;
+      }
     }
     cache->candidates = (uint8_t)candidates;
   }
@@ -25720,9 +25724,9 @@ static SHELL_NONNULL(1, 3, 4) sg_error_t
   }
   cache->complete_launch_index = true;
   cache->reached_launches = (shell_flow_owner_set_t){0};
-  for (uint32_t i = 0; i < graph->node_count; ++i) {
-    if (!background_simple_invocation(&graph->nodes[i]))
-      continue;
+  for (uint8_t i = shell_flow_owner_next(&cache->candidate_launches, 0);
+       i != SHELL_FLOW_NO_OWNER;
+       i = shell_flow_owner_next(&cache->candidate_launches, i + 1u)) {
     uint16_t launch = cache->launch_point[i];
     if (launch == SHELL_FLOW_NO_POINT) {
       cache->complete_launch_index = false;
@@ -26209,6 +26213,32 @@ static SHELL_NONNULL(1, 2) void background_assume_possible_completions(
                            &parent->completion_possible_only);
 }
 
+#ifdef SHELLGATE_TEST_ALLOCATOR
+static _Thread_local size_t test_background_join_owner_visits;
+size_t sg_test_background_join_owner_visits(void) {
+  return test_background_join_owner_visits;
+}
+#endif
+
+/* Project both grades together after the exact exit/cut closure is ready.
+ * This is a view of the same launch index, never a second reachability pass. */
+static SHELL_NONNULL(1) void project_unjoined_launch_owners(
+    background_parent_cache_t *parent) {
+  parent->unjoined_launches = (shell_flow_owner_set_t){0};
+  parent->optimistically_unjoined_launches = (shell_flow_owner_set_t){0};
+  for (uint8_t owner = shell_flow_owner_next(&parent->reached_launches, 0);
+       owner != SHELL_FLOW_NO_OWNER;
+       owner = shell_flow_owner_next(&parent->reached_launches, owner + 1u)) {
+    uint16_t at = parent->launch_point[owner];
+    if (!shell_flow_point_contains(&parent->unjoined_completion, at))
+      continue;
+    shell_flow_owner_insert(&parent->unjoined_launches, owner);
+    if (!parent->has_possible_completion ||
+        shell_flow_point_contains(&parent->optimistically_unjoined, at))
+      shell_flow_owner_insert(&parent->optimistically_unjoined_launches, owner);
+  }
+}
+
 /* Test from completion back to each launch using the same parent graph
  * and original raw-return cuts as path disjointness. A wait before a
  * launch cannot clear an obligation created by that later launch. */
@@ -26230,15 +26260,19 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
                                             .environment = environment};
   bool modeled = parent->available && parent->complete_launch_index;
   bool prepared = false;
-  for (uint32_t i = 0; i < graph->node_count; ++i) {
+  const shell_flow_owner_set_t *candidates =
+      modeled ? &parent->reached_launches : &parent->candidate_launches;
+  uint8_t next = 0;
+  for (;;) {
+    uint8_t i = shell_flow_owner_next(candidates, next);
+    if (i == SHELL_FLOW_NO_OWNER)
+      break;
+    next = i + 1u;
     if (++*visits > SG_EFFECT_MAX_VISITS)
       return SG_ERR_TRUNC;
-    const shell_dep_node_t *node = &graph->nodes[i];
-    if (!background_simple_invocation(node))
-      continue;
-    uint16_t launch = modeled ? parent->launch_point[i] : SHELL_FLOW_NO_POINT;
-    if (modeled && !shell_flow_point_contains(&parent->reached, launch))
-      continue;
+#ifdef SHELLGATE_TEST_ALLOCATOR
+    ++test_background_join_owner_visits;
+#endif
     fact_truth_t subject = background_rule_launch_subject(
         graph, rule, i, modeled, subjects, parent, &workspace, visits, &error);
     if (error != SG_OK)
@@ -26280,15 +26314,21 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
                                previous, exits, &optimistic,
                                &parent->optimistically_unjoined);
         }
+        if (parent->graph.point_count > SG_EFFECT_MAX_VISITS - *visits)
+          return SG_ERR_TRUNC;
+        *visits += parent->graph.point_count;
+        project_unjoined_launch_owners(parent);
         parent->join_exits = exits;
         parent->join_ready = true;
       }
       prepared = true;
+      candidates = proof_only ? &parent->optimistically_unjoined_launches
+                              : &parent->unjoined_launches;
     }
-    if (!shell_flow_point_contains(&parent->unjoined_completion, launch))
+    if (!shell_flow_owner_contains(candidates, i))
       continue;
-    if (parent->has_possible_completion &&
-        !shell_flow_point_contains(&parent->optimistically_unjoined, launch))
+    if (!shell_flow_owner_contains(&parent->optimistically_unjoined_launches,
+                                   i))
       subject = FACT_UNKNOWN;
     if (!proof_only || subject == FACT_YES)
       consider(best, rank, step, subject, UINT32_MAX, UINT32_MAX, i,
