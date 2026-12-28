@@ -4793,7 +4793,12 @@ static void cwd_command_route(void) {
   const char *const logical_defaults[] = {
       "HOME=/project/home cd && next_step",
       "OLDPWD=/project/home builtin cd -- - && next_step",
+      "HOME=./home cd && next_step",
+      "OLDPWD=./home command -- cd - && next_step",
       "HOME=work cd && next_step",
+      "HOME=work CDPATH=/search cd && next_step",
+      "OLDPWD=work CDPATH=/search cd - && next_step",
+      "HOME=./home HOME= cd && next_step",
       "cd - && next_step",
       "cd && next_step",
   };
@@ -4811,10 +4816,16 @@ static void cwd_command_route(void) {
     next = flow.points[phases.invocation[1]].owner;
     CHECK(dep.nodes[owner].cmd.status_builtin_return ==
           SHELL_DEP_RETURN_EITHER);
-    CHECK(dep.nodes[next].cmd.cwd_known == (j < 2));
-    if (j < 2)
-      CHECK(!strcmp(dep.cwd_buf.data + dep.nodes[next].cmd.cwd_offset,
-                    "/project/home"));
+    const shell_dep_cmd_t *next_cmd = &dep.nodes[next].cmd;
+    CHECK(next_cmd->cwd_known == (j < 4));
+    CHECK((next_cmd->cwd_alternate != 0u) == (j == 5 || j == 6));
+    if (j < 4)
+      CHECK(!strcmp(dep.cwd_buf.data + next_cmd->cwd_offset, "/project/home"));
+    if (next_cmd->cwd_alternate) {
+      CHECK(!strcmp(dep.cwd_buf.data + next_cmd->cwd_offset, "/project/work"));
+      CHECK(!strcmp(dep.cwd_buf.data + next_cmd->cwd_alternate - 1u,
+                    "/search/work"));
+    }
   }
 
   const char *const root[] = {"cd -P / && next_step",

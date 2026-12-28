@@ -37575,9 +37575,12 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         } else {
           const char *name = cd_target_kind == DEP_CD_HOME ? "HOME" : "OLDPWD";
           size_t length;
+          /* Bash uses HOME or OLDPWD as the directory operand here.
+           * A relative literal follows the very same CDPATH, fallback and
+           * incoming-lane transfer as a relative word written after cd. */
           if (dep_cd_prefix_value(tokens, command, name, literal,
                                   sizeof literal - 1u, &length) &&
-              length && literal[0] == '/') {
+              length) {
             literal[length] = '\0';
             arg_buf = literal;
           }
