@@ -22948,12 +22948,14 @@ static _Thread_local unsigned test_background_parent_order_builds;
 static _Thread_local unsigned test_background_parent_hot_keys;
 static _Thread_local unsigned test_background_parent_censuses;
 static _Thread_local unsigned test_background_completion_root_probes;
+static _Thread_local unsigned test_background_completion_owners;
 
 void sg_test_set_background_parent_pair_budget(unsigned budget) {
   test_background_parent_pair_budget = budget;
   test_background_parent_order_builds = test_background_parent_hot_keys = 0;
   test_background_parent_censuses = 0;
   test_background_completion_root_probes = 0;
+  test_background_completion_owners = 0;
 }
 
 unsigned sg_test_background_parent_order_builds(void) {
@@ -22970,6 +22972,10 @@ unsigned sg_test_background_parent_hot_keys(void) {
 
 unsigned sg_test_background_completion_root_probes(void) {
   return test_background_completion_root_probes;
+}
+
+unsigned sg_test_background_completion_owners(void) {
+  return test_background_completion_owners;
 }
 #endif
 
@@ -25148,6 +25154,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
   background_workspace_scope_t workspace = {.flow = {.graph = graph},
                                             .environment = environment};
   sg_error_t error = SG_OK;
+  bool selective = helper && (command_byte_key_kind(helper->kind) ||
+                              background_workspace_key_selector(helper));
+  uint8_t owner_grade[SHELL_DEP_MAX_NODES] = {0};
   for (uint16_t at = 0; at < parent->graph.point_count; ++at) {
     const shell_flow_point_t *point = &parent->graph.points[at];
     unsigned phase = point->kind == SHELL_FLOW_RETURN_SUCCESS
@@ -25157,72 +25166,81 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
                          : 0u;
     if (!(phases & phase) || !shell_flow_point_contains(&parent->reached, at))
       continue;
-    const shell_dep_node_t *node = &graph->nodes[point->owner];
-    if (node->type != SHELL_NODE_CMD ||
-        node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count ||
-        node->cmd.backgrounded || node->cmd.status_pipeline ||
-        (node->cmd.group_kinds & SHELL_GROUP_SUBSHELL))
-      continue;
-    if (wait_all && !shell_dep_wait_all_termination_request(&node->cmd))
-      continue;
-    operand_storage_t storage;
-    helper_binding_selection_t binding = {.fd = UINT8_MAX};
-    fact_truth_t scope =
-        helper && helper->kind != SG_EFFECT_COMMAND_FILE_OPERAND &&
-                !background_workspace_key_selector(helper)
-            ? selected_wrapper_subject_with_fd(node, helper, &storage, subjects,
-                                               &error, &binding)
-            : memoized_command_test(subjects, node,
-                                    helper ? helper->owner_policy : policy,
-                                    &error);
-    if (error != SG_OK)
-      return error;
-    bool selective = helper && (command_byte_key_kind(helper->kind) ||
-                                background_workspace_key_selector(helper));
+    uint8_t *saved = &owner_grade[point->owner];
+    if (!*saved) {
+      *saved = FACT_NO + 1u;
+#ifdef SHELLGATE_TEST_ALLOCATOR
+      ++test_background_completion_owners;
+#endif
+      const shell_dep_node_t *node = &graph->nodes[point->owner];
+      if (node->type != SHELL_NODE_CMD ||
+          node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count ||
+          node->cmd.backgrounded || node->cmd.status_pipeline ||
+          (node->cmd.group_kinds & SHELL_GROUP_SUBSHELL))
+        continue;
+      if (wait_all && !shell_dep_wait_all_termination_request(&node->cmd))
+        continue;
+      operand_storage_t storage;
+      helper_binding_selection_t binding = {.fd = UINT8_MAX};
+      fact_truth_t scope =
+          helper && helper->kind != SG_EFFECT_COMMAND_FILE_OPERAND &&
+                  !background_workspace_key_selector(helper)
+              ? selected_wrapper_subject_with_fd(node, helper, &storage,
+                                                 subjects, &error, &binding)
+              : memoized_command_test(subjects, node,
+                                      helper ? helper->owner_policy : policy,
+                                      &error);
+      if (error != SG_OK)
+        return error;
+      if (scope == FACT_NO)
+        continue;
+      if (literal_argv) {
+        /* A helper binding may be undecidable even though the entire wrapper
+         * argv is known. A missing or nonliteral required field then excludes
+         * this completion independently of the unproved binding. */
+        bool exact_owner = scope == FACT_YES ||
+                           (helper && memoized_command_test(
+                                          subjects, node, helper->owner_policy,
+                                          &error) == FACT_YES);
+        if (error != SG_OK)
+          return error;
+        if (exact_owner) {
+          if (node->cmd.token_count > SG_EFFECT_MAX_VISITS - *visits)
+            return SG_ERR_TRUNC;
+          *visits += node->cmd.token_count;
+          if (literal_argv_fields(node, subjects->arguments, literal_argv) ==
+              FACT_NO)
+            continue;
+        }
+      }
+      if (cwd_trees.length) {
+        fact_truth_t cwd = property_test(graph, &cwd_scope, point->owner,
+                                         subjects->document_keys);
+        if (cwd == FACT_NO)
+          continue;
+        if (cwd == FACT_UNKNOWN)
+          scope = FACT_UNKNOWN;
+      }
+      if (workspace_name.length &&
+          completion_tree_scope != BACKGROUND_TREE_WORKSPACE) {
+        fact_truth_t proof = background_workspace_member(
+            parent, &workspace, &workspace_scope, point->owner, visits, &error);
+        if (error != SG_OK)
+          return error;
+        if (proof == FACT_NO)
+          continue;
+        if (proof == FACT_UNKNOWN)
+          scope = FACT_UNKNOWN;
+      }
+      if (completion_bound_file && binding.fd != UINT8_MAX) {
+        parent->completion_fd[point->owner] = (uint8_t)binding.fd;
+        parent->completion_lanes[point->owner] = binding.possible_lanes;
+      }
+      *saved = (uint8_t)scope + 1u;
+    }
+    fact_truth_t scope = (fact_truth_t)(*saved - 1u);
     if (scope == FACT_NO)
       continue;
-    if (literal_argv) {
-      /* A helper binding may be undecidable even though the entire wrapper
-       * argv is known. A missing or nonliteral required field then excludes
-       * this completion independently of the unproved binding. */
-      bool exact_owner =
-          scope == FACT_YES ||
-          (helper && memoized_command_test(subjects, node, helper->owner_policy,
-                                           &error) == FACT_YES);
-      if (error != SG_OK)
-        return error;
-      if (exact_owner) {
-        if (node->cmd.token_count > SG_EFFECT_MAX_VISITS - *visits)
-          return SG_ERR_TRUNC;
-        *visits += node->cmd.token_count;
-        if (literal_argv_fields(node, subjects->arguments, literal_argv) ==
-            FACT_NO)
-          continue;
-      }
-    }
-    if (cwd_trees.length) {
-      fact_truth_t cwd = property_test(graph, &cwd_scope, point->owner,
-                                       subjects->document_keys);
-      if (cwd == FACT_NO)
-        continue;
-      if (cwd == FACT_UNKNOWN)
-        scope = FACT_UNKNOWN;
-    }
-    if (workspace_name.length &&
-        completion_tree_scope != BACKGROUND_TREE_WORKSPACE) {
-      fact_truth_t proof = background_workspace_member(
-          parent, &workspace, &workspace_scope, point->owner, visits, &error);
-      if (error != SG_OK)
-        return error;
-      if (proof == FACT_NO)
-        continue;
-      if (proof == FACT_UNKNOWN)
-        scope = FACT_UNKNOWN;
-    }
-    if (completion_bound_file && binding.fd != UINT8_MAX) {
-      parent->completion_fd[point->owner] = (uint8_t)binding.fd;
-      parent->completion_lanes[point->owner] = binding.possible_lanes;
-    }
     if (scope == FACT_UNKNOWN) {
       shell_flow_point_insert(&parent->completion_possible_only, at);
       parent->has_possible_completion = true;

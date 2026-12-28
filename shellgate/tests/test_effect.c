@@ -36804,8 +36804,12 @@ static void test_declared_background_completion_boundary(void) {
   rule.background_completion_phases =
       SG_EFFECT_BACKGROUND_COMPLETION_ANY_RETURN;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  sg_test_set_background_parent_pair_budget(0);
   check(gate, "emit_fixture a & finish_jobs_fixture; read_fixture a &",
         SG_EFFECT_NO_MATCH, 0, 0);
+  /* Both raw return ports share one owner classification per evaluation:
+   * check() exercises both source and retained graph evaluation. */
+  CHECK(sg_test_background_completion_owners() == 2u);
   check(gate, "emit_fixture a & finish_jobs_fixture <input; read_fixture a &",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   both[0] = both[1] = rule;
