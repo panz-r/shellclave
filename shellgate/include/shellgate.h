@@ -2623,6 +2623,11 @@ typedef struct {
    * roots may satisfy a position without consuming a different first root.
    * Zero places no additional constraint; not for a common-root policy. */
   uint8_t path_list_position_allowed_roots[8];
+  /* On fixed search lists, require each represented directory to end in
+   * these whole lexical components (for example "release/bin"). Relative
+   * entries and authored empty components use their own launch CWD lane.
+   * Copied on install; does not assert filesystem identity or lookup. */
+  sg_effect_operand_bytes_t path_list_directory_suffix;
   /* On unary scoped pathname tails with a declared path_window_marker, or
    * with a separately admitted helper_data_marker,
    * permit exactly zero targets in the located data window of an admitted

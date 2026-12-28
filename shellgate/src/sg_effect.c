@@ -3945,6 +3945,12 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
         c->path_list_maximum_components < 8u &&
         (component_forms >> c->path_list_maximum_components))))
     return false;
+  sg_effect_operand_bytes_t list_suffix = c->path_list_directory_suffix;
+  if ((list_suffix.data || list_suffix.length) &&
+      (!fixed_env_path_list_kind(c->kind) ||
+       !valid_relative_setup_path(list_suffix.data, list_suffix.length) ||
+       (list_suffix.length == 1u && list_suffix.data[0] == '.')))
+    return false;
   unsigned last_position = path_list_required_position(c);
   if (last_position && (c->kind != SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREES ||
                         c->path_tail_common_root ||
@@ -5393,7 +5399,8 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       (r->invalidator && r->invalidator->kind == SG_EFFECT_COMMAND_FILE_TAIL &&
        (batch_invocation_verification(r) ||
         original_open_verification_scope(r)));
-  if (path_list_required_position(&r->second) ||
+  if (r->second.path_list_directory_suffix.length ||
+      path_list_required_position(&r->second) ||
       r->second.path_list_required_roots ||
       r->second.path_list_minimum_components ||
       r->second.path_list_maximum_components ||
@@ -5403,7 +5410,8 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       r->second.path_list_allowed_empty_slots ||
       r->second.path_list_required_empty_slots ||
       (r->invalidator &&
-       (path_list_required_position(r->invalidator) ||
+       (r->invalidator->path_list_directory_suffix.length ||
+        path_list_required_position(r->invalidator) ||
         r->invalidator->path_list_required_roots ||
         r->invalidator->path_list_minimum_components ||
         r->invalidator->path_list_maximum_components ||
@@ -7583,6 +7591,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) size_t
           ? 0
           : clause->path_length;
   text += clause->executable_root_suffix.length;
+  text += clause->path_list_directory_suffix.length;
   text += clause->helper_binding_descriptor_prefix.length;
   text += clause->traversal_root_allowed_expansions.length;
   if (!clause->operand_model)
@@ -7609,6 +7618,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) void compile_clause(
     sg_installed_setting_field_t **next_setting, char **next_short,
     char **next_text) {
   copy_operand_bytes(&c->executable_root_suffix, next_text);
+  copy_operand_bytes(&c->path_list_directory_suffix, next_text);
   copy_operand_bytes(&c->helper_binding_descriptor_prefix, next_text);
   copy_operand_bytes(&c->traversal_root_allowed_expansions, next_text);
   if (c->operand_model) {
@@ -18802,6 +18812,24 @@ typedef struct {
   launch_environment_root_t seen[EFFECT_PATH_ROOT_LIMIT];
 } fixed_env_path_lane_t;
 
+/* Compare across the retained anchor boundary, without joining two
+ * paths. When the base is unresolved, an incompatible relative tail
+ * is still enough to disprove an authored suffix. */
+static fact_truth_t search_directory_suffix(launch_environment_root_t root,
+                                            sg_effect_operand_bytes_t suffix) {
+  if (root.relative.length >= suffix.length)
+    return canonical_component_suffix(root.relative, suffix) ? FACT_YES
+                                                             : FACT_NO;
+  if (root.relative.length) {
+    if (!canonical_component_suffix(suffix, root.relative))
+      return FACT_NO;
+    suffix.length -= root.relative.length + 1u;
+  }
+  if (root.valid != FACT_YES)
+    return FACT_UNKNOWN;
+  return canonical_component_suffix(root.base, suffix) ? FACT_YES : FACT_NO;
+}
+
 static SHELL_NONNULL(1, 2, 3) void advance_fixed_path_lane(
     const fixed_env_path_cover_t *test, fixed_env_path_lane_t *lane,
     const sg_effect_operand_bytes_t *roots, size_t count, size_t position,
@@ -18809,6 +18837,16 @@ static SHELL_NONNULL(1, 2, 3) void advance_fixed_path_lane(
   const sg_effect_clause_t *clause = test->clause;
   launch_environment_root_t anchored =
       anchor_environment_root(component, test->cwd[role]);
+  if (clause->path_list_directory_suffix.length) {
+    fact_truth_t suffix =
+        search_directory_suffix(anchored, clause->path_list_directory_suffix);
+    if (suffix == FACT_NO) {
+      lane->verdict = FACT_NO;
+      return;
+    }
+    if (suffix == FACT_UNKNOWN)
+      lane->verdict = FACT_UNKNOWN;
+  }
   if (clause->path_list_requires_distinct_components) {
     /* Installation bounds position by the authored maximum. */
     for (size_t j = 0; j < lane->seen_count; ++j)

@@ -58193,6 +58193,30 @@ static void test_fixed_toolchain_path_list_with_cwd_alternatives(void) {
   positions.first.path_list_position_allowed_roots[1] = 4u;
   CHECK(sg_gate_set_effect_rules(gate, &positions, 1) == SG_ERR_INVALID);
 
+  sg_effect_rule_t suffix_list = zero;
+  suffix_list.id += 280u;
+  char directory_role[] = "release/bin";
+  suffix_list.first.path_list_directory_suffix =
+      (sg_effect_operand_bytes_t){directory_role, sizeof directory_role - 1u};
+  CHECK(sg_gate_set_effect_rules(gate, &suffix_list, 1) == SG_OK);
+  directory_role[0] = 'X';
+  check_with_limits(
+      gate, "TOOL_PATH=/project/tool/release/bin:vendor/release/bin worker",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "cd ./tool/release && TOOL_PATH=bin worker", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "cd ./tool/release/bin && TOOL_PATH= worker", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "TOOL_PATH=tool/otherrelease/bin worker", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, suffix_list.id);
+  check_with_limits(gate, "cd \"$unknown\"; TOOL_PATH=bin worker", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, suffix_list.id);
+  check_with_limits(gate, "cd \"$unknown\"; TOOL_PATH=sbin worker", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, suffix_list.id);
+  suffix_list.first.path_list_directory_suffix =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("../bin");
+  CHECK(sg_gate_set_effect_rules(gate, &suffix_list, 1) == SG_ERR_INVALID);
+
   sg_effect_rule_t carried = rule;
   carried.id += 395u;
   carried.first.workspace_root_requires_inherited_export = true;
