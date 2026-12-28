@@ -22099,6 +22099,18 @@ static void test_cleanup_of_selected_launch_binding(void) {
                     "relay_fixture -- write_fixture 4 session/a "
                     "4>>session/a 4>&-",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "cd /project/left || cd /project/right || exit 1; "
+      "relay_fixture -- write_fixture 4 /project/left/result 4>>result; "
+      "cleanup_path /project/left/result",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "cd /project/left || cd /project/right || exit 1; "
+      "relay_fixture -- write_fixture 4 /project/left/result 4>>result; "
+      "cleanup_path /project/right/result",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   rule.second = rule.first;
   rule.second.peer_policy = numbered_cleaner;
   rule.second.helper_binding_open_modes = 1u << SHELL_DEP_PATH_OPEN_READ;

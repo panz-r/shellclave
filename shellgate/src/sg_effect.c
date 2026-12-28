@@ -31023,13 +31023,16 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
     starts[owner] = (uint8_t)used;
     if (binding || command_key || scalar) {
       uint16_t labels =
-          binding  ? possible_binding_keys(graph, owner, creator, &keys,
-                                           subjects, &error, true)
-          : scalar ? possible_scalar_path_keys(graph, owner, creator, &keys,
-                                               &storage, subjects, &error, true)
-                   : possible_command_cover_keys(graph, &graph->nodes[owner],
-                                                 creator, &keys, &storage,
-                                                 &error, subjects, true);
+          helper_wrapper_file_operand_kind(creator->kind)
+              ? helper_binding_key_cover(graph, owner, creator, &keys, subjects,
+                                         &error, true, true)
+          : binding ? possible_binding_keys(graph, owner, creator, &keys,
+                                            subjects, &error, true)
+          : scalar  ? possible_scalar_path_keys(graph, owner, creator, &keys,
+                                                &storage, subjects, &error, true)
+                    : possible_command_cover_keys(graph, &graph->nodes[owner],
+                                                  creator, &keys, &storage,
+                                                  &error, subjects, true);
       if (error != SG_OK)
         return error;
       uint8_t count = labels >> 8 ? 2 : labels ? 1 : 0;
