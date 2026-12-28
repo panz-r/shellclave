@@ -3519,7 +3519,8 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
        !valid_setting_set(root_expansions)))
     return false;
   if ((requires_traversal_root_origin(c) || c->maximum_traversal_root_depth ||
-       c->minimum_traversal_root_depth || c->traversal_root_strict) &&
+       c->minimum_traversal_root_depth || c->minimum_traversal_target_depth ||
+       c->traversal_root_strict) &&
       !workspace_traversal_kind(c->kind) && !helper_root_target_kind(c->kind))
     return false;
   if ((c->maximum_traversal_root_depth || c->minimum_traversal_root_depth ||
@@ -3528,6 +3529,9 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
     return false;
   if (c->maximum_traversal_root_depth &&
       c->minimum_traversal_root_depth > c->maximum_traversal_root_depth)
+    return false;
+  if (c->maximum_path_tail_depth &&
+      c->minimum_traversal_target_depth > c->maximum_path_tail_depth)
     return false;
   if (c->helper_binding_open_origin > SG_EFFECT_AUX_OPEN_ELSEWHERE ||
       (c->helper_binding_open_origin && c->helper_binding_require_local_open))
@@ -15359,15 +15363,20 @@ static SHELL_NONNULL(1) fact_truth_t
 
 /* An authored root's admission and its target membership are distinct.
  * A known out-of-scope root excludes every target before resolving it. */
-static fact_truth_t
-helper_declared_target_grade(fact_truth_t root_grade,
-                             sg_effect_operand_bytes_t root,
-                             sg_effect_operand_bytes_t target, unsigned depth) {
+static SHELL_NONNULL(4) fact_truth_t
+    helper_declared_target_grade(fact_truth_t root_grade,
+                                 sg_effect_operand_bytes_t root,
+                                 sg_effect_operand_bytes_t target,
+                                 const sg_effect_clause_t *clause) {
   if (root_grade == FACT_NO)
     return FACT_NO;
   if (root_grade != FACT_YES || !root.data || !target.data)
     return FACT_UNKNOWN;
-  return path_in_root_union(target.data, target.length, &root, 1, true, depth)
+  return path_in_root_union(target.data, target.length, &root, 1, true,
+                            clause->maximum_path_tail_depth) &&
+                 relative_target_depth_at_least(
+                     target.data, target.length, root.length,
+                     clause->minimum_traversal_target_depth)
              ? FACT_YES
              : FACT_NO;
 }
@@ -15430,8 +15439,8 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t helper_targets_below_root(
     effect_file_key_t key;
     sg_effect_operand_bytes_t target =
         helper_file_lane_field(graph, clause, &field, prefix, lane, &key);
-    fact_truth_t member = helper_declared_target_grade(
-        root_grade, root, target, clause->maximum_path_tail_depth);
+    fact_truth_t member =
+        helper_declared_target_grade(root_grade, root, target, clause);
     if (member == FACT_NO)
       return FACT_NO;
     if (member == FACT_UNKNOWN)
@@ -16564,6 +16573,8 @@ static SHELL_NONNULL(1, 2) bool same_pathname_window_contract(
          a->traversal_root_strict == b->traversal_root_strict &&
          a->maximum_traversal_root_depth == b->maximum_traversal_root_depth &&
          a->minimum_traversal_root_depth == b->minimum_traversal_root_depth &&
+         a->minimum_traversal_target_depth ==
+             b->minimum_traversal_target_depth &&
          a->maximum_path_tail_depth == b->maximum_path_tail_depth;
 }
 
@@ -20085,7 +20096,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 7, 8, 9) fact_truth_t
           FACT_YES, traversal_root,
           (sg_effect_operand_bytes_t){file.parent ? NULL : file.path,
                                       file.length},
-          clause->maximum_path_tail_depth);
+          clause);
       /* A failed conjunct stays false even if the workspace is opaque. */
       if (within_traversal == FACT_NO)
         return FACT_NO;
@@ -25739,8 +25750,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 8) sg_error_t reduce_owner_path_set(
         if (paired) {
           scope = helper_declared_target_grade(
               declared[lane].data ? FACT_YES : FACT_UNKNOWN, declared[lane],
-              (sg_effect_operand_bytes_t){key.bytes, key.length},
-              selector->maximum_path_tail_depth);
+              (sg_effect_operand_bytes_t){key.bytes, key.length}, selector);
           if (root_grade[lane] < scope)
             scope = root_grade[lane];
         } else if (helper)
@@ -30465,7 +30475,7 @@ static SHELL_NONNULL(1, 2, 6, 7, 11) sg_error_t covered_path_tail_tally(
                       ? helper_declared_target_grade(
                             root_grade, declared,
                             (sg_effect_operand_bytes_t){view.path, view.length},
-                            helper->maximum_path_tail_depth)
+                            helper)
                       : helper_scoped_path_grade(helper, view, roots,
                                                  root_count, anchor, NULL);
             if (admitted < member)
@@ -30479,7 +30489,7 @@ static SHELL_NONNULL(1, 2, 6, 7, 11) sg_error_t covered_path_tail_tally(
                   view.length != FILE_KEY_UNKNOWN && !view.parent ? view.path
                                                                   : NULL,
                   view.length},
-              workspace_selector->maximum_path_tail_depth);
+              workspace_selector);
           if (world_root < admitted)
             admitted = world_root;
           if (admitted < member)

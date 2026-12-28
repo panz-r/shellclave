@@ -32197,6 +32197,24 @@ static void test_direct_traversal_erasure_guard(void) {
                       "WORK_ROOTS=./jobs prune_fixture --root=jobs/stage/deep "
                       "-- jobs/stage/deep/a/b/c",
                       buffer, size, SG_EFFECT_MATCH, depth.id);
+  depth.first.minimum_traversal_target_depth = 2u;
+  CHECK(sg_gate_set_effect_rules(gate, &depth, 1) == SG_OK);
+  check_source_fields(gate,
+                      "WORK_ROOTS=./jobs prune_fixture --root=jobs/stage/deep "
+                      "-- jobs/stage/deep/a",
+                      buffer, size, SG_EFFECT_MATCH, depth.id);
+  check_source_fields(gate,
+                      "WORK_ROOTS=./jobs prune_fixture --root=jobs/stage/deep "
+                      "-- jobs/stage/deep/a/b",
+                      buffer, size, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(
+      gate,
+      "WORK_ROOTS=$unknown prune_fixture --root=jobs/stage/deep "
+      "-- jobs/stage/deep/a",
+      buffer, size, SG_EFFECT_MATCH, depth.id);
+  depth.first.minimum_traversal_target_depth = 3u;
+  CHECK(sg_gate_set_effect_rules(gate, &depth, 1) == SG_ERR_INVALID);
+  depth.first.minimum_traversal_target_depth = 0u;
   depth.action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
   depth.max_attempts = 1u;
   CHECK(sg_gate_set_effect_rules(gate, &depth, 1) == SG_OK);
@@ -32902,6 +32920,18 @@ static void test_helper_traversal_erasure_guard(void) {
       gate,
       "relay_fixture --directory jobs -- "
       "prune_fixture --root=stage/deep --data --target=stage/deep/a",
+      buffer, size, SG_EFFECT_NO_MATCH, 0);
+  paired.first.minimum_traversal_target_depth = 2u;
+  CHECK(sg_gate_set_effect_rules(gate, &paired, 1) == SG_OK);
+  check_source_fields(
+      gate,
+      "relay_fixture --directory jobs -- "
+      "prune_fixture --root=stage/deep --data --target=stage/deep/a",
+      buffer, size, SG_EFFECT_MATCH, rule.id);
+  check_source_fields(
+      gate,
+      "relay_fixture --directory jobs -- "
+      "prune_fixture --root=stage/deep --data --target=stage/deep/a/b",
       buffer, size, SG_EFFECT_NO_MATCH, 0);
   paired.first.path = NULL;
   paired.first.path_length = 0;

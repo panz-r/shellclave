@@ -2945,6 +2945,11 @@ typedef struct {
    * unbounded. Both endpoints and any common-root requirement must use
    * the same candidate root. This is not a bound on the target suffix. */
   uint16_t minimum_traversal_root_depth;
+  /* On declared traversal policies, independently require this minimum
+   * number of lexical components below the declared root for each target.
+   * Zero preserves the strict-descendant requirement. The maximum, when
+   * set, is maximum_path_tail_depth. No physical traversal is inferred. */
+  uint16_t minimum_traversal_target_depth;
   /* Disallow selecting the containing approved root itself. Another
    * approved ancestor may prove strict containment. Lexical only. */
   bool traversal_root_strict;
