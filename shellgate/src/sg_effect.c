@@ -3704,6 +3704,8 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
   if (c->path_list_includes_executable_directory &&
       !c->path_list_binds_executable)
     return false;
+  if (c->path_list_exec_accepts_entry_export && !c->path_list_at_exec_setup)
+    return false;
   if (c->path_list_at_exec_setup &&
       (!fixed_env_path_list_kind(c->kind) || c->path_list_binds_executable ||
        c->workspace_root_precedence || c->executable_standard_path_request ||
@@ -10812,6 +10814,7 @@ static sg_error_t eval_scope(const sg_effect_step_t *step,
 typedef struct {
   sg_effect_operand_bytes_t name;
   const shell_flow_graph_t *flow;
+  bool exec_entry;
   union {
     shell_flow_env_index_t *presence;
     shell_flow_env_value_index_t *values;
@@ -16465,7 +16468,9 @@ static SHELL_NONNULL(1, 3, 4, 5) const env_inherited_entry_t *memo_env_flow(
   for (; age < index->cache_width; ++age) {
     unsigned slot = index->inherited_lru[age];
     const env_inherited_entry_t *entry = &index->inherited[slot];
-    if (entry->flow == ctx->flow && equal_operand_bytes(entry->name, name))
+    if (entry->flow == ctx->flow &&
+        entry->exec_entry == index->include_exec_setup &&
+        equal_operand_bytes(entry->name, name))
       break;
   }
   bool hit = age < index->cache_width;
@@ -16505,13 +16510,19 @@ static SHELL_NONNULL(1, 3, 4, 5) const env_inherited_entry_t *memo_env_flow(
   }
   entry->name = name;
   entry->flow = ctx->flow;
+  entry->exec_entry = index->include_exec_setup;
   const shell_flow_schedule_t *schedule =
       ctx->schedule->ready ? &ctx->schedule->value : NULL;
   if (index->exact_environment) {
     entry->values = &((shell_flow_env_value_index_t *)storage)[slot];
-    shell_flow_env_value_index_build(ctx->graph, ctx->flow, ctx->reachable,
-                                     schedule, name.data, name.length,
-                                     entry->values);
+    if (entry->exec_entry)
+      shell_flow_env_exec_entry_value_index_build(
+          ctx->graph, ctx->flow, ctx->reachable, schedule, name.data,
+          name.length, entry->values);
+    else
+      shell_flow_env_value_index_build(ctx->graph, ctx->flow, ctx->reachable,
+                                       schedule, name.data, name.length,
+                                       entry->values);
   } else {
     entry->presence = &((shell_flow_env_index_t *)storage)[slot];
     shell_flow_env_index_build_scheduled(ctx->graph, ctx->flow, ctx->reachable,
@@ -18958,7 +18969,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
           : node->cmd.effective_exec_environment == SHELL_DEP_EXEC_ENV_UNPROVED
               ? FACT_UNKNOWN
               : FACT_YES;
-    bool need_row = lookup != FACT_NO && !c->path_list_at_exec_setup &&
+    bool need_row = lookup != FACT_NO &&
+                    (!c->path_list_at_exec_setup ||
+                     c->path_list_exec_accepts_entry_export) &&
                     !missing_launch_value && !missing_local_root &&
                     !presence_only && (need_absence || effective) && flow &&
                     !inherited && (report || !index->latest[0][i]);

@@ -2449,11 +2449,13 @@ typedef struct {
    * descendant of the same approved root as the whole list on that lane.
    * This neither performs command lookup nor binds executable identity. */
   bool path_list_binds_executable;
-  /* For a fixed ENV_PATH_LIST rule, require an explicit local setting
-   * before a certified exec replacement, even when -c clears the child.
-   * Inherited entries are not accepted in this mode. This checks an authored
-   * setting such as PATH and does not resolve or attest the target. */
+  /* For a fixed ENV_PATH_LIST rule, check a setting before a certified
+   * exec replacement, even when -c clears the child. This checks an
+   * authored setting such as PATH and does not resolve or attest the target. */
   bool path_list_at_exec_setup;
+  /* Admit a proved incoming export when there is no explicit local setting.
+   * The command's own assignment, even opaque, shadows the incoming export. */
+  bool path_list_exec_accepts_entry_export;
   /* Also require a list entry to equal the explicit executable request's
    * lexical parent directory on that same launch lane. Requires
    * path_list_binds_executable. This does not resolve a bare command name
