@@ -433,7 +433,10 @@ static SHELL_NONNULL(1) size_t
  * transformation with bounded scalar operands. No nested list, indirect
  * form, reframing operator or computed slice is admitted here. */
 static SHELL_NONNULL(1) bool expand_pathname_positional_list(const char *text,
-                                                             size_t length) {
+                                                             size_t length,
+                                                             unsigned depth) {
+  if (!depth)
+    return false;
   if (length == 2u)
     return text[0] == '$' && (text[1] == '@' || text[1] == '*');
   if (length < 4u || text[0] != '$' || text[1] != '{' ||
@@ -444,7 +447,7 @@ static SHELL_NONNULL(1) bool expand_pathname_positional_list(const char *text,
   unsigned char op = (unsigned char)text[3];
   if (expand_pathname_pattern_operator(op))
     return expand_pathname_pattern_transform(text, length - 1u, 4u, op,
-                                             PATHNAME_SELECTION_DEPTH - 1u);
+                                             depth - 1u);
   size_t end = length - 1u, cursor = 3u;
   bool colon = op == ':';
   if (colon)
@@ -454,37 +457,50 @@ static SHELL_NONNULL(1) bool expand_pathname_positional_list(const char *text,
    * Admit neither a nested list nor a side effect in the chosen word. */
   if (cursor < end && (op == '+' || op == '-')) {
     ++cursor;
-    return expand_pathname_scalar_fragments(
-        text + cursor, end - cursor, PATHNAME_SELECTION_DEPTH - 1u, op == '+');
+    return expand_pathname_scalar_fragments(text + cursor, end - cursor,
+                                            depth - 1u, op == '+');
   }
   /* A sign adjacent to the first colon is selection syntax, not an offset. */
   return colon && cursor < end &&
          expand_pathname_substring(text, end, cursor, true);
 }
 
-/* A whole unquoted scalar selection may return one complete positional
- * list instead of scalar bytes. Keep the list as the entire selected
- * operand: no nested list expressions among scalar affixes or matchers. */
+/* Bound whole-word default/alternate chains with the same depth allowance
+ * as scalar operands. Every selected word must be exactly one parameter
+ * fragment: no affixes, quote changes, argument re-framing or second list.
+ * The callback, not this syntax check, attests the resulting fields. */
 static SHELL_NONNULL(1) bool expand_pathname_list_selection(const char *text,
                                                             size_t length) {
-  if (length < 7u || text[0] != '$' || text[1] != '{' ||
-      text[length - 1u] != '}' ||
-      (!shell_ascii_alnum((unsigned char)text[2]) && text[2] != '_'))
-    return false;
-  size_t cursor;
-  bool indirect, length_query;
-  if (shell_source_skip_parameter_head(text, length, 2u, &cursor, &indirect,
-                                       &length_query) !=
-          SHELL_SOURCE_PARAMETER_COMPLETE ||
-      indirect || length_query)
-    return false;
-  size_t end = length - 1u;
-  if (cursor < end && text[cursor] == ':')
+  for (unsigned depth = PATHNAME_SELECTION_DEPTH; depth > 1u; --depth) {
+    if (length < 7u || text[0] != '$' || text[1] != '{' ||
+        text[length - 1u] != '}' ||
+        (!shell_ascii_alnum((unsigned char)text[2]) && text[2] != '_'))
+      return false;
+    size_t cursor;
+    bool indirect, length_query;
+    if (shell_source_skip_parameter_head(text, length, 2u, &cursor, &indirect,
+                                         &length_query) !=
+            SHELL_SOURCE_PARAMETER_COMPLETE ||
+        indirect || length_query)
+      return false;
+    size_t end = length - 1u;
+    if (cursor < end && text[cursor] == ':')
+      ++cursor;
+    if (cursor >= end || (text[cursor] != '+' && text[cursor] != '-'))
+      return false;
     ++cursor;
-  if (cursor >= end || (text[cursor] != '+' && text[cursor] != '-'))
-    return false;
-  ++cursor;
-  return expand_pathname_positional_list(text + cursor, end - cursor);
+    text += cursor;
+    length = end - cursor;
+    shell_word_fragment_scan_t scan = {0};
+    shell_word_fragment_view_t fragment;
+    if (!shell_source_next_word_fragment(text, length, &scan, &fragment) ||
+        fragment.kind != SHELL_WORD_FRAGMENT_PARAMETER || fragment.quote ||
+        fragment.start || fragment.after != length)
+      return false;
+    if (expand_pathname_positional_list(text, length, depth - 1u))
+      return true;
+  }
+  return false;
 }
 
 /* Ordinary scalars may be joined with quote-protected ordinary scalars
@@ -522,7 +538,9 @@ static SHELL_NONNULL(1) bool expand_pathname_scalar_fragments(
                            !fragment.quote && fragment.start == 0u &&
                            fragment.after == length &&
                            expand_pathname_list_selection(part, width);
-    if (expand_pathname_positional_list(part, width) || whole_selection) {
+    if (expand_pathname_positional_list(part, width,
+                                        PATHNAME_SELECTION_DEPTH) ||
+        whole_selection) {
       if (positional || fragment.quote ||
           selection_depth != PATHNAME_SELECTION_DEPTH)
         return false;

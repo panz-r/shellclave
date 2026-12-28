@@ -58052,6 +58052,9 @@ static void test_glob_evidence_from_unquoted_parameter(void) {
       "${ENABLE-${*}}",
       "${ENABLE:+${@#pre}}",
       "${MISSING:-${@:-plain}}",
+      "${MISSING:-${ENABLE:+$@}}",
+      "${ENABLE+${MISSING-${*}}}",
+      "${ENABLE:+${MISSING:-${@#pre}}}",
   };
   for (size_t j = 0; j < sizeof combined_lists / sizeof *combined_lists; ++j) {
     char source[96], spelling[96];
@@ -58105,6 +58108,11 @@ static void test_glob_evidence_from_unquoted_parameter(void) {
                                       "${ENABLE:+\"$@\"}",
                                       "${ENABLE:+prefix$@}",
                                       "${ENABLE:+$@}$*",
+                                      "${A:-${B:-$@}suffix}",
+                                      "${A:+${B:-\"$@\"}}",
+                                      "${A:+${B:=$@}}",
+                                      "${A:-${B:-$@}$*}",
+                                      "${A:-${B:-${C:-$@}}}",
                                       "${ENABLE:=$@}"};
   for (size_t j = 0; j < sizeof opaque_lists / sizeof *opaque_lists; ++j) {
     char source[80];
