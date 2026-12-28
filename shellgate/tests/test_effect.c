@@ -31526,6 +31526,7 @@ typedef struct {
   shell_expand_status_t pathname_evidence;
   size_t pathname_match_count, pathname_match_mask, pathname_unmatched_mask;
   size_t pathname_unmatched_count;
+  size_t pathname_match_run_start, pathname_match_run_length;
 } glob_fields_fixture_t;
 
 static shell_expand_status_t
@@ -31554,6 +31555,8 @@ resolve_fixture_glob(const shell_expand_word_request_t *request,
     *request->pathname_unmatched_mask = fixture->pathname_unmatched_mask;
   if (fixture->pathname_unmatched_count)
     *request->pathname_unmatched_count = fixture->pathname_unmatched_count;
+  *request->pathname_match_run_start = fixture->pathname_match_run_start;
+  *request->pathname_match_run_length = fixture->pathname_match_run_length;
   return fixture->pathname_evidence ? fixture->pathname_evidence
                                     : SHELL_EXPAND_RESOLVED;
 }
@@ -32484,6 +32487,64 @@ static void test_helper_traversal_erasure_guard(void) {
   sg_gate_free(gate);
   st_policy_free(helper);
   st_policy_free(owner);
+}
+
+static void test_wide_pathname_run_respects_declared_footer(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_GLOBS) == SG_OK);
+  st_policy_t *shape =
+      command_policy("collect_fixture -- * * * * * * * * * * * * * * * * * *");
+  CHECK(sg_gate_add_policy_borrowed(gate, shape, SG_VERDICT_ALLOW) == SG_OK);
+  const char source[] = "collect_fixture -- ./*.fixture";
+  const sg_effect_operand_model_t model = {
+      .shape_policy = shape,
+      .command = OPERAND_TEXT("collect_fixture"),
+      .argument = 1u,
+      .path_window_marker = OPERAND_TEXT("--")};
+  sg_effect_rule_t rule = {
+      .id = 62737,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_PATH_TAIL_IN_TREE,
+                .path = "/project",
+                .path_length = sizeof "/project" - 1u,
+                .owner_policy = shape,
+                .operand_model = &model,
+                .path_footer_fields = 1u,
+                .path_tail_requires_no_glob_fallback = true}};
+  char expanded[18 * (sizeof "11:./a.fixture," - 1u) + 1u] = "";
+  for (size_t i = 0; i < 18; ++i)
+    memcpy(expanded + i * (sizeof "11:./a.fixture," - 1u), "11:./a.fixture,",
+           sizeof "11:./a.fixture," - 1u);
+  glob_fields_fixture_t fields = {.fields = expanded,
+                                  .pathname_evidence =
+                                      SHELL_EXPAND_RESOLVED_PATHNAME_MIXED,
+                                  .pathname_match_count = 17u};
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_fixture_glob, &fields) ==
+        SG_OK);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  size_t bytes = sg_gate_evaluate_size_hint(256);
+  char *buffer = malloc(bytes);
+  CHECK(buffer);
+  check_source_fields(gate, source, buffer, bytes, SG_EFFECT_UNKNOWN, rule.id);
+  fields.pathname_match_count = 0;
+  fields.pathname_match_run_length = 17u;
+  check_source_fields(gate, source, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  fields.pathname_match_run_start = 1u; /* identical bytes, different classes */
+  check_source_fields(gate, source, buffer, bytes, SG_EFFECT_MATCH, rule.id);
+  fields.pathname_match_run_start = 2u; /* one past the certified word */
+  CHECK(sg_gate_evaluate(gate, source, sizeof source - 1u, buffer, bytes,
+                         &result) == SG_ERR_EXPAND);
+  fields.pathname_match_run_start = 1u;
+  fields.pathname_match_count = 17u; /* counts and runs cannot mix */
+  CHECK(sg_gate_evaluate(gate, source, sizeof source - 1u, buffer, bytes,
+                         &result) == SG_ERR_EXPAND);
+  free(buffer);
+  sg_gate_free(gate);
+  st_policy_free(shape);
 }
 
 static void test_fixed_pathname_tails_require_glob_evidence(void) {
@@ -63498,6 +63559,7 @@ int main(void) {
   test_pipe_effective_option_keys();
   test_pipe_profile_work_applies_only_to_selected_edges();
   test_pipe_declared_stream_key_source();
+  test_wide_pathname_run_respects_declared_footer();
   test_fixed_pathname_tails_require_glob_evidence();
   test_child_environment_prefix();
   test_prior_command_key();

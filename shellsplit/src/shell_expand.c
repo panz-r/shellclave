@@ -643,6 +643,7 @@ shell_expand_resolve(const shell_dep_expand_request_t *request, void *context) {
     return &entry->value;
   size_t pathname_match_count = 0, pathname_match_mask = 0;
   size_t pathname_unmatched_mask = 0, pathname_unmatched_count = 0;
+  size_t pathname_run_start = 0, pathname_run_length = 0;
   shell_expand_word_request_t query = {
       .source = cache->source,
       .source_length = cache->length,
@@ -658,6 +659,8 @@ shell_expand_resolve(const shell_dep_expand_request_t *request, void *context) {
       .pathname_match_mask = &pathname_match_mask,
       .pathname_unmatched_mask = &pathname_unmatched_mask,
       .pathname_unmatched_count = &pathname_unmatched_count,
+      .pathname_match_run_start = &pathname_run_start,
+      .pathname_match_run_length = &pathname_run_length,
   };
   shell_source_suspension_t previous;
   shell_source_operation_suspend(&previous);
@@ -742,7 +745,21 @@ shell_expand_resolve(const shell_dep_expand_request_t *request, void *context) {
                          entry->value.pathname_evidence) &&
                      entry->value.count < 2)))
     goto rejected;
-  if (classified && pathname_unmatched_count) {
+  if (pathname_run_start || pathname_run_length) {
+    size_t count = entry->value.count;
+    if (!shell_word_has_mixed_pathname_matches(
+            entry->value.pathname_evidence) ||
+        count <= 16u || !pathname_run_length ||
+        pathname_run_start > UINT16_MAX || pathname_run_length > UINT16_MAX ||
+        pathname_run_start >= count || pathname_run_length >= count ||
+        pathname_run_length > count - pathname_run_start ||
+        pathname_match_count || pathname_match_mask ||
+        pathname_unmatched_count || pathname_unmatched_mask)
+      goto rejected;
+    entry->value.pathname_positions_known = true;
+    entry->value.pathname_match_run_start = (uint16_t)pathname_run_start;
+    entry->value.pathname_match_run_length = (uint16_t)pathname_run_length;
+  } else if (classified && pathname_unmatched_count) {
     if (pathname_match_mask || pathname_unmatched_mask ||
         pathname_match_count > UINT16_MAX ||
         pathname_unmatched_count > UINT16_MAX ||

@@ -12260,18 +12260,15 @@ static SHELL_NONNULL(1) size_t
   shell_netstring_iter_t iter;
   shell_netstring_iter_init(&iter, value->netargv, value->length);
   shell_netstring_view_t field;
-  size_t listed = 0;
-  unsigned excluded =
-      value->pathname_positions_known ? value->pathname_match_mask : 0u;
-  if (value->pathname_evidence == SHELL_WORD_PATHNAME_CLASSIFIED_FALLBACKS &&
-      value->pathname_positions_known)
-    excluded = ~(unsigned)value->pathname_unmatched_mask;
+  size_t listed = 0, position = 0;
+  bool exact = value->pathname_positions_known;
   while (shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK) {
     sg_effect_operand_bytes_t bytes = {(const char *)field.payload,
                                        field.payload_length};
     listed +=
-        !(excluded & 1u) && compare_setting_value(bytes, fallback) == FACT_YES;
-    excluded >>= 1;
+        (!exact || shell_word_pathname_positions(value, position, 1, true)) &&
+        compare_setting_value(bytes, fallback) == FACT_YES;
+    ++position;
   }
   return listed;
 }
@@ -12383,13 +12380,8 @@ source_window_pathname_count(const shell_dep_word_value_t *value, size_t offset,
   if (admitted_source_excludes_pathname(value))
     return (source_field_count_t){0, 0};
   if (value->pathname_positions_known) {
-    unsigned mask = ((1u << count) - 1u) << offset;
-    unsigned classified =
-        !fallbacks ? value->pathname_match_mask
-        : value->pathname_evidence == SHELL_WORD_PATHNAME_MIXED
-            ? ~(unsigned)value->pathname_match_mask
-            : value->pathname_unmatched_mask;
-    size_t selected = shell_pathname_mask_count((uint16_t)(classified & mask));
+    size_t selected =
+        shell_word_pathname_positions(value, offset, count, fallbacks);
     return (source_field_count_t){selected, selected};
   }
   source_field_count_t whole =
@@ -12835,10 +12827,9 @@ static SHELL_NONNULL(1) bool origin_has_pathname_match(
       value->pathname_evidence != SHELL_WORD_PATHNAME_CLASSIFIED_FALLBACKS)
     return false;
   if (value->pathname_positions_known) {
-    if (field >= 16u)
-      return false;
-    unsigned matches = value->pathname_match_mask >> field;
-    return suffix ? matches != 0 : (matches & 1u) != 0;
+    return field < value->count &&
+           shell_word_pathname_positions(
+               value, field, suffix ? value->count - field : 1u, false) != 0u;
   }
   if (!suffix)
     return false;

@@ -91,12 +91,14 @@ typedef struct {
   /* Optional occurrence-local detail for certified mixed evidence. */
   union {
     uint16_t pathname_match_count;
-    uint16_t pathname_match_mask; /* Only if pathname_positions_known. */
+    uint16_t pathname_match_mask;       /* Exact positions; count <= 16. */
+    uint16_t pathname_match_run_length; /* Exact positions; count > 16. */
   };
   /* Optional occurrence-local detail for fallback/literal classification. */
   union {
     uint16_t pathname_unmatched_count;
-    uint16_t pathname_unmatched_mask; /* Only if pathname_positions_known. */
+    uint16_t pathname_unmatched_mask;  /* Exact positions; count <= 16. */
+    uint16_t pathname_match_run_start; /* Exact positions; count > 16. */
   };
 } shell_dep_word_value_t;
 
@@ -126,11 +128,41 @@ static inline bool shell_word_has_mixed_pathname_matches(unsigned evidence) {
          evidence == SHELL_WORD_PATHNAME_MATCHES_WITH_LITERALS;
 }
 
+/* Count certified positions in this in-bounds field window. Caller
+ * supplies a resolved value with pathname_positions_known. */
+static inline SHELL_NONNULL(1) size_t
+    shell_word_pathname_positions(const shell_dep_word_value_t *value,
+                                  size_t offset, size_t count, bool fallbacks) {
+  size_t matches;
+  if (value->count <= 16u) {
+    unsigned window = ((UINT32_C(1) << count) - 1u) << offset;
+    unsigned classified =
+        fallbacks && value->pathname_evidence ==
+                         SHELL_WORD_PATHNAME_CLASSIFIED_FALLBACKS
+            ? value->pathname_unmatched_mask
+            : value->pathname_match_mask;
+    matches = shell_pathname_mask_count((uint16_t)(classified & window));
+    if (fallbacks &&
+        value->pathname_evidence == SHELL_WORD_PATHNAME_CLASSIFIED_FALLBACKS)
+      return matches;
+  } else {
+    size_t start = value->pathname_match_run_start;
+    size_t end = start + value->pathname_match_run_length;
+    start = start > offset ? start : offset;
+    end = end < offset + count ? end : offset + count;
+    matches = end > start ? end - start : 0u;
+  }
+  return !fallbacks ? matches
+         : value->pathname_evidence == SHELL_WORD_PATHNAME_MIXED
+             ? count - matches
+             : 0u;
+}
+
 /* Zero means the mixed outcome has no certified precise count. */
 static inline SHELL_NONNULL(1) size_t
     shell_word_mixed_match_count(const shell_dep_word_value_t *value) {
   return value->pathname_positions_known
-             ? shell_pathname_mask_count(value->pathname_match_mask)
+             ? shell_word_pathname_positions(value, 0, value->count, false)
              : value->pathname_match_count;
 }
 
@@ -138,7 +170,7 @@ static inline SHELL_NONNULL(1) size_t
 static inline SHELL_NONNULL(1) size_t
     shell_word_classified_fallback_count(const shell_dep_word_value_t *value) {
   return value->pathname_positions_known
-             ? shell_pathname_mask_count(value->pathname_unmatched_mask)
+             ? shell_word_pathname_positions(value, 0, value->count, true)
              : value->pathname_unmatched_count;
 }
 

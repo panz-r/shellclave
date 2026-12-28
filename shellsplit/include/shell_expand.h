@@ -201,6 +201,15 @@ typedef struct {
    * literal. Counts identify no individual field. Like the masks this is
    * callback-scoped storage initialized to zero. */
   size_t *pathname_unmatched_count;
+  /* Optional exact classification for a word contributing more than 16
+   * fields under PATHNAME_MIXED or PATHNAME_MATCHES_WITH_LITERALS.
+   * Set a single contiguous run of matches in zero-based returned argv
+   * order. All other fields have the class implied by the status. Both
+   * numbers must fit in 16 bits, length must be nonzero and the run must
+   * be a proper subset. Leave both zero when not certified on every
+   * reaching state. Do not mix with counts or masks. These outputs are
+   * initialized to zero and valid only during the callback. */
+  size_t *pathname_match_run_start, *pathname_match_run_length;
 } shell_expand_word_request_t;
 
 typedef shell_expand_status_t (*shell_expand_word_netargv_fn)(
