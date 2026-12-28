@@ -48305,6 +48305,29 @@ static void test_environment_selected_configuration_profile(void) {
   check_with_limits(gate,
                     "export CONFIG=team/a BACKUP=team/a && transport peer",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, pinned.id);
+  sg_effect_rule_t sources = inherited;
+  sources.second.environment_precedence = "CONFIG:BACKUP:ALT";
+  sources.second.environment_precedence_length =
+      sizeof "CONFIG:BACKUP:ALT" - 1u;
+  sources.setting_allowed_environment_rows = 1u | 4u;
+  CHECK(sg_gate_set_effect_rules(gate, &sources, 1) == SG_OK);
+  check_with_limits(gate, "export CONFIG=team/a && transport peer", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "unset CONFIG && unset BACKUP && export ALT=team/a && transport peer",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "unset CONFIG && export BACKUP=team/a ALT=team/a && transport peer",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, sources.id);
+  check_with_limits(
+      gate, "unset CONFIG && export BACKUP=team/n ALT=team/a && transport peer",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sources.setting_required_environment_row = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &sources, 1) == SG_ERR_INVALID);
+  sources.setting_required_environment_row = 0u;
+  sources.setting_allowed_environment_rows = 8u;
+  CHECK(sg_gate_set_effect_rules(gate, &sources, 1) == SG_ERR_INVALID);
   sg_effect_rule_t named[] = {pinned, pinned};
   named[1].id++;
   named[1].first.setting_required_named_row = 1u;

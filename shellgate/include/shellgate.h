@@ -4070,6 +4070,10 @@ typedef struct {
    * does not qualify just because its value agrees. Authored noncontributing
    * profiles fall through normally; zero accepts any winning name. */
   uint8_t setting_required_environment_row;
+  /* Alternative to the single required environment precedence row.
+   * Bit zero is the first declared name. This qualifies the actual
+   * winner, never the first eligible substitute. Do not mix selectors. */
+  uint8_t setting_allowed_environment_rows;
 
   /* On pipe-key compatibility, compare directory requests after lexical
    * normalization rather than opaque bytes or a relation table. Relative
