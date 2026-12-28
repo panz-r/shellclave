@@ -4706,8 +4706,8 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   if (r->pathname_budget_per_workspace &&
       (!directory_budget || !unary_effect_rule(r) ||
        !r->first.workspace_root_position ||
-       !workspace_path_set_role(&r->first) || r->distinct_invocation_paths ||
-       !r->max_attempts || r->max_attempts > SHELL_FLOW_MAX_ATTEMPT_LIMIT))
+       !workspace_path_set_role(&r->first) || !r->max_attempts ||
+       r->max_attempts > SHELL_FLOW_MAX_ATTEMPT_LIMIT))
     return false;
   const sg_effect_clause_t *counted[] = {&r->first, &r->second, r->invalidator};
   for (unsigned j = 0; j < sizeof counted / sizeof *counted; ++j) {
@@ -26957,7 +26957,7 @@ static SHELL_NONNULL(1, 2, 6, 7, 11) sg_error_t covered_path_tail_tally(
     const sg_effect_clause_t *workspace_selector,
     const workspace_owner_roots_t *workspace,
     const pathname_count_cursor_t *matches,
-    const source_field_count_t *erasures, bool per_workspace) {
+    const source_field_count_t *erasures, route_keys_t *workspace_keys) {
   sg_effect_operand_bytes_t roots[EFFECT_PATH_ROOT_LIMIT];
   size_t root_count = 0;
   bool traversal =
@@ -27114,10 +27114,11 @@ static SHELL_NONNULL(1, 2, 6, 7, 11) sg_error_t covered_path_tail_tally(
         }
       }
       tally.count += pathname_word_quota_count(&quota, proof_only);
-      if (workspace && per_workspace && tally.count)
+      if (workspace && workspace_keys && tally.count)
         remember_workspace_attempts(
             &combined,
-            workspace_world_budget_key(workspace, keys, lane, world, true),
+            workspace_world_budget_key(workspace, workspace_keys, lane, world,
+                                       true),
             tally.count);
       if (proof_only ? tally.count < combined.count
                      : tally.count > combined.count)
@@ -27161,7 +27162,8 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
     open_route_stream_t *stream, const sg_effect_clause_t *operand,
     open_stream_mode_t mode, bool distinct_invocation_paths,
     uint8_t command_phase, const shell_flow_point_set_t *completion_live,
-    uint32_t *field_visits, const workspace_path_scan_t *workspace) {
+    uint32_t *field_visits, const workspace_path_scan_t *workspace,
+    route_keys_t *local_aliases) {
   bool per_workspace = mode == OPEN_STREAM_TOTAL_PER_WORKSPACE ||
                        mode == OPEN_STREAM_PROVED_TOTAL_PER_WORKSPACE;
   bool proof_only = mode == OPEN_STREAM_PROVED_TOTAL ||
@@ -27605,11 +27607,13 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
             .count_once = operand->count_pathname_contributing_words};
         error = covered_path_tail_tally(
             graph, &node->cmd, clause == operand ? NULL : clause,
-            helper_paths ? operand : NULL, tail, &stream->keys, field_visits,
+            helper_paths ? operand : NULL, tail,
+            local_aliases ? local_aliases : &stream->keys, field_visits,
             field_limit - fields, proof_only, distinct_invocation_paths, &tally,
             workspace ? operand : NULL, scope_needed ? &scope_view : NULL,
             filter_pathname_fields && tail.remaining ? &matches : NULL,
-            erasures_only ? &erasures : NULL, per_workspace);
+            erasures_only ? &erasures : NULL,
+            per_workspace ? &stream->keys : NULL);
         if (error != SG_OK)
           return error;
         if (per_workspace && tally.count) {
@@ -27902,10 +27906,22 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t prepare_open_route_index(
       same_phase_selector(memo->selector, clause) &&
       equal_optional_route_selector(memo->operand, operand))
     return SG_OK;
+  /* Workspace names live across the whole projection. Reuse the same
+   * canonical path dictionary for aliases, but only allocate this second
+   * namespace for an opted-in combined query. It is reset per world. */
+  route_keys_t *local_aliases = NULL;
+  if (distinct_invocation_paths &&
+      (mode == OPEN_STREAM_TOTAL_PER_WORKSPACE ||
+       mode == OPEN_STREAM_PROVED_TOTAL_PER_WORKSPACE)) {
+    local_aliases = malloc(sizeof(*local_aliases));
+    if (!local_aliases)
+      return SG_ERR_MEMORY;
+  }
   sg_error_t error = project_open_route_stream(
       graph, flow, commands, clause, opens, subjects, &memo->stream, operand,
       mode, distinct_invocation_paths, command_phase, completion_live,
-      field_visits, workspace);
+      field_visits, workspace, local_aliases);
+  free(local_aliases);
   if (error != SG_OK)
     return error;
   memo->selector = clause;

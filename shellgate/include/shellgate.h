@@ -3878,9 +3878,9 @@ typedef struct {
    * invocation alone can prove excess if it exceeds the bound for every
    * represented selected root. A bounded unknown workspace may spend its
    * maximum in any one workspace, without also adding a known alternative.
-   * These roots do not identify runtime filesystem objects. By default a
-   * checkpoint resets all workspace counts. Incompatible with per-invocation
-   * path dedup. */
+   * These roots do not identify runtime filesystem objects. A checkpoint
+   * resets all workspaces by default. Per-invocation path deduplication
+   * operates inside each covered workspace without merging across launches. */
   bool pathname_budget_per_workspace;
   /* Instead, a checkpoint resets only its own selected lexical root,
    * projected from the same declared root list/position at its launch.

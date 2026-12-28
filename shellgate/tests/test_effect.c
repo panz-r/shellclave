@@ -26936,6 +26936,45 @@ static void test_path_attempts_are_bounded_by_lexical_workspace(void) {
   rule.pathname_budget_checkpoint_workspace_require_source_literal = false;
   rule.pathname_budget_per_workspace = false;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.pathname_budget_per_workspace = true;
+  rule.pathname_budget_checkpoint_per_workspace = false;
+  rule.pathname_budget_checkpoint = NULL;
+  rule.distinct_invocation_paths = true;
+  rule.budget_exits = 0u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char aliases[] = "ROOTS=/shared:blue publish_fixture blue/a blue/./a";
+  check(gate, aliases, SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ROOTS=/shared:blue publish_fixture blue/a blue/b",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "ROOTS=/shared:blue publish_fixture blue/a; "
+        "ROOTS=/shared:blue publish_fixture blue/./a",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "ROOTS=/shared:blue publish_fixture blue/a; "
+        "ROOTS=/shared:blue/nested publish_fixture blue/nested/a",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t occurrence_rules[] = {rule, rule};
+  occurrence_rules[1].id++;
+  occurrence_rules[1].distinct_invocation_paths = false;
+  CHECK(sg_gate_set_effect_rules(gate, occurrence_rules, 2) == SG_OK);
+  check(gate, aliases, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        occurrence_rules[1].id);
+  rule.pathname_budget_checkpoint = checkpoint;
+  rule.pathname_budget_checkpoint_per_workspace = true;
+  rule.pathname_budget_checkpoint_phases =
+      SG_EFFECT_BACKGROUND_COMPLETION_ANY_RETURN;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "ROOTS=/shared:blue publish_fixture blue/a blue/./a; "
+        "ROOTS=/shared:blue checkpoint_fixture named; "
+        "ROOTS=/shared:blue publish_fixture blue/a blue/./a",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "ROOTS=/shared:blue publish_fixture blue/a blue/./a; "
+        "ROOTS=/shared:green checkpoint_fixture named; "
+        "ROOTS=/shared:blue publish_fixture blue/a blue/./a",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(operand_form);
   st_policy_free(checkpoint);
