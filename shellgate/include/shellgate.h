@@ -1402,7 +1402,9 @@ typedef enum {
    * same completion edge prove that original member phase. Supply the
    * operand model, peer_policy and optional marker of COMMAND_ARGV_TAIL
    * to scope the verifier to an independently admitted helper form;
-   * the selected phase still belongs to the wrapper. */
+   * the selected phase still belongs to the wrapper. For first-role
+   * pathname open selectors, any selected original open requires the
+   * prerequisite before its setup; capture all requested directions. */
   SG_EFFECT_COMMAND_PIPELINE_COMPLETION,
   /* REQUIRE or DENY_IF: a policy-declared file operand must be
    * lexically outside each root of the effective protected path list.

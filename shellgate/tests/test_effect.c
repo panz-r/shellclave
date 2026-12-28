@@ -56785,6 +56785,29 @@ static void test_require_prior_pipeline_completion(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "worker | [[ a != a ]]; proceed <artifact", &limits,
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60303);
+  rule.first.kind = SG_EFFECT_PATHNAME_OPEN_BUDGET;
+  rule.first.path_open_modes =
+      (1u << SHELL_DEP_PATH_OPEN_READ) | (1u << SHELL_DEP_PATH_OPEN_APPEND);
+  rule.first.original_open_descriptor_plus_one = 8;
+  limits.capture_output_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "worker | [[ a == a ]]; proceed 7>>artifact", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "worker | [[ a != a ]]; proceed 7>>artifact", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60303);
+  check_with_limits(gate, "worker | [[ a != a ]]; proceed 7<artifact", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60303);
+  check_with_limits(gate,
+                    "worker | [[ a != a ]]; proceed 7>artifact >>artifact",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.kind = SG_EFFECT_PATHNAME_OPEN_BUDGET_IN_CWD_TREE;
+  rule.first.path = NULL;
+  rule.first.path_length = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "worker | [[ a != a ]]; proceed 7>>inside/receipt",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60303);
+  check_with_limits(gate, "worker | [[ a != a ]]; proceed 7>>/outside/receipt",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(worker);

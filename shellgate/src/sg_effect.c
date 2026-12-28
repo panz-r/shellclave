@@ -5564,8 +5564,7 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
                 : (r->second.kind == SG_EFFECT_COMMAND_PIPELINE_COMPLETION ||
                    r->action != SG_EFFECT_REQUIRE_PRIOR_RETURN)) &&
            (r->first.kind == SG_EFFECT_COMMAND ||
-            r->first.kind == SG_EFFECT_INPUT_OPEN ||
-            output_open_kind(r->first.kind)) &&
+            setup_path_selector_kind(r->first.kind)) &&
            valid_clause(&r->second);
   if (r->first.kind == SG_EFFECT_COMMAND_PIPELINE_COMPLETION)
     return false;
@@ -20859,6 +20858,7 @@ static SHELL_NONNULL(1, 2, 3) prior_success_trace_t *prior_trace_for(
 typedef struct {
   uint16_t by_owner[SHELL_DEP_MAX_NODES];
   uint16_t unmodeled;
+  uint8_t unmodeled_owner;
   bool any;
 } setup_open_targets_t;
 
@@ -20890,13 +20890,12 @@ static SHELL_NONNULL(1, 2, 4) setup_open_span_t
     setup_open_target_span(const shell_dep_graph_t *graph,
                            const sg_effect_clause_t *clause,
                            const shell_flow_command_index_t *phases,
-                           setup_open_index_t *opens) {
-  bool input = clause->kind == SG_EFFECT_INPUT_OPEN;
+                           setup_open_index_t *opens, bool input) {
   if (input)
     index_input_opens(graph, phases, opens);
   else
     index_setup_opens(graph, phases, opens);
-  if (clause->path)
+  if (open_scope_uses_cwd(clause) || clause->path)
     prepare_open_scope(opens, clause);
   return input
              ? (setup_open_span_t){opens->count, (uint16_t)(opens->count +
@@ -20927,32 +20926,39 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) sg_error_t project_setup_open_targets(
   memset(targets->by_owner, 0xff, graph->node_count * sizeof(uint16_t));
   targets->unmodeled = UINT16_MAX;
   targets->any = false;
-  bool input = clause->kind == SG_EFFECT_INPUT_OPEN;
-  setup_open_span_t span = setup_open_target_span(graph, clause, phases, opens);
-  for (uint16_t slot = span.first; slot < span.end; ++slot) {
-    uint16_t i = opens->edges[slot];
-    const shell_dep_edge_t *edge = &graph->edges[i];
-    uint32_t owner = input ? edge->to : edge->from;
-    uint32_t document = input ? edge->from : edge->to;
-    if (targets->by_owner[owner] != UINT16_MAX ||
-        !setup_open_target_selected(graph, clause, opens, slot, input,
-                                    document))
+  uint8_t directions = open_budget_captures(clause);
+  for (unsigned input = 0; input < 2; ++input) {
+    if (!(directions &
+          (input ? SG_CAPTURE_INPUT_OPENS : SG_CAPTURE_OUTPUT_OPENS)))
       continue;
-    if (clause->owner_policy) {
-      sg_error_t error = SG_OK;
-      fact_truth_t subject = memoized_command_test(
-          subjects, &graph->nodes[owner], clause->owner_policy, &error);
-      if (error != SG_OK)
-        return error;
-      if (subject == FACT_NO)
+    setup_open_span_t span =
+        setup_open_target_span(graph, clause, phases, opens, input);
+    for (uint16_t slot = span.first; slot < span.end; ++slot) {
+      uint16_t i = opens->edges[slot];
+      const shell_dep_edge_t *edge = &graph->edges[i];
+      uint32_t owner = input ? edge->to : edge->from;
+      uint32_t document = input ? edge->from : edge->to;
+      if (targets->by_owner[owner] != UINT16_MAX ||
+          !setup_open_target_selected(graph, clause, opens, slot, input,
+                                      document))
         continue;
+      if (clause->owner_policy) {
+        sg_error_t error = SG_OK;
+        fact_truth_t subject = memoized_command_test(
+            subjects, &graph->nodes[owner], clause->owner_policy, &error);
+        if (error != SG_OK)
+          return error;
+        if (subject == FACT_NO)
+          continue;
+      }
+      if (opens->phase_truth[slot] != FACT_YES) {
+        targets->unmodeled = i;
+        targets->unmodeled_owner = (uint8_t)owner;
+        return SG_OK;
+      }
+      targets->by_owner[owner] = i;
+      targets->any = true;
     }
-    if (opens->phase_truth[slot] != FACT_YES) {
-      targets->unmodeled = i;
-      break;
-    }
-    targets->by_owner[owner] = i;
-    targets->any = true;
   }
   return SG_OK;
 }
@@ -21838,7 +21844,8 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11, 13) sg_error_t
   const metadata_reset_query_t reset = {
       step->rule.invalidator,
       step->rule.metadata_reset_on_output ? opens : NULL, phases, subjects};
-  setup_open_span_t span = setup_open_target_span(graph, target, phases, opens);
+  setup_open_span_t span =
+      setup_open_target_span(graph, target, phases, opens, input);
   uint16_t setup_point[SHELL_DEP_MAX_NODES];
   if (flow) {
     /* Only a census entry with FACT_YES accesses its recorded point. */
@@ -21990,12 +21997,13 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 11, 14) sg_error_t
                        const shell_flow_reverse_t *reverse) {
   const sg_effect_clause_t *target = &step->rule.first;
   const st_policy_t *verifier = step->rule.second.owner_policy;
-  bool input_open = target->kind == SG_EFFECT_INPUT_OPEN;
-  bool open_target = input_open || output_open_kind(target->kind);
+  bool open_target = setup_path_selector_kind(target->kind);
+  uint8_t required = open_target ? open_budget_captures(target) : 0u;
+  uint8_t available = (g->input_opens_captured ? SG_CAPTURE_INPUT_OPENS : 0u) |
+                      (g->output_opens_captured ? SG_CAPTURE_OUTPUT_OPENS : 0u);
   /* Byte routes omit overwritten or closed bindings. Their absence cannot
    * discharge a strict open obligation, even when there is no edge witness. */
-  if (open_target &&
-      !(input_open ? g->input_opens_captured : g->output_opens_captured)) {
+  if (required & ~available) {
     consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, UINT32_MAX,
              UINT32_MAX);
     return SG_OK;
@@ -22045,8 +22053,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 11, 14) sg_error_t
         return error;
       if (targets.unmodeled != UINT16_MAX) {
         q.edge = targets.unmodeled;
-        q.witness =
-            (uint8_t)(input_open ? g->edges[q.edge].to : g->edges[q.edge].from);
+        q.witness = targets.unmodeled_owner;
       } else if (targets.any) {
         q.open_edges = targets.by_owner;
       }
