@@ -26761,6 +26761,125 @@ static void test_declared_path_tail_route_budgets(void) {
   st_policy_free(owner);
 }
 
+static void test_workspace_tail_selects_declared_root_position(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("publish_fixture *");
+  add_command_pattern(owner, "publish_fixture * *");
+  st_policy_t *wrapper = command_policy("relay_fixture * -- * *");
+  add_command_pattern(wrapper, "relay_fixture * -- * * *");
+  st_policy_t *prune = command_policy("prune_fixture * *");
+  st_policy_t *flow = command_policy("cd *");
+  add_command_pattern(flow, "probe_fixture");
+  add_command_pattern(flow, "exit 1");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, prune, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, flow, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t direct = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("publish_fixture"),
+      .argument = 1u,
+  };
+  const sg_effect_operand_model_t helper = {
+      .shape_policy = wrapper,
+      .command = OPERAND_TEXT("relay_fixture"),
+      .argument = 1u,
+      .helper_window_marker = OPERAND_TEXT("--"),
+  };
+  sg_effect_rule_t rule = {
+      .id = 62775,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST,
+                .owner_policy = owner,
+                .operand_model = &direct,
+                .environment_name = "ROOTS",
+                .environment_name_length = 5u,
+                .workspace_root_position = 2u},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "ROOTS=/shared:/job publish_fixture /job/a /job/b",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ROOTS=/shared:/job publish_fixture /job/a /shared/b",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "ROOTS=/job publish_fixture /job/a", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "ROOTS=/job:/shared: publish_fixture /shared/a", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  rule.first.relative_environment_root = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(
+      gate,
+      "if probe_fixture; then cd ./left || exit 1; else cd ./right || exit 1; "
+      "fi; ROOTS=/shared:active publish_fixture active/a",
+      SG_EFFECT_NO_MATCH, 0, 0);
+  check(
+      gate,
+      "if probe_fixture; then cd ./left || exit 1; else cd ./right || exit 1; "
+      "fi; ROOTS=/shared:active publish_fixture /project/right/active/a",
+      SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+
+  sg_effect_rule_t pair[] = {rule, rule};
+  pair[1].id++;
+  pair[1].first.workspace_root_position = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, pair, 2) == SG_OK);
+  check(gate, "ROOTS=/shared:/job publish_fixture /job/a", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, pair[1].id);
+
+  rule.first.kind = SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_ENV_PATH_LIST;
+  rule.first.owner_policy = wrapper;
+  rule.first.peer_policy = owner;
+  rule.first.operand_model = &helper;
+  rule.first.helper_path_argument = 1u;
+  rule.first.helper_directory_argument = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "ROOTS=/shared:/job relay_fixture /job -- publish_fixture a b",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ROOTS=/shared:/job relay_fixture /shared -- publish_fixture a b",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
+  rule.max_attempts = 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "ROOTS=/shared:/job relay_fixture /job -- publish_fixture a b",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "ROOTS=/shared:/job relay_fixture /shared -- publish_fixture a b",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  pair[0] = pair[1] = rule;
+  pair[0].first.workspace_root_position = 1u;
+  pair[1].id++;
+  CHECK(sg_gate_set_effect_rules(gate, pair, 2) == SG_OK);
+  check(gate, "ROOTS=/shared:/job relay_fixture /job -- publish_fixture a b",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, pair[1].id);
+
+  sg_effect_operand_model_t traversal = direct;
+  traversal.shape_policy = prune;
+  traversal.command = (sg_effect_operand_bytes_t)OPERAND_TEXT("prune_fixture");
+  rule.action = SG_EFFECT_REQUIRE;
+  rule.max_attempts = 0;
+  rule.first = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_TARGET_TAIL_BELOW_WORKSPACE,
+      .owner_policy = prune,
+      .operand_model = &traversal,
+      .environment_name = "ROOTS",
+      .environment_name_length = 5u,
+      .workspace_root_position = 2u,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "ROOTS=/shared:/job prune_fixture /job/stage /job/stage/a",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ROOTS=/shared:/job prune_fixture /shared/stage /shared/stage/a",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.workspace_root_position = UINT8_MAX;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(flow);
+  st_policy_free(prune);
+  st_policy_free(wrapper);
+  st_policy_free(owner);
+}
+
 static void test_pathname_budget_uses_each_occurrence_workspace(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -49906,6 +50025,23 @@ static void test_helper_executable_under_effective_toolchain(void) {
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check_with_limits(gate, "TOOLS=/classic:/native: wrap_cli -- /native/cc task",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.relative_environment_root = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "cd /left || cd /right || cd /third || exit 1; "
+                    "TOOLS=local:/native wrap_cli -- /native/cc task",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd /left || cd /right || cd /third || exit 1; "
+                    "TOOLS=bad/../local:/native wrap_cli -- /native/cc task",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.executable_environment_root_position = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "cd /left || cd /right || cd /third || exit 1; "
+                    "TOOLS=local:/native wrap_cli -- /native/cc task",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.relative_environment_root = false;
   rule.first.kind = SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IS_ENV_PATH;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   rule.first.kind = SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_ENV_PATH_LIST;
@@ -57657,6 +57793,7 @@ int main(void) {
   test_single_operand_counts_against_common_path_budget();
   test_declared_path_tail_route_budgets();
   test_pathname_budget_uses_each_occurrence_workspace();
+  test_workspace_tail_selects_declared_root_position();
   test_combined_pathname_open_budget();
   test_cleanup_covers_each_member_of_declared_batch_creation();
   test_batch_cleanup_after_declared_creator_returns();

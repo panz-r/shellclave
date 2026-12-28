@@ -3739,6 +3739,12 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
       !(launch_tree_union_kind(c->kind) && c->launch_root_union) &&
       !stdio_file_disjoint_kind(c->kind))
     return false;
+  if (c->workspace_root_position &&
+      (c->workspace_root_position > EFFECT_PATH_ROOT_LIMIT ||
+       (!workspace_traversal_kind(c->kind) &&
+        c->kind != SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST &&
+        c->kind != SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_ENV_PATH_LIST)))
+    return false;
   if (c->workspace_root_precedence && !env_workspace_kind(c->kind) &&
       !fixed_env_path_list_kind(c->kind))
     return false;
@@ -14975,6 +14981,7 @@ static SHELL_NONNULL(1, 2) bool same_pathname_window_contract(
              b->executable_environment_root_position &&
          a->workspace_root_requires_command_assignment ==
              b->workspace_root_requires_command_assignment &&
+         a->workspace_root_position == b->workspace_root_position &&
          a->helper_environment_root_at_declared_directory ==
              b->helper_environment_root_at_declared_directory &&
          a->helper_directory_require_source_literal ==
@@ -16787,8 +16794,10 @@ static SHELL_NONNULL(5) fact_truth_t
         next_environment_root(bytes, cwd, &next, relative_enabled);
     if (root.valid == FACT_NO)
       return FACT_NO;
-    if (roots->count == EFFECT_PATH_ROOT_LIMIT)
+    if (roots->count == EFFECT_PATH_ROOT_LIMIT) {
+      roots->count = 0u; /* An incomplete vector cannot identify a position. */
       return FACT_UNKNOWN;
+    }
     roots->members[roots->count++] = root;
     if (root.valid < valid)
       valid = root.valid;
@@ -16803,9 +16812,6 @@ static SHELL_NONNULL(2) fact_truth_t
         const sg_effect_clause_t *executable) {
   fact_truth_t proof = FACT_NO;
   for (uint8_t i = 0; i < roots->count; ++i) {
-    if (executable && executable->executable_environment_root_position &&
-        executable->executable_environment_root_position != i + 1u)
-      continue;
     fact_truth_t member =
         executable ? executable_environment_root_member(path, roots->members[i],
                                                         executable)
@@ -16819,6 +16825,27 @@ static SHELL_NONNULL(2) fact_truth_t
       proof = member;
   }
   return proof;
+}
+
+static SHELL_NONNULL(5) fact_truth_t
+    project_selected_workspace_roots(sg_effect_operand_bytes_t bytes,
+                                     sg_effect_operand_bytes_t cwd,
+                                     bool relative, bool lists,
+                                     launch_environment_root_list_t *roots,
+                                     uint8_t position) {
+  fact_truth_t grade =
+      project_environment_root_list(bytes, cwd, relative, lists, roots);
+  if (!position || grade == FACT_NO || !roots->count)
+    return grade;
+  if (position > roots->count) {
+    roots->count = 0u; /* Well-defined empty choice, not malformed input. */
+    return FACT_YES;
+  }
+  /* Grammar was validated for the whole list. An independent unresolved
+   * relative entry cannot obscure a selected canonical absolute root. */
+  roots->members[0] = roots->members[position - 1u];
+  roots->count = 1u;
+  return roots->members[0].valid;
 }
 
 static SHELL_NONNULL(2) fact_truth_t
@@ -17765,10 +17792,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 7, 8, 9) fact_truth_t
 
 static SHELL_NONNULL(1) void prepare_batch_workspace_root(
     batch_workspace_root_t *entry, sg_effect_operand_bytes_t bytes,
-    sg_effect_operand_bytes_t cwd, bool relative_enabled, bool lists) {
-  entry->validity = project_environment_root_list(bytes, cwd, relative_enabled,
-                                                  lists, &entry->roots);
-  entry->result = entry->validity;
+    sg_effect_operand_bytes_t cwd, bool relative_enabled, bool lists,
+    uint8_t position) {
+  entry->validity = project_selected_workspace_roots(
+      bytes, cwd, relative_enabled, lists, &entry->roots, position);
+  entry->result = entry->validity == FACT_YES && !entry->roots.count
+                      ? FACT_NO
+                      : entry->validity;
   entry->possible_roots = entry->proved_roots =
       (uint8_t)((1u << entry->roots.count) - 1u);
 }
@@ -18039,9 +18069,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 8, 9) fact_truth_t workspace_tail_values(
       cwd = offset == UINT32_MAX ? canonical_command_cwd(graph, cmd)
                                  : workspace_lane_cwd(graph, clause, offset);
     }
+    uint8_t root_position = helper_workspace_executable_kind(clause->kind)
+                                ? clause->executable_environment_root_position
+                                : clause->workspace_root_position;
     for (uint8_t j = 0; j < count; ++j)
-      prepare_batch_workspace_root(&declared[j], roots[j], cwd, relative,
-                                   lists);
+      prepare_batch_workspace_root(&declared[j], roots[j], cwd, relative, lists,
+                                   root_position);
     sg_effect_operand_bytes_t traversal_root = {0};
     effect_file_key_t root_scratch;
     if (workspace_traversal_kind(clause->kind)) {
@@ -18054,7 +18087,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 8, 9) fact_truth_t workspace_tail_values(
           &traversal_root, tail->directory);
       for (uint8_t j = 0; j < count; ++j) {
         batch_workspace_root_t *entry = &declared[j];
-        if (entry->validity != FACT_YES)
+        if (entry->validity != FACT_YES || entry->result == FACT_NO)
           continue;
         entry->result =
             declared_root != FACT_YES
@@ -22700,9 +22733,11 @@ static SHELL_NONNULL(1, 2) fact_truth_t
                                 const sg_effect_clause_t *selector,
                                 unsigned lane, unsigned world,
                                 document_key_view_t file) {
-  if (world == workspace->count ||
-      workspace->validity[lane][world] != FACT_YES ||
-      file.length == FILE_KEY_UNKNOWN || file.parent)
+  if (world == workspace->count || workspace->validity[lane][world] != FACT_YES)
+    return FACT_UNKNOWN;
+  if (!workspace->roots[lane][world].count)
+    return FACT_NO;
+  if (file.length == FILE_KEY_UNKNOWN || file.parent)
     return FACT_UNKNOWN;
   bool traversal = workspace_traversal_kind(selector->kind);
   fact_truth_t member = path_in_environment_root_list(
@@ -24064,9 +24099,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
                                                      : cmd->cwd_offset)
                            : canonical_command_cwd(graph, cmd);
     for (uint8_t j = 0; j < winners->count; ++j) {
-      scope->validity[lane][j] = project_environment_root_list(
+      scope->validity[lane][j] = project_selected_workspace_roots(
           winners->values[j], cwd, selector->relative_environment_root,
-          workspace_tail_root_list(selector->kind), &scope->roots[lane][j]);
+          workspace_tail_root_list(selector->kind), &scope->roots[lane][j],
+          selector->workspace_root_position);
     }
   }
   return SG_OK;
