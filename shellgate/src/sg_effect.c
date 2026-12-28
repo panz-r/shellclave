@@ -22827,7 +22827,8 @@ typedef struct {
   const sg_effect_clause_t *completion_selector;
   sg_effect_operand_bytes_t completion_cwd_trees, completion_workspace_name;
   sg_effect_operand_bytes_t completion_file;
-  /* Written only for positively admitted, reached binding completions. */
+  /* The independently proved helper binding, even if an additional
+   * launch qualifier is only possible. UINT8_MAX means no descriptor. */
   uint8_t completion_fd[SHELL_DEP_MAX_NODES];
   shell_flow_edge_cuts_t completion_cuts;
   shell_flow_point_set_t completion_possible_only;
@@ -24968,6 +24969,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
   parent->completion_cuts = (shell_flow_edge_cuts_t){0};
   parent->completion_possible_only = (shell_flow_point_set_t){0};
   parent->has_possible_completion = false;
+  if (completion_bound_file)
+    memset(parent->completion_fd, UINT8_MAX, sizeof parent->completion_fd);
   parent->has_completion_cuts = false;
   parent->pair.forward_ready = parent->pair.reverse_ready = false;
   if ((!policy && !helper) || !parent->complete_launch_index)
@@ -25001,7 +25004,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
     if (wait_all && !shell_dep_wait_all_termination_request(&node->cmd))
       continue;
     operand_storage_t storage;
-    unsigned fd = 0;
+    unsigned fd = UINT8_MAX;
     fact_truth_t scope =
         helper && helper->kind != SG_EFFECT_COMMAND_FILE_OPERAND &&
                 !background_workspace_key_selector(helper)
@@ -25054,14 +25057,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
       if (proof == FACT_UNKNOWN)
         scope = FACT_UNKNOWN;
     }
+    if (completion_bound_file && fd != UINT8_MAX)
+      parent->completion_fd[point->owner] = (uint8_t)fd;
     if (scope == FACT_UNKNOWN) {
       shell_flow_point_insert(&parent->completion_possible_only, at);
       parent->has_possible_completion = true;
       if (!selective)
         continue; /* Preserve definite cuts for other consumers. */
     }
-    if (completion_bound_file && helper_wrapper_file_operand_kind(helper->kind))
-      parent->completion_fd[point->owner] = (uint8_t)fd;
     for (unsigned j = 0; j < point->successor_count; ++j) {
       shell_flow_point_insert(&parent->completion_cuts.edge[j], at);
       parent->has_completion_cuts = true;
@@ -26534,7 +26537,7 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
   bool direct_path =
       parent->completion_bound_file &&
       parent->completion_selector->kind == SG_EFFECT_COMMAND_FILE_OPERAND;
-  bool finite_cover = cwd_tree || direct_path;
+  bool finite_cover = cwd_tree || parent->completion_bound_file;
   for (uint16_t at = 0; at < count; ++at) {
     bool certain_phase =
         shell_flow_point_contains(&parent->completion_cuts.edge[0], at);
@@ -26560,23 +26563,22 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
       sg_error_t error = SG_OK;
       const sg_effect_clause_t *selector = parent->completion_selector;
       operand_storage_t storage;
+      uint8_t fd = parent->completion_fd[owner];
       uint16_t packed =
-          selector->kind == SG_EFFECT_COMMAND_FILE_OPERAND
+          direct_path
               ? possible_scalar_path_keys(subjects->graph, owner, selector,
                                           &paths->keys, &storage, subjects,
                                           &error, true)
+          : fd == UINT8_MAX
+              ? 0u
               : helper_bound_document_labels(subjects->graph, owner, selector,
-                                             parent->completion_fd[owner],
-                                             &paths->keys,
+                                             fd, &paths->keys,
                                              subjects->document_keys, true);
       if (error != SG_OK)
         return error;
-      if (direct_path)
-        owners[owner] = background_bound_path_cover(
-            &paths->keys, packed,
-            parent->completion_tree_scope == BACKGROUND_TREE_BOUND);
-      else
-        owners[owner].certain = packed <= SHELL_DEP_MAX_NODES ? packed : 0;
+      owners[owner] = background_bound_path_cover(
+          &paths->keys, packed,
+          parent->completion_tree_scope == BACKGROUND_TREE_BOUND);
       label = owners[owner].certain;
     }
     if (label && certain_phase) {
@@ -26614,11 +26616,9 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
   bool possible_fixed = parent && parent->has_possible_completion &&
                         !parent->completion_bound_file &&
                         !parent->completion_tree_scope;
-  bool possible_bound =
-      parent && parent->has_possible_completion &&
-      (parent->completion_tree_scope == BACKGROUND_TREE_CWD ||
-       (parent->completion_bound_file &&
-        parent->completion_selector->kind == SG_EFFECT_COMMAND_FILE_OPERAND));
+  bool possible_bound = parent && parent->has_possible_completion &&
+                        (parent->completion_tree_scope == BACKGROUND_TREE_CWD ||
+                         parent->completion_bound_file);
   bool has_cut = parent && (parent->has_completion_cuts || possible_fixed ||
                             possible_bound);
   const st_policy_t *completion = has_cut ? parent->completion_policy : NULL;

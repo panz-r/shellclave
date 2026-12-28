@@ -37470,6 +37470,40 @@ static void test_declared_background_completion_boundary(void) {
       "emit_fixture b & if relay_fixture -- join_fixture 4 /project/a "
       "4>>a 5>>b; then read_fixture b & fi",
       &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, dynamic_cut.id);
+  sg_effect_rule_t scoped_descriptor = dynamic_cut;
+  scoped_descriptor.background_completion_cwd_trees =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("13:/project/left,");
+  CHECK(sg_gate_set_effect_rules(gate, &scoped_descriptor, 1) == SG_OK);
+  const char qualified_descriptor[] =
+      "emit_fixture /project/a & if probe; then cd ./left || exit 1; "
+      "else cd ./right || exit 1; fi; "
+      "if relay_fixture -- join_fixture 4 /project/a 4>>/project/a; then "
+      "read_fixture /project/a & fi";
+  check_with_limits(gate, qualified_descriptor, &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, scoped_descriptor.id);
+  check_with_limits(
+      gate,
+      "emit_fixture /project/b & if probe; then cd ./left || exit 1; "
+      "else cd ./right || exit 1; fi; "
+      "if relay_fixture -- join_fixture 4 /project/a 4>>/project/a; then "
+      "read_fixture /project/b & fi",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, scoped_descriptor.id);
+  sg_effect_rule_t descriptor_grades[] = {scoped_descriptor, scoped_descriptor};
+  descriptor_grades[0].background_conflict_proof_only = true;
+  descriptor_grades[0].outcome = SG_VERDICT_DENY_ESCALATE;
+  descriptor_grades[1].id++;
+  CHECK(sg_gate_set_effect_rules(gate, descriptor_grades, 2) == SG_OK);
+  check_with_limits(gate, qualified_descriptor, &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, descriptor_grades[1].id);
+  check_with_limits(
+      gate,
+      "emit_fixture /project/a & if probe; then cd ./left || exit 1; "
+      "else cd ./right || exit 1; fi; "
+      "if relay_fixture -- join_fixture 5 /project/a 4>>/project/a "
+      "5>>/project/b; "
+      "then read_fixture /project/a & fi",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY_ESCALATE,
+      descriptor_grades[0].id);
   rule.background_use_parent_routes = false;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   st_policy_t *wait_policy = command_policy("wait *");
