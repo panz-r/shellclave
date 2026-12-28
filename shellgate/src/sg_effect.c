@@ -23876,8 +23876,9 @@ static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
   uint8_t cut_key;
   const shell_flow_edge_cuts_t *cuts =
       background_cuts_for(paths, label, &cut_key, optimistic);
-  return shell_flow_parent_distinct_route_witness_cut(
-             &parent->graph, &parent->reached, writers, other, cuts, witness)
+  return shell_flow_parent_distinct_route_witness_indexed(
+             &parent->graph, &parent->reached, writers, other,
+             parent->launch_point, cuts, witness)
              ? FACT_YES
              : FACT_NO;
 }
@@ -26699,17 +26700,17 @@ static SHELL_NONNULL(1, 2, 3, 4) sg_error_t background_access_route_uncertainty(
     if (parent->graph.point_count > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
     *visits += parent->graph.point_count;
-    hit = shell_flow_parent_distinct_route_witness_cut(
+    hit = shell_flow_parent_distinct_route_witness_indexed(
         &parent->graph, &parent->reached, &cohorts->opaque_writers,
-        &cohorts->all, cuts, witness);
+        &cohorts->all, parent->launch_point, cuts, witness);
   }
   if (!hit && cohorts->any_opaque_reader) {
     if (parent->graph.point_count > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
     *visits += parent->graph.point_count;
-    hit = shell_flow_parent_distinct_route_witness_cut(
+    hit = shell_flow_parent_distinct_route_witness_indexed(
         &parent->graph, &parent->reached, &cohorts->opaque_readers,
-        &cohorts->writers, cuts, witness);
+        &cohorts->writers, parent->launch_point, cuts, witness);
   }
   if (hit)
     background_open_unproved(memo, witness[1], witness[0]);

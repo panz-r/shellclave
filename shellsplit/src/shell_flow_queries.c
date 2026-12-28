@@ -1511,20 +1511,31 @@ static SHELL_NONNULL(1) void parent_enqueue_origin(parent_distinct_walk_t *walk,
   walk->pending[walk->count++] = (uint16_t)(2u * at + slot);
 }
 
-static SHELL_NONNULL(1, 2, 3, 4, 6) bool parent_distinct_in_order(
+static SHELL_NONNULL(1, 2, 3, 4, 7) bool parent_distinct_in_order(
     const shell_flow_graph_t *graph, const shell_flow_point_set_t *reached,
     const shell_flow_owner_set_t *starts, const shell_flow_owner_set_t *targets,
-    const shell_flow_edge_cuts_t *cuts, uint8_t witness[2]) {
+    const uint16_t *launch_points, const shell_flow_edge_cuts_t *cuts,
+    uint8_t witness[2]) {
   parent_distinct_walk_t walk;
   walk.count = 0;
   memset(walk.origins, SHELL_FLOW_NO_OWNER,
          graph->point_count * sizeof walk.origins[0]);
-  for (uint16_t at = 0; at < graph->point_count; ++at) {
-    const shell_flow_point_t *point = &graph->points[at];
-    if (point->kind == SHELL_FLOW_ASYNC_LAUNCH &&
-        shell_flow_point_contains(reached, at) &&
-        shell_flow_owner_contains(starts, point->owner))
-      parent_enqueue_origin(&walk, at, point->owner);
+  if (launch_points) {
+    for (uint8_t owner = shell_flow_owner_next(starts, 0);
+         owner != SHELL_FLOW_NO_OWNER;
+         owner = shell_flow_owner_next(starts, (uint8_t)(owner + 1u))) {
+      uint16_t at = launch_points[owner];
+      if (at != SHELL_FLOW_NO_POINT && shell_flow_point_contains(reached, at))
+        parent_enqueue_origin(&walk, at, owner);
+    }
+  } else {
+    for (uint16_t at = 0; at < graph->point_count; ++at) {
+      const shell_flow_point_t *point = &graph->points[at];
+      if (point->kind == SHELL_FLOW_ASYNC_LAUNCH &&
+          shell_flow_point_contains(reached, at) &&
+          shell_flow_owner_contains(starts, point->owner))
+        parent_enqueue_origin(&walk, at, point->owner);
+    }
   }
   while (walk.count) {
     uint16_t slot = walk.pending[--walk.count];
@@ -1552,14 +1563,33 @@ bool shell_flow_parent_distinct_route_witness(
                                                       second, NULL, witness);
 }
 
+static SHELL_NONNULL(1, 2, 3, 4, 7) bool parent_distinct_route_witness(
+    const shell_flow_graph_t *graph, const shell_flow_point_set_t *reached,
+    const shell_flow_owner_set_t *first, const shell_flow_owner_set_t *second,
+    const uint16_t *launch_points, const shell_flow_edge_cuts_t *cuts,
+    uint8_t witness[2]) {
+  return parent_distinct_in_order(graph, reached, first, second, launch_points,
+                                  cuts, witness) ||
+         (first != second &&
+          parent_distinct_in_order(graph, reached, second, first, launch_points,
+                                   cuts, witness));
+}
+
 bool shell_flow_parent_distinct_route_witness_cut(
     const shell_flow_graph_t *graph, const shell_flow_point_set_t *reached,
     const shell_flow_owner_set_t *first, const shell_flow_owner_set_t *second,
     const shell_flow_edge_cuts_t *cuts, uint8_t witness[2]) {
-  return parent_distinct_in_order(graph, reached, first, second, cuts,
-                                  witness) ||
-         (first != second && parent_distinct_in_order(graph, reached, second,
-                                                      first, cuts, witness));
+  return parent_distinct_route_witness(graph, reached, first, second, NULL,
+                                       cuts, witness);
+}
+
+bool shell_flow_parent_distinct_route_witness_indexed(
+    const shell_flow_graph_t *graph, const shell_flow_point_set_t *reached,
+    const shell_flow_owner_set_t *first, const shell_flow_owner_set_t *second,
+    const uint16_t *launch_points, const shell_flow_edge_cuts_t *cuts,
+    uint8_t witness[2]) {
+  return parent_distinct_route_witness(graph, reached, first, second,
+                                       launch_points, cuts, witness);
 }
 
 bool shell_flow_parent_access_witness(const shell_flow_graph_t *graph,

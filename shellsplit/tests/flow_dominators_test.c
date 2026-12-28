@@ -7810,6 +7810,11 @@ static void parent_distinct_owner_routes(void) {
           {.kind = SHELL_FLOW_EXIT_FAILURE},
       }};
   static const uint16_t point_of[] = {1, 2, 3, 4, 6};
+  uint16_t launch_points[SHELL_DEP_MAX_NODES];
+  for (unsigned owner = 0; owner < SHELL_DEP_MAX_NODES; ++owner)
+    launch_points[owner] = SHELL_FLOW_NO_POINT;
+  for (unsigned at = 0; at < sizeof point_of / sizeof *point_of; ++at)
+    launch_points[at + 2u] = point_of[at];
   bool reach[5][SHELL_FLOW_MAX_POINTS];
   shell_flow_point_set_t entry;
   shell_flow_forward_index(&graph, 0, &entry);
@@ -7868,6 +7873,20 @@ static void parent_distinct_owner_routes(void) {
                              &graph, &entry, &first, a == b ? &first : &second,
                              witness);
         CHECK(got == expected);
+        uint8_t sparse[2] = {135, 136};
+        CHECK(shell_flow_parent_distinct_route_witness_indexed(
+                  &graph, &entry, &first, a == b ? &first : &second,
+                  launch_points, cut ? &cuts : NULL, sparse) == expected);
+        if (got) {
+          CHECK(sparse[0] >= 2 && sparse[0] <= 5 && sparse[1] >= 2 &&
+                sparse[1] <= 5 && sparse[0] != sparse[1]);
+          unsigned x = sparse[0] - 2u, y = sparse[1] - 2u;
+          CHECK(reach[x][point_of[y]]);
+          CHECK(((a & (1u << x)) && (b & (1u << y))) ||
+                ((b & (1u << x)) && (a & (1u << y))));
+        } else {
+          CHECK(sparse[0] == 135 && sparse[1] == 136);
+        }
         if (!got) {
           CHECK(witness[0] == 135 && witness[1] == 136);
           continue;

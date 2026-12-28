@@ -1511,6 +1511,17 @@ bool shell_flow_parent_distinct_route_witness_cut(
     const shell_flow_edge_cuts_t *cuts, uint8_t witness[2])
     SHELL_NONNULL(1, 2, 3, 4, 6);
 
+/* Identical query with a borrowed owner-to-async-point index. For every
+ * owner selected by either role, launch_points[owner] is its unique launch
+ * point in graph, or NO_POINT if none. The indexed launch may be unreached;
+ * only the uncut reached closure can seed a pair. The index and output
+ * must not overlap. This avoids scanning unrelated control points per role. */
+bool shell_flow_parent_distinct_route_witness_indexed(
+    const shell_flow_graph_t *graph, const shell_flow_point_set_t *reached,
+    const shell_flow_owner_set_t *first, const shell_flow_owner_set_t *second,
+    const uint16_t *launch_points, const shell_flow_edge_cuts_t *cuts,
+    uint8_t witness[2]) SHELL_NONNULL(1, 2, 3, 4, 5, 7);
+
 /* Same graph, initialized sets, non-overlap and bounds as point cuts above.
  * All roots remain initially reachable, regardless of outgoing cuts. */
 void shell_flow_forward_edge_cut_index(const shell_flow_graph_t *graph,
