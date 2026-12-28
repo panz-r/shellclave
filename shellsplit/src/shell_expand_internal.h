@@ -97,8 +97,9 @@ typedef struct {
   /* Optional occurrence-local detail for fallback/literal classification. */
   union {
     uint16_t pathname_unmatched_count;
-    uint16_t pathname_unmatched_mask;  /* Exact positions; count <= 16. */
-    uint16_t pathname_match_run_start; /* Exact positions; count > 16. */
+    uint16_t pathname_unmatched_mask;      /* Exact positions; count <= 16. */
+    uint16_t pathname_match_run_start;     /* Wide two-class positions. */
+    uint16_t pathname_fallback_suffix_len; /* Wide three-class positions. */
   };
 } shell_dep_word_value_t;
 
@@ -145,6 +146,16 @@ static inline SHELL_NONNULL(1) size_t
     if (fallbacks &&
         value->pathname_evidence == SHELL_WORD_PATHNAME_CLASSIFIED_FALLBACKS)
       return matches;
+  } else if (value->pathname_evidence ==
+             SHELL_WORD_PATHNAME_CLASSIFIED_FALLBACKS) {
+    if (fallbacks) {
+      size_t start = value->count - value->pathname_fallback_suffix_len;
+      size_t first = offset > start ? offset : start;
+      return offset + count > first ? offset + count - first : 0u;
+    }
+    size_t end = value->pathname_match_run_length;
+    end = end < offset + count ? end : offset + count;
+    return end > offset ? end - offset : 0u;
   } else {
     size_t start = value->pathname_match_run_start;
     size_t end = start + value->pathname_match_run_length;

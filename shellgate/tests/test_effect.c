@@ -31527,6 +31527,7 @@ typedef struct {
   size_t pathname_match_count, pathname_match_mask, pathname_unmatched_mask;
   size_t pathname_unmatched_count;
   size_t pathname_match_run_start, pathname_match_run_length;
+  size_t pathname_fallback_suffix_length;
 } glob_fields_fixture_t;
 
 static shell_expand_status_t
@@ -31557,6 +31558,8 @@ resolve_fixture_glob(const shell_expand_word_request_t *request,
     *request->pathname_unmatched_count = fixture->pathname_unmatched_count;
   *request->pathname_match_run_start = fixture->pathname_match_run_start;
   *request->pathname_match_run_length = fixture->pathname_match_run_length;
+  *request->pathname_fallback_suffix_length =
+      fixture->pathname_fallback_suffix_length;
   return fixture->pathname_evidence ? fixture->pathname_evidence
                                     : SHELL_EXPAND_RESOLVED;
 }
@@ -32542,6 +32545,26 @@ static void test_wide_pathname_run_respects_declared_footer(void) {
   fields.pathname_match_count = 17u; /* counts and runs cannot mix */
   CHECK(sg_gate_evaluate(gate, source, sizeof source - 1u, buffer, bytes,
                          &result) == SG_ERR_EXPAND);
+  /* A terminal retained pattern is not a match even though all 18
+   * byte strings agree. A middle ordinary field is neither class. */
+  fields.pathname_evidence =
+      SHELL_EXPAND_RESOLVED_PATHNAME_FALLBACKS_WITH_LITERALS;
+  fields.pathname_match_run_start = 0;
+  fields.pathname_match_run_length = 16u;
+  fields.pathname_match_count = 0u;
+  fields.pathname_fallback_suffix_length = 1u;
+  check_source_fields(gate, source, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  rule.first.path_tail_requires_pathname_matches = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, source, buffer, bytes, SG_EFFECT_MATCH, rule.id);
+  rule.first.path_footer_fields = 2u; /* exclude the literal and the fallback */
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, source, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  fields.pathname_fallback_suffix_length = 2u; /* no ordinary field */
+  CHECK(sg_gate_evaluate(gate, source, sizeof source - 1u, buffer, bytes,
+                         &result) == SG_ERR_EXPAND);
+  fields.pathname_match_run_length = 0u; /* empty match prefix is valid */
+  check_source_fields(gate, source, buffer, bytes, SG_EFFECT_MATCH, rule.id);
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(shape);

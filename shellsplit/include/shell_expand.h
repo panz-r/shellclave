@@ -107,7 +107,8 @@ typedef enum {
   /* Includes retained unmatched patterns and ordinary literals, with
    * optional matches. Supply disjoint masks for at most 16 fields, or
    * exact class counts when positions are not certified. Either form
-   * must leave at least one literal and include at least one fallback. */
+   * must leave at least one literal and include at least one fallback.
+   * For grouped wide results, see pathname_fallback_suffix_length. */
   SHELL_EXPAND_RESOLVED_PATHNAME_FALLBACKS_WITH_LITERALS = 7,
   /* A complete nonempty argv contribution consisting only of ordinary
    * literal fields, with no pathname matches or retained patterns. The
@@ -210,6 +211,14 @@ typedef struct {
    * reaching state. Do not mix with counts or masks. These outputs are
    * initialized to zero and valid only during the callback. */
   size_t *pathname_match_run_start, *pathname_match_run_length;
+  /* Optional exact wide PATHNAME_FALLBACKS_WITH_LITERALS classification.
+   * In returned argv order the match prefix (possibly empty) is written to
+   * pathname_match_run_length, followed by at least one ordinary field,
+   * followed by this nonempty fallback suffix. Both lengths fit in 16
+   * bits. Leave all other classification outputs zero. As with other
+   * position certificates, classification must hold on every reaching
+   * state. Zero means this form is not supplied. */
+  size_t *pathname_fallback_suffix_length;
 } shell_expand_word_request_t;
 
 typedef shell_expand_status_t (*shell_expand_word_netargv_fn)(
