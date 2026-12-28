@@ -2519,7 +2519,8 @@ static SHELL_NONNULL(1) bool valid_file_scope(const sg_effect_clause_t *c) {
       return false;
   }
   if (pathname_budget_kind(c->kind) &&
-      (c->path_open_modes & ~OPEN_BUDGET_MODES))
+      ((c->path_open_modes & ~OPEN_BUDGET_MODES) ||
+       c->original_open_descriptor_plus_one > SHELL_DEP_FD_MAX + 1u))
     return false;
   if (c->kind == SG_EFFECT_PATHNAME_OPEN_BUDGET_IN_CWD_TREE) {
     if (lexical_tree_union_mode(scope_path_match(c)))
@@ -3796,7 +3797,7 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
   if (c->pipe_receiver_descriptor && !command_byte_key_kind(c->kind) &&
       !pipe_setting_role(c->kind) && !option_key &&
       c->kind != SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE &&
-      !direct_open_scope_kind(c->kind))
+      !direct_open_scope_kind(c->kind) && !pathname_budget_kind(c->kind))
     return false;
   unsigned output_lane = nonpipe_output_lane(c->kind);
   if (c->inherited_output_destinations &&
@@ -4694,10 +4695,17 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   if ((direct_open_scope_kind(r->first.kind) &&
        r->first.original_open_descriptor_plus_one &&
        r->action != SG_EFFECT_DENY_IF &&
-       r->action != SG_EFFECT_RESTRICT_ON_MATCH) ||
-      (direct_open_scope_kind(r->second.kind) &&
+       r->action != SG_EFFECT_RESTRICT_ON_MATCH &&
+       !open_budget_action(r->action)) ||
+      (pathname_budget_kind(r->first.kind) &&
+       r->first.original_open_descriptor_plus_one &&
+       !open_budget_action(r->action)) ||
+      ((direct_open_scope_kind(r->second.kind) ||
+        pathname_budget_kind(r->second.kind)) &&
        r->second.original_open_descriptor_plus_one) ||
-      (r->invalidator && direct_open_scope_kind(r->invalidator->kind) &&
+      (r->invalidator &&
+       (direct_open_scope_kind(r->invalidator->kind) ||
+        pathname_budget_kind(r->invalidator->kind)) &&
        r->invalidator->original_open_descriptor_plus_one))
     return false;
   bool profile_row_options = environment_profile_has_row_slots(r);
@@ -20613,6 +20621,8 @@ static SHELL_NONNULL(1,
           a->path_footer_fields == b->path_footer_fields) &&
          (!setup_path_selector_kind(a->kind) ||
           (a->path_open_modes == b->path_open_modes &&
+           a->original_open_descriptor_plus_one ==
+               b->original_open_descriptor_plus_one &&
            open_scope_uses_cwd(a) == open_scope_uses_cwd(b))) &&
          ((a->kind != SG_EFFECT_AUX_FD_FILE_SLOT &&
            !auxiliary_route_binding_kind(a->kind)) ||
@@ -27928,9 +27938,16 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
         ((proof_only || (completion_live && phase == FACT_YES)) &&
          !shell_flow_owner_contains(&live_setup, (uint8_t)owner_id)))
       continue;
+    fact_truth_t descriptor = original_open_descriptor_grade(
+        read ? edge->target_fd : edge->source_fd,
+        clause->original_open_descriptor_plus_one);
+    if (descriptor == FACT_NO || (proof_only && descriptor != FACT_YES))
+      continue;
     seen[document] = 1;
     fact_truth_t open_mode = original_open_mode_grade(
         graph->nodes[document].doc.path_open_mode, modes);
+    if (descriptor < open_mode)
+      open_mode = descriptor;
     if (open_mode == FACT_NO)
       continue;
 

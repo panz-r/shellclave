@@ -15242,6 +15242,21 @@ static void test_output_open_attempt_limit(void) {
   CHECK(graph.edges[hit.first_edge].from == hit.first_owner);
   CHECK(sg_result_deciding_policy(&result).effect_rule_id == 4823);
 
+  sg_effect_rule_t slot = rule;
+  slot.id += 101;
+  slot.first.original_open_descriptor_plus_one = 3u;
+  CHECK(sg_gate_set_effect_rules(gate, &slot, 1) == SG_OK);
+  check_with_limits(gate, ": >log 2>&1; : 2>log", &limits, SG_EFFECT_NO_MATCH,
+                    0, 0);
+  check_with_limits(gate, ": 2>log >receipt; : 2>log", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, slot.id);
+  sg_effect_rule_t descriptor_order[] = {slot, slot};
+  descriptor_order[0].first.original_open_descriptor_plus_one = 2u;
+  descriptor_order[0].id++;
+  CHECK(sg_gate_set_effect_rules(gate, descriptor_order, 2) == SG_OK);
+  check_with_limits(gate, ": >log; : 2>log; : 2>log", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, slot.id);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   const char *branch_covered[] = {"if probe; then : >log; else : >log; fi",
                                   "false && : >log; : >log"};
   for (size_t j = 0; j < sizeof branch_covered / sizeof *branch_covered; ++j)
@@ -27890,6 +27905,27 @@ static void test_input_open_route_budgets(void) {
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60118);
   check_with_limits(gate, "inspect_fixture <>private/a", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t slot = rule;
+  slot.id += 101;
+  slot.first.kind = SG_EFFECT_PATHNAME_OPEN_BUDGET;
+  slot.first.path_open_modes =
+      (1u << SHELL_DEP_PATH_OPEN_READ) | (1u << SHELL_DEP_PATH_OPEN_READ_WRITE);
+  slot.first.original_open_descriptor_plus_one = 4u;
+  shell_dep_limits_t both = limits;
+  both.capture_output_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, &slot, 1) == SG_OK);
+  check_with_limits(gate, "inspect_fixture 3<>private/a", &both,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "inspect_fixture <private/a 3<&0 3<private/b", &both,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "inspect_fixture 3<private/a 3<>private/./a", &both,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, slot.id);
+  slot.action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
+  CHECK(sg_gate_set_effect_rules(gate, &slot, 1) == SG_OK);
+  check_with_limits(gate, "inspect_fixture 3<>private/a", &both,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "inspect_fixture 3<private/a 3<>private/./b", &both,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, slot.id);
   rule.join = SG_EFFECT_JOIN_FILE;
   rule.second = (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
                                      .owner_policy = reader,
