@@ -2228,6 +2228,12 @@ typedef enum {
   SG_EFFECT_STANDARD_PATH_NOT_REQUESTED,
 } sg_effect_standard_path_request_t;
 
+typedef enum {
+  SG_EFFECT_PATH_LIST_REQUEST_ANY = 0,
+  SG_EFFECT_PATH_LIST_REQUEST_BARE,
+  SG_EFFECT_PATH_LIST_REQUEST_EXPLICIT,
+} sg_effect_path_list_request_t;
+
 typedef struct {
   sg_effect_kind_t kind;
   union {
@@ -2770,6 +2776,11 @@ typedef struct {
   /* On the same selectors, optionally require or exclude a literal -p
    * on that resolved wrapper. This does not claim that a search occurred. */
   uint8_t executable_standard_path_request;
+  /* On unbound fixed search-directory lists, require a bare executable
+   * name, or an explicit absolute or relative request containing a slash.
+   * Classifies the effective argv head after Bash wrapper resolution, not
+   * whether Bash searched PATH or what it actually executed. */
+  uint8_t path_list_executable_request;
   /* On declared traversal policies only: independently bound the root
    * declaration relative to its containing approved root or workspace.
    * Zero places no root-depth bound. Target depth is measured from the

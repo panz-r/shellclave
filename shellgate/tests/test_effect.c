@@ -53177,6 +53177,27 @@ static void test_fixed_toolchain_path_list_with_cwd_alternatives(void) {
   CHECK(sg_gate_set_effect_rules(gate, &lookup, 1) == SG_OK);
   check_with_limits(gate, "TOOL_PATH=tool/bin command -- worker", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
+  add_command_pattern(owner, "command -- ./bin/worker");
+  add_command_pattern(commands, "command -- ./bin/worker");
+  sg_effect_rule_t request = lookup;
+  request.id += 2;
+  request.first.path_list_executable_request = SG_EFFECT_PATH_LIST_REQUEST_BARE;
+  CHECK(sg_gate_set_effect_rules(gate, &request, 1) == SG_OK);
+  check_with_limits(gate, "TOOL_PATH=tool/bin command -- 'worker'", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "TOOL_PATH=tool/bin command -- ./bin/worker", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, request.id);
+  request.first.path_list_executable_request =
+      SG_EFFECT_PATH_LIST_REQUEST_EXPLICIT;
+  CHECK(sg_gate_set_effect_rules(gate, &request, 1) == SG_OK);
+  check_with_limits(gate, "TOOL_PATH=tool/bin command -- './bin/worker'",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "TOOL_PATH=tool/bin command -- worker", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, request.id);
+  check_with_limits(gate, "TOOL_PATH=/outside command -- ./bin/worker", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, request.id);
+  request.first.path_list_executable_request = 3;
+  CHECK(sg_gate_set_effect_rules(gate, &request, 1) == SG_ERR_INVALID);
   static const char overlapping[] =
       "TOOL_PATH=17:/project/tool/bin,13:/project/tool,";
   ordered.first.environment_assignment = overlapping;

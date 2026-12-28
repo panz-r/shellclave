@@ -3704,6 +3704,11 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
   if (c->path_list_includes_executable_directory &&
       !c->path_list_binds_executable)
     return false;
+  if (c->path_list_executable_request &&
+      (!fixed_env_path_list_kind(c->kind) || c->path_list_binds_executable ||
+       c->path_list_at_exec_setup ||
+       c->path_list_executable_request > SG_EFFECT_PATH_LIST_REQUEST_EXPLICIT))
+    return false;
   if (c->path_list_exec_accepts_entry_export && !c->path_list_at_exec_setup)
     return false;
   if (c->path_list_at_exec_setup &&
@@ -9260,6 +9265,25 @@ static SHELL_NONNULL(1, 2) fact_truth_t
       (wrappers && !(wrappers & (1u << cmd->effective_command_wrapper))))
     return FACT_NO;
   return FACT_YES;
+}
+
+/* A fixed-list requirement can independently require name or pathname
+ * form. Decode the same effective head as the bound path checks. */
+static SHELL_NONNULL(1) fact_truth_t
+    path_list_executable_form(const shell_dep_cmd_t *cmd, uint8_t request) {
+  if (!cmd->effective_command_known)
+    return FACT_UNKNOWN;
+  char word[SG_EFFECT_MAX_PATH + 1u];
+  size_t length;
+  if (!decode_arg(cmd, cmd->effective_command_token, word, sizeof(word),
+                  &length, NULL))
+    return FACT_UNKNOWN;
+  if (!length)
+    return FACT_NO;
+  bool explicit_path = memchr(word, '/', length) != NULL;
+  return explicit_path == (request == SG_EFFECT_PATH_LIST_REQUEST_EXPLICIT)
+             ? FACT_YES
+             : FACT_NO;
 }
 
 /* Shellsplit owns wrapper selection and lexical normalization. This
@@ -18973,6 +18997,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
                                    c->executable_standard_path_request)
                               ? executable_request_mode(&node->cmd, c)
                               : FACT_YES;
+    if (c->path_list_executable_request && lookup != FACT_NO) {
+      fact_truth_t form = path_list_executable_form(
+          &node->cmd, c->path_list_executable_request);
+      if (form < lookup)
+        lookup = form;
+    }
     if (c->path_list_at_exec_setup)
       lookup =
           !node->cmd.effective_command_known ? FACT_UNKNOWN
