@@ -12244,13 +12244,15 @@ static inline SHELL_NONNULL(1, 2, 3) fact_truth_t
 /* Scope proof is derived from the same cached path and phase facts.
  * Exclude unknown paths only for the proof grade. Model owner policies
  * are intentionally not part of this cheap prefilter. */
-static SHELL_NONNULL(1, 2, 3) uint8_t
-    scope_open_classes(const shell_dep_graph_t *graph,
-                       setup_open_index_t *index,
-                       const sg_effect_clause_t *clause) {
+static SHELL_NONNULL(1, 2, 3, 4, 5) bool scope_open_classes(
+    const shell_dep_graph_t *graph, setup_open_index_t *index,
+    const sg_effect_clause_t *clause, uint32_t *visits, uint8_t *out) {
   if (!index->scope_proof_ready) {
     uint8_t classes = 0;
     for (uint16_t j = 0; j < index->count; ++j) {
+      if (*visits == SG_EFFECT_MAX_VISITS)
+        return false;
+      ++*visits;
       if (index->phase_truth[j] != FACT_YES ||
           cached_open_scope(graph, index, clause, j) != FACT_YES)
         continue;
@@ -12263,7 +12265,8 @@ static SHELL_NONNULL(1, 2, 3) uint8_t
     index->scope_proved_classes = classes;
     index->scope_proof_ready = true;
   }
-  return index->scope_proved_classes;
+  *out = index->scope_proved_classes;
+  return true;
 }
 
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
@@ -12315,16 +12318,16 @@ static SHELL_NONNULL(1, 3) void index_input_opens(
 }
 
 #ifdef SHELLGATE_TEST_ALLOCATOR
-static _Thread_local size_t test_setup_attribute_census_passes;
-size_t sg_test_setup_attribute_census_passes(void) {
-  return test_setup_attribute_census_passes;
+static _Thread_local size_t test_open_census_raw_passes;
+size_t sg_test_open_census_raw_passes(void) {
+  return test_open_census_raw_passes;
 }
 #endif
 
-/* Setup-state predicates share the captured-open census. Charge each raw
- * traversal only when its input or output side is missing, then meter
- * individual retained candidates in the predicate itself. */
-static SHELL_NONNULL(1, 3, 5) bool prepare_setup_attribute_census(
+/* Captured-open predicates share the census. Charge each raw traversal
+ * only when its input or output side is missing, then meter individual
+ * retained candidates in the predicate itself. */
+static SHELL_NONNULL(1, 3, 5) bool prepare_metered_open_census(
     const shell_dep_graph_t *graph, const shell_flow_command_index_t *phases,
     setup_open_index_t *index, bool input, uint32_t *visits) {
   unsigned scans = !index->ready + (input && !index->input_ready);
@@ -12333,7 +12336,7 @@ static SHELL_NONNULL(1, 3, 5) bool prepare_setup_attribute_census(
     return false;
   *visits += count;
 #ifdef SHELLGATE_TEST_ALLOCATOR
-  test_setup_attribute_census_passes += scans;
+  test_open_census_raw_passes += scans;
 #endif
   if (input)
     index_input_opens(graph, phases, index);
@@ -12381,15 +12384,16 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
   }
   if (proof_only && !phases)
     return SG_OK;
-  if (graph->edge_count > SG_EFFECT_MAX_VISITS - *visits)
+  if (!prepare_metered_open_census(graph, phases, opens, true, visits))
     return SG_ERR_TRUNC;
-  *visits += graph->edge_count;
-  index_input_opens(graph, phases, opens);
   if (proof_only && !opens->input_proved)
     return SG_OK;
   if (clause->path)
     prepare_open_scope(opens, clause);
   for (uint16_t j = 0; j < opens->input_count; ++j) {
+    if (*visits == SG_EFFECT_MAX_VISITS)
+      return SG_ERR_TRUNC;
+    ++*visits;
     uint16_t slot = opens->count + j;
     fact_truth_t phase = (fact_truth_t)opens->phase_truth[slot];
     if (proof_only && phase != FACT_YES)
@@ -12448,9 +12452,6 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
                      command_subject_index_t *subjects, uint32_t *visits,
                      sg_effect_result_t *best, int *rank, bool *decided) {
   const sg_effect_clause_t *clause = &step->rule.first;
-  if (graph->edge_count > SG_EFFECT_MAX_VISITS - *visits)
-    return SG_ERR_TRUNC;
-  *visits += graph->edge_count;
   bool proof_only = step->rule.action == SG_EFFECT_DENY_IF;
   bool truncate = clause->kind == SG_EFFECT_OUTPUT_OPEN_TRUNCATE;
   if ((truncate || clause->path_open_modes ||
@@ -12463,21 +12464,30 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
   }
   if (proof_only && (!phases || !graph->output_opens_captured))
     return SG_OK;
-  index_setup_opens(graph, phases, opens);
+  if (!prepare_metered_open_census(graph, phases, opens, false, visits))
+    return SG_ERR_TRUNC;
   bool nonappend = clause->kind == SG_EFFECT_OUTPUT_OPEN_NONAPPEND;
   unsigned classes = nonappend ? OPEN_CLASS_NONAPPEND : OPEN_CLASS_ANY;
   if (proof_only && !(opens->proved_classes & classes))
     return SG_OK;
   if (clause->path) {
     prepare_open_scope(opens, clause);
-    if (proof_only && !(scope_open_classes(graph, opens, clause) & classes))
-      return SG_OK;
+    if (proof_only) {
+      uint8_t scoped;
+      if (!scope_open_classes(graph, opens, clause, visits, &scoped))
+        return SG_ERR_TRUNC;
+      if (!(scoped & classes))
+        return SG_OK;
+    }
   }
   uint8_t seen[SHELL_DEP_MAX_NODES];
   bool deduplicate = truncate && !clause->original_open_descriptor_plus_one;
   if (deduplicate)
     memset(seen, 0, graph->node_count);
   for (uint16_t j = 0; j < opens->count; ++j) {
+    if (*visits == SG_EFFECT_MAX_VISITS)
+      return SG_ERR_TRUNC;
+    ++*visits;
     uint16_t i = opens->edges[j];
     const shell_dep_edge_t *edge = &graph->edges[i];
     if (nonappend && output_edge_appends(edge))
@@ -16841,7 +16851,7 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11, 12) sg_error_t
   const sg_effect_clause_t *clause = &step->rule.first;
   bool proof_only = step->rule.action == SG_EFFECT_DENY_IF;
   sg_error_t error = SG_OK;
-  if (!prepare_setup_attribute_census(graph, phases, opens, false, visits))
+  if (!prepare_metered_open_census(graph, phases, opens, false, visits))
     return SG_ERR_TRUNC;
   if (clause->path)
     prepare_open_scope(opens, clause);
@@ -17189,7 +17199,7 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11, 12) sg_error_t
   }
   if (proof_only && !limits)
     return SG_OK;
-  if (!prepare_setup_attribute_census(graph, phases, opens, input, visits))
+  if (!prepare_metered_open_census(graph, phases, opens, input, visits))
     return SG_ERR_TRUNC;
   if (clause->path)
     prepare_open_scope(opens, clause);

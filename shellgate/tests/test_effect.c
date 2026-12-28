@@ -21891,17 +21891,31 @@ static void test_setup_attribute_rules_share_read_and_write_censuses(void) {
   const char source[] = "ulimit -t4 && umask 077 && worker 3<input 4>output";
   CHECK(shell_dep_graph_parse(source, sizeof source - 1u, "/project", &limits,
                               &graph) == SHELL_DEP_OK);
-  size_t scans = sg_test_setup_attribute_census_passes();
+  size_t scans = sg_test_open_census_raw_passes();
   sg_effect_result_t effect;
   CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &effect) == SG_OK);
   CHECK(effect.status == SG_EFFECT_NO_MATCH);
-  CHECK(sg_test_setup_attribute_census_passes() - scans == 2u);
+  CHECK(sg_test_open_census_raw_passes() - scans == 2u);
+  rules[0].action = SG_EFFECT_DENY_IF;
+  rules[0].first =
+      (sg_effect_clause_t){.kind = SG_EFFECT_OUTPUT_OPEN,
+                           .path = "/project/unmatched",
+                           .path_length = sizeof "/project/unmatched" - 1u,
+                           .owner_policy = commands};
+  rules[1].action = SG_EFFECT_DENY_IF;
+  rules[1].first = rules[0].first;
+  rules[1].first.kind = SG_EFFECT_INPUT_OPEN;
+  CHECK(sg_gate_set_effect_rules(gate, rules, RULES) == SG_OK);
+  scans = sg_test_open_census_raw_passes();
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &effect) == SG_OK);
+  CHECK(effect.status == SG_EFFECT_NO_MATCH);
+  CHECK(sg_test_open_census_raw_passes() - scans == 2u);
   rules[RULES - 1].first.maximum_soft_limit = 2u;
   CHECK(sg_gate_set_effect_rules(gate, rules, RULES) == SG_OK);
-  scans = sg_test_setup_attribute_census_passes();
+  scans = sg_test_open_census_raw_passes();
   CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &effect) == SG_OK);
   CHECK(effect.status == SG_EFFECT_MATCH && effect.rule_id == RULES);
-  CHECK(sg_test_setup_attribute_census_passes() - scans == 2u);
+  CHECK(sg_test_open_census_raw_passes() - scans == 2u);
   free(rules);
   sg_gate_free(gate);
   st_policy_free(commands);
