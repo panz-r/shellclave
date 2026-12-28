@@ -6714,7 +6714,8 @@ static SHELL_NONNULL(1, 2) bool same_argv_property(const sg_effect_clause_t *a,
 static SHELL_NONNULL(1, 2) bool same_pipeline_selector(
     const sg_effect_clause_t *a, const sg_effect_clause_t *b) {
   return a->kind == b->kind && a->owner_policy == b->owner_policy &&
-         (!pipeline_open_stage_kind(a->kind) ||
+         (!(pipeline_open_stage_kind(a->kind) ||
+            setup_path_selector_kind(a->kind)) ||
           same_pipeline_open_scope(a, b)) &&
          ((!pipeline_helper_selector(a) && !pipeline_helper_selector(b) &&
            !helper_wrapper_file_operand_kind(a->kind)) ||
@@ -6732,7 +6733,8 @@ static SHELL_NONNULL(1,
     return false;
   if (!(head->pipeline_query & SG_PIPE_MEMBER_PAIR))
     return head->rule.first.kind == SG_EFFECT_COMMAND ||
-           head->rule.first.kind == SG_EFFECT_COMMAND_ARGV_TAIL;
+           head->rule.first.kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
+           pipeline_setup_open_rule(&head->rule);
   return same_pipeline_selector(&next->rule.second, &head->rule.second) &&
          next->rule.pipeline_peer_order == head->rule.pipeline_peer_order &&
          pipeline_trigger_phases(&next->rule) ==
@@ -32702,6 +32704,14 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14) sg_error_t
   return SG_OK;
 }
 
+#ifdef SHELLGATE_TEST_ALLOCATOR
+static _Thread_local size_t test_masked_open_projections;
+
+size_t sg_test_masked_open_projections(void) {
+  return test_masked_open_projections;
+}
+#endif
+
 /* The witness belongs to the stage's setup, not to an invocation or
  * to any one failed open. Join its possible/proved status with the
  * selected original pathname using the normal setup census. */
@@ -32719,6 +32729,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
   uint8_t first = shell_flow_owner_next(owners, 0);
   if (first == SHELL_FLOW_NO_OWNER)
     return SG_OK;
+#ifdef SHELLGATE_TEST_ALLOCATOR
+  ++test_masked_open_projections;
+#endif
   uint8_t requested = open_budget_captures(clause);
   uint8_t available =
       requested &
@@ -33897,11 +33910,20 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10, 11) sg_error_t
           proved ? &pipe_failures[phase].proved
                  : &pipe_failures[phase].possible;
       if (setup_path_selector_kind(step->rule.first.kind)) {
+        uint32_t before = visits;
         error = eval_setup_masked_open(step, graph, modeled ? &commands : NULL,
                                        owners, &setup_opens, &visits, &best,
                                        &rank, &subjects);
         if (error != SG_OK)
           return error;
+        if (rank != step->rank || best.status != SG_EFFECT_MATCH) {
+          /* A repeated scan would have the same verdict at this rank, but
+           * still spends its original logical budget. */
+          uint64_t extra = (uint64_t)step->pipeline_repeat * (visits - before);
+          if (extra > SG_EFFECT_MAX_VISITS - visits)
+            return SG_ERR_TRUNC;
+          visits += (uint32_t)extra;
+        }
         continue;
       }
       error = eval_pipe_failures(step, graph, owners, &subjects, &visits, &best,

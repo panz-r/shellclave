@@ -59594,6 +59594,25 @@ static void test_pipe_invoked_setup_path_scope(void) {
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 60390);
   check_with_limits(gate, "true | [[ a == a ]] 7<input", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
+  enum { RULES = 1024 };
+  sg_effect_rule_t *rules = malloc(RULES * sizeof(*rules));
+  CHECK(rules);
+  rule.action = SG_EFFECT_REQUIRE_PIPE_SETUP_FAILURE_STATUS;
+  for (size_t i = 0; i < RULES; ++i) {
+    rules[i] = rule;
+    rules[i].id += i;
+    rules[i].first.original_open_descriptor_plus_one = i < RULES - 1 ? 9 : 8;
+  }
+  CHECK(sg_gate_set_effect_rules(gate, rules, RULES) == SG_OK);
+  size_t projections = sg_test_masked_open_projections();
+  check_with_limits(gate, "true 7<input | [[ a == a ]]", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rules[RULES - 1].id);
+  CHECK(sg_test_masked_open_projections() - projections == 4);
+  projections = sg_test_masked_open_projections();
+  check_with_limits(gate, "true 8<input | [[ a == a ]]", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rules[0].id);
+  CHECK(sg_test_masked_open_projections() - projections == 4);
+  free(rules);
   sg_gate_free(gate);
   st_policy_free(subject);
   st_policy_free(commands);
