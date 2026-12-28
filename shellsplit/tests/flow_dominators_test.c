@@ -15391,6 +15391,31 @@ static void selective_family_batches_share_only_topology(void) {
             &graph, &reached, NULL, key_cuts, offsets, keys, NULL, families, 2,
             2, false, NULL, &tested) == SHELL_FLOW_NO_POINT);
   CHECK(tested == 2);
+  /* Sorted dictionary order may interleave identical topologies. Both
+   * groups must reuse their own schedules without sharing histories.
+   * The second group cuts the second edge, which no other group cuts. */
+  graph.points[1].successor[0] = 3;
+  graph.points[1].successor[1] = 2;
+  graph.points[1].successor_count = 2;
+  const uint16_t interleaved_cuts[][2] = {{0}, {0, 0x0402u}, {0x0301u}, {0}};
+  const uint16_t interleaved_offsets[] = {0, 4, 8, 8, 8};
+  const uint8_t interleaved_keys[] = {1, 2, 3, 4, 1, 2, 3, 4};
+  const uint8_t interleaved_families[] = {1, 2, 3, 4};
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  builds =
+      shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_FLOW_FAMILY_SCHEDULE);
+#endif
+  CHECK(shell_flow_sparse_family_interval_limit_batch(
+            &graph, &reached, NULL, interleaved_cuts, interleaved_offsets,
+            interleaved_keys, NULL, interleaved_families, 4, 2, false, NULL,
+            &tested) == SHELL_FLOW_NO_POINT);
+  CHECK(tested == 4u);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  CHECK(
+      shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_FLOW_FAMILY_SCHEDULE) -
+          builds ==
+      2u);
+#endif
 }
 
 static void single_family_owner_uses_cut_revisit_or_local_rank(void) {

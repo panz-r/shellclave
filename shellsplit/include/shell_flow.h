@@ -2122,9 +2122,9 @@ uint16_t shell_flow_sparse_weighted_family_interval_limit(
     SHELL_NONNULL(1, 2, 4, 5, 6, 7);
 
 /* Test the given family prefix in caller order, returning the first
- * crossing or NO_POINT and the number of families visited. The same
- * retained schedule serves consecutive families with identical exact cut
- * topology, but they never share count histories or witness identities.
+ * crossing or NO_POINT and the number of families visited. A small
+ * per-batch cache shares schedules across families with identical exact
+ * cut topology, but not count histories or witness identities.
  * NULL weights mean one per observation; otherwise use the weighted bound.
  * Borrow families[0..family_count), with original graph/reset lifetimes.
  * Scratch stays linear in points, regardless of family count. */

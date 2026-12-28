@@ -5224,8 +5224,12 @@ _Static_assert(SHELL_FLOW_MAX_POINTS *(SHELL_FLOW_MAX_ATTEMPT_LIMIT + 1u) <
 typedef struct {
   shell_flow_schedule_t schedule;
   shell_flow_edge_cuts_t cuts;
-  bool known;
 } flow_family_schedule_t;
+
+typedef struct {
+  flow_family_schedule_t *entries;
+  unsigned capacity, count, last;
+} flow_family_schedules_t;
 
 typedef struct {
   shell_flow_point_set_t reached;
@@ -5280,7 +5284,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 10) uint16_t
                                      const uint8_t *keys,
                                      const uint8_t *weights, uint8_t key,
                                      uint8_t limit, bool include_unresolved,
-                                     flow_family_schedule_t *memo) {
+                                     flow_family_schedules_t *memo) {
   if (!key || key == SHELL_FLOW_ANY_ATTEMPT_KEY)
     return SHELL_FLOW_NO_POINT;
   shell_flow_edge_cuts_t cut = projection->cuts;
@@ -5322,21 +5326,29 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 10) uint16_t
   if (!count)
     return SHELL_FLOW_NO_POINT;
   size_t bytes = (graph->point_count + 7u) / 8u;
-  bool reused = memo->known &&
-                !memcmp(cut.edge[0].bits, memo->cuts.edge[0].bits, bytes) &&
-                !memcmp(cut.edge[1].bits, memo->cuts.edge[1].bits, bytes);
+  flow_family_schedule_t *slot = NULL;
+  for (unsigned i = 0; i < memo->count; ++i) {
+    unsigned index = memo->last ^ i;
+    flow_family_schedule_t *candidate = &memo->entries[index];
+    if (!memcmp(cut.edge[0].bits, candidate->cuts.edge[0].bits, bytes) &&
+        !memcmp(cut.edge[1].bits, candidate->cuts.edge[1].bits, bytes)) {
+      slot = candidate;
+      memo->last = index;
+      break;
+    }
+  }
   uint16_t witness;
   if (only < graph->point_count) {
     /* A sole observation owner can exceed its interval budget on the
      * first visit, or by returning along a nonempty retained walk. On a
      * cyclic walk the first observation is the established SCC witness.
      * Do not evict a reusable multi-owner schedule for this query. */
-    if (reused && !memo->schedule.acyclic &&
+    if (slot && !slot->schedule.acyclic &&
         shell_flow_component_is_cyclic(
-            &memo->schedule.components,
-            memo->schedule.components.component[only]))
+            &slot->schedule.components,
+            slot->schedule.components.component[only]))
       witness = 0;
-    else if (!reused &&
+    else if (!slot &&
              shell_flow_reaches_after_edge_cut(graph, only, only, &cut))
       witness = 0;
     else if (count > limit)
@@ -5346,14 +5358,20 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 10) uint16_t
   } else {
     while (cursor <= graph->point_count)
       projected[cursor++] = count;
-    if (!reused) {
+    if (!slot) {
+      /* Prefer an empty slot, then the least recently used topology.
+       * Keep counts local to the family and bound scratch by the graph. */
+      unsigned index = memo->count < memo->capacity ? memo->count++
+                       : memo->capacity == 1u       ? 0u
+                                                    : memo->last ^ 1u;
+      slot = &memo->entries[index];
       shell_flow_schedule_build_between_resets(graph, &projection->reached,
-                                               &cut, &memo->schedule);
-      memo->cuts = cut;
-      memo->known = true;
+                                               &cut, &slot->schedule);
+      slot->cuts = cut;
+      memo->last = index;
       ORIGIN_WORK(SHELLSPLIT_TEST_WORK_FLOW_FAMILY_SCHEDULE);
     }
-    witness = sparse_total_attempt_limit(graph, &memo->schedule, projected,
+    witness = sparse_total_attempt_limit(graph, &slot->schedule, projected,
                                          limit, NULL, &cut, NULL);
   }
 
@@ -5390,8 +5408,8 @@ uint16_t shell_flow_sparse_key_family_interval_limit(
     const shell_flow_edge_cuts_t *resets, const uint16_t (*reset_keys)[2],
     const uint16_t *offsets, const uint8_t *keys, uint8_t key, uint8_t limit,
     bool include_unresolved, const shell_flow_point_set_t *completion_live) {
-  flow_family_schedule_t memo;
-  memo.known = false;
+  flow_family_schedule_t entry;
+  flow_family_schedules_t memo = {.entries = &entry, .capacity = 1u};
   flow_family_projection_t projection;
   flow_family_projection_prepare(graph, reached, completion_live, resets,
                                  reset_keys, offsets, &projection);
@@ -5408,8 +5426,8 @@ uint16_t shell_flow_sparse_weighted_family_interval_limit(
     const shell_flow_point_set_t *completion_live) {
   if (!limit || limit > SHELL_FLOW_MAX_ATTEMPT_LIMIT)
     return SHELL_FLOW_NO_POINT;
-  flow_family_schedule_t memo;
-  memo.known = false;
+  flow_family_schedule_t entry;
+  flow_family_schedules_t memo = {.entries = &entry, .capacity = 1u};
   flow_family_projection_t projection;
   flow_family_projection_prepare(graph, reached, completion_live, resets,
                                  reset_keys, offsets, &projection);
@@ -5429,8 +5447,8 @@ uint16_t shell_flow_sparse_family_interval_limit_batch(
   if (!family_count ||
       (weights && (!limit || limit > SHELL_FLOW_MAX_ATTEMPT_LIMIT)))
     return SHELL_FLOW_NO_POINT;
-  flow_family_schedule_t memo;
-  memo.known = false;
+  flow_family_schedule_t entries[2];
+  flow_family_schedules_t memo = {.entries = entries, .capacity = 2u};
   flow_family_projection_t projection;
   flow_family_projection_prepare(graph, reached, completion_live, resets,
                                  reset_keys, offsets, &projection);
