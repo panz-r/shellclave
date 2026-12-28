@@ -49185,6 +49185,7 @@ static void test_declared_setting_environment_fallback(void) {
   st_policy_t *commands = command_policy("export *");
   add_command_pattern(commands, "export * *");
   add_command_pattern(commands, "export * * * *");
+  add_command_pattern(commands, "command -- export * * *");
   add_command_pattern(commands, "unset -v *");
   add_command_pattern(commands, "unset -v * *");
   add_command_pattern(commands, "unset -v * * *");
@@ -49343,6 +49344,28 @@ static void test_declared_setting_environment_fallback(void) {
                     "export PRIMARY=off FALLBACK=on && { export -n "
                     "PRIMARY=on || verify_layered peer; }",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60120);
+  check_with_limits(
+      gate, "export -p -p -- OTHER=ignore PRIMARY=on && verify_layered peer",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "export -p -p PRIMARY=off && verify_layered peer",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate,
+      "export PRIMARY=off FALLBACK=on && "
+      "export -p -n -- PRIMARY=off OTHER=fixture && verify_layered peer",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export PRIMARY=on FALLBACK=off && "
+                    "command -- export -n -p PRIMARY=on && verify_layered peer",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "export PRIMARY=off && "
+                    "(export -p -p PRIMARY=on) && verify_layered peer",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "export PRIMARY=on && "
+                    "export -p -p -- -- PRIMARY=off && verify_layered peer",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check_with_limits(gate, "declare -x PRIMARY=on && verify_layered peer",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(

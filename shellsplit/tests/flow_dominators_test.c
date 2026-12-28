@@ -1,3 +1,4 @@
+#include "../src/shell_dep_metadata_internal.h"
 #include "../src/shell_status_internal.h"
 #include "depgraph_test_workspace.h"
 #include "shell_flow.h"
@@ -12579,7 +12580,7 @@ static uint16_t wrapper_env_fact(const char *source, bool capture) {
   CHECK(shell_dep_graph_validate(&graph).valid);
   for (uint32_t j = 0; j < graph.node_count; ++j)
     if (graph.nodes[j].type == SHELL_NODE_CMD)
-      return graph.nodes[j].cmd.status_env & ~SHELL_DEP_ENV_NAME_BITS;
+      return shell_dep_env_operation(graph.nodes[j].cmd.status_env);
   CHECK(false);
   return 0;
 }
@@ -12611,6 +12612,13 @@ static void wrapped_env_external_boundary(void) {
 
 static void wrapped_env_bounded_forms(void) {
 
+  CHECK(wrapper_env_fact("builtin export -p -n -- TRACK OTHER", true) ==
+        SHELL_DEP_ENV_REMOVE_EXPORT);
+  CHECK(wrapper_env_fact("command export -p -p -- TRACK=demo", true) ==
+        SHELL_DEP_ENV_EXPORT);
+  CHECK(wrapper_env_fact("export -p -p -- TRACK=demo", false) == 0);
+  CHECK(wrapper_env_fact("export -p -n -- -- TRACK", true) == 0);
+  CHECK(wrapper_env_fact("export -p -n -- A B C D E", true) == 0);
   CHECK(wrapper_env_fact("builtin export -n TRACK OTHER", true) ==
         SHELL_DEP_ENV_REMOVE_EXPORT);
   CHECK(wrapper_env_fact("command export TRACK=demo OTHER=value", true) ==
@@ -12858,6 +12866,24 @@ static void env_certificate_boundary(void) {
     ++checked;
   }
   CHECK(checked == 2 && shell_dep_graph_validate(&graph).valid);
+  static const char indexed[] = "export -p -p -- TRACK=literal && build";
+  CHECK(shellsplit_test_dep_graph_parse(indexed, sizeof indexed - 1u,
+                                        "/project", &limits,
+                                        &graph) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  for (uint32_t i = 0; i < graph.node_count; ++i) {
+    shell_dep_node_t *node = &graph.nodes[i];
+    if (node->type != SHELL_NODE_CMD ||
+        !shell_dep_env_is_indexed(node->cmd.status_env))
+      continue;
+    uint16_t old = node->cmd.status_env;
+    CHECK(shell_dep_env_operand_index(&node->cmd, old) == 4u);
+    node->cmd.status_env ^= 1u;
+    CHECK(!shell_dep_graph_validate(&graph).valid);
+    node->cmd.status_env = old;
+    ++checked;
+  }
+  CHECK(checked == 3 && shell_dep_graph_validate(&graph).valid);
 }
 
 static void env_setter_routes(void) {

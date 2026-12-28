@@ -163,11 +163,25 @@ shell_dep_conditional_file_comparison(shell_conditional_predicate_t predicate) {
   }
 }
 
+static inline bool shell_dep_env_is_indexed(uint16_t form) {
+  return (form & (~SHELL_DEP_ENV_NAME_BITS | SHELL_DEP_ENV_INDEXED)) ==
+         SHELL_DEP_ENV_INDEXED;
+}
+
+static inline uint16_t shell_dep_env_operation(uint16_t form) {
+  if (shell_dep_env_is_indexed(form))
+    return form & SHELL_DEP_ENV_INDEXED_REMOVE ? SHELL_DEP_ENV_REMOVE_EXPORT
+                                               : SHELL_DEP_ENV_EXPORT;
+  return form & ~SHELL_DEP_ENV_NAME_BITS;
+}
+
 /* A certified scalar export operation names its operands relative to the
  * resolved builtin, not the outer argv head. form carries the operation
  * and optional argv framing bits; cached length bits are ignored. */
 static inline SHELL_NONNULL(1) uint32_t
     shell_dep_env_operand_index(const shell_dep_cmd_t *cmd, uint16_t form) {
+  if (shell_dep_env_is_indexed(form))
+    return cmd->effective_command_token + (form & SHELL_DEP_ENV_LENGTH_BITS);
   bool bare = (form & ~SHELL_DEP_ENV_NAME_BITS) == SHELL_DEP_ENV_EXPORT
                   ? !(form & SHELL_DEP_ENV_EXPORT_MODE)
                   : (form & SHELL_DEP_ENV_BARE) != 0;
@@ -187,7 +201,9 @@ static inline SHELL_NONNULL(1, 3) uint32_t
                                    uint16_t operation, const char *name,
                                    size_t length) {
   uint32_t first = shell_dep_env_operand_index(cmd, cmd->status_env);
-  uint16_t cached = cmd->status_env & SHELL_DEP_ENV_LENGTH_BITS;
+  uint16_t cached = shell_dep_env_is_indexed(cmd->status_env)
+                        ? 0u
+                        : cmd->status_env & SHELL_DEP_ENV_LENGTH_BITS;
   if (cached)
     return cached == length && !memcmp(cmd->tokens[first], name, length)
                ? first
@@ -212,7 +228,7 @@ static inline SHELL_NONNULL(1, 3) uint32_t
  * A replay of the builtin parser is unnecessary at the flow boundary. */
 static inline SHELL_NONNULL(1, 2) bool shell_dep_env_owns_assignment(
     const shell_dep_cmd_t *cmd, const char *name, size_t length) {
-  uint16_t operation = cmd->status_env & ~SHELL_DEP_ENV_NAME_BITS;
+  uint16_t operation = shell_dep_env_operation(cmd->status_env);
   if (operation != SHELL_DEP_ENV_EXPORT &&
       operation != SHELL_DEP_ENV_REMOVE_EXPORT)
     return false;
@@ -313,10 +329,6 @@ shell_dep_soft_limit_scoped(shell_dep_soft_limit_transfer_t limit) {
   return limit.value && (limit.resource < SHELL_FLOW_SOFT_LIMIT_COUNT ||
                          limit.resource == SHELL_DEP_SOFT_LIMIT_PAIR ||
                          limit.value != SHELL_DEP_SOFT_LIMIT_UNKNOWN);
-}
-
-static inline uint16_t shell_dep_env_operation(uint16_t effect) {
-  return effect & ~SHELL_DEP_ENV_NAME_BITS;
 }
 
 /* Model state only in the child that owns the setter. The analysis

@@ -24,7 +24,7 @@ static SHELL_NONNULL(1) bool control_foreground_stage(
           node->cmd.status_builtin_return || node->cmd.status_search_return ||
           node->cmd.status_shell_exit == SHELL_DEP_SHELL_EXIT_MUST ||
           shell_dep_child_exit(node->cmd.status_shell_exit) ||
-          (node->cmd.status_env & ~SHELL_DEP_ENV_NAME_BITS) ||
+          shell_dep_env_operation(node->cmd.status_env) ||
           node->cmd.status_umask != SHELL_DEP_UMASK_NONE ||
           node->cmd.status_soft_limit.value ||
           (node->cmd.effective_command_wrapper == SHELL_DEP_COMMAND_EXEC &&
@@ -558,7 +558,7 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
         to->type == SHELL_NODE_CMD && stage[e->to] == CONTROL_STAGE) {
       /* A temporary prefix may shadow or restore a builtin's assignment.
        * The ordinary export transfer does not model that interaction. */
-      if (to->cmd.status_env & ~SHELL_DEP_ENV_NAME_BITS)
+      if (shell_dep_env_operation(to->cmd.status_env))
         return false;
       continue;
     }

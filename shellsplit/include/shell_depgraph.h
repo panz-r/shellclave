@@ -830,7 +830,10 @@ enum {
  * zero length bits certify a bounded list. BARE marks an ordinary unset
  * without a mode option. EXPORT_MODE marks an export operation with an
  * initial attribute option. END_OPTIONS records one consumed -- delimiter
- * between the builtin's mode and its bounded scalar operands. */
+ * between the builtin's mode and its bounded scalar operands.
+ * With no high operation tag, INDEXED instead retains the first operand
+ * offset (after all option words and any delimiter) in the length bits.
+ * The bounded operand list then has no cached single-operand length. */
 enum {
   SHELL_DEP_ENV_OPAQUE = 0,
   SHELL_DEP_ENV_PRESERVE,
@@ -845,6 +848,8 @@ enum {
   SHELL_DEP_ENV_EXPORT_MODE = SHELL_DEP_ENV_BARE,
   SHELL_DEP_ENV_END_OPTIONS = 1u << 12,
   SHELL_DEP_ENV_LENGTH_BITS = SHELL_DEP_ENV_END_OPTIONS - 1u,
+  SHELL_DEP_ENV_INDEXED = SHELL_DEP_ENV_BARE,
+  SHELL_DEP_ENV_INDEXED_REMOVE = SHELL_DEP_ENV_END_OPTIONS,
   SHELL_DEP_ENV_EXPORT = 1u << 14,
   SHELL_DEP_ENV_REMOVE_EXPORT = 2u << 14,
   SHELL_DEP_ENV_UNSET = 3u << 14,

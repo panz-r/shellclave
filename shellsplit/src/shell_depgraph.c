@@ -15468,7 +15468,10 @@ static SHELL_NONNULL(1) uint16_t
       dep_token_static_equals(
           &(dep_token_t){cmd->tokens[first], cmd->token_lens[first]}, "--")) {
     ++first;
-    operation |= SHELL_DEP_ENV_END_OPTIONS;
+    if (shell_dep_env_is_indexed(operation))
+      ++operation;
+    else
+      operation |= SHELL_DEP_ENV_END_OPTIONS;
   }
   uint32_t count = cmd->token_count - first;
   if (!count || count > SHELL_DEP_ENV_MAX_OPERANDS)
@@ -15480,7 +15483,32 @@ static SHELL_NONNULL(1) uint16_t
     if (!operand)
       return SHELL_DEP_ENV_OPAQUE;
   }
-  return count == 1u ? (operand | operation) : operation;
+  return count == 1u && !shell_dep_env_is_indexed(operation)
+             ? (operand | operation)
+             : operation;
+}
+
+/* Once a recognized option is present, accept subsequent -n/-p words
+ * until Bash's first operand or terminator. Publish the exact boundary
+ * for projection instead of reinterpreting flags for each requested name. */
+static SHELL_NONNULL(1) uint16_t
+    dep_export_attribute_mode(const shell_dep_cmd_t *cmd, uint32_t head,
+                              uint32_t flags) {
+  uint32_t first = head + 2u;
+  while (first < cmd->token_count) {
+    const dep_token_t word = {cmd->tokens[first], cmd->token_lens[first]};
+    uint32_t next = dep_static_short_flags(&word, "np");
+    if (!next)
+      break;
+    flags |= next;
+    ++first;
+  }
+  bool removes = (flags & (UINT32_C(1) << ('n' - 'a'))) != 0;
+  if (first == head + 2u)
+    return removes ? SHELL_DEP_ENV_REMOVE_EXPORT
+                   : SHELL_DEP_ENV_EXPORT | SHELL_DEP_ENV_EXPORT_MODE;
+  return (uint16_t)(SHELL_DEP_ENV_INDEXED | (first - head) |
+                    (removes ? SHELL_DEP_ENV_INDEXED_REMOVE : 0u));
 }
 
 static SHELL_NONNULL(1) uint16_t
@@ -15530,9 +15558,7 @@ static SHELL_NONNULL(1) uint16_t
       uint32_t flags = dep_static_short_flags(&option, "np");
       if (flags)
         return dep_environment_operands(
-            cmd, flags & (UINT32_C(1) << ('n' - 'a'))
-                     ? SHELL_DEP_ENV_REMOVE_EXPORT
-                     : SHELL_DEP_ENV_EXPORT | SHELL_DEP_ENV_EXPORT_MODE);
+            cmd, dep_export_attribute_mode(cmd, head, flags));
     }
     /* The launch transfer tracks export membership, not unexported
      * scalar values. An assignment accompanying +x is absent on success. */
