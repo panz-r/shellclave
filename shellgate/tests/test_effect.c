@@ -55837,6 +55837,7 @@ static void test_glob_evidence_from_unquoted_parameter(void) {
       "${PATTERN@u}",
       "${PATTERN@L}",
       "${ENABLE:+${PATTERN,,}}",
+      "${PATTERN,,${CHOOSE}}",
   };
   for (size_t j = 0; j < sizeof scalar_selections / sizeof *scalar_selections;
        ++j) {
@@ -55865,7 +55866,7 @@ static void test_glob_evidence_from_unquoted_parameter(void) {
       "${ENABLE:+${EMPTY:=$PATTERN}}",
       "${ENABLE:+${EMPTY:+\"$PATTERN\"}}",
       "${A:+${B:+${C:+${D:+$PATTERN}}}}",
-      "${PATTERN,,${CHOOSE}}",
+      "${PATTERN,,\"$@\"}",
       "${PATTERN@Q}",
       "${PATTERN@A}",
   };
@@ -55966,7 +55967,7 @@ static void test_glob_evidence_from_unquoted_parameter(void) {
   static const char *const trim_requests[] = {
       "${PATTERN#pre}",  "${PATTERN##pre}",      "${PATTERN%end}",
       "${PATTERN%%end}", "${PATTERN#pre*[0-9]}", "${PATTERN%%.backup?}",
-      "${PATTERN^^[p]}",
+      "${PATTERN^^[p]}", "${PATTERN#$REMOVE}",   "${PATTERN#\"${REMOVE}\"}",
   };
   for (size_t j = 0; j < sizeof trim_requests / sizeof *trim_requests; ++j) {
     char framed[80], source[96];
@@ -56001,6 +56002,8 @@ static void test_glob_evidence_from_unquoted_parameter(void) {
       "${PATTERN//old/./new}",
       "${PATTERN/#pre?[0-9]-/}",
       "${PATTERN/%.[b]ackup?/}",
+      "${PATTERN/${REMOVE}/new/root}",
+      "${PATTERN/\"$REMOVE\"/new/root}",
   };
   for (size_t j = 0;
        j < sizeof replacement_requests / sizeof *replacement_requests; ++j) {
@@ -56116,10 +56119,11 @@ static void test_glob_evidence_from_unquoted_parameter(void) {
   check_source_fields(gate, "collect_fixture -- ${PATTERN:-*.fixture}", buffer,
                       bytes, SG_EFFECT_UNKNOWN, rule.id);
   fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
-  fields.spelling = "${PATTERN#$REMOVE}";
-  const char match_pattern[] = "collect_fixture -- ${PATTERN#$REMOVE}";
+  fields.spelling = "${PATTERN#${REMOVE:=prefix}}";
+  const char match_pattern[] =
+      "collect_fixture -- ${PATTERN#${REMOVE:=prefix}}";
   CHECK(sg_gate_evaluate(gate, match_pattern, sizeof match_pattern - 1u, buffer,
-                         bytes, &result) == SG_ERR_EXPAND);
+                         bytes, &result) == SG_ERR_PARSE);
   /* The same callback bytes can be literal in one occurrence and of
    * unknown provenance in another. A quoted prefix alone is not proof. */
   model.source_spelling = (sg_effect_operand_bytes_t)OPERAND_TEXT(

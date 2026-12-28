@@ -235,10 +235,21 @@ static SHELL_NONNULL(1) bool expand_pathname_substring(const char *text,
          expand_pathname_decimal_offset(text, end, &cursor) && cursor == end;
 }
 
+static SHELL_NONNULL(1, 2) bool expand_pathname_matcher_reference(
+    const char *text, const shell_word_fragment_view_t *fragment) {
+  const char *name;
+  size_t name_length;
+  return fragment->kind == SHELL_WORD_FRAGMENT_PARAMETER &&
+         shell_source_word_parameter_name(text + fragment->start,
+                                          fragment->after - fragment->start,
+                                          &name, &name_length);
+}
+
 /* Scan a self-contained scalar operand, not an outer pathname pattern.
  * Only trim/case/replacement matchers can contain unquoted wildcard
- * syntax here. Ordinary replacement bytes still need the literal grammar.
- * The fragment scanner rejects nested evaluations, even inside quotes. */
+ * syntax or ordinary scalar reads. Ordinary replacement bytes still need
+ * the literal grammar. No command, arithmetic, list or modifying reads
+ * are admitted here, even inside quotes. */
 static SHELL_NONNULL(1, 6) bool expand_pathname_scalar_operand(
     const char *text, size_t cursor, size_t end, bool matcher,
     bool slash_terminates, size_t *stop) {
@@ -251,6 +262,14 @@ static SHELL_NONNULL(1, 6) bool expand_pathname_scalar_operand(
                                                   &after))
         return false;
       cursor = after;
+    } else if (matcher && byte == '$') {
+      shell_word_fragment_scan_t scan = {.position = cursor};
+      shell_word_fragment_view_t fragment;
+      if (!shell_source_next_word_fragment(text, end, &scan, &fragment) ||
+          fragment.start != cursor ||
+          !expand_pathname_matcher_reference(text, &fragment))
+        return false;
+      cursor = fragment.after;
     } else if (matcher && byte && strchr("*?[]!^", byte)) {
       if (!shell_source_work_charge(1))
         return false;
@@ -262,8 +281,10 @@ static SHELL_NONNULL(1, 6) bool expand_pathname_scalar_operand(
   shell_word_fragment_scan_t scan = {0};
   shell_word_fragment_view_t fragment;
   size_t width = cursor - start;
-  if (shell_source_next_word_fragment(text + start, width, &scan, &fragment) ||
-      scan.position != width || scan.quote)
+  while (shell_source_next_word_fragment(text + start, width, &scan, &fragment))
+    if (!matcher || !expand_pathname_matcher_reference(text + start, &fragment))
+      return false;
+  if (scan.position != width || scan.quote)
     return false;
   *stop = cursor;
   return true;
