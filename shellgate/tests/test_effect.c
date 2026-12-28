@@ -55169,6 +55169,34 @@ static void test_glob_evidence_from_unquoted_parameter(void) {
   rule.first.kind = SG_EFFECT_COMMAND_SOURCE_TAIL_NO_GLOB_FALLBACK;
   rule.first.source_require_pathname_evidence = true;
   rule.first.count_only_pathname_matches = false;
+  static const char *const trim_requests[] = {
+      "${PATTERN#pre}",
+      "${PATTERN##pre}",
+      "${PATTERN%end}",
+      "${PATTERN%%end}",
+  };
+  for (size_t j = 0; j < sizeof trim_requests / sizeof *trim_requests; ++j) {
+    char framed[80], source[96];
+    const char *word = trim_requests[j];
+    int f = snprintf(framed, sizeof framed, "%zu:%s,", strlen(word), word);
+    int line = snprintf(source, sizeof source, "collect_fixture -- %s", word);
+    CHECK(f > 0 && (size_t)f < sizeof framed);
+    CHECK(line > 0 && (size_t)line < sizeof source);
+    model.source_spelling = (sg_effect_operand_bytes_t){framed, (size_t)f};
+    CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+    fields.spelling = word;
+    fields.fields = "9:a.fixture,";
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+    check_source_fields(gate, source, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+    fields.fields = "9:*.fixture,";
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_UNMATCHED;
+    check_source_fields(gate, source, buffer, bytes, SG_EFFECT_MATCH, rule.id);
+  }
+  const char quoted_trim[] = "collect_fixture -- \"${PATTERN#pre}\"";
+  fields.spelling = "\"${PATTERN#pre}\"";
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+  CHECK(sg_gate_evaluate(gate, quoted_trim, sizeof quoted_trim - 1u, buffer,
+                         bytes, &result) == SG_ERR_EXPAND);
   st_policy_t *list_shape = command_policy("collect_fixture --");
   add_command_pattern(list_shape, "collect_fixture -- * *");
   CHECK(sg_gate_add_policy_borrowed(gate, list_shape, SG_VERDICT_ALLOW) ==

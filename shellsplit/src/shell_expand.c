@@ -216,6 +216,20 @@ static SHELL_NONNULL(1) bool expand_pathname_scalar_selection(const char *text,
   if (cursor >= end)
     return false;
   unsigned char op = (unsigned char)text[cursor++];
+  if (op == '#' || op == '%') {
+    /* The matcher consumes literal syntax, but the remaining bytes of the
+     * selected scalar can still supply an unquoted pathname pattern. */
+    if (cursor < end && (unsigned char)text[cursor] == op)
+      ++cursor;
+    shell_word_fragment_scan_t scan = {0};
+    shell_word_fragment_view_t fragment;
+    size_t width = end - cursor;
+    if (shell_source_next_word_fragment(text + cursor, width, &scan,
+                                        &fragment) ||
+        scan.position != width || scan.quote)
+      return false;
+    return expand_pathname_literal_prefix(text, end, end, &cursor);
+  }
   if (op != '+' && op != '-')
     return false;
   return expand_pathname_scalar_fragments(text + cursor, end - cursor, false,
