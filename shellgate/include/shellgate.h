@@ -2377,11 +2377,11 @@ typedef struct {
    * variable supplies the complete root or root list. An empty present value is
    * invalid, not a fallback; an opaque first possible winner stays unknown. */
   bool workspace_root_precedence;
-  /* Positive direct/helper workspace pathname tails and traversal roles:
-   * require this one-based member of each winning environment root list.
-   * Zero keeps union semantics. The entire declaration must be valid; a
-   * valid list without this slot has no eligible root. This selects a
-   * policy-defined workspace position, not a filesystem search order. */
+  /* Positive workspace list predicates for CWD, declared paths, retained
+   * files, and traversal roles: use this one-based root-list member. Zero
+   * keeps union semantics. The full list grammar must be valid; a valid
+   * shorter list has no eligible root. Only the selected root requires
+   * CWD resolution. This selects an authored role, not a search order. */
   uint8_t workspace_root_position;
   /* ARG_IN_MARKED_TAIL only: count the selected final argument from the
    * end. An origin guard joined to this placement must count from the

@@ -23878,6 +23878,103 @@ static void test_workspace_uses_invocation_cwd_for_file_bindings(void) {
   st_policy_free(worker);
 }
 
+static void test_workspace_position_for_retained_descriptors(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("worker_fixture");
+  st_policy_t *flow = command_policy("cd *");
+  add_command_pattern(flow, "exec");
+  add_command_pattern(flow, "probe_fixture");
+  add_command_pattern(flow, "exit 1");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, flow, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t rule = {
+      .id = 62776,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_STDIN_FILE_IN_ENV_PATH_LIST,
+                .owner_policy = owner,
+                .environment_name = "ROOTS",
+                .environment_name_length = 5u,
+                .workspace_root_position = 2u,
+                .relative_environment_root = true,
+                .workspace_root_at_original_open = true},
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  limits.capture_launch_stdin = true;
+  limits.capture_launch_output_files = true;
+  limits.capture_launch_fds = true;
+  limits.capture_input_opens = true;
+  limits.capture_output_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "exec 3<data/a || exit 1; cd ./build || exit 1; "
+                    "ROOTS=/project/build/data:./data worker_fixture <&3",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "exec 3<data/a || exit 1; cd ./build || exit 1; "
+                    "ROOTS=./data:/project/build/data worker_fixture <&3",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate,
+      "if probe_fixture; then cd /left || exit 1; else cd /right || exit 1; "
+      "fi; exec 3<data/a || exit 1; cd /project || exit 1; "
+      "ROOTS=/unrelated:./data worker_fixture <&3",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.workspace_root_at_original_open = false;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "exec 3<data/a || exit 1; cd ./build || exit 1; "
+                    "ROOTS=/project/build/data:./data worker_fixture <&3",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+
+  rule.first.kind = SG_EFFECT_AUX_FD_FILES_IN_ENV_PATH_LIST;
+  rule.first.auxiliary_open_modes = 1u << SHELL_DEP_PATH_OPEN_READ;
+  rule.first.path_tail_common_root = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "ROOTS=/share:/job worker_fixture 3</job/a 4</job/b",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "ROOTS=/share:/job worker_fixture 3</job/a 4</share/b",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "ROOTS=/job worker_fixture 3</job/a", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "ROOTS=/job worker_fixture", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "cd \"$opaque\"; ROOTS=relative:/job worker_fixture 3</job/a",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "ROOTS=../bad:/job worker_fixture 3</job/a", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "cd /left || cd /right || exit 1; exec 3<in || exit 1; "
+                    "cd /project || exit 1; ROOTS=/left:/right worker_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+
+  rule.first.kind = SG_EFFECT_COMMAND_OUTPUT_FILE_IN_ENV_PATH_LIST;
+  rule.first.auxiliary_open_modes = 0u;
+  rule.first.path_tail_common_root = false;
+  rule.first.output_descriptor = 2u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "ROOTS=/share:/job worker_fixture 2>/job/a", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "ROOTS=/share:/job worker_fixture 2>/share/a",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.kind = SG_EFFECT_COMMAND_CWD_IN_ENV_PATH_LIST;
+  rule.first.output_descriptor = 0u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "cd /job || exit 1; ROOTS=/share:/job worker_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd /share || exit 1; ROOTS=/share:/job worker_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(flow);
+  st_policy_free(owner);
+}
+
 static void test_relative_environment_roots_at_original_open(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -57815,6 +57912,7 @@ int main(void) {
   test_workspace_relative_route_keys();
   test_freshness_uses_the_producers_final_output_binding();
   test_workspace_uses_invocation_cwd_for_file_bindings();
+  test_workspace_position_for_retained_descriptors();
   test_relative_environment_roots_at_original_open();
   test_workspace_accepts_multiple_in_tree_live_paths();
   test_combined_open_and_live_binding_budget();

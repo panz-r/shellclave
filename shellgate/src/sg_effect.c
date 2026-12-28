@@ -247,6 +247,14 @@ static bool env_workspace_membership_kind(sg_effect_kind_t kind) {
          env_workspace_output_mode_kind(kind);
 }
 
+static bool env_workspace_single_path_list_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_FILE_IN_ENV_PATH_LIST ||
+         kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_ENV_PATH_LIST ||
+         kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_ENV_PATH_LIST ||
+         env_workspace_output_mode_kind(kind) ||
+         kind == SG_EFFECT_COMMAND_CWD_IN_ENV_PATH_LIST;
+}
+
 static bool env_workspace_auxiliary_list_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_AUX_FD_FILES_IN_ENV_PATH_LIST ||
          kind == SG_EFFECT_AUX_FD_FILES_OUTSIDE_ENV_PATH_LIST;
@@ -3742,6 +3750,8 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
   if (c->workspace_root_position &&
       (c->workspace_root_position > EFFECT_PATH_ROOT_LIMIT ||
        (!workspace_traversal_kind(c->kind) &&
+        !env_workspace_single_path_list_kind(c->kind) &&
+        c->kind != SG_EFFECT_AUX_FD_FILES_IN_ENV_PATH_LIST &&
         c->kind != SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST &&
         c->kind != SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_ENV_PATH_LIST)))
     return false;
@@ -16882,30 +16892,24 @@ static SHELL_NONNULL(2, 3) workspace_root_masks_t
   return mask;
 }
 
-static bool env_workspace_single_path_list_kind(sg_effect_kind_t kind) {
-  return kind == SG_EFFECT_COMMAND_FILE_IN_ENV_PATH_LIST ||
-         kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_ENV_PATH_LIST ||
-         kind == SG_EFFECT_COMMAND_OUTPUT_FILE_IN_ENV_PATH_LIST ||
-         env_workspace_output_mode_kind(kind) ||
-         kind == SG_EFFECT_COMMAND_CWD_IN_ENV_PATH_LIST;
-}
-
 /* The optional second path comes from the same widened descriptor summary.
  * Resolve each environment value once, including its validation, before
  * checking every candidate against that value. Mixed pairs stay unknown. */
-static fact_truth_t launch_paths_in_environment_roots(
+static SHELL_NONNULL(5) fact_truth_t launch_paths_in_environment_roots(
     document_key_view_t first, const document_key_view_t *second,
     sg_effect_operand_bytes_t bytes, sg_effect_operand_bytes_t cwd,
-    bool relative_enabled, bool list, bool strict, unsigned depth) {
+    const sg_effect_clause_t *clause, bool list) {
   launch_environment_root_list_t roots;
-  fact_truth_t valid =
-      project_environment_root_list(bytes, cwd, relative_enabled, list, &roots);
+  fact_truth_t valid = project_selected_workspace_roots(
+      bytes, cwd, clause->relative_environment_root, list, &roots,
+      clause->workspace_root_position);
   if (valid != FACT_YES)
     return valid;
-  fact_truth_t proof =
-      path_in_environment_root_list(first, &roots, strict, depth);
+  fact_truth_t proof = path_in_environment_root_list(
+      first, &roots, clause->path_tail_strict, clause->maximum_path_tail_depth);
   if (second && proof != FACT_UNKNOWN &&
-      path_in_environment_root_list(*second, &roots, strict, depth) != proof)
+      path_in_environment_root_list(*second, &roots, clause->path_tail_strict,
+                                    clause->maximum_path_tail_depth) != proof)
     return FACT_UNKNOWN;
   return proof;
 }
@@ -16989,16 +16993,16 @@ static SHELL_NONNULL(2) fact_truth_t
   bool outside =
       test->clause->kind == SG_EFFECT_AUX_FD_FILES_OUTSIDE_ENV_PATH_LIST;
   for (unsigned lane = 0; lane < test->cwd_count; ++lane) {
-    grade[lane] = project_environment_root_list(
+    grade[lane] = project_selected_workspace_roots(
         value, test->cwd[lane], test->clause->relative_environment_root, true,
-        &roots[lane]);
-    if (grade[lane] == FACT_YES) {
+        &roots[lane], test->clause->workspace_root_position);
+    if (grade[lane] == FACT_YES && roots[lane].count) {
       known_roots |= 1u << lane;
       if (common) {
         uint8_t all = (uint8_t)((1u << roots[lane].count) - 1u);
         shared[lane] = (workspace_root_masks_t){all, all};
       }
-    } else if (grade[lane] == FACT_NO)
+    } else if (grade[lane] != FACT_UNKNOWN)
       grade[lane] = test->no_roots;
   }
   effect_file_key_t scratch[2];
@@ -17176,19 +17180,15 @@ static SHELL_NONNULL(1) fact_truth_t
     sg_effect_operand_bytes_t first_cwd = {path.path, path.length};
     sg_effect_operand_bytes_t other_cwd = {other->path, other->length};
     fact_truth_t first = launch_paths_in_environment_roots(
-        path, NULL, bytes, first_cwd, true, list, clause->path_tail_strict,
-        clause->maximum_path_tail_depth);
-    return first == launch_paths_in_environment_roots(
-                        *other, NULL, bytes, other_cwd, true, list,
-                        clause->path_tail_strict,
-                        clause->maximum_path_tail_depth)
+        path, NULL, bytes, first_cwd, clause, list);
+    return first == launch_paths_in_environment_roots(*other, NULL, bytes,
+                                                      other_cwd, clause, list)
                ? first
                : FACT_UNKNOWN;
   }
   if (other || list)
-    return launch_paths_in_environment_roots(
-        path, other, bytes, cwd, clause->relative_environment_root, list,
-        clause->path_tail_strict, clause->maximum_path_tail_depth);
+    return launch_paths_in_environment_roots(path, other, bytes, cwd, clause,
+                                             list);
   if (env_workspace_kind(kind))
     return launch_path_in_environment_scope(
         path,
