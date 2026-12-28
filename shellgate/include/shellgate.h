@@ -2147,12 +2147,12 @@ typedef struct {
    * separate selector field are source literal, not expanded bytes.
    * Otherwise the selected configuration layer stays opaque. */
   bool setting_named_profile_require_literal;
-  /* Direct settings only: each nonempty named profile operand denotes a
-   * canonical absolute lexical pathname. The invocation's relative request
-   * uses its own modeled CWD; a covered alternate is checked independently.
-   * Omissions and explicitly empty operands retain their existing grammar.
-   * Authored rows describe the requested path, not file contents, existence,
-   * runtime identity or symlink behavior. Helper CWD is not inferred. */
+  /* Each nonempty named profile operand denotes a canonical absolute lexical
+   * pathname. A direct relative request uses its modeled CWD; a helper uses
+   * its independently declared directory operand, not a guessed wrapper
+   * CWD. Covered alternatives are checked independently. Omissions and
+   * explicitly empty operands retain their existing grammar. Authored rows
+   * do not prove file contents, existence, identity or symlink behavior. */
   bool setting_named_profile_lexical_path;
   /* Instead of last-wins between the explicit and opaque layers, declare
    * that any valid explicit value outranks opaque configuration regardless
@@ -2529,8 +2529,8 @@ typedef struct {
    * qualify. Zero accepts any named row. This does not read a config file. */
   uint8_t setting_required_named_row;
 
-  /* Unary helper pathname, file-binding or executable requirements and
-   * helper pathname tails in background roles or total attempt budgets: a
+  /* Helper pathname, file-binding, executable or pathname-selected
+   * setting requirements, and eligible helper pathname budgets: a
    * nonzero exact wrapper argv index before the independently admitted
    * helper head. The policy author declares that this operand is the
    * helper's canonical absolute directory. Resolve its relative requests
@@ -2540,8 +2540,8 @@ typedef struct {
    * exclusive with helper_file_relative_to_invocation. This is lexical
    * evidence, not proof of runtime behavior or executable lookup. */
   uint8_t helper_directory_argument;
-  /* On helper directory and executable selectors, and unary effective
-   * helper pathname tails, require the directory declaration itself to
+  /* On helper directory, executable and pathname-selected setting
+   * selectors, and unary effective helper pathname tails, require it to
    * be an independent source-literal argv field.
    * Equal bytes from expansion do not establish this provenance. */
   bool helper_directory_require_source_literal;

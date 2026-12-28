@@ -417,6 +417,21 @@ static bool helper_last_setting_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_HELPER_OPTION_KEY;
 }
 
+static SHELL_NONNULL(1) bool helper_pathname_setting(
+    const sg_effect_clause_t *clause) {
+  return helper_last_setting_kind(clause->kind) && clause->operand_model &&
+         clause->operand_model->setting_named_profile_lexical_path;
+}
+
+static SHELL_NONNULL(1, 2) bool same_setting_helper_directory(
+    const sg_effect_clause_t *a, const sg_effect_clause_t *b) {
+  return a->helper_directory_argument == b->helper_directory_argument &&
+         a->helper_directory_relative_to_wrapper ==
+             b->helper_directory_relative_to_wrapper &&
+         a->helper_directory_require_source_literal ==
+             b->helper_directory_require_source_literal;
+}
+
 static SHELL_NONNULL(1) bool layered_setting_rule(
     const sg_effect_rule_t *rule) {
   return rule->action == SG_EFFECT_REQUIRE_SETTING_WITH_ENV_FALLBACK ||
@@ -1632,6 +1647,8 @@ static SHELL_NONNULL(1) sg_effect_operand_model_t
       .setting_named_profile_aliases = model->setting_named_profile_aliases,
       .setting_named_profile_require_literal =
           model->setting_named_profile_require_literal,
+      .setting_named_profile_lexical_path =
+          model->setting_named_profile_lexical_path,
       .setting_named_profiles_overlay = model->setting_named_profiles_overlay,
       .setting_explicit_require_literal =
           model->setting_explicit_require_literal,
@@ -2522,9 +2539,6 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
        !valid_setting_state_markers(c, model->setting_opaque_markers,
                                     model->setting_fallback_markers)))
     return false;
-  if (model->setting_named_profile_lexical_path &&
-      helper_last_setting_kind(c->kind))
-    return false;
   if ((model->setting_opaque_value_options.data ||
        model->setting_opaque_value_options.length ||
        model->setting_opaque_value_grammars.data ||
@@ -3318,7 +3332,7 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
          helper_workspace_directory_kind(c->kind) ||
          helper_executable_kind(c->kind) ||
          helper_workspace_executable_kind(c->kind) ||
-         helper_workspace_tail_kind(c->kind))))
+         helper_workspace_tail_kind(c->kind) || helper_pathname_setting(c))))
     return false;
   if (c->helper_executable_require_source_literal &&
       !helper_executable_kind(c->kind))
@@ -3335,6 +3349,7 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
         !helper_workspace_selector_kind(c->kind) &&
         !helper_path_pair_kind(c->kind) &&
         !helper_wrapper_file_operand_kind(c->kind) &&
+        !helper_pathname_setting(c) &&
         c->kind != SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE) ||
        c->helper_directory_argument >= SHELL_DEP_MAX_TOKENS ||
        !c->operand_model ||
@@ -4520,11 +4535,15 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   bool helper_invalidator_tail =
       helper_temporal_invalidate_tail(r) || open_workspace_invalidator(r);
   directory_reader |=
-      helper_directory_scope || helper_cleanup_tail || helper_verifier_tail;
-  directory_writer |= scoped_path_creator_cleanup(r) ||
-                      (batch_invocation_verification(r) &&
-                       (helper_attempt_path_kind(r->first.kind) ||
-                        workspace_path_set_role(&r->first)));
+      helper_directory_scope || helper_cleanup_tail || helper_verifier_tail ||
+      (pipe_key_action(r->action) && helper_pathname_setting(&r->second));
+  directory_writer |=
+      (helper_pathname_setting(&r->first) &&
+       (layered_setting_rule(r) || pipe_key_action(r->action))) ||
+      scoped_path_creator_cleanup(r) ||
+      (batch_invocation_verification(r) &&
+       (helper_attempt_path_kind(r->first.kind) ||
+        workspace_path_set_role(&r->first)));
   if ((r->first.helper_directory_argument && !directory_writer &&
        ((r->action != SG_EFFECT_REQUIRE && r->action != SG_EFFECT_DENY_IF) ||
         r->second.kind != SG_EFFECT_NONE)) ||
@@ -6410,6 +6429,7 @@ static SHELL_NONNULL(1,
            equal_operand_model(a->operand_model, b->operand_model))) &&
          a->helper_setting_require_literal_boundary ==
              b->helper_setting_require_literal_boundary &&
+         same_setting_helper_directory(a, b) &&
          a->setting_value_origin == b->setting_value_origin &&
          a->setting_required_named_row == b->setting_required_named_row &&
          a->pipe_option_key_named_profile == b->pipe_option_key_named_profile &&
@@ -12261,8 +12281,47 @@ typedef struct {
   const shell_command_arguments_t *arguments;
   size_t first;
   const shell_dep_graph_t *graph;
-  bool profile_alternate;
+  sg_effect_operand_bytes_t profile_helper_directory;
+  bool profile_alternate, profile_in_helper;
 } setting_origin_view_t;
+
+static SHELL_NONNULL(1, 4) size_t
+    helper_directory_request(const char *path, size_t length,
+                             sg_effect_operand_bytes_t directory,
+                             char combined[2u * SG_EFFECT_MAX_PATH + 2u]);
+
+static SHELL_NONNULL(1, 2, 3) sg_effect_operand_bytes_t
+    helper_declared_directory_operand(const sg_effect_clause_t *clause,
+                                      const unsigned char *argv,
+                                      const shell_netstring_view_t *head,
+                                      size_t head_index,
+                                      shell_netstring_view_t *projection);
+
+/* A helper request borrows the wrapper lane only when its admitted
+ * directory operand is explicitly declared relative to that lane. */
+static SHELL_NONNULL(3, 4) fact_truth_t
+    profile_path_in_lane(setting_origin_view_t origin,
+                         sg_effect_operand_bytes_t profile,
+                         char path[SG_EFFECT_MAX_PATH + 1u], size_t *width) {
+  const shell_dep_cmd_t *cmd = &origin.node->cmd;
+  uint32_t cwd =
+      origin.profile_alternate ? cmd->cwd_alternate - 1u : cmd->cwd_offset;
+  bool absolute = cmd->cwd_alternate || (cmd->cwd_known && cmd->cwd_absolute);
+  if (!origin.graph)
+    return FACT_UNKNOWN;
+  if (!origin.profile_in_helper || profile.data[0] == '/')
+    return canonical_file_request(origin.graph, profile.data, profile.length,
+                                  cwd, absolute, path, width);
+  sg_effect_operand_bytes_t directory = origin.profile_helper_directory;
+  if (!directory.data)
+    return FACT_UNKNOWN;
+  char combined[2u * SG_EFFECT_MAX_PATH + 2u];
+  size_t used = helper_directory_request(profile.data, profile.length,
+                                         directory, combined);
+  return used ? canonical_file_request(origin.graph, combined, used, cwd,
+                                       absolute, path, width)
+              : FACT_UNKNOWN;
+}
 
 /* Apply a configuration selection only after decoding the full operand.
  * A declared empty overlay is a no-op, not an unknown selection or reset. */
@@ -12276,13 +12335,7 @@ static SHELL_NONNULL(1, 2) bool select_named_profile(
   if (profile.length && model->spec.setting_named_profile_lexical_path) {
     char path[SG_EFFECT_MAX_PATH + 1u];
     size_t width;
-    const shell_dep_cmd_t *cmd = &origin.node->cmd;
-    uint32_t cwd =
-        origin.profile_alternate ? cmd->cwd_alternate - 1u : cmd->cwd_offset;
-    bool absolute = cmd->cwd_alternate || (cmd->cwd_known && cmd->cwd_absolute);
-    if (origin.graph &&
-        canonical_file_request(origin.graph, profile.data, profile.length, cwd,
-                               absolute, path, &width) == FACT_YES) {
+    if (profile_path_in_lane(origin, profile, path, &width) == FACT_YES) {
       row = find_named_profile(model, (uint8_t)canonical,
                                (sg_effect_operand_bytes_t){path, width});
     } else {
@@ -12776,7 +12829,7 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
       !origin.node->cmd.cwd_alternate || first == SETTING_UNPROVED)
     return first;
   origin.profile_alternate = true;
-  sg_effect_operand_bytes_t other_key;
+  sg_effect_operand_bytes_t other_key = {0};
   setting_evidence_t other = scan_explicit_setting(
       clause, frames, length, installed, origin, key ? &other_key : NULL);
   return first != other || (key && first == SETTING_MATCH &&
@@ -13869,18 +13922,32 @@ static SHELL_NONNULL(1, 2, 5) fact_truth_t
 
 /* The caller already proved the exact helper suffix. Preserve ABSENT
  * separately from a missing value so only true absence enables fallback. */
-static SHELL_NONNULL(1, 2) setting_evidence_t
+static SHELL_NONNULL(1, 2, 4) setting_evidence_t
     helper_setting_evidence(const sg_effect_clause_t *clause,
                             const shell_netstring_view_t *head, size_t length,
+                            const unsigned char *argv,
                             setting_origin_view_t origin,
                             sg_effect_operand_bytes_t *key) {
+  if (helper_pathname_setting(clause)) {
+    origin.profile_in_helper = true;
+    if (clause->helper_directory_argument) {
+      origin.profile_helper_directory = helper_declared_directory_operand(
+          clause, argv, head, origin.first, NULL);
+      if (!origin.profile_helper_directory.data ||
+          (clause->helper_directory_require_source_literal &&
+           source_literal_argv_field(origin.node, origin.arguments,
+                                     clause->helper_directory_argument) !=
+               FACT_YES))
+        return SETTING_UNPROVED;
+    }
+  }
   ++origin.first; /* The scan begins just after the admitted executable. */
   sg_effect_operand_model_t inner =
       normalized_helper_setting(clause->operand_model);
   sg_effect_clause_t setting = *clause;
   setting.kind = helper_setting_projection_kind(clause);
   setting.operand_model = &inner;
-  return scan_explicit_setting(
+  return scan_setting_lanes(
       &setting, head->record + head->record_length,
       length - head->record_length,
       (const sg_installed_operand_model_t *)clause->operand_model, origin, key);
@@ -13905,8 +13972,8 @@ static SHELL_NONNULL(1, 2, 3, 4) setting_evidence_t
   size_t length = cursor->used - (size_t)(field.record - argv);
   fact_truth_t peer =
       match_effect_argv(clause->peer_policy, field.record, length, error);
-  return peer == FACT_YES
-             ? helper_setting_evidence(clause, &field, length, origin, key)
+  return peer == FACT_YES  ? helper_setting_evidence(clause, &field, length,
+                                                     argv, origin, key)
          : peer == FACT_NO ? SETTING_WRONG_HELPER
                            : SETTING_UNPROVED;
 }
@@ -14202,10 +14269,11 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t
                                    argv_fields);
   if (helper_last_setting_kind(clause->kind))
     return setting_satisfies(helper_setting_evidence(
-        clause, head, tail_length,
+        clause, head, tail_length, argv,
         (setting_origin_view_t){.node = node,
                                 .arguments = subjects->arguments,
-                                .first = head_index},
+                                .first = head_index,
+                                .graph = subjects->graph},
         NULL));
   bool marked_field =
       clause->kind == SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL;
@@ -14840,6 +14908,7 @@ static SHELL_NONNULL(1,
       a->setting_required_named_row != b->setting_required_named_row ||
       a->helper_setting_require_literal_boundary !=
           b->helper_setting_require_literal_boundary ||
+      (helper_pathname_setting(a) && !same_setting_helper_directory(a, b)) ||
       !equal_operand_model(a->operand_model, b->operand_model))
     return false;
   if (a->kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_DESCRIPTOR_ROUTES)
@@ -15243,6 +15312,8 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) setting_projection_t
        old->setting_required_named_row != clause->setting_required_named_row ||
        old->helper_setting_require_literal_boundary !=
            clause->helper_setting_require_literal_boundary ||
+       (helper_pathname_setting(clause) &&
+        !same_setting_helper_directory(old, clause)) ||
        !equal_operand_model(old->operand_model, clause->operand_model) ||
        !same_setting_test(explicit_setting_test(old),
                           explicit_setting_test(clause)))) {
