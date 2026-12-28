@@ -17691,47 +17691,61 @@ static SHELL_NONNULL(2) fact_truth_t
     } else if (grade[lane] != FACT_UNKNOWN)
       grade[lane] = test->no_roots;
   }
-  effect_file_key_t scratch[2];
   for (uint32_t slot = 0; slot < SHELL_DEP_LAUNCH_FD_COUNT && known_roots;
        ++slot) {
     if (test->selected[slot] == FACT_NO)
       continue;
-    uint16_t file = shell_dep_auxiliary_launch_file(test->cmd, slot);
-    original_file_cover_t cover = {0};
-    if (file != SHELL_DEP_LAUNCH_FILE_UNKNOWN)
-      cover = original_file_cover(test->graph, file - 1u, test->keys, scratch);
-    bool same_phase = test->cwd_count == 2 && cover.count == 2 &&
-                      original_cover_matches_launch(&cover, test->cmd,
-                                                    test->keys->original_owner,
-                                                    file - 1u, test->owner);
+    uint16_t documents = shell_dep_auxiliary_launch_cover(test->cmd, slot);
+    effect_file_key_t scratch[4];
+    original_file_cover_t cover[2] = {0};
+    bool same_phase[2] = {false};
+    unsigned candidates = 0;
+    for (; documents; documents >>= 8) {
+      unsigned doc = (uint8_t)documents - 1u;
+      cover[candidates] = original_file_cover(test->graph, doc, test->keys,
+                                              &scratch[2u * candidates]);
+      same_phase[candidates] =
+          test->cwd_count == 2 &&
+          original_cover_matches_launch(&cover[candidates], test->cmd,
+                                        test->keys->original_owner, doc,
+                                        test->owner);
+      ++candidates;
+    }
     /* A retained descriptor from a different owner keeps the product.
      * Only the original setup census permits same-phase alignment. */
     for (unsigned lane = 0; lane < test->cwd_count; ++lane) {
       if (!(known_roots & (1u << lane)))
         continue;
+      uint32_t offset =
+          lane ? test->cmd->cwd_alternate - 1u : test->cmd->cwd_offset;
       if (common) {
-        uint32_t offset =
-            lane ? test->cmd->cwd_alternate - 1u : test->cmd->cwd_offset;
-        shared[lane] = intersect_workspace_binding(
-            &cover, &roots[lane], test->clause, shared[lane],
-            test->selected[slot], same_phase, offset);
-        grade[lane] = workspace_root_mask_grade(shared[lane]);
+        workspace_root_masks_t incoming = shared[lane];
+        workspace_root_masks_t joined = {0u, incoming.proved};
+        for (unsigned i = 0; i < (candidates ? candidates : 1u); ++i) {
+          workspace_root_masks_t one = intersect_workspace_binding(
+              &cover[i], &roots[lane], test->clause, incoming,
+              test->selected[slot], same_phase[i], offset);
+          joined.possible |= one.possible;
+          joined.proved &= one.proved;
+        }
+        shared[lane] = joined;
+        grade[lane] = workspace_root_mask_grade(joined);
         if (grade[lane] == FACT_NO)
           known_roots &= ~(1u << lane);
         continue;
       }
       unsigned grades = 0;
-      for (unsigned j = 0; j < cover.count; ++j) {
-        if (same_phase &&
-            (cover.cwd[j] != test->cmd->cwd_offset) != (lane != 0))
-          continue;
-        grades |=
-            1u << path_in_environment_root_list(
-                cover.file[j], &roots[lane], test->clause->path_tail_strict,
-                test->clause->maximum_path_tail_depth);
-      }
+      for (unsigned i = 0; i < candidates; ++i)
+        for (unsigned j = 0; j < cover[i].count; ++j) {
+          if (same_phase[i] && cover[i].cwd[j] != offset)
+            continue;
+          grades |= 1u << path_in_environment_root_list(
+                        cover[i].file[j], &roots[lane],
+                        test->clause->path_tail_strict,
+                        test->clause->maximum_path_tail_depth);
+        }
       fact_truth_t one =
-          cover.count ? resolve_route_grades(grades) : FACT_UNKNOWN;
+          candidates ? resolve_route_grades(grades) : FACT_UNKNOWN;
       if (outside && one != FACT_UNKNOWN)
         one = one == FACT_YES ? FACT_NO : FACT_YES;
       if (one == FACT_NO && test->selected[slot] == FACT_UNKNOWN)
@@ -17777,7 +17791,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 8, 9, 11) fact_truth_t
   fact_truth_t any = FACT_NO;
   for (uint32_t slot = 0; slot < SHELL_DEP_LAUNCH_FD_COUNT; ++slot) {
     test.selected[slot] = select_auxiliary_file(
-        ctx->graph, shell_dep_auxiliary_launch_file(cmd, slot), clause, slot);
+        ctx->graph, shell_dep_auxiliary_launch_cover(cmd, slot), clause, slot);
     if (test.selected[slot] > any)
       any = test.selected[slot];
   }

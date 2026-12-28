@@ -19914,6 +19914,38 @@ static void test_auxiliary_environment_protected_roots(void) {
   check_with_limits(gate,
                     "PRIVATE=./cred worker_fixture 3<cred/in 4<other/../x",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60296);
+  limits.capture_launch_fd_covers = true;
+  check_with_limits(gate,
+                    "if probe; then exec 3<public/a || exit 1; "
+                    "else exec 3<public/b || exit 1; fi; "
+                    "PRIVATE=./cred worker_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then exec 3<cred/a || exit 1; "
+                    "else exec 3<cred/b || exit 1; fi; "
+                    "PRIVATE=./cred worker_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "if probe; then exec 3<cred/a || exit 1; "
+                    "else exec 3<public/b || exit 1; fi; "
+                    "PRIVATE=./cred worker_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_effect_rule_t common = rule;
+  common.first.kind = SG_EFFECT_AUX_FD_FILES_IN_ENV_PATH_LIST;
+  common.first.path_tail_common_root = true;
+  CHECK(sg_gate_set_effect_rules(gate, &common, 1) == SG_OK);
+  check_with_limits(gate,
+                    "if probe; then exec 3<cred/a || exit 1; "
+                    "else exec 3<public/b || exit 1; fi; "
+                    "PRIVATE=./cred:./public worker_fixture 4<cred/fixed",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, common.id);
+  check_with_limits(gate,
+                    "if probe; then exec 3<cred/a || exit 1; "
+                    "else exec 3<public/b || exit 1; fi; "
+                    "PRIVATE=. worker_fixture 4<cred/fixed",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  limits.capture_launch_fd_covers = false;
   check_with_limits(gate, "unset -v PRIVATE && worker_fixture 3<public/in",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60296);
   check_with_limits(
