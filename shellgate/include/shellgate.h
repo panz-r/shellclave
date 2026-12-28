@@ -3599,6 +3599,8 @@ typedef enum {
    * extendible to those modeled exits. This is a conservative interval count,
    * not measured concurrency. COMMAND_KEY and COMMAND_HELPER_KEY instead
    * apply max_attempts (1..8) independently per declared key between joins.
+   * A keyed rule may also join a second same-owner CWD or workspace CWD
+   * selector. Ambiguous scope does not become a proved key observation.
    * Unresolved identities cannot prove a cap satisfied or identify a job. */
   SG_EFFECT_REQUIRE_BACKGROUND_PENDING_LIMIT,
 

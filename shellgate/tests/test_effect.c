@@ -34691,6 +34691,66 @@ static void test_keyed_background_budget_between_joins(void) {
   check_source_fields(gate, mixed, buffer, size, SG_EFFECT_NO_MATCH, 0);
   CHECK(sg_gate_set_expand_word_netargv(gate, NULL, NULL) == SG_OK);
   free(buffer);
+  sg_effect_rule_t scoped = rule;
+  scoped.join = SG_EFFECT_JOIN_OWNER;
+  scoped.second =
+      (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND_CWD_IN_ENV_TREE,
+                           .owner_policy = job,
+                           .environment_name = "TEAM_ROOT",
+                           .environment_name_length = 9u,
+                           .workspace_root_requires_command_assignment = true};
+  shell_dep_limits_t scope_limits = SHELL_DEP_LIMITS_DEFAULT;
+  scope_limits.capture_launch_env = true;
+  CHECK(sg_gate_set_effect_rules(gate, &scoped, 1) == SG_OK);
+  check_with_limits(gate,
+                    "TEAM_ROOT=/outside worker_fixture blue & "
+                    "TEAM_ROOT=/project worker_fixture blue &",
+                    &scope_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "TEAM_ROOT=/project worker_fixture blue & "
+                    "TEAM_ROOT=/project worker_fixture blue &",
+                    &scope_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, scoped.id);
+  check_with_limits(gate,
+                    "TEAM_ROOT=/project worker_fixture blue & "
+                    "TEAM_ROOT=$opaque worker_fixture blue &",
+                    &scope_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+                    scoped.id);
+  check_with_limits(gate,
+                    "TEAM_ROOT=/project worker_fixture blue & "
+                    "TEAM_ROOT=$opaque worker_fixture green &",
+                    &scope_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  scoped.background_pending_proof_only = true;
+  CHECK(sg_gate_set_effect_rules(gate, &scoped, 1) == SG_OK);
+  check_with_limits(gate,
+                    "TEAM_ROOT=/project worker_fixture blue & "
+                    "TEAM_ROOT=$opaque worker_fixture blue &",
+                    &scope_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  /* More than one key arena of distinct out-of-workspace bytes cannot
+   * exhaust the identities of the two in-workspace launches. */
+  scoped.second =
+      (sg_effect_clause_t){.kind = SG_EFFECT_CWD_IN_TREE,
+                           .owner_policy = job,
+                           .path = "/project/team",
+                           .path_length = sizeof "/project/team" - 1u};
+  add_command_pattern(flow, "cd *");
+  CHECK(sg_gate_set_effect_rules(gate, &scoped, 1) == SG_OK);
+  char large[12000] = {0};
+  char padding[229];
+  memset(padding, 'x', sizeof padding - 1u);
+  padding[sizeof padding - 1u] = 0;
+  size_t cursor = 0;
+  for (unsigned j = 0; j < 40u; ++j) {
+    int width = snprintf(large + cursor, sizeof large - cursor,
+                         "worker_fixture %u%s & ", j, padding);
+    CHECK(width > 0 && (size_t)width < sizeof large - cursor);
+    cursor += (size_t)width;
+  }
+  int width =
+      snprintf(large + cursor, sizeof large - cursor,
+               "if cd ./team; then worker_fixture %s & worker_fixture %s & fi",
+               padding, padding);
+  CHECK(width > 0 && (size_t)width < sizeof large - cursor);
+  check(gate, large, SG_EFFECT_MATCH, SG_VERDICT_DENY, scoped.id);
   rule.attempt_exits = SG_EFFECT_CLEANUP_EXIT_SUCCESS;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate,

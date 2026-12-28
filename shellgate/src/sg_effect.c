@@ -3895,7 +3895,9 @@ static SHELL_NONNULL(1) bool background_launch_scope_rule(
     const sg_effect_rule_t *rule) {
   return whole_background_action(rule->action) &&
          rule->join == SG_EFFECT_JOIN_OWNER &&
-         rule->first.kind == SG_EFFECT_COMMAND_ARGV_TAIL &&
+         (rule->first.kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
+          (rule->action == SG_EFFECT_REQUIRE_BACKGROUND_PENDING_LIMIT &&
+           command_byte_key_kind(rule->first.kind))) &&
          (cwd_kind(rule->second.kind) ||
           env_workspace_cwd_kind(rule->second.kind)) &&
          rule->second.owner_policy == rule->first.owner_policy;
@@ -21977,6 +21979,7 @@ typedef struct {
 typedef struct {
   const sg_effect_clause_t *selector;
   uint16_t cover[SHELL_DEP_MAX_NODES];
+  shell_flow_owner_set_t proved;
   bool any, conditional;
 } background_pending_key_census_t;
 
@@ -24494,14 +24497,12 @@ static SHELL_NONNULL(1, 2) bool same_pending_key_projection(
          same_argv_property(a, b);
 }
 
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
-    prepare_background_key_census(const shell_dep_graph_t *graph,
-                                  const sg_effect_clause_t *selector,
-                                  background_parent_cache_t *parent,
-                                  command_subject_index_t *subjects,
-                                  uint32_t *visits,
-                                  background_pending_key_census_t *out,
-                                  uint8_t *unmodeled) {
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
+    prepare_background_key_census(
+        const shell_dep_graph_t *graph, const sg_effect_rule_t *rule,
+        background_parent_cache_t *parent, command_subject_index_t *subjects,
+        env_prefix_index_t *environment, uint32_t *visits,
+        background_pending_key_census_t *out, uint8_t *unmodeled) {
 #ifdef SHELLGATE_TEST_ALLOCATOR
   ++test_background_pending_key_censuses;
 #endif
@@ -24510,6 +24511,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
   *out = (background_pending_key_census_t){0};
   *unmodeled = UINT8_MAX;
   bool modeled = parent->available && parent->complete_launch_index;
+  const sg_effect_clause_t *selector = &rule->first;
+  background_workspace_scope_t workspace = {.flow = {.graph = graph},
+                                            .environment = environment};
   for (uint32_t i = 0; i < graph->node_count; ++i) {
     if (++*visits > SG_EFFECT_MAX_VISITS)
       return SG_ERR_TRUNC;
@@ -24518,8 +24522,20 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
         (modeled &&
          !shell_flow_point_contains(&parent->reached, parent->launch_point[i])))
       continue;
-    operand_storage_t scratch;
     sg_error_t error = SG_OK;
+    fact_truth_t scope = FACT_YES;
+    if (modeled && background_launch_scope_rule(rule)) {
+      scope = background_whole_launch_subject(graph, &rule->second, i, true,
+                                              subjects, parent, &workspace,
+                                              visits, &error);
+      if (error != SG_OK)
+        return error;
+      /* An excluded launch must never allocate a key or exhaust the
+       * dictionary needed by launches inside this scope. */
+      if (scope == FACT_NO)
+        continue;
+    }
+    operand_storage_t scratch;
     uint16_t packed = possible_command_cover_keys(
         graph, node, selector, &keys, &scratch, &error, subjects, true);
     if (error != SG_OK)
@@ -24532,9 +24548,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
     }
     out->cover[i] = packed;
     out->any = true;
-    out->conditional |= packed > UINT8_MAX;
+    if (scope == FACT_YES && packed <= UINT8_MAX)
+      shell_flow_owner_insert(&out->proved, (uint8_t)i);
+    else
+      out->conditional = true;
   }
-  out->selector = selector;
+  out->selector = rule->join ? NULL : selector;
   return SG_OK;
 }
 
@@ -24550,7 +24569,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
                                         sg_effect_result_t *best, int *rank) {
   background_reset_schedule_t *memo = parent->reset_schedule;
   if (!memo->key_census_attempted && parent->available &&
-      parent->complete_launch_index) {
+      parent->complete_launch_index && !step->rule.join) {
     memo->key_census_attempted = true;
     memo->key_census = malloc(sizeof(*memo->key_census));
     if (memo->key_census)
@@ -24558,16 +24577,17 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
   }
   background_pending_key_census_t local;
   background_pending_key_census_t *census =
-      memo->key_census ? memo->key_census : &local;
-  if (memo->key_census && census->selector &&
+      !step->rule.join && memo->key_census ? memo->key_census : &local;
+  if (!step->rule.join && memo->key_census && census->selector &&
       same_pending_key_projection(census->selector, &step->rule.first)) {
     if (graph->node_count > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
     *visits += graph->node_count;
   } else {
     uint8_t unmodeled;
-    sg_error_t projected = prepare_background_key_census(
-        graph, &step->rule.first, parent, subjects, visits, census, &unmodeled);
+    sg_error_t projected =
+        prepare_background_key_census(graph, &step->rule, parent, subjects,
+                                      environment, visits, census, &unmodeled);
     if (projected != SG_OK)
       return projected;
     if (unmodeled != UINT8_MAX) {
@@ -24623,7 +24643,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
           (live && !shell_flow_point_contains(live, at)))
         continue;
       uint16_t packed = census->cover[point->owner];
-      if (!packed || (!pass && packed > UINT8_MAX))
+      if (!packed ||
+          (!pass && !shell_flow_owner_contains(&census->proved, point->owner)))
         continue;
       owners[used] = point->owner;
       labels[used++] =
