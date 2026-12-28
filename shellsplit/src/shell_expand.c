@@ -148,6 +148,27 @@ static bool expand_pathname_inert_byte(unsigned char byte) {
   return shell_ascii_alnum(byte) || (byte && strchr("_./:-+@%", byte));
 }
 
+/* An unquoted escape protects exactly the following literal byte, or
+ * removes an escaped newline. Neither can introduce an active pattern. */
+static SHELL_NONNULL(1, 3) bool expand_pathname_literal_byte(const char *text,
+                                                             size_t limit,
+                                                             size_t *position) {
+  unsigned char byte = (unsigned char)text[*position];
+  size_t width = 1u;
+  if (byte == '\\') {
+    if (limit - *position < 2u || !text[*position + 1u] ||
+        (unsigned char)text[*position + 1u] >= 128u)
+      return false;
+    width = 2u;
+  } else if (!expand_pathname_inert_byte(byte)) {
+    return false;
+  }
+  if (!shell_source_work_charge(width))
+    return false;
+  *position += width;
+  return true;
+}
+
 /* Scan each inert gap once. A quoted span can extend over several
  * fragments; the fragment cursor independently validates what is active
  * inside it. The literal cursor then skips that entire protected span. */
@@ -163,10 +184,8 @@ static SHELL_NONNULL(1, 4) bool expand_pathname_literal_prefix(const char *text,
                                                   (char)byte, &after))
         return false;
       *cursor = after;
-    } else {
-      if (!expand_pathname_inert_byte(byte) || !shell_source_work_charge(1))
-        return false;
-      ++*cursor;
+    } else if (!expand_pathname_literal_byte(text, limit, cursor)) {
+      return false;
     }
   }
   return true;
@@ -260,10 +279,8 @@ static SHELL_NONNULL(1) bool expand_pathname_quotes_cover_word(const char *word,
         return false;
       protected |= byte == '\"';
       position = after;
-    } else {
-      if (!expand_pathname_inert_byte(byte) || !shell_source_work_charge(1))
-        return false;
-      ++position;
+    } else if (!expand_pathname_literal_byte(word, length, &position)) {
+      return false;
     }
   }
   return protected;

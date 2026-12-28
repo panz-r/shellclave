@@ -55116,6 +55116,33 @@ static void test_glob_evidence_from_unquoted_parameter(void) {
   fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
   CHECK(sg_gate_evaluate(gate, quoted_alternate, sizeof quoted_alternate - 1u,
                          buffer, bytes, &result) == SG_ERR_EXPAND);
+  const char escaped_affix[] = "collect_fixture -- pre\\*$PATTERN";
+  const char protected_affix[] = "collect_fixture -- pre\\*\"$PATTERN\"";
+  model.source_spelling = (sg_effect_operand_bytes_t)OPERAND_TEXT(
+      "13:pre\\*$PATTERN,15:pre\\*\"$PATTERN\",");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  fields.spelling = "pre\\*$PATTERN";
+  fields.fields = "9:pre*.file,";
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+  check_source_fields(gate, escaped_affix, buffer, bytes, SG_EFFECT_NO_MATCH,
+                      0);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_UNMATCHED;
+  check_source_fields(gate, escaped_affix, buffer, bytes, SG_EFFECT_MATCH,
+                      rule.id);
+  fields.spelling = "pre\\*\"$PATTERN\"";
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+  CHECK(sg_gate_evaluate(gate, protected_affix, sizeof protected_affix - 1u,
+                         buffer, bytes, &result) == SG_ERR_EXPAND);
+  rule.first.kind = SG_EFFECT_COMMAND_SOURCE_TAIL_FIELDS;
+  rule.first.source_require_pathname_evidence = false;
+  rule.first.count_only_pathname_matches = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED;
+  check_source_fields(gate, protected_affix, buffer, bytes, SG_EFFECT_NO_MATCH,
+                      0);
+  rule.first.kind = SG_EFFECT_COMMAND_SOURCE_TAIL_NO_GLOB_FALLBACK;
+  rule.first.source_require_pathname_evidence = true;
+  rule.first.count_only_pathname_matches = false;
   st_policy_t *list_shape = command_policy("collect_fixture --");
   add_command_pattern(list_shape, "collect_fixture -- * *");
   CHECK(sg_gate_add_policy_borrowed(gate, list_shape, SG_VERDICT_ALLOW) ==
