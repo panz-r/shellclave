@@ -3054,6 +3054,10 @@ typedef struct {
    * inside at least one frame when the union is present; "." admits all
    * otherwise-valid descendants. This is not a filesystem containment check. */
   sg_effect_operand_bytes_t traversal_allowed_subtrees;
+  /* Each selected allowed frame must receive at least one requested target.
+   * Bit zero is the first frame; when frames overlap, only the first receives
+   * credit. An unresolved target cannot supply proof of required coverage. */
+  uint8_t traversal_required_target_subtrees;
   /* Disallow selecting the containing approved root itself. Another
    * approved ancestor may prove strict containment. Lexical only. */
   bool traversal_root_strict;

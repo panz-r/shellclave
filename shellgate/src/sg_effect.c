@@ -3615,6 +3615,12 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
        !valid_anchored_path_root_frames(allowed_targets.data,
                                         allowed_targets.length, true)))
     return false;
+  if (c->traversal_required_target_subtrees &&
+      (!allowed_targets.data ||
+       (c->traversal_required_target_subtrees >>
+        count_valid_anchored_path_roots(allowed_targets.data,
+                                        allowed_targets.length, true))))
+    return false;
   if ((requires_traversal_root_origin(c) || c->traversal_target_request_form ||
        c->maximum_traversal_root_depth || c->minimum_traversal_root_depth ||
        c->minimum_traversal_target_depth || c->traversal_root_strict) &&
@@ -15702,7 +15708,11 @@ typedef struct {
   size_t count;
   sg_effect_operand_bytes_t allowed[EFFECT_PATH_ROOT_LIMIT];
   size_t allowed_count;
+  unsigned outstanding;
+  size_t unknown;
 } traversal_subtrees_t;
+
+static bool unresolved_entries_can_cover(unsigned roots, size_t entries);
 
 static SHELL_NONNULL(1, 2) void prepare_traversal_subtrees(
     const sg_effect_clause_t *clause, traversal_subtrees_t *exclusions) {
@@ -15716,10 +15726,12 @@ static SHELL_NONNULL(1, 2) void prepare_traversal_subtrees(
       spec.length
           ? read_framed_path_roots(spec.data, spec.length, exclusions->allowed)
           : 0u;
+  exclusions->outstanding = clause->traversal_required_target_subtrees;
+  exclusions->unknown = 0u;
 }
 
 static SHELL_NONNULL(1) bool traversal_target_outside_subtrees(
-    const traversal_subtrees_t *exclusions, sg_effect_operand_bytes_t root,
+    traversal_subtrees_t *exclusions, sg_effect_operand_bytes_t root,
     sg_effect_operand_bytes_t target) {
   if (!exclusions->count && !exclusions->allowed_count)
     return false;
@@ -15736,10 +15748,21 @@ static SHELL_NONNULL(1) bool traversal_target_outside_subtrees(
   for (size_t j = 0; j < exclusions->allowed_count; ++j) {
     sg_effect_operand_bytes_t tree = exclusions->allowed[j];
     if ((tree.length == 1u && tree.data[0] == '.') ||
-        path_in_lexical_tree(relative, length, tree.data, tree.length))
+        path_in_lexical_tree(relative, length, tree.data, tree.length)) {
+      exclusions->outstanding &= ~(1u << j);
       return false;
+    }
   }
   return exclusions->allowed_count != 0u;
+}
+
+static SHELL_NONNULL(1) fact_truth_t
+    remaining_traversal_subtrees(const traversal_subtrees_t *subtrees) {
+  if (!subtrees->outstanding)
+    return FACT_YES;
+  return unresolved_entries_can_cover(subtrees->outstanding, subtrees->unknown)
+             ? FACT_UNKNOWN
+             : FACT_NO;
 }
 
 /* An authored root's admission and its target membership are distinct.
@@ -16958,6 +16981,8 @@ static SHELL_NONNULL(1, 2) bool same_pathname_window_contract(
                              b->traversal_excluded_subtrees) &&
          equal_operand_bytes(a->traversal_allowed_subtrees,
                              b->traversal_allowed_subtrees) &&
+         a->traversal_required_target_subtrees ==
+             b->traversal_required_target_subtrees &&
          a->maximum_path_tail_depth == b->maximum_path_tail_depth;
 }
 
@@ -20872,6 +20897,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 7, 8, 9) fact_truth_t
       if (within_traversal == FACT_NO)
         return FACT_NO;
     }
+    exclusions.unknown += within_traversal == FACT_UNKNOWN;
     for (uint8_t j = 0; j < count; ++j) {
       batch_workspace_root_t *entry = &declared[j];
       if (entry->result == FACT_NO || entry->validity != FACT_YES)
@@ -20902,6 +20928,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 7, 8, 9) fact_truth_t
   }
   if (unique && clause->traversal_requires_nonoverlapping_targets &&
       route_keys_have_ancestor_overlap(unique))
+    return FACT_NO;
+  if ((active || independently_check_targets) &&
+      remaining_traversal_subtrees(&exclusions) == FACT_NO)
     return FACT_NO;
   symbolic_workspace_prefix_t symbolic_summary = {0};
   if (symbolic_length) {
@@ -25816,7 +25845,9 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t project_helper_targets_below_root(
     route_keys_t *unique) {
   fact_truth_t root_grade = helper_declared_root_grade(clause, root);
   if (root_grade != FACT_YES || !remaining)
-    return root_grade;
+    return clause->traversal_required_target_subtrees && !remaining
+               ? FACT_NO
+               : root_grade;
   traversal_subtrees_t exclusions;
   prepare_traversal_subtrees(clause, &exclusions);
   shell_netstring_iter_t iter;
@@ -25835,9 +25866,10 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t project_helper_targets_below_root(
         (member == FACT_YES &&
          traversal_target_outside_subtrees(&exclusions, root, target)))
       return FACT_NO;
-    if (member == FACT_UNKNOWN)
+    if (member == FACT_UNKNOWN) {
+      ++exclusions.unknown;
       result = FACT_UNKNOWN;
-    else if (unique) {
+    } else if (unique) {
       fact_truth_t distinct = note_distinct_traversal_key(
           unique, target.data, (uint16_t)target.length);
       if (distinct == FACT_NO)
@@ -25849,7 +25881,8 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t project_helper_targets_below_root(
   if (unique && clause->traversal_requires_nonoverlapping_targets &&
       route_keys_have_ancestor_overlap(unique))
     return FACT_NO;
-  return result;
+  fact_truth_t coverage = remaining_traversal_subtrees(&exclusions);
+  return coverage < result ? coverage : result;
 }
 
 /* Only the opted-in branch needs an invocation-scoped lexical interner.
