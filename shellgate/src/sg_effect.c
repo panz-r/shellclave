@@ -3811,7 +3811,8 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
     return false;
   if (c->executable_request_form &&
       ((!fixed_env_path_list_kind(c->kind) && !executable_path_kind(c->kind) &&
-        !executable_environment_roots_kind(c->kind)) ||
+        !executable_environment_roots_kind(c->kind) &&
+        !helper_executable_kind(c->kind)) ||
        c->executable_request_form > SG_EFFECT_PATH_LIST_REQUEST_RELATIVE ||
        (c->executable_request_form == SG_EFFECT_PATH_LIST_REQUEST_BARE &&
         (!fixed_env_path_list_kind(c->kind) ||
@@ -15663,6 +15664,9 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t helper_argument_test(
     }
     const char *path = (const char *)head->payload;
     size_t length = head->payload_length;
+    if (executable_spelling_form(path, length,
+                                 clause->executable_request_form) == FACT_NO)
+      return FACT_NO;
     bool relative = directory.data ||
                     clause->operand_model->helper_file_relative_to_invocation;
     if (!length ||
@@ -25761,6 +25765,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
               ? source_literal_argv_field(node, subjects->arguments, index)
               : FACT_YES;
       origin = combine_path_tail_truth(directory_origin, origin);
+      origin = combine_path_tail_truth(
+          origin, executable_spelling_form((const char *)head.payload,
+                                           head.payload_length,
+                                           selector->executable_request_form));
       tail->disproved_launch_origin = origin == FACT_NO;
       return origin == FACT_UNKNOWN ? FACT_UNKNOWN : FACT_YES;
     }

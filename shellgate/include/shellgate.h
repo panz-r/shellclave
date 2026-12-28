@@ -2882,11 +2882,12 @@ typedef struct {
   /* On the same selectors, optionally require or exclude a literal -p
    * on that resolved wrapper. This does not claim that a search occurred. */
   uint8_t executable_standard_path_request;
-  /* On a direct executable request or fixed search-directory list,
-   * constrain the effective argv head after Bash wrapper resolution.
-   * Bare names qualify only for unbound lists; explicit, absolute and
-   * relative forms may be combined with lexical root restrictions.
-   * An exec -a display name is not that head. No lookup is inferred. */
+  /* On a direct executable request, fixed search-directory list, or
+   * independently admitted helper executable, constrain the request's
+   * lexical form before anchoring it. For direct commands the effective
+   * Bash argv head excludes any exec -a display name; for a helper its
+   * admitted argv head excludes the wrapper's name and options.
+   * Bare names qualify only for unbound lists. No lookup is inferred. */
   union {
     uint8_t path_list_executable_request; /* Retained list-policy name. */
     uint8_t executable_request_form;      /* sg_effect_path_list_request_t. */

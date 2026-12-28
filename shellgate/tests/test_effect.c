@@ -54678,6 +54678,7 @@ static void test_helper_executable_under_effective_toolchain(void) {
   add_command_pattern(helper, "/native/../cc task");
   add_command_pattern(helper, "/else/cc task");
   add_command_pattern(helper, "native/cc task");
+  add_command_pattern(helper, "/project/native/cc task");
   add_command_pattern(helper, "cc task");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   sg_effect_operand_model_t model = {
@@ -54720,6 +54721,36 @@ static void test_helper_executable_under_effective_toolchain(void) {
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check_with_limits(gate, "TOOLS=/project/native wrap_cli -- native/cc task",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  model.helper_file_relative_to_invocation = true;
+  sg_effect_rule_t requests[] = {rule, rule};
+  requests[0].first.executable_request_form =
+      SG_EFFECT_PATH_LIST_REQUEST_RELATIVE;
+  requests[1].id++;
+  requests[1].first.executable_request_form =
+      SG_EFFECT_PATH_LIST_REQUEST_ABSOLUTE;
+  CHECK(sg_gate_set_effect_rules(gate, requests, 1) == SG_OK);
+  check_with_limits(gate, "TOOLS=/project/native wrap_cli -- native/cc task",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "TOOLS=/native wrap_cli -- /native/cc task", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, requests[0].id);
+  CHECK(sg_gate_set_effect_rules(gate, requests, 2) == SG_OK);
+  check_with_limits(gate, "TOOLS=/project/native wrap_cli -- native/cc task",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, requests[1].id);
+  check_with_limits(gate, "TOOLS=/native wrap_cli -- /native/cc task", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, requests[0].id);
+  requests[0].first.executable_request_form = SG_EFFECT_PATH_LIST_REQUEST_BARE;
+  CHECK(sg_gate_set_effect_rules(gate, requests, 1) == SG_ERR_INVALID);
+  sg_effect_rule_t fixed = requests[1];
+  fixed.first.kind = SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_TREE;
+  fixed.first.environment_name = NULL;
+  fixed.first.environment_name_length = 0u;
+  fixed.first.path = "/project/native";
+  fixed.first.path_length = sizeof "/project/native" - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &fixed, 1) == SG_OK);
+  check(gate, "wrap_cli -- /project/native/cc task", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "wrap_cli -- native/cc task", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        fixed.id);
+  model.helper_file_relative_to_invocation = false;
   rule.first.workspace_root_requires_command_assignment = true;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate, "TOOLS=/classic:/native wrap_cli -- /native/cc task",
