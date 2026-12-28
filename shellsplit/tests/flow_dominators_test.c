@@ -15187,6 +15187,33 @@ static void reverse_closure_widens_without_rescanning_its_members(void) {
   shell_flow_reverse_index(&graph, &index, roots, 3, &fresh);
   CHECK(shell_flow_point_sets_equal(&graph, &incremental, &fresh));
   CHECK(!shell_flow_point_contains(&incremental, 7));
+
+  /* The first original lane at 1 jumps into the shared success prefix.
+   * Keep the second lane when adding a failure root, then ensure the
+   * same edge-cut closure is obtained from scratch. */
+  shell_flow_edge_cuts_t cuts = {0};
+  shell_flow_point_insert(&cuts.edge[0], 1);
+  shell_flow_point_insert(&cuts.edge[0], 4);
+  shell_flow_reverse_edge_cut_index(&graph, &index, roots, 1, &cuts,
+                                    &incremental);
+  CHECK(!shell_flow_point_contains(&incremental, 0));
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  visits = shellsplit_test_metadata_work(
+      SHELLSPLIT_TEST_WORK_FLOW_REVERSE_CLOSE_VISIT);
+#endif
+  shell_flow_reverse_edge_cut_extend(&graph, &index, roots, 3, &cuts,
+                                     &incremental);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  CHECK(shellsplit_test_metadata_work(
+            SHELLSPLIT_TEST_WORK_FLOW_REVERSE_CLOSE_VISIT) -
+            visits ==
+        2u);
+#endif
+  shell_flow_reverse_edge_cut_index(&graph, &index, roots, 3, &cuts, &fresh);
+  CHECK(shell_flow_point_sets_equal(&graph, &incremental, &fresh));
+  CHECK(!shell_flow_point_contains(&incremental, 4));
+  CHECK(shell_flow_point_contains(&incremental, 5));
+  CHECK(shell_flow_point_contains(&incremental, 6));
 }
 
 static void selective_partition_skips_bounded_uncut_families(void) {

@@ -1581,6 +1581,17 @@ void shell_flow_reverse_extend(const shell_flow_graph_t *graph,
                                shell_flow_point_set_t *closed)
     SHELL_NONNULL(1, 2, 3, 5);
 
+/* Extend a complete backward closure on the same graph with the same
+ * unchanged original-ordinal edge cuts. Do not mix cut topologies or extend
+ * a point-cut closure. The original reverse index is still borrowed. */
+void shell_flow_reverse_edge_cut_extend(const shell_flow_graph_t *graph,
+                                        const shell_flow_reverse_t *index,
+                                        const uint16_t *roots,
+                                        uint16_t root_count,
+                                        const shell_flow_edge_cuts_t *cuts,
+                                        shell_flow_point_set_t *closed)
+    SHELL_NONNULL(1, 2, 3, 5, 6);
+
 /* Find any observation whose own nonzero label can reach an exit without
  * passing a point stopping that label. Both arrays have point_count entries
  * in 0..label_count (at most UINT8_MAX); zero means no observation/stop.

@@ -1780,6 +1780,15 @@ void shell_flow_reverse_edge_cut_index(const shell_flow_graph_t *graph,
   flow_reverse_close(graph, index, roots, root_count, NULL, cuts, out);
 }
 
+void shell_flow_reverse_edge_cut_extend(const shell_flow_graph_t *graph,
+                                        const shell_flow_reverse_t *index,
+                                        const uint16_t *roots,
+                                        uint16_t root_count,
+                                        const shell_flow_edge_cuts_t *cuts,
+                                        shell_flow_point_set_t *closed) {
+  flow_reverse_close(graph, index, roots, root_count, NULL, cuts, closed);
+}
+
 /* A filtered adjacency is still a contiguous slice: a source has at
  * most two successors. The reset bits refer to their original lanes. */
 static inline SHELL_NONNULL(1) shell_flow_adjacency_t
