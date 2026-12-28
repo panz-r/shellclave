@@ -16223,6 +16223,45 @@ static void metered_access_screen_keeps_immediate_and_reverse_roles(void) {
         SHELL_FLOW_PAIR_ABSENT);
 }
 
+static void metered_access_screen_can_elide_all_reader_only_seeds(void) {
+  shell_flow_graph_t graph = {
+      .point_count = 128,
+      .points = {{.kind = SHELL_FLOW_ASYNC_LAUNCH,
+                  .owner = 65,
+                  .successor = {1},
+                  .successor_count = 1u},
+                 {.kind = SHELL_FLOW_ASYNC_LAUNCH, .owner = 66},
+                 {.kind = SHELL_FLOW_ASYNC_LAUNCH, .owner = 67}}};
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(&graph, 0, &reached);
+  shell_flow_owner_set_t writers = {0}, readers = {0};
+  uint16_t launches[SHELL_DEP_MAX_NODES];
+  memset(launches, 0xff, sizeof launches);
+  launches[65] = 0;
+  launches[66] = 1;
+  launches[67] = 2;
+  for (uint8_t owner = 0; owner < 65u; ++owner)
+    shell_flow_owner_insert(&readers, owner);
+  uint32_t remaining = 0;
+  CHECK(shell_flow_parent_access_screen_metered(
+            &graph, &reached, &writers, &readers, launches, &remaining) ==
+        SHELL_FLOW_PAIR_ABSENT);
+  shell_flow_owner_insert(&writers, 67);
+  remaining = 1u;
+  CHECK(shell_flow_parent_access_screen_metered(
+            &graph, &reached, &writers, &readers, launches, &remaining) ==
+        SHELL_FLOW_PAIR_ABSENT);
+  CHECK(!remaining);
+  writers = (shell_flow_owner_set_t){0};
+  shell_flow_owner_insert(&writers, 65);
+  shell_flow_owner_insert(&writers, 66);
+  remaining = 2u;
+  CHECK(shell_flow_parent_access_screen_metered(
+            &graph, &reached, &writers, &readers, launches, &remaining) ==
+        SHELL_FLOW_PAIR_FOUND);
+  CHECK(!remaining);
+}
+
 static void metered_single_point_closure_consumes_only_live_points(void) {
   shell_flow_graph_t graph = {
       .point_count = 128,
@@ -16708,6 +16747,7 @@ int main(void) {
   bounded_occurrence_product_oracle();
   sparse_occurrence_second_bank();
   metered_access_screen_keeps_immediate_and_reverse_roles();
+  metered_access_screen_can_elide_all_reader_only_seeds();
   metered_single_point_closure_consumes_only_live_points();
   ordered_attempt_budget_skips_empty_prefix();
   component_attempt_budget_skips_empty_prefix();

@@ -1607,6 +1607,15 @@ static inline SHELL_NONNULL(1, 2) void flow_parent_pair_seed(
   }
 }
 
+static inline bool parent_route_spend(uint32_t *remaining) {
+  if (!remaining)
+    return true;
+  if (!*remaining)
+    return false;
+  --*remaining;
+  return true;
+}
+
 /* A NULL writer set selects every launch; NULL readers disable that role.
  * An indexed caller supplies both explicit role sets. */
 static SHELL_NONNULL(1, 2) shell_flow_pair_search_t flow_parent_may_pair(
@@ -1616,23 +1625,32 @@ static SHELL_NONNULL(1, 2) shell_flow_pair_search_t flow_parent_may_pair(
     const uint16_t *launch_points, uint8_t *witness, uint32_t *remaining) {
   flow_parent_pair_seeds_t seed = {0};
   if (launch_points) {
-    shell_flow_owner_set_t selected;
-    for (unsigned i = 0; i < sizeof selected.bits; ++i)
-      selected.bits[i] = writers->bits[i] | readers->bits[i];
-    for (uint8_t owner = shell_flow_owner_next(&selected, 0);
-         owner != SHELL_FLOW_NO_OWNER;
-         owner = shell_flow_owner_next(&selected, (uint8_t)(owner + 1u))) {
-      if (remaining) {
-        if (!*remaining)
+    shell_flow_owner_set_t selected = *writers;
+    for (unsigned pass = 0; pass < 2u; ++pass) {
+      for (uint8_t owner = shell_flow_owner_next(&selected, 0);
+           owner != SHELL_FLOW_NO_OWNER;
+           owner = shell_flow_owner_next(&selected, (uint8_t)(owner + 1u))) {
+        if (!parent_route_spend(remaining))
           return SHELL_FLOW_PAIR_BUDGET_EXHAUSTED;
-        --*remaining;
+        uint16_t at = launch_points[owner];
+        if (at != SHELL_FLOW_NO_POINT && shell_flow_point_contains(reached, at))
+          flow_parent_pair_seed(&seed, &graph->points[at], at, pass == 0u,
+                                pass ||
+                                    shell_flow_owner_contains(readers, owner),
+                                include_writer_pairs);
       }
-      uint16_t at = launch_points[owner];
-      if (at != SHELL_FLOW_NO_POINT && shell_flow_point_contains(reached, at))
-        flow_parent_pair_seed(&seed, &graph->points[at], at,
-                              shell_flow_owner_contains(writers, owner),
-                              shell_flow_owner_contains(readers, owner),
-                              include_writer_pairs);
+      if (pass)
+        break;
+      /* Readers alone cannot conflict. An adjacent writer pair is a complete
+       * boolean answer, so neither conclusion needs reader-only seeds. */
+      if (!seed.any_write)
+        return SHELL_FLOW_PAIR_ABSENT;
+      if (!witness && shell_flow_first_intersection(graph, &seed.after_write,
+                                                    &seed.writer_targets) !=
+                          SHELL_FLOW_NO_POINT)
+        return SHELL_FLOW_PAIR_FOUND;
+      for (unsigned i = 0; i < sizeof selected.bits; ++i)
+        selected.bits[i] = readers->bits[i] & (uint8_t)~writers->bits[i];
     }
   } else {
     for (uint16_t at = 0; at < graph->point_count; ++at) {
@@ -1738,15 +1756,6 @@ static SHELL_NONNULL(1) void parent_enqueue_origin(parent_distinct_walk_t *walk,
    * can enqueue this point. */
   if (shell_flow_point_contains(&walk->first_sent, at))
     walk->pending[walk->count++] = at;
-}
-
-static inline bool parent_route_spend(uint32_t *remaining) {
-  if (!remaining)
-    return true;
-  if (!*remaining)
-    return false;
-  --*remaining;
-  return true;
 }
 
 static SHELL_NONNULL(1, 2, 3, 4, 9) shell_flow_pair_search_t
