@@ -41471,6 +41471,45 @@ static void test_helper_path_matches_surviving_auxiliary_file(void) {
   check_with_limits(
       gate, "delegate_fixture -- publish_fixture key 4 3 4<key 3<other",
       &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, different_args[1].id);
+  const char expanded_fd[] =
+      "delegate_fixture -- publish_fixture key \"$fd\" 3 4<./key";
+  const char expanded_path[] =
+      "delegate_fixture -- publish_fixture \"$word\" 4 3 4<./key";
+  glob_fields_fixture_t resolve = {
+      .spelling = "\"$fd\"",
+      .fields = "1:4,",
+      .distinct_word_offset = SIZE_MAX,
+  };
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_fixture_glob, &resolve) ==
+        SG_OK);
+  size_t bytes = sg_gate_evaluate_size_hint(sizeof expanded_path + 100u);
+  char *buffer = malloc(bytes);
+  CHECK(buffer);
+  sg_effect_rule_t literal_pair[] = {rule, rule};
+  literal_pair[1].id++;
+  literal_pair[1].first.helper_binding_source_literals =
+      SG_EFFECT_HELPER_BINDING_LITERAL_DESCRIPTOR;
+  CHECK(sg_gate_set_effect_rules(gate, literal_pair, 1) == SG_OK);
+  check_source_fields(gate, expanded_fd, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  CHECK(sg_gate_set_effect_rules(gate, literal_pair, 2) == SG_OK);
+  check_source_fields(gate, expanded_fd, buffer, bytes, SG_EFFECT_UNKNOWN,
+                      literal_pair[1].id);
+  resolve.spelling = "\"$word\"";
+  resolve.fields = "3:key,";
+  check_source_fields(gate, expanded_path, buffer, bytes, SG_EFFECT_NO_MATCH,
+                      0);
+  literal_pair[1].first.helper_binding_source_literals |=
+      SG_EFFECT_HELPER_BINDING_LITERAL_PATH;
+  CHECK(sg_gate_set_effect_rules(gate, literal_pair, 2) == SG_OK);
+  check_source_fields(gate, expanded_path, buffer, bytes, SG_EFFECT_UNKNOWN,
+                      literal_pair[1].id);
+  check_source_fields(gate, "delegate_fixture -- publish_fixture key 4 3 4<key",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  literal_pair[1].first.helper_binding_descriptor_argument = 0u;
+  literal_pair[1].first.helper_binding_descriptor = 4u;
+  CHECK(sg_gate_set_effect_rules(gate, literal_pair, 2) == SG_ERR_INVALID);
+  CHECK(sg_gate_set_expand_word_netargv(gate, NULL, NULL) == SG_OK);
+  free(buffer);
   rule.first.helper_binding_require_local_open = true;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate,

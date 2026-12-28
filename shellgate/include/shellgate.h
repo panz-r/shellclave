@@ -2215,6 +2215,12 @@ typedef enum {
   SG_EFFECT_AUX_OPEN_ELSEWHERE
 } sg_effect_aux_open_origin_t;
 
+/* Provenance of admitted helper arguments that select wrapper bindings. */
+typedef enum {
+  SG_EFFECT_HELPER_BINDING_LITERAL_DESCRIPTOR = 1u << 0,
+  SG_EFFECT_HELPER_BINDING_LITERAL_PATH = 1u << 1,
+} sg_effect_helper_binding_literal_t;
+
 typedef enum {
   SG_EFFECT_STANDARD_PATH_ANY = 0,
   SG_EFFECT_STANDARD_PATH_REQUESTED,
@@ -2585,6 +2591,13 @@ typedef struct {
    * output bindings as needed; an output-mode requirement excludes fd 0.
    * This form does not assign a fixed read/write role for temporal joins. */
   uint8_t helper_binding_descriptor_argument;
+  /* Require the chosen numbered descriptor or pathname operand (or both)
+   * to come from an independent source-literal field after selecting the
+   * admitted helper and any declared data marker. Equal expanded bytes
+   * cannot establish the same binding proof. Descriptor provenance
+   * requires a descriptor argument, not a policy-fixed fd. */
+  uint8_t helper_binding_source_literals; /* sg_effect_helper_binding_literal_t
+                                             bits */
   /* HELPER_WRAPPER_AUX_IS_FILE may also require the selected
    * retained pathname open to belong to the wrapper itself. An alias
    * of its own open qualifies; an inherited open does not. This says

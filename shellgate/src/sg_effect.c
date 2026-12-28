@@ -3416,6 +3416,16 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
   if (c->helper_binding_descriptor_argument &&
       !helper_wrapper_file_operand_kind(c->kind))
     return false;
+  const unsigned binding_literals =
+      SG_EFFECT_HELPER_BINDING_LITERAL_DESCRIPTOR |
+      SG_EFFECT_HELPER_BINDING_LITERAL_PATH;
+  if ((c->helper_binding_source_literals & ~binding_literals) ||
+      (c->helper_binding_source_literals &&
+       !helper_wrapper_file_operand_kind(c->kind)) ||
+      ((c->helper_binding_source_literals &
+        SG_EFFECT_HELPER_BINDING_LITERAL_DESCRIPTOR) &&
+       !c->helper_binding_descriptor_argument))
+    return false;
   if (c->helper_binding_require_local_open &&
       c->kind != SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_IS_FILE)
     return false;
@@ -14682,6 +14692,11 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t
                                   argv_fields, 0, argv_fields);
   }
   if (helper_wrapper_file_operand_kind(clause->kind)) {
+    if ((clause->helper_binding_source_literals &
+         SG_EFFECT_HELPER_BINDING_LITERAL_PATH) &&
+        source_literal_argv_field(node, subjects->arguments,
+                                  head_index + path_index) != FACT_YES)
+      return FACT_UNKNOWN;
     unsigned fd = clause->helper_binding_descriptor;
     if (clause->helper_binding_descriptor_argument) {
       shell_netstring_view_t requested;
@@ -14697,6 +14712,13 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t
           requested.payload[0] < '0' + first ||
           requested.payload[0] >= '0' + end)
         return FACT_NO;
+      if ((clause->helper_binding_source_literals &
+           SG_EFFECT_HELPER_BINDING_LITERAL_DESCRIPTOR) &&
+          source_literal_argv_field(
+              node, subjects->arguments,
+              head_index + clause->helper_binding_descriptor_argument) !=
+              FACT_YES)
+        return FACT_UNKNOWN;
       fd = requested.payload[0] - '0';
       if (!fd && clause->helper_binding_output_modes)
         return FACT_NO;
@@ -15203,6 +15225,8 @@ static SHELL_NONNULL(1,
            a->helper_binding_descriptor == b->helper_binding_descriptor &&
            a->helper_binding_descriptor_argument ==
                b->helper_binding_descriptor_argument &&
+           a->helper_binding_source_literals ==
+               b->helper_binding_source_literals &&
            helper_binding_open_origin(a) == helper_binding_open_origin(b) &&
            a->helper_binding_output_modes == b->helper_binding_output_modes &&
            a->helper_binding_open_modes == b->helper_binding_open_modes &&
