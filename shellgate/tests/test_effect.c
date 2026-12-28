@@ -14236,6 +14236,64 @@ static void test_launch_descriptor_limit_relation_with_setup(void) {
   st_policy_free(commands);
 }
 
+static void test_ordered_limit_relations_keep_resource_identity(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  st_policy_t *commands = command_policy("ulimit *");
+  add_command_pattern(commands, "preflight");
+  add_command_pattern(commands, "worker");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *preflight = command_policy("preflight");
+  st_policy_t *worker = command_policy("worker");
+  sg_effect_rule_t rules[] = {
+      {.id = 60691,
+       .action = SG_EFFECT_REQUIRE,
+       .outcome = SG_VERDICT_DENY,
+       .first = {.kind = SG_EFFECT_COMMAND_CPU_SOFT_LIMIT,
+                 .resource_soft_equals_hard = true,
+                 .maximum_soft_limit = 8,
+                 .owner_policy = preflight}},
+      {.id = 60692,
+       .action = SG_EFFECT_REQUIRE,
+       .outcome = SG_VERDICT_DENY,
+       .first = {.kind = SG_EFFECT_COMMAND_MSGQUEUE_SOFT_LIMIT,
+                 .resource_soft_equals_hard = true,
+                 .maximum_message_queue_bytes = 4096,
+                 .owner_policy = preflight}},
+      {.id = 60693,
+       .action = SG_EFFECT_REQUIRE,
+       .outcome = SG_VERDICT_DENY,
+       .first = {.kind = SG_EFFECT_COMMAND_SIGPENDING_SOFT_LIMIT,
+                 .resource_soft_equals_hard = true,
+                 .maximum_pending_signals = 64,
+                 .owner_policy = preflight}},
+      {.id = 60694,
+       .action = SG_EFFECT_REQUIRE,
+       .outcome = SG_VERDICT_DENY,
+       .first = {.kind = SG_EFFECT_COMMAND_CPU_SOFT_LIMIT,
+                 .resource_soft_equals_hard = true,
+                 .maximum_soft_limit = 8,
+                 .owner_policy = worker}},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, rules, 4) == SG_OK);
+  check(gate,
+        "ulimit -t8 && ulimit -q4096 && ulimit -i64 && preflight && "
+        "ulimit -Sq2048 && ulimit -Si32 && worker",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "ulimit -t8 && ulimit -q4096 && ulimit -i64 && preflight && "
+        "ulimit -St7 && worker",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60694);
+  check(gate,
+        "ulimit -t8 && ulimit -q4096 && ulimit -i64 && ulimit -Sq2048 "
+        "&& preflight",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60692);
+  sg_gate_free(gate);
+  st_policy_free(worker);
+  st_policy_free(preflight);
+  st_policy_free(commands);
+}
+
 static void test_caller_entry_resource_floor(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -14437,6 +14495,35 @@ static void test_inherited_ipc_soft_limits(void) {
         SG_VERDICT_DENY, 60181);
   check(gate, "ulimit -Si 65 && ulimit -Sq 4096 && worker", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, 60182);
+  /* Each resource projection rules out its own contradictory success.
+   * An impossible first write cannot be repaired by a later queued value. */
+  CHECK(sg_gate_set_effect_rules(gate, limits, 1) == SG_OK);
+  check(gate, "ulimit -q4096 && ulimit -Sq4097 && worker", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "ulimit -Sq4097 && ulimit -Hq4096 -q8192 && worker",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -Sq4097 && ulimit -Hq8192 -q4098 && worker",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60181);
+  /* A successful hard-only queue retains the soft endpoint. */
+  check(gate, "ulimit -Sq4096 && ulimit -Hq8192 -q4097 && worker",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  limits[0].first.resource_hard_limit = true;
+  CHECK(sg_gate_set_effect_rules(gate, limits, 1) == SG_OK);
+  check(gate, "ulimit -Sq4096 && ulimit -Hq8192 -q4097 && worker",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60181);
+  CHECK(sg_gate_set_effect_rules(gate, limits + 1, 1) == SG_OK);
+  check(gate, "ulimit -i64 && ulimit -Si65 -i64 && worker", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "ulimit -Si65 && ulimit -Hi64 -i128 && worker",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -i64 && { ulimit -Si65 -i64 || worker; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -Si65 && ulimit -Hi128 -i96 && worker", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 60182);
+  limits[1].first.resource_hard_limit = true;
+  CHECK(sg_gate_set_effect_rules(gate, limits + 1, 1) == SG_OK);
+  check(gate, "ulimit -Si64 && ulimit -Hi128 -i64 && worker",
+        SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(worker);
@@ -62316,6 +62403,7 @@ int main(void) {
   test_launch_descriptor_hard_limit();
   test_launch_descriptor_ordered_limit_writes();
   test_launch_descriptor_limit_relation_with_setup();
+  test_ordered_limit_relations_keep_resource_identity();
   test_caller_entry_resource_floor();
   test_unknown_hard_setting_keeps_soft_floor();
   test_inherited_as_soft_limit();

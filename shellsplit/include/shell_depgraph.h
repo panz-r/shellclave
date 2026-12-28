@@ -118,12 +118,16 @@ shell_dep_resource_tracks_hard(shell_flow_soft_limit_resource_t resource) {
 
 /* These finite requests have unit granularity and cannot cross the
  * untouched endpoint of a one-sided setting. The same relation holds
- * for each write in a complete homogeneous numeric queue. */
+ * for each write in a complete homogeneous numeric queue. MSGQUEUE values
+ * are bytes and SIGPENDING values are counts; neither rounds an endpoint
+ * into the displayed units of a scaled size limit. */
 static inline bool
 shell_dep_resource_ordered_counts(shell_flow_soft_limit_resource_t resource) {
   return resource == SHELL_FLOW_SOFT_LIMIT_CPU ||
          resource == SHELL_FLOW_SOFT_LIMIT_NOFILE ||
-         resource == SHELL_FLOW_SOFT_LIMIT_NPROC;
+         resource == SHELL_FLOW_SOFT_LIMIT_NPROC ||
+         resource == SHELL_FLOW_SOFT_LIMIT_MSGQUEUE ||
+         resource == SHELL_FLOW_SOFT_LIMIT_SIGPENDING;
 }
 
 /* Trusted bounds on the caller shell at entry, indexed by resource. A
