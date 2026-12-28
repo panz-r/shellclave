@@ -3732,6 +3732,39 @@ static void first_point_overlap(void) {
   CHECK(shell_flow_first_intersection(&flow, &a, &b) == 7);
   shell_flow_point_insert(&b, 0);
   CHECK(shell_flow_first_intersection(&flow, &a, &b) == 0);
+  flow.point_count = 515;
+  memset(&a, 0, sizeof(a));
+  memset(&b, 0, sizeof(b));
+  a.bits[64] = b.bits[64] = 0xf8;
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  size_t before = shellsplit_test_metadata_work(
+      SHELLSPLIT_TEST_WORK_FLOW_INTERSECTION_WORD);
+#endif
+  CHECK(shell_flow_first_intersection(&flow, &a, &b) == SHELL_FLOW_NO_POINT);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  CHECK(shellsplit_test_metadata_work(
+            SHELLSPLIT_TEST_WORK_FLOW_INTERSECTION_WORD) -
+            before ==
+        8);
+#endif
+  shell_flow_point_insert(&a, 514);
+  shell_flow_point_insert(&b, 514);
+  CHECK(shell_flow_first_intersection(&flow, &a, &b) == 514);
+  for (uint16_t i = 512; i-- > 0;) {
+    /* As we insert in descending order the overlap's first point is
+     * known, including both sides of every complete-word boundary. */
+    shell_flow_point_insert(&a, i);
+    shell_flow_point_insert(&b, i);
+    CHECK(shell_flow_first_intersection(&flow, &a, &b) == i);
+  }
+  shell_flow_point_set_t one = {0};
+  for (uint16_t i = 0; i < 80; ++i) {
+    flow.point_count = i + 1u;
+    shell_flow_point_insert(&one, flow.point_count);
+    CHECK(shell_flow_first_intersection(&flow, &a, &one) ==
+          SHELL_FLOW_NO_POINT);
+    one = (shell_flow_point_set_t){0};
+  }
 }
 
 static void literal_local_predicate(void) {

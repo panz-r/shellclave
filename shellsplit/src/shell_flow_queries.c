@@ -225,7 +225,28 @@ uint16_t shell_flow_first_intersection(const shell_flow_graph_t *graph,
                                        const shell_flow_point_set_t *a,
                                        const shell_flow_point_set_t *b) {
   unsigned length = (graph->point_count + 7u) / 8u;
-  for (unsigned byte = 0; byte < length; ++byte) {
+  unsigned complete = graph->point_count / 8u;
+  unsigned byte = 0;
+  /* Skip empty words even from byte-aligned point sets. Never load a
+   * partial final byte as part of a word: its padding is not a point. */
+  for (; byte + sizeof(uint64_t) <= complete; byte += sizeof(uint64_t)) {
+    uint64_t left, right;
+    memcpy(&left, a->bits + byte, sizeof(left));
+    memcpy(&right, b->bits + byte, sizeof(right));
+    ORIGIN_WORK(SHELLSPLIT_TEST_WORK_FLOW_INTERSECTION_WORD);
+    uint64_t common = left & right;
+    if (common) {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+      return (uint16_t)(byte * 8u + shell_ctz64(common));
+#else
+      /* Emptiness is endian independent; locate the first byte in
+       * source order on big-endian and unknown-endian compilers. */
+      length = byte + sizeof(uint64_t);
+      break;
+#endif
+    }
+  }
+  for (; byte < length; ++byte) {
     unsigned common = a->bits[byte] & b->bits[byte];
     if (common) {
       unsigned point = byte * 8u + shell_ctz32(common);
