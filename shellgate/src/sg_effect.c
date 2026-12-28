@@ -5169,8 +5169,9 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
        r->invalidator->workspace_root_requires_command_assignment))
     return false;
   if ((r->first.workspace_root_requires_inherited_export && !unary_path &&
-       !workspace_origin_budget) ||
-      r->second.workspace_root_requires_inherited_export ||
+       !workspace_origin_budget && !workspace_background) ||
+      (r->second.workspace_root_requires_inherited_export &&
+       !background_launch_scope_rule(r)) ||
       (r->invalidator &&
        r->invalidator->workspace_root_requires_inherited_export))
     return false;
@@ -7154,6 +7155,8 @@ static SHELL_NONNULL(1, 2) bool same_pending_workspace_projection(
   return a->kind == b->kind && a->owner_policy == b->owner_policy &&
          a->workspace_root_requires_command_assignment ==
              b->workspace_root_requires_command_assignment &&
+         a->workspace_root_requires_inherited_export ==
+             b->workspace_root_requires_inherited_export &&
          a->workspace_root_precedence == b->workspace_root_precedence &&
          a->workspace_root_position == b->workspace_root_position &&
          a->relative_environment_root == b->relative_environment_root &&
@@ -28557,8 +28560,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 7, 8, 9) uint16_t
   }
   const shell_dep_doc_t *local = environment->latest[0][owner];
   bool precedence = selector->workspace_root_precedence;
-  if (!precedence && !local &&
-      selector->workspace_root_requires_command_assignment)
+  enum env_binding_origin origin = workspace_binding_origin(selector);
+  if (!precedence && wrong_environment_binding_origin(origin, local))
     return 0u;
   if (precedence || !local) {
     *error = prepare_background_environment(parent, &scope->flow, environment,
@@ -28586,9 +28589,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 7, 8, 9) uint16_t
         (effective_env_value_reducer_t){
             .test = collect_background_workspace_key,
             .possibly_excluded_origin =
-                selector->workspace_root_requires_command_assignment ? &excluded
-                                                                     : NULL},
-        &slot, true, FACT_YES, &absent, workspace_binding_origin(selector));
+                origin != ENV_BINDING_ANY ? &excluded : NULL},
+        &slot, true, FACT_YES, &absent, origin);
     if (resolved != FACT_YES)
       return UINT16_MAX;
     absent |= excluded;

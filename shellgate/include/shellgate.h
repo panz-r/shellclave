@@ -2402,12 +2402,13 @@ typedef struct {
    * For unary workspace pathname attempt budgets, a known invocation with
    * no eligible local winner is outside the counted scope. */
   bool workspace_root_requires_command_assignment;
-  /* On unary positive direct or helper workspace checks and unary
-   * workspace pathname budgets, select carried export state rather than
-   * a command-local assignment. An equal local override is not inherited.
-   * A known local winner contributes zero to such a budget and does not
-   * expose a lower-priority inherited value. Unknown eligible values
-   * stay unresolved; an approved empty tail needs no root by itself. */
+  /* On positive direct or helper workspace checks, workspace pathname
+   * budgets, and parent workspace scopes for pending jobs or completion,
+   * select carried export state rather than a command-local assignment. An
+   * equal local override is not inherited. A known local winner contributes
+   * zero to such a budget and does not expose a lower-priority inherited value.
+   * Unknown eligible values stay unresolved; an approved empty tail needs no
+   * root by itself. */
   bool workspace_root_requires_inherited_export;
 
   /* For *_IN_ENV_TREE launch predicates only. A canonical relative root
@@ -4192,9 +4193,9 @@ typedef struct {
    * Either selector may use the declared environment precedence order
    * and may anchor a relative root in its own covered launch directory.
    * Only absence lets a later name win; opaque values stay possible.
-   * Command-local-only requires the winner to be supplied at this launch;
-   * an inherited higher-priority winner does not fall through to a local
-   * lower-priority source.
+   * A launch or a selected completion can require the winner to be
+   * command-local or inherited. A higher-priority winner from the wrong
+   * origin does not fall through to a lower-priority source.
    * With an ARGV_TAIL wrapper/helper selector and JOIN_OWNER, the
    * second selector supplies this workspace on that same parent launch.
    * It does not assert the helper's runtime directory or launch status.

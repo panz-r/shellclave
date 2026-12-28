@@ -37945,6 +37945,54 @@ static void test_pending_background_budget_by_workspace(void) {
   check_with_limits(gate, inherited, &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, same, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
                     rule.id);
+  sg_effect_rule_t carried = rule;
+  carried.id += 50u;
+  carried.first.workspace_root_requires_command_assignment = false;
+  carried.first.workspace_root_requires_inherited_export = true;
+  CHECK(sg_gate_set_effect_rules(gate, &carried, 1) == SG_OK);
+  check_with_limits(gate, inherited, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    carried.id);
+  check_with_limits(gate, same, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export WORK=/project || exit 1; "
+                    "WORK=$unknown worker_fixture one & worker_fixture two &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_clause_t carried_completion = {
+      .kind = SG_EFFECT_COMMAND_CWD_IN_ENV_TREE,
+      .owner_policy = done,
+      .environment_name = "BARRIER",
+      .environment_name_length = sizeof "BARRIER" - 1u,
+      .workspace_root_requires_inherited_export = true,
+  };
+  carried.background_completion_selector = &carried_completion;
+  carried.background_completion_phases =
+      SG_EFFECT_BACKGROUND_COMPLETION_ANY_RETURN;
+  CHECK(sg_gate_set_effect_rules(gate, &carried, 1) == SG_OK);
+  check_with_limits(gate,
+                    "export WORK=/project || exit 1; "
+                    "export BARRIER=/project || exit 1; worker_fixture one & "
+                    "finish_fixture; worker_fixture two &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export WORK=/project || exit 1; "
+                    "export BARRIER=/project || exit 1; worker_fixture one & "
+                    "BARRIER=/project finish_fixture; worker_fixture two &",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, carried.id);
+  carried.first.workspace_root_precedence = true;
+  carried.first.environment_name = NULL;
+  carried.first.environment_name_length = 0u;
+  carried.first.environment_precedence = "PRIMARY:WORK";
+  carried.first.environment_precedence_length = sizeof "PRIMARY:WORK" - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &carried, 1) == SG_OK);
+  check_with_limits(
+      gate,
+      "unset -v PRIMARY || exit 1; export WORK=/project || exit 1; "
+      "PRIMARY=$unknown worker_fixture one & worker_fixture two &",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export PRIMARY=/project || exit 1; "
+                    "WORK=/ worker_fixture one & WORK=/ worker_fixture two &",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, carried.id);
   rule.background_completion_policy = done;
   rule.background_completion_phases =
       SG_EFFECT_BACKGROUND_COMPLETION_ANY_RETURN;
@@ -38354,6 +38402,18 @@ static void test_pending_background_budget_by_workspace(void) {
   CHECK(sg_gate_set_effect_rules(gate, different_peers, 2) == SG_OK);
   check_with_limits(gate, only_worker, &limits, SG_EFFECT_MATCH,
                     SG_VERDICT_DENY, different_peers[1].id);
+  sg_effect_rule_t different_origins[] = {rule, rule};
+  different_origins[1].id++;
+  different_origins[0].second.workspace_root_requires_command_assignment = true;
+  different_origins[1].second.workspace_root_requires_inherited_export = true;
+  different_origins[0].outcome = SG_VERDICT_DENY_ESCALATE;
+  CHECK(sg_gate_set_effect_rules(gate, different_origins, 2) == SG_OK);
+  check_with_limits(gate,
+                    "export WORK=/project || exit 1; "
+                    "relay_fixture -- worker_fixture one & "
+                    "relay_fixture -- worker_fixture two &",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    different_origins[1].id);
   rule.second.owner_policy = job;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
