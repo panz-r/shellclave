@@ -2821,10 +2821,10 @@ typedef struct {
     /* BACKGROUND_OPEN_IN_SCOPE: the captured FILE open's original
      * descriptor plus one, not a later retained binding. Zero is any. */
     uint32_t background_open_descriptor_plus_one;
-    /* For captured open findings and pathname attempt budgets, select
-     * the original numeric fd plus one. Later descriptor copies or
-     * replacement do not change this selector. A single open is still
-     * counted once even when several edges represent it. */
+    /* For captured open findings, pathname attempt budgets and prior
+     * return requirements, select the original numeric fd plus one. Later
+     * descriptor copies or replacement do not change this selector. A single
+     * open is still counted once even when several edges represent it. */
     uint32_t original_open_descriptor_plus_one;
   };
   /* Absolute lexical identity without terminating NUL. Optional for file

@@ -28006,6 +28006,17 @@ static void test_keyed_input_open_prior_success(void) {
                     "update_path private/a && verify_path private/a && "
                     "inspect_fixture <private/a",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t fd = rule;
+  fd.id += 101;
+  fd.first.original_open_descriptor_plus_one = 4u;
+  CHECK(sg_gate_set_effect_rules(gate, &fd, 1) == SG_OK);
+  check_with_limits(gate,
+                    "verify_path private/a && "
+                    "inspect_fixture 3<private/a <private/b",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "verify_path private/a && inspect_fixture 3<private/b",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, fd.id);
   sg_effect_clause_t invalidating_tail = invalidator;
   invalidating_tail.kind = SG_EFFECT_COMMAND_FILE_TAIL;
   rule.invalidator = &invalidating_tail;
@@ -28134,6 +28145,20 @@ static void test_input_open_prior_success(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "false && inspect_fixture <private/sample", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t descriptors[] = {rule, rule};
+  descriptors[0].first.original_open_descriptor_plus_one = 1u;
+  descriptors[1].first.original_open_descriptor_plus_one = 5u;
+  descriptors[1].id += 101;
+  CHECK(sg_gate_set_effect_rules(gate, descriptors, 2) == SG_OK);
+  check_with_limits(gate, "inspect_fixture 4<private/sample", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, descriptors[1].id);
+  check_with_limits(gate, "verify_fixture && inspect_fixture 4<private/sample",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_effect_rules(gate, descriptors + 1, 1) == SG_OK);
+  check_with_limits(gate, "inspect_fixture <private/sample 4<&0", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "inspect_fixture 4<private/sample 4<public", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, descriptors[1].id);
   sg_effect_rule_t raw = rule;
   raw.action = SG_EFFECT_REQUIRE_PRIOR_RETURN;
   CHECK(sg_gate_set_effect_rules(gate, &raw, 1) == SG_OK);

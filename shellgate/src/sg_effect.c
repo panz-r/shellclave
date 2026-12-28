@@ -4707,10 +4707,10 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
        r->first.original_open_descriptor_plus_one &&
        r->action != SG_EFFECT_DENY_IF &&
        r->action != SG_EFFECT_RESTRICT_ON_MATCH &&
-       !open_budget_action(r->action)) ||
+       !open_budget_action(r->action) && !prior_return_action(r->action)) ||
       (pathname_budget_kind(r->first.kind) &&
        r->first.original_open_descriptor_plus_one &&
-       !open_budget_action(r->action)) ||
+       !open_budget_action(r->action) && !prior_return_action(r->action)) ||
       ((direct_open_scope_kind(r->second.kind) ||
         pathname_budget_kind(r->second.kind)) &&
        r->second.original_open_descriptor_plus_one) ||
@@ -20903,7 +20903,11 @@ static SHELL_NONNULL(1, 2, 4) setup_open_span_t
 static SHELL_NONNULL(1, 2, 3) bool setup_open_target_selected(
     const shell_dep_graph_t *graph, const sg_effect_clause_t *clause,
     setup_open_index_t *opens, uint16_t slot, bool input, uint32_t document) {
-  return original_open_mode_grade(graph->nodes[document].doc.path_open_mode,
+  const shell_dep_edge_t *edge = &graph->edges[opens->edges[slot]];
+  return original_open_descriptor_grade(
+             input ? edge->target_fd : edge->source_fd,
+             clause->original_open_descriptor_plus_one) != FACT_NO &&
+         original_open_mode_grade(graph->nodes[document].doc.path_open_mode,
                                   clause->path_open_modes) != FACT_NO &&
          (input ? cached_open_document(graph, opens, clause, document, NULL)
                 : setup_open_matches(graph, opens, clause, slot, NULL)) !=
