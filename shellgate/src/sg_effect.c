@@ -4707,10 +4707,12 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
        r->first.original_open_descriptor_plus_one &&
        r->action != SG_EFFECT_DENY_IF &&
        r->action != SG_EFFECT_RESTRICT_ON_MATCH &&
-       !open_budget_action(r->action) && !prior_return_action(r->action)) ||
+       !open_budget_action(r->action) && !prior_return_action(r->action) &&
+       !passive_pipeline_open_rule(r)) ||
       (pathname_budget_kind(r->first.kind) &&
        r->first.original_open_descriptor_plus_one &&
-       !open_budget_action(r->action) && !prior_return_action(r->action)) ||
+       !open_budget_action(r->action) && !prior_return_action(r->action) &&
+       !passive_pipeline_open_rule(r)) ||
       ((direct_open_scope_kind(r->second.kind) ||
         pathname_budget_kind(r->second.kind)) &&
        r->second.original_open_descriptor_plus_one) ||
@@ -32737,6 +32739,11 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
         uint32_t doc = input ? edge->from : edge->to;
         fact_truth_t mode = original_open_mode_grade(
             graph->nodes[doc].doc.path_open_mode, modes);
+        fact_truth_t fd = original_open_descriptor_grade(
+            input ? edge->target_fd : edge->source_fd,
+            clause->original_open_descriptor_plus_one);
+        if (fd < mode)
+          mode = fd;
         if (mode == FACT_NO)
           continue;
         fact_truth_t match =

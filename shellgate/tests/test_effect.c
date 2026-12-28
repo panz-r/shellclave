@@ -59441,6 +59441,19 @@ static void test_pipe_passive_setup_path_scope(void) {
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 60294);
   check_with_limits(gate, "! [[ a == a ]] | >>receipt", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.original_open_descriptor_plus_one = 10u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "! [[ a == a ]] | [[ a == a ]] 9<>receipt 9>&-",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60294);
+  check_with_limits(gate, "! [[ a == a ]] | [[ a == a ]] 8<>receipt 9<&8",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.kind = SG_EFFECT_INPUT_OPEN;
+  rule.action = SG_EFFECT_REQUIRE_PIPE_SETUP_FAILURE_STATUS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "[[ a == a ]] 9<>receipt | [[ a == a ]]", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60294);
+  check_with_limits(gate, "[[ a == a ]] 8<>receipt | [[ a == a ]]", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(commands);
 }
