@@ -11078,6 +11078,54 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
   return SG_OK;
 }
 
+/* Gate-owned edge buckets share the existing retained document cache.
+ * A bucket is only a candidate index: lexical equality is still tested,
+ * and an unresolved edge belongs to a separate, order-preserving lane. */
+enum { EFFECT_JOIN_BUCKETS = 128u };
+
+typedef struct {
+  uint16_t head[EFFECT_JOIN_BUCKETS], next[SHELL_DEP_MAX_EDGES], unknown;
+  sg_effect_kind_t kind;
+} effect_file_join_t;
+
+static SHELL_NONNULL(1) unsigned effect_file_join_bucket(const char *path,
+                                                         size_t length) {
+  return (unsigned)XXH3_64bits(path, length) & (EFFECT_JOIN_BUCKETS - 1u);
+}
+
+static SHELL_NONNULL(1, 3, 4, 5) sg_error_t
+    effect_file_join_prepare(const shell_dep_graph_t *graph,
+                             sg_effect_kind_t kind,
+                             document_key_context_t *keys,
+                             effect_file_join_t *index, uint32_t *visits) {
+  if (index->kind == kind)
+    return SG_OK;
+  if (graph->edge_count > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += graph->edge_count;
+  memset(index->head, 0xff, sizeof(index->head));
+  index->unknown = UINT16_MAX;
+  for (uint32_t j = graph->edge_count; j; --j) {
+    uint16_t at = (uint16_t)(j - 1u);
+    effect_fact_t fact;
+    if (!project(graph, at, kind, &fact))
+      continue;
+    const shell_dep_edge_t *edge = &graph->edges[at];
+    uint32_t doc =
+        fact.document == &graph->nodes[edge->from].doc ? edge->from : edge->to;
+    effect_file_key_t scratch;
+    document_key_view_t key = retained_document_key(graph, doc, keys, &scratch);
+    uint16_t *head =
+        key.length == FILE_KEY_UNKNOWN
+            ? &index->unknown
+            : &index->head[effect_file_join_bucket(key.path, key.length)];
+    index->next[at] = *head;
+    *head = at;
+  }
+  index->kind = kind;
+  return SG_OK;
+}
+
 typedef struct {
   uint32_t index, owner;
   fact_truth_t truth;
@@ -34297,6 +34345,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10, 11) sg_error_t
                 shell_flow_umask_cover_index_t *covers,
                 effect_argv_cache_status_t *argv_cache,
                 background_reset_schedule_t *reset_schedule) {
+  effect_file_join_t file_join;
+  file_join.kind = SG_EFFECT_NONE;
   effect_incidence_t incidence;
   incidence.ready = false;
   sg_effect_result_t best = {.status = SG_EFFECT_NO_MATCH};
@@ -35223,7 +35273,23 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10, 11) sg_error_t
       }
       uint32_t j = 0, end = second_count;
       uint16_t lane = UINT16_MAX;
-      bool use_incidence = false;
+      bool use_incidence = false, use_file = false;
+      uint16_t exact = UINT16_MAX, unknown = UINT16_MAX;
+      if (step->rule.join == SG_EFFECT_JOIN_FILE && !second_node &&
+          graph_file_kind(step->rule.second.kind)) {
+        resolve_file_key(graph, a.document, &ka);
+        if (ka.length != FILE_KEY_UNKNOWN) {
+          error = effect_file_join_prepare(graph, step->rule.second.kind,
+                                           document_keys, &file_join, &visits);
+          if (error != SG_OK)
+            return error;
+          exact = file_join.head[effect_file_join_bucket(ka.bytes, ka.length)];
+          /* Unresolved lexical identity cannot establish DENY_IF. */
+          if (step->rule.action != SG_EFFECT_DENY_IF)
+            unknown = file_join.unknown;
+          use_file = true;
+        }
+      }
       if (owner != UINT32_MAX) {
         if (second_node) {
           j = owner;
@@ -35236,9 +35302,15 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10, 11) sg_error_t
           use_incidence = true;
         }
       }
-      while (use_incidence ? lane != UINT16_MAX : j < end) {
+      while (use_file        ? exact != UINT16_MAX || unknown != UINT16_MAX
+             : use_incidence ? lane != UINT16_MAX
+                             : j < end) {
         uint32_t candidate;
-        if (use_incidence) {
+        if (use_file) {
+          uint16_t *cursor = exact < unknown ? &exact : &unknown;
+          candidate = *cursor;
+          *cursor = file_join.next[candidate];
+        } else if (use_incidence) {
           candidate = lane / 2u;
           lane = incidence.next[lane];
         } else {

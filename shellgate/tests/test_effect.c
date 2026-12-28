@@ -30395,11 +30395,38 @@ static void test_work_limit(sg_gate_t *gate) {
   CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &effect) == SG_OK);
   CHECK(effect.status == SG_EFFECT_NO_MATCH);
   check(gate, src, SG_EFFECT_NO_MATCH, 0, 0);
-  /* File-only joins can span all owners. Deliberately keep this nonmatching
-   * cross product under the original evaluation guard. */
+  /* The lexical index rules out the actual no-pair case even across
+   * owners. The strongest verdict still upgrades a possible earlier edge
+   * to the first established equality in original source order. */
   for (size_t i = 0; i < sizeof(rules) / sizeof(*rules); ++i)
     rules[i].join = SG_EFFECT_JOIN_FILE;
   CHECK(sg_gate_set_effect_rules(gate, rules, 5000) == SG_OK);
+  check(gate, src, SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "cat <a; echo x >\"$target\"", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_REVIEW, 1u);
+  sg_effect_result_t paired = check(
+      gate, "cat <a; echo x >\"$target\"; echo first >./a; echo second >a",
+      SG_EFFECT_MATCH, SG_VERDICT_DENY, 1u);
+  CHECK(paired.first_owner < paired.second_owner);
+  CHECK(!memcmp(graph.nodes[paired.second_owner].cmd.tokens[1], "first", 5u));
+  for (size_t i = 0; i < sizeof(rules) / sizeof(*rules); ++i)
+    rules[i].action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 5000) == SG_OK);
+  check(gate, "cat <a; echo x >\"$target\"", SG_EFFECT_NO_MATCH, 0, 0);
+
+  /* Many real equal-key candidates that fail another predicate are still
+   * distinct work and can exhaust the guard. */
+  st_policy_t *other = command_policy("some_other_fixture");
+  for (size_t i = 0; i < sizeof(rules) / sizeof(*rules); ++i)
+    rules[i].second.owner_policy = other;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 5000) == SG_OK);
+  char dense[432];
+  for (unsigned j = 0; j < 36u; ++j)
+    memcpy(dense + j * 11u, "cat <a >a; ", 11u);
+  dense[36u * 11u] = 0;
+  n = strlen(dense);
+  CHECK(shell_dep_graph_parse(dense, n, "/project", NULL, &graph) ==
+        SHELL_DEP_OK);
   CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &effect) ==
         SG_ERR_TRUNC);
   CHECK(effect.status == SG_EFFECT_NOT_EVALUATED);
@@ -30407,10 +30434,13 @@ static void test_work_limit(sg_gate_t *gate) {
   size_t size = sg_gate_evaluate_size_hint(n);
   char *buffer = malloc(size);
   CHECK(buffer);
-  CHECK(sg_gate_evaluate(gate, src, n, buffer, size, &result) == SG_ERR_TRUNC);
+  CHECK(sg_gate_evaluate(gate, dense, n, buffer, size, &result) ==
+        SG_ERR_TRUNC);
   CHECK(result.effect.status == SG_EFFECT_NOT_EVALUATED);
   CHECK(result.truncated && result.verdict == SG_VERDICT_UNDETERMINED);
   free(buffer);
+  CHECK(sg_gate_set_effect_rules(gate, NULL, 0) == SG_OK);
+  st_policy_free(other);
 }
 
 static void test_output_tie(void) {
