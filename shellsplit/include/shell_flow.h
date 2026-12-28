@@ -2136,6 +2136,19 @@ uint16_t shell_flow_sparse_family_interval_limit_batch(
     bool include_unresolved, const shell_flow_point_set_t *completion_live,
     unsigned *tested) SHELL_NONNULL(1, 2, 4, 5, 6, 8, 13);
 
+/* Same family order and witness as the batch query. Decrement remaining
+ * for projection, comparisons, schedule builds, and witness selection.
+ * False reports budget exhaustion, not absence; witness is NO_POINT on
+ * exhaustion. A complete absence or crossing returns true. */
+bool shell_flow_sparse_family_interval_limit_metered(
+    const shell_flow_graph_t *graph, const shell_flow_point_set_t *reached,
+    const shell_flow_edge_cuts_t *resets, const uint16_t (*reset_keys)[2],
+    const uint16_t *offsets, const uint8_t *keys, const uint8_t *weights,
+    const uint8_t *families, unsigned family_count, uint8_t limit,
+    bool include_unresolved, const shell_flow_point_set_t *completion_live,
+    uint32_t *remaining, uint16_t *witness)
+    SHELL_NONNULL(1, 2, 4, 5, 6, 8, 13, 14);
+
 /* Acyclic weighted intervals propagate packed pre-reset histories. Supply
  * the retained topological order (all reached points) when global resets
  * are present. No graph or schedule is constructed for individual keys. */

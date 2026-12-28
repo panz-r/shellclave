@@ -15391,6 +15391,25 @@ static void selective_family_batches_share_only_topology(void) {
             &graph, &reached, NULL, key_cuts, offsets, keys, NULL, families, 2,
             2, false, NULL, &tested) == SHELL_FLOW_NO_POINT);
   CHECK(tested == 2);
+  /* A fully metered query agrees with the unmetered witness. Cutting
+   * one unit from its required budget cannot publish absence or a hit. */
+  uint32_t remaining = 1000u;
+  uint16_t metered;
+  CHECK(shell_flow_sparse_family_interval_limit_metered(
+      &graph, &reached, NULL, key_cuts, offsets, keys, weights, families, 4, 2,
+      false, NULL, &remaining, &metered));
+  CHECK(metered == 1u && remaining < 1000u);
+  uint32_t cost = 1000u - remaining;
+  remaining = cost - 1u;
+  CHECK(!shell_flow_sparse_family_interval_limit_metered(
+      &graph, &reached, NULL, key_cuts, offsets, keys, weights, families, 4, 2,
+      false, NULL, &remaining, &metered));
+  CHECK(metered == SHELL_FLOW_NO_POINT);
+  remaining = cost;
+  CHECK(shell_flow_sparse_family_interval_limit_metered(
+      &graph, &reached, NULL, key_cuts, offsets, keys, weights, families, 4, 2,
+      false, NULL, &remaining, &metered));
+  CHECK(metered == 1u && remaining == 0u);
   /* Sorted dictionary order may interleave identical topologies. Both
    * groups must reuse their own schedules without sharing histories.
    * The second group cuts the second edge, which no other group cuts. */
@@ -15416,6 +15435,23 @@ static void selective_family_batches_share_only_topology(void) {
           builds ==
       2u);
 #endif
+}
+
+static void metered_interval_preserves_largest_observation_index(void) {
+  const shell_flow_graph_t graph = {.point_count = 1u};
+  shell_flow_point_set_t reached = {0};
+  shell_flow_point_insert(&reached, 0u);
+  const uint16_t reset_keys[1][2] = {{0}};
+  const uint16_t offsets[] = {0, UINT16_MAX};
+  static const uint8_t keys[UINT16_MAX] = {[UINT16_MAX - 2u] = 1u,
+                                           [UINT16_MAX - 1u] = 1u};
+  const uint8_t families[] = {1u};
+  uint32_t remaining = 3u * UINT16_MAX;
+  uint16_t witness;
+  CHECK(shell_flow_sparse_family_interval_limit_metered(
+      &graph, &reached, NULL, reset_keys, offsets, keys, NULL, families, 1, 1,
+      false, NULL, &remaining, &witness));
+  CHECK(witness == UINT16_MAX - 1u);
 }
 
 static void single_family_owner_uses_cut_revisit_or_local_rank(void) {
@@ -16580,6 +16616,7 @@ static void sparse_prior_oracle(void) {
 
 int main(void) {
   selective_family_batches_share_only_topology();
+  metered_interval_preserves_largest_observation_index();
   single_family_owner_uses_cut_revisit_or_local_rank();
   selective_family_projection_skips_empty_and_dead_owners();
   selective_family_schedule_excludes_other_exit_components();

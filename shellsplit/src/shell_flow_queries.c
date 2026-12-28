@@ -5318,22 +5318,37 @@ static SHELL_NONNULL(1, 2, 5, 6, 7) void flow_family_projection_prepare(
     }
 }
 
-static SHELL_NONNULL(1, 2, 3, 4, 5, 10) uint16_t
-    sparse_key_family_interval_limit(const shell_flow_graph_t *graph,
-                                     const flow_family_projection_t *projection,
-                                     const uint16_t (*reset_keys)[2],
-                                     const uint16_t *offsets,
-                                     const uint8_t *keys,
-                                     const uint8_t *weights, uint8_t key,
-                                     uint8_t limit, bool include_unresolved,
-                                     flow_family_schedules_t *memo,
-                                     const flow_family_reset_index_t *index) {
+/* Observation indices and NO_POINT occupy the full 16-bit return domain. */
+enum { FLOW_FAMILY_BUDGET_EXHAUSTED = UINT16_MAX + 1u };
+
+/* A metered family batch either proves its result or returns exhaustion;
+ * the partial materialization is never visible to callers. Unmetered
+ * queries use the same search and retain the same first-hit order. */
+static inline bool flow_family_spend(uint32_t *remaining, uint32_t cost) {
+  if (!remaining)
+    return true;
+  if (cost > *remaining)
+    return false;
+  *remaining -= cost;
+  return true;
+}
+
+static SHELL_NONNULL(1, 2, 3, 4, 5, 10) uint32_t
+    sparse_key_family_interval_limit(
+        const shell_flow_graph_t *graph,
+        const flow_family_projection_t *projection,
+        const uint16_t (*reset_keys)[2], const uint16_t *offsets,
+        const uint8_t *keys, const uint8_t *weights, uint8_t key, uint8_t limit,
+        bool include_unresolved, flow_family_schedules_t *memo,
+        const flow_family_reset_index_t *index, uint32_t *remaining) {
   if (!key || key == SHELL_FLOW_ANY_ATTEMPT_KEY)
     return SHELL_FLOW_NO_POINT;
   shell_flow_edge_cuts_t cut = projection->cuts;
   if (index)
     for (uint16_t link = index->head[key]; link;
          link = index->entries[link - 1u].next) {
+      if (!flow_family_spend(remaining, 1u))
+        return FLOW_FAMILY_BUDGET_EXHAUSTED;
       uint16_t edge = index->entries[link - 1u].edge;
       ORIGIN_WORK(SHELLSPLIT_TEST_WORK_FLOW_FAMILY_RESET_INCIDENCE);
       shell_flow_point_insert(&cut.edge[edge % 2u], edge / 2u);
@@ -5342,6 +5357,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 10) uint16_t
   uint16_t count = 0, cursor = 0, only = SHELL_FLOW_NO_POINT;
   for (uint16_t i = 0; i < projection->count; ++i) {
     const uint16_t at = projection->owners[i];
+    if (!flow_family_spend(remaining, 1u + at + 1u - cursor))
+      return FLOW_FAMILY_BUDGET_EXHAUSTED;
     while (cursor <= at)
       projected[cursor++] = count;
     ORIGIN_WORK(SHELLSPLIT_TEST_WORK_FLOW_FAMILY_PROJECT_OWNER);
@@ -5361,7 +5378,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 10) uint16_t
       }
     }
     unsigned amount = 0u;
-    for (uint16_t j = offsets[at]; j < offsets[at + 1u]; ++j)
+    for (uint16_t j = offsets[at]; j < offsets[at + 1u]; ++j) {
+      if (!flow_family_spend(remaining, 1u))
+        return FLOW_FAMILY_BUDGET_EXHAUSTED;
       if (flow_key_family_contains(keys[j], key, include_unresolved)) {
         amount += weights ? weights[j] : 1u;
         /* Once this point alone can cross, later weight cannot affect the
@@ -5371,6 +5390,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 10) uint16_t
           break;
         }
       }
+    }
     if (amount)
       only = count ? graph->point_count : at;
     count += (uint16_t)amount;
@@ -5380,6 +5400,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 10) uint16_t
   size_t bytes = (graph->point_count + 7u) / 8u;
   flow_family_schedule_t *slot = NULL;
   for (unsigned i = 0; i < memo->count; ++i) {
+    if (!flow_family_spend(remaining, 2u * (uint32_t)bytes))
+      return FLOW_FAMILY_BUDGET_EXHAUSTED;
     unsigned index = memo->last ^ i;
     flow_family_schedule_t *candidate = &memo->entries[index];
     if (!memcmp(cut.edge[0].bits, candidate->cuts.edge[0].bits, bytes) &&
@@ -5395,6 +5417,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 10) uint16_t
      * first visit, or by returning along a nonempty retained walk. On a
      * cyclic walk the first observation is the established SCC witness.
      * Do not evict a reusable multi-owner schedule for this query. */
+    if (!slot && !flow_family_spend(remaining, graph->point_count))
+      return FLOW_FAMILY_BUDGET_EXHAUSTED;
     if (slot && !slot->schedule.acyclic &&
         shell_flow_component_is_cyclic(
             &slot->schedule.components,
@@ -5408,9 +5432,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 10) uint16_t
     else
       return SHELL_FLOW_NO_POINT;
   } else {
+    if (!flow_family_spend(remaining, graph->point_count + 1u - cursor))
+      return FLOW_FAMILY_BUDGET_EXHAUSTED;
     while (cursor <= graph->point_count)
       projected[cursor++] = count;
     if (!slot) {
+      if (!flow_family_spend(remaining, 7u * graph->point_count))
+        return FLOW_FAMILY_BUDGET_EXHAUSTED;
       /* Prefer an empty slot, then the least recently used topology.
        * Keep counts local to the family and bound scratch by the graph. */
       unsigned index = memo->count < memo->capacity ? memo->count++
@@ -5423,6 +5451,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 10) uint16_t
       memo->last = index;
       ORIGIN_WORK(SHELLSPLIT_TEST_WORK_FLOW_FAMILY_SCHEDULE);
     }
+    if (!flow_family_spend(remaining, 2u * graph->point_count))
+      return FLOW_FAMILY_BUDGET_EXHAUSTED;
     witness = sparse_total_attempt_limit(graph, &slot->schedule, projected,
                                          limit, NULL, &cut, NULL);
   }
@@ -5436,6 +5466,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 10) uint16_t
       hi = (uint16_t)(only + 1u);
     }
     while (lo + 1u < hi) {
+      if (!flow_family_spend(remaining, 1u))
+        return FLOW_FAMILY_BUDGET_EXHAUSTED;
       uint16_t mid = (uint16_t)(lo + (hi - lo) / 2u);
       if (projected[mid] <= witness)
         lo = mid;
@@ -5444,13 +5476,16 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 10) uint16_t
     }
     uint16_t rank =
         only < graph->point_count ? witness : witness - projected[lo];
-    for (uint16_t j = offsets[lo]; j < offsets[lo + 1u]; ++j)
+    for (uint16_t j = offsets[lo]; j < offsets[lo + 1u]; ++j) {
+      if (!flow_family_spend(remaining, 1u))
+        return FLOW_FAMILY_BUDGET_EXHAUSTED;
       if (flow_key_family_contains(keys[j], key, include_unresolved)) {
         unsigned weight = weights ? weights[j] : 1u;
         if (rank < weight)
           return j;
         rank -= (uint16_t)weight;
       }
+    }
   }
   return SHELL_FLOW_NO_POINT;
 }
@@ -5465,9 +5500,9 @@ uint16_t shell_flow_sparse_key_family_interval_limit(
   flow_family_projection_t projection;
   flow_family_projection_prepare(graph, reached, completion_live, resets,
                                  reset_keys, offsets, &projection, NULL);
-  return sparse_key_family_interval_limit(graph, &projection, reset_keys,
-                                          offsets, keys, NULL, key, limit,
-                                          include_unresolved, &memo, NULL);
+  return sparse_key_family_interval_limit(
+      graph, &projection, reset_keys, offsets, keys, NULL, key, limit,
+      include_unresolved, &memo, NULL, NULL);
 }
 
 uint16_t shell_flow_sparse_weighted_family_interval_limit(
@@ -5483,22 +5518,25 @@ uint16_t shell_flow_sparse_weighted_family_interval_limit(
   flow_family_projection_t projection;
   flow_family_projection_prepare(graph, reached, completion_live, resets,
                                  reset_keys, offsets, &projection, NULL);
-  return sparse_key_family_interval_limit(graph, &projection, reset_keys,
-                                          offsets, keys, weights, key, limit,
-                                          include_unresolved, &memo, NULL);
+  return sparse_key_family_interval_limit(
+      graph, &projection, reset_keys, offsets, keys, weights, key, limit,
+      include_unresolved, &memo, NULL, NULL);
 }
 
-uint16_t shell_flow_sparse_family_interval_limit_batch(
-    const shell_flow_graph_t *graph, const shell_flow_point_set_t *reached,
-    const shell_flow_edge_cuts_t *resets, const uint16_t (*reset_keys)[2],
-    const uint16_t *offsets, const uint8_t *keys, const uint8_t *weights,
-    const uint8_t *families, unsigned family_count, uint8_t limit,
-    bool include_unresolved, const shell_flow_point_set_t *completion_live,
-    unsigned *tested) {
+static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 13) uint32_t
+    sparse_family_interval_limit_batch(
+        const shell_flow_graph_t *graph, const shell_flow_point_set_t *reached,
+        const shell_flow_edge_cuts_t *resets, const uint16_t (*reset_keys)[2],
+        const uint16_t *offsets, const uint8_t *keys, const uint8_t *weights,
+        const uint8_t *families, unsigned family_count, uint8_t limit,
+        bool include_unresolved, const shell_flow_point_set_t *completion_live,
+        unsigned *tested, uint32_t *remaining) {
   *tested = 0u;
   if (!family_count ||
       (weights && (!limit || limit > SHELL_FLOW_MAX_ATTEMPT_LIMIT)))
     return SHELL_FLOW_NO_POINT;
+  if (!flow_family_spend(remaining, graph->point_count))
+    return FLOW_FAMILY_BUDGET_EXHAUSTED;
   flow_family_schedule_t entries[2];
   flow_family_schedules_t memo = {.entries = entries, .capacity = 2u};
   flow_family_projection_t projection;
@@ -5511,14 +5549,51 @@ uint16_t shell_flow_sparse_family_interval_limit_batch(
   flow_family_projection_prepare(graph, reached, completion_live, resets,
                                  reset_keys, offsets, &projection, index);
   while (*tested < family_count) {
-    uint8_t key = families[(*tested)++];
-    uint16_t witness = sparse_key_family_interval_limit(
+    if (!flow_family_spend(remaining, 1u))
+      return FLOW_FAMILY_BUDGET_EXHAUSTED;
+    uint8_t key = families[*tested];
+    uint32_t witness = sparse_key_family_interval_limit(
         graph, &projection, reset_keys, offsets, keys, weights, key, limit,
-        include_unresolved, &memo, index);
+        include_unresolved, &memo, index, remaining);
+    if (witness == FLOW_FAMILY_BUDGET_EXHAUSTED)
+      return witness;
+    ++*tested;
     if (witness != SHELL_FLOW_NO_POINT)
       return witness;
   }
   return SHELL_FLOW_NO_POINT;
+}
+
+uint16_t shell_flow_sparse_family_interval_limit_batch(
+    const shell_flow_graph_t *graph, const shell_flow_point_set_t *reached,
+    const shell_flow_edge_cuts_t *resets, const uint16_t (*reset_keys)[2],
+    const uint16_t *offsets, const uint8_t *keys, const uint8_t *weights,
+    const uint8_t *families, unsigned family_count, uint8_t limit,
+    bool include_unresolved, const shell_flow_point_set_t *completion_live,
+    unsigned *tested) {
+  return sparse_family_interval_limit_batch(
+      graph, reached, resets, reset_keys, offsets, keys, weights, families,
+      family_count, limit, include_unresolved, completion_live, tested, NULL);
+}
+
+bool shell_flow_sparse_family_interval_limit_metered(
+    const shell_flow_graph_t *graph, const shell_flow_point_set_t *reached,
+    const shell_flow_edge_cuts_t *resets, const uint16_t (*reset_keys)[2],
+    const uint16_t *offsets, const uint8_t *keys, const uint8_t *weights,
+    const uint8_t *families, unsigned family_count, uint8_t limit,
+    bool include_unresolved, const shell_flow_point_set_t *completion_live,
+    uint32_t *remaining, uint16_t *witness) {
+  unsigned tested;
+  uint32_t result = sparse_family_interval_limit_batch(
+      graph, reached, resets, reset_keys, offsets, keys, weights, families,
+      family_count, limit, include_unresolved, completion_live, &tested,
+      remaining);
+  if (result == FLOW_FAMILY_BUDGET_EXHAUSTED) {
+    *witness = SHELL_FLOW_NO_POINT;
+    return false;
+  }
+  *witness = (uint16_t)result;
+  return true;
 }
 
 void shell_flow_sparse_total_attempt_frontier(
