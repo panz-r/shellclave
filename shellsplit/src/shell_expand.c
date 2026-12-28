@@ -231,6 +231,34 @@ static SHELL_NONNULL(1) bool expand_pathname_substring(const char *text,
          expand_pathname_decimal_offset(text, end, &cursor) && cursor == end;
 }
 
+/* A literal replacement can leave active pattern bytes from the original
+ * unquoted scalar. The delimiter and anchors are syntax, not pathname
+ * patterns. Keep computed matchers, replacement expansions and shell-option
+ * dependent ampersands outside this proof. */
+static SHELL_NONNULL(1) bool expand_pathname_literal_replacement(
+    const char *text, size_t end, size_t cursor) {
+  if (cursor < end &&
+      (text[cursor] == '/' || text[cursor] == '#' || text[cursor] == '%'))
+    ++cursor;
+  size_t start = cursor;
+  while (cursor < end && text[cursor] != '/') {
+    unsigned char byte = (unsigned char)text[cursor++];
+    if (!expand_pathname_inert_byte(byte) || !shell_source_work_charge(1))
+      return false;
+  }
+  if (cursor == start)
+    return false;
+  if (cursor == end)
+    return true;
+  if (!shell_source_work_charge(1))
+    return false;
+  while (++cursor < end)
+    if (!expand_pathname_inert_byte((unsigned char)text[cursor]) ||
+        !shell_source_work_charge(1))
+      return false;
+  return true;
+}
+
 /* A nonmutating default can pass through the original scalar. An alternate
  * instead contributes only its selected value operand: an ordinary unquoted
  * scalar there can introduce a pattern, while literal or quoted bytes cannot.
@@ -254,6 +282,8 @@ static SHELL_NONNULL(1) bool expand_pathname_scalar_selection(const char *text,
   if (cursor >= end)
     return false;
   unsigned char op = (unsigned char)text[cursor++];
+  if (op == '/')
+    return expand_pathname_literal_replacement(text, end, cursor);
   if (op == '#' || op == '%') {
     /* The matcher consumes literal syntax, but the remaining bytes of the
      * selected scalar can still supply an unquoted pathname pattern. */

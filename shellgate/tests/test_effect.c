@@ -55197,6 +55197,41 @@ static void test_glob_evidence_from_unquoted_parameter(void) {
   fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
   CHECK(sg_gate_evaluate(gate, quoted_trim, sizeof quoted_trim - 1u, buffer,
                          bytes, &result) == SG_ERR_EXPAND);
+  static const char *const replacement_requests[] = {
+      "${PATTERN/pre/}",
+      "${PATTERN//pre/}",
+      "${PATTERN/#pre/}",
+      "${PATTERN/%end/}",
+  };
+  for (size_t j = 0;
+       j < sizeof replacement_requests / sizeof *replacement_requests; ++j) {
+    char framed[80], source[96];
+    const char *word = replacement_requests[j];
+    int f = snprintf(framed, sizeof framed, "%zu:%s,", strlen(word), word);
+    int line = snprintf(source, sizeof source, "collect_fixture -- %s", word);
+    CHECK(f > 0 && (size_t)f < sizeof framed);
+    CHECK(line > 0 && (size_t)line < sizeof source);
+    model.source_spelling = (sg_effect_operand_bytes_t){framed, (size_t)f};
+    CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+    fields.spelling = word;
+    fields.fields = "9:a.fixture,";
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+    check_source_fields(gate, source, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+    fields.fields = "9:*.fixture,";
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_UNMATCHED;
+    check_source_fields(gate, source, buffer, bytes, SG_EFFECT_MATCH, rule.id);
+  }
+  const char computed_replacement[] = "collect_fixture -- ${PATTERN/pre/$X}";
+  fields.spelling = "${PATTERN/pre/$X}";
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+  CHECK(sg_gate_evaluate(gate, computed_replacement,
+                         sizeof computed_replacement - 1u, buffer, bytes,
+                         &result) == SG_ERR_EXPAND);
+  const char quoted_replacement[] = "collect_fixture -- \"${PATTERN/pre/}\"";
+  fields.spelling = "\"${PATTERN/pre/}\"";
+  CHECK(sg_gate_evaluate(gate, quoted_replacement,
+                         sizeof quoted_replacement - 1u, buffer, bytes,
+                         &result) == SG_ERR_EXPAND);
   CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
                                           ~SHELL_FEAT_ARITH) == SG_OK);
   static const char *const substring_requests[] = {
