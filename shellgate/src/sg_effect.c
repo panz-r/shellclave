@@ -4792,8 +4792,7 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
        !background_workspace_key_selector(&r->first) ||
        (r->first.workspace_root_precedence &&
         r->first.workspace_root_requires_command_assignment) ||
-       r->first.relative_environment_root || !unary_effect_rule(r) ||
-       r->max_attempts > SHELL_FLOW_MAX_ATTEMPT_LIMIT))
+       !unary_effect_rule(r) || r->max_attempts > SHELL_FLOW_MAX_ATTEMPT_LIMIT))
     return false;
   bool workspace_background = whole_background_action(r->action) &&
                               env_workspace_cwd_kind(r->first.kind);
@@ -5158,9 +5157,8 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
        r->background_completion_bound_file))
     return false;
   if (completion_workspace_key &&
-      ((completion_selector->workspace_root_precedence &&
-        completion_selector->workspace_root_requires_command_assignment) ||
-       completion_selector->relative_environment_root))
+      completion_selector->workspace_root_precedence &&
+      completion_selector->workspace_root_requires_command_assignment)
     return false;
   if (completion_selector &&
       (r->background_completion_policy ||
@@ -6719,6 +6717,7 @@ static SHELL_NONNULL(1, 2) bool same_pending_workspace_projection(
              b->workspace_root_requires_command_assignment &&
          a->workspace_root_precedence == b->workspace_root_precedence &&
          a->workspace_root_position == b->workspace_root_position &&
+         a->relative_environment_root == b->relative_environment_root &&
          a->path_tail_strict == b->path_tail_strict &&
          a->maximum_path_tail_depth == b->maximum_path_tail_depth &&
          equal_operand_bytes(
@@ -25267,6 +25266,26 @@ typedef struct {
   bool any_all_possible, any_selective_possible;
 } background_key_reset_grade_t;
 
+/* Both pathname budgets and background workspace caps use the same
+ * canonical lexical root identity, independent of how it was selected. */
+static SHELL_NONNULL(1) uint8_t
+    route_workspace_label(route_keys_t *keys, launch_environment_root_t root,
+                          bool create) {
+  sg_effect_operand_bytes_t path = root.base;
+  char joined[2u * SG_EFFECT_MAX_PATH + 2u];
+  if (root.relative.length) {
+    size_t width = helper_directory_request(root.relative.data,
+                                            root.relative.length, path, joined);
+    if (!width || width > SG_EFFECT_MAX_PATH)
+      return ROUTE_KEY_UNRESOLVED;
+    path = (sg_effect_operand_bytes_t){joined, width};
+  }
+  if (!create)
+    return route_key_lookup(keys, path.data, (uint16_t)path.length);
+  uint8_t label = route_key_label(keys, path.data, (uint16_t)path.length);
+  return label ? label : ROUTE_KEY_UNRESOLVED;
+}
+
 typedef struct {
   const sg_effect_clause_t *selector;
   route_keys_t *keys;
@@ -25287,52 +25306,53 @@ static SHELL_NONNULL(2) fact_truth_t
   const bool list = selector->kind == SG_EFFECT_COMMAND_CWD_IN_ENV_PATH_LIST;
   enum launch_path_relation mode =
       selector->path_tail_strict ? LAUNCH_PATH_STRICT_TREE : LAUNCH_PATH_TREE;
-  launch_environment_root_list_t roots;
-  fact_truth_t shape = project_selected_workspace_roots(
-      value, (sg_effect_operand_bytes_t){0}, false, list, &roots,
-      selector->workspace_root_position);
-  if (shape == FACT_UNKNOWN)
-    return FACT_UNKNOWN;
-  if (shape == FACT_NO || !roots.count) {
-    projection->certain = false;
-    return FACT_YES;
-  }
-  launch_environment_root_t root = roots.members[0];
-  fact_truth_t match =
-      projection->known_cwd
-          ? launch_path_in_environment_scope(projection->cwd, root, mode,
-                                             selector->maximum_path_tail_depth)
-          : FACT_UNKNOWN;
-  if (projection->known_cwd && projection->has_alternate &&
-      launch_path_in_environment_scope(projection->alternate, root, mode,
-                                       selector->maximum_path_tail_depth) !=
-          match)
-    match = FACT_UNKNOWN;
-  if (match != FACT_YES)
-    projection->certain = false;
-  if (match == FACT_NO)
-    return FACT_YES;
-  uint8_t label = projection->create
-                      ? route_key_label(projection->keys, root.base.data,
-                                        (uint16_t)root.base.length)
-                      : route_key_lookup(projection->keys, root.base.data,
-                                         (uint16_t)root.base.length);
-  if (!label) {
-    if (projection->create)
+  unsigned lanes = 1u + (projection->known_cwd && projection->has_alternate);
+  for (unsigned lane = 0; lane < lanes; ++lane) {
+    document_key_view_t cwd = lane ? projection->alternate : projection->cwd;
+    sg_effect_operand_bytes_t anchor =
+        projection->known_cwd
+            ? (sg_effect_operand_bytes_t){cwd.path, cwd.length}
+            : (sg_effect_operand_bytes_t){0};
+    launch_environment_root_list_t roots;
+    fact_truth_t shape = project_selected_workspace_roots(
+        value, anchor, selector->relative_environment_root, list, &roots,
+        selector->workspace_root_position);
+    if (shape == FACT_UNKNOWN)
       return FACT_UNKNOWN;
-    /* An untracked, different workspace cannot reset a charged lane.
-     * If it competes with a charged one that reset is only possible. */
-    projection->certain = false;
-    return FACT_YES;
+    if (shape == FACT_NO || !roots.count) {
+      projection->certain = false;
+      continue;
+    }
+    launch_environment_root_t root = roots.members[0];
+    fact_truth_t match =
+        projection->known_cwd
+            ? launch_path_in_environment_scope(
+                  cwd, root, mode, selector->maximum_path_tail_depth)
+            : FACT_UNKNOWN;
+    if (match != FACT_YES)
+      projection->certain = false;
+    if (match == FACT_NO)
+      continue;
+    uint8_t label =
+        route_workspace_label(projection->keys, root, projection->create);
+    if (label == ROUTE_KEY_UNRESOLVED)
+      return FACT_UNKNOWN;
+    if (!label) {
+      /* An untracked, different workspace cannot reset a charged lane.
+       * If it competes with a charged one that reset is only possible. */
+      projection->certain = false;
+      continue;
+    }
+    if (label == (uint8_t)projection->packed ||
+        label == projection->packed >> 8)
+      continue;
+    if (projection->packed >> 8)
+      return FACT_UNKNOWN;
+    projection->packed =
+        projection->packed
+            ? (uint16_t)(projection->packed | (uint16_t)(label << 8))
+            : label;
   }
-  if (label == (uint8_t)projection->packed || label == projection->packed >> 8)
-    return FACT_YES;
-  if (projection->packed >> 8)
-    return FACT_UNKNOWN;
-  projection->packed =
-      projection->packed
-          ? (uint16_t)(projection->packed | (uint16_t)(label << 8))
-          : label;
   return FACT_YES;
 }
 
@@ -26890,20 +26910,8 @@ static SHELL_NONNULL(1, 2) uint8_t
       workspace->validity[lane][world] != FACT_YES ||
       workspace->roots[lane][world].count != 1u)
     return ROUTE_KEY_UNRESOLVED;
-  launch_environment_root_t root = workspace->roots[lane][world].members[0];
-  sg_effect_operand_bytes_t path = root.base;
-  char joined[2u * SG_EFFECT_MAX_PATH + 2u];
-  if (root.relative.length) {
-    size_t width = helper_directory_request(root.relative.data,
-                                            root.relative.length, path, joined);
-    if (!width || width > SG_EFFECT_MAX_PATH)
-      return ROUTE_KEY_UNRESOLVED;
-    path = (sg_effect_operand_bytes_t){joined, width};
-  }
-  if (!create)
-    return route_key_lookup(keys, path.data, (uint16_t)path.length);
-  uint8_t label = route_key_label(keys, path.data, (uint16_t)path.length);
-  return label ? label : ROUTE_KEY_UNRESOLVED;
+  return route_workspace_label(keys, workspace->roots[lane][world].members[0],
+                               create);
 }
 
 typedef struct {

@@ -3952,12 +3952,13 @@ typedef struct {
     bool background_conflict_proof_only;
     bool background_pending_proof_only;
   };
-  /* With a pending limit and a canonical absolute workspace selected
+  /* With a pending limit and a canonical workspace selected
    * from the environment, count separately for each workspace rather
    * than across all admitted launches. Use COMMAND_CWD_IN_ENV_TREE or
    * COMMAND_CWD_IN_ENV_PATH_LIST with workspace_root_position to select
    * one explicit list entry. Other list entries are not substitutes.
-   * Either selector may use the declared environment precedence order.
+   * Either selector may use the declared environment precedence order
+   * and may anchor a relative root in its own covered launch directory.
    * Only absence lets a later name win; opaque values stay possible.
    * The command-local-only flag is available for a single name.
    * Each covered launch CWD must be in that workspace for a proved
