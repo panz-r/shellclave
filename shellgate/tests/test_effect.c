@@ -40134,6 +40134,31 @@ static void test_declared_background_completion_boundary(void) {
   CHECK(sg_gate_set_effect_rules(gate, &bounded_cwd, 1) == SG_OK);
   check(gate, nested_join, SG_EFFECT_NO_MATCH, 0, 0);
 
+  sg_effect_rule_t excluded_cwd = cwd_cut;
+  excluded_cwd.id += 50u;
+  char excluded_tree[] = "21:/project/inside/admin,";
+  excluded_cwd.background_completion_excluded_file_trees =
+      (sg_effect_operand_bytes_t){excluded_tree, sizeof excluded_tree - 1u};
+  CHECK(sg_gate_set_effect_rules(gate, &excluded_cwd, 1) == SG_OK);
+  excluded_tree[20] = 'X'; /* Plan owns the authored exclusions. */
+  const char admin_access[] =
+      "emit_fixture inside/admin/a & if cd ./inside && finish_jobs_fixture; "
+      "then read_fixture /project/inside/admin/a & fi";
+  const char similar_access[] =
+      "emit_fixture inside/administrator/a & if cd ./inside && "
+      "finish_jobs_fixture; then read_fixture /project/inside/administrator/a "
+      "& fi";
+  check(gate, admin_access, SG_EFFECT_MATCH, SG_VERDICT_DENY, excluded_cwd.id);
+  check(gate, similar_access, SG_EFFECT_NO_MATCH, 0, 0);
+  excluded_tree[20] = 'm';
+  excluded_cwd.background_completion_excluded_file_trees =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("21:/project/inside/admin,");
+  both[0] = cwd_cut;
+  both[0].outcome = SG_VERDICT_DENY_ESCALATE;
+  both[1] = excluded_cwd;
+  CHECK(sg_gate_set_effect_rules(gate, both, 2) == SG_OK);
+  check(gate, admin_access, SG_EFFECT_MATCH, SG_VERDICT_DENY, excluded_cwd.id);
+
   sg_effect_rule_t deeper_cwd = cwd_cut;
   deeper_cwd.background_completion_file_tree_minimum_depth = 2u;
   CHECK(sg_gate_set_effect_rules(gate, &deeper_cwd, 1) == SG_OK);

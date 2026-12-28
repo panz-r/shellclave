@@ -4323,6 +4323,11 @@ typedef struct {
    * use the cut. Unresolved accesses and other keys keep uncut routes.
    * The key is copied at installation. No runtime file identity is implied. */
   sg_effect_operand_bytes_t background_completion_file;
+  /* Framed canonical absolute trees whose keys a completion never joins.
+   * Subtract these lexical regions from any authored completion contract,
+   * including CWD, environment, and admitted operand scopes. An unknown
+   * key cannot prove it is outside the excluded trees. Copied on install. */
+  sg_effect_operand_bytes_t background_completion_excluded_file_trees;
   /* Treat background_completion_file as a canonical lexical root for an
    * authored subtree join. Each known conflicting key must be strictly
    * below that root. Unknown paths or adjacent prefix spellings never

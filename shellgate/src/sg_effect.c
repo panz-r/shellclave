@@ -5684,6 +5684,12 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
     if (r->background_completion_workspace_rows >> count)
       return false;
   }
+  sg_effect_operand_bytes_t excluded =
+      r->background_completion_excluded_file_trees;
+  if ((excluded.data || excluded.length) &&
+      (!completion || !excluded.data ||
+       !valid_path_root_frames(excluded.data, excluded.length)))
+    return false;
   sg_effect_operand_bytes_t completion_file = r->background_completion_file;
   if ((completion_file.data || completion_file.length) &&
       (!completion || !completion_file.data ||
@@ -7738,6 +7744,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
                rules[i].background_completion_cwd_trees.length +
                rules[i].background_completion_workspace_name.length +
                rules[i].background_completion_file.length +
+               rules[i].background_completion_excluded_file_trees.length +
                rules[i].pathname_budget_checkpoint_workspace_prefix.length +
                rows * sizeof(sg_pipe_compat_entry_t);
     sg_effect_clause_t second = rules[i].second;
@@ -8097,6 +8104,8 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     copy_operand_bytes(&step->rule.background_completion_workspace_name,
                        &paths);
     copy_operand_bytes(&step->rule.background_completion_file, &paths);
+    copy_operand_bytes(&step->rule.background_completion_excluded_file_trees,
+                       &paths);
     copy_operand_bytes(&step->rule.pathname_budget_checkpoint_workspace_prefix,
                        &paths);
     compile_pipe_compatibility(step, &pipe_compat);
@@ -25380,6 +25389,12 @@ typedef struct {
 } route_key_slot_t;
 
 typedef struct {
+  sg_effect_operand_bytes_t roots[EFFECT_PATH_ROOT_LIMIT];
+  uint64_t excluded[ROUTE_KEY_PLANES];
+  size_t count;
+} route_key_exclusions_t;
+
+typedef struct {
   route_key_slot_t slots[ROUTE_KEY_SLOTS];
   char bytes[ROUTE_KEY_BYTES];
   uint16_t used;
@@ -25387,6 +25402,7 @@ typedef struct {
   sg_effect_operand_bytes_t scope_root;
   uint16_t scope_maximum_depth, scope_minimum_depth;
   uint64_t scope_keys[ROUTE_KEY_PLANES];
+  route_key_exclusions_t *exclusions;
   /* An optional borrowed reverse map, fed by the same label insertion. */
   uint16_t *slot_by_label;
 } route_keys_t;
@@ -25396,6 +25412,7 @@ static SHELL_NONNULL(1) void route_keys_init(route_keys_t *keys) {
   keys->scope_root = (sg_effect_operand_bytes_t){0};
   keys->scope_maximum_depth = keys->scope_minimum_depth = 0u;
   keys->slot_by_label = NULL;
+  keys->exclusions = NULL;
 }
 
 /* A lookup never creates an identity. The empty slot is also the insertion
@@ -25441,6 +25458,12 @@ static SHELL_NONNULL(1, 2) uint8_t
                                      keys->scope_minimum_depth)) {
     unsigned bit = label - 1u;
     keys->scope_keys[bit / 64u] |= UINT64_C(1) << (bit % 64u);
+  }
+  if (keys->exclusions &&
+      path_in_root_union(bytes, len, keys->exclusions->roots,
+                         keys->exclusions->count, false, 0u)) {
+    unsigned bit = label - 1u;
+    keys->exclusions->excluded[bit / 64u] |= UINT64_C(1) << (bit % 64u);
   }
   return label;
 }
@@ -25853,7 +25876,7 @@ typedef struct {
   const st_policy_t *completion_policy;
   const sg_effect_clause_t *completion_selector;
   sg_effect_operand_bytes_t completion_cwd_trees, completion_workspace_name;
-  sg_effect_operand_bytes_t completion_file;
+  sg_effect_operand_bytes_t completion_file, completion_excluded;
   fact_truth_t conflict;
   uint32_t first, second;
   uint64_t completion_literal_argv;
@@ -26348,6 +26371,14 @@ static SHELL_NONNULL(1) const shell_flow_edge_cuts_t *background_cuts_for(
     bool optimistic) {
   const background_parent_cache_t *parent = paths->parent;
   *cut_key = 0;
+  if (paths->keys.exclusions) {
+    if (!label)
+      return NULL;
+    unsigned bit = label - 1u;
+    if (paths->keys.exclusions->excluded[bit / 64u] &
+        (UINT64_C(1) << (bit % 64u)))
+      return NULL;
+  }
   background_bound_completion_t *bound = paths->bound_completion;
   if (bound) {
     if (!label)
@@ -30252,7 +30283,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
     background_output_memo_t *memo, background_parent_cache_t *parent,
     env_prefix_index_t *environment, uint8_t exits,
     const shell_flow_point_set_t *completion_live, uint16_t maximum_depth,
-    uint16_t minimum_depth) {
+    uint16_t minimum_depth, sg_effect_operand_bytes_t completion_excluded) {
   /* A global or fixed lexical contract has one possible cut mask.
    * For a fixed scope, only a matching key will use that mask. */
   bool possible_fixed = parent && parent->has_possible_completion &&
@@ -30264,6 +30295,8 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
        parent->completion_bound_file);
   bool has_cut = parent && (parent->has_completion_cuts || possible_fixed ||
                             possible_bound);
+  if (!has_cut)
+    completion_excluded = (sg_effect_operand_bytes_t){0};
   const st_policy_t *completion = has_cut ? parent->completion_policy : NULL;
   const sg_effect_clause_t *completion_selector =
       has_cut ? parent->completion_selector : NULL;
@@ -30301,6 +30334,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
       equal_operand_bytes(memo->completion_cwd_trees, completion_cwd) &&
       equal_operand_bytes(memo->completion_workspace_name,
                           completion_workspace) &&
+      equal_operand_bytes(memo->completion_excluded, completion_excluded) &&
       equal_operand_bytes(memo->completion_file, completion_file) &&
       memo->completion_bound_file == bound_file &&
       memo->completion_file_tree == file_tree &&
@@ -30348,6 +30382,14 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
   paths.environment_flow = &parent_environment;
 
   route_keys_init(&paths.keys);
+  route_key_exclusions_t exclusion_keys;
+  if (completion_excluded.length) {
+    exclusion_keys.count = read_framed_path_roots(completion_excluded.data,
+                                                  completion_excluded.length,
+                                                  exclusion_keys.roots);
+    memset(exclusion_keys.excluded, 0, sizeof exclusion_keys.excluded);
+    paths.keys.exclusions = &exclusion_keys;
+  }
   if (file_tree) {
     paths.keys.scope_root = completion_file;
     paths.keys.scope_maximum_depth = tree_depth;
@@ -30400,6 +30442,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
       .completion_selector = completion_selector,
       .completion_cwd_trees = completion_cwd,
       .completion_workspace_name = completion_workspace,
+      .completion_excluded = completion_excluded,
       .completion_file = completion_file,
       .completion_bound_file = bound_file,
       .completion_file_tree = file_tree,
@@ -37764,7 +37807,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
           graph, &step->rule.first, reader, captures, &subjects, &visits,
           &background_outputs, parent, &env_prefix, exits, suffix,
           step->rule.background_completion_file_tree_maximum_depth,
-          step->rule.background_completion_file_tree_minimum_depth);
+          step->rule.background_completion_file_tree_minimum_depth,
+          step->rule.background_completion_excluded_file_trees);
       if (error != SG_OK)
         return error;
       fact_truth_t conflict = background_outputs.conflict;
