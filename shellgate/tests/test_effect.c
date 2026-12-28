@@ -34122,6 +34122,45 @@ static void test_helper_traversal_root_in_workspace(void) {
                     "-- prune_fixture --root=stage --target=stage/item "
                     "&& inspect_fixture <stage/item",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.second.helper_environment_root_at_declared_directory = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "WORK_ROOTS=stage relay_fixture --directory jobs "
+                    "-- prune_fixture --root=stage --target=stage/item "
+                    "&& inspect_fixture <jobs/stage/item",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "WORK_ROOTS=stage relay_fixture --directory jobs "
+                    "-- prune_fixture --root=stage --target=stage/item "
+                    "&& inspect_fixture <stage/item",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "WORK_ROOTS=$unknown relay_fixture --directory jobs "
+                    "-- prune_fixture --root=stage --target=stage/item "
+                    "&& inspect_fixture <jobs/stage/item",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.second.helper_directory_require_source_literal = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  glob_fields_fixture_t directory = {.spelling = "\"$DIR\"",
+                                     .fields = "4:jobs,",
+                                     .distinct_word_offset = SIZE_MAX};
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_fixture_glob,
+                                        &directory) == SG_OK);
+  size_t bytes = sg_gate_evaluate_size_hint(256);
+  char *buffer = malloc(bytes);
+  CHECK(buffer);
+  check_source_fields(gate,
+                      "WORK_ROOTS=stage relay_fixture --directory jobs "
+                      "-- prune_fixture --root=stage --target=stage/item "
+                      "&& inspect_fixture <jobs/stage/item",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate,
+                      "WORK_ROOTS=stage relay_fixture --directory \"$DIR\" "
+                      "-- prune_fixture --root=stage --target=stage/item "
+                      "&& inspect_fixture <jobs/stage/item",
+                      buffer, bytes, SG_EFFECT_UNKNOWN, rule.id);
+  rule.second.helper_directory_require_source_literal = false;
+  rule.second.helper_environment_root_at_declared_directory = false;
   rule.first = rule.second;
   rule.second = (sg_effect_clause_t){0};
   rule.join = 0;
@@ -34151,6 +34190,37 @@ static void test_helper_traversal_root_in_workspace(void) {
       "WORK_ROOTS=./jobs/another relay_fixture --directory jobs "
       "-- prune_fixture --root=stage --target=stage/item --target=stage/other",
       &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
+  rule.first.helper_environment_root_at_declared_directory = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "WORK_ROOTS=stage relay_fixture --directory jobs "
+                    "-- prune_fixture --root=stage --target=stage/a "
+                    "--target=stage/b",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "WORK_ROOTS=stage relay_fixture --directory jobs "
+                    "-- prune_fixture --root=stage --target=stage/a "
+                    "--target=other/b",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.helper_directory_require_source_literal = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char expanded_directory[] =
+      "WORK_ROOTS=stage relay_fixture --directory \"$DIR\" "
+      "-- prune_fixture --root=stage --target=stage/a --target=stage/b";
+  check_source_fields(gate, expanded_directory, buffer, bytes,
+                      SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate,
+                      "WORK_ROOTS=stage relay_fixture --directory jobs "
+                      "-- prune_fixture --root=stage --target=stage/a "
+                      "--target=stage/b",
+                      buffer, bytes, SG_EFFECT_MATCH, rule.id);
+  rule.action = SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS;
+  rule.max_attempts = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, expanded_directory, buffer, bytes,
+                      SG_EFFECT_UNKNOWN, rule.id);
+  free(buffer);
   sg_gate_free(gate);
   st_policy_free(inspect);
   st_policy_free(helper);

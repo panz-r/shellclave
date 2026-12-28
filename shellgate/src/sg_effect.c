@@ -4898,9 +4898,12 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
       r->second.kind == SG_EFFECT_NONE;
   if ((r->first.helper_directory_require_source_literal &&
-       helper_workspace_tail_kind(r->first.kind) && !unary_path) ||
+       helper_workspace_tail_kind(r->first.kind) && !unary_path &&
+       !(directory_budget && unary_effect_rule(r) &&
+         workspace_path_set_role(&r->first))) ||
       (r->second.helper_directory_require_source_literal &&
-       helper_workspace_tail_kind(r->second.kind)) ||
+       helper_workspace_tail_kind(r->second.kind) &&
+       !open_scoped_verify_tail(r)) ||
       (r->invalidator &&
        r->invalidator->helper_directory_require_source_literal &&
        helper_workspace_tail_kind(r->invalidator->kind)))
@@ -4926,8 +4929,10 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       (r->invalidator &&
        r->invalidator->workspace_root_requires_inherited_export))
     return false;
-  if ((r->first.helper_environment_root_at_declared_directory && !unary_path) ||
-      r->second.helper_environment_root_at_declared_directory ||
+  if ((r->first.helper_environment_root_at_declared_directory && !unary_path &&
+       !local_budget) ||
+      (r->second.helper_environment_root_at_declared_directory &&
+       !open_scoped_verify_tail(r)) ||
       (r->invalidator &&
        r->invalidator->helper_environment_root_at_declared_directory))
     return false;
@@ -18838,6 +18843,26 @@ static SHELL_NONNULL(1, 2, 5) document_key_view_t
                                scratch->has_parent_component};
 }
 
+/* A helper directory and the environment value have independent
+ * provenance. Use the same lexical anchor for unary and route queries. */
+static SHELL_NONNULL(1, 2, 3, 6) sg_effect_operand_bytes_t
+    workspace_tail_root_anchor(const shell_dep_graph_t *graph,
+                               const shell_dep_cmd_t *cmd,
+                               const sg_effect_clause_t *clause,
+                               sg_effect_operand_bytes_t helper,
+                               uint32_t offset, effect_file_key_t *scratch) {
+  if (!clause->relative_environment_root)
+    return (sg_effect_operand_bytes_t){0};
+  if (!clause->helper_environment_root_at_declared_directory)
+    return offset == UINT32_MAX ? canonical_command_cwd(graph, cmd)
+                                : workspace_lane_cwd(graph, clause, offset);
+  document_key_view_t directory =
+      workspace_helper_directory(graph, cmd, helper, offset, scratch);
+  return directory.length != FILE_KEY_UNKNOWN && !directory.parent
+             ? (sg_effect_operand_bytes_t){directory.path, directory.length}
+             : (sg_effect_operand_bytes_t){0};
+}
+
 /* Directories can equal the enclosing root even when the file tail
  * restricts targets to strict descendants or a selected depth. */
 static SHELL_NONNULL(1, 2, 3, 5) void seed_workspace_tail_directories(
@@ -18884,32 +18909,23 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 8, 9) fact_truth_t workspace_tail_values(
     const path_tail_t *tail, uint8_t count, bool absent, uint32_t *visits,
     sg_error_t *error, const workspace_tail_bindings_t *aux, bool opaque) {
   batch_workspace_root_t declared[WORKSPACE_WINNER_CAP];
-  bool relative = clause->relative_environment_root;
   bool lists = workspace_tail_root_list(clause->kind);
   fact_truth_t first = FACT_UNKNOWN;
   /* A fixed helper directory anchors its argv, not the wrapper's
    * selected opens. Same-phase binding covers may still select different
    * documents in each wrapper lane. */
-  bool alternate =
-      cmd->cwd_alternate && (aux || relative || !tail->directory.data ||
-                             tail->directory.data[0] != '/' ||
-                             (clause->path_tail_workspace_directories &
-                              SG_EFFECT_WORKSPACE_DIRECTORY_LAUNCH));
+  bool alternate = cmd->cwd_alternate &&
+                   (aux || clause->relative_environment_root ||
+                    !tail->directory.data || tail->directory.data[0] != '/' ||
+                    (clause->path_tail_workspace_directories &
+                     SG_EFFECT_WORKSPACE_DIRECTORY_LAUNCH));
   for (unsigned lane = 0; lane < 1u + alternate; lane++) {
     uint32_t offset = cmd->cwd_alternate
                           ? lane ? cmd->cwd_alternate - 1u : cmd->cwd_offset
                           : UINT32_MAX;
-    sg_effect_operand_bytes_t cwd = {0};
     effect_file_key_t directory_scratch;
-    if (clause->helper_environment_root_at_declared_directory) {
-      document_key_view_t directory = workspace_helper_directory(
-          graph, cmd, tail->directory, offset, &directory_scratch);
-      if (directory.length != FILE_KEY_UNKNOWN && !directory.parent)
-        cwd = (sg_effect_operand_bytes_t){directory.path, directory.length};
-    } else if (relative) {
-      cwd = offset == UINT32_MAX ? canonical_command_cwd(graph, cmd)
-                                 : workspace_lane_cwd(graph, clause, offset);
-    }
+    sg_effect_operand_bytes_t cwd = workspace_tail_root_anchor(
+        graph, cmd, clause, tail->directory, offset, &directory_scratch);
     uint8_t root_position = helper_workspace_executable_kind(clause->kind)
                                 ? clause->executable_environment_root_position
                                 : clause->workspace_root_position;
@@ -23693,6 +23709,8 @@ typedef struct {
 typedef struct {
   uint8_t count;
   bool opaque, outside, excluded;
+  /* Relative helper root bases are borrowed from these lane-local keys. */
+  effect_file_key_t helper_anchor[2];
   launch_environment_root_list_t roots[2][WORKSPACE_WINNER_CAP];
   fact_truth_t validity[2][WORKSPACE_WINNER_CAP];
 } workspace_owner_roots_t;
@@ -25078,13 +25096,11 @@ static SHELL_NONNULL(1) sg_effect_clause_t
 
 /* Keep winner storage beside the caller's root view; root spans borrow it. */
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
-    prepare_workspace_owner_roots(const env_flow_context_t *ctx,
-                                  const shell_dep_node_t *node,
-                                  const sg_effect_clause_t *selector,
-                                  env_prefix_index_t *environment,
-                                  workspace_tail_winners_t *winners,
-                                  workspace_owner_roots_t *scope,
-                                  uint32_t *visits) {
+    prepare_workspace_owner_roots(
+        const env_flow_context_t *ctx, const shell_dep_node_t *node,
+        const sg_effect_clause_t *selector, env_prefix_index_t *environment,
+        workspace_tail_winners_t *winners, workspace_owner_roots_t *scope,
+        uint32_t *visits, sg_effect_operand_bytes_t helper) {
   const shell_dep_graph_t *graph = ctx->graph;
   uint8_t owner = (uint8_t)(node - graph->nodes);
   sg_error_t error = SG_OK;
@@ -25141,11 +25157,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
     return SG_ERR_TRUNC;
   *visits += root_work;
   for (unsigned lane = 0; lane < lanes && winners->count; ++lane) {
-    sg_effect_operand_bytes_t cwd =
-        cmd->cwd_alternate ? workspace_lane_cwd(graph, selector,
-                                                lane ? cmd->cwd_alternate - 1u
-                                                     : cmd->cwd_offset)
-                           : canonical_command_cwd(graph, cmd);
+    uint32_t offset = cmd->cwd_alternate
+                          ? lane ? cmd->cwd_alternate - 1u : cmd->cwd_offset
+                          : UINT32_MAX;
+    sg_effect_operand_bytes_t cwd = workspace_tail_root_anchor(
+        graph, cmd, selector, helper, offset, &scope->helper_anchor[lane]);
     for (uint8_t j = 0; j < winners->count; ++j) {
       scope->validity[lane][j] = project_selected_workspace_roots(
           winners->values[j], cwd, selector,
@@ -25172,10 +25188,15 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8, 10, 11) sg_error_t
                                            argv, &tail, projected);
   if (error != SG_OK || projected->subject != FACT_YES || !tail.remaining)
     return error;
+  if (tail.disproved_launch_origin) {
+    projected->subject = FACT_NO;
+    return SG_OK;
+  }
   workspace_tail_winners_t winners;
   workspace_owner_roots_t scope;
-  error = prepare_workspace_owner_roots(ctx, node, selector, environment,
-                                        &winners, &scope, visits);
+  error =
+      prepare_workspace_owner_roots(ctx, node, selector, environment, &winners,
+                                    &scope, visits, tail.directory);
   if (error != SG_OK)
     return error;
   if (scope.excluded) {
@@ -28731,7 +28752,8 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
         stream->unproved = OPEN_STREAM_INVOKE | owner;
         return SG_OK; /* An unresolved suffix can contain several attempts. */
       }
-      if (workspace && ((requires_traversal_root_origin(operand) &&
+      if (workspace && (tail.disproved_launch_origin ||
+                        (requires_traversal_root_origin(operand) &&
                          tail.root_origin != FACT_YES) ||
                         (tail.remaining &&
                          (operand->path_tail_requires_no_glob_fallback ||
@@ -28770,7 +28792,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
         if (scope_needed) {
           error = prepare_workspace_owner_roots(
               &workspace->context, node, operand, workspace->index, &winners,
-              &scope_view, workspace->visits);
+              &scope_view, workspace->visits, tail.directory);
           if (error != SG_OK)
             return error;
           if (scope_view.excluded)
@@ -29332,7 +29354,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 6) sg_error_t
   workspace_owner_roots_t roots;
   sg_error_t error = prepare_workspace_owner_roots(
       &workspace->context, node, selector, workspace->index, &winners, &roots,
-      workspace->visits);
+      workspace->visits, (sg_effect_operand_bytes_t){0});
   if (error != SG_OK)
     return error;
   *out = 0u;
