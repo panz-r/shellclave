@@ -34991,6 +34991,18 @@ static void test_background_declared_writes_against_setup_reads(void) {
   CHECK(sg_gate_set_effect_rules(gate, both, 2) == SG_OK);
   check_with_limits(gate, mixed, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
                     both[1].id);
+  size_t scans = sg_test_background_conflict_scans();
+  const char separated[] =
+      "if probe; then assemble_fixture out & inspect_fixture <out & false; "
+      "else if probe; then assemble_fixture out & true; "
+      "else inspect_fixture <out & true; fi; fi";
+  CHECK(sg_gate_set_effect_rules(gate, both, 1) == SG_OK);
+  check_with_limits(gate, separated, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_test_background_conflict_scans() == scans);
+  CHECK(sg_gate_set_effect_rules(gate, both, 2) == SG_OK);
+  check_with_limits(gate, separated, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    both[1].id);
+  CHECK(sg_test_background_conflict_scans() == scans + 2u);
   scoped.route_conflict_exits = SG_EFFECT_CLEANUP_EXIT_TERMINATED;
   CHECK(sg_gate_set_effect_rules(gate, &scoped, 1) == SG_OK);
   check_with_limits(gate,

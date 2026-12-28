@@ -23145,7 +23145,7 @@ typedef struct {
   uint8_t completion_phases;
   bool checked, available, all_excluded, role_checked, role_excluded;
   uint8_t candidates; /* Count capped at two; UINT8_MAX until examined. */
-  uint8_t join_exits, pending_exits;
+  uint8_t join_exits, pending_exits, role_exits;
   bool join_ready;
   shell_flow_point_set_t unjoined_completion, optimistically_unjoined;
   shell_flow_point_set_t pending_completion;
@@ -25166,22 +25166,20 @@ static SHELL_NONNULL(1, 3, 4) sg_error_t
 
 /* The parent-only graph contains no child status or effects. An exact
  * policy rejection can exclude a launch before evaluating its path roles. */
-static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t background_check_launch_pair(
-    const shell_dep_graph_t *graph, const st_policy_t *writer,
-    const st_policy_t *reader, command_subject_index_t *subjects,
-    uint32_t *visits, background_parent_cache_t *cache, bool *excluded) {
+static SHELL_NONNULL(1, 2, 4, 5, 6, 9) sg_error_t
+    background_scope_excludes_pair(
+        const shell_dep_graph_t *graph, const st_policy_t *writer,
+        const st_policy_t *reader, command_subject_index_t *subjects,
+        uint32_t *visits, background_parent_cache_t *cache,
+        const shell_flow_point_set_t *completion_live, uint8_t exits,
+        bool *excluded) {
   *excluded = false;
-  sg_error_t prepared = prepare_background_parent(graph, 2, visits, cache);
-  if (prepared != SG_OK)
-    return prepared;
-  if (!cache->available)
-    return SG_OK;
   if (cache->all_excluded) {
     *excluded = true;
     return SG_OK;
   }
   if (!cache->role_checked || cache->writer != writer ||
-      cache->reader != reader) {
+      cache->reader != reader || cache->role_exits != exits) {
     if (cache->graph.point_count > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
     *visits += cache->graph.point_count;
@@ -25190,7 +25188,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t background_check_launch_pair(
     for (uint16_t i = 0; i < cache->graph.point_count; ++i) {
       const shell_flow_point_t *point = &cache->graph.points[i];
       if (point->kind != SHELL_FLOW_ASYNC_LAUNCH ||
-          !shell_flow_point_contains(&cache->reached, i))
+          !shell_flow_point_contains(&cache->reached, i) ||
+          (completion_live && !shell_flow_point_contains(completion_live, i)))
         continue;
       const shell_dep_node_t *node = &graph->nodes[point->owner];
       if (memoized_command_test(subjects, node, writer, &error) != FACT_NO)
@@ -25205,6 +25204,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t background_check_launch_pair(
         &cache->graph, &cache->reached, &writers, &readers);
     cache->writer = writer;
     cache->reader = reader;
+    cache->role_exits = exits;
     cache->role_checked = true;
   }
   *excluded = cache->role_excluded;
@@ -27089,6 +27089,13 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
 /* This is deliberately a represented-scope check. The foreground CFG
  * cannot certify async admission or ordering. Reuse its lexical identity
  * interner without building a conflicting model of background lifetimes. */
+#ifdef SHELLGATE_TEST_ALLOCATOR
+static _Thread_local size_t test_background_conflict_scans;
+size_t sg_test_background_conflict_scans(void) {
+  return test_background_conflict_scans;
+}
+#endif
+
 static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
     const shell_dep_graph_t *graph, const sg_effect_clause_t *selector,
     const sg_effect_clause_t *reader, uint8_t captures,
@@ -27148,6 +27155,9 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
       (memo->reader == reader ||
        (memo->reader && reader && equal_route_selector(memo->reader, reader))))
     return SG_OK;
+#ifdef SHELLGATE_TEST_ALLOCATOR
+  ++test_background_conflict_scans;
+#endif
   background_paths_t paths;
   shell_flow_edge_cuts_t optimistic_cuts;
   paths.optimistic_cuts = NULL;
@@ -34287,22 +34297,12 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10, 11) sg_error_t
       const sg_effect_clause_t *reader =
           step->rule.second.kind == SG_EFFECT_NONE ? NULL : &step->rule.second;
       uint8_t exits = step->rule.route_conflict_exits;
-      if (exits) {
+      if (step->rule.background_use_parent_routes) {
         error =
             prepare_background_parent(graph, 2, &visits, &background_parent);
         if (error != SG_OK)
           return error;
         if (background_parent.candidates < 2)
-          continue;
-      } else if (step->rule.background_use_parent_routes) {
-        bool excluded;
-        error = background_check_launch_pair(
-            graph, step->rule.first.owner_policy,
-            reader ? reader->owner_policy : NULL, &subjects, &visits,
-            &background_parent, &excluded);
-        if (error != SG_OK)
-          return error;
-        if (excluded)
           continue;
       }
       background_parent_cache_t *parent =
@@ -34318,6 +34318,17 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10, 11) sg_error_t
           return error;
         if (suffix && !shell_flow_point_contains(suffix, SHELL_FLOW_ENTRY_ID))
           continue;
+        if (parent->complete_launch_index) {
+          bool excluded;
+          error = background_scope_excludes_pair(
+              graph, step->rule.first.owner_policy,
+              reader ? reader->owner_policy : NULL, &subjects, &visits, parent,
+              suffix, exits, &excluded);
+          if (error != SG_OK)
+            return error;
+          if (excluded)
+            continue;
+        }
         error = prepare_background_rule_completion(
             &step->rule, graph, parent, &subjects, &env_prefix, &visits);
         if (error != SG_OK)
