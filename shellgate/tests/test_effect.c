@@ -33894,6 +33894,27 @@ static void test_direct_traversal_root_in_workspace(void) {
   check_with_limits(
       gate, "WORK_ROOTS=$unknown prune_fixture jobs/stage jobs/stage/a note",
       &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate, "WORK_ROOTS=$unknown prune_fixture jobs/stage jobs/other/a note",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate,
+      "WORK_ROOTS=$unknown prune_fixture jobs/stage jobs/stage/sub/a note",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  sg_effect_rule_t precedence = rule;
+  precedence.first.workspace_root_precedence = true;
+  precedence.first.environment_name = NULL;
+  precedence.first.environment_name_length = 0u;
+  precedence.first.environment_precedence = "WORK_ROOTS:BACKUP";
+  precedence.first.environment_precedence_length =
+      sizeof("WORK_ROOTS:BACKUP") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &precedence, 1) == SG_OK);
+  check_with_limits(
+      gate, "WORK_ROOTS=$unknown prune_fixture jobs/stage jobs/other/a note",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate, "WORK_ROOTS=$unknown prune_fixture jobs/stage jobs/stage/a note",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   const char two[] = "WORK_ROOTS=./jobs prune_fixture jobs/stage jobs/stage/a "
                      "jobs/stage/b note";
   const char one[] = "WORK_ROOTS=./jobs prune_fixture jobs/stage jobs/stage/a "
@@ -34043,6 +34064,14 @@ static void test_helper_traversal_root_in_workspace(void) {
       "WORK_ROOTS=./jobs:/other relay_fixture --directory jobs "
       "-- prune_fixture --root=../stage --target=/project/stage/item",
       &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "WORK_ROOTS=$unknown relay_fixture --directory jobs "
+                    "-- prune_fixture --root=stage --target=another/item",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "WORK_ROOTS=$unknown relay_fixture --directory jobs "
+                    "-- prune_fixture --root=stage --target=stage/item",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   const char helper_relative_root[] =
       "WORK_ROOTS=stage:/other relay_fixture --directory jobs "
       "-- prune_fixture --root=stage --target=stage/item";

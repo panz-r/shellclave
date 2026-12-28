@@ -18545,16 +18545,21 @@ static SHELL_NONNULL(1, 2, 3, 4, 7, 8, 9) fact_truth_t
                         batch_workspace_root_t *declared, uint8_t count,
                         bool absent, uint32_t *visits, sg_error_t *error,
                         const sg_effect_clause_t *clause, uint32_t anchored_cwd,
-                        sg_effect_operand_bytes_t traversal_root) {
+                        sg_effect_operand_bytes_t traversal_root, bool opaque) {
   enum workspace_tail_relation relation = workspace_tail_relation(clause->kind);
   bool executable = helper_workspace_executable_kind(clause->kind);
   bool traversal = workspace_traversal_kind(clause->kind);
   uint8_t active = 0;
-  for (uint8_t j = 0; j < count; ++j)
+  bool independently_check_targets = opaque;
+  for (uint8_t j = 0; j < count; ++j) {
     active += declared[j].validity == FACT_YES && declared[j].result != FACT_NO;
+    independently_check_targets |= declared[j].result == FACT_UNKNOWN;
+  }
+  independently_check_targets &= traversal && traversal_root.data;
   shell_dep_doc_t doc;
   fact_truth_t field;
-  while (active && (field = path_tail_next(tail, cmd, &doc)) != FACT_NO) {
+  while ((active || independently_check_targets) &&
+         (field = path_tail_next(tail, cmd, &doc)) != FACT_NO) {
     if (++*visits > SG_EFFECT_MAX_VISITS) {
       *error = SG_ERR_TRUNC;
       return FACT_UNKNOWN;
@@ -18575,6 +18580,17 @@ static SHELL_NONNULL(1, 2, 3, 4, 7, 8, 9) fact_truth_t
             : FACT_UNKNOWN;
     document_key_view_t file = {key.bytes, key.length,
                                 key.has_parent_component};
+    fact_truth_t within_traversal = FACT_UNKNOWN;
+    if (traversal && identity == FACT_YES) {
+      within_traversal = helper_declared_target_grade(
+          FACT_YES, traversal_root,
+          (sg_effect_operand_bytes_t){file.parent ? NULL : file.path,
+                                      file.length},
+          clause->maximum_path_tail_depth);
+      /* A failed conjunct stays false even if the workspace is opaque. */
+      if (within_traversal == FACT_NO)
+        return FACT_NO;
+    }
     for (uint8_t j = 0; j < count; ++j) {
       batch_workspace_root_t *entry = &declared[j];
       if (entry->result == FACT_NO || entry->validity != FACT_YES)
@@ -18586,11 +18602,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 7, 8, 9) fact_truth_t
       }
       fact_truth_t contained =
           identity != FACT_YES ? identity
-          : traversal          ? helper_declared_target_grade(
-                            FACT_YES, traversal_root,
-                            (sg_effect_operand_bytes_t){
-                                file.parent ? NULL : file.path, file.length},
-                            clause->maximum_path_tail_depth)
+          : traversal          ? within_traversal
           : relation == WORKSPACE_TAIL_EXACT
               ? launch_path_in_environment_scope(file, entry->roots.members[0],
                                                  LAUNCH_PATH_EXACT, 0)
@@ -18607,7 +18619,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 7, 8, 9) fact_truth_t
     }
   }
   bool outside = relation == WORKSPACE_TAIL_OUTSIDE;
-  unsigned grades = absent ? 1u << (outside ? FACT_UNKNOWN : FACT_NO) : 0u;
+  unsigned grades = (opaque ? 1u << FACT_UNKNOWN : 0u) |
+                    (absent ? 1u << (outside ? FACT_UNKNOWN : FACT_NO) : 0u);
   for (uint8_t j = 0; j < count; ++j)
     grades |= 1u << (outside && declared[j].validity != FACT_YES
                          ? FACT_UNKNOWN
@@ -18869,7 +18882,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 8, 9) fact_truth_t workspace_tail_values(
     const shell_dep_graph_t *graph, const shell_dep_cmd_t *cmd,
     const sg_effect_clause_t *clause, const sg_effect_operand_bytes_t *roots,
     const path_tail_t *tail, uint8_t count, bool absent, uint32_t *visits,
-    sg_error_t *error, const workspace_tail_bindings_t *aux) {
+    sg_error_t *error, const workspace_tail_bindings_t *aux, bool opaque) {
   batch_workspace_root_t declared[WORKSPACE_WINNER_CAP];
   bool relative = clause->relative_environment_root;
   bool lists = workspace_tail_root_list(clause->kind);
@@ -18934,9 +18947,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 8, 9) fact_truth_t workspace_tail_values(
       seed_workspace_tail_bindings(graph, cmd, clause, aux, declared, count,
                                    offset);
     path_tail_t cursor = *tail;
-    fact_truth_t proof =
-        scan_workspace_tail(graph, cmd, &cursor, declared, count, absent,
-                            visits, error, clause, offset, traversal_root);
+    fact_truth_t proof = scan_workspace_tail(
+        graph, cmd, &cursor, declared, count, absent, visits, error, clause,
+        offset, traversal_root, opaque);
     if (proof == FACT_UNKNOWN || !alternate)
       return proof;
     if (lane)
@@ -18951,7 +18964,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t workspace_tail_predicate(
     const shell_flow_env_alternatives_t *roots, const path_tail_t *tail,
     uint32_t *visits, sg_error_t *error, const sg_effect_clause_t *clause,
     const workspace_tail_bindings_t *aux) {
-  if (roots->opaque_value)
+  if (roots->opaque_value && !workspace_traversal_kind(clause->kind))
     return FACT_UNKNOWN;
   sg_effect_operand_bytes_t values[SHELL_FLOW_ENV_ALTERNATIVE_COUNT];
   for (uint8_t j = 0; j < roots->count; ++j) {
@@ -18959,7 +18972,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t workspace_tail_predicate(
     values[j] = (sg_effect_operand_bytes_t){root.data, root.length};
   }
   return workspace_tail_values(graph, cmd, clause, values, tail, roots->count,
-                               roots->may_be_absent, visits, error, aux);
+                               roots->may_be_absent, visits, error, aux,
+                               roots->opaque_value);
 }
 
 typedef struct {
@@ -19004,10 +19018,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 7, 8) fact_truth_t
       ctx, index, owner, visits, error, collect_workspace_winner, &options,
       true, binding_origin == ENV_BINDING_ANY ? FACT_YES : FACT_NO, &absent,
       binding_origin);
-  if (origin != FACT_YES)
+  if (*error != SG_OK || origin == FACT_NO ||
+      (origin == FACT_UNKNOWN && !workspace_traversal_kind(clause->kind)))
     return origin;
   return workspace_tail_values(ctx->graph, cmd, clause, winners.values, tail,
-                               winners.count, absent, visits, error, aux);
+                               winners.count, absent, visits, error, aux,
+                               origin == FACT_UNKNOWN);
 }
 
 /* NULL opens selects a scope-only peer without descriptor requirements.
