@@ -38240,6 +38240,20 @@ static void test_pending_background_budget_by_workspace(void) {
                     "PRIMARY= BACKUP=/project worker_fixture one & "
                     "PRIMARY=/project worker_fixture two &",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_test_set_background_parent_pair_budget(0);
+  check_with_limits(gate,
+                    "PRIMARY=/project worker_fixture one & "
+                    "CUT=/project finish_fixture; "
+                    "PRIMARY=/project worker_fixture two &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_test_background_parent_censuses() == 0u);
+  check_with_limits(gate,
+                    "export PRIMARY=/project || exit 1; "
+                    "worker_fixture one & CUT=/project finish_fixture; "
+                    "worker_fixture two &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_test_background_parent_censuses() == 2u);
+  sg_test_set_background_parent_pair_budget(UINT32_MAX);
   sg_effect_rule_t batch[96];
   for (size_t j = 0; j < sizeof batch / sizeof *batch; ++j) {
     batch[j] = rule;
@@ -39633,7 +39647,10 @@ static void test_declared_background_completion_boundary(void) {
   const char across_siblings[] = "emit_fixture other/a & if cd ./inside && "
                                  "JOIN_ROOT=/project finish_jobs_fixture; "
                                  "then read_fixture /project/other/a & fi";
+  sg_test_set_background_parent_pair_budget(0);
   check(gate, across_siblings, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_test_background_parent_censuses() == 0u);
+  sg_test_set_background_parent_pair_budget(UINT32_MAX);
   check(gate,
         "emit_fixture other/a & if cd ./inside && JOIN_ROOT=/project/inside "
         "finish_jobs_fixture; "

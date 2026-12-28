@@ -27674,6 +27674,24 @@ typedef struct {
   bool names_ready;
 } background_workspace_scope_t;
 
+/* For raw workspace values, even an empty or wrong-origin local winner
+ * in the first row preempts all inherited rows. A local-only fixed name
+ * without an assignment is directly excluded. Defer the full parent
+ * command census until a possible winning inherited row needs it. */
+static SHELL_NONNULL(1, 2, 3, 5, 6) sg_error_t
+    prepare_background_workspace_environment(background_parent_cache_t *parent,
+                                             env_flow_context_t *context,
+                                             env_prefix_index_t *environment,
+                                             uint8_t owner,
+                                             const sg_effect_clause_t *clause,
+                                             uint32_t *visits) {
+  if (context->flow || environment->latest[0][owner] ||
+      (!clause->workspace_root_precedence &&
+       clause->workspace_root_requires_command_assignment))
+    return SG_OK;
+  return prepare_background_environment(parent, context, environment, visits);
+}
+
 /* A workspace selector uses the environment and CWD at this parent
  * occurrence. Uncertainty is not proof of a launch or a barrier. A local
  * override needs no inherited environment row. */
@@ -27695,14 +27713,10 @@ static SHELL_NONNULL(1, 2, 3, 5, 6) fact_truth_t
       return FACT_UNKNOWN;
     scope->names_ready = true;
   }
-  if (!scope->flow.flow && !environment->latest[0][owner] &&
-      (clause->workspace_root_precedence ||
-       !clause->workspace_root_requires_command_assignment)) {
-    *error = prepare_background_environment(parent, &scope->flow, environment,
-                                            visits);
-    if (*error != SG_OK)
-      return FACT_UNKNOWN;
-  }
+  *error = prepare_background_workspace_environment(
+      parent, &scope->flow, environment, owner, clause, visits);
+  if (*error != SG_OK)
+    return FACT_UNKNOWN;
   workspace_winner_t test = {
       clause, cwd, cmd->cwd_alternate ? &alternate : NULL,
       workspace_lane_cwd(graph, clause, cmd->cwd_offset)};
@@ -28563,14 +28577,17 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 7, 8, 9) uint16_t
   enum env_binding_origin origin = workspace_binding_origin(selector);
   if (!precedence && wrong_environment_binding_origin(origin, local))
     return 0u;
-  if (precedence || !local) {
+  if (precedence) {
+    *error = prepare_background_workspace_environment(
+        parent, &scope->flow, environment, owner, selector, visits);
+  } else if (!local) {
     *error = prepare_background_environment(parent, &scope->flow, environment,
                                             visits);
-    if (*error == SG_OK && !precedence)
+    if (*error == SG_OK)
       *error = prepare_env_row(&scope->flow, environment, 0u, visits);
-    if (*error != SG_OK)
-      return 0u;
   }
+  if (*error != SG_OK)
+    return 0u;
   const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
   background_workspace_key_projection_t projection = {
       .selector = selector,
@@ -29673,11 +29690,10 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
                                   parent->completion_workspace_precedence,
                                   parent->completion_workspace_origin);
   if (parent->completion_tree_scope == BACKGROUND_TREE_WORKSPACE) {
+    bind_env_flow(paths->environment,
+                  parent->commands_ready ? &parent->graph : NULL);
     sg_error_t error = prepare_workspace_path_names(
         subjects->graph, &workspace_scope, paths->environment, paths->visits);
-    if (error == SG_OK)
-      error = prepare_background_environment(parent, &env_context,
-                                             paths->environment, paths->visits);
     if (error != SG_OK)
       return error;
   }
@@ -29714,7 +29730,11 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
       unsigned label = owners[owner].certain;
       if (label == ROUTE_KEY_UNRESOLVED &&
           parent->completion_tree_scope == BACKGROUND_TREE_WORKSPACE) {
-        sg_error_t error = SG_OK;
+        sg_error_t error = prepare_background_workspace_environment(
+            parent, &env_context, paths->environment, owner, &workspace_scope,
+            paths->visits);
+        if (error != SG_OK)
+          return error;
         owners[owner] = background_completion_workspace_cover(
             &env_context, paths->environment, &workspace_scope, owner,
             &paths->keys, paths->visits, &error,
