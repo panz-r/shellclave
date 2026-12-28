@@ -12781,6 +12781,56 @@ static void conflict_skips_sibling_component(void) {
                                              labels) == SHELL_FLOW_NO_POINT);
 }
 
+static void sparse_component_activation_crosses_summary_words(void) {
+  shell_flow_graph_t graph = {.point_count = 162};
+  graph.points[0] =
+      (shell_flow_point_t){.successor = {1, 160}, .successor_count = 2};
+  for (uint16_t id = 1; id < 159; ++id)
+    graph.points[id] =
+        (shell_flow_point_t){.successor = {id + 1u}, .successor_count = 1};
+  graph.points[159] =
+      (shell_flow_point_t){.successor = {161}, .successor_count = 1};
+  graph.points[160] =
+      (shell_flow_point_t){.successor = {160, 161}, .successor_count = 2};
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(&graph, 0, &reached);
+  shell_flow_components_t index;
+  shell_flow_components_build(&graph, &reached, &index);
+  CHECK(index.component[160] - index.component[161] > 64);
+  uint8_t labels[162] = {[160] = 1, [161] = 2};
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  CHECK(shell_flow_label_conflict_components(&graph, &index, 160, labels) ==
+        161);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  CHECK(shellsplit_test_metadata_work(
+            SHELLSPLIT_TEST_WORK_FLOW_COMPONENT_ACTIVATE) == 2);
+#endif
+
+  /* The reverse walk starts in the first sink. An unrelated long
+   * sibling lies between that sink and its sole predecessor. */
+  graph.points[0].successor[1] = 2;
+  graph.points[1].successor_count = 0;
+  shell_flow_forward_index(&graph, 0, &reached);
+  shell_flow_components_build(&graph, &reached, &index);
+  CHECK(index.component[0] - index.component[1] > 64);
+  shell_flow_reverse_t reverse;
+  shell_flow_reverse_build(&graph, &reverse);
+  shell_flow_point_set_t exits = {0};
+  shell_flow_point_insert(&exits, 1);
+  uint8_t observe[162] = {[0] = 1}, stop[162] = {0};
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  CHECK(shell_flow_label_exit_bypass_components(&graph, &reverse, &index,
+                                                &exits, observe, stop, 1) == 0);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  CHECK(shellsplit_test_metadata_work(
+            SHELLSPLIT_TEST_WORK_FLOW_COMPONENT_ACTIVATE) == 2);
+#endif
+}
+
 static void conflict_max_label(void) {
   shell_flow_graph_t graph = {
       .point_count = 4,
@@ -15582,6 +15632,7 @@ int main(void) {
   conflict_duplicate_component_exit();
   conflict_max_label();
   conflict_skips_sibling_component();
+  sparse_component_activation_crosses_summary_words();
   conflict_zero_inside_component();
   conflict_target_after_join();
   conflict_alternative_cycle();

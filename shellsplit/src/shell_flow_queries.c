@@ -1906,17 +1906,17 @@ void shell_flow_schedule_build(const shell_flow_graph_t *graph,
   flow_schedule_build_retained(graph, reached, out, NULL);
 }
 
-/* Monotone route transfers may revisit a point, but only one pending
- * occurrence of it is allowed. Keep the existing LIFO witness order. */
+/* Keep one pending occurrence per point. A packed mask is also used
+ * for deferred points, so SCC scheduling doesn't grow per-point storage. */
 typedef struct {
   uint16_t pending[SHELL_FLOW_MAX_POINTS], count;
-  bool queued[SHELL_FLOW_MAX_POINTS];
+  shell_flow_point_set_t queued;
 } flow_label_work_t;
 
 static inline SHELL_NONNULL(1) void flow_label_push(flow_label_work_t *work,
                                                     uint16_t id) {
-  if (!work->queued[id]) {
-    work->queued[id] = true;
+  if (!shell_flow_point_contains(&work->queued, id)) {
+    shell_flow_point_insert(&work->queued, id);
     work->pending[work->count++] = id;
   }
 }
@@ -1924,39 +1924,36 @@ static inline SHELL_NONNULL(1) void flow_label_push(flow_label_work_t *work,
 static inline SHELL_NONNULL(1) uint16_t
     flow_label_pop(flow_label_work_t *work) {
   uint16_t id = work->pending[--work->count];
-  work->queued[id] = false;
+  work->queued.bits[id / 8u] &= (uint8_t)~(1u << (id % 8u));
   return id;
 }
 
-static inline SHELL_NONNULL(1) void flow_label_work_reset(
-    flow_label_work_t *work, uint16_t count) {
-  work->count = 0;
-  memset(work->queued, 0, count * sizeof(*work->queued));
-}
+enum { FLOW_COMPONENT_WORDS = (SHELL_FLOW_MAX_POINTS + 63u) / 64u };
+_Static_assert(FLOW_COMPONENT_WORDS <= 64,
+               "one summary word covers all component work");
 
-/* A topology schedule supplies only component order, not transfer
- * semantics. Future work is marked once and loaded when its component is
- * entered; pending transfers inside the current component stay LIFO.
- * Forward edges descend across components, reverse edges ascend. */
 typedef struct {
   flow_label_work_t work;
   const shell_flow_components_t *components;
-  uint16_t component, next, farthest;
+  uint64_t active[FLOW_COMPONENT_WORDS], active_words;
+  uint16_t component;
   bool reverse;
 } flow_scheduled_work_t;
 
 static inline SHELL_NONNULL(1) void flow_scheduled_work_reset(
     flow_scheduled_work_t *state, uint16_t n,
     const shell_flow_components_t *components, bool reverse) {
-  flow_label_work_reset(&state->work, n);
+  state->work.count = 0;
+  memset(state->work.queued.bits, 0, (n + 7u) / 8u);
   state->components = components;
-  state->component = state->next = state->farthest = SHELL_FLOW_NO_POINT;
+  state->component = SHELL_FLOW_NO_POINT;
+  state->active_words = 0;
   state->reverse = reverse;
 }
 
-/* Once traversal has started, transfers never make an earlier
- * component pending again. A new endpoint updates the far bound only
- * when it is marked for the first time. */
+/* Future components are scheduled by sink-first ID. A summary word
+ * skips empty words and inactive components without scanning members.
+ * A group's first insertion initializes that word; no full clear needed. */
 static inline SHELL_NONNULL(1) void flow_scheduled_queue(
     flow_scheduled_work_t *state, uint16_t at) {
   if (!state->components) {
@@ -1966,52 +1963,56 @@ static inline SHELL_NONNULL(1) void flow_scheduled_queue(
   uint16_t c = state->components->component[at];
   if (c == state->component) {
     flow_label_push(&state->work, at);
-  } else if (!state->work.queued[at]) {
-    state->work.queued[at] = true;
-    if (state->farthest == SHELL_FLOW_NO_POINT ||
-        (state->reverse ? c > state->farthest : c < state->farthest))
-      state->farthest = c;
+  } else if (!shell_flow_point_contains(&state->work.queued, at)) {
+    shell_flow_point_insert(&state->work.queued, at);
+    unsigned word = c / 64u;
+    uint64_t w = UINT64_C(1) << word;
+    uint64_t b = UINT64_C(1) << (c % 64u);
+    if (!(state->active_words & w)) {
+      state->active[word] = b;
+      state->active_words |= w;
+    } else {
+      state->active[word] |= b;
+    }
   }
-}
-
-/* All seeds are added before the first pop. Order is independent of seed
- * arrival order with a schedule; member order comes from the index. */
-static inline SHELL_NONNULL(1) void flow_scheduled_seed(
-    flow_scheduled_work_t *state, uint16_t at) {
-  if (state->components) {
-    uint16_t c = state->components->component[at];
-    if (state->next == SHELL_FLOW_NO_POINT ||
-        (state->reverse ? c < state->next : c > state->next))
-      state->next = c;
-  }
-  flow_scheduled_queue(state, at);
 }
 
 static inline SHELL_NONNULL(1) void flow_scheduled_work_start(
     flow_scheduled_work_t *state, uint16_t n, uint16_t start,
     const shell_flow_components_t *components) {
   flow_scheduled_work_reset(state, n, components, false);
-  flow_scheduled_seed(state, start);
+  flow_scheduled_queue(state, start);
+}
+
+static inline unsigned flow_scheduled_bit(uint64_t bits, bool reverse) {
+  return reverse ? (unsigned)shell_ctz64(bits)
+                 : 63u - (unsigned)shell_clz64(bits);
 }
 
 static inline SHELL_NONNULL(1) bool flow_scheduled_ready(
     flow_scheduled_work_t *state) {
-  while (!state->work.count) {
-    uint16_t c = state->next;
-    if (c == SHELL_FLOW_NO_POINT ||
-        (state->reverse ? c > state->farthest : c < state->farthest))
-      return false;
+  while (!state->work.count && state->active_words) {
+    unsigned word = flow_scheduled_bit(state->active_words, state->reverse);
+    uint64_t active = state->active[word];
+    unsigned bit = flow_scheduled_bit(active, state->reverse);
+    state->active[word] = active & ~(UINT64_C(1) << bit);
+    if (!state->active[word])
+      state->active_words &= ~(UINT64_C(1) << word);
+    uint16_t c = (uint16_t)(64u * word + bit);
     state->component = c;
-    state->next = (uint16_t)(state->reverse ? c + 1u : c - 1u);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    shellsplit_test_metadata_charge(
+        SHELLSPLIT_TEST_WORK_FLOW_COMPONENT_ACTIVATE);
+#endif
     const shell_flow_components_t *components = state->components;
     for (uint16_t j = components->offsets[c]; j < components->offsets[c + 1u];
          ++j) {
       uint16_t at = components->points[j];
-      if (state->work.queued[at])
+      if (shell_flow_point_contains(&state->work.queued, at))
         state->work.pending[state->work.count++] = at;
     }
   }
-  return true;
+  return state->work.count != 0;
 }
 
 static inline SHELL_NONNULL(1) uint16_t
@@ -3420,7 +3421,7 @@ static SHELL_NONNULL(1) void flow_distinct_work_start(
   flow_scheduled_work_reset(work, n, index, false);
   for (uint16_t j = 0; j < index->offsets[index->count]; ++j) {
     uint16_t at = index->points[j];
-    flow_scheduled_seed(work, at);
+    flow_scheduled_queue(work, at);
     if (single)
       single[at] = FLOW_ONE_EMPTY;
     if (seen)
@@ -3914,7 +3915,7 @@ static SHELL_NONNULL(1, 2, 4, 5) uint16_t flow_label_exit_worklist(
         uint64_t seed = exits_mask & ~flow_stop_mask(stop, (uint16_t)at, base);
         if (seed) {
           state[at] = seed;
-          flow_scheduled_seed(&work, (uint16_t)at);
+          flow_scheduled_queue(&work, (uint16_t)at);
         }
       }
     }
@@ -4106,7 +4107,7 @@ static SHELL_NONNULL(1, 4, 5) uint16_t
         flow_label_transfer(0, seeds[id], barrier, id, first_label) &&
         (index ? index->component[id] != SHELL_FLOW_NO_POINT
                : shell_flow_point_contains(reached, id)))
-      flow_scheduled_seed(&work, id);
+      flow_scheduled_queue(&work, id);
 
   uint16_t id;
   while ((id = flow_scheduled_next(&work)) != SHELL_FLOW_NO_POINT) {
