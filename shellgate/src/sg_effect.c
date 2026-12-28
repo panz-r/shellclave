@@ -10342,7 +10342,7 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t launch_file_matches_operand(
     const file_projection_t *operand, document_key_context_t *keys,
     const sg_effect_clause_t *operand_root,
     const sg_effect_clause_t *binding_root, const sg_effect_clause_t *tree,
-    uint8_t output_modes, unsigned output_lane) {
+    uint8_t output_modes, unsigned output_lane, uint8_t *possible_lanes) {
   if (tree && (operand->parent || (operand->length == FILE_KEY_UNKNOWN &&
                                    !operand->cwd_relative.length)))
     return FACT_UNKNOWN;
@@ -10359,6 +10359,7 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t launch_file_matches_operand(
     requested[1] = file_projection_in_cwd(
         graph, operand, cmd->cwd_alternate - 1u, &requested_scratch[1]);
   unsigned grades = 0, slot = 0;
+  uint8_t matching = 0;
   for (; files; files >>= 8, ++slot) {
     if (output_modes) {
       uint8_t modes = shell_dep_launch_path_modes(cmd, output_lane, slot);
@@ -10417,11 +10418,15 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t launch_file_matches_operand(
                       : FACT_NO;
         }
         grades |= 1u << truth;
-        if (grades & (grades - 1u))
+        if (truth == FACT_YES)
+          matching |= (uint8_t)(1u << (2u * slot + j));
+        if (!possible_lanes && (grades & (grades - 1u)))
           return FACT_UNKNOWN;
       }
     }
   }
+  if (possible_lanes)
+    *possible_lanes = matching;
   return resolve_route_grades(grades);
 }
 
@@ -10446,12 +10451,10 @@ static SHELL_NONNULL(1) fact_truth_t
 
 /* One projection of requested path, original descriptor and open mode
  * serves both ordinary requirements and positive provenance role selection. */
-static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
-    file_binding_operand_test(const shell_dep_graph_t *g,
-                              const shell_dep_cmd_t *cmd,
-                              const sg_effect_clause_t *c,
-                              const file_projection_t *projected,
-                              document_key_context_t *keys) {
+static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t file_binding_operand_test(
+    const shell_dep_graph_t *g, const shell_dep_cmd_t *cmd,
+    const sg_effect_clause_t *c, const file_projection_t *projected,
+    document_key_context_t *keys, uint8_t *possible_lanes) {
   bool tree = c->kind == SG_EFFECT_COMMAND_DESCRIPTOR_FILE_IN_OPERAND_TREE;
   unsigned fd = tree ? c->workspace_descriptor
                 : c->kind == SG_EFFECT_AUX_FD_FILE_IS_OPERAND
@@ -10500,9 +10503,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
       mode = FACT_YES;
     }
   }
-  fact_truth_t path =
-      launch_file_matches_operand(g, cmd, docs, projected, keys, NULL, NULL,
-                                  tree ? c : NULL, correlated_modes, lane);
+  fact_truth_t path = launch_file_matches_operand(
+      g, cmd, docs, projected, keys, NULL, NULL, tree ? c : NULL,
+      correlated_modes, lane, possible_lanes);
   if (origin < mode)
     mode = origin;
   return mode < path ? mode : path;
@@ -10521,7 +10524,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) fact_truth_t origin_operand_binding_scope(
   if (projected.shape != SHAPE_MATCHED || !direct_operand_owner(cmd))
     return FACT_UNKNOWN;
   return file_binding_operand_test(g, cmd, clause, &projected,
-                                   subjects->document_keys);
+                                   subjects->document_keys, NULL);
 }
 
 static SHELL_NONNULL(1, 2, 4) document_key_view_t
@@ -10605,7 +10608,7 @@ static fact_truth_t file_requirement(const shell_dep_graph_t *g,
                : FACT_UNKNOWN;
   } else if (origin_file_operand_scope_kind(c->kind)) {
     path = file_binding_operand_test(g, &node->cmd, c, &projected,
-                                     subjects->document_keys);
+                                     subjects->document_keys, NULL);
   } else {
     path = test_file_identity(projected.path, projected.length,
                               projected.parent, c);
@@ -14087,6 +14090,11 @@ static SHELL_NONNULL(1, 2, 3, 6) sg_effect_operand_bytes_t
       prefix, lane, key);
 }
 
+typedef struct {
+  unsigned fd;
+  uint8_t possible_lanes;
+} helper_binding_selection_t;
+
 /* Compare an authored helper target to the wrapper's actual surviving
  * shell binding. The file query correlates directory lanes only when the
  * setup census proves the wrapper opened the descriptor itself. */
@@ -14094,7 +14102,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t helper_descriptor_matches_path(
     const shell_dep_graph_t *graph, const shell_dep_cmd_t *cmd,
     const sg_effect_clause_t *clause, const shell_netstring_view_t *field,
     document_key_context_t *keys, sg_effect_operand_bytes_t directory,
-    unsigned fd) {
+    unsigned fd, uint8_t *possible_lanes) {
   const sg_effect_operand_model_t *model = clause->operand_model;
   sg_effect_operand_bytes_t request = helper_path_operand(
       (sg_effect_operand_bytes_t){(const char *)field->payload,
@@ -14143,7 +14151,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t helper_descriptor_matches_path(
   }
   binding.auxiliary_operand_open_origin =
       (uint8_t)helper_binding_open_origin(clause);
-  return file_binding_operand_test(graph, cmd, &binding, &wanted, keys);
+  return file_binding_operand_test(graph, cmd, &binding, &wanted, keys,
+                                   possible_lanes);
 }
 
 static SHELL_NONNULL(1) fact_truth_t
@@ -14634,14 +14643,12 @@ static SHELL_NONNULL(1, 2, 3) sg_effect_operand_bytes_t
 /* A helper command policy must admit the exact logical suffix before any
  * selected operand bears its declared role. The default admits only canonical
  * absolute filenames because helper CWD is not inferred from wrapper argv. */
-static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t
-    helper_argument_test(const sg_effect_clause_t *clause,
-                         const shell_netstring_view_t *head, sg_error_t *error,
-                         size_t tail_length, const shell_dep_node_t *node,
-                         command_subject_index_t *subjects,
-                         operand_storage_t *storage, size_t head_index,
-                         bool proved_helper_only, size_t argv_fields,
-                         const unsigned char *argv, unsigned *selected_fd) {
+static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t helper_argument_test(
+    const sg_effect_clause_t *clause, const shell_netstring_view_t *head,
+    sg_error_t *error, size_t tail_length, const shell_dep_node_t *node,
+    command_subject_index_t *subjects, operand_storage_t *storage,
+    size_t head_index, bool proved_helper_only, size_t argv_fields,
+    const unsigned char *argv, helper_binding_selection_t *selection) {
   if (!head->payload_length)
     return proved_helper_only ? FACT_UNKNOWN : FACT_NO;
   fact_truth_t policy =
@@ -14859,13 +14866,14 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t
       if (!fd && clause->helper_binding_output_modes)
         return FACT_NO;
     }
+    uint8_t possible_lanes = 0;
     fact_truth_t binding = helper_descriptor_matches_path(
         subjects->graph, &node->cmd, clause, &field, subjects->document_keys,
-        directory, fd);
+        directory, fd, selection ? &possible_lanes : NULL);
     /* The helper form and descriptor selection are exact even when the
      * lexical binding is only possible. Callers must still use the grade. */
-    if (binding != FACT_NO && selected_fd)
-      *selected_fd = fd;
+    if (binding != FACT_NO && selection)
+      *selection = (helper_binding_selection_t){fd, possible_lanes};
     return binding;
   }
   if (pair) {
@@ -15039,7 +15047,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
                            operand_storage_t *storage, sg_error_t *error,
                            command_subject_index_t *subjects,
                            bool proved_helper_only, unsigned maximum_depth,
-                           bool positive_scope, unsigned *selected_fd) {
+                           bool positive_scope,
+                           helper_binding_selection_t *selection) {
   const sg_effect_operand_model_t *model = clause->operand_model;
   unsigned char argv[EFFECT_ARGV_CAPACITY];
   effect_argv_cursor_t cursor = {0};
@@ -15154,7 +15163,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
         size_t tail = cursor.used - (size_t)(first.record - argv);
         proof = helper_argument_test(
             clause, &first, error, tail, node, subjects, storage, index,
-            proved_helper_only, cursor.fields, argv, selected_fd);
+            proved_helper_only, cursor.fields, argv, selection);
       }
     }
   } else if (shape == FACT_YES &&
@@ -15213,7 +15222,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
         proof = helper_argument_test(
             clause, &field, error, tail, node, subjects, storage,
             operand_slot_for_width(model, cursor.fields), proved_helper_only,
-            cursor.fields, argv, selected_fd);
+            cursor.fields, argv, selection);
       }
     }
   }
@@ -15237,14 +15246,15 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
                                      const sg_effect_clause_t *clause,
                                      operand_storage_t *storage,
                                      command_subject_index_t *subjects,
-                                     sg_error_t *error, unsigned *selected_fd) {
+                                     sg_error_t *error,
+                                     helper_binding_selection_t *selection) {
   fact_truth_t owner =
       memoized_command_test(subjects, node, clause->owner_policy, error);
   if (owner == FACT_NO || *error != SG_OK)
     return owner;
   if (helper_wrapper_file_operand_kind(clause->kind)) {
     fact_truth_t binding = framed_argv_projection(
-        node, clause, storage, error, subjects, false, 0, true, selected_fd);
+        node, clause, storage, error, subjects, false, 0, true, selection);
     return owner < binding ? owner : binding;
   }
   if (!pipeline_helper_selector(clause))
@@ -20339,7 +20349,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) fact_truth_t
   }
   fact_truth_t proof = launch_file_matches_operand(
       graph, cmd, docs, &projected, subjects->document_keys, &rule->first,
-      &rule->second, NULL, 0, 0);
+      &rule->second, NULL, 0, 0, NULL);
   if (proof == FACT_YES)
     return FACT_NO;
   if (*error != SG_OK || !direct_operand_owner(cmd))
@@ -22910,6 +22920,7 @@ typedef struct {
   /* The independently proved helper binding, even if an additional
    * launch qualifier is only possible. UINT8_MAX means no descriptor. */
   uint8_t completion_fd[SHELL_DEP_MAX_NODES];
+  uint8_t completion_lanes[SHELL_DEP_MAX_NODES];
   shell_flow_edge_cuts_t completion_cuts;
   shell_flow_point_set_t completion_possible_only;
   bool has_completion_cuts, has_possible_completion;
@@ -24657,15 +24668,15 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 9, 10) fact_truth_t
   sg_effect_clause_t bound;
   if (helper_wrapper_file_operand_kind(selector->kind)) {
     operand_storage_t operands;
-    unsigned fd = 0;
+    helper_binding_selection_t binding = {0};
     fact_truth_t subject = selected_wrapper_subject_with_fd(
-        node, selector, &operands, subjects, error, &fd);
+        node, selector, &operands, subjects, error, &binding);
     *unresolved = subject == FACT_UNKNOWN;
     if (subject != FACT_YES || *error != SG_OK)
       return subject;
     /* The helper request selects the binding. Join the original captured
      * lexical identity, not a second file inferred from the helper argv. */
-    bound = helper_retained_route_clause(selector, fd);
+    bound = helper_retained_route_clause(selector, binding.fd);
     selector = &bound;
   }
   uint16_t choices = read && launch_input_binding_kind(selector->kind)
@@ -25098,12 +25109,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
     if (wait_all && !shell_dep_wait_all_termination_request(&node->cmd))
       continue;
     operand_storage_t storage;
-    unsigned fd = UINT8_MAX;
+    helper_binding_selection_t binding = {.fd = UINT8_MAX};
     fact_truth_t scope =
         helper && helper->kind != SG_EFFECT_COMMAND_FILE_OPERAND &&
                 !background_workspace_key_selector(helper)
             ? selected_wrapper_subject_with_fd(node, helper, &storage, subjects,
-                                               &error, &fd)
+                                               &error, &binding)
             : memoized_command_test(subjects, node,
                                     helper ? helper->owner_policy : policy,
                                     &error);
@@ -25151,8 +25162,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
       if (proof == FACT_UNKNOWN)
         scope = FACT_UNKNOWN;
     }
-    if (completion_bound_file && fd != UINT8_MAX)
-      parent->completion_fd[point->owner] = (uint8_t)fd;
+    if (completion_bound_file && binding.fd != UINT8_MAX) {
+      parent->completion_fd[point->owner] = (uint8_t)binding.fd;
+      parent->completion_lanes[point->owner] = binding.possible_lanes;
+    }
     if (scope == FACT_UNKNOWN) {
       shell_flow_point_insert(&parent->completion_possible_only, at);
       parent->has_possible_completion = true;
@@ -26488,7 +26501,8 @@ static SHELL_NONNULL(1, 3, 5, 6) uint16_t
     helper_bound_document_labels(const shell_dep_graph_t *graph, uint8_t owner,
                                  const sg_effect_clause_t *selector,
                                  unsigned fd, route_keys_t *keys,
-                                 document_key_context_t *context, bool create);
+                                 document_key_context_t *context, bool create,
+                                 uint8_t possible_lanes);
 
 typedef struct {
   uint8_t certain, possible[2];
@@ -26724,7 +26738,8 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
               ? 0u
               : helper_bound_document_labels(subjects->graph, owner, selector,
                                              fd, &paths->keys,
-                                             subjects->document_keys, true);
+                                             subjects->document_keys, true,
+                                             parent->completion_lanes[owner]);
       if (error != SG_OK)
         return error;
       owners[owner] = background_bound_path_cover(
@@ -29452,12 +29467,13 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint8_t
                          operand_storage_t *storage, sg_error_t *error,
                          command_subject_index_t *subjects, bool create) {
   if (helper_wrapper_file_operand_kind(selector->kind)) {
-    unsigned fd = 0;
+    helper_binding_selection_t binding = {0};
     fact_truth_t subject = selected_wrapper_subject_with_fd(
-        &graph->nodes[owner], selector, storage, subjects, error, &fd);
+        &graph->nodes[owner], selector, storage, subjects, error, &binding);
     if (subject != FACT_YES || *error != SG_OK)
       return subject == FACT_NO ? 0 : ROUTE_KEY_UNRESOLVED;
-    sg_effect_clause_t bound = helper_retained_route_clause(selector, fd);
+    sg_effect_clause_t bound =
+        helper_retained_route_clause(selector, binding.fd);
     return bound_route_key(graph, owner, &bound, keys, subjects, error, create);
   }
   if (command_byte_key_kind(selector->kind))
@@ -30307,21 +30323,40 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint16_t
       graph, doc, graph->nodes[owner].cmd.cwd_alternate, keys, create);
 }
 
-/* The selector already proved the exact request, original binding and
- * requested mode. Project only the original-open lexical identity. */
+/* Lift a positively selected binding or its finite matching original-open
+ * lanes into the same lexical key arena. Zero means no finite lane filter. */
 static SHELL_NONNULL(1, 3, 5, 6) uint16_t
     helper_bound_document_labels(const shell_dep_graph_t *graph, uint8_t owner,
                                  const sg_effect_clause_t *selector,
                                  unsigned fd, route_keys_t *keys,
-                                 document_key_context_t *context, bool create) {
+                                 document_key_context_t *context, bool create,
+                                 uint8_t possible_lanes) {
   uint16_t documents =
       helper_binding_documents_at(&graph->nodes[owner].cmd, selector, fd);
   if (!documents || documents == UINT16_MAX)
     return UINT16_MAX;
   uint16_t packed = 0;
-  for (; documents && packed != UINT16_MAX; documents >>= 8)
-    packed = original_route_labels(graph, (uint8_t)documents - 1u, keys,
-                                   context, packed, create);
+  for (unsigned slot = 0; documents && packed != UINT16_MAX;
+       documents >>= 8, ++slot) {
+    unsigned document = (uint8_t)documents - 1u;
+    if (!possible_lanes) {
+      packed =
+          original_route_labels(graph, document, keys, context, packed, create);
+      continue;
+    }
+    unsigned selected = (possible_lanes >> (2u * slot)) & 3u;
+    if (!selected)
+      continue;
+    effect_file_key_t scratch[2];
+    original_file_cover_t cover =
+        original_file_cover(graph, document, context, scratch);
+    unsigned retained = 0;
+    for (unsigned j = 0; j < cover.count; ++j)
+      if (selected & (1u << j))
+        cover.file[retained++] = cover.file[j];
+    cover.count = retained;
+    packed = file_cover_route_labels(&cover, keys, packed, create);
+  }
   return packed;
 }
 
@@ -30336,13 +30371,13 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) uint16_t
                              sg_error_t *error, bool create) {
   const shell_dep_node_t *node = &graph->nodes[owner];
   operand_storage_t storage;
-  unsigned fd = 0;
+  helper_binding_selection_t binding = {0};
   fact_truth_t subject = selected_wrapper_subject_with_fd(
-      node, selector, &storage, subjects, error, &fd);
+      node, selector, &storage, subjects, error, &binding);
   if (subject != FACT_YES || *error != SG_OK)
     return subject == FACT_NO ? 0 : UINT16_MAX;
-  return helper_bound_document_labels(graph, owner, selector, fd, keys,
-                                      subjects->document_keys, create);
+  return helper_bound_document_labels(graph, owner, selector, binding.fd, keys,
+                                      subjects->document_keys, create, 0);
 }
 
 /* Keep single-key proofs on their usual fast path. Switch to the
