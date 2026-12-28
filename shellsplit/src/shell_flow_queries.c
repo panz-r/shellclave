@@ -4183,11 +4183,16 @@ static inline SHELL_NONNULL(1, 2, 6) uint16_t
  * key. Static wildcard count only removes impossible lanes up front. */
 static SHELL_NONNULL(1, 2) unsigned flow_key_threshold(
     const shell_flow_graph_t *graph, const uint8_t *labels,
-    const uint16_t *offsets, unsigned limit, bool any_key) {
+    const uint16_t *offsets, const uint8_t *weights, unsigned limit,
+    bool any_key) {
   unsigned minimum = limit + 1u;
   if (any_key)
-    for (uint16_t i = 0; minimum > 1u && i < offsets[graph->point_count]; ++i)
-      minimum -= labels[i] == SHELL_FLOW_ANY_ATTEMPT_KEY;
+    for (uint16_t i = 0; minimum > 1u && i < offsets[graph->point_count]; ++i) {
+      if (labels[i] != SHELL_FLOW_ANY_ATTEMPT_KEY)
+        continue;
+      unsigned weight = weights ? weights[i] : 1u;
+      minimum -= weight >= minimum ? minimum - 1u : weight;
+    }
   return minimum;
 }
 
@@ -4200,7 +4205,7 @@ static inline SHELL_NONNULL(1, 2, 3, 5) uint16_t flow_occurrences_ordered(
     const shell_flow_edge_cuts_t *resets, const uint16_t (*key_cuts)[2]) {
   flow_repeat_lanes_t lanes = {.any_key = any_key};
   unsigned threshold =
-      flow_key_threshold(graph, labels, offsets, limit, any_key);
+      flow_key_threshold(graph, labels, offsets, weights, limit, any_key);
   for (uint16_t j = 0; j < order->count; ++j) {
     uint16_t at = order->points[j];
     flow_register_observations(&lanes, labels, weights, offsets, at, threshold);
@@ -4247,7 +4252,7 @@ static inline SHELL_NONNULL(1, 2, 3, 5) uint16_t
                                 const shell_flow_edge_cuts_t *resets) {
   flow_repeat_lanes_t lanes = {.any_key = any_key};
   unsigned threshold =
-      flow_key_threshold(graph, labels, offsets, limit, any_key);
+      flow_key_threshold(graph, labels, offsets, weights, limit, any_key);
   for (uint16_t c = 0; c < index->count; ++c) {
     if (shell_flow_component_is_cyclic(index, c)) {
       for (uint16_t j = index->offsets[c]; j < index->offsets[c + 1u]; ++j) {
@@ -4390,6 +4395,24 @@ uint16_t shell_flow_sparse_weighted_label_attempt_limit_on_schedule(
     const uint8_t *labels, const uint8_t *weights, uint8_t limit) {
   return flow_occurrences_wider(graph, schedule, labels, limit, weights,
                                 offsets, false, resets);
+}
+
+uint16_t shell_flow_sparse_weighted_key_attempt_limit_on_schedule(
+    const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
+    const shell_flow_edge_cuts_t *resets, const uint16_t *offsets,
+    const uint8_t *keys, const uint8_t *weights, uint8_t limit) {
+  return flow_occurrences_wider(graph, schedule, keys, limit, weights, offsets,
+                                true, resets);
+}
+
+uint16_t shell_flow_sparse_weighted_key_selective_limit_ordered(
+    const shell_flow_graph_t *graph, const shell_flow_order_t *order,
+    const shell_flow_edge_cuts_t *resets, const uint16_t (*key_cuts)[2],
+    const uint16_t *offsets, const uint8_t *keys, const uint8_t *weights,
+    uint8_t limit) {
+  uint64_t histories[SHELL_FLOW_MAX_ATTEMPT_LIMIT * SHELL_FLOW_MAX_POINTS];
+  return flow_occurrences_ordered(graph, order, keys, limit, histories, weights,
+                                  offsets, true, resets, key_cuts);
 }
 
 uint16_t shell_flow_sparse_key_attempt_limit(

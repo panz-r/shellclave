@@ -14819,6 +14819,44 @@ static void bounded_occurrence_product_oracle(void) {
       CHECK(got == SHELL_FLOW_NO_POINT
                 ? !expected
                 : got < offsets[n] && sparse_witness[got]);
+      memset(sparse_witness, 0, sizeof sparse_witness);
+      bounded_attempt_oracle(&graph, root, uncertain, limit, sparse_witness,
+                             sparse_weights, offsets, true, &resets);
+      got = shell_flow_sparse_weighted_key_attempt_limit_on_schedule(
+          &graph, &retained, &resets, offsets, uncertain, sparse_weights,
+          limit);
+      expected = false;
+      for (uint16_t j = 0; j < offsets[n]; ++j)
+        expected |= sparse_witness[j];
+      CHECK(got == SHELL_FLOW_NO_POINT
+                ? !expected
+                : got < offsets[n] && sparse_witness[got]);
+      if (retained.acyclic) {
+        bool possible[3u * ATTEMPT_ORACLE_POINTS] = {false};
+        for (uint8_t key = 1u; key <= 4u; ++key) {
+          shell_flow_edge_cuts_t cuts = resets;
+          for (uint16_t at = 0; at < n; ++at)
+            for (uint8_t e = 0; e < graph.points[at].successor_count; ++e)
+              if ((uint8_t)keyed_reset[at][e] == key ||
+                  (keyed_reset[at][e] >> 8) == key)
+                shell_flow_point_insert(&cuts.edge[e], at);
+          uint8_t one_family[3u * ATTEMPT_ORACLE_POINTS];
+          for (uint16_t j = 0; j < offsets[n]; ++j)
+            one_family[j] = uncertain[j] == key ||
+                            uncertain[j] == SHELL_FLOW_ANY_ATTEMPT_KEY;
+          bounded_attempt_oracle(&graph, root, one_family, limit, possible,
+                                 sparse_weights, offsets, false, &cuts);
+        }
+        got = shell_flow_sparse_weighted_key_selective_limit_ordered(
+            &graph, &retained.order, &resets,
+            (const uint16_t (*)[2])keyed_reset, offsets, uncertain,
+            sparse_weights, limit);
+        expected = false;
+        for (uint16_t j = 0; j < offsets[n]; ++j)
+          expected |= possible[j];
+        CHECK(got == SHELL_FLOW_NO_POINT ? !expected
+                                         : got < offsets[n] && possible[got]);
+      }
       uint8_t family = (uint8_t)(1u + sample % 3u);
       bool include_unresolved = (sample & 1u) != 0;
       bool completing_only = (sample & 2u) != 0;

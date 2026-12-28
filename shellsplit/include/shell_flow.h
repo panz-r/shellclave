@@ -1896,6 +1896,21 @@ uint16_t shell_flow_sparse_weighted_label_attempt_limit_on_schedule(
  * means some modeled route exceeds the bound for a possible identity,
  * not that an unresolved observation names any particular key. */
 enum { SHELL_FLOW_ANY_ATTEMPT_KEY = UINT8_MAX };
+
+/* Weighted sparse capacity when one observation may belong to any key,
+ * including an otherwise unobserved one. An unresolved alternative to
+ * a known observation is supplied once, not as two contributions. */
+uint16_t shell_flow_sparse_weighted_key_attempt_limit_on_schedule(
+    const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
+    const shell_flow_edge_cuts_t *resets, const uint16_t *offsets,
+    const uint8_t *keys, const uint8_t *weights, uint8_t limit)
+    SHELL_NONNULL(1, 2, 4, 5, 6);
+uint16_t shell_flow_sparse_weighted_key_selective_limit_ordered(
+    const shell_flow_graph_t *graph, const shell_flow_order_t *order,
+    const shell_flow_edge_cuts_t *resets, const uint16_t (*key_cuts)[2],
+    const uint16_t *offsets, const uint8_t *keys, const uint8_t *weights,
+    uint8_t limit) SHELL_NONNULL(1, 2, 4, 5, 6, 7);
+
 uint16_t shell_flow_sparse_key_attempt_limit(
     const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
     const uint16_t *offsets, const uint8_t *keys, uint8_t limit)
