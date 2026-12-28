@@ -16101,6 +16101,42 @@ static void ordered_attempt_budget_skips_empty_prefix(void) {
                                             2u) == 0u);
 }
 
+static void component_attempt_budget_skips_empty_prefix(void) {
+  enum { POINTS = 192 };
+  shell_flow_graph_t graph = {.point_count = POINTS};
+  for (uint16_t p = 1; p < POINTS; ++p) {
+    graph.points[p].successor[0] = p - 1u;
+    graph.points[p].successor_count = 1;
+  }
+  /* Both a prefix loop that cannot seed this bank and a loop between
+   * observations that must forward incoming histories to its exit. */
+  graph.points[124].successor[1] = 125u;
+  graph.points[124].successor_count = 2;
+  graph.points[2].successor[1] = 3u;
+  graph.points[2].successor_count = 2;
+  shell_flow_point_set_t reached;
+  shell_flow_schedule_t schedule;
+  shell_flow_forward_index(&graph, POINTS - 1u, &reached);
+  shell_flow_schedule_build(&graph, &reached, &schedule);
+  CHECK(!schedule.acyclic);
+  uint8_t labels[POINTS] = {[0] = 9u, [1] = 9u, [4] = 9u};
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  size_t visited = shellsplit_test_metadata_work(
+      SHELLSPLIT_TEST_WORK_FLOW_ATTEMPT_COMPONENT_VISIT);
+#endif
+  CHECK(shell_flow_label_attempt_limit(&graph, &schedule, labels, 2u) == 0u);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  CHECK(shellsplit_test_metadata_work(
+            SHELLSPLIT_TEST_WORK_FLOW_ATTEMPT_COMPONENT_VISIT) -
+            visited ==
+        4u);
+#endif
+  labels[124] = 19u;
+  /* A reachable repeatable observation still wins even when it could
+   * not cross the static census threshold on an acyclic route. */
+  CHECK(shell_flow_label_attempt_limit(&graph, &schedule, labels, 8u) == 124u);
+}
+
 /* Track each concrete set separately; do not use the budget summaries or
  * condense SCCs. Record the first crossing on every explored route. */
 static void sparse_distinct_product_oracle(void) {
@@ -16443,6 +16479,7 @@ int main(void) {
   bounded_occurrence_product_oracle();
   sparse_occurrence_second_bank();
   ordered_attempt_budget_skips_empty_prefix();
+  component_attempt_budget_skips_empty_prefix();
   sparse_distinct_product_oracle();
   sparse_cleanup_oracle();
   sparse_prior_oracle();

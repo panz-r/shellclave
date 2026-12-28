@@ -4559,13 +4559,46 @@ static inline SHELL_NONNULL(1, 2) void flow_repeat_join(uint64_t *to,
 /* A dense observation belongs to point p directly. Sparse callers supply
  * the contiguous range for p without adding synthetic CFG points. NULL
  * weights represent unit observations; NULL offsets select the dense form. */
-static inline SHELL_NONNULL(1, 2) void flow_register_observations(
-    flow_repeat_lanes_t *lanes, const uint8_t *labels, const uint8_t *weights,
-    const uint16_t *offsets, uint16_t point, unsigned threshold) {
+typedef struct {
+  uint16_t at[UINT8_MAX + 1u];
+} flow_observation_starts_t;
+
+static inline SHELL_NONNULL(1, 2, 3) void flow_register_observations(
+    flow_repeat_lanes_t *lanes, flow_observation_starts_t *first,
+    const uint8_t *labels, const uint8_t *weights, const uint16_t *offsets,
+    uint16_t point, unsigned threshold, uint16_t rank) {
   flow_observation_range_t span = flow_observation_range(offsets, point);
-  for (uint16_t i = span.first; i < span.end; ++i)
-    flow_repeat_register(lanes, labels[i], threshold,
-                         weights ? weights[i] : 1u);
+  for (uint16_t i = span.first; i < span.end; ++i) {
+    uint8_t label = labels[i];
+    unsigned weight = weights ? weights[i] : 1u;
+    if (!label || !weight)
+      continue;
+    if (!first->at[label] || rank < first->at[label])
+      first->at[label] = rank;
+    flow_repeat_register(lanes, label, threshold, weight);
+  }
+}
+
+/* Registration assigns a lane when a static count reaches its bound;
+ * each bank nevertheless starts at its earliest positive observation.
+ * A wildcard can start all active banks, including its own. */
+static SHELL_NONNULL(1, 2, 3) void flow_attempt_bank_starts(
+    const flow_repeat_lanes_t *lanes, const flow_observation_starts_t *first,
+    uint16_t initial[4]) {
+  for (unsigned label = 1; label <= UINT8_MAX; ++label) {
+    unsigned lane = lanes->lane[label];
+    if (!lane)
+      continue;
+    uint16_t *start = &initial[(lane - 1u) / 64u];
+    if (!*start || first->at[label] < *start)
+      *start = first->at[label];
+  }
+  unsigned wildcard =
+      lanes->any_key ? first->at[SHELL_FLOW_ANY_ATTEMPT_KEY] : 0u;
+  if (wildcard)
+    for (unsigned group = 0; group < (lanes->count + 63u) / 64u; ++group)
+      if (wildcard < initial[group])
+        initial[group] = wildcard;
 }
 
 static inline SHELL_NONNULL(1, 2, 6) uint16_t
@@ -4614,38 +4647,14 @@ static inline SHELL_NONNULL(1, 2, 3, 5) uint16_t flow_occurrences_ordered(
   flow_repeat_lanes_t lanes = {.any_key = any_key};
   unsigned threshold =
       flow_key_threshold(graph, labels, offsets, weights, limit, any_key);
-  uint16_t first[UINT8_MAX + 1u] = {0};
-  for (uint16_t j = 0; j < order->count; ++j) {
-    flow_observation_range_t span =
-        flow_observation_range(offsets, order->points[j]);
-    for (uint16_t i = span.first; i < span.end; ++i) {
-      uint8_t label = labels[i];
-      unsigned weight = weights ? weights[i] : 1u;
-      if (!label || !weight)
-        continue;
-      if (!first[label])
-        first[label] = j + 1u;
-      flow_repeat_register(&lanes, label, threshold, weight);
-    }
-  }
-  /* A key is registered on reaching its threshold, but its bank must
-   * begin at its earliest positive observation, in topological order.
-   * A wildcard can start every bank before any of its concrete labels. */
+  flow_observation_starts_t first = {0};
+  for (uint16_t j = 0; j < order->count; ++j)
+    flow_register_observations(&lanes, &first, labels, weights, offsets,
+                               order->points[j], threshold, j + 1u);
   uint16_t initial[4] = {0};
-  for (unsigned label = 1; label <= UINT8_MAX; ++label) {
-    unsigned lane = lanes.lane[label];
-    if (lane) {
-      uint16_t *start = &initial[(lane - 1u) / 64u];
-      if (!*start || first[label] < *start)
-        *start = first[label];
-    }
-  }
-  unsigned wildcard = any_key ? first[SHELL_FLOW_ANY_ATTEMPT_KEY] : 0u;
+  flow_attempt_bank_starts(&lanes, &first, initial);
   for (unsigned base = 1; base <= lanes.count; base += 64u) {
-    unsigned start = initial[(base - 1u) / 64u];
-    if (wildcard && wildcard < start)
-      start = wildcard;
-    --start;
+    unsigned start = initial[(base - 1u) / 64u] - 1u;
     if (order->count - start < graph->point_count / 2u) {
       /* Successors of retained points are later in this same order. No
        * prefix point has accumulated anything from this bank. */
@@ -4697,6 +4706,7 @@ static inline SHELL_NONNULL(1, 2, 3, 5) uint16_t
                                 const uint16_t *offsets, bool any_key,
                                 const shell_flow_edge_cuts_t *resets) {
   flow_repeat_lanes_t lanes = {.any_key = any_key};
+  flow_observation_starts_t first = {0};
   unsigned threshold =
       flow_key_threshold(graph, labels, offsets, weights, limit, any_key);
   for (uint16_t c = 0; c < index->count; ++c) {
@@ -4710,16 +4720,20 @@ static inline SHELL_NONNULL(1, 2, 3, 5) uint16_t
       }
     } else {
       uint16_t at = index->points[index->offsets[c]];
-      flow_register_observations(&lanes, labels, weights, offsets, at,
-                                 threshold);
+      flow_register_observations(&lanes, &first, labels, weights, offsets, at,
+                                 threshold, index->count - c);
     }
   }
 
   /* All remaining observations are in singleton, noncyclic components.
    * Any path entering a label-free component can reach each of its exits. */
+  uint16_t initial[4] = {0};
+  flow_attempt_bank_starts(&lanes, &first, initial);
   for (unsigned base = 1; base <= lanes.count; base += 64u) {
-    memset(histories, 0, (size_t)index->count * limit * sizeof(*histories));
-    for (uint16_t i = index->count; i; --i) {
+    uint16_t live = index->count + 1u - initial[(base - 1u) / 64u];
+    memset(histories, 0, (size_t)live * limit * sizeof(*histories));
+    for (uint16_t i = live; i; --i) {
+      ORIGIN_WORK(SHELLSPLIT_TEST_WORK_FLOW_ATTEMPT_COMPONENT_VISIT);
       uint16_t c = i - 1u, first_point = index->offsets[c];
       uint16_t end = index->offsets[i], point = index->points[first_point];
       uint64_t *history = histories + (size_t)c * limit;
