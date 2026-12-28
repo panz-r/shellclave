@@ -37375,11 +37375,24 @@ static void test_declared_background_completion_boundary(void) {
       "else cd ./right || exit 1; fi; "
       "if finish_file_fixture /project/a b; then read_fixture /project/a & fi",
       SG_EFFECT_NO_MATCH, 0, 0);
+  const char mixed_path[] =
+      "emit_fixture /project/left/a & if probe; then cd ./left || exit 1; "
+      "else cd ./right || exit 1; fi; "
+      "if finish_file_fixture a b; then read_fixture /project/left/a & fi";
+  check(gate, mixed_path, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        file_operand_cut.id);
+  sg_effect_rule_t file_grades[] = {file_operand_cut, file_operand_cut};
+  file_grades[0].background_conflict_proof_only = true;
+  file_grades[0].outcome = SG_VERDICT_DENY_ESCALATE;
+  file_grades[1].id++;
+  CHECK(sg_gate_set_effect_rules(gate, file_grades, 2) == SG_OK);
+  check(gate, mixed_path, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        file_grades[1].id);
   check(gate,
-        "emit_fixture /project/left/a & if probe; then cd ./left || exit 1; "
+        "emit_fixture /project/other/a & if probe; then cd ./left || exit 1; "
         "else cd ./right || exit 1; fi; "
-        "if finish_file_fixture a b; then read_fixture /project/left/a & fi",
-        SG_EFFECT_MATCH, SG_VERDICT_DENY, file_operand_cut.id);
+        "if finish_file_fixture a b; then read_fixture /project/other/a & fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY_ESCALATE, file_grades[0].id);
   sg_effect_operand_model_t second_finish_model = finish_model;
   second_finish_model.argument = 2;
   sg_effect_clause_t second_finish_operand = finish_operand;
@@ -37411,7 +37424,7 @@ static void test_declared_background_completion_boundary(void) {
   check(gate,
         "emit_fixture a/out & if probe; then cd ./a || exit 1; fi; "
         "if finish_file_fixture a b; then read_fixture /project/a/out & fi",
-        SG_EFFECT_MATCH, SG_VERDICT_DENY, bound_tree.id);
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, bound_tree.id);
   both[0] = bound_tree;
   both[0].outcome = SG_VERDICT_DENY_ESCALATE;
   both[1] = file_operand_cut;

@@ -26469,21 +26469,29 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) uint8_t
              : 0u;
 }
 
-/* A finite direct operand cover of nested lexical roots supports the
- * intersection. It still cannot certify anything for unknown roots. */
-static SHELL_NONNULL(1) uint8_t
-    background_bound_subtree_label(const route_keys_t *keys, uint16_t packed) {
+/* A finite operand cover retains possible keys separately. An exact
+ * file contract needs one identity; a subtree contract certifies the
+ * intersection only when one lexical root contains the other. */
+static SHELL_NONNULL(1) background_completion_cover_t
+    background_bound_path_cover(const route_keys_t *keys, uint16_t packed,
+                                bool subtree) {
   if (packed == UINT16_MAX)
-    return 0u;
-  if (packed <= SHELL_DEP_MAX_NODES)
-    return (uint8_t)packed;
+    return (background_completion_cover_t){0};
   uint8_t lo = (uint8_t)packed, hi = (uint8_t)(packed >> 8);
-  const route_key_slot_t *left = &keys->slots[keys->slot_by_label[lo - 1u]],
-                         *right = &keys->slots[keys->slot_by_label[hi - 1u]];
-  const char *a = keys->bytes + left->offset, *b = keys->bytes + right->offset;
-  return path_in_lexical_tree(a, left->length, b, right->length)   ? lo
-         : path_in_lexical_tree(b, right->length, a, left->length) ? hi
-                                                                   : 0u;
+  background_completion_cover_t cover = {.possible = {lo, hi}};
+  if (!hi)
+    cover.certain = lo;
+  else if (subtree) {
+    const route_key_slot_t *left = &keys->slots[keys->slot_by_label[lo - 1u]],
+                           *right = &keys->slots[keys->slot_by_label[hi - 1u]];
+    const char *a = keys->bytes + left->offset,
+               *b = keys->bytes + right->offset;
+    cover.certain = path_in_lexical_tree(a, left->length, b, right->length) ? lo
+                    : path_in_lexical_tree(b, right->length, a, left->length)
+                        ? hi
+                        : 0u;
+  }
+  return cover;
 }
 
 /* Collect only the positively admitted barrier phases already found by
@@ -26523,11 +26531,15 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
   background_completion_cover_t owners[SHELL_DEP_MAX_NODES];
   memset(owners, ROUTE_KEY_UNRESOLVED, sizeof owners);
   bool cwd_tree = parent->completion_tree_scope == BACKGROUND_TREE_CWD;
+  bool direct_path =
+      parent->completion_bound_file &&
+      parent->completion_selector->kind == SG_EFFECT_COMMAND_FILE_OPERAND;
+  bool finite_cover = cwd_tree || direct_path;
   for (uint16_t at = 0; at < count; ++at) {
     bool certain_phase =
         shell_flow_point_contains(&parent->completion_cuts.edge[0], at);
     if (!certain_phase &&
-        !(cwd_tree &&
+        !(finite_cover &&
           shell_flow_point_contains(&parent->completion_possible_only, at)))
       continue;
     uint8_t owner = parent->graph.points[at].owner;
@@ -26559,17 +26571,19 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
                                              subjects->document_keys, true);
       if (error != SG_OK)
         return error;
-      label = owners[owner].certain =
-          parent->completion_tree_scope == BACKGROUND_TREE_BOUND
-              ? background_bound_subtree_label(&paths->keys, packed)
-          : packed <= SHELL_DEP_MAX_NODES ? packed
-                                          : 0;
+      if (direct_path)
+        owners[owner] = background_bound_path_cover(
+            &paths->keys, packed,
+            parent->completion_tree_scope == BACKGROUND_TREE_BOUND);
+      else
+        owners[owner].certain = packed <= SHELL_DEP_MAX_NODES ? packed : 0;
+      label = owners[owner].certain;
     }
     if (label && certain_phase) {
       bound->next[at] = bound->head[label - 1u];
       bound->head[label - 1u] = at + 1u;
     }
-    if (cwd_tree)
+    if (finite_cover)
       for (unsigned k = 0; k < 2u; ++k) {
         uint8_t key = owners[owner].possible[k];
         if (!key || (certain_phase && key == label))
@@ -26600,10 +26614,13 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
   bool possible_fixed = parent && parent->has_possible_completion &&
                         !parent->completion_bound_file &&
                         !parent->completion_tree_scope;
-  bool possible_cwd = parent && parent->has_possible_completion &&
-                      parent->completion_tree_scope == BACKGROUND_TREE_CWD;
-  bool has_cut =
-      parent && (parent->has_completion_cuts || possible_fixed || possible_cwd);
+  bool possible_bound =
+      parent && parent->has_possible_completion &&
+      (parent->completion_tree_scope == BACKGROUND_TREE_CWD ||
+       (parent->completion_bound_file &&
+        parent->completion_selector->kind == SG_EFFECT_COMMAND_FILE_OPERAND));
+  bool has_cut = parent && (parent->has_completion_cuts || possible_fixed ||
+                            possible_bound);
   const st_policy_t *completion = has_cut ? parent->completion_policy : NULL;
   const sg_effect_clause_t *completion_selector =
       has_cut ? parent->completion_selector : NULL;
