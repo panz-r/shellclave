@@ -54887,6 +54887,27 @@ static void test_one_workspace_for_descriptors_and_declared_paths(void) {
   check_with_limits(
       gate, "exec 3>a/log && ROOTS=/project/a clean_paths -- a/out 2>&3",
       &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "cd staging && ROOTS=a:b clean_paths -- a/out 2>a/log",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd staging && ROOTS=a:b clean_paths -- a/out 2>b/log",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate, "exec 3>a/log && cd staging && ROOTS=a:b clean_paths -- a/out 2>&3",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  shell_dep_limits_t missing_census = limits;
+  missing_census.capture_output_opens = false;
+  const char missing_census_source[] =
+      "cd staging && ROOTS=a:b clean_paths -- a/out 2>a/log";
+  CHECK(shell_dep_graph_parse(missing_census_source,
+                              sizeof missing_census_source - 1u, "/project",
+                              &missing_census, &graph) == SHELL_DEP_OK);
+  sg_effect_result_t missing_census_result;
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK,
+                                 &missing_census_result) == SG_OK);
+  CHECK(missing_census_result.status == SG_EFFECT_UNKNOWN &&
+        missing_census_result.rule_id == rule.id);
   rule.first.path_tail_workspace_stdio = 0u;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   rule.first.path_tail_workspace_setup_modes = 0u;

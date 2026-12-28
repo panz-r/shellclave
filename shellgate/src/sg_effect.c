@@ -19559,10 +19559,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void intersect_workspace_tail_binding(
   }
 }
 
-/* Only the reached setup edge certifies that a captured original open
- * and these argv fields share the incoming directory. The same spelling
- * on a retained descriptor does not establish that fact. */
-static SHELL_NONNULL(1, 2, 3) bool symbolic_workspace_setup_open(
+/* A reached original-open edge certifies that these path bytes and argv
+ * share their incoming directory. A retained pathname cannot supply that
+ * basis unless its owner and local open origin are independently proved. */
+static SHELL_NONNULL(1, 2, 3) bool symbolic_workspace_owned_open(
     const shell_dep_graph_t *graph, const sg_effect_clause_t *clause,
     batch_workspace_root_t *declared, uint8_t count,
     workspace_tail_binding_t binding) {
@@ -19621,11 +19621,19 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void seed_workspace_tail_bindings(
     const shell_dep_graph_t *graph, const shell_dep_cmd_t *cmd,
     const sg_effect_clause_t *clause, const workspace_tail_bindings_t *bindings,
     batch_workspace_root_t *declared, uint8_t count, uint32_t offset,
-    bool symbolic_setup) {
-  for (unsigned k = 0; k < bindings->count; ++k)
+    bool symbolic_setup, bool symbolic_live) {
+  for (unsigned k = 0; k < bindings->count; ++k) {
+    workspace_tail_binding_t binding = bindings->binding[k];
+    if (symbolic_live && binding.selected == FACT_YES && binding.documents &&
+        binding.documents <= SHELL_DEP_MAX_NODES &&
+        bindings->keys->original_owner[binding.documents - 1u] ==
+            bindings->owner + 1u &&
+        symbolic_workspace_owned_open(graph, clause, declared, count, binding))
+      continue;
     intersect_workspace_tail_binding(graph, cmd, clause, bindings->keys,
                                      declared, count, offset, bindings->owner,
-                                     bindings->binding[k]);
+                                     binding);
+  }
   if (bindings->missing_setup)
     intersect_workspace_tail_binding(
         graph, cmd, clause, bindings->keys, declared, count, offset,
@@ -19637,7 +19645,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void seed_workspace_tail_bindings(
     workspace_tail_binding_t binding =
         select_workspace_setup_binding(graph, bindings->setup, bindings, slot);
     if (binding.selected != FACT_NO &&
-        (!symbolic_setup || !symbolic_workspace_setup_open(
+        (!symbolic_setup || !symbolic_workspace_owned_open(
                                 graph, clause, declared, count, binding)))
       intersect_workspace_tail_binding(graph, cmd, clause, bindings->keys,
                                        declared, count, offset, bindings->owner,
@@ -19817,7 +19825,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 8, 9) fact_truth_t workspace_tail_values(
              : clause->operand_model->helper_file_relative_to_invocation);
     bool setup_only = aux && aux->setup && !aux->count && !aux->missing_setup &&
                       !clause->helper_environment_root_at_declared_directory;
-    bool symbolic_basis = (!aux || setup_only) && !cwd.data &&
+    bool live_owned = aux && aux->count && aux->binding_origin == FACT_YES &&
+                      clause->path_tail_workspace_binding_origin ==
+                          SG_EFFECT_AUX_OPEN_AT_COMMAND &&
+                      !clause->helper_environment_root_at_declared_directory;
+    bool symbolic_basis = (!aux || setup_only || live_owned) && !cwd.data &&
                           !cmd->cwd_alternate &&
                           clause->relative_environment_root &&
                           (direct_symbolic || helper_symbolic);
@@ -19877,7 +19889,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 8, 9) fact_truth_t workspace_tail_values(
         binding_clause.maximum_path_tail_depth = 0u;
       }
       seed_workspace_tail_bindings(graph, cmd, &binding_clause, aux, declared,
-                                   count, offset, symbolic_basis && setup_only);
+                                   count, offset, symbolic_basis && setup_only,
+                                   symbolic_basis && live_owned);
     }
     path_tail_t cursor = *tail;
     fact_truth_t proof = scan_workspace_tail(
@@ -20039,7 +20052,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 7) fact_truth_t
                 clause->path_tail_workspace_stdio || modes)) {
     live = collect_workspace_tail_bindings(ctx->graph, &node->cmd, clause,
                                            subjects->document_keys, owner);
-    if ((modes || (live.count && node->cmd.cwd_alternate)) &&
+    bool symbolic_live = live.count && clause->relative_environment_root &&
+                         clause->path_tail_workspace_binding_origin ==
+                             SG_EFFECT_AUX_OPEN_AT_COMMAND &&
+                         (!node->cmd.cwd_known || !node->cmd.cwd_absolute) &&
+                         !clause->helper_environment_root_at_declared_directory;
+    if ((modes || (live.count && node->cmd.cwd_alternate) || symbolic_live) &&
         !prepare_workspace_phase_owners(ctx, opens, true, true, visits)) {
       *error = SG_ERR_TRUNC;
       return FACT_UNKNOWN;
