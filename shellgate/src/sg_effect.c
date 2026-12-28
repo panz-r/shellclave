@@ -24775,6 +24775,12 @@ typedef struct {
 
 enum { BACKGROUND_SMALL_COMPLETION_ROOTS = 4 };
 
+typedef struct {
+  shell_flow_edge_cuts_t cuts, optimistic;
+  uint8_t label;
+  bool any_cut, possible;
+} background_cut_cell_t;
+
 /* Sparse key-to-return incidences for the two cut grades. A raw point
  * has one certain key and up to two extra possible keys. Both masks
  * borrow the original parent CFG and are materialized only for a query. */
@@ -24785,9 +24791,10 @@ typedef struct {
   uint16_t possible_next[2u * SHELL_FLOW_MAX_POINTS];
   uint16_t slot_by_label[SHELL_DEP_MAX_NODES];
   uint8_t small_roots[BACKGROUND_SMALL_COMPLETION_ROOTS], root_count;
-  shell_flow_edge_cuts_t cuts, optimistic;
-  uint8_t loaded_key;
-  bool loaded_any_cut, loaded_possible;
+  /* Two slots preserve opposite sides of an interleaved access pair.
+   * Keep the certain and optimistic masks together; no per-path matrix. */
+  background_cut_cell_t loaded[2];
+  uint8_t replace;
 } background_bound_completion_t;
 _Static_assert(2u * SHELL_FLOW_MAX_POINTS < UINT16_MAX,
                "two possible key incidences per point fit one-based links");
@@ -25070,23 +25077,23 @@ static SHELL_NONNULL(1) void background_hot_insert(background_hot_key_t *hot,
   }
 }
 
-static SHELL_NONNULL(1, 2) void background_collect_completion_cuts(
+static SHELL_NONNULL(1, 2, 4) void background_collect_completion_cuts(
     background_bound_completion_t *bound, const shell_flow_graph_t *flow,
-    uint8_t label) {
+    uint8_t label, background_cut_cell_t *cell) {
   if (!label)
     return;
   for (uint16_t link = bound->head[label - 1u]; link;) {
     uint16_t at = link - 1u;
     for (unsigned j = 0; j < flow->points[at].successor_count; ++j)
-      shell_flow_point_insert(&bound->cuts.edge[j], at);
-    bound->loaded_any_cut = true;
+      shell_flow_point_insert(&cell->cuts.edge[j], at);
+    cell->any_cut = true;
     link = bound->next[at];
   }
   for (uint16_t link = bound->possible_head[label - 1u]; link;) {
     uint16_t incidence = link - 1u, at = incidence / 2u;
     for (unsigned j = 0; j < flow->points[at].successor_count; ++j)
-      shell_flow_point_insert(&bound->optimistic.edge[j], at);
-    bound->loaded_possible = true;
+      shell_flow_point_insert(&cell->optimistic.edge[j], at);
+    cell->possible = true;
     link = bound->possible_next[incidence];
   }
 }
@@ -25108,9 +25115,9 @@ static SHELL_NONNULL(1) bool background_fixed_completion_covers(
 
 /* A few authored roots need no hash work at all, even for a deep key.
  * Above that bound, reuse the interner for exact lexical ancestors. */
-static SHELL_NONNULL(1, 2) void background_collect_tree_completion_cuts(
+static SHELL_NONNULL(1, 2, 4) void background_collect_tree_completion_cuts(
     const background_paths_t *paths, background_bound_completion_t *bound,
-    uint8_t label) {
+    uint8_t label, background_cut_cell_t *cell) {
   const route_key_slot_t *slot =
       &paths->keys.slots[bound->slot_by_label[label - 1u]];
   const char *path = paths->keys.bytes + slot->offset;
@@ -25126,7 +25133,7 @@ static SHELL_NONNULL(1, 2) void background_collect_tree_completion_cuts(
           path_in_lexical_tree(path, slot->length,
                                paths->keys.bytes + root->offset, root->length))
         background_collect_completion_cuts(bound, &paths->parent->graph,
-                                           root_label);
+                                           root_label, cell);
     }
     return;
   }
@@ -25137,9 +25144,16 @@ static SHELL_NONNULL(1, 2) void background_collect_tree_completion_cuts(
 #endif
       background_collect_completion_cuts(
           bound, &paths->parent->graph,
-          route_key_lookup(&paths->keys, path, width));
+          route_key_lookup(&paths->keys, path, width), cell);
     }
 }
+
+#ifdef SHELLGATE_TEST_ALLOCATOR
+static _Thread_local size_t test_background_completion_materializations;
+size_t sg_test_background_completion_materializations(void) {
+  return test_background_completion_materializations;
+}
+#endif
 
 /* A fixed lexical completion contract uses the same labels as the
  * access comparison. Label zero is deliberately unkeyed. */
@@ -25152,28 +25166,33 @@ static SHELL_NONNULL(1) const shell_flow_edge_cuts_t *background_cuts_for(
   if (bound) {
     if (!label)
       return NULL;
-    if (bound->loaded_key != label) {
-      bound->cuts = (shell_flow_edge_cuts_t){0};
-      bound->optimistic = (shell_flow_edge_cuts_t){0};
-      bound->loaded_any_cut = bound->loaded_possible = false;
+    unsigned slot = bound->loaded[0].label == label   ? 0u
+                    : bound->loaded[1].label == label ? 1u
+                                                      : bound->replace;
+    background_cut_cell_t *cell = &bound->loaded[slot];
+    bound->replace = (uint8_t)(slot ^ 1u);
+    if (cell->label != label) {
+#ifdef SHELLGATE_TEST_ALLOCATOR
+      ++test_background_completion_materializations;
+#endif
+      *cell = (background_cut_cell_t){.label = label};
       if (parent->completion_tree_scope)
-        background_collect_tree_completion_cuts(paths, bound, label);
+        background_collect_tree_completion_cuts(paths, bound, label, cell);
       else
-        background_collect_completion_cuts(bound, &parent->graph, label);
-      if (bound->loaded_possible)
+        background_collect_completion_cuts(bound, &parent->graph, label, cell);
+      if (cell->possible)
         for (unsigned j = 0; j < 2; ++j)
-          shell_flow_point_union(&parent->graph, &bound->optimistic.edge[j],
-                                 &bound->cuts.edge[j]);
-      bound->loaded_key = label;
+          shell_flow_point_union(&parent->graph, &cell->optimistic.edge[j],
+                                 &cell->cuts.edge[j]);
     }
-    if (optimistic && bound->loaded_possible) {
+    if (optimistic && cell->possible) {
       *cut_key = label;
-      return &bound->optimistic;
+      return &cell->optimistic;
     }
-    if (!bound->loaded_any_cut)
+    if (!cell->any_cut)
       return NULL;
     *cut_key = label;
-    return &bound->cuts;
+    return &cell->cuts;
   }
   if (!background_fixed_completion_covers(paths, label))
     return NULL;
@@ -28596,7 +28615,8 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
   unsigned count = parent->graph.point_count;
   memset(bound->head, 0, sizeof bound->head);
   memset(bound->possible_head, 0, sizeof bound->possible_head);
-  bound->loaded_key = bound->root_count = 0;
+  bound->loaded[0].label = bound->loaded[1].label = 0;
+  bound->replace = bound->root_count = 0;
   if (parent->completion_tree_scope)
     paths->keys.slot_by_label = bound->slot_by_label;
   paths->bound_completion = bound;

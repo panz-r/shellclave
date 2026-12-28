@@ -38985,6 +38985,16 @@ static void test_declared_background_completion_boundary(void) {
                     "if relay_fixture -- join_fixture /project/b 2>>b; then "
                     "read_fixture a & read_fixture b & fi; fi",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  size_t masks = sg_test_background_completion_materializations();
+  check_with_limits(gate,
+                    "emit_fixture a & emit_fixture b & "
+                    "if relay_fixture -- join_fixture /project/a 2>>a; then "
+                    "if relay_fixture -- join_fixture /project/b 2>>b; then "
+                    "read_fixture a & read_fixture b & "
+                    "read_fixture a & read_fixture b & fi; fi",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  /* Each of the two analyses builds each mask just once despite a/b/a/b. */
+  CHECK(sg_test_background_completion_materializations() - masks == 4u);
   both[0] = both[1] = dynamic_cut;
   both[0].outcome = SG_VERDICT_DENY_ESCALATE;
   both[0].background_completion_bound_file = false;
