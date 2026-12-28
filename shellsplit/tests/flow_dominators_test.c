@@ -16664,7 +16664,39 @@ static void sparse_prior_oracle(void) {
   CHECK(dag >= 1500 && cyclic >= 100);
 }
 
+static void metered_certified_argv_seek_resumes_without_recount(void) {
+  const char source[] = "collect_fixture alpha beta gamma";
+  static shell_dep_graph_t dep;
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        NULL, &dep) == SHELL_DEP_OK);
+  const shell_dep_node_t *command = NULL;
+  for (uint32_t j = 0; j < dep.node_count; ++j)
+    if (dep.nodes[j].type == SHELL_NODE_CMD)
+      command = &dep.nodes[j];
+  CHECK(command && command->cmd.token_count == 4u);
+  shell_command_field_cursor_t cursor = shell_command_field_cursor();
+  uint32_t remaining = 1u;
+  CHECK(shell_command_seek_certified_field_metered(
+            command, NULL, 1u, &cursor, &remaining) == SHELL_FIELD_FOUND);
+  CHECK(!remaining && cursor.token == 1u && cursor.first == 1u &&
+        cursor.end == 2u);
+  CHECK(shell_command_seek_certified_field_metered(
+            command, NULL, 1u, &cursor, &remaining) == SHELL_FIELD_FOUND);
+  CHECK(shell_command_seek_certified_field_metered(
+            command, NULL, 3u, &cursor, &remaining) == SHELL_FIELD_BUDGET);
+  CHECK(cursor.token == 1u);
+  remaining = 2u;
+  CHECK(shell_command_seek_certified_field_metered(
+            command, NULL, 3u, &cursor, &remaining) == SHELL_FIELD_FOUND);
+  CHECK(!remaining && cursor.token == 3u && cursor.first == 3u &&
+        cursor.end == 4u);
+  CHECK(shell_command_seek_certified_field_metered(
+            command, NULL, 4u, &cursor, &remaining) == SHELL_FIELD_EXHAUSTED);
+  CHECK(cursor.token == 3u);
+}
+
 int main(void) {
+  metered_certified_argv_seek_resumes_without_recount();
   selective_family_batches_share_only_topology();
   metered_interval_preserves_largest_observation_index();
   single_family_owner_uses_cut_revisit_or_local_rank();

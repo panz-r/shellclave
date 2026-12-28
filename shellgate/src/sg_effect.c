@@ -29776,43 +29776,40 @@ static SHELL_NONNULL(1) bool distinct_invocation_key(route_keys_t *keys,
   return key ? key > before : !proof_only;
 }
 
-/* Borrow the same certified argument journal as argv selection. Rewind
- * with the path tail for each CWD/root world, without a new table. */
+/* Rewind the same certified field cursor for each CWD/root world, without
+ * another argument table or another origin lookup for each emitted field. */
 typedef struct {
   const shell_dep_node_t *node;
   const shell_command_arguments_t *arguments;
-  size_t base, position;
-  uint32_t token;
+  shell_command_field_cursor_t source;
+  size_t position;
   bool fallbacks_only, literals_only, count_once;
-  const shell_dep_word_value_t *field_word;
 } pathname_count_cursor_t;
 
 static SHELL_NONNULL(1, 2) fact_truth_t
     next_counted_pathname_field(pathname_count_cursor_t *cursor,
                                 uint32_t *visits) {
   size_t position = cursor->position++;
-  cursor->field_word = NULL;
-  while (cursor->token < cursor->node->cmd.token_count) {
-    const shell_dep_word_value_t *value = shell_command_argument_value(
-        cursor->node, cursor->arguments, cursor->token);
-    size_t width = shell_command_certified_field_count(value);
-    if (position >= cursor->base + width) {
-      if (++*visits > SG_EFFECT_MAX_VISITS)
-        return FACT_UNKNOWN;
-      cursor->base += width;
-      ++cursor->token;
-      continue;
-    }
-    cursor->field_word = value;
-    size_t field = position - cursor->base;
-    source_field_count_t range =
-        cursor->literals_only
-            ? source_window_literal_count(value, field, width, 1u)
-            : source_window_pathname_count(value, field, 1u,
-                                           cursor->fallbacks_only);
-    return range.lower ? FACT_YES : range.upper ? FACT_UNKNOWN : FACT_NO;
+  uint32_t remaining = SG_EFFECT_MAX_VISITS - *visits;
+  shell_command_field_seek_t result =
+      shell_command_seek_certified_field_metered(cursor->node,
+                                                 cursor->arguments, position,
+                                                 &cursor->source, &remaining);
+  *visits = SG_EFFECT_MAX_VISITS - remaining;
+  if (result != SHELL_FIELD_FOUND) {
+    if (result == SHELL_FIELD_BUDGET)
+      ++*visits; /* Publish truncation to the enclosing budget walk. */
+    return FACT_UNKNOWN;
   }
-  return FACT_UNKNOWN;
+  const shell_dep_word_value_t *value = cursor->source.value;
+  size_t field = position - cursor->source.first;
+  size_t width = cursor->source.end - cursor->source.first;
+  source_field_count_t range =
+      cursor->literals_only
+          ? source_window_literal_count(value, field, width, 1u)
+          : source_window_pathname_count(value, field, 1u,
+                                         cursor->fallbacks_only);
+  return range.lower ? FACT_YES : range.upper ? FACT_UNKNOWN : FACT_NO;
 }
 
 typedef struct {
@@ -29880,10 +29877,10 @@ static SHELL_NONNULL(1) size_t
 static SHELL_NONNULL(1, 2, 3) bool grow_pathname_word_quota(
     pathname_word_quota_t *quota, const pathname_count_cursor_t *cursor,
     distinct_lane_tally_t *tally, bool proof_only) {
-  const shell_dep_word_value_t *word = cursor->field_word;
-  if (quota->token != cursor->token) {
+  const shell_dep_word_value_t *word = cursor->source.value;
+  if (quota->token != cursor->source.token) {
     tally->count += pathname_word_quota_count(quota, proof_only);
-    *quota = (pathname_word_quota_t){.token = cursor->token,
+    *quota = (pathname_word_quota_t){.token = cursor->source.token,
                                      .count_once = cursor->count_once};
     if (word && !word->pathname_positions_known &&
         (word->pathname_evidence == SHELL_WORD_PATHNAME_MIXED ||
@@ -30571,9 +30568,8 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
         pathname_count_cursor_t matches = {
             .node = node,
             .arguments = subjects->arguments,
-            .base = 1u,
+            .source = shell_command_field_cursor(),
             .position = field_start,
-            .token = 1u,
             .fallbacks_only = operand->count_only_pathname_fallbacks,
             .literals_only = operand->count_only_literal_fields,
             .count_once = operand->count_pathname_contributing_words};

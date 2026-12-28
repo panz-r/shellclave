@@ -146,24 +146,46 @@ static inline shell_command_field_cursor_t shell_command_field_cursor(void) {
   return cursor;
 }
 
+typedef enum {
+  SHELL_FIELD_EXHAUSTED = 0,
+  SHELL_FIELD_FOUND,
+  SHELL_FIELD_BUDGET,
+} shell_command_field_seek_t;
+
 /* The caller supplies an exact command frame with one direct head field.
  * Query nonzero field positions in nondecreasing order on the same node
  * and argument view. The optional argument view follows the same contract
- * as shell_command_argument_value. False means exhausted, not a proved
- * empty or literal field. On success [first,end) belongs to token. */
-static inline SHELL_NONNULL(1, 4) bool shell_command_seek_certified_field(
-    const shell_dep_node_t *node, const shell_command_arguments_t *arguments,
-    size_t position, shell_command_field_cursor_t *cursor) {
+ * as shell_command_argument_value. A non-NULL meter spends one unit per
+ * advanced source token, not per logical field. On budget exhaustion the
+ * cursor can resume at the same requested position. On success
+ * [first,end) belongs to token. */
+static inline SHELL_NONNULL(1, 4) shell_command_field_seek_t
+    shell_command_seek_certified_field_metered(
+        const shell_dep_node_t *node,
+        const shell_command_arguments_t *arguments, size_t position,
+        shell_command_field_cursor_t *cursor, uint32_t *remaining) {
   while (position >= cursor->end) {
     if (cursor->token + 1u >= node->cmd.token_count)
-      return false;
+      return SHELL_FIELD_EXHAUSTED;
+    if (remaining) {
+      if (!*remaining)
+        return SHELL_FIELD_BUDGET;
+      --*remaining;
+    }
     ++cursor->token;
     cursor->value =
         shell_command_argument_value(node, arguments, cursor->token);
     cursor->first = cursor->end;
     cursor->end += shell_command_certified_field_count(cursor->value);
   }
-  return true;
+  return SHELL_FIELD_FOUND;
+}
+
+static inline SHELL_NONNULL(1, 4) bool shell_command_seek_certified_field(
+    const shell_dep_node_t *node, const shell_command_arguments_t *arguments,
+    size_t position, shell_command_field_cursor_t *cursor) {
+  return shell_command_seek_certified_field_metered(
+             node, arguments, position, cursor, NULL) == SHELL_FIELD_FOUND;
 }
 
 /* Return the first command offset for a candidate loop script, length for other
