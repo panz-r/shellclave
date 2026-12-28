@@ -315,8 +315,9 @@ bool shell_flow_cut_root_witness(const shell_flow_graph_t *graph,
   unsigned complete = graph->point_count / 8u, byte = 0u;
   uint16_t candidate = SHELL_FLOW_NO_POINT;
   for (; byte + sizeof(uint64_t) <= complete; byte += sizeof(uint64_t)) {
-    uint64_t word =
-        flow_bitmap_word(targets, byte) & ~flow_bitmap_word(cuts, byte);
+    uint64_t word = flow_bitmap_word(targets, byte);
+    if (cuts)
+      word &= ~flow_bitmap_word(cuts, byte);
     if (word) {
       candidate = flow_first_word_point(word, byte);
       break;
@@ -325,8 +326,9 @@ bool shell_flow_cut_root_witness(const shell_flow_graph_t *graph,
   if (candidate == SHELL_FLOW_NO_POINT)
     for (; byte < bytes; ++byte) {
       unsigned bits =
-          flow_live_bits(targets, byte, bytes, graph->point_count % 8u) &
-          (unsigned)~cuts->bits[byte];
+          flow_live_bits(targets, byte, bytes, graph->point_count % 8u);
+      if (cuts)
+        bits &= (unsigned)~cuts->bits[byte];
       if (bits) {
         candidate = (uint16_t)(byte * 8u + shell_ctz32(bits));
         break;
@@ -1579,19 +1581,23 @@ static SHELL_NONNULL(1, 2, 4) bool flow_parent_pair_witness(
   shell_flow_point_set_t can_reach;
   shell_flow_reverse_build(graph, &reverse);
   shell_flow_reverse_index(graph, &reverse, &target, 1, &can_reach);
-  for (uint16_t i = 0; i < graph->point_count; ++i) {
-    if (!shell_flow_point_contains(starts, i))
-      continue;
-    const shell_flow_point_t *point = &graph->points[i];
-    for (uint8_t edge = 0; edge < point->successor_count; ++edge) {
-      if (!shell_flow_point_contains(&can_reach, point->successor[edge]))
-        continue;
-      witness[0] = point->owner;
-      witness[1] = graph->points[target].owner;
-      return true;
-    }
+  /* Reverse closure includes the arrival itself. Retain that point as a
+   * source only if a real outgoing edge returns to it. Every other point
+   * in the intersection has a positive-length path by construction. */
+  if (shell_flow_point_contains(starts, target)) {
+    const shell_flow_point_t *point = &graph->points[target];
+    bool cycle = false;
+    for (uint8_t edge = 0; edge < point->successor_count; ++edge)
+      cycle |= shell_flow_point_contains(&can_reach, point->successor[edge]);
+    if (!cycle)
+      can_reach.bits[target / 8u] &= (uint8_t)~(1u << (target % 8u));
   }
-  return false;
+  uint16_t source = shell_flow_first_intersection(graph, starts, &can_reach);
+  if (source == SHELL_FLOW_NO_POINT)
+    return false;
+  witness[0] = graph->points[source].owner;
+  witness[1] = graph->points[target].owner;
+  return true;
 }
 
 /* Keep the stable lowest target for materialized witnesses. Boolean
@@ -1606,6 +1612,9 @@ static SHELL_NONNULL(1, 2, 3) uint16_t
   if (!collect_witness)
     return flow_forward_filtered_search(graph, roots, NULL, NULL, &reached,
                                         targets, remaining);
+  uint16_t immediate;
+  if (shell_flow_cut_root_witness(graph, roots, NULL, targets, &immediate))
+    return immediate;
   (void)flow_forward_filtered_search(graph, roots, NULL, NULL, &reached, NULL,
                                      NULL);
   return shell_flow_first_intersection(graph, targets, &reached);

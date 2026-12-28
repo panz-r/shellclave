@@ -8161,9 +8161,13 @@ static void parent_overlap_stops_before_unrelated_tail(void) {
             SHELLSPLIT_TEST_WORK_FLOW_FORWARD_VISIT) == 0);
 #endif
   uint8_t witness[2] = {0};
-  CHECK(shell_flow_parent_access_witness(&graph, &reached, &writers, &readers,
-                                         witness));
+  CHECK(shell_flow_parent_cross_role_witness(&graph, &reached, &writers,
+                                             &readers, witness));
   CHECK(witness[0] == 4 && witness[1] == 5);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  CHECK(shellsplit_test_metadata_work(
+            SHELLSPLIT_TEST_WORK_FLOW_FORWARD_VISIT) == 0);
+#endif
 
   /* Only the reader-to-writer direction of the query can witness this pair. */
   shell_flow_owner_set_t other = writers;
@@ -8193,6 +8197,34 @@ static void parent_overlap_stops_before_unrelated_tail(void) {
   CHECK(shellsplit_test_metadata_work(
             SHELLSPLIT_TEST_WORK_FLOW_INTERSECTION_WORD) == 0);
 #endif
+}
+
+static void parent_access_witness_excludes_zero_edge_sources(void) {
+  shell_flow_graph_t graph = {
+      .point_count = 132,
+      .points = {{.successor = {129}, .successor_count = 1u},
+                 {.kind = SHELL_FLOW_ASYNC_LAUNCH, .owner = 4}}};
+  graph.points[129] = (shell_flow_point_t){.kind = SHELL_FLOW_ASYNC_LAUNCH,
+                                           .owner = 7,
+                                           .successor = {1},
+                                           .successor_count = 1u};
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(&graph, 0, &reached);
+  shell_flow_owner_set_t writers = {0}, readers = {0};
+  shell_flow_owner_insert(&writers, 4);
+  shell_flow_owner_insert(&writers, 7);
+  uint8_t witness[2] = {0};
+  CHECK(shell_flow_parent_access_witness(&graph, &reached, &writers, &readers,
+                                         witness));
+  CHECK(witness[0] == 7 && witness[1] == 4);
+  graph.points[1].successor_count = 1u;
+  graph.points[1].successor[0] = 128u;
+  graph.points[128] =
+      (shell_flow_point_t){.successor = {1}, .successor_count = 1u};
+  shell_flow_forward_index(&graph, 0, &reached);
+  CHECK(shell_flow_parent_access_witness(&graph, &reached, &writers, &readers,
+                                         witness));
+  CHECK(witness[0] == 4 && witness[1] == 4);
 }
 
 static void parent_indexed_access_accepts_only_reached_pairs(void) {
@@ -17110,6 +17142,7 @@ int main(void) {
   parent_queued_origins_share_successor_scan();
   parent_overlap_stops_before_unrelated_tail();
   parent_indexed_access_accepts_only_reached_pairs();
+  parent_access_witness_excludes_zero_edge_sources();
   parent_async_launch_inherits_export_snapshot();
   parent_async_launch_continuation();
   parent_distinct_owner_routes();
