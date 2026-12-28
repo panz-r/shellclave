@@ -26518,8 +26518,11 @@ static SHELL_NONNULL(1, 3) background_completion_cover_t
 
 typedef struct {
   workspace_winner_t cwd;
+  route_keys_t *keys;
   char root[SG_EFFECT_MAX_PATH + 1u];
   size_t length;
+  uint8_t possible[2];
+  bool empty_intersection, wide;
 } background_workspace_tree_t;
 
 static SHELL_NONNULL(2) fact_truth_t
@@ -26528,40 +26531,76 @@ static SHELL_NONNULL(2) fact_truth_t
   background_workspace_tree_t *const *tree_slot = context;
   background_workspace_tree_t *tree = *tree_slot;
   fact_truth_t proof = test_workspace_winner(bytes, &tree->cwd);
-  if (proof != FACT_YES)
+  if (proof != FACT_YES && !(proof == FACT_UNKNOWN && tree->cwd.other))
     return proof;
+  if (proof != FACT_YES) {
+    workspace_winner_t lane = tree->cwd;
+    lane.other = NULL;
+    if (test_workspace_winner(bytes, &lane) != FACT_YES) {
+      lane.path = *tree->cwd.other;
+      if (test_workspace_winner(bytes, &lane) != FACT_YES)
+        return proof;
+    }
+    /* A root containing only one represented directory can explain a
+     * completion on that lane, but none of its subtree is a proved cut. */
+    tree->empty_intersection = true;
+  }
+  if (!tree->wide) {
+    uint8_t label =
+        route_key_label(tree->keys, bytes.data, (uint16_t)bytes.length);
+    if (!label)
+      tree->wide = true;
+    else if (!tree->possible[0])
+      tree->possible[0] = label;
+    else if (tree->possible[0] != label && tree->possible[1] != label) {
+      if (tree->possible[1])
+        tree->wide = true;
+      else
+        tree->possible[1] = label;
+    }
+  }
+  if (tree->empty_intersection)
+    return FACT_YES;
   if (tree->length) {
     if (path_in_lexical_tree(tree->root, tree->length, bytes.data,
                              bytes.length))
       return FACT_YES;
     if (!path_in_lexical_tree(bytes.data, bytes.length, tree->root,
-                              tree->length))
-      return FACT_NO;
+                              tree->length)) {
+      tree->empty_intersection = true;
+      return FACT_YES; /* Other rows can still supply an exact may-cut key. */
+    }
   }
   memcpy(tree->root, bytes.data, bytes.length);
   tree->length = bytes.length;
   return FACT_YES;
 }
 
-static SHELL_NONNULL(1, 2, 3, 5, 6, 7) uint8_t
-    background_completion_workspace_label(const env_flow_context_t *ctx,
+static SHELL_NONNULL(1, 2, 3, 5, 6, 7) background_completion_cover_t
+    background_completion_workspace_cover(const env_flow_context_t *ctx,
                                           env_prefix_index_t *environment,
                                           const sg_effect_clause_t *clause,
                                           uint8_t owner, route_keys_t *keys,
                                           uint32_t *visits, sg_error_t *error) {
   const shell_dep_cmd_t *cmd = &ctx->graph->nodes[owner].cmd;
   document_key_view_t cwd, alternate;
+  background_completion_cover_t cover = {0};
   if (!command_workspace_cwd_paths(ctx->graph, cmd, &cwd, &alternate))
-    return 0;
+    return cover;
   background_workspace_tree_t tree = {
-      .cwd = {clause, cwd, cmd->cwd_alternate ? &alternate : NULL, {0}}};
+      .cwd = {clause, cwd, cmd->cwd_alternate ? &alternate : NULL, {0}},
+      .keys = keys};
   background_workspace_tree_t *tree_slot = &tree;
   fact_truth_t proof =
       workspace_values_test(ctx, environment, clause, owner, visits, error,
                             collect_background_workspace_tree, &tree_slot);
-  return proof == FACT_YES
-             ? route_key_label(keys, tree.root, (uint16_t)tree.length)
-             : 0u;
+  if (proof == FACT_YES && !tree.empty_intersection && tree.length)
+    cover.certain = route_key_label(keys, tree.root, (uint16_t)tree.length);
+  if (!tree.wide && proof != FACT_NO) {
+    cover.possible[0] = tree.possible[0];
+    cover.possible[1] = tree.possible[1];
+  }
+  return cover;
 }
 
 /* A finite operand cover retains possible keys separately. An exact
@@ -26629,7 +26668,9 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
   bool direct_path =
       parent->completion_bound_file &&
       parent->completion_selector->kind == SG_EFFECT_COMMAND_FILE_OPERAND;
-  bool finite_cover = cwd_tree || parent->completion_bound_file;
+  bool finite_cover =
+      cwd_tree || parent->completion_bound_file ||
+      parent->completion_tree_scope == BACKGROUND_TREE_WORKSPACE;
   for (uint16_t at = 0; at < count; ++at) {
     bool certain_phase =
         shell_flow_point_contains(&parent->completion_cuts.edge[0], at);
@@ -26642,9 +26683,10 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
     if (label == ROUTE_KEY_UNRESOLVED &&
         parent->completion_tree_scope == BACKGROUND_TREE_WORKSPACE) {
       sg_error_t error = SG_OK;
-      label = owners[owner].certain = background_completion_workspace_label(
+      owners[owner] = background_completion_workspace_cover(
           &env_context, paths->environment, &workspace_scope, owner,
           &paths->keys, paths->visits, &error);
+      label = owners[owner].certain;
       if (error != SG_OK)
         return error;
     } else if (label == ROUTE_KEY_UNRESOLVED && cwd_tree) {
@@ -26708,9 +26750,10 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
   bool possible_fixed = parent && parent->has_possible_completion &&
                         !parent->completion_bound_file &&
                         !parent->completion_tree_scope;
-  bool possible_bound = parent && parent->has_possible_completion &&
-                        (parent->completion_tree_scope == BACKGROUND_TREE_CWD ||
-                         parent->completion_bound_file);
+  bool possible_bound =
+      parent && parent->has_possible_completion &&
+      (parent->completion_tree_scope != BACKGROUND_TREE_NONE ||
+       parent->completion_bound_file);
   bool has_cut = parent && (parent->has_completion_cuts || possible_fixed ||
                             possible_bound);
   const st_policy_t *completion = has_cut ? parent->completion_policy : NULL;

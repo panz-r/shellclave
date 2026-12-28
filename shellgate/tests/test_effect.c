@@ -37217,13 +37217,65 @@ static void test_declared_background_completion_boundary(void) {
       "emit_fixture inside/a & if cd ./inside && finish_jobs_fixture; "
       "then read_fixture /project/inside/a & fi",
       &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  const char mixed_workspace_join[] =
+      "export JOIN_ROOT=/project || exit 1; if probe; then export "
+      "JOIN_ROOT=/project/inside || exit 1; fi; "
+      "emit_fixture other/a & if cd ./inside && finish_jobs_fixture; "
+      "then read_fixture /project/other/a & fi";
+  check_with_limits(gate, mixed_workspace_join, &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, workspace_cut.id);
+  sg_effect_rule_t workspace_grades[] = {workspace_cut, workspace_cut};
+  workspace_grades[0].background_conflict_proof_only = true;
+  workspace_grades[0].outcome = SG_VERDICT_DENY_ESCALATE;
+  workspace_grades[1].id++;
+  CHECK(sg_gate_set_effect_rules(gate, workspace_grades, 2) == SG_OK);
+  check_with_limits(gate, mixed_workspace_join, &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, workspace_grades[1].id);
   check_with_limits(
       gate,
       "export JOIN_ROOT=/project || exit 1; if probe; then export "
       "JOIN_ROOT=/project/inside || exit 1; fi; "
-      "emit_fixture other/a & if cd ./inside && finish_jobs_fixture; "
-      "then read_fixture /project/other/a & fi",
-      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, workspace_cut.id);
+      "emit_fixture /outside/a & if cd ./inside && finish_jobs_fixture; "
+      "then read_fixture /outside/a & fi",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY_ESCALATE,
+      workspace_grades[0].id);
+  const char split_workspace_join[] =
+      "emit_fixture /project/left/a & if probe; then cd ./left || exit 1; "
+      "export JOIN_ROOT=/project/left || exit 1; else cd ./right || exit 1; "
+      "export JOIN_ROOT=/project/right || exit 1; fi; "
+      "if finish_jobs_fixture; then read_fixture /project/left/a & fi";
+  check_with_limits(gate, split_workspace_join, &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, workspace_grades[1].id);
+  check_with_limits(
+      gate,
+      "emit_fixture /project/other/a & if probe; then cd ./left || exit 1; "
+      "export JOIN_ROOT=/project/left || exit 1; else cd ./right || exit 1; "
+      "export JOIN_ROOT=/project/right || exit 1; fi; "
+      "if finish_jobs_fixture; then read_fixture /project/other/a & fi",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY_ESCALATE,
+      workspace_grades[0].id);
+  sg_effect_rule_t maybe_qualified[] = {workspace_grades[0],
+                                        workspace_grades[1]};
+  for (size_t i = 0; i < 2; ++i)
+    maybe_qualified[i].background_completion_cwd_trees =
+        (sg_effect_operand_bytes_t)OPERAND_TEXT("13:/project/left,");
+  CHECK(sg_gate_set_effect_rules(gate, maybe_qualified, 2) == SG_OK);
+  const char qualified_join[] =
+      "emit_fixture /project/other/a & if probe; then cd ./left || exit 1; "
+      "else cd ./right || exit 1; fi; "
+      "if JOIN_ROOT=/project finish_jobs_fixture; then "
+      "read_fixture /project/other/a & fi";
+  check_with_limits(gate, qualified_join, &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, maybe_qualified[1].id);
+  check_with_limits(
+      gate,
+      "emit_fixture /outside/a & if probe; then cd ./left || exit 1; "
+      "else cd ./right || exit 1; fi; "
+      "if JOIN_ROOT=/project finish_jobs_fixture; then "
+      "read_fixture /outside/a & fi",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY_ESCALATE,
+      maybe_qualified[0].id);
+  CHECK(sg_gate_set_effect_rules(gate, workspace_grades, 2) == SG_OK);
   both[0] = both[1] = workspace_cut;
   both[0].outcome = SG_VERDICT_DENY_ESCALATE;
   both[1].id++;
