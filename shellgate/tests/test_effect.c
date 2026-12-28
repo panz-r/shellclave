@@ -52863,6 +52863,37 @@ static void test_explicit_executable_request_under_effective_root_list(void) {
                     "TOOL_ROOTS=local:/project/release/bin "
                     "/project/release/bin/tool",
                     &depth_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_effect_rule_t anchored_suffix = rule;
+  anchored_suffix.id += 200u;
+  anchored_suffix.first.maximum_path_tail_depth = 0u;
+  anchored_suffix.first.executable_root_suffix =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("tool");
+  CHECK(sg_gate_set_effect_rules(gate, &anchored_suffix, 1) == SG_OK);
+  check_with_limits(gate,
+                    "cd /left || cd /right || cd /third || exit 1; "
+                    "TOOL_ROOTS=local:/project/release/bin "
+                    "/project/release/bin/tool",
+                    &depth_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+                    anchored_suffix.id);
+  anchored_suffix.first.executable_root_suffix =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("in/tool");
+  CHECK(sg_gate_set_effect_rules(gate, &anchored_suffix, 1) == SG_OK);
+  check_with_limits(gate,
+                    "cd /left || cd /right || cd /third || exit 1; "
+                    "TOOL_ROOTS=local:/project/release/bin "
+                    "/project/release/bin/tool",
+                    &depth_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    anchored_suffix.id);
+  anchored_suffix.first.executable_root_suffix =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("bin/tool");
+  anchored_suffix.first.maximum_path_tail_depth = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &anchored_suffix, 1) == SG_OK);
+  check_with_limits(gate,
+                    "cd /left || cd /right || cd /third || exit 1; "
+                    "TOOL_ROOTS=local:/project/release/bin "
+                    "/project/release/bin/tool",
+                    &depth_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    anchored_suffix.id);
   sg_effect_rule_t zero = rule;
   zero.id += 101;
   zero.first.path_list_empty_component_is_cwd = true;
@@ -53723,6 +53754,14 @@ static void test_helper_executable_under_effective_toolchain(void) {
                     "cd /left || cd /right || cd /third || exit 1; "
                     "TOOLS=local:/native wrap_cli -- /native/cc task",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.executable_root_suffix =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("toolchain/cc");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "cd /left || cd /right || cd /third || exit 1; "
+                    "TOOLS=local:/native wrap_cli -- /native/cc task",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.executable_root_suffix = (sg_effect_operand_bytes_t){0};
   rule.first.relative_environment_root = false;
   rule.first.kind = SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IS_ENV_PATH;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);

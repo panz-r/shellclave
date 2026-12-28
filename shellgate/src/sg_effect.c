@@ -17699,13 +17699,30 @@ static SHELL_NONNULL(3) fact_truth_t
                                        const sg_effect_clause_t *clause) {
   fact_truth_t grade = launch_path_in_environment_scope(
       request, root, LAUNCH_PATH_STRICT_TREE, clause->maximum_path_tail_depth);
-  if (grade != FACT_YES || !clause->executable_root_suffix.length)
+  sg_effect_operand_bytes_t suffix = clause->executable_root_suffix;
+  if (grade == FACT_NO || !suffix.length)
     return grade;
+  if (grade == FACT_UNKNOWN) {
+    /* An exact root-relative suffix is impossible if its own depth
+     * already exceeds the bound, or a known request lacks that terminal
+     * sequence of complete components. Neither proof needs the root. */
+    unsigned depth = clause->maximum_path_tail_depth;
+    if (depth &&
+        bounded_suffix_depth(suffix.data, suffix.length, depth) > depth)
+      return FACT_NO;
+    if (request.length != FILE_KEY_UNKNOWN && !request.parent &&
+        (request.length <= suffix.length ||
+         request.path[request.length - suffix.length - 1u] != '/' ||
+         memcmp(request.path + request.length - suffix.length, suffix.data,
+                suffix.length)))
+      return FACT_NO;
+    return FACT_UNKNOWN;
+  }
   size_t root_length = root.base.length;
   if (root.relative.length)
     root_length += (root_length != 1u) + root.relative.length;
   return executable_has_root_suffix(request.path, request.length, root_length,
-                                    clause->executable_root_suffix)
+                                    suffix)
              ? FACT_YES
              : FACT_NO;
 }
