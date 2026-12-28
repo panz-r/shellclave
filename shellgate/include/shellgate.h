@@ -2609,6 +2609,11 @@ typedef struct {
    * window. Requires no_glob_fallback, and an empty window needs the
    * explicit glob-erasure contract. */
   uint16_t path_tail_minimum_resolved_pathname_words;
+  /* Require each allowed expansion spelling to occur in this window as
+   * an actual match-producing word or a certified zero-field erasure.
+   * Repeating one spelling cannot supply another mandatory source word.
+   * Requires pathname_window_allowed_expansions in the operand model. */
+  bool path_tail_requires_each_allowed_expansion;
   /* Cap one class of fields in the same declared nonempty window, or count
    * source words that erased or contributed a pathname match there. A zero
    * cap excludes only the specified class.

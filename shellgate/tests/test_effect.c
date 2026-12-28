@@ -31595,6 +31595,8 @@ typedef struct {
   size_t distinct_word_offset;
   const char *distinct_word_fields;
   const char *spelling;
+  const char *other_spelling;
+  shell_expand_status_t other_evidence;
   shell_expand_status_t pathname_evidence;
   size_t pathname_match_count, pathname_match_mask, pathname_unmatched_mask;
   size_t pathname_unmatched_count;
@@ -31608,6 +31610,15 @@ resolve_fixture_glob(const shell_expand_word_request_t *request,
   glob_fields_fixture_t *fixture = user;
   const char *spelling = fixture->spelling ? fixture->spelling : "./*.fixture";
   size_t width = strlen(spelling);
+  if (fixture->other_spelling &&
+      request->purpose == SHELL_EXPAND_WORD_ARGUMENT &&
+      request->word_length == strlen(fixture->other_spelling) &&
+      !memcmp(request->source + request->word_offset, fixture->other_spelling,
+              request->word_length)) {
+    *argv = NULL;
+    *len = 0u;
+    return fixture->other_evidence;
+  }
   if (request->purpose != SHELL_EXPAND_WORD_ARGUMENT ||
       request->word_length != width ||
       memcmp(request->source + request->word_offset, spelling, width))
@@ -33023,6 +33034,40 @@ static void test_fixed_pathname_tails_require_glob_evidence(void) {
     fields.fields = "16:/jobs/in.fixture,";
     fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
     check_source_fields(gate, script[j], buffer, size, SG_EFFECT_NO_MATCH, 0);
+    const char *both_spellings[] = {
+        "prune_fixture --data /jobs/*.fixture /jobs/?.fixture",
+        "relay_fixture -- prune_fixture --data /jobs/*.fixture "
+        "/jobs/?.fixture"};
+    sg_effect_rule_t required_spellings = restricted;
+    required_spellings.first.path_tail_requires_each_allowed_expansion = true;
+    spelled.pathname_window_allowed_expansions =
+        (sg_effect_operand_bytes_t)OPERAND_TEXT(
+            "15:/jobs/*.fixture,15:/jobs/?.fixture,");
+    fields.other_spelling = "/jobs/?.fixture";
+    fields.other_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_ERASED;
+    sg_effect_rule_t spelling_rules[] = {restricted, required_spellings};
+    spelling_rules[0].outcome = SG_VERDICT_DENY_ESCALATE;
+    spelling_rules[1].id++;
+    CHECK(sg_gate_set_effect_rules(gate, spelling_rules, 2) == SG_OK);
+    check_source_fields(gate, both_spellings[j], buffer, size,
+                        SG_EFFECT_NO_MATCH, 0);
+    check_source_fields(gate, all_erased[j], buffer, size, SG_EFFECT_MATCH,
+                        spelling_rules[1].id); /* Same spelling used twice. */
+    CHECK(sg_gate_set_effect_rules(gate, &required_spellings, 1) == SG_OK);
+    fields.other_evidence = SHELL_EXPAND_RESOLVED;
+    check_source_fields(gate, both_spellings[j], buffer, size,
+                        SG_EFFECT_UNKNOWN, required_spellings.id);
+    fields.other_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_ERASED;
+    fields.fields = NULL;
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_ERASED;
+    check_source_fields(gate, both_spellings[j], buffer, size,
+                        SG_EFFECT_NO_MATCH, 0);
+    spelled.pathname_window_allowed_expansions = (sg_effect_operand_bytes_t){0};
+    CHECK(sg_gate_set_effect_rules(gate, &required_spellings, 1) ==
+          SG_ERR_INVALID);
+    fields.other_spelling = NULL;
+    fields.fields = "16:/jobs/in.fixture,";
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
     spelled.pathname_window_allowed_expansions =
         (sg_effect_operand_bytes_t)OPERAND_TEXT("15:/jobs/?.fixture,");
     CHECK(sg_gate_set_effect_rules(gate, &restricted, 1) == SG_OK);
