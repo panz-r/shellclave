@@ -60576,6 +60576,16 @@ static void test_declared_binding_expires_prior_metadata(void) {
                     "if probe; then exec 3>c || exit 1; "
                     "else exec 3>b || exit 1; fi; peer; worker <a; }",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "[[ a -nt b ]] && { "
+                    "cd ./left || cd ./right || exit 1; "
+                    "peer 3>b; worker </project/a; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "[[ a -nt b ]] && { "
+                    "cd /project || cd ./right || exit 1; "
+                    "peer 3>b; worker </project/a; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(writer);
   st_policy_free(commands);

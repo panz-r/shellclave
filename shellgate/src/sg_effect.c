@@ -21362,16 +21362,42 @@ static SHELL_NONNULL(2) bool metadata_key_touches(
                                          baseline) != FACT_NO);
 }
 
-/* Compare only a certified pathname field. Opaque or malformed inputs
- * can touch either operand; an exact disjoint path disproves that role. */
-static SHELL_NONNULL(1, 3) bool metadata_write_touches(
-    const shell_dep_graph_t *graph, const shell_dep_doc_t *doc,
-    const sg_effect_clause_t *path, const sg_effect_clause_t *baseline) {
-  effect_file_key_t key = {.length = FILE_KEY_UNREAD};
-  resolve_file_key(graph, doc, &key);
-  return metadata_key_touches(
-      (document_key_view_t){key.bytes, key.length, key.has_parent_component},
-      path, baseline);
+/* Either represented opening directory can touch a compared path.
+ * Enumerate only the retained finite cover; an unresolved lane remains
+ * a possible mutation, and a known disjoint lane says nothing about peers. */
+static SHELL_NONNULL(1, 2, 4, 6, 8, 9) bool metadata_cover_touches(
+    const shell_dep_graph_t *graph, const shell_dep_cmd_t *cmd,
+    const sg_effect_clause_t *selector, const sg_effect_clause_t *path,
+    const sg_effect_clause_t *baseline, const original_file_cover_t *cover,
+    unsigned prior_charge, uint32_t *visits, sg_error_t *error) {
+  unsigned charge = cover->count - prior_charge;
+  if (charge > SG_EFFECT_MAX_VISITS - *visits) {
+    *error = SG_ERR_TRUNC;
+    return true;
+  }
+  *visits += charge;
+  for (unsigned lane = 0; lane < cover->count; ++lane) {
+    document_key_view_t file = cover->file[lane];
+    if ((!selector ||
+         bound_route_scope(graph, cmd, selector, &file) != FACT_NO) &&
+        metadata_key_touches(file, path, baseline))
+      return true;
+  }
+  return false;
+}
+
+static SHELL_NONNULL(1, 2, 3, 4, 6, 7) bool metadata_write_touches(
+    const shell_dep_graph_t *graph, const shell_dep_cmd_t *cmd,
+    const shell_dep_doc_t *doc, const sg_effect_clause_t *path,
+    const sg_effect_clause_t *baseline, uint32_t *visits, sg_error_t *error) {
+  effect_file_key_t scratch[2];
+  scratch[0].length = FILE_KEY_UNREAD;
+  resolve_file_key(graph, doc, &scratch[0]);
+  document_key_view_t view = {scratch[0].bytes, scratch[0].length,
+                              scratch[0].has_parent_component};
+  original_file_cover_t cover = lexical_file_cover(graph, doc, view, scratch);
+  return metadata_cover_touches(graph, cmd, NULL, path, baseline, &cover, 1u,
+                                visits, error);
 }
 
 /* Exact argv framing owns the complete list. An independent delimiter
@@ -21395,17 +21421,11 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 8) bool metadata_writer_touches(
     if (*error != SG_OK || docs == UINT16_MAX)
       return true;
     for (; docs; docs >>= 8) {
-      if (*visits == SG_EFFECT_MAX_VISITS) {
-        *error = SG_ERR_TRUNC;
-        return true;
-      }
-      ++*visits;
-      effect_file_key_t scratch;
-      document_key_view_t key = retained_document_key(
-          graph, (uint8_t)docs - 1u, query->subjects->document_keys, &scratch);
-      if (bound_route_scope(graph, &node->cmd, query->selector, &key) !=
-              FACT_NO &&
-          metadata_key_touches(key, path, baseline))
+      effect_file_key_t scratch[2];
+      original_file_cover_t cover = original_file_cover(
+          graph, (uint8_t)docs - 1u, query->subjects->document_keys, scratch);
+      if (metadata_cover_touches(graph, &node->cmd, query->selector, path,
+                                 baseline, &cover, 0u, visits, error))
         return true;
     }
     return false;
@@ -21415,7 +21435,8 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 8) bool metadata_writer_touches(
     fact_truth_t match = selected_file_operand(
         graph, owner, query->selector, storage, &doc, error, query->subjects);
     return match != FACT_NO &&
-           (!doc || metadata_write_touches(graph, doc, path, baseline));
+           (!doc || metadata_write_touches(graph, &node->cmd, doc, path,
+                                           baseline, visits, error));
   }
   unsigned char argv[EFFECT_ARGV_CAPACITY];
   path_tail_t tail;
@@ -21433,7 +21454,8 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 8) bool metadata_writer_touches(
     }
     ++*visits;
     if (field != FACT_YES ||
-        metadata_write_touches(graph, &doc, path, baseline))
+        metadata_write_touches(graph, &node->cmd, &doc, path, baseline, visits,
+                               error))
       return true;
   }
   return false;
