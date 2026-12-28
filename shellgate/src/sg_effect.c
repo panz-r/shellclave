@@ -28581,15 +28581,19 @@ static SHELL_NONNULL(1) void background_completion_add_root(
   bound->root_count = (uint8_t)(n + 1u);
 }
 
+#ifdef SHELLGATE_TEST_ALLOCATOR
+static _Thread_local size_t test_background_completion_projections;
+size_t sg_test_background_completion_projections(void) {
+  return test_background_completion_projections;
+}
+#endif
+
 static SHELL_NONNULL(1, 2, 3) sg_error_t
     prepare_background_bound_completion(background_paths_t *paths,
                                         command_subject_index_t *subjects,
                                         background_bound_completion_t *bound) {
   background_parent_cache_t *parent = paths->parent;
   unsigned count = parent->graph.point_count;
-  if (count > SG_EFFECT_MAX_VISITS - *paths->visits)
-    return SG_ERR_TRUNC;
-  *paths->visits += count;
   memset(bound->head, 0, sizeof bound->head);
   memset(bound->possible_head, 0, sizeof bound->possible_head);
   bound->loaded_key = bound->root_count = 0;
@@ -28620,66 +28624,80 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
   bool finite_cover =
       cwd_tree || parent->completion_bound_file ||
       parent->completion_tree_scope == BACKGROUND_TREE_WORKSPACE;
-  for (uint16_t at = 0; at < count; ++at) {
-    bool certain_phase =
-        shell_flow_point_contains(&parent->completion_cuts.edge[0], at);
-    if (!certain_phase &&
-        !(finite_cover &&
-          shell_flow_point_contains(&parent->completion_possible_only, at)))
-      continue;
-    uint8_t owner = parent->graph.points[at].owner;
-    unsigned label = owners[owner].certain;
-    if (label == ROUTE_KEY_UNRESOLVED &&
-        parent->completion_tree_scope == BACKGROUND_TREE_WORKSPACE) {
-      sg_error_t error = SG_OK;
-      owners[owner] = background_completion_workspace_cover(
-          &env_context, paths->environment, &workspace_scope, owner,
-          &paths->keys, paths->visits, &error);
-      label = owners[owner].certain;
-      if (error != SG_OK)
-        return error;
-    } else if (label == ROUTE_KEY_UNRESOLVED && cwd_tree) {
-      owners[owner] =
-          background_completion_cwd_cover(subjects->graph, owner, &paths->keys);
-      label = owners[owner].certain;
-    } else if (label == ROUTE_KEY_UNRESOLVED) {
-      sg_error_t error = SG_OK;
-      const sg_effect_clause_t *selector = parent->completion_selector;
-      operand_storage_t storage;
-      uint8_t fd = parent->completion_fd[owner];
-      uint16_t packed =
-          direct_path
-              ? possible_scalar_path_keys(subjects->graph, owner, selector,
-                                          &paths->keys, &storage, subjects,
-                                          &error, true)
-          : fd == UINT8_MAX
-              ? 0u
-              : helper_bound_document_labels(subjects->graph, owner, selector,
-                                             fd, &paths->keys,
-                                             subjects->document_keys, true,
-                                             parent->completion_lanes[owner]);
-      if (error != SG_OK)
-        return error;
-      owners[owner] = background_bound_path_cover(
-          &paths->keys, packed,
-          parent->completion_tree_scope == BACKGROUND_TREE_BOUND);
-      label = owners[owner].certain;
-    }
-    if (label && certain_phase) {
-      background_completion_add_root(bound, (uint8_t)label);
-      bound->next[at] = bound->head[label - 1u];
-      bound->head[label - 1u] = at + 1u;
-    }
+  /* Project only published completion ports, not every parent point.
+   * Snapshot the union a byte at a time; a dual-grade port is visited once. */
+  for (unsigned byte = 0; byte < (count + 7u) / 8u; ++byte) {
+    unsigned certain = parent->completion_cuts.edge[0].bits[byte];
+    unsigned pending = certain;
     if (finite_cover)
-      for (unsigned k = 0; k < 2u; ++k) {
-        uint8_t key = owners[owner].possible[k];
-        if (!key || (certain_phase && key == label))
-          continue;
-        uint16_t incidence = 2u * at + k;
-        background_completion_add_root(bound, key);
-        bound->possible_next[incidence] = bound->possible_head[key - 1u];
-        bound->possible_head[key - 1u] = incidence + 1u;
+      pending |= parent->completion_possible_only.bits[byte];
+    while (pending) {
+      unsigned bit = shell_ctz32(pending);
+      pending &= pending - 1u;
+      uint16_t at = (uint16_t)(8u * byte + bit);
+      if (at >= count)
+        break;
+      if (*paths->visits == SG_EFFECT_MAX_VISITS)
+        return SG_ERR_TRUNC;
+      ++*paths->visits;
+#ifdef SHELLGATE_TEST_ALLOCATOR
+      ++test_background_completion_projections;
+#endif
+      bool certain_phase = (certain & (1u << bit)) != 0;
+      uint8_t owner = parent->graph.points[at].owner;
+      unsigned label = owners[owner].certain;
+      if (label == ROUTE_KEY_UNRESOLVED &&
+          parent->completion_tree_scope == BACKGROUND_TREE_WORKSPACE) {
+        sg_error_t error = SG_OK;
+        owners[owner] = background_completion_workspace_cover(
+            &env_context, paths->environment, &workspace_scope, owner,
+            &paths->keys, paths->visits, &error);
+        label = owners[owner].certain;
+        if (error != SG_OK)
+          return error;
+      } else if (label == ROUTE_KEY_UNRESOLVED && cwd_tree) {
+        owners[owner] = background_completion_cwd_cover(subjects->graph, owner,
+                                                        &paths->keys);
+        label = owners[owner].certain;
+      } else if (label == ROUTE_KEY_UNRESOLVED) {
+        sg_error_t error = SG_OK;
+        const sg_effect_clause_t *selector = parent->completion_selector;
+        operand_storage_t storage;
+        uint8_t fd = parent->completion_fd[owner];
+        uint16_t packed =
+            direct_path
+                ? possible_scalar_path_keys(subjects->graph, owner, selector,
+                                            &paths->keys, &storage, subjects,
+                                            &error, true)
+            : fd == UINT8_MAX
+                ? 0u
+                : helper_bound_document_labels(subjects->graph, owner, selector,
+                                               fd, &paths->keys,
+                                               subjects->document_keys, true,
+                                               parent->completion_lanes[owner]);
+        if (error != SG_OK)
+          return error;
+        owners[owner] = background_bound_path_cover(
+            &paths->keys, packed,
+            parent->completion_tree_scope == BACKGROUND_TREE_BOUND);
+        label = owners[owner].certain;
       }
+      if (label && certain_phase) {
+        background_completion_add_root(bound, (uint8_t)label);
+        bound->next[at] = bound->head[label - 1u];
+        bound->head[label - 1u] = at + 1u;
+      }
+      if (finite_cover)
+        for (unsigned k = 0; k < 2u; ++k) {
+          uint8_t key = owners[owner].possible[k];
+          if (!key || (certain_phase && key == label))
+            continue;
+          uint16_t incidence = 2u * at + k;
+          background_completion_add_root(bound, key);
+          bound->possible_next[incidence] = bound->possible_head[key - 1u];
+          bound->possible_head[key - 1u] = incidence + 1u;
+        }
+    }
   }
   /* A completion key may have been interned before its first writer. */
   memset(paths->witness_head, 0, sizeof paths->witness_head);

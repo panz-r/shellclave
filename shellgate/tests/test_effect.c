@@ -38951,7 +38951,9 @@ static void test_declared_background_completion_boundary(void) {
   const char join_a[] =
       "emit_fixture a & if relay_fixture -- join_fixture /project/a "
       "3>>a 2>&3; then read_fixture a & fi";
+  size_t cuts = sg_test_background_completion_projections();
   check_with_limits(gate, join_a, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_test_background_completion_projections() - cuts == 2u);
   sg_test_set_background_parent_pair_budget(0);
   check_with_limits(gate,
                     "if probe; then emit_fixture a & "
