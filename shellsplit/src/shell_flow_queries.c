@@ -4416,6 +4416,16 @@ uint16_t shell_flow_sparse_key_selective_limit_ordered(
                                   offsets, true, resets, key_cuts);
 }
 
+uint16_t shell_flow_sparse_weighted_selective_limit_ordered(
+    const shell_flow_graph_t *graph, const shell_flow_order_t *order,
+    const shell_flow_edge_cuts_t *resets, const uint16_t (*key_cuts)[2],
+    const uint16_t *offsets, const uint8_t *keys, const uint8_t *weights,
+    uint8_t limit) {
+  uint64_t histories[SHELL_FLOW_MAX_ATTEMPT_LIMIT * SHELL_FLOW_MAX_POINTS];
+  return flow_occurrences_ordered(graph, order, keys, limit, histories, weights,
+                                  offsets, false, resets, key_cuts);
+}
+
 void shell_flow_partition_selective_keys(const shell_flow_graph_t *graph,
                                          const uint16_t (*key_cuts)[2],
                                          const uint16_t *offsets,
@@ -4586,11 +4596,16 @@ static bool flow_key_family_contains(uint8_t observation, uint8_t key,
          (include_unresolved && observation == SHELL_FLOW_ANY_ATTEMPT_KEY);
 }
 
-uint16_t shell_flow_sparse_key_family_interval_limit(
+_Static_assert(SHELL_FLOW_MAX_POINTS *(SHELL_FLOW_MAX_ATTEMPT_LIMIT + 1u) <
+                   SHELL_FLOW_NO_POINT,
+               "the saturated weighted projection fits the sparse offsets");
+
+static SHELL_NONNULL(1, 2, 4, 5, 6) uint16_t sparse_key_family_interval_limit(
     const shell_flow_graph_t *graph, const shell_flow_point_set_t *reached,
     const shell_flow_edge_cuts_t *resets, const uint16_t (*reset_keys)[2],
-    const uint16_t *offsets, const uint8_t *keys, uint8_t key, uint8_t limit,
-    bool include_unresolved, const shell_flow_point_set_t *completion_live) {
+    const uint16_t *offsets, const uint8_t *keys, const uint8_t *weights,
+    uint8_t key, uint8_t limit, bool include_unresolved,
+    const shell_flow_point_set_t *completion_live) {
   if (!key || key == SHELL_FLOW_ANY_ATTEMPT_KEY)
     return SHELL_FLOW_NO_POINT;
   shell_flow_edge_cuts_t cut = resets ? *resets : (shell_flow_edge_cuts_t){0};
@@ -4607,8 +4622,18 @@ uint16_t shell_flow_sparse_key_family_interval_limit(
       if ((uint8_t)selective == key || (selective >> 8) == key)
         shell_flow_point_insert(&cut.edge[e], at);
     }
+    unsigned amount = 0u;
     for (uint16_t j = offsets[at]; j < offsets[at + 1u]; ++j)
-      count += flow_key_family_contains(keys[j], key, include_unresolved);
+      if (flow_key_family_contains(keys[j], key, include_unresolved)) {
+        amount += weights ? weights[j] : 1u;
+        /* Once this point alone can cross, later weight cannot affect the
+         * earliest original witness or the retained schedule. */
+        if (weights && amount > limit) {
+          amount = (unsigned)limit + 1u;
+          break;
+        }
+      }
+    count += (uint16_t)amount;
   }
   projected[graph->point_count] = count;
   if (!count)
@@ -4630,11 +4655,37 @@ uint16_t shell_flow_sparse_key_family_interval_limit(
     }
     uint16_t rank = witness - projected[lo];
     for (uint16_t j = offsets[lo]; j < offsets[lo + 1u]; ++j)
-      if (flow_key_family_contains(keys[j], key, include_unresolved) &&
-          rank-- == 0u)
-        return j;
+      if (flow_key_family_contains(keys[j], key, include_unresolved)) {
+        unsigned weight = weights ? weights[j] : 1u;
+        if (rank < weight)
+          return j;
+        rank -= (uint16_t)weight;
+      }
   }
   return SHELL_FLOW_NO_POINT;
+}
+
+uint16_t shell_flow_sparse_key_family_interval_limit(
+    const shell_flow_graph_t *graph, const shell_flow_point_set_t *reached,
+    const shell_flow_edge_cuts_t *resets, const uint16_t (*reset_keys)[2],
+    const uint16_t *offsets, const uint8_t *keys, uint8_t key, uint8_t limit,
+    bool include_unresolved, const shell_flow_point_set_t *completion_live) {
+  return sparse_key_family_interval_limit(graph, reached, resets, reset_keys,
+                                          offsets, keys, NULL, key, limit,
+                                          include_unresolved, completion_live);
+}
+
+uint16_t shell_flow_sparse_weighted_family_interval_limit(
+    const shell_flow_graph_t *graph, const shell_flow_point_set_t *reached,
+    const shell_flow_edge_cuts_t *resets, const uint16_t (*reset_keys)[2],
+    const uint16_t *offsets, const uint8_t *keys, const uint8_t *weights,
+    uint8_t key, uint8_t limit, bool include_unresolved,
+    const shell_flow_point_set_t *completion_live) {
+  if (!limit || limit > SHELL_FLOW_MAX_ATTEMPT_LIMIT)
+    return SHELL_FLOW_NO_POINT;
+  return sparse_key_family_interval_limit(graph, reached, resets, reset_keys,
+                                          offsets, keys, weights, key, limit,
+                                          include_unresolved, completion_live);
 }
 
 void shell_flow_sparse_total_attempt_frontier(

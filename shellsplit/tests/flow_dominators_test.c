@@ -14847,6 +14847,45 @@ static void bounded_occurrence_product_oracle(void) {
       CHECK(got == SHELL_FLOW_NO_POINT
                 ? !expected
                 : got < offsets[n] && sparse_witness[got]);
+      memset(sparse_witness, 0, sizeof sparse_witness);
+      bounded_attempt_oracle(&graph, root, family_labels, limit, sparse_witness,
+                             sparse_weights, offsets, false, &oracle_cuts);
+      got = shell_flow_sparse_weighted_family_interval_limit(
+          &graph, &reached, &resets, (const uint16_t (*)[2])keyed_reset,
+          offsets, uncertain, sparse_weights, family, limit, include_unresolved,
+          completing_only ? &completion_live : NULL);
+      expected = false;
+      for (uint16_t j = 0; j < offsets[n]; ++j)
+        expected |= sparse_witness[j];
+      CHECK(got == SHELL_FLOW_NO_POINT
+                ? !expected
+                : got < offsets[n] && sparse_witness[got]);
+      if (retained.acyclic) {
+        bool named_witness[3u * ATTEMPT_ORACLE_POINTS] = {false};
+        for (uint8_t key = 1u; key <= 3u; ++key) {
+          shell_flow_edge_cuts_t cuts = resets;
+          for (uint16_t at = 0; at < n; ++at)
+            for (uint8_t e = 0; e < graph.points[at].successor_count; ++e)
+              if ((uint8_t)keyed_reset[at][e] == key ||
+                  (keyed_reset[at][e] >> 8) == key)
+                shell_flow_point_insert(&cuts.edge[e], at);
+          for (uint16_t k = 0; k < offsets[n]; ++k)
+            family_labels[k] = sparse[k] == key;
+          bounded_attempt_oracle(&graph, root, family_labels, limit,
+                                 named_witness, sparse_weights, offsets, false,
+                                 &cuts);
+        }
+        got = shell_flow_sparse_weighted_selective_limit_ordered(
+            &graph, &retained.order, &resets,
+            (const uint16_t (*)[2])keyed_reset, offsets, sparse, sparse_weights,
+            limit);
+        expected = false;
+        for (uint16_t j = 0; j < offsets[n]; ++j)
+          expected |= named_witness[j];
+        CHECK(got == SHELL_FLOW_NO_POINT
+                  ? !expected
+                  : got < offsets[n] && named_witness[got]);
+      }
       {
         bool any_family = false;
         /* Three named families and a fresh one containing only wildcards. */

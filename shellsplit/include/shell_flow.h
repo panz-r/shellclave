@@ -1960,6 +1960,26 @@ uint16_t shell_flow_sparse_key_family_interval_limit(
     bool include_unresolved, const shell_flow_point_set_t *completion_live)
     SHELL_NONNULL(1, 2, 4, 5, 6);
 
+/* Weighted family intervals use the same cuts and return an original
+ * observation index. Zero weights are ignored. The weighted query takes
+ * the ordinary packed bound (1..SHELL_FLOW_MAX_ATTEMPT_LIMIT). */
+uint16_t shell_flow_sparse_weighted_family_interval_limit(
+    const shell_flow_graph_t *graph, const shell_flow_point_set_t *reached,
+    const shell_flow_edge_cuts_t *resets, const uint16_t (*reset_keys)[2],
+    const uint16_t *offsets, const uint8_t *keys, const uint8_t *weights,
+    uint8_t key, uint8_t limit, bool include_unresolved,
+    const shell_flow_point_set_t *completion_live)
+    SHELL_NONNULL(1, 2, 4, 5, 6, 7);
+
+/* Acyclic weighted intervals propagate packed pre-reset histories. Supply
+ * the retained topological order (all reached points) when global resets
+ * are present. No graph or schedule is constructed for individual keys. */
+uint16_t shell_flow_sparse_weighted_selective_limit_ordered(
+    const shell_flow_graph_t *graph, const shell_flow_order_t *order,
+    const shell_flow_edge_cuts_t *resets, const uint16_t (*key_cuts)[2],
+    const uint16_t *offsets, const uint8_t *keys, const uint8_t *weights,
+    uint8_t limit) SHELL_NONNULL(1, 2, 4, 5, 6, 7);
+
 /* Single-budget sparse layout: each entry in offsets' ranges contributes
  * one attempt to a common cap. Return a crossing witness on a modeled walk,
  * or SHELL_FLOW_NO_POINT. Schedule/offsets follow sparse_label_attempt_limit;
