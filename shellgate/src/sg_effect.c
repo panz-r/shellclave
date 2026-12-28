@@ -12726,25 +12726,20 @@ static SHELL_NONNULL(4) bool setting_source_literal(
                                                position, cursor) == FACT_YES;
 }
 
-/* Visit the declared argument positions in increasing order with one
- * source cursor. Missing evidence is a possible selection, never a
- * proved reset. An exactly located nonliteral occurrence is outside
- * the authored contract even if it supplies the same bytes. */
+/* The selected command already has an exact frame and direct head.
+ * A forward cursor finds all positions without rescanning the prefix.
+ * An exhausted exact frame disproves the authored selection. */
 static SHELL_NONNULL(1) fact_truth_t
     literal_argv_fields(const shell_dep_node_t *node,
                         const shell_command_arguments_t *arguments,
                         uint64_t mask) {
   shell_command_field_cursor_t cursor = shell_command_field_cursor();
-  fact_truth_t result = FACT_YES;
-  for (; mask; mask &= mask - 1u) {
-    fact_truth_t grade =
-        source_literal_at_cursor(node, arguments, shell_ctz64(mask), &cursor);
-    if (grade == FACT_NO)
+  for (; mask; mask &= mask - 1u)
+    if (!shell_command_seek_certified_field(node, arguments, shell_ctz64(mask),
+                                            &cursor) ||
+        !admitted_static_source_word(cursor.value))
       return FACT_NO;
-    if (grade == FACT_UNKNOWN)
-      result = FACT_UNKNOWN;
-  }
-  return result;
+  return FACT_YES;
 }
 
 /* The admitted shape declares the option grammar and precedence. Scan
@@ -22790,7 +22785,8 @@ typedef struct {
   shell_flow_edge_cuts_t completion_cuts;
   shell_flow_point_set_t completion_possible_only;
   uint8_t anchor_cut_key;
-  bool has_completion_cuts, completion_bound_file, completion_file_tree;
+  bool has_completion_cuts, has_possible_completion;
+  bool completion_bound_file, completion_file_tree;
   uint8_t completion_tree_scope;
   bool completion_workspace_precedence, completion_workspace_local;
   bool completion_requires_wait_all;
@@ -24662,6 +24658,8 @@ static SHELL_NONNULL(1, 3, 4) sg_error_t
   cache->completion_file = (sg_effect_operand_bytes_t){0};
   cache->completion_phases = 0u;
   cache->completion_literal_argv = 0u;
+  cache->completion_possible_only = (shell_flow_point_set_t){0};
+  cache->has_possible_completion = false;
   cache->has_completion_cuts = cache->completion_bound_file =
       cache->completion_file_tree = false;
   cache->completion_tree_scope = BACKGROUND_TREE_NONE;
@@ -24873,8 +24871,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
   shell_flow_edge_cuts_t prior_cuts = parent->has_completion_cuts
                                           ? parent->completion_cuts
                                           : (shell_flow_edge_cuts_t){0};
+  shell_flow_point_set_t prior_possible = parent->completion_possible_only;
   parent->completion_cuts = (shell_flow_edge_cuts_t){0};
   parent->completion_possible_only = (shell_flow_point_set_t){0};
+  parent->has_possible_completion = false;
   parent->has_completion_cuts = false;
   parent->owner_forward_ready = parent->owner_reverse_ready = false;
   if ((!policy && !helper) || !parent->complete_launch_index)
@@ -24900,7 +24900,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
     if (!(phases & phase) || !shell_flow_point_contains(&parent->reached, at))
       continue;
     const shell_dep_node_t *node = &graph->nodes[point->owner];
-    if (node->cmd.backgrounded || node->cmd.status_pipeline ||
+    if (node->type != SHELL_NODE_CMD ||
+        node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count ||
+        node->cmd.backgrounded || node->cmd.status_pipeline ||
         (node->cmd.group_kinds & SHELL_GROUP_SUBSHELL))
       continue;
     if (wait_all && !shell_dep_wait_all_termination_request(&node->cmd))
@@ -24919,23 +24921,31 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
       return error;
     bool selective = helper && (command_byte_key_kind(helper->kind) ||
                                 background_workspace_key_selector(helper));
-    if (scope == FACT_NO || (!selective && scope != FACT_YES))
+    if (scope == FACT_NO)
       continue;
     if (literal_argv) {
-      if (node->cmd.token_count > SG_EFFECT_MAX_VISITS - *visits)
-        return SG_ERR_TRUNC;
-      *visits += node->cmd.token_count;
-      fact_truth_t literal =
-          literal_argv_fields(node, subjects->arguments, literal_argv);
-      if (literal == FACT_NO || (!selective && literal != FACT_YES))
-        continue;
-      if (literal == FACT_UNKNOWN)
-        scope = FACT_UNKNOWN;
+      /* A helper binding may be undecidable even though the entire wrapper
+       * argv is known. A missing or nonliteral required field then excludes
+       * this completion independently of the unproved binding. */
+      bool exact_owner =
+          scope == FACT_YES ||
+          (helper && memoized_command_test(subjects, node, helper->owner_policy,
+                                           &error) == FACT_YES);
+      if (error != SG_OK)
+        return error;
+      if (exact_owner) {
+        if (node->cmd.token_count > SG_EFFECT_MAX_VISITS - *visits)
+          return SG_ERR_TRUNC;
+        *visits += node->cmd.token_count;
+        if (literal_argv_fields(node, subjects->arguments, literal_argv) ==
+            FACT_NO)
+          continue;
+      }
     }
     if (cwd_trees.length) {
       fact_truth_t cwd = property_test(graph, &cwd_scope, point->owner,
                                        subjects->document_keys);
-      if (cwd == FACT_NO || (!selective && cwd != FACT_YES))
+      if (cwd == FACT_NO)
         continue;
       if (cwd == FACT_UNKNOWN)
         scope = FACT_UNKNOWN;
@@ -24946,13 +24956,17 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
           parent, &workspace, &workspace_scope, point->owner, visits, &error);
       if (error != SG_OK)
         return error;
-      if (proof == FACT_NO || (!selective && proof != FACT_YES))
+      if (proof == FACT_NO)
         continue;
       if (proof == FACT_UNKNOWN)
         scope = FACT_UNKNOWN;
     }
-    if (scope == FACT_UNKNOWN)
+    if (scope == FACT_UNKNOWN) {
       shell_flow_point_insert(&parent->completion_possible_only, at);
+      parent->has_possible_completion = true;
+      if (!selective)
+        continue; /* Preserve definite cuts for other consumers. */
+    }
     if (completion_bound_file && helper_wrapper_file_operand_kind(helper->kind))
       parent->completion_fd[point->owner] = (uint8_t)fd;
     for (unsigned j = 0; j < point->successor_count; ++j) {
@@ -24970,6 +24984,9 @@ qualify_reuse:
            sizeof(parent->reset_schedule->pending));
     parent->join_ready = false;
   }
+  if (memcmp(&prior_possible, &parent->completion_possible_only,
+             sizeof prior_possible))
+    parent->reset_schedule->pending[0] = (background_pending_key_t){0};
   return SG_OK;
 }
 
@@ -25187,6 +25204,19 @@ static SHELL_NONNULL(1, 2) uint16_t background_pending_without_memo(
       completion_live);
 }
 
+/* Optimistic histories cut a raw continuation at every possible
+ * completion; strict histories cut only certified completions. A mark
+ * for a nonexistent successor is inert, so both bit planes share the
+ * same projection of selected points. */
+static SHELL_NONNULL(1, 2) void background_assume_possible_completions(
+    const background_parent_cache_t *parent, shell_flow_edge_cuts_t *out) {
+  *out = parent->has_completion_cuts ? parent->completion_cuts
+                                     : (shell_flow_edge_cuts_t){0};
+  for (unsigned j = 0; j < 2; ++j)
+    shell_flow_point_union(&parent->graph, &out->edge[j],
+                           &parent->completion_possible_only);
+}
+
 /* A second demand for the same observations and cuts earns a frontier.
  * Cache the projected owner, not the scratch layout or another CFG. Separate
  * admission lanes preserve both verdict grade and original witness order. */
@@ -25223,7 +25253,15 @@ static SHELL_NONNULL(1, 2) uint8_t
 
   const shell_flow_edge_cuts_t *resets = NULL;
   const shell_flow_schedule_t *schedule;
-  if (parent->has_completion_cuts) {
+  shell_flow_schedule_t optimistic;
+  shell_flow_edge_cuts_t optimistic_cuts;
+  if (!pass && parent->has_possible_completion) {
+    background_assume_possible_completions(parent, &optimistic_cuts);
+    resets = &optimistic_cuts;
+    shell_flow_schedule_build_between_resets(&parent->graph, &parent->reached,
+                                             resets, &optimistic);
+    schedule = &optimistic;
+  } else if (parent->has_completion_cuts) {
     resets = &parent->completion_cuts;
     schedule = background_reset_schedule(parent);
   } else {
@@ -25973,10 +26011,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
     return error;
   uint16_t points = parent->graph.point_count;
   uint8_t limit = (uint8_t)step->rule.max_attempts;
-  bool possible =
-      selected.conditional && !step->rule.background_pending_proof_only;
+  bool possible = (selected.conditional || parent->has_possible_completion) &&
+                  !step->rule.background_pending_proof_only;
   for (unsigned pass = 0; pass <= (unsigned)possible; ++pass) {
-    uint32_t charge = points * (parent->has_completion_cuts ? 8u : 3u);
+    uint32_t charge =
+        points * (parent->has_completion_cuts ||
+                          (!pass && parent->has_possible_completion)
+                      ? 8u
+                      : 3u);
     if (charge > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
     *visits += charge;
@@ -28503,7 +28545,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8, 9, 11) sg_error_t
           memoized_command_test(subjects, node, policy, &error);
       if (error != SG_OK)
         return error;
-      if (subject != FACT_NO && literal_argv) {
+      if (subject == FACT_YES && literal_argv) {
         if (node->cmd.token_count > SG_EFFECT_MAX_VISITS - *visits)
           return SG_ERR_TRUNC;
         *visits += node->cmd.token_count;

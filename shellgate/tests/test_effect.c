@@ -36462,6 +36462,32 @@ static void test_pending_background_budget_between_join_barriers(void) {
         "worker_fixture first & if wait -f; then worker_fixture second & "
         "worker_fixture third & fi",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  st_policy_t *external_done = command_policy("finish_jobs_fixture");
+  add_command_pattern(flow, "cd *");
+  add_command_pattern(flow, "exit 1");
+  CHECK(sg_gate_add_policy_borrowed(gate, external_done, SG_VERDICT_ALLOW) ==
+        SG_OK);
+  sg_effect_rule_t scoped = rule;
+  scoped.background_completion_policy = external_done;
+  scoped.background_completion_requires_wait_all = false;
+  scoped.background_completion_cwd_trees =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("13:/project/left,");
+  const char mixed_cwd[] =
+      "worker_fixture first & if probe_fixture; then cd ./left || exit 1; "
+      "else cd ./right || exit 1; fi; if finish_jobs_fixture; then "
+      "worker_fixture second & fi";
+  CHECK(sg_gate_set_effect_rules(gate, &scoped, 1) == SG_OK);
+  check(gate, mixed_cwd, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, scoped.id);
+  sg_effect_rule_t grades[] = {scoped, scoped};
+  grades[0].background_pending_proof_only = true;
+  grades[0].outcome = SG_VERDICT_DENY_ESCALATE;
+  grades[0].id++;
+  CHECK(sg_gate_set_effect_rules(gate, grades, 2) == SG_OK);
+  check(gate, mixed_cwd, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, scoped.id);
+  check(gate,
+        "worker_fixture first & cd ./right || exit 1; if finish_jobs_fixture; "
+        "then worker_fixture second & fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY_ESCALATE, grades[0].id);
   enum { REPEATED_LIMITS = 192 };
   sg_effect_rule_t *limits = malloc(REPEATED_LIMITS * sizeof(*limits));
   CHECK(limits);
@@ -36541,6 +36567,7 @@ static void test_pending_background_budget_between_join_barriers(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(flow);
+  st_policy_free(external_done);
   st_policy_free(done);
   st_policy_free(job);
 }
@@ -36819,6 +36846,14 @@ static void test_declared_background_completion_boundary(void) {
       "emit_fixture a & if relay_fixture -- join_fixture /project/log "
       "3>>log 2>&3; then read_fixture a & fi";
   check_with_limits(gate, retained, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t impossible_literal = wrapped;
+  impossible_literal.background_completion_literal_argv = UINT64_C(1) << 4;
+  CHECK(sg_gate_set_effect_rules(gate, &impossible_literal, 1) == SG_OK);
+  /* The borrowed graph omits the launch-output binding. The known wrapper
+   * frame still excludes a completion that requires a fourth operand. */
+  check(gate, retained, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        impossible_literal.id);
+  CHECK(sg_gate_set_effect_rules(gate, &wrapped, 1) == SG_OK);
   check_with_limits(
       gate,
       "emit_fixture a & if relay_fixture -- join_fixture /project/log "
