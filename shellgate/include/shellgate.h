@@ -3206,13 +3206,13 @@ typedef enum {
    * UNKNOWN. This does not check raw returns, commandless stages, or
    * whether a particular pathname open actually completes. */
   /* Alternatively declare a path-scoped INPUT_OPEN, OUTPUT_OPEN or
-   * PATHNAME_OPEN_BUDGET role with no argv selector. The budget selector
-   * can select multiple pathname modes or use its CWD-tree variant, with
-   * no path needed for the entire tree. Check the reached passive stage
-   * associated with that captured pathname (predicate, arithmetic, or
-   * redirect-only). The failure belongs to the stage's setup; this does
-   * not identify which redirect failed. The proof-only action accepts the
-   * same selector. Borrowed graphs need the corresponding open capture. */
+   * PATHNAME_OPEN_BUDGET role. A supplied owner policy selects invoked
+   * command shapes; with no owner policy, select passive stages only
+   * (predicate, arithmetic, or redirect-only). The budget selector can
+   * select multiple pathname modes or use its CWD-tree variant, with no
+   * path needed for the entire tree. The failure belongs to the stage's setup;
+   * this does not identify which redirect failed. The proof-only action accepts
+   * the same selector. Borrowed graphs need the corresponding open capture. */
   SG_EFFECT_REQUIRE_PIPE_SETUP_FAILURE_STATUS,
 
   /* Same unary command scopes as the corresponding REQUIRE actions, but

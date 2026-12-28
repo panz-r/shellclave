@@ -1081,7 +1081,7 @@ static bool setup_path_selector_kind(sg_effect_kind_t kind) {
          output_open_kind(kind);
 }
 
-static SHELL_NONNULL(1) bool passive_pipeline_open_rule(
+static SHELL_NONNULL(1) bool pipeline_setup_open_rule(
     const sg_effect_rule_t *rule) {
   return pipeline_setup_masking_action(rule->action) &&
          setup_path_selector_kind(rule->first.kind);
@@ -4708,11 +4708,11 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
        r->action != SG_EFFECT_DENY_IF &&
        r->action != SG_EFFECT_RESTRICT_ON_MATCH &&
        !open_budget_action(r->action) && !prior_return_action(r->action) &&
-       !passive_pipeline_open_rule(r)) ||
+       !pipeline_setup_open_rule(r)) ||
       (pathname_budget_kind(r->first.kind) &&
        r->first.original_open_descriptor_plus_one &&
        !open_budget_action(r->action) && !prior_return_action(r->action) &&
-       !passive_pipeline_open_rule(r)) ||
+       !pipeline_setup_open_rule(r)) ||
       ((direct_open_scope_kind(r->second.kind) ||
         pathname_budget_kind(r->second.kind)) &&
        r->second.original_open_descriptor_plus_one) ||
@@ -5152,7 +5152,7 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
         !metadata_launch_binding_kind(r->first.kind))))
     return false;
   if ((direct_open_scope_kind(r->first.kind) && r->first.path_open_modes &&
-       !passive_pipeline_open_rule(r) && !combined_open_budget(r) &&
+       !pipeline_setup_open_rule(r) && !combined_open_budget(r) &&
        !prior_return_action(r->action) &&
        !((r->action == SG_EFFECT_DENY_IF ||
           r->action == SG_EFFECT_RESTRICT_ON_MATCH) &&
@@ -5541,10 +5541,10 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
     return (r->action == SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS ||
             r->action == SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED) &&
            unary_effect_rule(r);
-  if (passive_pipeline_open_rule(r))
+  if (pipeline_setup_open_rule(r))
     return (r->first.path ||
             r->first.kind == SG_EFFECT_PATHNAME_OPEN_BUDGET_IN_CWD_TREE) &&
-           !r->first.owner_policy && unary_effect_rule(r);
+           unary_effect_rule(r);
   if (pipeline_member_pair_action(r->action))
     return !r->join && !r->invalidator && pipeline_member_binding_phases(r) &&
            (r->action != SG_EFFECT_REQUIRE_PIPE_MEMBER_PHASE_WITNESS ||
@@ -6497,8 +6497,9 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
        (helper_wrapper_file_operand_kind(rule->first.kind) ||
         helper_wrapper_file_operand_kind(rule->second.kind))))
     return SG_FLOW_KEYED_PAIR;
-  if (passive_pipeline_open_rule(rule))
-    return SG_FLOW_PASSIVE_PIPE_OPEN;
+  if (pipeline_setup_open_rule(rule))
+    return rule->first.owner_policy ? SG_FLOW_PIPE_FAILURE
+                                    : SG_FLOW_PASSIVE_PIPE_OPEN;
   if (file_observation_kind(rule->second.kind) || prior_pipeline_rule(rule))
     return SG_FLOW_PRIOR;
   if (batch_invocation_verification(rule))
@@ -7540,7 +7541,8 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
           !(step->pipeline_query &
             (SG_PIPE_COMPLETION | SG_PIPE_MEMBER_PAIR)) &&
           (step->rule.first.kind == SG_EFFECT_COMMAND ||
-           step->rule.first.kind == SG_EFFECT_COMMAND_ARGV_TAIL))
+           step->rule.first.kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
+           pipeline_setup_open_rule(&step->rule)))
         plan->pipeline_proof_phases |=
             1u << (step->pipeline_query & SG_PIPE_SETUP);
     } else {
@@ -32693,16 +32695,17 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14) sg_error_t
   return SG_OK;
 }
 
-/* The passive witness belongs to the stage's setup, not to an invocation
- * or to any one failed open. Join its possible/proved status with the
+/* The witness belongs to the stage's setup, not to an invocation or
+ * to any one failed open. Join its possible/proved status with the
  * selected original pathname using the normal setup census. */
-static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
-    eval_passive_pipe_open(const sg_effect_step_t *step,
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
+    eval_setup_masked_open(const sg_effect_step_t *step,
                            const shell_dep_graph_t *graph,
                            const shell_flow_command_index_t *phases,
                            const shell_flow_owner_set_t *owners,
                            setup_open_index_t *opens, uint32_t *visits,
-                           sg_effect_result_t *best, int *rank) {
+                           sg_effect_result_t *best, int *rank,
+                           command_subject_index_t *subjects) {
   const sg_effect_clause_t *clause = &step->rule.first;
   bool proof_only =
       step->rule.action == SG_EFFECT_DENY_IF_PIPE_SETUP_FAILURE_MASKED;
@@ -32754,6 +32757,15 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
              (match != FACT_YES || opens->phase_truth[slot] != FACT_YES ||
               mode != FACT_YES)))
           continue;
+        if (clause->owner_policy) {
+          sg_error_t error = SG_OK;
+          fact_truth_t subject = memoized_command_test(
+              subjects, &graph->nodes[owner], clause->owner_policy, &error);
+          if (error != SG_OK)
+            return error;
+          if (subject == FACT_NO || (proof_only && subject != FACT_YES))
+            continue;
+        }
         consider(best, rank, step, proof_only ? FACT_YES : FACT_UNKNOWN, i,
                  UINT32_MAX, owner, UINT32_MAX);
         return SG_OK;
@@ -32762,9 +32774,29 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
   }
   /* A missing direction does not hide a proved witness in the other.
    * For a requirement, it also cannot establish that the selector misses. */
-  if (!proof_only && requested != available)
-    consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, first,
-             UINT32_MAX);
+  if (!proof_only && requested != available) {
+    if (!clause->owner_policy) {
+      consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, first,
+               UINT32_MAX);
+      return SG_OK;
+    }
+    for (uint8_t owner = first; owner != SHELL_FLOW_NO_OWNER;
+         owner = shell_flow_owner_next(owners, (uint32_t)owner + 1u)) {
+      if (*visits == SG_EFFECT_MAX_VISITS)
+        return SG_ERR_TRUNC;
+      ++*visits;
+      sg_error_t error = SG_OK;
+      fact_truth_t subject = memoized_command_test(
+          subjects, &graph->nodes[owner], clause->owner_policy, &error);
+      if (error != SG_OK)
+        return error;
+      if (subject == FACT_NO)
+        continue;
+      consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, owner,
+               UINT32_MAX);
+      break;
+    }
+  }
   return SG_OK;
 }
 
@@ -33713,10 +33745,10 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10, 11) sg_error_t
           passive_pipe_open_candidates(graph, &passive_pipe_open);
         passive_pipe_open_ready = true;
       }
-      error = eval_passive_pipe_open(step, graph, modeled ? &commands : NULL,
-                                     proof_only ? &passive_pipe_open.proved
-                                                : &passive_pipe_open.possible,
-                                     &setup_opens, &visits, &best, &rank);
+      error = eval_setup_masked_open(
+          step, graph, modeled ? &commands : NULL,
+          proof_only ? &passive_pipe_open.proved : &passive_pipe_open.possible,
+          &setup_opens, &visits, &best, &rank, &subjects);
       if (error != SG_OK)
         return error;
       continue;
@@ -33857,6 +33889,14 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10, 11) sg_error_t
       const shell_flow_owner_set_t *owners =
           proved ? &pipe_failures[phase].proved
                  : &pipe_failures[phase].possible;
+      if (setup_path_selector_kind(step->rule.first.kind)) {
+        error = eval_setup_masked_open(step, graph, modeled ? &commands : NULL,
+                                       owners, &setup_opens, &visits, &best,
+                                       &rank, &subjects);
+        if (error != SG_OK)
+          return error;
+        continue;
+      }
       error = eval_pipe_failures(step, graph, owners, &subjects, &visits, &best,
                                  &rank, &pipeline_failure_cache[query], proved,
                                  first);

@@ -59544,6 +59544,38 @@ static void test_unary_open_rules_filter_original_modes(void) {
   st_policy_free(commands);
 }
 
+static void test_pipe_invoked_setup_path_scope(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  st_policy_t *subject = command_policy("true");
+  sg_effect_rule_t rule =
+      pipeline_setup_failure_rule(subject, SG_VERDICT_DENY, 60390);
+  rule.first.kind = SG_EFFECT_INPUT_OPEN;
+  rule.first.path = "/project/input";
+  rule.first.path_length = sizeof("/project/input") - 1u;
+  rule.first.original_open_descriptor_plus_one = 8;
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_input_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "true 7<input | [[ a == a ]]", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60390);
+  check_with_limits(gate, "false 7<input | [[ a == a ]]", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "true 7<other 0<input | [[ a == a ]]", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "true 7<input | [[ a == b ]]", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_DENY_IF_PIPE_SETUP_FAILURE_MASKED;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "true 7<input | [[ a == a ]]", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60390);
+  check_with_limits(gate, "true | [[ a == a ]] 7<input", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(subject);
+  st_policy_free(commands);
+}
+
 static void test_pipe_setup_failure_preservation(void) {
   st_policy_t *commands;
   sg_gate_t *gate = pipeline_failure_gate(&commands);
@@ -60152,6 +60184,7 @@ int main(void) {
   test_pipe_setup_failure_keeps_byteflow_distinct();
   test_pipe_setup_failure_unsupported_direct();
   test_pipe_setup_failure_scope_separation();
+  test_pipe_invoked_setup_path_scope();
   test_pipe_setup_failure_preservation();
   test_open_mode_selects_prior_metadata_requirement();
   test_pipe_passive_setup_path_scope();
