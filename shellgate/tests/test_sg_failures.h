@@ -47,6 +47,7 @@ size_t sg_test_background_join_owner_visits(void);
 size_t sg_test_background_pending_censuses(void);
 size_t sg_test_background_pending_key_censuses(void);
 size_t sg_test_background_key_reset_projections(void);
+size_t sg_test_workspace_checkpoint_projections(void);
 size_t sg_test_pipe_key_edge_walks(void);
 size_t sg_test_background_conflict_scans(void);
 size_t sg_test_background_completion_projections(void);

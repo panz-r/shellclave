@@ -27827,6 +27827,20 @@ static void test_path_attempts_are_bounded_by_lexical_workspace(void) {
   CHECK(sg_gate_set_effect_rules(gate, prefixes, 2) == SG_OK);
   check(gate, prefixed_checkpoint, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
         prefixes[1].id);
+  sg_effect_rule_t limits_with_checkpoint[] = {rule, rule};
+  limits_with_checkpoint[0].max_attempts = 2u;
+  limits_with_checkpoint[1].id++;
+  CHECK(sg_gate_set_effect_rules(gate, limits_with_checkpoint, 2) == SG_OK);
+  size_t workspace_projections = sg_test_workspace_checkpoint_projections();
+  check(gate,
+        "ROOTS=/shared:blue publish_fixture blue/a; "
+        "if checkpoint_fixture --root=./blue green; then "
+        "ROOTS=/shared:blue publish_fixture blue/b; "
+        "ROOTS=/shared:blue publish_fixture blue/c; "
+        "ROOTS=/shared:blue publish_fixture blue/d; true; else false; fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, limits_with_checkpoint[0].id);
+  CHECK(sg_test_workspace_checkpoint_projections() - workspace_projections ==
+        2u);
   rule.action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, operand_checkpoint, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);

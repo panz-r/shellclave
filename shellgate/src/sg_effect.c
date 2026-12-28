@@ -30653,6 +30653,8 @@ typedef struct {
   shell_flow_edge_cuts_t cuts;
   sg_effect_operand_bytes_t root_prefix;
   uint64_t literal_argv;
+  shell_flow_owner_set_t projected_workspace;
+  uint16_t workspace_keys[SHELL_DEP_MAX_NODES];
   uint16_t edge;
   uint8_t phases, result_cap, smallest_passing, root_argument;
   bool proof_only, has_cuts, selective, literal_root;
@@ -30718,6 +30720,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t prepare_open_route_index(
   memo->attempts.tightest_proved = memo->attempts.total_limit = 0;
   memo->attempts.exit_mask = completion_mask;
   memo->checkpoint.result_cap = memo->checkpoint.smallest_passing = 0;
+  memo->checkpoint.projected_workspace = (shell_flow_owner_set_t){0};
   memo->distinct_known = 0;
   memo->cleanup = memo->verifier = NULL;
   return SG_OK;
@@ -31031,6 +31034,14 @@ static unsigned pathname_checkpoint_phase(const shell_flow_point_t *point,
              : 0u;
 }
 
+#ifdef SHELLGATE_TEST_ALLOCATOR
+static _Thread_local size_t test_workspace_checkpoint_projections;
+
+size_t sg_test_workspace_checkpoint_projections(void) {
+  return test_workspace_checkpoint_projections;
+}
+#endif
+
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8, 9, 10) sg_error_t
     workspace_checkpoint_attempt_edge(
         const sg_effect_step_t *step, const shell_flow_graph_t *flow,
@@ -31041,52 +31052,66 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8, 9, 10) sg_error_t
   pathname_checkpoint_memo_t *checkpoint = &memo->checkpoint;
   const sg_effect_clause_t *selector = &step->rule.first;
   sg_error_t error = SG_OK;
-  if (!checkpoint->root_argument) {
-    error = prepare_workspace_path_names(workspace->context.graph, selector,
-                                         workspace->index, visits);
-    if (error != SG_OK)
-      return error;
-  }
+  bool names_ready = false;
   uint16_t reset_keys[SHELL_FLOW_MAX_POINTS][2] = {{0}};
   shell_flow_edge_cuts_t all = {0};
   bool any_selective = false, any_global = false;
-  uint16_t memo_keys[SHELL_DEP_MAX_NODES];
-  shell_flow_owner_set_t projected = {0};
-  for (uint16_t at = 0; at < flow->point_count; ++at) {
-    const shell_flow_point_t *point = &flow->points[at];
-    if (!shell_flow_point_contains(&checkpoint->cuts.edge[0], at))
-      continue;
-    const shell_dep_node_t *node =
-        &workspace->context.graph->nodes[point->owner];
-    uint8_t owner = point->owner;
-    if (!shell_flow_owner_contains(&projected, owner)) {
-      if (checkpoint->root_argument) {
-        if (node->cmd.token_count > SG_EFFECT_MAX_VISITS - *visits)
-          return SG_ERR_TRUNC;
-        *visits += node->cmd.token_count;
-        memo_keys[owner] = workspace_checkpoint_operand_keys(
-            workspace->context.graph, node, checkpoint, &memo->stream.keys,
-            subjects->arguments);
-      } else {
-        error = workspace_checkpoint_keys(
-            workspace, node, selector, &memo->stream.keys,
-            checkpoint->proof_only, &memo_keys[owner]);
-        if (error != SG_OK)
-          return error;
+  unsigned bytes = (flow->point_count + 7u) / 8u;
+  for (unsigned byte = 0; byte < bytes; ++byte) {
+    unsigned lane0 = checkpoint->cuts.edge[0].bits[byte];
+    unsigned lane1 = checkpoint->cuts.edge[1].bits[byte];
+    for (unsigned pending = lane0 | lane1; pending; pending &= pending - 1u) {
+      if (*visits >= SG_EFFECT_MAX_VISITS)
+        return SG_ERR_TRUNC;
+      ++*visits;
+      unsigned bit = shell_ctz32(pending);
+      uint16_t at = (uint16_t)(8u * byte + bit);
+      uint8_t owner = flow->points[at].owner;
+      if (!shell_flow_owner_contains(&checkpoint->projected_workspace, owner)) {
+        const shell_dep_node_t *node = &workspace->context.graph->nodes[owner];
+#ifdef SHELLGATE_TEST_ALLOCATOR
+        ++test_workspace_checkpoint_projections;
+#endif
+        if (checkpoint->root_argument) {
+          if (node->cmd.token_count > SG_EFFECT_MAX_VISITS - *visits)
+            return SG_ERR_TRUNC;
+          *visits += node->cmd.token_count;
+          checkpoint->workspace_keys[owner] = workspace_checkpoint_operand_keys(
+              workspace->context.graph, node, checkpoint, &memo->stream.keys,
+              subjects->arguments);
+        } else {
+          if (!names_ready) {
+            error = prepare_workspace_path_names(
+                workspace->context.graph, selector, workspace->index, visits);
+            if (error != SG_OK)
+              return error;
+            names_ready = true;
+          }
+          error = workspace_checkpoint_keys(
+              workspace, node, selector, &memo->stream.keys,
+              checkpoint->proof_only, &checkpoint->workspace_keys[owner]);
+          if (error != SG_OK)
+            return error;
+        }
+        shell_flow_owner_insert(&checkpoint->projected_workspace, owner);
       }
-      shell_flow_owner_insert(&projected, owner);
-    }
-    uint16_t keys = memo_keys[owner];
-    if (!keys)
-      continue;
-    for (unsigned e = 0; e < point->successor_count; ++e)
+      uint16_t keys = checkpoint->workspace_keys[owner];
+      if (!keys)
+        continue;
+      bool first = (lane0 & (1u << bit)) != 0;
+      bool second = (lane1 & (1u << bit)) != 0;
       if (keys == UINT16_MAX) {
-        shell_flow_point_insert(&all.edge[e], at);
+        if (first)
+          shell_flow_point_insert(&all.edge[0], at);
+        if (second)
+          shell_flow_point_insert(&all.edge[1], at);
         any_global = true;
       } else {
-        reset_keys[at][e] = keys;
+        reset_keys[at][0] = first ? keys : 0u;
+        reset_keys[at][1] = second ? keys : 0u;
         any_selective = true;
       }
+    }
   }
   if (!any_selective && !any_global)
     return workspace_attempt_edge(flow, reached, schedule, memo, limit, visits,
