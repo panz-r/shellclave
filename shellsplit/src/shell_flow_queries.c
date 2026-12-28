@@ -2802,6 +2802,7 @@ void shell_flow_umask_index_build_covered(
 typedef struct {
   shell_flow_soft_limit_range_t soft, hard;
   uint8_t relation;
+  shell_flow_resource_limit_range_t headroom;
 } flow_resource_bounds_t;
 
 /* Owner-facing numerical ranges do not pay for comparison state.
@@ -2824,17 +2825,49 @@ static inline SHELL_NONNULL(1) void flow_resource_store_relation(
 /* No encoded resource value is zero. Keep the join identity internally
  * distinct from public zero-initialized, unreachable owner ranges. */
 static const flow_resource_bounds_t flow_resource_bottom = {
-    .soft = {UINT32_MAX, 0}, .hard = {UINT32_MAX, 0}};
+    .soft = {UINT32_MAX, 0},
+    .hard = {UINT32_MAX, 0},
+    .headroom = {UINT32_MAX, 0}};
+static const shell_flow_resource_limit_range_t flow_headroom_unknown = {
+    1u, UINT32_MAX};
+static const shell_flow_resource_limit_range_t flow_headroom_zero = {1u, 1u};
+
+/* Derive a gap only at an endpoint-changing transfer. A join must join
+ * the incoming gap ranges instead of subtracting its widened endpoints. */
+static inline flow_resource_bounds_t
+flow_resource_describe(shell_flow_soft_limit_range_t soft,
+                       shell_flow_soft_limit_range_t hard, uint8_t relation,
+                       bool track_headroom) {
+  shell_flow_resource_limit_range_t gap = flow_headroom_zero;
+  if (!track_headroom)
+    gap = (shell_flow_resource_limit_range_t){0};
+  else if (relation != SHELL_FLOW_RESOURCE_AT_HARD &&
+           soft.lower != UINT32_MAX) {
+    if (hard.lower == UINT32_MAX &&
+        (soft.upper != UINT32_MAX ||
+         relation == SHELL_FLOW_RESOURCE_BELOW_HARD))
+      gap.lower = UINT32_MAX;
+    else if (hard.lower != UINT32_MAX && hard.lower > soft.upper)
+      gap.lower = hard.lower - soft.upper + 1u;
+    else if (relation == SHELL_FLOW_RESOURCE_BELOW_HARD)
+      gap.lower = 2u;
+    gap.upper = hard.upper == UINT32_MAX  ? UINT32_MAX
+                : hard.upper > soft.lower ? hard.upper - soft.lower + 1u
+                                          : 1u;
+  }
+  return (flow_resource_bounds_t){
+      .soft = soft, .hard = hard, .relation = relation, .headroom = gap};
+}
 
 static inline flow_resource_bounds_t
 flow_resource_ranges(shell_flow_soft_limit_range_t soft,
-                     shell_flow_soft_limit_range_t hard) {
+                     shell_flow_soft_limit_range_t hard, bool track_headroom) {
   uint8_t relation = SHELL_FLOW_RESOURCE_RELATION_EITHER;
   if (soft.upper < hard.lower)
     relation = SHELL_FLOW_RESOURCE_BELOW_HARD;
   else if (soft.lower >= hard.upper)
     relation = SHELL_FLOW_RESOURCE_AT_HARD;
-  return (flow_resource_bounds_t){soft, hard, relation};
+  return flow_resource_describe(soft, hard, relation, track_headroom);
 }
 
 static inline flow_resource_bounds_t flow_limit_apply(
@@ -2858,12 +2891,14 @@ static inline flow_resource_bounds_t flow_limit_apply(
      * lower bound implied by its untouched soft limit. */
     if (before.hard.lower < before.soft.lower)
       before.hard.lower = before.soft.lower;
-    if (effect.hard_from_soft ||
-        (effect.raises_soft && shell_dep_resource_ordered_counts(resource)))
-      before.relation = SHELL_FLOW_RESOURCE_AT_HARD;
-    else
-      before.relation = flow_resource_ranges(before.soft, before.hard).relation;
-    return before;
+    return effect.hard_from_soft ||
+                   (effect.raises_soft &&
+                    shell_dep_resource_ordered_counts(resource))
+               ? flow_resource_describe(before.soft, before.hard,
+                                        SHELL_FLOW_RESOURCE_AT_HARD,
+                                        before.headroom.upper != 0u)
+               : flow_resource_ranges(before.soft, before.hard,
+                                      before.headroom.upper != 0u);
   }
   before.soft = amount;
   /* A soft-only write cannot exceed the retained hard ceiling, even
@@ -2879,9 +2914,11 @@ static inline flow_resource_bounds_t flow_limit_apply(
       before.hard.lower = amount.lower;
   }
   return effect.writes_hard
-             ? (flow_resource_bounds_t){before.soft, before.hard,
-                                        SHELL_FLOW_RESOURCE_AT_HARD}
-             : flow_resource_ranges(before.soft, before.hard);
+             ? flow_resource_describe(before.soft, before.hard,
+                                      SHELL_FLOW_RESOURCE_AT_HARD,
+                                      before.headroom.upper != 0u)
+             : flow_resource_ranges(before.soft, before.hard,
+                                    before.headroom.upper != 0u);
 }
 
 static inline shell_flow_soft_limit_range_t
@@ -2929,9 +2966,10 @@ static inline SHELL_NONNULL(1, 2) flow_resource_bounds_t
       return before;
     if (effect.soft_only_footprint && shell_dep_resource_tracks_hard(resource))
       return flow_resource_ranges(
-          (shell_flow_soft_limit_range_t){1, before.hard.upper}, before.hard);
+          (shell_flow_soft_limit_range_t){1, before.hard.upper}, before.hard,
+          before.headroom.upper != 0u);
     const shell_flow_soft_limit_range_t unknown = {1, UINT32_MAX};
-    return flow_resource_ranges(unknown, unknown);
+    return flow_resource_ranges(unknown, unknown, before.headroom.upper != 0u);
   }
   if (effect.resource != resource || phase == SHELL_FLOW_INVOKE ||
       (phase == SHELL_FLOW_RETURN_FAILURE && !effect.may_write_on_failure))
@@ -2971,49 +3009,59 @@ static inline SHELL_NONNULL(1, 2) flow_resource_bounds_t
       if (floor < before.soft.lower)
         floor = before.soft.lower;
       return flow_resource_ranges(
-          before.soft, (shell_flow_soft_limit_range_t){floor, UINT32_MAX});
+          before.soft, (shell_flow_soft_limit_range_t){floor, UINT32_MAX},
+          before.headroom.upper != 0u);
     }
     const shell_flow_soft_limit_range_t unknown = {1, UINT32_MAX};
     if (effect.writes_hard) {
       if (!ordered)
-        return flow_resource_ranges(unknown, unknown);
+        return flow_resource_ranges(unknown, unknown,
+                                    before.headroom.upper != 0u);
       /* Each committed joint request writes the same amount to both
        * endpoints. Failure may leave the incoming (possibly unequal)
        * pair, so keep its comparison as well as equality. */
       uint32_t upper = extreme ? extreme : UINT32_MAX;
       const shell_flow_soft_limit_range_t possible_write = {1, upper};
       return (flow_resource_bounds_t){
-          flow_limit_join(before.soft, possible_write),
-          flow_limit_join(before.hard, possible_write),
-          before.relation | SHELL_FLOW_RESOURCE_AT_HARD};
+          .soft = flow_limit_join(before.soft, possible_write),
+          .hard = flow_limit_join(before.hard, possible_write),
+          .relation = before.relation | SHELL_FLOW_RESOURCE_AT_HARD,
+          .headroom = flow_limit_join(before.headroom, flow_headroom_zero)};
     }
     uint32_t ceiling = before.hard.upper;
     if (extreme && extreme < ceiling)
       ceiling = extreme > before.soft.upper ? extreme : before.soft.upper;
     return flow_resource_ranges((shell_flow_soft_limit_range_t){1, ceiling},
-                                before.hard);
+                                before.hard, before.headroom.upper != 0u);
   }
   flow_resource_bounds_t after =
       flow_limit_apply(before, effect, resource, opaque_minimum);
   if (phase == SHELL_FLOW_RETURN_FAILURE)
-    return (flow_resource_bounds_t){flow_limit_join(after.soft, before.soft),
-                                    flow_limit_join(after.hard, before.hard),
-                                    after.relation | before.relation};
+    return (flow_resource_bounds_t){
+        .soft = flow_limit_join(after.soft, before.soft),
+        .hard = flow_limit_join(after.hard, before.hard),
+        .relation = after.relation | before.relation,
+        .headroom = flow_limit_join(after.headroom, before.headroom)};
   return after;
 }
 
 static inline SHELL_NONNULL(1, 2, 4) void flow_soft_limit_step(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph, uint16_t at,
     flow_resource_lanes_t *incoming, uint8_t *relations,
-    flow_scheduled_work_t *work, shell_flow_soft_limit_resource_t resource) {
+    shell_flow_resource_limit_range_t *headroom, flow_scheduled_work_t *work,
+    shell_flow_soft_limit_resource_t resource) {
   const shell_flow_point_t *point = &graph->points[at];
   if (!incoming[at].soft.upper)
     return;
   bool restore = point->kind == SHELL_FLOW_SCOPE_RESTORE;
   uint16_t from =
       restore ? shell_flow_scope_entry_id(at, point->returning_status) : at;
-  flow_resource_bounds_t state = {incoming[from].soft, incoming[from].hard,
-                                  flow_resource_relation_at(relations, from)};
+  flow_resource_bounds_t state = {
+      .soft = incoming[from].soft,
+      .hard = incoming[from].hard,
+      .relation = flow_resource_relation_at(relations, from),
+      .headroom =
+          headroom ? headroom[from] : (shell_flow_resource_limit_range_t){0}};
   flow_resource_bounds_t after =
       restore ? state : flow_soft_limit_after(dep, point, state, resource);
   if (work && point->kind == SHELL_FLOW_SCOPE_ENTRY)
@@ -3039,6 +3087,15 @@ static inline SHELL_NONNULL(1, 2, 4) void flow_soft_limit_step(
         changed = true;
       }
     }
+    if (headroom) {
+      shell_flow_resource_limit_range_t prior_gap = headroom[to];
+      shell_flow_resource_limit_range_t gap =
+          flow_limit_join(after.headroom, prior_gap);
+      if (gap.lower != prior_gap.lower || gap.upper != prior_gap.upper) {
+        headroom[to] = gap;
+        changed = true;
+      }
+    }
     if (changed) {
       incoming[to] = joined;
       if (work)
@@ -3051,7 +3108,8 @@ static inline SHELL_NONNULL(1, 2, 4) void flow_soft_limit_step(
  * inherited ceiling. That ceiling also bounds soft at entry. */
 static inline flow_resource_bounds_t
 flow_limit_entry(const shell_dep_entry_resource_limits_t *entry,
-                 shell_flow_soft_limit_resource_t resource) {
+                 shell_flow_soft_limit_resource_t resource,
+                 bool track_headroom) {
   const shell_flow_resource_limit_range_t unknown = {
       1, SHELL_DEP_SOFT_LIMIT_UNKNOWN};
   flow_resource_bounds_t bounds = {.soft = unknown, .hard = unknown};
@@ -3071,7 +3129,7 @@ flow_limit_entry(const shell_dep_entry_resource_limits_t *entry,
         bounds.hard.lower = bounds.soft.lower;
     }
   }
-  return flow_resource_ranges(bounds.soft, bounds.hard);
+  return flow_resource_ranges(bounds.soft, bounds.hard, track_headroom);
 }
 
 _Static_assert(SHELL_FLOW_SOFT_LIMIT_COUNT <= 32, "resource seed mask");
@@ -3084,7 +3142,7 @@ shell_flow_soft_limit_seed_mask(const shell_dep_graph_t *dep,
   if (dep->entry_resource_limits)
     for (unsigned i = 0; i < SHELL_FLOW_SOFT_LIMIT_COUNT; ++i) {
       flow_resource_bounds_t bounds =
-          flow_limit_entry(dep->entry_resource_limits, i);
+          flow_limit_entry(dep->entry_resource_limits, i, false);
       if (bounds.soft.upper != SHELL_DEP_SOFT_LIMIT_UNKNOWN ||
           bounds.soft.lower > 1u || bounds.hard.lower > 1u)
         seeds |= UINT32_C(1) << i;
@@ -3102,17 +3160,26 @@ shell_flow_soft_limit_seed_mask(const shell_dep_graph_t *dep,
   return seeds;
 }
 
-static SHELL_NONNULL(1, 2, 3, 4) void flow_resource_limit_project(
+static SHELL_NONNULL(1, 2, 3, 4, 7) void flow_resource_limit_project(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
     const shell_flow_command_index_t *commands,
     const shell_flow_schedule_t *schedule, uint32_t seeds,
     shell_flow_soft_limit_resource_t resource,
-    shell_flow_resource_limit_range_t *soft_launch,
-    shell_flow_resource_limit_range_t *hard_launch,
-    shell_flow_resource_limit_range_t *soft_setup,
-    shell_flow_resource_limit_range_t *hard_setup, uint8_t *relation_launch,
-    uint8_t *relation_setup, uint8_t *relations) {
+    const shell_flow_resource_limit_outputs_t *outputs, uint8_t *relations,
+    shell_flow_resource_limit_range_t *headroom) {
+  shell_flow_resource_limit_range_t *soft_launch = outputs->soft_launch;
+  shell_flow_resource_limit_range_t *hard_launch = outputs->hard_launch;
+  shell_flow_resource_limit_range_t *soft_setup = outputs->soft_setup;
+  shell_flow_resource_limit_range_t *hard_setup = outputs->hard_setup;
+  shell_flow_resource_limit_range_t *gap_launch = outputs->headroom_launch;
+  shell_flow_resource_limit_range_t *gap_setup = outputs->headroom_setup;
+  uint8_t *relation_launch = outputs->relation_launch;
+  uint8_t *relation_setup = outputs->relation_setup;
   size_t bytes = dep->node_count * sizeof(shell_flow_resource_limit_range_t);
+  if (gap_launch)
+    memset(gap_launch, 0, bytes);
+  if (gap_setup)
+    memset(gap_setup, 0, bytes);
   if (relation_launch)
     memset(relation_launch, 0, dep->node_count);
   if (relation_setup)
@@ -3136,8 +3203,10 @@ static SHELL_NONNULL(1, 2, 3, 4) void flow_resource_limit_project(
         hard_launch[owner] = unknown;
       if (relation_launch)
         relation_launch[owner] = SHELL_FLOW_RESOURCE_RELATION_EITHER;
+      if (gap_launch)
+        gap_launch[owner] = flow_headroom_unknown;
     }
-    if (soft_setup || hard_setup || relation_setup)
+    if (soft_setup || hard_setup || relation_setup || gap_setup)
       for (uint16_t j = 0; j < commands->setup_count; ++j) {
         uint8_t owner = graph->points[commands->setup[j]].owner;
         if (soft_setup)
@@ -3146,6 +3215,8 @@ static SHELL_NONNULL(1, 2, 3, 4) void flow_resource_limit_project(
           hard_setup[owner] = unknown;
         if (relation_setup)
           relation_setup[owner] = SHELL_FLOW_RESOURCE_RELATION_EITHER;
+        if (gap_setup)
+          gap_setup[owner] = flow_headroom_unknown;
       }
     return;
   }
@@ -3154,7 +3225,7 @@ static SHELL_NONNULL(1, 2, 3, 4) void flow_resource_limit_project(
     incoming[j] = (flow_resource_lanes_t){flow_resource_bottom.soft,
                                           flow_resource_bottom.hard};
   flow_resource_bounds_t entry =
-      flow_limit_entry(dep->entry_resource_limits, resource);
+      flow_limit_entry(dep->entry_resource_limits, resource, headroom != NULL);
   incoming[SHELL_FLOW_ENTRY_ID] =
       (flow_resource_lanes_t){entry.soft, entry.hard};
   if (relations) {
@@ -3162,17 +3233,22 @@ static SHELL_NONNULL(1, 2, 3, 4) void flow_resource_limit_project(
     flow_resource_store_relation(relations, SHELL_FLOW_ENTRY_ID,
                                  entry.relation);
   }
+  if (headroom) {
+    for (uint16_t j = 0; j < graph->point_count; ++j)
+      headroom[j] = flow_resource_bottom.headroom;
+    headroom[SHELL_FLOW_ENTRY_ID] = entry.headroom;
+  }
   if (schedule->acyclic) {
     for (uint16_t j = 0; j < schedule->order.count; ++j)
       flow_soft_limit_step(dep, graph, schedule->order.points[j], incoming,
-                           relations, NULL, resource);
+                           relations, headroom, NULL, resource);
   } else {
     flow_scheduled_work_t work;
     flow_scheduled_work_start(&work, SHELL_FLOW_MAX_POINTS, SHELL_FLOW_ENTRY_ID,
                               &schedule->components);
     uint16_t at;
     while ((at = flow_scheduled_next(&work)) != SHELL_FLOW_NO_POINT)
-      flow_soft_limit_step(dep, graph, at, incoming, relations, &work,
+      flow_soft_limit_step(dep, graph, at, incoming, relations, headroom, &work,
                            resource);
   }
   for (uint16_t j = 0; j < commands->invocation_count; ++j) {
@@ -3184,12 +3260,14 @@ static SHELL_NONNULL(1, 2, 3, 4) void flow_resource_limit_project(
       soft_launch[owner] = incoming[id].soft;
     if (hard_launch)
       hard_launch[owner] = incoming[id].hard;
+    if (gap_launch)
+      gap_launch[owner] = headroom ? headroom[id] : flow_headroom_unknown;
     if (relation_launch)
       relation_launch[owner] = shell_dep_resource_tracks_hard(resource)
                                    ? flow_resource_relation_at(relations, id)
                                    : SHELL_FLOW_RESOURCE_RELATION_EITHER;
   }
-  if (soft_setup || hard_setup || relation_setup)
+  if (soft_setup || hard_setup || relation_setup || gap_setup)
     for (uint16_t j = 0; j < commands->setup_count; ++j) {
       uint16_t id = commands->setup[j];
       uint8_t owner = graph->points[id].owner;
@@ -3199,6 +3277,8 @@ static SHELL_NONNULL(1, 2, 3, 4) void flow_resource_limit_project(
         soft_setup[owner] = incoming[id].soft;
       if (hard_setup)
         hard_setup[owner] = incoming[id].hard;
+      if (gap_setup)
+        gap_setup[owner] = headroom ? headroom[id] : flow_headroom_unknown;
       if (relation_setup)
         relation_setup[owner] = shell_dep_resource_tracks_hard(resource)
                                     ? flow_resource_relation_at(relations, id)
@@ -3214,9 +3294,12 @@ void shell_flow_resource_limit_index_build(
     shell_flow_resource_limit_range_t *soft_launch,
     shell_flow_resource_limit_range_t *hard_launch,
     shell_flow_resource_limit_range_t *soft_setup) {
+  const shell_flow_resource_limit_outputs_t outputs = {
+      .soft_launch = soft_launch,
+      .hard_launch = hard_launch,
+      .soft_setup = soft_setup};
   flow_resource_limit_project(dep, graph, commands, schedule, seeds, resource,
-                              soft_launch, hard_launch, soft_setup, NULL, NULL,
-                              NULL, NULL);
+                              &outputs, NULL, NULL);
 }
 
 void shell_flow_resource_limit_index_build_relational(
@@ -3228,9 +3311,13 @@ void shell_flow_resource_limit_index_build_relational(
     shell_flow_resource_limit_range_t *hard_launch,
     shell_flow_resource_limit_range_t *soft_setup, uint8_t *relation_launch) {
   uint8_t relations[(SHELL_FLOW_MAX_POINTS + 3u) / 4u];
+  const shell_flow_resource_limit_outputs_t outputs = {
+      .soft_launch = soft_launch,
+      .hard_launch = hard_launch,
+      .soft_setup = soft_setup,
+      .relation_launch = relation_launch};
   flow_resource_limit_project(dep, graph, commands, schedule, seeds, resource,
-                              soft_launch, hard_launch, soft_setup, NULL,
-                              relation_launch, NULL, relations);
+                              &outputs, relations, NULL);
 }
 
 void shell_flow_resource_limit_index_build_outputs(
@@ -3240,11 +3327,20 @@ void shell_flow_resource_limit_index_build_outputs(
     shell_flow_soft_limit_resource_t resource,
     const shell_flow_resource_limit_outputs_t *outputs) {
   uint8_t relations[(SHELL_FLOW_MAX_POINTS + 3u) / 4u];
-  flow_resource_limit_project(
-      dep, graph, commands, schedule, seeds, resource, outputs->soft_launch,
-      outputs->hard_launch, outputs->soft_setup, outputs->hard_setup,
-      outputs->relation_launch, outputs->relation_setup,
-      outputs->relation_launch || outputs->relation_setup ? relations : NULL);
+  if ((outputs->headroom_launch || outputs->headroom_setup) &&
+      shell_dep_resource_ordered_counts(resource)) {
+    /* Keep this O(points) lane demand-driven; ordinary endpoint or
+     * equality queries retain their existing point storage. */
+    shell_flow_resource_limit_range_t
+        headroom[graph->point_count ? graph->point_count : 1u];
+    flow_resource_limit_project(dep, graph, commands, schedule, seeds, resource,
+                                outputs, relations, headroom);
+  } else {
+    flow_resource_limit_project(
+        dep, graph, commands, schedule, seeds, resource, outputs,
+        outputs->relation_launch || outputs->relation_setup ? relations : NULL,
+        NULL);
+  }
 }
 
 void shell_flow_soft_limit_index_build_phases(

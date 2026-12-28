@@ -1212,6 +1212,12 @@ typedef struct {
   shell_flow_resource_limit_range_t *soft_launch, *hard_launch;
   shell_flow_resource_limit_range_t *soft_setup, *hard_setup;
   uint8_t *relation_launch, *relation_setup;
+  /* Optional numeric headroom (hard minus soft) for ordered-count
+   * resources. Finite gaps are encoded plus one; UINT32_MAX is infinite
+   * when proved as a lower bound. Unlimited soft has zero headroom.
+   * Unknown or unsupported gaps use [1, UINT32_MAX]. A zero upper bound
+   * means unreached. Each requested span has dep->node_count entries. */
+  shell_flow_resource_limit_range_t *headroom_launch, *headroom_setup;
 } shell_flow_resource_limit_outputs_t;
 
 void shell_flow_resource_limit_index_build_outputs(
