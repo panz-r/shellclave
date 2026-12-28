@@ -35301,6 +35301,7 @@ static void test_direct_traversal_root_in_workspace(void) {
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *owner = command_policy("prune_fixture * * note");
   add_command_pattern(owner, "prune_fixture * * * note");
+  add_command_pattern(owner, "prune_fixture * * * * note");
   st_policy_t *inspect = command_policy("inspect_fixture");
   CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
   CHECK(sg_gate_add_policy_borrowed(gate, inspect, SG_VERDICT_ALLOW) == SG_OK);
@@ -35422,6 +35423,27 @@ static void test_direct_traversal_root_in_workspace(void) {
                     "cd \"$unknown\" || exit 1; WORK_ROOTS=jobs "
                     "prune_fixture jobs/stage jobs/stage/a /jobs/stage/a note",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, unique.id);
+
+  sg_effect_rule_t disjoint_targets = unique;
+  disjoint_targets.id++;
+  disjoint_targets.first.traversal_requires_distinct_targets = false;
+  disjoint_targets.first.traversal_requires_nonoverlapping_targets = true;
+  disjoint_targets.first.maximum_path_tail_depth = 0u;
+  CHECK(sg_gate_set_effect_rules(gate, &disjoint_targets, 1) == SG_OK);
+  check_with_limits(gate,
+                    "WORK_ROOTS=jobs prune_fixture jobs/stage "
+                    "jobs/stage/a jobs/stage/a-other jobs/stage/a/item note",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    disjoint_targets.id);
+  check_with_limits(gate,
+                    "WORK_ROOTS=jobs prune_fixture jobs/stage "
+                    "jobs/stage/a/item jobs/stage/a-other jobs/stage/a note",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    disjoint_targets.id);
+  check_with_limits(gate,
+                    "WORK_ROOTS=jobs prune_fixture jobs/stage "
+                    "jobs/stage/a jobs/stage/a-other jobs/stage/ab/item note",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
 
   sg_effect_rule_t anchored = rule;
   anchored.id += 1000u;
@@ -45017,6 +45039,21 @@ static void test_helper_declared_staged_replacement(void) {
   check(gate,
         "delegate_fixture -- publish_fixture --root=/project/stage "
         "--target=/project/stage/a --target=relative",
+        SG_EFFECT_NO_MATCH, 0, 0);
+
+  sg_effect_rule_t nonoverlapping = distinct_targets;
+  nonoverlapping.id++;
+  nonoverlapping.action = SG_EFFECT_REQUIRE;
+  nonoverlapping.first.traversal_requires_distinct_targets = false;
+  nonoverlapping.first.traversal_requires_nonoverlapping_targets = true;
+  CHECK(sg_gate_set_effect_rules(gate, &nonoverlapping, 1) == SG_OK);
+  check(gate,
+        "delegate_fixture -- publish_fixture --root=/project/stage "
+        "--target=/project/stage/a/item --target=/project/stage/a",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, nonoverlapping.id);
+  check(gate,
+        "delegate_fixture -- publish_fixture --root=/project/stage "
+        "--target=/project/stage/a --target=/project/stage/ab/item",
         SG_EFFECT_NO_MATCH, 0, 0);
 
   rule.action = SG_EFFECT_DENY_IF;

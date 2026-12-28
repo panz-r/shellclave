@@ -2712,6 +2712,12 @@ static SHELL_NONNULL(1) unsigned path_list_required_position(
   return 0u;
 }
 
+static SHELL_NONNULL(1) bool traversal_needs_target_keys(
+    const sg_effect_clause_t *clause) {
+  return clause->traversal_requires_distinct_targets ||
+         clause->traversal_requires_nonoverlapping_targets;
+}
+
 static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     const sg_effect_clause_t *c, const sg_effect_operand_model_t *model,
     bool option_key) {
@@ -3586,7 +3592,7 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
   if (!valid_traversal_request_form(c->traversal_root_request_form) ||
       !valid_traversal_request_form(c->traversal_target_request_form))
     return false;
-  if (c->traversal_requires_distinct_targets &&
+  if (traversal_needs_target_keys(c) &&
       c->kind != SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT &&
       !workspace_traversal_kind(c->kind))
     return false;
@@ -5090,11 +5096,11 @@ static SHELL_NONNULL(1) unsigned setting_environment_rows(
 
 static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
                                            uint8_t *pipe_rows) {
-  if ((r->first.traversal_requires_distinct_targets &&
+  if ((traversal_needs_target_keys(&r->first) &&
        ((r->action != SG_EFFECT_REQUIRE && r->action != SG_EFFECT_DENY_IF) ||
         !unary_effect_rule(r))) ||
-      r->second.traversal_requires_distinct_targets ||
-      (r->invalidator && r->invalidator->traversal_requires_distinct_targets))
+      traversal_needs_target_keys(&r->second) ||
+      (r->invalidator && traversal_needs_target_keys(r->invalidator)))
     return false;
   bool setup_lifecycle = r->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT ||
                          r->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED;
@@ -16878,6 +16884,8 @@ static SHELL_NONNULL(1, 2) bool same_pathname_window_contract(
              b->minimum_traversal_target_depth &&
          a->traversal_requires_distinct_targets ==
              b->traversal_requires_distinct_targets &&
+         a->traversal_requires_nonoverlapping_targets ==
+             b->traversal_requires_nonoverlapping_targets &&
          a->maximum_path_tail_depth == b->maximum_path_tail_depth;
 }
 
@@ -20662,6 +20670,39 @@ static SHELL_NONNULL(1, 2) fact_truth_t
   return !label ? FACT_UNKNOWN : label <= prior ? FACT_NO : FACT_YES;
 }
 
+/* Component order groups a key immediately with its lexical subtree.
+ * Ordinary byte order could put "a-other" between "a" and "a/child". */
+static int traversal_component_order(const void *left, const void *right) {
+  const sg_effect_operand_bytes_t *a = left, *b = right;
+  size_t width = a->length < b->length ? a->length : b->length;
+  for (size_t j = 0; j < width; ++j) {
+    unsigned x = (unsigned char)a->data[j], y = (unsigned char)b->data[j];
+    if (x != y)
+      return x == '/' ? -1 : y == '/' ? 1 : (int)x - (int)y;
+  }
+  return (a->length > b->length) - (a->length < b->length);
+}
+
+static SHELL_NONNULL(1) bool route_keys_have_ancestor_overlap(
+    const route_keys_t *keys) {
+  if (keys->count < 2u)
+    return false;
+  sg_effect_operand_bytes_t paths[keys->count];
+  unsigned count = 0u;
+  for (unsigned j = 0; j < ROUTE_KEY_SLOTS; ++j) {
+    const route_key_slot_t *slot = &keys->slots[j];
+    if (slot->label)
+      paths[count++] =
+          (sg_effect_operand_bytes_t){keys->bytes + slot->offset, slot->length};
+  }
+  qsort(paths, count, sizeof(*paths), traversal_component_order);
+  for (unsigned j = 1u; j < count; ++j)
+    if (path_in_lexical_tree(paths[j].data, paths[j].length, paths[j - 1u].data,
+                             paths[j - 1u].length))
+      return true;
+  return false;
+}
+
 static SHELL_NONNULL(1, 2, 3, 4, 7, 8, 9) fact_truth_t
     scan_workspace_tail(const shell_dep_graph_t *graph,
                         const shell_dep_cmd_t *cmd, path_tail_t *tail,
@@ -20780,6 +20821,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 7, 8, 9) fact_truth_t
       active -= field_pass == FACT_NO;
     }
   }
+  if (unique && clause->traversal_requires_nonoverlapping_targets &&
+      route_keys_have_ancestor_overlap(unique))
+    return FACT_NO;
   symbolic_workspace_prefix_t symbolic_summary = {0};
   if (symbolic_length) {
     symbolic_summary = (symbolic_workspace_prefix_t){
@@ -21352,7 +21396,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 8, 9) fact_truth_t workspace_tail_values(
     const path_tail_t *tail, uint8_t count, bool absent, uint32_t *visits,
     sg_error_t *error, const workspace_tail_bindings_t *aux, bool opaque) {
   route_keys_t *unique = NULL;
-  if (clause->traversal_requires_distinct_targets && tail->remaining > 1u) {
+  if (traversal_needs_target_keys(clause) && tail->remaining > 1u) {
     unique = malloc(sizeof(*unique));
     if (!unique) {
       *error = SG_ERR_MEMORY;
@@ -25719,6 +25763,9 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t project_helper_targets_below_root(
         result = FACT_UNKNOWN;
     }
   }
+  if (unique && clause->traversal_requires_nonoverlapping_targets &&
+      route_keys_have_ancestor_overlap(unique))
+    return FACT_NO;
   return result;
 }
 
@@ -25729,7 +25776,7 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t helper_targets_below_root(
     sg_effect_operand_bytes_t root, const shell_netstring_view_t *first,
     const unsigned char *end, size_t remaining,
     sg_effect_operand_bytes_t prefix, helper_path_lane_t lane) {
-  if (!clause->traversal_requires_distinct_targets || remaining < 2u)
+  if (!traversal_needs_target_keys(clause) || remaining < 2u)
     return project_helper_targets_below_root(graph, clause, root, first, end,
                                              remaining, prefix, lane, NULL);
   route_keys_t keys;

@@ -3040,6 +3040,11 @@ typedef struct {
    * Expanded aliases do not count as different paths. An unresolved
    * target cannot prove distinctness; this does not assert file identity. */
   bool traversal_requires_distinct_targets;
+  /* On the same selectors, disallow duplicate targets and any target
+   * that is a lexical ancestor of another target in that launch lane.
+   * Similar component spellings are not overlap. No symlink or actual
+   * traversal-time identity is inferred. */
+  bool traversal_requires_nonoverlapping_targets;
   /* Disallow selecting the containing approved root itself. Another
    * approved ancestor may prove strict containment. Lexical only. */
   bool traversal_root_strict;
