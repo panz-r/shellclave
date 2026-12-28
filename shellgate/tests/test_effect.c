@@ -59800,6 +59800,22 @@ static void test_file_observation_before_auxiliary_binding(void) {
   check_with_limits(gate, "worker 3>in/a", &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "worker 3<in/a 3<&-", &limits, SG_EFFECT_NO_MATCH, 0,
                     0);
+  limits.capture_launch_fd_covers = true;
+  check_with_limits(gate,
+                    "[[ -f in/a && -f in/b ]] && { "
+                    "if probe; then exec 3<in/a || exit 1; "
+                    "else exec 3<in/b || exit 1; fi; worker; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "[[ -f in/a ]] && { "
+                    "if probe; then exec 3<in/a || exit 1; "
+                    "else exec 3<in/b || exit 1; fi; worker; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "[[ -f in/a ]] && { "
+                    "if probe; then exec 3<in/a || exit 1; "
+                    "else exec 3<outside || exit 1; fi; worker; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   rule.metadata_reset_on_output = true;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   limits.capture_output_opens = true;
@@ -60549,6 +60565,17 @@ static void test_declared_binding_expires_prior_metadata(void) {
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60717);
   check_with_limits(gate, "[[ a -nt b ]] && { peer 3<b; worker <a; }", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
+  limits.capture_launch_fd_covers = true;
+  check_with_limits(gate,
+                    "[[ a -nt b ]] && { "
+                    "if probe; then exec 3>c || exit 1; "
+                    "else exec 3>d || exit 1; fi; peer; worker <a; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "[[ a -nt b ]] && { "
+                    "if probe; then exec 3>c || exit 1; "
+                    "else exec 3>b || exit 1; fi; peer; worker <a; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(writer);
   st_policy_free(commands);

@@ -21338,10 +21338,10 @@ static SHELL_NONNULL(1, 2, 3) uint16_t
                                const sg_effect_clause_t *selector) {
   if (auxiliary_route_binding_kind(selector->kind)) {
     unsigned slot = selector->auxiliary_descriptor - SHELL_DEP_LAUNCH_FD_FIRST;
-    uint16_t file = shell_dep_auxiliary_launch_file(cmd, slot);
-    return select_auxiliary_file(graph, file, selector, slot) == FACT_NO
+    uint16_t cover = shell_dep_auxiliary_launch_cover(cmd, slot);
+    return select_auxiliary_file(graph, cover, selector, slot) == FACT_NO
                ? 0
-               : launch_binding_documents(file, 0);
+               : auxiliary_binding_documents(cover);
   }
   if (launch_output_binding_kind(selector->kind)) {
     unsigned lane = selector->output_descriptor - 1u;
