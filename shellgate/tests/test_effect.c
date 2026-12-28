@@ -55121,6 +55121,19 @@ static void test_declared_file_tail_under_effective_workspace(void) {
                     "else export JOB_ROOT=/project/a || exit 1; fi; "
                     "clean_paths -- a/item a/child/item",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "cd staging && JOB_ROOT=./a clean_paths -- a/item a/deep/item",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd staging && JOB_ROOT=./a clean_paths -- a/item ab/item",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate, "cd staging && JOB_ROOT=./a clean_paths -- a/item a/../item",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate,
+      "cd staging && JOB_ROOT=/project/a clean_paths -- a/item a/deep/item",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   rule.action = SG_EFFECT_DENY_IF;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate, rejected, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
@@ -55162,6 +55175,30 @@ static void test_declared_file_tail_under_effective_workspace(void) {
   check_with_limits(gate, mixed, &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, rejected, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
                     60237);
+  rule.action = SG_EFFECT_REQUIRE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "cd staging && JOB_ROOT=a:b clean_paths -- a/item b/item",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "cd staging && JOB_ROOT=/fixed:a clean_paths -- a/item /fixed/item",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "cd staging && JOB_ROOT=/fixed:a: clean_paths -- a/item /fixed/item",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.path_tail_common_root = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "cd staging && JOB_ROOT=a:b clean_paths -- a/item b/item",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate, "cd staging && JOB_ROOT=/fixed:a clean_paths -- a/item /fixed/item",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate, "cd staging && JOB_ROOT=a:b clean_paths -- a/item a/child/item",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.path_tail_common_root = false;
   rule.first.workspace_root_precedence = true;
   rule.first.environment_precedence = "JOB_ROOT:DEFAULT_ROOT";
   rule.first.environment_precedence_length =
@@ -55211,6 +55248,12 @@ static void test_declared_file_tail_under_effective_workspace(void) {
       gate,
       "JOB_ROOT=$unsure DEFAULT_ROOT=a/x clean_paths --label -- -- a/x a/x",
       &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60237);
+  check_with_limits(
+      gate, "cd staging && JOB_ROOT=a/x clean_paths --label note -- a/x ./a/x",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "cd staging && JOB_ROOT=a/x clean_paths --label note -- a/x ./a/y",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   model.setting_stop_at_operand = true;
   model.window_positional_data = true;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
