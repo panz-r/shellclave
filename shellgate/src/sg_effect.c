@@ -16790,7 +16790,8 @@ static bool wrong_environment_binding_origin(enum env_binding_origin origin,
 
 typedef struct {
   effective_env_value_test_t test;
-  unsigned (*classify)(sg_effect_operand_bytes_t, const void *, unsigned);
+  unsigned (*classify)(sg_effect_operand_bytes_t, const void *, uint8_t);
+  uint32_t profile_options;
   /* Optional collection mode. Record that an inherited winner could
    * have been outside the scope without reinterpreting it as absent. */
   bool *possibly_excluded_inherited;
@@ -16831,9 +16832,21 @@ static inline SHELL_NONNULL(1, 2, 4, 5, 7) fact_truth_t
       fallback = values.may_be_absent;
       continue;
     }
-    if (values.opaque_value)
-      return FACT_UNKNOWN;
+    bool wrong_origin =
+        wrong_environment_binding_origin(binding_origin, local) ||
+        (reducer.required_row && reducer.required_row != row + 1u);
+    uint8_t option = (uint8_t)(reducer.profile_options >> (8u * row));
     fallback = values.may_be_absent;
+    if (values.opaque_value) {
+      /* A raw winner can violate an origin requirement independently of
+       * its bytes. Keep the absent/empty route if this selector would
+       * fall through; a typed profile can also omit or clear its setting
+       * and cannot be reduced to the raw-value case. */
+      if (!wrong_origin || option)
+        return FACT_UNKNOWN;
+      grades |= 1u << FACT_NO;
+      fallback |= !keeps_empty;
+    }
     for (uint8_t j = 0; j < values.count; ++j) {
       shell_flow_env_literal_t value = values.literals[j];
       if (!value.length && !keeps_empty) {
@@ -16841,14 +16854,10 @@ static inline SHELL_NONNULL(1, 2, 4, 5, 7) fact_truth_t
         continue;
       }
       sg_effect_operand_bytes_t bytes = {value.data, value.length};
-      bool wrong_origin =
-          wrong_environment_binding_origin(binding_origin, local) ||
-          (reducer.required_row && reducer.required_row != row + 1u);
       unsigned possible =
-          reducer.classify
-              ? reducer.classify(bytes, test_context, (unsigned)row)
-          : wrong_origin ? 1u << FACT_NO
-                         : 1u << reducer.test(bytes, test_context);
+          reducer.classify ? reducer.classify(bytes, test_context, option)
+          : wrong_origin   ? 1u << FACT_NO
+                           : 1u << reducer.test(bytes, test_context);
       if (possible & (1u << FACT_UNKNOWN))
         return FACT_UNKNOWN;
       if (wrong_origin && (possible & ~(unsigned)ENV_VALUE_MAY_FALL_THROUGH)) {
@@ -16905,7 +16914,6 @@ typedef struct {
   const sg_installed_operand_model_t *model;
   const setting_test_t *expected;
   setting_origin_view_t origin;
-  uint32_t options;
   uint8_t named_row;
   bool skip_absent;
 } environment_profile_request_t;
@@ -16913,11 +16921,9 @@ typedef struct {
 /* The environment reducer chooses the name first. Selecting an unlisted
  * profile is unknown, not evidence that a lower-priority source wins. */
 static SHELL_NONNULL(2) unsigned test_environment_profile_request(
-    sg_effect_operand_bytes_t request, const void *context,
-    unsigned row_index) {
+    sg_effect_operand_bytes_t request, const void *context, uint8_t option) {
   const environment_profile_request_t *test = context;
   const sg_installed_operand_model_t *model = test->model;
-  uint8_t option = (uint8_t)(test->options >> (8u * row_index));
   if (!option)
     return test->named_row
                ? 1u << FACT_NO
@@ -16971,7 +16977,6 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
       .origin = {.node = node,
                  .graph = ctx->graph,
                  .profile_in_helper = helper_last_setting_kind(clause->kind)},
-      .options = index->profile_options,
       .named_row = index->profile_named_row,
       .skip_absent = index->profile_skip_absent};
   char directory[SG_EFFECT_MAX_PATH + 1u];
@@ -16991,6 +16996,7 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
       ctx, index, owner, visits, error,
       (effective_env_value_reducer_t){
           .classify = test_environment_profile_request,
+          .profile_options = index->profile_options,
           .required_row = index->profile_required_row},
       &request, index->profile_keeps_empty,
       (fact_truth_t)index->profile_fallback_grade, NULL,

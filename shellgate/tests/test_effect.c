@@ -46498,6 +46498,51 @@ static void test_environment_selected_configuration_profile(void) {
   check_with_limits(gate,
                     "export CONFIG=unknown && BACKUP=team/a transport peer",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, local.id);
+  sg_effect_rule_t raw = inherited;
+  raw.id += 7;
+  raw.environment_fallback_profile_option = 0u;
+  raw.environment_fallback_profile_skip_absent = false;
+  CHECK(sg_gate_set_effect_rules(gate, &raw, 1) == SG_OK);
+  check_with_limits(gate,
+                    "export BACKUP=strict && CONFIG=$unknown transport peer",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, raw.id);
+  check_with_limits(gate, "export BACKUP=strict && CONFIG= transport peer",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, raw.id);
+  raw.second.kind = SG_EFFECT_COMMAND_ENV_PRECEDENCE;
+  CHECK(sg_gate_set_effect_rules(gate, &raw, 1) == SG_OK);
+  check_with_limits(gate,
+                    "export BACKUP=strict && CONFIG=$unknown transport peer",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, raw.id);
+  check_with_limits(gate, "export BACKUP=old && CONFIG=$unknown transport peer",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, raw.id);
+  check_with_limits(gate, "export BACKUP=strict && CONFIG= transport peer",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  /* A typed backup does not turn a raw higher-priority row into a
+   * configuration lookup. Only the raw winner's own provenance counts. */
+  sg_effect_rule_t mixed = raw;
+  mixed.id += 20;
+  mixed.environment_fallback_profile_by_name[1] = 1u;
+  mixed.second.kind = SG_EFFECT_COMMAND_ENV_PRECEDENCE_KEEP_EMPTY;
+  CHECK(sg_gate_set_effect_rules(gate, &mixed, 1) == SG_OK);
+  check_with_limits(gate,
+                    "export BACKUP=team/a && CONFIG=$unknown transport peer",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, mixed.id);
+  check_with_limits(gate,
+                    "unset CONFIG && export BACKUP=team/a && transport peer",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  mixed.second.kind = SG_EFFECT_COMMAND_ENV_PRECEDENCE;
+  CHECK(sg_gate_set_effect_rules(gate, &mixed, 1) == SG_OK);
+  check_with_limits(gate,
+                    "export BACKUP=team/a && CONFIG=$unknown transport peer",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, mixed.id);
+  check_with_limits(gate,
+                    "export BACKUP=legacy/a && CONFIG=$unknown transport peer",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, mixed.id);
+  mixed.environment_fallback_profile_by_name[0] = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &mixed, 1) == SG_OK);
+  check_with_limits(gate,
+                    "export BACKUP=legacy/a && CONFIG=$unknown transport peer",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, mixed.id);
   sg_effect_rule_t pinned = inherited;
   pinned.id += 8;
   pinned.setting_required_environment_row = 2u;
