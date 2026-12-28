@@ -142,7 +142,8 @@ static bool executable_environment_roots_kind(sg_effect_kind_t kind) {
 static SHELL_NONNULL(1) bool requires_traversal_root_origin(
     const sg_effect_clause_t *clause) {
   return clause->traversal_root_requires_source_literal ||
-         clause->traversal_root_requires_single_pathname_match;
+         clause->traversal_root_requires_single_pathname_match ||
+         clause->traversal_root_request_form;
 }
 
 static bool helper_workspace_traversal_kind(sg_effect_kind_t kind) {
@@ -3517,6 +3518,10 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
   if ((root_expansions.data || root_expansions.length) &&
       (!c->traversal_root_requires_single_pathname_match ||
        !valid_setting_set(root_expansions)))
+    return false;
+  if (c->traversal_root_request_form &&
+      c->traversal_root_request_form != SG_EFFECT_PATH_LIST_REQUEST_ABSOLUTE &&
+      c->traversal_root_request_form != SG_EFFECT_PATH_LIST_REQUEST_RELATIVE)
     return false;
   if ((requires_traversal_root_origin(c) || c->maximum_traversal_root_depth ||
        c->minimum_traversal_root_depth || c->minimum_traversal_target_depth ||
@@ -14738,13 +14743,36 @@ static inline SHELL_NONNULL(1, 2) fact_truth_t
                                        width, NULL);
 }
 
+static sg_effect_operand_bytes_t
+helper_path_operand(sg_effect_operand_bytes_t bytes,
+                    sg_effect_operand_bytes_t prefix) {
+  if (bytes.length <= prefix.length ||
+      (prefix.length && !operand_prefix(bytes.data, bytes.length, prefix)))
+    return (sg_effect_operand_bytes_t){0};
+  return (sg_effect_operand_bytes_t){bytes.data + prefix.length,
+                                     bytes.length - prefix.length};
+}
+
 /* Root declarations are fixed logical slots in a proved invocation,
  * never the operand immediately preceding a delimiter by coincidence. */
 static SHELL_NONNULL(1, 2) fact_truth_t
     traversal_root_origin(const sg_effect_clause_t *clause,
                           const shell_dep_node_t *node,
                           const shell_command_arguments_t *arguments,
-                          size_t position) {
+                          size_t position, sg_effect_operand_bytes_t spelling) {
+  if (clause->traversal_root_request_form) {
+    sg_effect_operand_bytes_t prefix =
+        clause->kind == SG_EFFECT_COMMAND_TARGET_TAIL_BELOW_WORKSPACE
+            ? clause->operand_model->traversal_root_prefix
+            : clause->operand_model->helper_path_prefix;
+    spelling = helper_path_operand(spelling, prefix);
+    if (!spelling.data || memchr(spelling.data, 0, spelling.length))
+      return FACT_UNKNOWN;
+    bool absolute = spelling.data[0] == '/';
+    if (absolute != (clause->traversal_root_request_form ==
+                     SG_EFFECT_PATH_LIST_REQUEST_ABSOLUTE))
+      return FACT_NO;
+  }
   if (clause->traversal_root_requires_single_pathname_match) {
     shell_command_field_cursor_t cursor = shell_command_field_cursor();
     if (!position ||
@@ -15152,16 +15180,6 @@ typedef struct {
   bool known_absolute;
   sg_effect_operand_bytes_t directory;
 } helper_path_lane_t;
-
-static sg_effect_operand_bytes_t
-helper_path_operand(sg_effect_operand_bytes_t bytes,
-                    sg_effect_operand_bytes_t prefix) {
-  if (bytes.length <= prefix.length ||
-      (prefix.length && !operand_prefix(bytes.data, bytes.length, prefix)))
-    return (sg_effect_operand_bytes_t){0};
-  return (sg_effect_operand_bytes_t){bytes.data + prefix.length,
-                                     bytes.length - prefix.length};
-}
 
 /* A directory carried by the wrapper grammar is not in the Bash CWD
  * pool. Join the decoded relative pathname to that operand, then use
@@ -16093,8 +16111,11 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t helper_argument_test(
         pathname_tail_origin(clause, node, subjects->arguments,
                              head_index + path_index, target_count,
                              argv_fields),
-        traversal_root_origin(clause, node, subjects->arguments,
-                              head_index + clause->helper_path_argument));
+        traversal_root_origin(
+            clause, node, subjects->arguments,
+            head_index + clause->helper_path_argument,
+            (sg_effect_operand_bytes_t){(const char *)field.payload,
+                                        field.payload_length}));
     if (origin == FACT_NO)
       return FACT_NO;
     const shell_dep_cmd_t *cmd = &node->cmd;
@@ -16570,6 +16591,7 @@ static SHELL_NONNULL(1, 2) bool same_pathname_window_contract(
              b->traversal_root_requires_single_pathname_match &&
          equal_operand_bytes(a->traversal_root_allowed_expansions,
                              b->traversal_root_allowed_expansions) &&
+         a->traversal_root_request_form == b->traversal_root_request_form &&
          a->traversal_root_strict == b->traversal_root_strict &&
          a->maximum_traversal_root_depth == b->maximum_traversal_root_depth &&
          a->minimum_traversal_root_depth == b->minimum_traversal_root_depth &&
@@ -26364,7 +26386,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
                                          declaration.payload_length};
       root_origin =
           traversal_root_origin(selector, node, subjects->arguments,
-                                index + selector->helper_path_argument);
+                                index + selector->helper_path_argument, root);
     }
     size_t position = 0;
     size_t target = paired ? selector->helper_second_path_argument
@@ -26433,7 +26455,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
     root = (sg_effect_operand_bytes_t){(const char *)declaration.payload,
                                        declaration.payload_length};
     root_origin = traversal_root_origin(selector, node, subjects->arguments,
-                                        model->argument);
+                                        model->argument, root);
     if (model->path_window_marker.length) {
       /* Locate the delimiter using the full declared option window, not
        * starting after the root: an earlier option may consume it. */

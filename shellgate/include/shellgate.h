@@ -2935,6 +2935,11 @@ typedef struct {
     uint8_t path_list_executable_request; /* Retained list-policy name. */
     uint8_t executable_request_form;      /* sg_effect_path_list_request_t. */
   };
+  /* On a declared traversal root, require an absolute or relative request
+   * after the authored option prefix and before CWD anchoring. Relative
+   * includes a single directory component. Equal normalized targets do
+   * not establish this origin. Zero leaves the request form unconstrained. */
+  uint8_t traversal_root_request_form; /* SG_EFFECT_PATH_LIST_REQUEST_* */
   /* On declared traversal policies only: independently bound the root
    * declaration relative to its containing approved root or workspace.
    * Zero places no root-depth bound. Target depth is measured from the
