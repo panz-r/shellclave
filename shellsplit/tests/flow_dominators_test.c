@@ -15093,6 +15093,57 @@ static void bounded_attempt_oracle(const shell_flow_graph_t *graph,
   }
 }
 
+static void selective_family_batches_share_only_topology(void) {
+  shell_flow_graph_t graph = {.point_count = 4,
+                              .points = {
+                                  {.successor = {1}, .successor_count = 1},
+                                  {.successor = {2}, .successor_count = 1},
+                                  {.successor = {0, 3}, .successor_count = 2},
+                              }};
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(&graph, 0, &reached);
+  /* Families 1 and 2 have identical cuts on the back edge. Family 3
+   * can re-enter; its first excess must not inherit either prior cut. */
+  const uint16_t key_cuts[][2] = {{0}, {0}, {0x0201u}, {0}};
+  const uint16_t offsets[] = {0, 1, 2, 3, 3};
+  const uint8_t keys[] = {1, 2, 3};
+  const uint8_t families[] = {1, 2, 3, 2};
+  unsigned tested;
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  size_t builds =
+      shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_FLOW_FAMILY_SCHEDULE);
+#endif
+  CHECK(shell_flow_sparse_family_interval_limit_batch(
+            &graph, &reached, NULL, key_cuts, offsets, keys, NULL, families, 4,
+            1, false, NULL, &tested) == 2);
+  CHECK(tested == 3);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  CHECK(
+      shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_FLOW_FAMILY_SCHEDULE) -
+          builds ==
+      2);
+  builds =
+      shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_FLOW_FAMILY_SCHEDULE);
+#endif
+  const uint8_t weights[] = {1, 2, 1};
+  /* Equal cuts don't combine their histories: the second family crosses
+   * at its own original observation, and the third isn't visited. */
+  CHECK(shell_flow_sparse_family_interval_limit_batch(
+            &graph, &reached, NULL, key_cuts, offsets, keys, weights, families,
+            4, 1, false, NULL, &tested) == 1);
+  CHECK(tested == 2);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  CHECK(
+      shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_FLOW_FAMILY_SCHEDULE) -
+          builds ==
+      1);
+#endif
+  CHECK(shell_flow_sparse_family_interval_limit_batch(
+            &graph, &reached, NULL, key_cuts, offsets, keys, NULL, families, 2,
+            1, false, NULL, &tested) == SHELL_FLOW_NO_POINT);
+  CHECK(tested == 2);
+}
+
 static void bounded_occurrence_product_oracle(void) {
 
   uint32_t random_state = UINT32_C(0xb35202e1);
@@ -15858,6 +15909,7 @@ static void sparse_prior_oracle(void) {
 }
 
 int main(void) {
+  selective_family_batches_share_only_topology();
   bounded_occurrence_product_oracle();
   sparse_occurrence_second_bank();
   sparse_distinct_product_oracle();

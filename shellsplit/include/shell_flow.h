@@ -2020,6 +2020,21 @@ uint16_t shell_flow_sparse_weighted_family_interval_limit(
     const shell_flow_point_set_t *completion_live)
     SHELL_NONNULL(1, 2, 4, 5, 6, 7);
 
+/* Test the given family prefix in caller order, returning the first
+ * crossing or NO_POINT and the number of families visited. The same
+ * retained schedule serves consecutive families with identical exact cut
+ * topology, but they never share count histories or witness identities.
+ * NULL weights mean one per observation; otherwise use the weighted bound.
+ * Borrow families[0..family_count), with original graph/reset lifetimes.
+ * Scratch stays linear in points, regardless of family count. */
+uint16_t shell_flow_sparse_family_interval_limit_batch(
+    const shell_flow_graph_t *graph, const shell_flow_point_set_t *reached,
+    const shell_flow_edge_cuts_t *resets, const uint16_t (*reset_keys)[2],
+    const uint16_t *offsets, const uint8_t *keys, const uint8_t *weights,
+    const uint8_t *families, unsigned family_count, uint8_t limit,
+    bool include_unresolved, const shell_flow_point_set_t *completion_live,
+    unsigned *tested) SHELL_NONNULL(1, 2, 4, 5, 6, 8, 13);
+
 /* Acyclic weighted intervals propagate packed pre-reset histories. Supply
  * the retained topological order (all reached points) when global resets
  * are present. No graph or schedule is constructed for individual keys. */
