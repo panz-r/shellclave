@@ -1550,6 +1550,16 @@ shell_flow_pair_search_t shell_flow_parent_distinct_route_search_indexed(
     const uint16_t *launch_points, const shell_flow_edge_cuts_t *cuts,
     uint32_t *remaining, uint8_t witness[2]) SHELL_NONNULL(1, 2, 3, 4, 5, 7, 8);
 
+/* Rooted closure charged by actual visited points. With reverse == NULL,
+ * follow forward edges; otherwise use the supplied exact incoming index.
+ * NULL cuts means all edges. Only return true if the closure is complete;
+ * callers must not use a partial out as proof. Exact exhaustion on the
+ * last point succeeds. Construction of the incoming index is not charged. */
+bool shell_flow_point_closure_metered(
+    const shell_flow_graph_t *graph, const shell_flow_reverse_t *reverse,
+    uint16_t start, const shell_flow_edge_cuts_t *cuts, uint32_t *remaining,
+    shell_flow_point_set_t *out) SHELL_NONNULL(1, 5, 6);
+
 /* Same graph, initialized sets, non-overlap and bounds as point cuts above.
  * All roots remain initially reachable, regardless of outgoing cuts. */
 void shell_flow_forward_edge_cut_index(const shell_flow_graph_t *graph,

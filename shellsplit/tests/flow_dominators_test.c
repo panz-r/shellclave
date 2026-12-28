@@ -16060,6 +16060,38 @@ static void sparse_occurrence_second_bank(void) {
                                             2) == SHELL_FLOW_NO_POINT);
 }
 
+static void metered_single_point_closure_consumes_only_live_points(void) {
+  shell_flow_graph_t graph = {
+      .point_count = 128,
+      .points = {{.successor = {1, 2}, .successor_count = 2},
+                 {.successor = {3}, .successor_count = 1},
+                 {.successor = {3}, .successor_count = 1}}};
+  shell_flow_edge_cuts_t cuts = {0};
+  shell_flow_point_insert(&cuts.edge[0], 0);
+  shell_flow_point_set_t set;
+  uint32_t remaining = 2;
+  CHECK(!shell_flow_point_closure_metered(&graph, NULL, 0, &cuts, &remaining,
+                                          &set));
+  CHECK(!remaining);
+  remaining = 3;
+  CHECK(shell_flow_point_closure_metered(&graph, NULL, 0, &cuts, &remaining,
+                                         &set));
+  CHECK(!remaining && shell_flow_point_contains(&set, 3) &&
+        !shell_flow_point_contains(&set, 1));
+  shell_flow_reverse_t reverse;
+  shell_flow_reverse_build(&graph, &reverse);
+  remaining = 4;
+  CHECK(shell_flow_point_closure_metered(&graph, &reverse, 3, &cuts, &remaining,
+                                         &set));
+  CHECK(!remaining && shell_flow_point_contains(&set, 0) &&
+        shell_flow_point_contains(&set, 1));
+  remaining = 16;
+  CHECK(shell_flow_point_closure_metered(&graph, NULL, 127, NULL, &remaining,
+                                         &set));
+  CHECK(remaining == 15u && shell_flow_point_contains(&set, 127) &&
+        !shell_flow_point_contains(&set, 0));
+}
+
 static void ordered_attempt_budget_skips_empty_prefix(void) {
   enum { POINTS = 192 };
   shell_flow_graph_t graph = {.point_count = POINTS};
@@ -16478,6 +16510,7 @@ int main(void) {
   reverse_closure_widens_without_rescanning_its_members();
   bounded_occurrence_product_oracle();
   sparse_occurrence_second_bank();
+  metered_single_point_closure_consumes_only_live_points();
   ordered_attempt_budget_skips_empty_prefix();
   component_attempt_budget_skips_empty_prefix();
   sparse_distinct_product_oracle();

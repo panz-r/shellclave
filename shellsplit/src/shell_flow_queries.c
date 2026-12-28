@@ -142,6 +142,10 @@ void shell_flow_reverse_build(const shell_flow_graph_t *graph,
   offset[0] = 0;
 }
 
+enum { FLOW_SEARCH_BUDGET_EXHAUSTED = SHELL_FLOW_NO_POINT - 1u };
+_Static_assert(SHELL_FLOW_MAX_POINTS < FLOW_SEARCH_BUDGET_EXHAUSTED,
+               "budget exhaustion is outside the point domain");
+
 /* The caller seeds seen and pending together. The plain index inlines this
  * with no cuts so the ordinary edge loop does not test a second bitmap. */
 static inline SHELL_NONNULL(1, 3, 4) uint16_t
@@ -149,8 +153,14 @@ static inline SHELL_NONNULL(1, 3, 4) uint16_t
                         const shell_flow_point_set_t *cuts, uint8_t *seen,
                         uint16_t *pending, uint16_t count,
                         const shell_flow_point_set_t *targets,
-                        const shell_flow_edge_cuts_t *edge_cuts) {
+                        const shell_flow_edge_cuts_t *edge_cuts,
+                        uint32_t *remaining) {
   while (count) {
+    if (remaining) {
+      if (!*remaining)
+        return FLOW_SEARCH_BUDGET_EXHAUSTED;
+      --*remaining;
+    }
     uint16_t at = pending[--count];
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
     shellsplit_test_metadata_charge(SHELLSPLIT_TEST_WORK_FLOW_FORWARD_VISIT);
@@ -189,7 +199,7 @@ static inline SHELL_NONNULL(1) bool flow_reaches_after_edge(
   memset(targets.bits, 0, (graph->point_count + 7u) / 8u);
   shell_flow_point_insert(&targets, target);
   return flow_forward_search(graph, NULL, seen.bits, pending, count, &targets,
-                             cuts) != SHELL_FLOW_NO_POINT;
+                             cuts, NULL) != SHELL_FLOW_NO_POINT;
 }
 
 bool shell_flow_reaches_after_edge(const shell_flow_graph_t *graph,
@@ -208,7 +218,8 @@ void shell_flow_forward_index(const shell_flow_graph_t *graph, uint16_t start,
   memset(out->bits, 0, (graph->point_count + 7u) / 8u);
   uint16_t pending[SHELL_FLOW_MAX_POINTS], count = 0;
   flow_push_unseen(out->bits, pending, &count, start);
-  (void)flow_forward_search(graph, NULL, out->bits, pending, count, NULL, NULL);
+  (void)flow_forward_search(graph, NULL, out->bits, pending, count, NULL, NULL,
+                            NULL);
 }
 
 uint16_t shell_flow_find_reached(const shell_flow_graph_t *graph,
@@ -221,7 +232,7 @@ uint16_t shell_flow_find_reached(const shell_flow_graph_t *graph,
   uint16_t pending[SHELL_FLOW_MAX_POINTS], count = 0;
   flow_push_unseen(seen.bits, pending, &count, start);
   return flow_forward_search(graph, NULL, seen.bits, pending, count, targets,
-                             NULL);
+                             NULL, NULL);
 }
 
 bool shell_flow_point_sets_equal(const shell_flow_graph_t *graph,
@@ -1477,7 +1488,7 @@ static inline SHELL_NONNULL(1, 2, 5) uint16_t flow_forward_filtered_search(
     }
   }
   return flow_forward_search(graph, cuts, out->bits, pending, count, targets,
-                             edge_cuts);
+                             edge_cuts, NULL);
 }
 
 void shell_flow_forward_cut_index(const shell_flow_graph_t *graph,
@@ -1838,11 +1849,11 @@ bool shell_flow_walk_reverse(const shell_flow_graph_t *graph,
   return walk_cursor(&cursor, visit, context);
 }
 
-static inline SHELL_NONNULL(1, 2, 3, 7) void flow_reverse_close(
+static inline SHELL_NONNULL(1, 2, 3, 7) bool flow_reverse_close(
     const shell_flow_graph_t *graph, const shell_flow_reverse_t *index,
     const uint16_t *roots, uint16_t root_count,
     const shell_flow_point_set_t *cuts, const shell_flow_edge_cuts_t *edges,
-    shell_flow_point_set_t *out) {
+    shell_flow_point_set_t *out, uint32_t *remaining) {
   uint16_t pending[SHELL_FLOW_MAX_POINTS], count = 0;
   while (root_count) {
     uint16_t id = roots[--root_count];
@@ -1850,6 +1861,11 @@ static inline SHELL_NONNULL(1, 2, 3, 7) void flow_reverse_close(
       flow_push_unseen(out->bits, pending, &count, id);
   }
   while (count) {
+    if (remaining) {
+      if (!*remaining)
+        return false;
+      --*remaining;
+    }
     uint16_t id = pending[--count];
     ORIGIN_WORK(SHELLSPLIT_TEST_WORK_FLOW_REVERSE_CLOSE_VISIT);
     shell_flow_adjacency_t adjacent = shell_flow_incoming(index, id);
@@ -1869,6 +1885,7 @@ static inline SHELL_NONNULL(1, 2, 3, 7) void flow_reverse_close(
       flow_push_unseen(out->bits, pending, &count, from);
     }
   }
+  return true;
 }
 
 void shell_flow_reverse_index(const shell_flow_graph_t *graph,
@@ -1876,14 +1893,14 @@ void shell_flow_reverse_index(const shell_flow_graph_t *graph,
                               const uint16_t *roots, uint16_t root_count,
                               shell_flow_point_set_t *out) {
   memset(out->bits, 0, (graph->point_count + 7u) / 8u);
-  flow_reverse_close(graph, index, roots, root_count, NULL, NULL, out);
+  flow_reverse_close(graph, index, roots, root_count, NULL, NULL, out, NULL);
 }
 
 void shell_flow_reverse_extend(const shell_flow_graph_t *graph,
                                const shell_flow_reverse_t *index,
                                const uint16_t *roots, uint16_t root_count,
                                shell_flow_point_set_t *closed) {
-  flow_reverse_close(graph, index, roots, root_count, NULL, NULL, closed);
+  flow_reverse_close(graph, index, roots, root_count, NULL, NULL, closed, NULL);
 }
 
 void shell_flow_reverse_cut_index(const shell_flow_graph_t *graph,
@@ -1892,7 +1909,7 @@ void shell_flow_reverse_cut_index(const shell_flow_graph_t *graph,
                                   const shell_flow_point_set_t *cuts,
                                   shell_flow_point_set_t *out) {
   memset(out->bits, 0, (graph->point_count + 7u) / 8u);
-  flow_reverse_close(graph, index, roots, root_count, cuts, NULL, out);
+  flow_reverse_close(graph, index, roots, root_count, cuts, NULL, out, NULL);
 }
 
 void shell_flow_reverse_edge_cut_index(const shell_flow_graph_t *graph,
@@ -1902,7 +1919,7 @@ void shell_flow_reverse_edge_cut_index(const shell_flow_graph_t *graph,
                                        const shell_flow_edge_cuts_t *cuts,
                                        shell_flow_point_set_t *out) {
   memset(out->bits, 0, (graph->point_count + 7u) / 8u);
-  flow_reverse_close(graph, index, roots, root_count, NULL, cuts, out);
+  flow_reverse_close(graph, index, roots, root_count, NULL, cuts, out, NULL);
 }
 
 void shell_flow_reverse_edge_cut_extend(const shell_flow_graph_t *graph,
@@ -1911,7 +1928,23 @@ void shell_flow_reverse_edge_cut_extend(const shell_flow_graph_t *graph,
                                         uint16_t root_count,
                                         const shell_flow_edge_cuts_t *cuts,
                                         shell_flow_point_set_t *closed) {
-  flow_reverse_close(graph, index, roots, root_count, NULL, cuts, closed);
+  flow_reverse_close(graph, index, roots, root_count, NULL, cuts, closed, NULL);
+}
+
+bool shell_flow_point_closure_metered(const shell_flow_graph_t *graph,
+                                      const shell_flow_reverse_t *reverse,
+                                      uint16_t start,
+                                      const shell_flow_edge_cuts_t *cuts,
+                                      uint32_t *remaining,
+                                      shell_flow_point_set_t *out) {
+  memset(out->bits, 0, (graph->point_count + 7u) / 8u);
+  if (reverse)
+    return flow_reverse_close(graph, reverse, &start, 1u, NULL, cuts, out,
+                              remaining);
+  uint16_t pending[SHELL_FLOW_MAX_POINTS], count = 0;
+  flow_push_unseen(out->bits, pending, &count, start);
+  return flow_forward_search(graph, NULL, out->bits, pending, count, NULL, cuts,
+                             remaining) != FLOW_SEARCH_BUDGET_EXHAUSTED;
 }
 
 /* A filtered adjacency is still a contiguous slice: a source has at
