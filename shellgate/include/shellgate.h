@@ -2617,6 +2617,12 @@ typedef struct {
    * only, even when roots overlap. Each launch CWD lane is checked
    * separately. Cannot be combined with path_tail_common_root. */
   uint8_t path_list_required_roots;
+  /* On ENV_PATH_LIST_IN_TREES, a nonzero mask at any of the first eight
+   * original positions requires that component and at least one of its
+   * selected approved roots. Unlike root-order classification, overlapping
+   * roots may satisfy a position without consuming a different first root.
+   * Zero places no additional constraint; not for a common-root policy. */
+  uint8_t path_list_position_allowed_roots[8];
   /* On unary scoped pathname tails with a declared path_window_marker, or
    * with a separately admitted helper_data_marker,
    * permit exactly zero targets in the located data window of an admitted

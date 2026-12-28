@@ -2690,6 +2690,14 @@ static SHELL_NONNULL(1) unsigned pipe_typed_environment_slots(
   return uniform && rows ? UINT_MAX : uniform | rows;
 }
 
+static SHELL_NONNULL(1) unsigned path_list_required_position(
+    const sg_effect_clause_t *clause) {
+  for (unsigned j = sizeof(clause->path_list_position_allowed_roots); j; --j)
+    if (clause->path_list_position_allowed_roots[j - 1u])
+      return j;
+  return 0u;
+}
+
 static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     const sg_effect_clause_t *c, const sg_effect_operand_model_t *model,
     bool option_key) {
@@ -3937,6 +3945,12 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
         c->path_list_maximum_components < 8u &&
         (component_forms >> c->path_list_maximum_components))))
     return false;
+  unsigned last_position = path_list_required_position(c);
+  if (last_position && (c->kind != SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREES ||
+                        c->path_tail_common_root ||
+                        (c->path_list_maximum_components &&
+                         last_position > c->path_list_maximum_components)))
+    return false;
   if ((c->path_list_preserves_root_order || c->path_list_required_roots) &&
       (c->kind != SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREES ||
        c->path_tail_common_root))
@@ -4223,6 +4237,9 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
     if (c->kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREES) {
       unsigned count =
           count_valid_anchored_path_roots(root, root_length, false);
+      for (unsigned j = 0; j < last_position; ++j)
+        if (c->path_list_position_allowed_roots[j] >> count)
+          return false;
       return count && !(c->path_list_required_roots >> count);
     }
     return valid_path_components(root, root_length, true);
@@ -5376,7 +5393,8 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       (r->invalidator && r->invalidator->kind == SG_EFFECT_COMMAND_FILE_TAIL &&
        (batch_invocation_verification(r) ||
         original_open_verification_scope(r)));
-  if (r->second.path_list_required_roots ||
+  if (path_list_required_position(&r->second) ||
+      r->second.path_list_required_roots ||
       r->second.path_list_minimum_components ||
       r->second.path_list_maximum_components ||
       r->second.path_list_requires_distinct_components ||
@@ -5385,7 +5403,8 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       r->second.path_list_allowed_empty_slots ||
       r->second.path_list_required_empty_slots ||
       (r->invalidator &&
-       (r->invalidator->path_list_required_roots ||
+       (path_list_required_position(r->invalidator) ||
+        r->invalidator->path_list_required_roots ||
         r->invalidator->path_list_minimum_components ||
         r->invalidator->path_list_maximum_components ||
         r->invalidator->path_list_requires_distinct_components ||
@@ -18809,6 +18828,11 @@ static SHELL_NONNULL(1, 2, 3) void advance_fixed_path_lane(
   uint8_t candidates = clause->path_tail_common_root
                            ? lane->common
                            : (uint8_t)((1u << count) - 1u);
+  uint8_t positional =
+      position <= sizeof(clause->path_list_position_allowed_roots)
+          ? clause->path_list_position_allowed_roots[position - 1u]
+          : 0u;
+  bool fits_position = !positional;
   uint8_t matching = 0;
   for (size_t j = 0; j < count; ++j) {
     uint8_t bit = (uint8_t)(1u << j);
@@ -18816,10 +18840,13 @@ static SHELL_NONNULL(1, 2, 3) void advance_fixed_path_lane(
                                    anchored, roots[j], clause->path_tail_strict,
                                    clause->maximum_path_tail_depth))
       continue;
-    matching |= bit;
+    bool first_root = !matching;
+    if (first_root || clause->path_tail_common_root)
+      matching |= bit;
+    fits_position |= (positional & bit) != 0u;
     if (clause->path_tail_common_root)
       continue;
-    if (clause->path_list_preserves_root_order) {
+    if (first_root && clause->path_list_preserves_root_order) {
       /* Only unknown entries in the preceding gap could have supplied
        * still-missing classes below this known component. */
       unsigned lower = (1u << j) - 1u;
@@ -18833,9 +18860,10 @@ static SHELL_NONNULL(1, 2, 3) void advance_fixed_path_lane(
       lane->unknown_entries = 0;
       lane->prior_root = j;
     }
-    break;
+    if (fits_position)
+      break;
   }
-  if (!matching) {
+  if (!matching || !fits_position) {
     lane->verdict = FACT_NO;
     return;
   }
@@ -18944,7 +18972,8 @@ static SHELL_NONNULL(2) fact_truth_t
       return FACT_NO;
   }
   if (pending_forms || pending_empty ||
-      position < clause->path_list_minimum_components)
+      position < clause->path_list_minimum_components ||
+      position < path_list_required_position(clause))
     return FACT_NO;
   unsigned wanted = clause->path_list_executable_directory_position;
   fact_truth_t first = finish_fixed_path_lane(&lane[0], position, wanted);
