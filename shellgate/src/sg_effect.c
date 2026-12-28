@@ -24528,7 +24528,8 @@ typedef struct {
   uint8_t completion_fd[SHELL_DEP_MAX_NODES];
   uint8_t completion_lanes[SHELL_DEP_MAX_NODES];
   shell_flow_edge_cuts_t completion_cuts;
-  shell_flow_point_set_t completion_possible_only;
+  shell_flow_point_set_t completion_possible_only, completion_raw[2];
+  bool completion_raw_ready;
   bool has_completion_cuts, has_possible_completion;
   bool completion_bound_file, completion_file_tree;
   uint8_t completion_tree_scope;
@@ -24558,6 +24559,10 @@ static _Thread_local unsigned test_background_parent_censuses;
 static _Thread_local size_t test_background_parent_pair_probes;
 static _Thread_local unsigned test_background_completion_root_probes;
 static _Thread_local unsigned test_background_completion_owners;
+static _Thread_local size_t test_background_raw_censuses;
+size_t sg_test_background_raw_censuses(void) {
+  return test_background_raw_censuses;
+}
 
 void sg_test_set_background_parent_pair_budget(unsigned budget) {
   test_background_parent_pair_budget = budget;
@@ -26587,6 +26592,7 @@ static SHELL_NONNULL(1, 3, 4) sg_error_t
   cache->completion_phases = 0u;
   cache->completion_literal_argv = 0u;
   cache->completion_possible_only = (shell_flow_point_set_t){0};
+  cache->completion_raw_ready = false;
   cache->has_possible_completion = false;
   cache->has_completion_cuts = cache->completion_bound_file =
       cache->completion_file_tree = false;
@@ -26784,6 +26790,33 @@ static SHELL_NONNULL(1, 2, 3, 5, 6) fact_truth_t
                                error, test_workspace_winner, &test);
 }
 
+/* Raw-return candidates depend only on the rooted parent graph. Different
+ * command contracts and different outcome classes reuse the same census. */
+static SHELL_NONNULL(1, 2) sg_error_t
+    background_raw_return_ports(background_parent_cache_t *parent,
+                                uint32_t *visits) {
+  if (parent->completion_raw_ready)
+    return SG_OK;
+  unsigned points = parent->graph.point_count;
+  if (points > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += points;
+  memset(parent->completion_raw, 0, sizeof parent->completion_raw);
+  for (uint16_t at = 0; at < points; ++at) {
+    if (!shell_flow_point_contains(&parent->reached, at))
+      continue;
+    unsigned kind = parent->graph.points[at].kind;
+    if (kind == SHELL_FLOW_RETURN_SUCCESS || kind == SHELL_FLOW_RETURN_FAILURE)
+      shell_flow_point_insert(
+          &parent->completion_raw[kind == SHELL_FLOW_RETURN_FAILURE], at);
+  }
+  parent->completion_raw_ready = true;
+#ifdef SHELLGATE_TEST_ALLOCATOR
+  ++test_background_raw_censuses;
+#endif
+  return SG_OK;
+}
+
 /* Contract selection is policy-owned. Build cuts only for reached,
  * ordinary raw outcomes of this parent shell. Failed setup, a compound's
  * result or a child/pipeline return does not certify the cut. */
@@ -26840,9 +26873,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
   parent->pair.forward_ready = parent->pair.reverse_ready = false;
   if ((!policy && !helper) || !parent->complete_launch_index)
     goto qualify_reuse;
-  if (parent->graph.point_count > SG_EFFECT_MAX_VISITS - *visits)
-    return SG_ERR_TRUNC;
-  *visits += parent->graph.point_count;
+  sg_error_t prepared = background_raw_return_ports(parent, visits);
+  if (prepared != SG_OK)
+    return prepared;
   const sg_effect_clause_t cwd_scope = {.kind = SG_EFFECT_CWD_IN_TREES,
                                         .path = cwd_trees.data,
                                         .path_length = cwd_trees.length};
@@ -26854,99 +26887,107 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
   bool selective = helper && (command_byte_key_kind(helper->kind) ||
                               background_workspace_key_selector(helper));
   uint8_t owner_grade[SHELL_DEP_MAX_NODES] = {0};
-  for (uint16_t at = 0; at < parent->graph.point_count; ++at) {
-    const shell_flow_point_t *point = &parent->graph.points[at];
-    unsigned phase = point->kind == SHELL_FLOW_RETURN_SUCCESS
-                         ? SG_EFFECT_BACKGROUND_COMPLETION_RAW_SUCCESS
-                     : point->kind == SHELL_FLOW_RETURN_FAILURE
-                         ? SG_EFFECT_BACKGROUND_COMPLETION_RAW_FAILURE
-                         : 0u;
-    if (!(phases & phase) || !shell_flow_point_contains(&parent->reached, at))
-      continue;
-    uint8_t *saved = &owner_grade[point->owner];
-    if (!*saved) {
-      *saved = FACT_NO + 1u;
+  unsigned bytes = (parent->graph.point_count + 7u) / 8u;
+  for (unsigned byte = 0; byte < bytes; ++byte) {
+    unsigned selected = (phases & SG_EFFECT_BACKGROUND_COMPLETION_RAW_SUCCESS
+                             ? parent->completion_raw[0].bits[byte]
+                             : 0u) |
+                        (phases & SG_EFFECT_BACKGROUND_COMPLETION_RAW_FAILURE
+                             ? parent->completion_raw[1].bits[byte]
+                             : 0u);
+    for (; selected; selected &= selected - 1u) {
+      uint16_t at = (uint16_t)(8u * byte + shell_ctz32(selected));
+      if (*visits >= SG_EFFECT_MAX_VISITS)
+        return SG_ERR_TRUNC;
+      ++*visits;
+      const shell_flow_point_t *point = &parent->graph.points[at];
+      uint8_t *saved = &owner_grade[point->owner];
+      if (!*saved) {
+        *saved = FACT_NO + 1u;
 #ifdef SHELLGATE_TEST_ALLOCATOR
-      ++test_background_completion_owners;
+        ++test_background_completion_owners;
 #endif
-      const shell_dep_node_t *node = &graph->nodes[point->owner];
-      if (node->type != SHELL_NODE_CMD ||
-          node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count ||
-          node->cmd.backgrounded || node->cmd.status_pipeline ||
-          (node->cmd.group_kinds & SHELL_GROUP_SUBSHELL))
-        continue;
-      if (wait_all && !shell_dep_wait_all_termination_request(&node->cmd))
-        continue;
-      operand_storage_t storage;
-      helper_binding_selection_t binding = {.fd = UINT8_MAX};
-      fact_truth_t scope =
-          helper && helper->kind != SG_EFFECT_COMMAND_FILE_OPERAND &&
-                  !background_workspace_key_selector(helper)
-              ? selected_wrapper_subject_with_fd(node, helper, &storage,
-                                                 subjects, &error, &binding)
-              : memoized_command_test(subjects, node,
-                                      helper ? helper->owner_policy : policy,
-                                      &error);
-      if (error != SG_OK)
-        return error;
+        const shell_dep_node_t *node = &graph->nodes[point->owner];
+        if (node->type != SHELL_NODE_CMD ||
+            node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count ||
+            node->cmd.backgrounded || node->cmd.status_pipeline ||
+            (node->cmd.group_kinds & SHELL_GROUP_SUBSHELL))
+          continue;
+        if (wait_all && !shell_dep_wait_all_termination_request(&node->cmd))
+          continue;
+        operand_storage_t storage;
+        helper_binding_selection_t binding = {.fd = UINT8_MAX};
+        fact_truth_t scope =
+            helper && helper->kind != SG_EFFECT_COMMAND_FILE_OPERAND &&
+                    !background_workspace_key_selector(helper)
+                ? selected_wrapper_subject_with_fd(node, helper, &storage,
+                                                   subjects, &error, &binding)
+                : memoized_command_test(subjects, node,
+                                        helper ? helper->owner_policy : policy,
+                                        &error);
+        if (error != SG_OK)
+          return error;
+        if (scope == FACT_NO)
+          continue;
+        if (literal_argv) {
+          /* A helper binding may be undecidable even though the entire wrapper
+           * argv is known. A missing or nonliteral required field then excludes
+           * this completion independently of the unproved binding. */
+          bool exact_owner =
+              scope == FACT_YES ||
+              (helper &&
+               memoized_command_test(subjects, node, helper->owner_policy,
+                                     &error) == FACT_YES);
+          if (error != SG_OK)
+            return error;
+          if (exact_owner) {
+            if (node->cmd.token_count > SG_EFFECT_MAX_VISITS - *visits)
+              return SG_ERR_TRUNC;
+            *visits += node->cmd.token_count;
+            if (literal_argv_fields(node, subjects->arguments, literal_argv) ==
+                FACT_NO)
+              continue;
+          }
+        }
+        if (cwd_trees.length) {
+          fact_truth_t cwd = property_test(graph, &cwd_scope, point->owner,
+                                           subjects->document_keys);
+          if (cwd == FACT_NO)
+            continue;
+          if (cwd == FACT_UNKNOWN)
+            scope = FACT_UNKNOWN;
+        }
+        if (workspace_name.length &&
+            completion_tree_scope != BACKGROUND_TREE_WORKSPACE) {
+          fact_truth_t proof =
+              background_workspace_member(parent, &workspace, &workspace_scope,
+                                          point->owner, visits, &error);
+          if (error != SG_OK)
+            return error;
+          if (proof == FACT_NO)
+            continue;
+          if (proof == FACT_UNKNOWN)
+            scope = FACT_UNKNOWN;
+        }
+        if (completion_bound_file && binding.fd != UINT8_MAX) {
+          parent->completion_fd[point->owner] = (uint8_t)binding.fd;
+          parent->completion_lanes[point->owner] = binding.possible_lanes;
+        }
+        *saved = (uint8_t)scope + 1u;
+      }
+      fact_truth_t scope = (fact_truth_t)(*saved - 1u);
       if (scope == FACT_NO)
         continue;
-      if (literal_argv) {
-        /* A helper binding may be undecidable even though the entire wrapper
-         * argv is known. A missing or nonliteral required field then excludes
-         * this completion independently of the unproved binding. */
-        bool exact_owner = scope == FACT_YES ||
-                           (helper && memoized_command_test(
-                                          subjects, node, helper->owner_policy,
-                                          &error) == FACT_YES);
-        if (error != SG_OK)
-          return error;
-        if (exact_owner) {
-          if (node->cmd.token_count > SG_EFFECT_MAX_VISITS - *visits)
-            return SG_ERR_TRUNC;
-          *visits += node->cmd.token_count;
-          if (literal_argv_fields(node, subjects->arguments, literal_argv) ==
-              FACT_NO)
-            continue;
-        }
+      if (scope == FACT_UNKNOWN) {
+        shell_flow_point_insert(&parent->completion_possible_only, at);
+        parent->has_possible_completion = true;
+        if (!selective)
+          continue; /* Preserve definite cuts for other consumers. */
       }
-      if (cwd_trees.length) {
-        fact_truth_t cwd = property_test(graph, &cwd_scope, point->owner,
-                                         subjects->document_keys);
-        if (cwd == FACT_NO)
-          continue;
-        if (cwd == FACT_UNKNOWN)
-          scope = FACT_UNKNOWN;
+      for (unsigned j = 0; j < point->successor_count; ++j) {
+        shell_flow_point_insert(&parent->completion_cuts.edge[j], at);
+        parent->has_completion_cuts = true;
       }
-      if (workspace_name.length &&
-          completion_tree_scope != BACKGROUND_TREE_WORKSPACE) {
-        fact_truth_t proof = background_workspace_member(
-            parent, &workspace, &workspace_scope, point->owner, visits, &error);
-        if (error != SG_OK)
-          return error;
-        if (proof == FACT_NO)
-          continue;
-        if (proof == FACT_UNKNOWN)
-          scope = FACT_UNKNOWN;
-      }
-      if (completion_bound_file && binding.fd != UINT8_MAX) {
-        parent->completion_fd[point->owner] = (uint8_t)binding.fd;
-        parent->completion_lanes[point->owner] = binding.possible_lanes;
-      }
-      *saved = (uint8_t)scope + 1u;
-    }
-    fact_truth_t scope = (fact_truth_t)(*saved - 1u);
-    if (scope == FACT_NO)
-      continue;
-    if (scope == FACT_UNKNOWN) {
-      shell_flow_point_insert(&parent->completion_possible_only, at);
-      parent->has_possible_completion = true;
-      if (!selective)
-        continue; /* Preserve definite cuts for other consumers. */
-    }
-    for (unsigned j = 0; j < point->successor_count; ++j) {
-      shell_flow_point_insert(&parent->completion_cuts.edge[j], at);
-      parent->has_completion_cuts = true;
     }
   }
 qualify_reuse:

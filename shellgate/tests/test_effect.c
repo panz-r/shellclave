@@ -38675,7 +38675,10 @@ static void test_declared_background_completion_boundary(void) {
   both[1].id++;
   both[1].background_completion_file_tree = false;
   CHECK(sg_gate_set_effect_rules(gate, both, 2) == SG_OK);
+  size_t raw_censuses = sg_test_background_raw_censuses();
   check(gate, descendant, SG_EFFECT_MATCH, SG_VERDICT_DENY, both[1].id);
+  /* The two distinct contracts share raw-return discovery in each run. */
+  CHECK(sg_test_background_raw_censuses() - raw_censuses == 2u);
   tree_cut.background_completion_file =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("/project");
   CHECK(sg_gate_set_effect_rules(gate, &tree_cut, 1) == SG_OK);
