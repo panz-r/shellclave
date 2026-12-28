@@ -23445,6 +23445,20 @@ static void test_prior_success_uses_verifiers_final_binding(void) {
       "relay_fixture -- use_fixture /project/private/a 2>>private/a; "
       "verify_fixture <private/a && inspect_fixture <private/a",
       &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "verify_fixture </project/right/result || exit 1; "
+      "cd /project/left || cd /project/right || exit 1; "
+      "relay_fixture -- use_fixture /project/left/result 2>>result; "
+      "inspect_fixture </project/right/result",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "verify_fixture </project/left/result || exit 1; "
+      "cd /project/left || cd /project/right || exit 1; "
+      "relay_fixture -- use_fixture /project/left/result 2>>result; "
+      "inspect_fixture </project/left/result",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(use);
   st_policy_free(wrapper);

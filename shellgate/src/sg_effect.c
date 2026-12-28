@@ -26547,6 +26547,13 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) uint16_t
                           route_keys_t *keys, command_subject_index_t *subjects,
                           sg_error_t *error, bool create);
 
+static SHELL_NONNULL(1, 3, 4, 5, 6) uint16_t
+    invalidation_binding_keys(const shell_dep_graph_t *graph, uint8_t owner,
+                              const sg_effect_clause_t *selector,
+                              route_keys_t *keys,
+                              command_subject_index_t *subjects,
+                              sg_error_t *error);
+
 static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint16_t
     possible_scalar_path_keys(const shell_dep_graph_t *graph, uint8_t owner,
                               const sg_effect_clause_t *selector,
@@ -29869,8 +29876,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
     by_owner[owner] =
         operand ? possible_scalar_path_keys(graph, owner, selector, keys,
                                             &storage, subjects, &error, false)
-                : possible_binding_keys(graph, owner, selector, keys, subjects,
-                                        &error, false);
+                : invalidation_binding_keys(graph, owner, selector, keys,
+                                            subjects, &error);
     if (error != SG_OK)
       return error;
   }
@@ -30431,16 +30438,20 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) uint16_t
                              const sg_effect_clause_t *selector,
                              route_keys_t *keys,
                              command_subject_index_t *subjects,
-                             sg_error_t *error, bool create) {
+                             sg_error_t *error, bool create,
+                             bool invalidation) {
   const shell_dep_node_t *node = &graph->nodes[owner];
   operand_storage_t storage;
   helper_binding_selection_t binding = {0};
   fact_truth_t subject = selected_wrapper_subject_with_fd(
       node, selector, &storage, subjects, error, &binding);
-  if (subject != FACT_YES || *error != SG_OK)
+  if (*error != SG_OK ||
+      (subject != FACT_YES &&
+       !(invalidation && subject == FACT_UNKNOWN && binding.possible_lanes)))
     return subject == FACT_NO ? 0 : UINT16_MAX;
-  return helper_bound_document_labels(graph, owner, selector, binding.fd, keys,
-                                      subjects->document_keys, create, 0);
+  return helper_bound_document_labels(
+      graph, owner, selector, binding.fd, keys, subjects->document_keys, create,
+      invalidation ? binding.possible_lanes : 0);
 }
 
 /* Keep single-key proofs on their usual fast path. Switch to the
@@ -30483,13 +30494,28 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) uint16_t
                           sg_error_t *error, bool create) {
   if (helper_wrapper_file_operand_kind(selector->kind))
     return helper_binding_key_cover(graph, owner, selector, keys, subjects,
-                                    error, create);
+                                    error, create, false);
   uint8_t key =
       bound_route_key(graph, owner, selector, keys, subjects, error, create);
   if (*error != SG_OK || key != ROUTE_KEY_UNRESOLVED)
     return key == ROUTE_KEY_UNRESOLVED ? UINT16_MAX : key;
   return finite_binding_keys(graph, &graph->nodes[owner], selector, NULL, keys,
                              subjects, error, create, false, false, 0);
+}
+
+/* A tentative helper binding is usable only as a may-reset, never as
+ * a verified key or a proof that a helper performed its declared role. */
+static SHELL_NONNULL(1, 3, 4, 5, 6) uint16_t
+    invalidation_binding_keys(const shell_dep_graph_t *graph, uint8_t owner,
+                              const sg_effect_clause_t *selector,
+                              route_keys_t *keys,
+                              command_subject_index_t *subjects,
+                              sg_error_t *error) {
+  if (helper_wrapper_file_operand_kind(selector->kind))
+    return helper_binding_key_cover(graph, owner, selector, keys, subjects,
+                                    error, false, true);
+  return possible_binding_keys(graph, owner, selector, keys, subjects, error,
+                               false);
 }
 
 /* Keep the original open's normalized pathname. An anchored union is
@@ -31675,8 +31701,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
         uint8_t owner = flow->points[resets.points[j]].owner;
         if (route_binding_kind(invalidator->kind) ||
             helper_wrapper_file_operand_kind(invalidator->kind)) {
-          changed[j] = possible_binding_keys(graph, owner, invalidator, &keys,
-                                             subjects, &error, false);
+          changed[j] = invalidation_binding_keys(graph, owner, invalidator,
+                                                 &keys, subjects, &error);
         } else if (command_byte_key_kind(invalidator->kind)) {
           changed[j] = possible_command_cover_keys(graph, &graph->nodes[owner],
                                                    invalidator, &keys, &storage,
