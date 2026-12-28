@@ -36548,6 +36548,36 @@ static void test_keyed_background_budget_between_joins(void) {
         "if probe_fixture; then worker_fixture blue & "
         "else worker_fixture blue & fi",
         SG_EFFECT_NO_MATCH, 0, 0);
+  /* A large failure-only arm must not exhaust the success arm's key
+   * storage. Forty 200-byte keys and one 192-byte key fill the 8 KiB arena
+   * before the first blue key would otherwise be inserted. */
+  char script[10000];
+  size_t used =
+      (size_t)snprintf(script, sizeof script, "if probe_fixture; then ");
+  for (unsigned j = 0; j < 41u; ++j) {
+    char key_bytes[201];
+    size_t width = j < 40u ? 200u : 192u;
+    memset(key_bytes, 'x', width);
+    key_bytes[0] = (char)('A' + j / 26u);
+    key_bytes[1] = (char)('a' + j % 26u);
+    key_bytes[width] = 0;
+    int next = snprintf(script + used, sizeof script - used,
+                        "worker_fixture %s & ", key_bytes);
+    CHECK(next > 0 && (size_t)next < sizeof script - used);
+    used += (size_t)next;
+  }
+  int suffix = snprintf(script + used, sizeof script - used,
+                        "false; else worker_fixture blue & "
+                        "worker_fixture blue & true; fi");
+  CHECK(suffix > 0 && (size_t)suffix < sizeof script - used);
+  sg_effect_rule_t exits[] = {rule, rule};
+  exits[0].attempt_exits = SG_EFFECT_CLEANUP_EXIT_FAILURE;
+  exits[1].attempt_exits = SG_EFFECT_CLEANUP_EXIT_SUCCESS;
+  exits[1].id++;
+  CHECK(sg_gate_set_effect_rules(gate, exits, 1) == SG_OK);
+  check(gate, script, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_effect_rules(gate, exits, 2) == SG_OK);
+  check(gate, script, SG_EFFECT_MATCH, SG_VERDICT_DENY, exits[1].id);
   sg_effect_rule_t dual[] = {rule, rule};
   dual[0].background_pending_proof_only = true;
   dual[0].outcome = SG_VERDICT_DENY_ESCALATE;

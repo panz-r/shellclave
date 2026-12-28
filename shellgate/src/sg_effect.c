@@ -23195,6 +23195,7 @@ typedef struct {
   const sg_effect_clause_t *selector;
   uint16_t cover[SHELL_DEP_MAX_NODES];
   shell_flow_owner_set_t proved;
+  uint8_t exit_mask;
   bool any, conditional;
 } background_pending_key_census_t;
 
@@ -25981,6 +25982,21 @@ typedef struct {
   bool any_all_possible, any_selective_possible;
 } background_key_reset_grade_t;
 
+static SHELL_NONNULL(1, 3, 4, 5) sg_error_t
+    select_background_budget_routes(background_parent_cache_t *parent,
+                                    uint8_t exits, uint32_t *visits,
+                                    const shell_flow_point_set_t **live,
+                                    bool *empty) {
+  *live = NULL;
+  *empty = false;
+  if (!parent->available || !parent->complete_launch_index)
+    return SG_OK;
+  sg_error_t error = background_pending_completion(parent, exits, visits, live);
+  if (error == SG_OK && *live)
+    *empty = !shell_flow_point_contains(*live, SHELL_FLOW_ENTRY_ID);
+  return error;
+}
+
 /* Both pathname budgets and background workspace caps use the same
  * canonical lexical root identity, independent of how it was selected. */
 static SHELL_NONNULL(1) uint8_t
@@ -26232,14 +26248,12 @@ static SHELL_NONNULL(1, 2) bool same_pending_key_projection(
 }
 
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
-    prepare_background_key_census(const shell_dep_graph_t *graph,
-                                  const sg_effect_rule_t *rule,
-                                  background_parent_cache_t *parent,
-                                  command_subject_index_t *subjects,
-                                  env_prefix_index_t *environment,
-                                  uint32_t *visits,
-                                  background_pending_key_census_t *out,
-                                  uint8_t *unmodeled, route_keys_t *keys) {
+    prepare_background_key_census(
+        const shell_dep_graph_t *graph, const sg_effect_rule_t *rule,
+        background_parent_cache_t *parent, command_subject_index_t *subjects,
+        env_prefix_index_t *environment, uint32_t *visits,
+        background_pending_key_census_t *out, uint8_t *unmodeled,
+        route_keys_t *keys, const shell_flow_point_set_t *live) {
 #ifdef SHELLGATE_TEST_ALLOCATOR
   ++test_background_pending_key_censuses;
 #endif
@@ -26261,6 +26275,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
     if (!background_simple_invocation(node) ||
         (modeled &&
          !shell_flow_point_contains(&parent->reached, parent->launch_point[i])))
+      continue;
+    /* The original completion closure is backward closed. An observation
+     * outside it cannot contribute, even after cutting a reset edge.
+     * Exclude it before it can consume key capacity or add uncertainty. */
+    if (live && !shell_flow_point_contains(live, parent->launch_point[i]))
       continue;
     sg_error_t error = SG_OK;
     fact_truth_t scope = FACT_YES;
@@ -26313,6 +26332,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
       out->conditional = true;
   }
   out->selector = rule->join ? NULL : selector;
+  out->exit_mask = rule->attempt_exits;
   return SG_OK;
 }
 
@@ -26399,6 +26419,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
                      background_workspace_key_selector(completion));
   bool cacheable = !selective && !step->rule.join &&
                    !step->rule.background_pending_by_workspace;
+  const shell_flow_point_set_t *live;
+  bool empty;
+  sg_error_t error = select_background_budget_routes(
+      parent, step->rule.attempt_exits, visits, &live, &empty);
+  if (error != SG_OK || empty)
+    return error;
   route_keys_t local_keys;
   background_reset_schedule_t *memo = parent->reset_schedule;
   if (!memo->key_census_attempted && parent->available &&
@@ -26412,6 +26438,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
   background_pending_key_census_t *census =
       cacheable && memo->key_census ? memo->key_census : &local;
   if (cacheable && memo->key_census && census->selector &&
+      census->exit_mask == step->rule.attempt_exits &&
       same_pending_key_projection(census->selector, &step->rule.first)) {
     if (graph->node_count > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
@@ -26420,7 +26447,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
     uint8_t unmodeled;
     sg_error_t projected = prepare_background_key_census(
         graph, &step->rule, parent, subjects, environment, visits, census,
-        &unmodeled, &local_keys);
+        &unmodeled, &local_keys, live);
     if (projected != SG_OK)
       return projected;
     if (unmodeled != UINT8_MAX) {
@@ -26431,15 +26458,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
   }
   if (!census->any)
     return SG_OK;
-  sg_error_t error = prepare_background_rule_completion(
-      &step->rule, graph, parent, subjects, environment, visits);
+  error = prepare_background_rule_completion(&step->rule, graph, parent,
+                                             subjects, environment, visits);
   if (error != SG_OK)
-    return error;
-  const shell_flow_point_set_t *live;
-  error = background_pending_completion(parent, step->rule.attempt_exits,
-                                        visits, &live);
-  if (error != SG_OK ||
-      (live && !shell_flow_point_contains(live, SHELL_FLOW_ENTRY_ID)))
     return error;
   uint16_t reset_keys[SHELL_FLOW_MAX_POINTS][2];
   background_key_reset_grade_t grade = {0};
