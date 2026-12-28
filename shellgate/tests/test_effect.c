@@ -55083,15 +55083,15 @@ static void test_glob_evidence_from_unquoted_parameter(void) {
   fields.spelling = "${PATTERN:+plain}";
   CHECK(sg_gate_evaluate(gate, inert_alternate, sizeof inert_alternate - 1u,
                          buffer, bytes, &result) == SG_ERR_EXPAND);
-  static const char *const scalar_alternates[] = {
-      "${ENABLE:+$PATTERN}",
-      "${ENABLE+${PATTERN}}",
-      "${ENABLE:+$1}",
+  static const char *const scalar_selections[] = {
+      "${ENABLE:+$PATTERN}",   "${ENABLE+${PATTERN}}", "${ENABLE:+$1}",
+      "${ENABLE:-$PATTERN}",   "${ENABLE-${PATTERN}}", "${ENABLE:-./$PATTERN}",
+      "${ENABLE:+./$PATTERN}",
   };
-  for (size_t j = 0; j < sizeof scalar_alternates / sizeof *scalar_alternates;
+  for (size_t j = 0; j < sizeof scalar_selections / sizeof *scalar_selections;
        ++j) {
     char spelling[80], source[96];
-    const char *word = scalar_alternates[j];
+    const char *word = scalar_selections[j];
     int framed =
         snprintf(spelling, sizeof spelling, "%zu:%s,", strlen(word), word);
     CHECK(framed > 0 && (size_t)framed < sizeof spelling);

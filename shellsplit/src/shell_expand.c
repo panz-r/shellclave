@@ -172,6 +172,9 @@ static SHELL_NONNULL(1, 4) bool expand_pathname_literal_prefix(const char *text,
   return true;
 }
 
+static SHELL_NONNULL(1) bool expand_pathname_scalar_fragments(
+    const char *word, size_t length, bool allow_selection, bool need_unquoted);
+
 /* A nonmutating default can pass through the original scalar. An alternate
  * instead contributes only its selected value operand: an ordinary unquoted
  * scalar there can introduce a pattern, while literal or quoted bytes cannot.
@@ -194,28 +197,17 @@ static SHELL_NONNULL(1) bool expand_pathname_scalar_selection(const char *text,
   if (cursor >= end)
     return false;
   unsigned char op = (unsigned char)text[cursor++];
-  if (op == '+') {
-    const char *name;
-    size_t name_length;
-    return shell_source_word_parameter_name(text + cursor, end - cursor, &name,
-                                            &name_length);
-  }
-  if (op != '-')
+  if (op != '+' && op != '-')
     return false;
-  shell_word_fragment_scan_t scan = {0};
-  shell_word_fragment_view_t fragment;
-  size_t width = end - cursor;
-  if (shell_source_next_word_fragment(text + cursor, width, &scan, &fragment) ||
-      scan.position != width || scan.quote)
-    return false;
-  return expand_pathname_literal_prefix(text, end, end, &cursor);
+  return expand_pathname_scalar_fragments(text + cursor, end - cursor, false,
+                                          op == '+');
 }
 
 /* Ordinary scalars may be joined with quote-protected ordinary scalars
  * or literals. At least one unquoted reference can introduce a pattern;
  * caller evidence classifies the entire word at every reaching state. */
-static SHELL_NONNULL(1) bool expand_pathname_scalar_fragments(const char *word,
-                                                              size_t length) {
+static SHELL_NONNULL(1) bool expand_pathname_scalar_fragments(
+    const char *word, size_t length, bool allow_selection, bool need_unquoted) {
   shell_word_fragment_scan_t scan = {0};
   shell_word_fragment_view_t fragment;
   size_t cursor = 0;
@@ -229,14 +221,15 @@ static SHELL_NONNULL(1) bool expand_pathname_scalar_fragments(const char *word,
         !expand_pathname_literal_prefix(word, length, fragment.start,
                                         &cursor) ||
         (!shell_source_word_parameter_name(part, width, &name, &name_length) &&
-         !expand_pathname_scalar_selection(part, width)))
+         (!allow_selection || !expand_pathname_scalar_selection(part, width))))
       return false;
     if (!fragment.quote) {
       cursor = fragment.after;
       unquoted = true;
     }
   }
-  return unquoted && scan.position == length && !scan.quote &&
+  return (!need_unquoted || unquoted) && scan.position == length &&
+         !scan.quote &&
          expand_pathname_literal_prefix(word, length, length, &cursor);
 }
 
@@ -369,8 +362,8 @@ shell_expand_resolve(const shell_dep_expand_request_t *request, void *context) {
         (!shell_source_word_has_glob(request->word, request->word_length) &&
          !shell_source_word_has_parameter_value_glob(request->word,
                                                      request->word_length) &&
-         !expand_pathname_scalar_fragments(request->word,
-                                           request->word_length) &&
+         !expand_pathname_scalar_fragments(request->word, request->word_length,
+                                           true, true) &&
          !expand_pathname_positional_list(request->word, request->word_length)))
       goto rejected;
     switch (status) {
