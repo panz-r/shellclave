@@ -263,6 +263,20 @@ static SHELL_NONNULL(1) bool expand_pathname_literal_replacement(
   return true;
 }
 
+/* A trim or case selector may name an inert matcher. Parameter and
+ * command substitutions in the matcher are not certified by this path. */
+static SHELL_NONNULL(1) bool expand_pathname_literal_matcher(const char *text,
+                                                             size_t cursor,
+                                                             size_t end) {
+  shell_word_fragment_scan_t scan = {0};
+  shell_word_fragment_view_t fragment;
+  size_t width = end - cursor;
+  if (shell_source_next_word_fragment(text + cursor, width, &scan, &fragment) ||
+      scan.position != width || scan.quote)
+    return false;
+  return expand_pathname_literal_prefix(text, end, end, &cursor);
+}
+
 /* A nonmutating default can pass through the original scalar. An alternate
  * instead contributes only its selected value operand: an ordinary unquoted
  * scalar there can introduce a pattern, while literal or quoted bytes cannot.
@@ -289,19 +303,14 @@ static SHELL_NONNULL(1) bool expand_pathname_scalar_selection(const char *text,
   unsigned char op = (unsigned char)text[cursor++];
   if (op == '/')
     return expand_pathname_literal_replacement(text, end, cursor);
-  if (op == '#' || op == '%') {
-    /* The matcher consumes literal syntax, but the remaining bytes of the
-     * selected scalar can still supply an unquoted pathname pattern. */
+  /* A case-only transformation can retain pattern bytes after changing
+   * the scalar. Other @ transformations may quote or reframe the result. */
+  if (op == '@')
+    return end - cursor == 1u && strchr("ULu", text[cursor]);
+  if (op == '#' || op == '%' || op == '^' || op == ',') {
     if (cursor < end && (unsigned char)text[cursor] == op)
       ++cursor;
-    shell_word_fragment_scan_t scan = {0};
-    shell_word_fragment_view_t fragment;
-    size_t width = end - cursor;
-    if (shell_source_next_word_fragment(text + cursor, width, &scan,
-                                        &fragment) ||
-        scan.position != width || scan.quote)
-      return false;
-    return expand_pathname_literal_prefix(text, end, end, &cursor);
+    return expand_pathname_literal_matcher(text, cursor, end);
   }
   if (op != '+' && op != '-')
     return false;

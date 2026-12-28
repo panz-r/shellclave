@@ -55587,6 +55587,13 @@ static void test_glob_evidence_from_unquoted_parameter(void) {
       "${ENABLE:+${EMPTY:-$PATTERN}}",
       "${EMPTY:-${ENABLE:+$PATTERN}}",
       "${ENABLE:+${EMPTY:-${PATTERN%tail}}}",
+      "${PATTERN^^}",
+      "${PATTERN,,}",
+      "${PATTERN,,X}",
+      "${PATTERN@U}",
+      "${PATTERN@u}",
+      "${PATTERN@L}",
+      "${ENABLE:+${PATTERN,,}}",
   };
   for (size_t j = 0; j < sizeof scalar_selections / sizeof *scalar_selections;
        ++j) {
@@ -55615,6 +55622,9 @@ static void test_glob_evidence_from_unquoted_parameter(void) {
       "${ENABLE:+${EMPTY:=$PATTERN}}",
       "${ENABLE:+${EMPTY:+\"$PATTERN\"}}",
       "${A:+${B:+${C:+${D:+$PATTERN}}}}",
+      "${PATTERN,,${CHOOSE}}",
+      "${PATTERN@Q}",
+      "${PATTERN@A}",
   };
   for (size_t j = 0; j < sizeof opaque_selections / sizeof *opaque_selections;
        ++j) {
