@@ -39390,6 +39390,36 @@ static void test_declared_background_completion_boundary(void) {
   inherited.background_completion_workspace_requires_local = true;
   CHECK(sg_gate_set_effect_rules(gate, &inherited, 1) == SG_ERR_INVALID);
 
+  sg_effect_rule_t selected_row = precedence;
+  selected_row.background_completion_workspace_rows = 2u;
+  CHECK(sg_gate_set_effect_rules(gate, &selected_row, 1) == SG_OK);
+  check_with_limits(gate, fallback_join, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, inherited_first, &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, selected_row.id);
+  both[0] = precedence;
+  both[0].outcome = SG_VERDICT_DENY_ESCALATE;
+  both[1] = selected_row;
+  both[1].id++;
+  CHECK(sg_gate_set_effect_rules(gate, both, 2) == SG_OK);
+  check_with_limits(gate, inherited_first, &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, both[1].id);
+  selected_row.background_completion_at_workspace_tree = false;
+  CHECK(sg_gate_set_effect_rules(gate, &selected_row, 1) == SG_OK);
+  check_with_limits(gate, inherited_first, &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, selected_row.id);
+  selected_row.background_completion_workspace_rows = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &selected_row, 1) == SG_OK);
+  check_with_limits(gate, inherited_first, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, fallback_join, &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, selected_row.id);
+  selected_row.background_completion_workspace_rows = 4u;
+  CHECK(sg_gate_set_effect_rules(gate, &selected_row, 1) == SG_ERR_INVALID);
+  selected_row.background_completion_workspace_name =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("JOIN_ROOT");
+  selected_row.background_completion_workspace_rows = 1u;
+  selected_row.background_completion_workspace_precedence = false;
+  CHECK(sg_gate_set_effect_rules(gate, &selected_row, 1) == SG_ERR_INVALID);
+
   sg_effect_rule_t dynamic_cut = wrapped;
   dynamic_cut.background_completion_bound_file = true;
   CHECK(sg_gate_set_effect_rules(gate, &dynamic_cut, 1) == SG_OK);

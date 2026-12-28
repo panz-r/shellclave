@@ -5519,6 +5519,16 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
              : valid_environment_name(completion_workspace.data,
                                       completion_workspace.length))))
     return false;
+  if (r->background_completion_workspace_rows) {
+    if (!r->background_completion_workspace_precedence ||
+        !completion_workspace.data)
+      return false;
+    sg_effect_operand_bytes_t names[ENV_PREFIX_WIDTH];
+    unsigned count = split_env_profile(completion_workspace.data,
+                                       completion_workspace.length, names);
+    if (r->background_completion_workspace_rows >> count)
+      return false;
+  }
   sg_effect_operand_bytes_t completion_file = r->background_completion_file;
   if ((completion_file.data || completion_file.length) &&
       (!completion || !completion_file.data ||
@@ -7149,7 +7159,9 @@ static SHELL_NONNULL(1, 2) bool same_selective_pending_projection(
          a->background_completion_workspace_requires_local ==
              b->background_completion_workspace_requires_local &&
          a->background_completion_workspace_requires_inherited ==
-             b->background_completion_workspace_requires_inherited;
+             b->background_completion_workspace_requires_inherited &&
+         a->background_completion_workspace_rows ==
+             b->background_completion_workspace_rows;
 }
 
 /* Only repeated consecutive projections merit one live memo. Preserve
@@ -19101,13 +19113,16 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
                           env_prefix_index_t *index,
                           const sg_effect_clause_t *clause, uint8_t owner,
                           uint32_t *visits, sg_error_t *error,
-                          effective_env_value_test_t test, const void *paths) {
+                          effective_env_value_test_t test, const void *paths,
+                          uint8_t allowed_rows) {
   fact_truth_t absence =
       protected_workspace_path_kind(clause->kind) ? FACT_UNKNOWN : FACT_NO;
   if (clause->workspace_root_precedence)
-    return effective_env_winners_with_origin(ctx, index, owner, visits, error,
-                                             test, paths, true, absence, NULL,
-                                             workspace_binding_origin(clause));
+    return reduce_effective_env_winners(
+        ctx, index, owner, visits, error,
+        (effective_env_value_reducer_t){.test = test,
+                                        .allowed_rows = allowed_rows},
+        paths, true, absence, NULL, workspace_binding_origin(clause));
   const shell_dep_doc_t *local = index->latest[0][owner];
   if (wrong_environment_binding_origin(workspace_binding_origin(clause),
                                        local != NULL))
@@ -19224,7 +19239,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6) fact_truth_t
         test.shared.path = (document_key_view_t){normalized, length, false};
     }
     return workspace_values_test(ctx, index, clause, owner, visits, error,
-                                 evaluate, context);
+                                 evaluate, context, 0u);
   }
   char normalized[2][SG_EFFECT_MAX_PATH + 1u];
   workspace_lanes_t paths;
@@ -19247,7 +19262,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6) fact_truth_t
   if (rejected[0] && rejected[1])
     return FACT_NO;
   return workspace_values_test(ctx, index, clause, owner, visits, error,
-                               test_workspace_lanes, &paths);
+                               test_workspace_lanes, &paths, 0u);
 }
 
 static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
@@ -19267,7 +19282,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
         NULL, workspace_lane_cwd(graph, clause, offset)};
   }
   return workspace_values_test(ctx, index, clause, owner, visits, error,
-                               test_workspace_lanes, &paths);
+                               test_workspace_lanes, &paths, 0u);
 }
 
 typedef struct {
@@ -19376,7 +19391,7 @@ static SHELL_NONNULL(1, 2, 3, 7, 8, 9, 10) fact_truth_t
     }
   }
   return workspace_values_test(ctx, index, clause, owner, visits, error,
-                               test_workspace_descriptor_paths, &paths);
+                               test_workspace_descriptor_paths, &paths, 0u);
 }
 
 static SHELL_NONNULL(1) bool descriptor_needs_workspace_cover(
@@ -20381,8 +20396,9 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8, 9) bool try_symbolic_helper_workspace(
   if (width && (cmd->cwd_known || needs_helper_prefix))
     test.absolute_root_tail = symbolic_absolute_root_tail(
         ctx->graph, cmd, path, width, longer, test.absolute_root_tail);
-  *result = workspace_values_test(ctx, index, clause, owner, visits, error,
-                                  test_symbolic_executable_workspace, &test);
+  *result =
+      workspace_values_test(ctx, index, clause, owner, visits, error,
+                            test_symbolic_executable_workspace, &test, 0u);
   return true;
 }
 
@@ -24853,6 +24869,7 @@ typedef struct {
   uint8_t completion_tree_scope;
   bool completion_workspace_precedence;
   uint8_t completion_workspace_origin; /* enum env_binding_origin */
+  uint8_t completion_workspace_rows;
   bool completion_requires_wait_all;
   uint64_t completion_literal_argv;
   uint8_t completion_phases;
@@ -25063,6 +25080,7 @@ typedef struct {
   uint8_t completion_tree_scope;
   bool completion_workspace_precedence;
   uint8_t completion_workspace_origin; /* enum env_binding_origin */
+  uint8_t completion_workspace_rows;
   bool completion_requires_wait_all;
   uint8_t conflict_exits;
 } background_output_memo_t;
@@ -26930,6 +26948,7 @@ static SHELL_NONNULL(1, 3, 4) sg_error_t
   cache->completion_tree_scope = BACKGROUND_TREE_NONE;
   cache->completion_workspace_precedence = false;
   cache->completion_workspace_origin = ENV_BINDING_ANY;
+  cache->completion_workspace_rows = 0u;
   cache->completion_requires_wait_all = false;
   cache->cold_walks = 0;
   cache->schedule.ready = false;
@@ -27138,7 +27157,8 @@ static SHELL_NONNULL(1, 2, 3, 5, 6) fact_truth_t
       clause, cwd, cmd->cwd_alternate ? &alternate : NULL,
       workspace_lane_cwd(graph, clause, cmd->cwd_offset)};
   return workspace_values_test(&scope->flow, environment, clause, owner, visits,
-                               error, test_workspace_winner, &test);
+                               error, test_workspace_winner, &test,
+                               parent->completion_workspace_rows);
 }
 
 /* Raw-return candidates depend only on the rooted parent graph. Different
@@ -27181,7 +27201,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
     sg_effect_operand_bytes_t completion_file, bool completion_bound_file,
     bool completion_file_tree, uint8_t completion_tree_scope,
     bool workspace_precedence, enum env_binding_origin workspace_origin,
-    bool wait_all) {
+    uint8_t workspace_rows, bool wait_all) {
   if ((policy || helper) && !phases)
     phases = SG_EFFECT_BACKGROUND_COMPLETION_RAW_SUCCESS;
   if (parent->completion_policy == policy &&
@@ -27197,6 +27217,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
       parent->completion_tree_scope == completion_tree_scope &&
       parent->completion_workspace_precedence == workspace_precedence &&
       parent->completion_workspace_origin == workspace_origin &&
+      parent->completion_workspace_rows == workspace_rows &&
       parent->completion_requires_wait_all == wait_all)
     return SG_OK;
   parent->completion_policy = policy;
@@ -27211,6 +27232,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
   parent->completion_tree_scope = completion_tree_scope;
   parent->completion_workspace_precedence = workspace_precedence;
   parent->completion_workspace_origin = workspace_origin;
+  parent->completion_workspace_rows = workspace_rows;
   parent->completion_requires_wait_all = wait_all;
   shell_flow_edge_cuts_t prior_cuts = parent->has_completion_cuts
                                           ? parent->completion_cuts
@@ -27388,6 +27410,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
       : rule->background_completion_workspace_requires_inherited
           ? ENV_BINDING_INHERITED
           : ENV_BINDING_ANY,
+      rule->background_completion_workspace_rows,
       rule->background_completion_requires_wait_all);
 }
 
@@ -29011,7 +29034,8 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) background_completion_cover_t
                                           env_prefix_index_t *environment,
                                           const sg_effect_clause_t *clause,
                                           uint8_t owner, route_keys_t *keys,
-                                          uint32_t *visits, sg_error_t *error) {
+                                          uint32_t *visits, sg_error_t *error,
+                                          uint8_t allowed_rows) {
   const shell_dep_cmd_t *cmd = &ctx->graph->nodes[owner].cmd;
   document_key_view_t cwd, alternate;
   background_completion_cover_t cover = {0};
@@ -29020,9 +29044,9 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) background_completion_cover_t
   background_workspace_tree_t tree = {
       .cwd = {clause, cwd, cmd->cwd_alternate ? &alternate : NULL, {0}}};
   background_workspace_tree_t *tree_slot = &tree;
-  fact_truth_t proof =
-      workspace_values_test(ctx, environment, clause, owner, visits, error,
-                            collect_background_workspace_tree, &tree_slot);
+  fact_truth_t proof = workspace_values_test(
+      ctx, environment, clause, owner, visits, error,
+      collect_background_workspace_tree, &tree_slot, allowed_rows);
   if (proof == FACT_YES && !tree.empty_intersection && tree.length)
     cover.certain = route_key_label(keys, tree.root, (uint16_t)tree.length);
   if (!tree.wide && proof != FACT_NO)
@@ -29144,7 +29168,8 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
         sg_error_t error = SG_OK;
         owners[owner] = background_completion_workspace_cover(
             &env_context, paths->environment, &workspace_scope, owner,
-            &paths->keys, paths->visits, &error);
+            &paths->keys, paths->visits, &error,
+            parent->completion_workspace_rows);
         label = owners[owner].certain;
         if (error != SG_OK)
           return error;
@@ -29245,6 +29270,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
       has_cut && parent->completion_workspace_precedence;
   uint8_t workspace_origin =
       has_cut ? parent->completion_workspace_origin : ENV_BINDING_ANY;
+  uint8_t workspace_rows = has_cut ? parent->completion_workspace_rows : 0u;
   bool wait_all = has_cut && parent->completion_requires_wait_all;
   uint8_t tree_scope =
       has_cut ? parent->completion_tree_scope : BACKGROUND_TREE_NONE;
@@ -29263,6 +29289,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
       memo->completion_tree_scope == tree_scope &&
       memo->completion_workspace_precedence == workspace_precedence &&
       memo->completion_workspace_origin == workspace_origin &&
+      memo->completion_workspace_rows == workspace_rows &&
       memo->completion_requires_wait_all == wait_all &&
       memo->uses_parent == (parent != NULL) &&
       equal_route_selector(memo->selector, selector) &&
@@ -29345,6 +29372,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
       .completion_tree_scope = tree_scope,
       .completion_workspace_precedence = workspace_precedence,
       .completion_workspace_origin = workspace_origin,
+      .completion_workspace_rows = workspace_rows,
       .completion_requires_wait_all = wait_all,
       .completion_phases = phases,
       .completion_literal_argv = literal_argv,

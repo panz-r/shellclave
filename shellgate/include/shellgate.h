@@ -4216,6 +4216,11 @@ typedef struct {
    * background_completion_workspace_requires_local. */
   bool background_completion_workspace_requires_inherited;
 
+  /* With ordered workspace names, only winners from these positions can
+   * qualify a completion. Bit zero denotes the first authored name, and
+   * zero accepts any winner. A disallowed winner cannot fall through. */
+  uint8_t background_completion_workspace_rows;
+
   /* Optional canonical absolute lexical key limiting what the authored
    * completion contract joins. Only a conflict for this exact key can
    * use the cut. Unresolved accesses and other keys keep uncut routes.
