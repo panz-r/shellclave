@@ -405,7 +405,7 @@ static SHELL_NONNULL(1) bool expand_pathname_scalar_fragments(
           : 0;
   shell_word_fragment_scan_t scan = {.position = cursor};
   shell_word_fragment_view_t fragment;
-  bool unquoted = false, scalar = false, positional = false;
+  bool unquoted = false, transformed = false, positional = false;
   while (shell_source_next_word_fragment(word, length, &scan, &fragment)) {
     const char *name;
     size_t name_length;
@@ -417,22 +417,24 @@ static SHELL_NONNULL(1) bool expand_pathname_scalar_fragments(
       cursor = fragment.after;
       continue;
     }
-    if (fragment.kind != SHELL_WORD_FRAGMENT_PARAMETER || positional)
+    if (fragment.kind != SHELL_WORD_FRAGMENT_PARAMETER)
       return false;
-    /* Exactly one unquoted positional list may have inert affixes. Bash
-     * need not apply an affix to every resulting field; the resolver must
-     * attest the complete contribution. Keep lists out of scalar operands
-     * and do not infer framing for two lists or for mixed dynamic data. */
-    if (!scalar && !fragment.quote &&
-        selection_depth == PATHNAME_SELECTION_DEPTH &&
-        expand_pathname_positional_list(part, width)) {
-      positional = true;
-    } else {
-      if (!shell_source_word_parameter_name(part, width, &name, &name_length) &&
-          !expand_pathname_scalar_selection(part, width, selection_depth,
-                                            !fragment.quote))
+    /* A single unquoted positional list can be combined with ordinary
+     * scalar affixes. Bash need not attach those bytes to every field;
+     * only the resolver may attest the resulting complete contribution.
+     * Lists remain excluded from scalar operands and from combinations
+     * with another list or a scalar transformation. */
+    if (expand_pathname_positional_list(part, width)) {
+      if (positional || transformed || fragment.quote ||
+          selection_depth != PATHNAME_SELECTION_DEPTH)
         return false;
-      scalar = true;
+      positional = true;
+    } else if (!shell_source_word_parameter_name(part, width, &name,
+                                                 &name_length)) {
+      if (positional || !expand_pathname_scalar_selection(
+                            part, width, selection_depth, !fragment.quote))
+        return false;
+      transformed = true;
     }
     if (!fragment.quote) {
       cursor = fragment.after;
