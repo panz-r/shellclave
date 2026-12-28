@@ -56954,7 +56954,7 @@ static void test_glob_evidence_from_unquoted_parameter(void) {
   list.shape_policy = list_shape;
   list.source_spelling = (sg_effect_operand_bytes_t)OPERAND_TEXT(
       "2:$@,4:${*},17:${PATTERN/pre/$X},4:./$@,8:${*}.out,"
-      "10:\"${DIR}\"$@,11:$@${SUFFIX},");
+      "10:\"${DIR}\"$@,11:$@${SUFFIX},8:${@:2:2},");
   sg_effect_rule_t list_rule = rule;
   list_rule.first.owner_policy = list_shape;
   list_rule.first.operand_model = &list;
@@ -56980,6 +56980,22 @@ static void test_glob_evidence_from_unquoted_parameter(void) {
   fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
   check_source_fields(gate, "collect_fixture -- ${*}", buffer, bytes,
                       SG_EFFECT_NO_MATCH, 0);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_ARITH) == SG_OK);
+  fields.spelling = "${@:2:2}";
+  fields.fields = "9:a.fixture,9:b.fixture,";
+  check_source_fields(gate, "collect_fixture -- ${@:2:2}", buffer, bytes,
+                      SG_EFFECT_NO_MATCH, 0);
+  fields.spelling = "${@:2:2}";
+  fields.fields = "9:a.fixture,9:*.missing,";
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MIXED;
+  check_source_fields(gate, "collect_fixture -- ${@:2:2}", buffer, bytes,
+                      SG_EFFECT_MATCH, list_rule.id);
+  fields.fields = "";
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_ERASED;
+  check_source_fields(gate, "collect_fixture -- ${@:2:2}", buffer, bytes,
+                      SG_EFFECT_NO_MATCH, 0);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
   fields.spelling = "./$@";
   fields.fields = "11:./a.fixture,9:b.fixture,";
   check_source_fields(gate, "collect_fixture -- ./$@", buffer, bytes,
@@ -57028,6 +57044,13 @@ static void test_glob_evidence_from_unquoted_parameter(void) {
   fields.spelling = "\"$@\"";
   CHECK(sg_gate_evaluate(gate, quoted_list, sizeof quoted_list - 1u, buffer,
                          bytes, &result) == SG_ERR_EXPAND);
+  list.source_spelling =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("11:.//${*: -2},");
+  CHECK(sg_gate_set_effect_rules(gate, &list_rule, 1) == SG_OK);
+  fields.spelling = ".//${*: -2}";
+  fields.fields = "12:.//a.fixture,9:b.fixture,";
+  check_source_fields(gate, "collect_fixture -- .//${*: -2}", buffer, bytes,
+                      SG_EFFECT_NO_MATCH, 0);
   list.source_spelling = (sg_effect_operand_bytes_t)OPERAND_TEXT(
       "20:${PATTERN#pre}$@/end,20:./$@${OTHER:-suffix},16:${DIR:-prefix}$@,");
   CHECK(sg_gate_set_effect_rules(gate, &list_rule, 1) == SG_OK);
@@ -57058,8 +57081,9 @@ static void test_glob_evidence_from_unquoted_parameter(void) {
   }
   fields.fields = "9:a.fixture,";
   fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
-  const char *const opaque_lists[] = {"./\"$@\"", "$@$*", "${DIR:-$@}/prefix",
-                                      "${DIR:=prefix}$@"};
+  const char *const opaque_lists[] = {
+      "./\"$@\"",  "$@$*",        "${DIR:-$@}/prefix", "${DIR:=prefix}$@",
+      "${@:2:-1}", "${@:OFFSET}", "${@:2}$@"};
   for (size_t j = 0; j < sizeof opaque_lists / sizeof *opaque_lists; ++j) {
     char source[80];
     fields.spelling = opaque_lists[j];
@@ -57070,6 +57094,7 @@ static void test_glob_evidence_from_unquoted_parameter(void) {
         sg_gate_evaluate(gate, source, (size_t)length, buffer, bytes, &result);
     CHECK(error == SG_ERR_EXPAND || error == SG_ERR_PARSE);
   }
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT) == SG_OK);
   model.source_spelling =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("21:${PATTERN:-*.fixture},");
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);

@@ -201,13 +201,13 @@ static SHELL_NONNULL(1) bool expand_pathname_scalar_fragments(
 /* Substring indices are lexically bounded canonical decimal fields, not
  * expressions to evaluate here. Keep arithmetic, names and substitutions
  * out of the callback's pathname-provenance grammar. */
-static SHELL_NONNULL(1,
-                     3) bool expand_pathname_decimal_offset(const char *text,
-                                                            size_t end,
-                                                            size_t *position) {
+static SHELL_NONNULL(1, 3) bool expand_pathname_decimal_offset(
+    const char *text, size_t end, size_t *position, bool allow_negative) {
   size_t cursor = *position;
   while (cursor < end && (text[cursor] == ' ' || text[cursor] == '\t'))
     ++cursor;
+  if (cursor < end && text[cursor] == '-' && !allow_negative)
+    return false;
   if (cursor < end && (text[cursor] == '+' || text[cursor] == '-'))
     ++cursor;
   size_t digit = cursor;
@@ -226,13 +226,15 @@ static SHELL_NONNULL(1,
 
 static SHELL_NONNULL(1) bool expand_pathname_substring(const char *text,
                                                        size_t end,
-                                                       size_t cursor) {
-  if (!expand_pathname_decimal_offset(text, end, &cursor))
+                                                       size_t cursor,
+                                                       bool positional) {
+  if (!expand_pathname_decimal_offset(text, end, &cursor, true))
     return false;
   if (cursor == end)
     return true;
   return text[cursor++] == ':' && shell_source_work_charge(1) &&
-         expand_pathname_decimal_offset(text, end, &cursor) && cursor == end;
+         expand_pathname_decimal_offset(text, end, &cursor, !positional) &&
+         cursor == end;
 }
 
 static SHELL_NONNULL(1) bool expand_pathname_scalar_selection(
@@ -339,7 +341,7 @@ static SHELL_NONNULL(1) bool expand_pathname_scalar_selection(
     return false;
   bool has_colon = cursor < end && text[cursor] == ':';
   if (has_colon && ++cursor < end && text[cursor] != '+' && text[cursor] != '-')
-    return expand_pathname_substring(text, end, cursor);
+    return expand_pathname_substring(text, end, cursor, false);
   if (cursor >= end)
     return false;
   unsigned char op = (unsigned char)text[cursor++];
@@ -384,13 +386,20 @@ static SHELL_NONNULL(1) size_t
                                                                          : 0;
 }
 
-/* Exact spelling of a positional-list fragment, not a scalar or array. */
+/* A literal slice of the positional list is still one list. A sign
+ * adjacent to the first colon is selection syntax, not an offset.
+ * Reject arithmetic operands and negative list lengths. */
 static SHELL_NONNULL(1) bool expand_pathname_positional_list(const char *text,
                                                              size_t length) {
-  return (length == 2u && text[0] == '$' &&
-          (text[1] == '@' || text[1] == '*')) ||
-         (length == 4u && text[0] == '$' && text[1] == '{' && text[3] == '}' &&
-          (text[2] == '@' || text[2] == '*'));
+  if (length == 2u)
+    return text[0] == '$' && (text[1] == '@' || text[1] == '*');
+  if (length < 4u || text[0] != '$' || text[1] != '{' ||
+      (text[2] != '@' && text[2] != '*') || text[length - 1u] != '}')
+    return false;
+  if (length == 4u)
+    return true;
+  return length >= 6u && text[3] == ':' && text[4] != '+' && text[4] != '-' &&
+         expand_pathname_substring(text, length - 1u, 4u, true);
 }
 
 /* Ordinary scalars may be joined with quote-protected ordinary scalars
