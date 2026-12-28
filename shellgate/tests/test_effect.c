@@ -32355,6 +32355,36 @@ static void test_erased_pathname_words_count_on_traversal_routes(void) {
       "ROOTS=/jobs relay_fixture /jobs -- prune_fixture stage --data "
       "/jobs/stage/*.fixture footer /jobs/stage/*.fixture",
       buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  rule.first.path_footer_fields = 0u;
+  rule.first.path_tail_empty_requires_glob_erasure = true;
+  rule.first.path_tail_requires_no_glob_fallback = true;
+  fields.other_spelling = "/jobs/stage/?.fixture";
+  fields.other_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_ERASED;
+  sg_effect_operand_model_t spelling_contract = helper;
+  spelling_contract.pathname_window_allowed_expansions =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT(
+          "21:/jobs/stage/*.fixture,21:/jobs/stage/?.fixture,");
+  rule.first.operand_model = &spelling_contract;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char mixed[] =
+      "ROOTS=/jobs relay_fixture /jobs -- prune_fixture stage --data "
+      "/jobs/stage/*.fixture /jobs/stage/?.fixture /jobs/stage/?.fixture";
+  check_source_fields(gate, mixed, buffer, bytes, SG_EFFECT_MATCH, rule.id);
+  fields.fields = "13:/jobs/stage/a,";
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+  check_source_fields(gate, mixed, buffer, bytes, SG_EFFECT_MATCH, rule.id);
+  fields.fields = "21:/jobs/stage/*.fixture,";
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_UNMATCHED;
+  check_source_fields(gate, mixed, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  rule.action = SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, mixed, buffer, bytes, SG_EFFECT_UNKNOWN, rule.id);
+  fields.fields = NULL;
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_ERASED;
+  spelling_contract.pathname_window_allowed_expansions =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("21:/jobs/stage/*.fixture,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, mixed, buffer, bytes, SG_EFFECT_UNKNOWN, rule.id);
   rule.distinct_invocation_paths = true;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   free(buffer);

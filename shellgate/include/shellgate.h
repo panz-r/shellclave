@@ -2813,8 +2813,11 @@ typedef struct {
    * Each erased word is one occurrence, not a path or a filesystem effect.
    * Lower bounds use certified erasures only, while an uncertified zero-field
    * word is possible. Only the invocation's declared root determines
-   * workspace scope. Incompatible with field metrics, path deduplication
-   * and separate target-path scope. */
+   * workspace scope. A separate target-window source contract must be
+   * established before the erasures count as proved attempts. Failure
+   * or uncertainty in that contract cannot authorize an upper bound.
+   * Incompatible with field metrics, path deduplication and separate
+   * target-path scope. */
   bool count_only_pathname_erasures;
   /* Workspace traversal route budgets with a field-class filter:
    * each source word contributes at most one, if it supplies

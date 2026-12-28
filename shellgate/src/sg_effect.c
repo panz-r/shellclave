@@ -3638,8 +3638,7 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
       (!workspace_traversal_kind(c->kind) || !c->operand_model ||
        c->count_only_pathname_matches || c->count_only_pathname_fallbacks ||
        c->count_only_literal_fields ||
-       c->operand_model->literal_fallback.length ||
-       pathname_window_has_field_contract(c)))
+       c->operand_model->literal_fallback.length))
     return false;
   if (c->count_only_pathname_fallbacks &&
       (!(workspace_traversal_kind(c->kind) ||
