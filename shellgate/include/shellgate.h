@@ -2010,13 +2010,12 @@ typedef struct {
    * can skip clustered option values. The same restrictions as for direct
    * setting/flag checks apply. The wrapper opts in separately. */
   bool helper_data_short_option_clusters;
-  /* Helper file tree selectors, lexical path relations and background
-   * JOIN_FILE helper keys. The policy author
-   * declares that the admitted wrapper/helper form interprets a relative
-   * pathname from the invocation's lexical working directory. This is not
-   * inferred from helper argv and does not prove a wrapper's runtime CWD,
-   * inode identity, or containment through symlinks. Default: require an
-   * explicitly absolute pathname. */
+  /* Helper lexical pathname roles, keys and configuration profiles.
+   * The policy author declares that the admitted wrapper/helper form
+   * interprets relative paths from the invocation's lexical directory.
+   * Do not infer this from argv; it proves neither runtime CWD nor
+   * containment through symlinks. Otherwise use absolute paths or the
+   * independently declared helper directory when the role supports one. */
   bool helper_file_relative_to_invocation;
   /* Optional policy-authored unsigned quantity units for decimal operand
    * and last-option range clauses. The latter grade explicit, environment

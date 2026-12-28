@@ -2785,7 +2785,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
          model->helper_window_marker.length)))
     return false;
   if (model->helper_file_relative_to_invocation && !helper_path_kind(c->kind) &&
-      !helper_executable_kind(c->kind) &&
+      !helper_executable_kind(c->kind) && !helper_pathname_setting(c) &&
       c->kind != SG_EFFECT_COMMAND_HELPER_KEY)
     return false;
   if (model->helper_data_stop_at_double_dash &&
@@ -14654,7 +14654,8 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
                             setting_origin_view_t origin,
                             sg_effect_operand_bytes_t *key) {
   if (helper_pathname_setting(clause)) {
-    origin.profile_in_helper = true;
+    origin.profile_in_helper =
+        !clause->operand_model->helper_file_relative_to_invocation;
     if (clause->helper_directory_argument) {
       origin.profile_helper_directory = helper_declared_directory_operand(
           clause, argv, head, origin.first, NULL);
@@ -17136,10 +17137,13 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
   environment_profile_request_t request = {
       .model = (const sg_installed_operand_model_t *)clause->operand_model,
       .expected = &index->expected_profile,
-      .origin = {.node = node,
-                 .graph = ctx->graph,
-                 .profile_cwd_read = &cwd_read,
-                 .profile_in_helper = helper_last_setting_kind(clause->kind)},
+      .origin =
+          {.node = node,
+           .graph = ctx->graph,
+           .profile_cwd_read = &cwd_read,
+           .profile_in_helper =
+               helper_last_setting_kind(clause->kind) &&
+               !clause->operand_model->helper_file_relative_to_invocation},
       .named_row = index->profile_named_row,
       .skip_absent = index->profile_skip_absent};
   char directory[SG_EFFECT_MAX_PATH + 1u];

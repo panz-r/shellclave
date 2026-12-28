@@ -46926,6 +46926,24 @@ static void test_helper_profile_path_uses_admitted_directory(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_source_fields(gate, expanded, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
   free(buffer);
+  model.helper_file_relative_to_invocation = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.helper_directory_argument = 0u;
+  rule.first.helper_directory_relative_to_wrapper = false;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "cd ./team && relay_fixture /project/legacy -- transport "
+        "--config=profile.cfg",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "cd ./legacy && relay_fixture /project/team -- transport "
+        "--config=profile.cfg",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(
+      gate,
+      "if probe_fixture; then cd ./team || exit 1; else cd ./legacy || exit 1; "
+      "fi; relay_fixture /project/team -- transport --config=profile.cfg",
+      SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(flow);
   st_policy_free(peer);
@@ -47284,7 +47302,7 @@ static void test_helper_environment_profile_uses_its_own_directory(void) {
   add_command_pattern(flow, "export *");
   CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
   CHECK(sg_gate_add_policy_borrowed(gate, flow, SG_VERDICT_ALLOW) == SG_OK);
-  const sg_effect_operand_model_t model = {
+  sg_effect_operand_model_t model = {
       .shape_policy = owner,
       .command = OPERAND_TEXT("relay_fixture"),
       .argument = 1u,
@@ -47359,6 +47377,29 @@ static void test_helper_environment_profile_uses_its_own_directory(void) {
   check(gate,
         "CONFIG=profile.cfg relay_fixture team legacy -- transport_fixture --",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, paired[1].id);
+  model.helper_file_relative_to_invocation = true;
+  rule.first.helper_directory_argument = 0u;
+  rule.first.helper_directory_relative_to_wrapper = false;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "cd ./team && CONFIG=profile.cfg relay_fixture /project/legacy -- "
+        "transport_fixture --",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "cd ./legacy && CONFIG=profile.cfg relay_fixture /project/team -- "
+        "transport_fixture --",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "unset -v CONFIG && export BACKUP=profile.cfg && "
+                    "cd ./team && relay_fixture /project/legacy -- "
+                    "transport_fixture --",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check(
+      gate,
+      "if probe_fixture; then cd ./team || exit 1; else cd ./legacy || exit 1; "
+      "fi; CONFIG=profile.cfg relay_fixture /project/team -- "
+      "transport_fixture --",
+      SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(flow);
   st_policy_free(peer);
