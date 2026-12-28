@@ -20552,6 +20552,115 @@ static SHELL_NONNULL(1, 2) fact_truth_t intersect_symbolic_workspace_prefix(
       entry->possible_roots, entry->proved_roots & entry->possible_roots});
 }
 
+#define ROUTE_KEY_SLOTS 256u
+#define ROUTE_KEY_BYTES 8192u
+_Static_assert(SHELL_DEP_MAX_NODES <= ROUTE_KEY_SLOTS / 2u &&
+                   SHELL_DEP_MAX_NODES <= 253u && ROUTE_KEY_BYTES <= UINT16_MAX,
+               "route key label and arena bounds");
+
+/* One plane per 64 lexical or declared byte identities. */
+enum { ROUTE_KEY_PLANES = (SHELL_DEP_MAX_NODES + 63u) / 64u };
+
+typedef struct {
+  uint16_t offset, length;
+  uint8_t label;
+} route_key_slot_t;
+
+typedef struct {
+  sg_effect_operand_bytes_t roots[EFFECT_PATH_ROOT_LIMIT];
+  uint64_t excluded[ROUTE_KEY_PLANES];
+  size_t count;
+} route_key_exclusions_t;
+
+typedef struct {
+  route_key_slot_t slots[ROUTE_KEY_SLOTS];
+  char bytes[ROUTE_KEY_BYTES];
+  uint16_t used;
+  uint8_t count;
+  sg_effect_operand_bytes_t scope_root;
+  uint16_t scope_maximum_depth, scope_minimum_depth;
+  uint64_t scope_keys[ROUTE_KEY_PLANES];
+  route_key_exclusions_t *exclusions;
+  /* An optional borrowed reverse map, fed by the same label insertion. */
+  uint16_t *slot_by_label;
+} route_keys_t;
+
+static SHELL_NONNULL(1) void route_keys_init(route_keys_t *keys) {
+  keys->used = keys->count = 0;
+  keys->scope_root = (sg_effect_operand_bytes_t){0};
+  keys->scope_maximum_depth = keys->scope_minimum_depth = 0u;
+  keys->slot_by_label = NULL;
+  keys->exclusions = NULL;
+}
+
+/* A lookup never creates an identity. The empty slot is also the insertion
+ * position when a caller is collecting new obligations. */
+static SHELL_NONNULL(1, 2) size_t
+    route_key_slot(const route_keys_t *keys, const char *bytes, uint16_t len) {
+  size_t slot = XXH3_64bits(bytes, len) & (ROUTE_KEY_SLOTS - 1u);
+  while (keys->slots[slot].label) {
+    const route_key_slot_t *e = &keys->slots[slot];
+    if (e->length == len && !memcmp(keys->bytes + e->offset, bytes, len))
+      break;
+    slot = (slot + 1u) & (ROUTE_KEY_SLOTS - 1u);
+  }
+  return slot;
+}
+
+static SHELL_NONNULL(1, 2) uint8_t
+    route_key_label(route_keys_t *keys, const char *bytes, uint16_t len) {
+  if (!keys->count) {
+    if (len > ROUTE_KEY_BYTES)
+      return 0;
+    memset(keys->slots, 0, sizeof(keys->slots));
+  }
+  size_t slot = route_key_slot(keys, bytes, len);
+  if (keys->slots[slot].label)
+    return keys->slots[slot].label;
+  /* A multi-role consumer can present more labels than there are owners.
+   * Keep the same bounded table and leave overflow unresolved. */
+  if (keys->count == SHELL_DEP_MAX_NODES || len > ROUTE_KEY_BYTES - keys->used)
+    return 0;
+  memcpy(keys->bytes + keys->used, bytes, len);
+  uint8_t label = ++keys->count;
+  keys->slots[slot] = (route_key_slot_t){keys->used, len, label};
+  keys->used += len;
+  if (keys->slot_by_label)
+    keys->slot_by_label[label - 1u] = (uint16_t)slot;
+  if (keys->scope_root.length &&
+      file_tree_membership(bytes, len, false, keys->scope_root.data,
+                           keys->scope_root.length, true) == FACT_YES &&
+      relative_target_depth_allowed(bytes, len, keys->scope_root.length,
+                                    keys->scope_maximum_depth) &&
+      relative_target_depth_at_least(bytes, len, keys->scope_root.length,
+                                     keys->scope_minimum_depth)) {
+    unsigned bit = label - 1u;
+    keys->scope_keys[bit / 64u] |= UINT64_C(1) << (bit % 64u);
+  }
+  if (keys->exclusions &&
+      path_in_root_union(bytes, len, keys->exclusions->roots,
+                         keys->exclusions->count, false, 0u)) {
+    unsigned bit = label - 1u;
+    keys->exclusions->excluded[bit / 64u] |= UINT64_C(1) << (bit % 64u);
+  }
+  return label;
+}
+
+static SHELL_NONNULL(1, 2) uint8_t
+    route_key_lookup(const route_keys_t *keys, const char *bytes,
+                     uint16_t length) {
+  return keys->count ? keys->slots[route_key_slot(keys, bytes, length)].label
+                     : 0;
+}
+
+static SHELL_NONNULL(1, 2) fact_truth_t
+    note_distinct_traversal_key(route_keys_t *keys, const char *path,
+                                uint16_t length) {
+  uint8_t prior = keys->count;
+  uint8_t label = route_key_label(keys, path, length);
+  return !label ? FACT_UNKNOWN : label <= prior ? FACT_NO : FACT_YES;
+}
+
 static SHELL_NONNULL(1, 2, 3, 4, 7, 8, 9) fact_truth_t
     scan_workspace_tail(const shell_dep_graph_t *graph,
                         const shell_dep_cmd_t *cmd, path_tail_t *tail,
@@ -25538,107 +25647,6 @@ done:
 
 /* At most one label per command and at least one free slot. Identity is
  * checked against the exact normalized bytes; the hash only chooses a slot. */
-#define ROUTE_KEY_SLOTS 256u
-#define ROUTE_KEY_BYTES 8192u
-_Static_assert(SHELL_DEP_MAX_NODES <= ROUTE_KEY_SLOTS / 2u &&
-                   SHELL_DEP_MAX_NODES <= 253u && ROUTE_KEY_BYTES <= UINT16_MAX,
-               "route key label and arena bounds");
-
-/* One plane per 64 lexical or declared byte identities. */
-enum { ROUTE_KEY_PLANES = (SHELL_DEP_MAX_NODES + 63u) / 64u };
-
-typedef struct {
-  uint16_t offset, length;
-  uint8_t label;
-} route_key_slot_t;
-
-typedef struct {
-  sg_effect_operand_bytes_t roots[EFFECT_PATH_ROOT_LIMIT];
-  uint64_t excluded[ROUTE_KEY_PLANES];
-  size_t count;
-} route_key_exclusions_t;
-
-typedef struct {
-  route_key_slot_t slots[ROUTE_KEY_SLOTS];
-  char bytes[ROUTE_KEY_BYTES];
-  uint16_t used;
-  uint8_t count;
-  sg_effect_operand_bytes_t scope_root;
-  uint16_t scope_maximum_depth, scope_minimum_depth;
-  uint64_t scope_keys[ROUTE_KEY_PLANES];
-  route_key_exclusions_t *exclusions;
-  /* An optional borrowed reverse map, fed by the same label insertion. */
-  uint16_t *slot_by_label;
-} route_keys_t;
-
-static SHELL_NONNULL(1) void route_keys_init(route_keys_t *keys) {
-  keys->used = keys->count = 0;
-  keys->scope_root = (sg_effect_operand_bytes_t){0};
-  keys->scope_maximum_depth = keys->scope_minimum_depth = 0u;
-  keys->slot_by_label = NULL;
-  keys->exclusions = NULL;
-}
-
-/* A lookup never creates an identity. The empty slot is also the insertion
- * position when a caller is collecting new obligations. */
-static SHELL_NONNULL(1, 2) size_t
-    route_key_slot(const route_keys_t *keys, const char *bytes, uint16_t len) {
-  size_t slot = XXH3_64bits(bytes, len) & (ROUTE_KEY_SLOTS - 1u);
-  while (keys->slots[slot].label) {
-    const route_key_slot_t *e = &keys->slots[slot];
-    if (e->length == len && !memcmp(keys->bytes + e->offset, bytes, len))
-      break;
-    slot = (slot + 1u) & (ROUTE_KEY_SLOTS - 1u);
-  }
-  return slot;
-}
-
-static SHELL_NONNULL(1, 2) uint8_t
-    route_key_label(route_keys_t *keys, const char *bytes, uint16_t len) {
-  if (!keys->count) {
-    if (len > ROUTE_KEY_BYTES)
-      return 0;
-    memset(keys->slots, 0, sizeof(keys->slots));
-  }
-  size_t slot = route_key_slot(keys, bytes, len);
-  if (keys->slots[slot].label)
-    return keys->slots[slot].label;
-  /* A multi-role consumer can present more labels than there are owners.
-   * Keep the same bounded table and leave overflow unresolved. */
-  if (keys->count == SHELL_DEP_MAX_NODES || len > ROUTE_KEY_BYTES - keys->used)
-    return 0;
-  memcpy(keys->bytes + keys->used, bytes, len);
-  uint8_t label = ++keys->count;
-  keys->slots[slot] = (route_key_slot_t){keys->used, len, label};
-  keys->used += len;
-  if (keys->slot_by_label)
-    keys->slot_by_label[label - 1u] = (uint16_t)slot;
-  if (keys->scope_root.length &&
-      file_tree_membership(bytes, len, false, keys->scope_root.data,
-                           keys->scope_root.length, true) == FACT_YES &&
-      relative_target_depth_allowed(bytes, len, keys->scope_root.length,
-                                    keys->scope_maximum_depth) &&
-      relative_target_depth_at_least(bytes, len, keys->scope_root.length,
-                                     keys->scope_minimum_depth)) {
-    unsigned bit = label - 1u;
-    keys->scope_keys[bit / 64u] |= UINT64_C(1) << (bit % 64u);
-  }
-  if (keys->exclusions &&
-      path_in_root_union(bytes, len, keys->exclusions->roots,
-                         keys->exclusions->count, false, 0u)) {
-    unsigned bit = label - 1u;
-    keys->exclusions->excluded[bit / 64u] |= UINT64_C(1) << (bit % 64u);
-  }
-  return label;
-}
-
-static SHELL_NONNULL(1, 2) uint8_t
-    route_key_lookup(const route_keys_t *keys, const char *bytes,
-                     uint16_t length) {
-  return keys->count ? keys->slots[route_key_slot(keys, bytes, length)].label
-                     : 0;
-}
-
 /* An admitted path pair and target suffix use one lexical relation. A
  * definite out-of-root target is still a violation when a different target
  * is unproved; the latter cannot make the suffix safe. */
@@ -25668,12 +25676,11 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t project_helper_targets_below_root(
     if (member == FACT_UNKNOWN)
       result = FACT_UNKNOWN;
     else if (unique) {
-      uint8_t prior = unique->count;
-      uint8_t label =
-          route_key_label(unique, target.data, (uint16_t)target.length);
-      if (label && label <= prior)
+      fact_truth_t distinct = note_distinct_traversal_key(
+          unique, target.data, (uint16_t)target.length);
+      if (distinct == FACT_NO)
         return FACT_NO;
-      if (!label)
+      if (distinct == FACT_UNKNOWN)
         result = FACT_UNKNOWN;
     }
   }
