@@ -24637,31 +24637,24 @@ static SHELL_NONNULL(1, 2, 6) fact_truth_t
   bool *ready = forward ? &pair->forward_ready : &pair->reverse_ready;
   shell_flow_point_set_t *set = forward ? &pair->forward : &pair->reverse;
   if (!*ready) {
-    unsigned points = cache->graph.point_count;
-    unsigned cost = points * (forward || cache->reverse_indexed ? 1u : 2u);
-    if (*visits >= limit || cost > limit - *visits)
+    if (*visits >= limit)
       return FACT_UNKNOWN;
-    *visits += cost;
-    if (forward) {
-      if (cuts) {
-        shell_flow_point_set_t roots = {0};
-        shell_flow_point_insert(&roots, anchor);
-        shell_flow_forward_edge_cut_index(&cache->graph, &roots, cuts, set);
-      } else {
-        shell_flow_forward_index(&cache->graph, anchor, set);
-      }
-    } else {
-      if (!cache->reverse_indexed) {
-        shell_flow_reverse_build(&cache->graph, &cache->reverse);
-        cache->reverse_indexed = true;
-      }
-      if (cuts)
-        shell_flow_reverse_edge_cut_index(&cache->graph, &cache->reverse,
-                                          &anchor, 1, cuts, set);
-      else
-        shell_flow_reverse_index(&cache->graph, &cache->reverse, &anchor, 1,
-                                 set);
+    if (!forward && !cache->reverse_indexed) {
+      unsigned build = cache->graph.point_count;
+      if (build >= limit - *visits)
+        return FACT_UNKNOWN;
+      *visits += build;
+      shell_flow_reverse_build(&cache->graph, &cache->reverse);
+      cache->reverse_indexed = true;
     }
+    uint32_t available = limit - *visits;
+    uint32_t remaining = available;
+    bool complete = shell_flow_point_closure_metered(
+        &cache->graph, forward ? NULL : &cache->reverse, anchor, cuts,
+        &remaining, set);
+    *visits += available - remaining;
+    if (!complete)
+      return FACT_UNKNOWN;
     *ready = true;
     if (cache->cold_walks < BACKGROUND_PARENT_ORDER_PROMOTION)
       ++cache->cold_walks;
