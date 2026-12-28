@@ -3963,6 +3963,9 @@ typedef struct {
    * Command-local-only requires the winner to be supplied at this launch;
    * an inherited higher-priority winner does not fall through to a local
    * lower-priority source.
+   * With an ARGV_TAIL wrapper/helper selector and JOIN_OWNER, the
+   * second selector supplies this workspace on that same parent launch.
+   * It does not assert the helper's runtime directory or launch status.
    * Each covered launch CWD must be in that workspace for a proved
    * launch. Ambiguous workspaces contribute only possible counts. Cap
    * 1..8; a whole-launch completion still resets every workspace. */

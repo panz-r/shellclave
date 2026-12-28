@@ -4116,6 +4116,18 @@ static SHELL_NONNULL(1) bool unary_effect_rule(const sg_effect_rule_t *r) {
          !r->second.operand_model;
 }
 
+static SHELL_NONNULL(1) const sg_effect_clause_t
+    *background_pending_workspace_role(const sg_effect_rule_t *rule) {
+  if (rule->first.kind == SG_EFFECT_COMMAND_ARGV_TAIL &&
+      background_launch_scope_rule(rule) &&
+      background_workspace_key_selector(&rule->second))
+    return &rule->second;
+  return unary_effect_rule(rule) &&
+                 background_workspace_key_selector(&rule->first)
+             ? &rule->first
+             : NULL;
+}
+
 /* Operand projections in these obligations must bind the same lexical
  * key. Validation of the clauses themselves is separate. */
 static SHELL_NONNULL(1,
@@ -4789,7 +4801,7 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
     return false;
   if (r->background_pending_by_workspace &&
       (r->action != SG_EFFECT_REQUIRE_BACKGROUND_PENDING_LIMIT ||
-       !background_workspace_key_selector(&r->first) || !unary_effect_rule(r) ||
+       !background_pending_workspace_role(r) ||
        r->max_attempts > SHELL_FLOW_MAX_ATTEMPT_LIMIT))
     return false;
   bool workspace_background = whole_background_action(r->action) &&
@@ -6729,24 +6741,27 @@ static SHELL_NONNULL(1, 2) bool same_pending_workspace_projection(
 static SHELL_NONNULL(1) bool selective_pending_projection(
     const sg_effect_rule_t *rule) {
   const sg_effect_clause_t *completion = rule->background_completion_selector;
-  if (rule->action != SG_EFFECT_REQUIRE_BACKGROUND_PENDING_LIMIT ||
-      rule->join || !completion)
+  if (rule->action != SG_EFFECT_REQUIRE_BACKGROUND_PENDING_LIMIT || !completion)
     return false;
   return rule->background_pending_by_workspace
-             ? background_workspace_key_selector(&rule->first) &&
+             ? background_pending_workspace_role(rule) &&
                    background_workspace_key_selector(completion)
-             : command_byte_key_kind(rule->first.kind) &&
+             : !rule->join && command_byte_key_kind(rule->first.kind) &&
                    command_byte_key_kind(completion->kind);
 }
 
 static SHELL_NONNULL(1, 2) bool same_selective_pending_projection(
     const sg_effect_rule_t *a, const sg_effect_rule_t *b) {
-  if (!selective_pending_projection(b) ||
+  if (!selective_pending_projection(b) || a->join != b->join ||
       a->background_pending_by_workspace != b->background_pending_by_workspace)
     return false;
   bool same =
       a->background_pending_by_workspace
-          ? same_pending_workspace_projection(&a->first, &b->first) &&
+          ? same_pending_workspace_projection(
+                background_pending_workspace_role(a),
+                background_pending_workspace_role(b)) &&
+                (!a->join || (a->first.peer_policy == b->first.peer_policy &&
+                              same_argv_property(&a->first, &b->first))) &&
                 same_pending_workspace_projection(
                     a->background_completion_selector,
                     b->background_completion_selector)
@@ -25541,6 +25556,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
   *unmodeled = UINT8_MAX;
   bool modeled = parent->available && parent->complete_launch_index;
   const sg_effect_clause_t *selector = &rule->first;
+  const sg_effect_clause_t *workspace_key =
+      rule->background_pending_by_workspace
+          ? background_pending_workspace_role(rule)
+          : NULL;
   background_workspace_scope_t workspace = {.flow = {.graph = graph},
                                             .environment = environment};
   for (uint32_t i = 0; i < graph->node_count; ++i) {
@@ -25553,7 +25572,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
       continue;
     sg_error_t error = SG_OK;
     fact_truth_t scope = FACT_YES;
-    if (modeled && background_launch_scope_rule(rule)) {
+    if (modeled && !workspace_key && background_launch_scope_rule(rule)) {
       scope = background_whole_launch_subject(graph, &rule->second, i, true,
                                               subjects, parent, &workspace,
                                               visits, &error);
@@ -25565,16 +25584,19 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
         continue;
     }
     uint16_t packed;
-    if (rule->background_pending_by_workspace) {
+    if (workspace_key) {
+      /* Scope and independent helper admission refer to this same
+       * async owner. Project the workspace exactly once, after admission. */
       fact_truth_t command =
-          memoized_command_test(subjects, node, selector->owner_policy, &error);
+          background_whole_launch_subject(graph, selector, i, false, subjects,
+                                          parent, &workspace, visits, &error);
       if (error != SG_OK)
         return error;
       if (command == FACT_NO)
         continue;
       bool proved = false;
       packed = modeled ? project_background_workspace_key(
-                             graph, selector, parent, &workspace, keys,
+                             graph, workspace_key, parent, &workspace, keys,
                              (uint8_t)i, visits, &error, &proved, true)
                        : UINT16_MAX;
       scope = command == FACT_YES && proved ? FACT_YES : FACT_UNKNOWN;

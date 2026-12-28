@@ -36029,7 +36029,59 @@ static void test_pending_background_budget_by_workspace(void) {
   CHECK(sg_gate_set_effect_rules(gate, anchor_policies, 2) == SG_OK);
   check_with_limits(gate, relative_checkpoint, &limits, SG_EFFECT_MATCH,
                     SG_VERDICT_DENY, anchor_policies[1].id);
+  st_policy_t *wrapper = command_policy("relay_fixture -- * *");
+  st_policy_t *other_jobs = command_policy("render_fixture *");
+  CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t wrapper_shape = {
+      .shape_policy = wrapper,
+      .command = OPERAND_TEXT("relay_fixture"),
+      .argument = 1u,
+  };
+  rule.first = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_ARGV_TAIL,
+      .owner_policy = wrapper,
+      .peer_policy = job,
+      .operand_model = &wrapper_shape,
+      .argument_marker = "--",
+      .argument_marker_length = 2u,
+  };
+  rule.second = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_CWD_IN_ENV_TREE,
+      .owner_policy = wrapper,
+      .relative_environment_root = true,
+      .environment_name = "WORK",
+      .environment_name_length = 4u,
+  };
+  rule.join = SG_EFFECT_JOIN_OWNER;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char only_worker[] = "WORK=. relay_fixture -- render_fixture one & "
+                             "WORK=. relay_fixture -- render_fixture two & "
+                             "WORK=. relay_fixture -- worker_fixture once &";
+  check_with_limits(gate, only_worker, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "WORK=. relay_fixture -- worker_fixture one & "
+                    "WORK=/project relay_fixture -- worker_fixture two &",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "WORK=/outside relay_fixture -- worker_fixture one & "
+                    "WORK=/project relay_fixture -- worker_fixture two &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "WORK=. relay_fixture -- worker_fixture one & "
+                    "BARRIER=. finish_fixture; "
+                    "WORK=. relay_fixture -- worker_fixture two &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t different_peers[] = {rule, rule};
+  different_peers[1].id++;
+  different_peers[1].first.peer_policy = other_jobs;
+  CHECK(sg_gate_set_effect_rules(gate, different_peers, 2) == SG_OK);
+  check_with_limits(gate, only_worker, &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, different_peers[1].id);
+  rule.second.owner_policy = job;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
+  st_policy_free(other_jobs);
+  st_policy_free(wrapper);
   st_policy_free(flow);
   st_policy_free(done);
   st_policy_free(job);
