@@ -46980,6 +46980,48 @@ static void test_helper_setting_environment_fallback(void) {
         0);
   check(gate, "VERIFY=off inspect_fixture --load-config --reset",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  direct.setting_named_profile_values = (sg_effect_operand_bytes_t)OPERAND_TEXT(
+      "13:--load-config,0:,2:on,8:--config,7:managed,2:on,"
+      "8:--config,6:legacy,3:off,9:!--config,5:clear,0:,");
+  direct.setting_opaque_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("8:--config,");
+  rule.action = SG_EFFECT_REQUIRE_SETTING_WITH_ENV_FALLBACK;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "VERIFY=off inspect_fixture --load-config", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "VERIFY=off inspect_fixture --config managed", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "VERIFY=on inspect_fixture --verify --config=legacy",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "VERIFY=on inspect_fixture --verify --config=clear",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "VERIFY=off inspect_fixture --verify --config=clear",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "VERIFY=on inspect_fixture --config=unknown", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+
+  verification.setting_explicit_over_opaque = false;
+  verification.setting_opaque_value_options =
+      direct.setting_opaque_value_options;
+  verification.setting_named_profile_values =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT(
+          "8:--config,7:managed,2:on,8:--config,6:legacy,3:off,");
+  rule.first.kind = SG_EFFECT_COMMAND_HELPER_LAST_MARKER_IS;
+  rule.first.owner_policy = wrapper;
+  rule.first.peer_policy = helper;
+  rule.first.operand_model = &verification;
+  rule.second.owner_policy = wrapper;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "VERIFY=off launcher_fixture -- inspect_fixture --config=managed",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(
+      gate,
+      "VERIFY=on launcher_fixture -- inspect_fixture --verify --config=legacy",
+      SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(
+      gate,
+      "VERIFY=off launcher_fixture -- inspect_fixture --config=legacy --verify",
+      SG_EFFECT_NO_MATCH, 0, 0);
   sg_effect_operand_model_t declared = model;
   declared.setting_opaque_value_options =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("8:--config,");

@@ -2237,8 +2237,8 @@ static SHELL_NONNULL(1, 2) bool compile_profile_aliases(
   return !(sources & targets);
 }
 
-static SHELL_NONNULL(1, 2) bool valid_setting_named_profiles(
-    const sg_effect_clause_t *clause, const sg_effect_operand_model_t *model) {
+static SHELL_NONNULL(1) bool valid_setting_named_profiles(
+    const sg_effect_operand_model_t *model) {
   sg_effect_operand_bytes_t options = model->setting_opaque_value_options;
   sg_effect_operand_bytes_t flags = model->setting_opaque_markers;
   sg_effect_operand_bytes_t spec = model->setting_named_profile_values;
@@ -2248,8 +2248,7 @@ static SHELL_NONNULL(1, 2) bool valid_setting_named_profiles(
            !model->setting_named_profiles_overlay &&
            !model->setting_named_profile_aliases.data &&
            !model->setting_named_profile_aliases.length;
-  if (clause->kind == SG_EFFECT_COMMAND_LAST_MARKER_IS ||
-      !valid_operand_bytes(spec) || (!options.length && !flags.length))
+  if (!valid_operand_bytes(spec) || (!options.length && !flags.length))
     return false;
   shell_netstring_iter_t iter;
   shell_netstring_iter_init(&iter, spec.data, spec.length);
@@ -2427,7 +2426,7 @@ static SHELL_NONNULL(1) bool valid_setting_opaque_value_options(
   }
   return valid_opaque_grammar_overrides(options,
                                         model->setting_opaque_value_grammars) &&
-         valid_setting_named_profiles(clause, model) &&
+         valid_setting_named_profiles(model) &&
          !(model->setting_opaque_long_attached_optional &&
            model->setting_opaque_long_equals_only) &&
          (!(model->setting_opaque_long_attached_optional ||
@@ -15305,19 +15304,10 @@ static SHELL_NONNULL(1,
                                            a->destination_length},
                (sg_effect_operand_bytes_t){b->destination,
                                            b->destination_length});
-  if (a->kind == SG_EFFECT_COMMAND_HELPER_LAST_MARKER_IS)
-    return a->peer_policy == b->peer_policy;
-  if (a->kind == SG_EFFECT_COMMAND_HELPER_LAST_OPTION_IN_SET)
+  if (helper_last_setting_kind(a->kind))
     return a->peer_policy == b->peer_policy &&
-           equal_operand_bytes(
-               (sg_effect_operand_bytes_t){a->setting_value,
-                                           a->setting_value_length},
-               (sg_effect_operand_bytes_t){b->setting_value,
-                                           b->setting_value_length});
-  if (a->kind == SG_EFFECT_COMMAND_HELPER_LAST_OPTION_DECIMAL_RANGE)
-    return a->peer_policy == b->peer_policy &&
-           a->minimum_decimal == b->minimum_decimal &&
-           a->maximum_decimal == b->maximum_decimal;
+           same_setting_test(explicit_setting_test(a),
+                             explicit_setting_test(b));
   if (helper_glob_kind(a->kind))
     return a->peer_policy == b->peer_policy &&
            a->helper_path_argument == b->helper_path_argument &&
