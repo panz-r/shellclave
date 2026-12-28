@@ -1204,6 +1204,24 @@ void shell_flow_resource_limit_index_build_relational(
     shell_flow_resource_limit_range_t *soft_setup, uint8_t *relation_launch)
     SHELL_NONNULL(1, 2, 3, 4, 10);
 
+/* Select launch and original pathname-setup outputs independently while
+ * running the resource transfer once. The numeric and relation spans use
+ * the storage contract above. Hard setup is available for resources with
+ * modeled hard limits; a preceding soft value does not prove that cap. */
+typedef struct {
+  shell_flow_resource_limit_range_t *soft_launch, *hard_launch;
+  shell_flow_resource_limit_range_t *soft_setup, *hard_setup;
+  uint8_t *relation_launch;
+} shell_flow_resource_limit_outputs_t;
+
+void shell_flow_resource_limit_index_build_outputs(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule, uint32_t seeds,
+    shell_flow_soft_limit_resource_t resource,
+    const shell_flow_resource_limit_outputs_t *outputs)
+    SHELL_NONNULL(1, 2, 3, 4, 7);
+
 /* The same transfer and schedule, also projecting the inherited bound
  * at each reached FILE_SETUP phase into optional caller storage. The
  * command's own setter cannot establish the bound for its redirections. */

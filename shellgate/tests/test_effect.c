@@ -14151,6 +14151,20 @@ static void test_launch_descriptor_hard_limit(void) {
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate, "ulimit -Sn24 && worker", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
         rule.id);
+  rule.first.kind = SG_EFFECT_FILE_SETUP_NOFILE_SOFT_LIMIT;
+  rule.first.owner_policy = NULL;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_input_opens = limits.capture_output_opens = true;
+  check_with_limits(gate, "ulimit -n32 && ulimit -Sn16 && worker >fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "ulimit -n24 && ulimit -Sn16 && worker >fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "ulimit -n32 && ulimit -Sn16 && ulimit -Hn16 >fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "ulimit -Sn16 && worker >fixture", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(worker);
   st_policy_free(commands);

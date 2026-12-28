@@ -2733,7 +2733,8 @@ typedef struct {
   /* On modeled COMMAND_*_SOFT_LIMIT kinds select the inherited hard cap
    * instead. Same resource and interval units, but a soft limit within
    * the requested interval does not establish a matching hard cap.
-   * Not supported for FSIZE or setup limits. */
+   * FILE_SETUP_NOFILE_SOFT_LIMIT also accepts this flag to check the
+   * original pathname setup's hard descriptor cap. FSIZE does not. */
   bool resource_hard_limit;
   /* CPU and NOFILE only: the selected child must have no room to
    * raise its soft limit without changing its hard limit. Selects the
