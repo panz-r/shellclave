@@ -991,6 +991,14 @@ static void test_pipe(sg_gate_t *gate) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "echo x | cat >protected", SG_EFFECT_MATCH, SG_VERDICT_DENY, 40);
   check(gate, "echo x | cat; echo x >protected", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.join |= SG_EFFECT_JOIN_OWNER;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "echo x | cat >protected", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.join = SG_EFFECT_JOIN_PEER_TO_OWNER;
+  rule.second =
+      (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND, .owner_policy = consumer};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "echo x | cat", SG_EFFECT_MATCH, SG_VERDICT_DENY, 40);
   CHECK(sg_gate_set_effect_rules(gate, NULL, 0) == SG_OK);
   st_policy_free(consumer);
   st_policy_free(producer);
@@ -30371,6 +30379,9 @@ static void test_work_limit(sg_gate_t *gate) {
                            .second = {.kind = SG_EFFECT_FILE_OUTPUT},
                            .join = SG_EFFECT_JOIN_OWNER | SG_EFFECT_JOIN_FILE};
   CHECK(sg_gate_set_effect_rules(gate, rules, 5000) == SG_OK);
+  check(gate, "cat <a >b; cat <b >a; cat <c >c", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, 1u);
+  CHECK(result.effect.first_owner == result.effect.second_owner);
   const char *src =
       "cat <a >b; cat <a >b; cat <a >b; cat <a >b; cat <a >b; cat <a >b;"
       "cat <a >b; cat <a >b; cat <a >b; cat <a >b; cat <a >b; cat <a >b;"
@@ -30379,6 +30390,16 @@ static void test_work_limit(sg_gate_t *gate) {
   CHECK(shell_dep_graph_parse(src, n, "/project", NULL, &graph) ==
         SHELL_DEP_OK);
   sg_effect_result_t effect;
+  /* An owner join cannot pair an input with an output of a different
+   * command. The indexed projection must finish all 5,000 rules. */
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &effect) == SG_OK);
+  CHECK(effect.status == SG_EFFECT_NO_MATCH);
+  check(gate, src, SG_EFFECT_NO_MATCH, 0, 0);
+  /* File-only joins can span all owners. Deliberately keep this nonmatching
+   * cross product under the original evaluation guard. */
+  for (size_t i = 0; i < sizeof(rules) / sizeof(*rules); ++i)
+    rules[i].join = SG_EFFECT_JOIN_FILE;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 5000) == SG_OK);
   CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &effect) ==
         SG_ERR_TRUNC);
   CHECK(effect.status == SG_EFFECT_NOT_EVALUATED);

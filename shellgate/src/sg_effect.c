@@ -11009,6 +11009,43 @@ static void consider(sg_effect_result_t *best, int *rank,
                                .second_owner = second_owner};
 }
 
+/* Generic effect joins bind their projected owner to an existing dep
+ * endpoint. Build the two incidence lanes only when an edge-to-owner
+ * join actually has a candidate. One reverse scan preserves edge order
+ * per owner, regardless of which endpoint supplied the candidate. */
+typedef struct {
+  uint16_t head[SHELL_DEP_MAX_NODES], next[2u * SHELL_DEP_MAX_EDGES];
+  bool ready;
+} effect_incidence_t;
+
+_Static_assert(2u * SHELL_DEP_MAX_EDGES < UINT16_MAX,
+               "effect incidence lane sentinel");
+
+static SHELL_NONNULL(1, 2, 3) sg_error_t
+    effect_incidence_prepare(const shell_dep_graph_t *graph,
+                             effect_incidence_t *incidence, uint32_t *visits) {
+  if (incidence->ready)
+    return SG_OK;
+  uint32_t work = graph->node_count + 2u * graph->edge_count;
+  if (work > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += work;
+  memset(incidence->head, 0xff, graph->node_count * sizeof(*incidence->head));
+  for (uint32_t j = graph->edge_count; j; --j) {
+    const shell_dep_edge_t *edge = &graph->edges[j - 1u];
+    uint16_t lane = (uint16_t)(2u * (j - 1u));
+    incidence->next[lane] = incidence->head[edge->from];
+    incidence->head[edge->from] = lane;
+    if (edge->to != edge->from) {
+      ++lane;
+      incidence->next[lane] = incidence->head[edge->to];
+      incidence->head[edge->to] = lane;
+    }
+  }
+  incidence->ready = true;
+  return SG_OK;
+}
+
 typedef struct {
   uint32_t index, owner;
   fact_truth_t truth;
@@ -34041,6 +34078,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10, 11) sg_error_t
                 shell_flow_umask_cover_index_t *covers,
                 effect_argv_cache_status_t *argv_cache,
                 background_reset_schedule_t *reset_schedule) {
+  effect_incidence_t incidence;
+  incidence.ready = false;
   sg_effect_result_t best = {.status = SG_EFFECT_NO_MATCH};
   int rank = -1;
   uint32_t visits = 0;
@@ -34955,13 +34994,43 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10, 11) sg_error_t
           goto done; /* No later rule can contribute a stronger outcome. */
         continue;
       }
-      for (uint32_t j = 0; j < second_count; ++j) {
+      uint32_t owner = UINT32_MAX;
+      if (step->rule.join & SG_EFFECT_JOIN_OWNER)
+        owner = a.owner;
+      if (step->rule.join & SG_EFFECT_JOIN_PEER_TO_OWNER) {
+        if (owner != UINT32_MAX && owner != a.peer)
+          continue;
+        owner = a.peer;
+      }
+      uint32_t j = 0, end = second_count;
+      uint16_t lane = UINT16_MAX;
+      bool use_incidence = false;
+      if (owner != UINT32_MAX) {
+        if (second_node) {
+          j = owner;
+          end = j + 1u;
+        } else {
+          error = effect_incidence_prepare(graph, &incidence, &visits);
+          if (error != SG_OK)
+            return error;
+          lane = incidence.head[owner];
+          use_incidence = true;
+        }
+      }
+      while (use_incidence ? lane != UINT16_MAX : j < end) {
+        uint32_t candidate;
+        if (use_incidence) {
+          candidate = lane / 2u;
+          lane = incidence.next[lane];
+        } else {
+          candidate = j++;
+        }
         if (++visits > SG_EFFECT_MAX_VISITS)
           return SG_ERR_TRUNC;
         effect_fact_t b;
-        if (j == i && first_node == second_node)
+        if (candidate == i && first_node == second_node)
           continue;
-        projected = project_clause(graph, j, &step->rule.second, &b,
+        projected = project_clause(graph, candidate, &step->rule.second, &b,
                                    &second_storage, &error, &subjects);
         if (error != SG_OK)
           return error;
@@ -34981,7 +35050,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10, 11) sg_error_t
         if (first < truth)
           truth = first;
         consider(&best, &rank, step, truth, first_edge,
-                 second_node ? UINT32_MAX : j, a.owner, b.owner);
+                 second_node ? UINT32_MAX : candidate, a.owner, b.owner);
         if (truth == FACT_YES)
           goto done;
       }
