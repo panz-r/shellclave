@@ -4709,6 +4709,19 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
        r->invalidator->original_open_descriptor_plus_one))
     return false;
   bool profile_row_options = environment_profile_has_row_slots(r);
+  if (r->setting_required_environment_row) {
+    const sg_effect_clause_t *env = &r->second;
+    sg_effect_operand_bytes_t names[ENV_PREFIX_WIDTH];
+    if (!layered_setting_rule(r) ||
+        !setting_environment_origin(r->first.setting_value_origin) ||
+        setting_env_default_kind(env->kind) ||
+        !valid_env_profile(env->environment_precedence,
+                           env->environment_precedence_length) ||
+        r->setting_required_environment_row >
+            split_env_profile(env->environment_precedence,
+                              env->environment_precedence_length, names))
+      return false;
+  }
   bool named_fallback =
       r->environment_fallback_profile_option || profile_row_options;
   if ((named_fallback && !layered_setting_rule(r)) ||
@@ -10968,7 +10981,7 @@ typedef struct {
   const sg_effect_clause_t *profile_clause;
   uint32_t profile_options;
   bool profile_keeps_empty, profile_test_ready, profile_skip_absent;
-  uint8_t profile_binding_origin;
+  uint8_t profile_binding_origin, profile_required_row;
   uint8_t profile_fallback_grade; /* fact_truth_t */
   uint8_t profile_comparison[SHELL_DEP_MAX_NODES];
   /* Names borrow installed clause bytes. These exact graph facts only
@@ -16730,7 +16743,7 @@ typedef struct {
   /* Optional collection mode. Record that an inherited winner could
    * have been outside the scope without reinterpreting it as absent. */
   bool *possibly_excluded_inherited;
-
+  uint8_t required_row;
 } effective_env_value_reducer_t;
 
 /* Reduce each potentially winning value before the next row reuses its
@@ -16777,8 +16790,10 @@ static inline SHELL_NONNULL(1, 2, 4, 5, 7) fact_truth_t
         continue;
       }
       sg_effect_operand_bytes_t bytes = {value.data, value.length};
-      bool wrong_origin = (binding_origin == ENV_BINDING_LOCAL && !local) ||
-                          (binding_origin == ENV_BINDING_INHERITED && local);
+      bool wrong_origin =
+          (binding_origin == ENV_BINDING_LOCAL && !local) ||
+          (binding_origin == ENV_BINDING_INHERITED && local) ||
+          (reducer.required_row && reducer.required_row != row + 1u);
       unsigned possible =
           reducer.classify
               ? reducer.classify(bytes, test_context, (unsigned)row)
@@ -16916,8 +16931,9 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
   }
   return reduce_effective_env_winners(
       ctx, index, owner, visits, error,
-      (effective_env_value_reducer_t){.classify =
-                                          test_environment_profile_request},
+      (effective_env_value_reducer_t){
+          .classify = test_environment_profile_request,
+          .required_row = index->profile_required_row},
       &request, index->profile_keeps_empty,
       (fact_truth_t)index->profile_fallback_grade, NULL,
       index->profile_binding_origin);
@@ -16931,8 +16947,11 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
   if (index->profile_clause)
     return test_effective_named_profile(ctx, index, owner, visits, error,
                                         arguments);
-  return effective_env_winners_with_origin(
-      ctx, index, owner, visits, error, test_effective_setting,
+  return reduce_effective_env_winners(
+      ctx, index, owner, visits, error,
+      (effective_env_value_reducer_t){.test = test_effective_setting,
+                                      .required_row =
+                                          index->profile_required_row},
       &index->expected_profile, index->profile_keeps_empty,
       (fact_truth_t)index->profile_fallback_grade, NULL,
       index->profile_binding_origin);
@@ -16958,7 +16977,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 6) sg_error_t prepare_effective_profile(
   const sg_effect_clause_t *prior =
       index->profile_test_ready ? index->profile_clause : NULL;
   bool skip_absent = step->rule.environment_fallback_profile_skip_absent;
+  uint8_t required_row = step->rule.setting_required_environment_row;
   if (!index->profile_test_ready || index->profile_options != options ||
+      index->profile_required_row != required_row ||
       index->profile_skip_absent != skip_absent ||
       (clause && prior != clause &&
        (!prior || prior->kind != clause->kind ||
@@ -16970,6 +16991,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 6) sg_error_t prepare_effective_profile(
       !same_setting_test(index->expected_profile, expected)) {
     index->profile_test_ready = true;
     index->profile_options = options;
+    index->profile_required_row = required_row;
     index->profile_clause = clause;
     index->profile_keeps_empty = keep_empty;
     index->profile_skip_absent = skip_absent;

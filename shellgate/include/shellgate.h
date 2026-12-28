@@ -3980,6 +3980,11 @@ typedef struct {
    * opaque option's profile table. Trailing unused entries are zero.
    * The declaration's default stays an effective setting, not a profile. */
   uint8_t environment_fallback_profile_by_name[4];
+  /* An environment-origin layered setting can require the contributing
+   * value to come from this one-based precedence name. A shadowing name
+   * does not qualify just because its value agrees. Authored noncontributing
+   * profiles fall through normally; zero accepts any winning name. */
+  uint8_t setting_required_environment_row;
 
   /* On pipe-key compatibility, compare directory requests after lexical
    * normalization rather than opaque bytes or a relation table. Relative

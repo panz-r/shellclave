@@ -46276,6 +46276,16 @@ static void test_environment_selected_configuration_profile(void) {
   check_with_limits(gate,
                     "export CONFIG=unknown && BACKUP=team/a transport peer",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, local.id);
+  sg_effect_rule_t pinned = inherited;
+  pinned.id += 8;
+  pinned.setting_required_environment_row = 2u;
+  CHECK(sg_gate_set_effect_rules(gate, &pinned, 1) == SG_OK);
+  check_with_limits(gate,
+                    "export BACKUP=team/a && CONFIG=team/n transport peer",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export CONFIG=team/a BACKUP=team/a && transport peer",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, pinned.id);
   sg_effect_rule_t omission_rules[] = {rule, rule};
   omission_rules[1].id++;
   omission_rules[1].environment_fallback_profile_skip_absent = false;
@@ -46496,6 +46506,20 @@ static void test_declared_named_setting_profiles(void) {
   check_with_limits(gate, "export PRIORITY=old && PRIORITY=strict transport --",
                     &origins_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
                     carried.id);
+  sg_effect_rule_t pinned[] = {scoped_choice[0], scoped_choice[0]};
+  pinned[1].id += 5;
+  pinned[1].setting_required_environment_row = 2u;
+  CHECK(sg_gate_set_effect_rules(gate, pinned, 2) == SG_OK);
+  check_with_limits(gate, "PRIORITY=strict PROFILE=strict transport --",
+                    &origins_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    pinned[1].id);
+  check_with_limits(gate, "PRIORITY= PROFILE=strict transport --",
+                    &origins_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "PRIORITY=$opaque PROFILE=strict transport --",
+                    &origins_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+                    pinned[0].id);
+  pinned[1].setting_required_environment_row = 3u;
+  CHECK(sg_gate_set_effect_rules(gate, pinned, 2) == SG_ERR_INVALID);
   environment_only.action = SG_EFFECT_REQUIRE;
   environment_only.second = (sg_effect_clause_t){0};
   CHECK(sg_gate_set_effect_rules(gate, &environment_only, 1) == SG_ERR_INVALID);
