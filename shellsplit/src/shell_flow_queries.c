@@ -2776,19 +2776,28 @@ static inline SHELL_NONNULL(1, 2) flow_resource_bounds_t
   if (effect.resource != resource || phase == SHELL_FLOW_INVOKE ||
       (phase == SHELL_FLOW_RETURN_FAILURE && !effect.may_write_on_failure))
     return before;
+  bool ordered = shell_dep_resource_ordered_counts(resource);
+  bool large_extreme =
+      ordered && effect.opaque_prefix_on_failure && !effect.cpu_queue_extreme;
+  uint32_t queue_floor =
+      large_extreme ? (uint32_t)UINT16_MAX + 1u : effect.cpu_queue_extreme;
   /* A finite one-sided ordered count cannot cross its untouched
    * counterpart. Complete queues can prove an impossible success from
    * an interior request even if their final amount would be admissible. */
   if (phase == SHELL_FLOW_RETURN_SUCCESS && saturated && !effect.writes_hard &&
       opaque_minimum > before.hard.upper)
     return flow_resource_bottom;
-  if (phase == SHELL_FLOW_RETURN_SUCCESS &&
-      shell_dep_resource_ordered_counts(resource) && !effect.unlimited &&
+  if (phase == SHELL_FLOW_RETURN_SUCCESS && ordered && !effect.unlimited &&
       effect.value != SHELL_DEP_SOFT_LIMIT_UNKNOWN) {
-    uint32_t extreme =
+    /* The final exact value is still a bound on the extremum. A
+     * saturated maximum is a lower bound; a saturated minimum is
+     * not the upper bound needed to disprove a hard-only success. */
+    uint32_t minimum_upper =
         effect.cpu_queue_extreme ? effect.cpu_queue_extreme : effect.value;
-    if ((!effect.writes_hard && extreme > before.hard.upper) ||
-        (effect.caps_soft && extreme < before.soft.lower))
+    uint32_t maximum_lower =
+        queue_floor > effect.value ? queue_floor : effect.value;
+    if ((!effect.writes_hard && maximum_lower > before.hard.upper) ||
+        (effect.caps_soft && minimum_upper < before.soft.lower))
       return flow_resource_bottom;
   }
   if (phase == SHELL_FLOW_RETURN_FAILURE && effect.opaque_prefix_on_failure) {
@@ -2798,7 +2807,7 @@ static inline SHELL_NONNULL(1, 2) flow_resource_bounds_t
     uint32_t extreme = effect.cpu_queue_extreme;
     if (effect.caps_soft) {
       uint32_t floor =
-          extreme < before.hard.lower ? extreme : before.hard.lower;
+          queue_floor < before.hard.lower ? queue_floor : before.hard.lower;
       if (floor < before.soft.lower)
         floor = before.soft.lower;
       return flow_resource_ranges(
@@ -2806,7 +2815,7 @@ static inline SHELL_NONNULL(1, 2) flow_resource_bounds_t
     }
     const shell_flow_soft_limit_range_t unknown = {1, UINT32_MAX};
     if (effect.writes_hard) {
-      if (!shell_dep_resource_ordered_counts(resource))
+      if (!ordered)
         return flow_resource_ranges(unknown, unknown);
       /* Each committed joint request writes the same amount to both
        * endpoints. Failure may leave the incoming (possibly unequal)

@@ -181,10 +181,11 @@ typedef struct {
    * queue may have applied. The final amount is certified only on raw
    * success; a soft-only prefix still preserves the hard limit. */
   bool opaque_prefix_on_failure : 1;
-  /* For a complete finite ordered-count queue (CPU or NOFILE): largest
-   * soft or joint request,
-   * or smallest hard-only request, plus one. Zero when no representable
-   * extremum is retained. The final amount remains in value. */
+  /* For a complete finite ordered-count queue: largest soft or joint
+   * request, or smallest hard-only request, plus one. For a varying
+   * ordered queue (opaque_prefix_on_failure), zero means its encoded
+   * extremum exceeds UINT16_MAX; retain that lower bound, not an exact
+   * endpoint. Otherwise zero supplies no separate extremum. */
   /* For SHELL_DEP_SOFT_LIMIT_PAIR this holds the upper sixteen bits
    * of the NOFILE amount. CPU and NOFILE each have exactly one write. */
   uint16_t cpu_queue_extreme; /* Historical member name. */

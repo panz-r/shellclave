@@ -14173,6 +14173,10 @@ static void test_launch_descriptor_ordered_limit_writes(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "ulimit -n32 && ulimit -Sn24 && { ulimit -Hn28 -n16 || worker; }",
         SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -n32 && ulimit -Sn100000 -n25 && worker",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -n65533 && ulimit -Sn65535 -n25 && worker",
+        SG_EFFECT_NO_MATCH, 0, 0);
   rule.first.resource_hard_limit = true;
   rule.first.maximum_soft_limit = 23;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
@@ -14511,6 +14515,25 @@ static void test_inherited_ipc_soft_limits(void) {
   CHECK(sg_gate_set_effect_rules(gate, limits, 1) == SG_OK);
   check(gate, "ulimit -Sq4096 && ulimit -Hq8192 -q4097 && worker",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, 60181);
+  limits[0].first.maximum_message_queue_bytes = 65534u;
+  CHECK(sg_gate_set_effect_rules(gate, limits, 1) == SG_OK);
+  check(gate,
+        "ulimit -q100000 && ulimit -Sq24 && "
+        "{ ulimit -Hq80000 -q70000 -c >status || worker; }",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60181);
+  /* The saturation floor must not disprove a hard queue whose real
+   * minimum is still above the existing soft endpoint. */
+  check(gate, "ulimit -Sq69000 && ulimit -Hq80000 -q70000 && worker",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60181);
+  limits[0].first.resource_hard_limit = false;
+  limits[0].first.maximum_message_queue_bytes = 24u;
+  CHECK(sg_gate_set_effect_rules(gate, limits, 1) == SG_OK);
+  check(gate, "ulimit -q131072 && ulimit -Sq131000 -q25 && worker",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 60181);
+  check(gate,
+        "ulimit -q131072 && ulimit -Sq24 && "
+        "{ ulimit -Sq100000 -q23 -c >status || worker; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60181);
   CHECK(sg_gate_set_effect_rules(gate, limits + 1, 1) == SG_OK);
   check(gate, "ulimit -i64 && ulimit -Si65 -i64 && worker", SG_EFFECT_NO_MATCH,
         0, 0);
