@@ -1467,8 +1467,9 @@ typedef struct {
  * ran and guarantees only selected metadata outcomes. A combined body
  * result can contribute both possibilities, but an edge that may bypass
  * the probe cannot establish an outcome. No setup or pipeline result
- * masquerades as an indexed observation edge. */
-void shell_flow_file_observation_cuts(const shell_dep_cmd_t *cmd,
+ * masquerades as an indexed observation edge. Return true if a lane
+ * qualifies, independent of any previous contents of cuts. */
+bool shell_flow_file_observation_cuts(const shell_dep_cmd_t *cmd,
                                       const shell_dep_edge_t *observation,
                                       const shell_flow_graph_t *flow,
                                       uint16_t at, uint8_t outcomes,

@@ -62680,6 +62680,13 @@ static void test_declared_mutation_expires_prior_metadata(void) {
       .invalidator = &mutator,
   };
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  size_t reset_projections = sg_test_metadata_reset_projections();
+  check(gate, "[[ -f b ]] && { replace_fixture a; consume_fixture a; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60313);
+  CHECK(sg_test_metadata_reset_projections() == reset_projections);
+  check(gate, "[[ -e a ]] && { replace_fixture a; consume_fixture a; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60313);
+  CHECK(sg_test_metadata_reset_projections() == reset_projections);
   check(gate, "[[ -f a ]] && { replace_fixture a; consume_fixture a; }",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60313);
   check(gate, "[[ -f a ]] && { replace_fixture a || consume_fixture a; }",

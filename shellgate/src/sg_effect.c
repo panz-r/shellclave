@@ -22916,6 +22916,14 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 8) bool metadata_writer_touches(
   return false;
 }
 
+#ifdef SHELLGATE_TEST_ALLOCATOR
+static _Thread_local size_t test_metadata_reset_projections;
+
+size_t sg_test_metadata_reset_projections(void) {
+  return test_metadata_reset_projections;
+}
+#endif
+
 /* A possibly mutating call starts a fresh uncovered route, even when it
  * subsequently fails. Unknown writes cannot be substituted for an exact
  * path. A retained match without an invocation phase prevents any proof. */
@@ -22930,6 +22938,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 7, 8, 9, 10) sg_error_t
                          const shell_flow_pipeline_status_index_t *pipeline,
                          shell_flow_owner_set_t *concurrent) {
   *unanchored = false;
+#ifdef SHELLGATE_TEST_ALLOCATOR
+  ++test_metadata_reset_projections;
+#endif
   if (query->outputs) {
     sg_error_t error =
         metadata_reset_outputs(graph, flow, path, baseline, query, roots,
@@ -23061,16 +23072,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9, 10, 13) sg_error_t
   }
   shell_flow_point_set_t roots = {0};
   shell_flow_point_insert(&roots, SHELL_FLOW_ENTRY_ID);
-  bool unanchored;
-  shell_flow_owner_set_t concurrent = {0};
-  sg_error_t reset_error = metadata_reset_roots(
-      graph, flow, selected, reset, comparison ? observation : NULL, &roots,
-      visits, &unanchored, pipeline, &concurrent);
-  if (reset_error != SG_OK)
-    return reset_error;
-  if (unanchored)
-    goto unresolved;
   shell_flow_edge_cuts_t cuts = {0};
+  bool any_cuts = false;
   shell_flow_owner_set_t raw_success = {0}, raw_failure = {0};
   unsigned hash = metadata_bucket(selected->path, selected->path_length);
   uint16_t slot = memo->buckets[hash];
@@ -23091,11 +23094,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9, 10, 13) sg_error_t
     const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
     bool grouped = link & METADATA_LINK_GROUP;
     uint8_t tail = 0u;
-    /* A possible co-running mutation excludes this tail as an ordered
-     * witness before we ask for its conditional body implications. */
     uint8_t head = pipeline->head[owner];
-    if (head != SHELL_FLOW_NO_OWNER &&
-        !shell_flow_owner_contains(&concurrent, head)) {
+    if (head != SHELL_FLOW_NO_OWNER) {
       if (grouped)
         tail = shell_flow_pipeline_file_observation_body_results(
             graph, pipeline, edge, outcomes);
@@ -23111,22 +23111,53 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9, 10, 13) sg_error_t
         (grouped ? memo->index.edge[owner] != UINT16_MAX
                  : memo->index.edge[owner] != id))
       continue;
-    shell_flow_file_observation_cuts(cmd, edge, flow, at, outcomes, &cuts);
+    any_cuts |=
+        shell_flow_file_observation_cuts(cmd, edge, flow, at, outcomes, &cuts);
   }
-  if (shell_flow_owner_next(&raw_success, 0) != SHELL_FLOW_NO_OWNER)
-    shell_flow_pipeline_passive_tail_cuts(graph, flow, reached, pipeline,
-                                          &raw_success, SHELL_STATUS_SUCCESS,
-                                          &cuts);
-  if (shell_flow_owner_next(&raw_failure, 0) != SHELL_FLOW_NO_OWNER)
-    shell_flow_pipeline_passive_tail_cuts(graph, flow, reached, pipeline,
-                                          &raw_failure, SHELL_STATUS_FAILURE,
-                                          &cuts);
+  /* A writer cannot invalidate evidence we never had. In particular a
+   * policy looking for absent metadata on many operands should not do a
+   * whole mutation census for each such operand. */
+  if (any_cuts ||
+      shell_flow_owner_next(&raw_success, 0) != SHELL_FLOW_NO_OWNER ||
+      shell_flow_owner_next(&raw_failure, 0) != SHELL_FLOW_NO_OWNER) {
+    bool unanchored;
+    shell_flow_owner_set_t concurrent = {0};
+    sg_error_t reset_error = metadata_reset_roots(
+        graph, flow, selected, reset, comparison ? observation : NULL, &roots,
+        visits, &unanchored, pipeline, &concurrent);
+    if (reset_error != SG_OK)
+      return reset_error;
+    if (unanchored)
+      goto unresolved;
+    for (unsigned byte = 0; byte < sizeof raw_success.bits; ++byte) {
+      unsigned candidates = raw_success.bits[byte] | raw_failure.bits[byte];
+      for (; candidates; candidates &= candidates - 1u) {
+        unsigned bit = shell_ctz32(candidates);
+        if (shell_flow_owner_contains(&concurrent,
+                                      pipeline->head[8u * byte + bit])) {
+          raw_success.bits[byte] &= (uint8_t)~(1u << bit);
+          raw_failure.bits[byte] &= (uint8_t)~(1u << bit);
+        }
+      }
+    }
+    if (shell_flow_owner_next(&raw_success, 0) != SHELL_FLOW_NO_OWNER)
+      any_cuts |= shell_flow_pipeline_passive_tail_cuts(
+          graph, flow, reached, pipeline, &raw_success, SHELL_STATUS_SUCCESS,
+          &cuts);
+    if (shell_flow_owner_next(&raw_failure, 0) != SHELL_FLOW_NO_OWNER)
+      any_cuts |= shell_flow_pipeline_passive_tail_cuts(
+          graph, flow, reached, pipeline, &raw_failure, SHELL_STATUS_FAILURE,
+          &cuts);
+  }
   if (projection) {
     projection->roots = roots;
     projection->cuts = cuts;
     return SG_OK;
   }
-  shell_flow_forward_edge_cut_index(flow, &roots, &cuts, &memo->uncovered);
+  if (any_cuts)
+    shell_flow_forward_edge_cut_index(flow, &roots, &cuts, &memo->uncovered);
+  else
+    memo->uncovered = *reached;
   memo->path = path;
   memo->invalidator = reset->selector;
   memo->reset_captured = reset->outputs != NULL;
