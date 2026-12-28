@@ -1463,6 +1463,18 @@ typedef struct {
   shell_flow_point_set_t edge[2];
 } shell_flow_edge_cuts_t;
 
+/* Accumulate the outgoing cut edges on which the indexed observation
+ * ran and guarantees only selected metadata outcomes. A combined body
+ * result can contribute both possibilities, but an edge that may bypass
+ * the probe cannot establish an outcome. No setup or pipeline result
+ * masquerades as an indexed observation edge. */
+void shell_flow_file_observation_cuts(const shell_dep_cmd_t *cmd,
+                                      const shell_dep_edge_t *observation,
+                                      const shell_flow_graph_t *flow,
+                                      uint16_t at, uint8_t outcomes,
+                                      shell_flow_edge_cuts_t *cuts)
+    SHELL_NONNULL(1, 2, 3, 6);
+
 /* Add reached completion edges that establish the selected normal result
  * mask, for the supplied pipeline heads. Unlike continuation_roots, a
  * shared success/failure edge cannot prove one of the outcomes alone.

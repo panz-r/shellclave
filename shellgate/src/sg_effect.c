@@ -23090,15 +23090,18 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9, 10, 13) sg_error_t
     uint8_t owner = (uint8_t)edge->from;
     const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
     bool grouped = link & METADATA_LINK_GROUP;
-    uint8_t tail = grouped ? shell_flow_pipeline_file_observation_body_results(
-                                 graph, pipeline, edge, outcomes)
-                   : memo->pipeline_edges[owner] == id
-                       ? shell_flow_file_metadata_body_results(cmd, outcomes)
-                       : 0;
-    /* An observation in a co-running stage cannot order itself after
-     * the possible mutation, even when it determines the pipeline's result. */
-    if (tail && shell_flow_owner_contains(&concurrent, pipeline->head[owner]))
-      tail = 0;
+    uint8_t tail = 0u;
+    /* A possible co-running mutation excludes this tail as an ordered
+     * witness before we ask for its conditional body implications. */
+    uint8_t head = pipeline->head[owner];
+    if (head != SHELL_FLOW_NO_OWNER &&
+        !shell_flow_owner_contains(&concurrent, head)) {
+      if (grouped)
+        tail = shell_flow_pipeline_file_observation_body_results(
+            graph, pipeline, edge, outcomes);
+      else if (memo->pipeline_edges[owner] == id)
+        tail = shell_flow_file_metadata_body_results(cmd, outcomes);
+    }
     if (tail & SHELL_STATUS_SUCCESS)
       shell_flow_owner_insert(&raw_success, owner);
     if (tail & SHELL_STATUS_FAILURE)
@@ -23108,13 +23111,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9, 10, 13) sg_error_t
         (grouped ? memo->index.edge[owner] != UINT16_MAX
                  : memo->index.edge[owner] != id))
       continue;
-    const shell_flow_point_t *point = &flow->points[at];
-    for (uint8_t e = 0; e < point->successor_count; ++e) {
-      uint8_t status =
-          shell_flow_file_observation_edge_status(cmd, edge, flow, at, e);
-      if (status && !(status & ~outcomes))
-        shell_flow_point_insert(&cuts.edge[e], at);
-    }
+    shell_flow_file_observation_cuts(cmd, edge, flow, at, outcomes, &cuts);
   }
   if (shell_flow_owner_next(&raw_success, 0) != SHELL_FLOW_NO_OWNER)
     shell_flow_pipeline_passive_tail_cuts(graph, flow, reached, pipeline,

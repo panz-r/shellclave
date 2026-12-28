@@ -585,6 +585,28 @@ uint8_t shell_flow_file_observation_edge_status(
   return flow_metadata_lane_truth(lanes, body);
 }
 
+void shell_flow_file_observation_cuts(const shell_dep_cmd_t *cmd,
+                                      const shell_dep_edge_t *observation,
+                                      const shell_flow_graph_t *flow,
+                                      uint16_t at, uint8_t outcomes,
+                                      shell_flow_edge_cuts_t *cuts) {
+  /* There are exactly two cut planes. A terminal point and a lane whose
+   * status cannot prove the observation leave the accumulated set intact. */
+  unsigned successors = flow->points[at].successor_count;
+  if (successors) {
+    uint8_t status =
+        shell_flow_file_observation_edge_status(cmd, observation, flow, at, 0);
+    if (status && !(status & ~outcomes))
+      shell_flow_point_insert(&cuts->edge[0], at);
+  }
+  if (successors > 1u) {
+    uint8_t status =
+        shell_flow_file_observation_edge_status(cmd, observation, flow, at, 1);
+    if (status && !(status & ~outcomes))
+      shell_flow_point_insert(&cuts->edge[1], at);
+  }
+}
+
 uint16_t shell_flow_setup_completion_point(const shell_flow_graph_t *graph,
                                            uint16_t setup) {
   const shell_flow_point_t *at = &graph->points[setup];

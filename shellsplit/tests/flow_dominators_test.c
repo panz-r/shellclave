@@ -10040,6 +10040,22 @@ static void combined_metadata_index_census(void) {
       continue;
     CHECK(dep.edges[mixed.edge[i]].type ==
           (is_test ? SHELL_EDGE_FILE_TEST : SHELL_EDGE_FILE_COMPARE));
+    const shell_dep_edge_t *edge = &dep.edges[mixed.edge[i]];
+    uint16_t at = mixed.point[i];
+    if (at != SHELL_FLOW_NO_POINT)
+      for (uint8_t mask = 0; mask <= SHELL_STATUS_EITHER; ++mask) {
+        shell_flow_edge_cuts_t cuts = {0};
+        shell_flow_file_observation_cuts(&dep.nodes[i].cmd, edge, &flow, at,
+                                         mask, &cuts);
+        for (uint8_t lane = 0; lane < 2u; ++lane) {
+          uint8_t result = lane < flow.points[at].successor_count
+                               ? shell_flow_file_observation_edge_status(
+                                     &dep.nodes[i].cmd, edge, &flow, at, lane)
+                               : 0u;
+          CHECK(shell_flow_point_contains(&cuts.edge[lane], at) ==
+                (bool)(result && !(result & ~mask)));
+        }
+      }
     ++count;
   }
   CHECK(count == expected);
