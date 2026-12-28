@@ -41,11 +41,11 @@ static SHELL_NONNULL(1) bool control_async_atom(const shell_dep_node_t *node) {
   if (node->type != SHELL_NODE_CMD || node->execution_ordinal)
     return false;
   const shell_dep_cmd_t *cmd = &node->cmd;
-  /* A resolved lookup or negation describes the child command. Neither
-   * changes the parent's successful launch status or makes the child a
-   * foreground invocation. Replacement is not admitted by this recipe. */
+  /* Lookup, negation and replacement describe the isolated child.
+   * Neither the child's exec failure nor its successful replacement
+   * changes the parent's launch result. Only the certified async atom
+   * qualifies; an unresolved invocation still cannot create a point. */
   return cmd->status_async_atom && cmd->token_count &&
-         cmd->effective_command_wrapper != SHELL_DEP_COMMAND_EXEC &&
          cmd->pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
          (!cmd->has_redirections || cmd->status_background_path_reads ||
           cmd->status_background_path_opens);

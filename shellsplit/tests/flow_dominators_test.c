@@ -8179,6 +8179,36 @@ static void parent_async_launch_continuation(void) {
     CHECK(shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_SUCCESS_ID));
     CHECK(!shell_flow_point_contains(&reached, SHELL_FLOW_EXIT_FAILURE_ID));
   }
+  const char *replacements[] = {"exec /bin/false & proceed",
+                                "exec -c /bin/false & proceed",
+                                "command exec -a alias /bin/false & proceed",
+                                "! exec /bin/false & proceed"};
+  for (size_t j = 0; j < sizeof replacements / sizeof *replacements; ++j) {
+    const char *text = replacements[j];
+    CHECK(shellsplit_test_dep_graph_parse(text, strlen(text), "/project", NULL,
+                                          &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    CHECK(!shell_flow_graph_build(&dep, &graph));
+    CHECK(shell_flow_parent_graph_build(&dep, &graph));
+    shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+    unsigned active = 0;
+    for (uint16_t at = 0; at < graph.point_count; ++at) {
+      const shell_flow_point_t *point = &graph.points[at];
+      if (!shell_flow_point_contains(&reached, at))
+        continue;
+      CHECK(point->kind != SHELL_FLOW_EXIT_TERMINATED);
+      if (point->kind == SHELL_FLOW_ASYNC_LAUNCH) {
+        CHECK(dep.nodes[point->owner].cmd.effective_command_wrapper ==
+              SHELL_DEP_COMMAND_EXEC);
+        CHECK(point->successor_count == 1u);
+        CHECK(graph.points[point->successor[0]].kind == SHELL_FLOW_INVOKE);
+        ++active;
+      } else if (point->kind == SHELL_FLOW_INVOKE) {
+        CHECK(!dep.nodes[point->owner].cmd.backgrounded);
+      }
+    }
+    CHECK(active == 1u);
+  }
   /* A nested expansion can suspend the construction before the command
    * role is finalized. Its parent async unit is still the original one. */
   static const struct {
@@ -8206,13 +8236,10 @@ static void parent_async_launch_continuation(void) {
     }
     CHECK(named == 1);
   }
-  const char *unsupported[] = {"first && second & next",
-                               "first || second &",
-                               "first | second &",
-                               "{ first; } &",
-                               "{ first & } &",
-                               "first >output &",
-                               "exec first &"};
+  const char *unsupported[] = {"first && second & next", "first || second &",
+                               "first | second &",       "{ first; } &",
+                               "{ first & } &",          "first >output &",
+                               "exec first >output &"};
   for (size_t j = 0; j < sizeof unsupported / sizeof *unsupported; ++j) {
     const char *text = unsupported[j];
     CHECK(shellsplit_test_dep_graph_parse(text, strlen(text), "/project", NULL,
