@@ -2573,6 +2573,14 @@ typedef struct {
    * aliases on the same CWD lane. Filesystem aliases remain out of scope. */
   bool path_list_requires_distinct_components;
 
+  /* For fixed search lists, constrain the lexical form of selected
+   * components before joining them to a launch directory. Bit zero denotes
+   * the first component. Masks are disjoint, and a requested position must
+   * exist. An admitted empty component is treated as relative. This does
+   * not establish an absolute or relative runtime lookup result. */
+  uint8_t path_list_absolute_components;
+  uint8_t path_list_relative_components;
+
   /* On ENV_PATH_LIST_IN_TREES instead of path_tail_common_root:
    * classify each requested directory by its first containing approved
    * tree. Require the resulting indices to be nondecreasing. Overlapping

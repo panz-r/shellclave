@@ -57052,6 +57052,29 @@ static void test_fixed_toolchain_path_list_with_cwd_alternatives(void) {
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, distinct.id);
   distinct.first.path_list_maximum_components = 0u;
   CHECK(sg_gate_set_effect_rules(gate, &distinct, 1) == SG_ERR_INVALID);
+  sg_effect_rule_t forms = cardinality;
+  forms.first.path_list_absolute_components = 1u;
+  forms.first.path_list_relative_components = 2u;
+  CHECK(sg_gate_set_effect_rules(gate, &forms, 1) == SG_OK);
+  check_with_limits(gate,
+                    "cd ./tool && TOOL_PATH=/project/tool/bin:./lib worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd ./tool && TOOL_PATH=./bin:/project/tool/lib worker",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, forms.id);
+  check_with_limits(gate, "cd ./tool && TOOL_PATH=/project/tool/bin: worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd \"$unknown\"; TOOL_PATH=./bin:/project/tool/lib worker",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, forms.id);
+  forms.first.path_list_minimum_components = 0u;
+  CHECK(sg_gate_set_effect_rules(gate, &forms, 1) == SG_OK);
+  check_with_limits(gate, "TOOL_PATH=/project/tool worker", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, forms.id);
+  forms.first.path_list_absolute_components = 2u;
+  CHECK(sg_gate_set_effect_rules(gate, &forms, 1) == SG_ERR_INVALID);
+  forms.first.path_list_absolute_components = 4u;
+  CHECK(sg_gate_set_effect_rules(gate, &forms, 1) == SG_ERR_INVALID);
   cardinality.first.path_list_minimum_components = 3u;
   CHECK(sg_gate_set_effect_rules(gate, &cardinality, 1) == SG_ERR_INVALID);
   zero.first.path_list_preserves_root_order = true;
