@@ -2472,8 +2472,9 @@ typedef struct {
    * This neither performs command lookup nor binds executable identity. */
   bool path_list_binds_executable;
   /* For a fixed ENV_PATH_LIST rule, check a setting before a certified
-   * exec replacement, even when -c clears the child. This checks an
-   * authored setting such as PATH and does not resolve or attest the target. */
+   * exec replacement, even when -c clears the child. A common-root list
+   * may also bind the explicit request or its directory to that setup
+   * value. This does not resolve or attest the target. */
   bool path_list_at_exec_setup;
   /* Admit a proved incoming export when there is no explicit local setting.
    * The command's own assignment, even opaque, shadows the incoming export. */

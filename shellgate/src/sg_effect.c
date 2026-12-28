@@ -3730,9 +3730,8 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
       c->path_list_exec_requires_entry_export)
     return false;
   if (c->path_list_at_exec_setup &&
-      (!fixed_env_path_list_kind(c->kind) || c->path_list_binds_executable ||
-       c->workspace_root_precedence || c->executable_standard_path_request ||
-       c->executable_request_wrappers))
+      (!fixed_env_path_list_kind(c->kind) || c->workspace_root_precedence ||
+       c->executable_standard_path_request || c->executable_request_wrappers))
     return false;
   if (c->path_list_binds_executable &&
       (c->kind != SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREES ||

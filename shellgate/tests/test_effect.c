@@ -53301,6 +53301,71 @@ static void test_exec_setup_path_lists_do_not_borrow_child_environment(void) {
   st_policy_free(owner);
 }
 
+static void
+test_exec_setup_search_cover_keeps_request_and_path_in_one_root(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("exec -c *");
+  add_command_pattern(owner, "exec -a * -c *");
+  st_policy_t *setup = command_policy("cd *");
+  add_command_pattern(setup, "export *");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, setup, SG_VERDICT_ALLOW) == SG_OK);
+  const char roots[] = "PATH=14:/project/tools,15:/project/vendor,";
+  sg_effect_rule_t rule = {
+      .id = 50839,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREES,
+                .environment_assignment = roots,
+                .environment_assignment_length = sizeof roots - 1u,
+                .owner_policy = owner,
+                .path_list_at_exec_setup = true,
+                .path_list_exec_accepts_entry_export = true,
+                .path_tail_common_root = true,
+                .path_list_binds_executable = true,
+                .path_list_includes_executable_directory = true,
+                .path_list_executable_directory_position = 1u,
+                .relative_environment_root = true},
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "PATH=/project/tools/bin exec -c /project/tools/bin/worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "PATH=/project/vendor/bin exec -c /project/tools/bin/worker",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "PATH=/project/tools/lib:/project/tools/bin exec -c "
+                    "/project/tools/bin/worker",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate, "cd ./tools && PATH=./bin exec -a /outside/name -c ./bin/worker",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "cd ./elsewhere && PATH=./bin exec -c ./bin/worker",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "PATH=/project/tools/bin exec -c worker", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  const char named[] = "TOOL_PATH=14:/project/tools,15:/project/vendor,";
+  rule.first.environment_assignment = named;
+  rule.first.environment_assignment_length = sizeof named - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "export TOOL_PATH=/project/tools/bin && exec -c "
+                    "/project/tools/bin/worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export TOOL_PATH=/project/vendor/bin && exec -c "
+                    "/project/tools/bin/worker",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(setup);
+  st_policy_free(owner);
+}
+
 static void test_exec_setup_can_require_a_guarded_entry_export(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -60555,6 +60620,7 @@ int main(void) {
   test_declared_file_tail_depth_under_effective_workspace();
   test_exec_replacement_clears_launch_environment();
   test_exec_setup_path_lists_do_not_borrow_child_environment();
+  test_exec_setup_search_cover_keeps_request_and_path_in_one_root();
   test_exec_setup_can_require_a_guarded_entry_export();
   test_inherited_environment_value_alternatives();
   test_workspace_relative_path_environment();
