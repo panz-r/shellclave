@@ -20162,6 +20162,31 @@ static void test_auxiliary_selected_slots_pairwise_distinct(void) {
   check_with_limits(gate,
                     "worker_fixture 3<\"$INPUT\" 4<&- 5<&- 6<&- 7<&- 8<&- 9<&-",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  limits.capture_launch_fd_covers = true;
+  const char separate[] =
+      "if probe; then exec 3<a || exit 1; else exec 3<b || exit 1; fi; "
+      "worker_fixture 4<c 5<&- 6<&- 7<&- 8<&- 9<&-";
+  const char overlaps[] =
+      "if probe; then exec 3<a || exit 1; else exec 3<b || exit 1; fi; "
+      "worker_fixture 4<a 5<&- 6<&- 7<&- 8<&- 9<&-";
+  check_with_limits(gate, separate, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, overlaps, &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+                    rule.id);
+  const char no_covariance[] = "if probe; then exec 3<a 4<b || exit 1; "
+                               "else exec 3<b 4<a || exit 1; fi; "
+                               "worker_fixture 5<&- 6<&- 7<&- 8<&- 9<&-";
+  /* The covers are independent unions, not matching branch ordinals. */
+  check_with_limits(gate, no_covariance, &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, rule.id);
+  sg_effect_rule_t peer = rule;
+  peer.first.kind = SG_EFFECT_AUX_FD_PEER_FILES_DISTINCT;
+  peer.first.auxiliary_descriptor = 3u;
+  peer.first.auxiliary_peer_descriptor = 4u;
+  CHECK(sg_gate_set_effect_rules(gate, &peer, 1) == SG_OK);
+  check_with_limits(gate, separate, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, overlaps, &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+                    peer.id);
+  limits.capture_launch_fd_covers = false;
   rule.action = SG_EFFECT_DENY_IF;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate, "worker_fixture 3<a 4<b", &limits, SG_EFFECT_NO_MATCH,

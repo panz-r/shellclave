@@ -9302,11 +9302,11 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
   uint8_t count = 0;
   fact_truth_t proof = FACT_YES;
   for (uint32_t slot = 0; slot < SHELL_DEP_LAUNCH_FD_COUNT; ++slot) {
-    uint16_t file = shell_dep_auxiliary_launch_file(cmd, slot);
-    fact_truth_t grade = select_auxiliary_file(graph, file, clause, slot);
+    uint16_t cover = shell_dep_auxiliary_launch_cover(cmd, slot);
+    fact_truth_t grade = select_auxiliary_file(graph, cover, clause, slot);
     if (grade == FACT_NO)
       continue;
-    uint16_t docs = launch_binding_documents(file, 0);
+    uint16_t docs = auxiliary_binding_documents(cover);
     for (uint8_t prior = 0; prior < count; ++prior) {
       fact_truth_t distinct =
           lexical_binding_sets_distinct(graph, files[prior], docs, keys);
@@ -9332,8 +9332,8 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
   unsigned peer_slot =
       auxiliary ? fd - SHELL_DEP_LAUNCH_FD_FIRST : SHELL_DEP_LAUNCH_FD_COUNT;
   uint16_t peer =
-      auxiliary ? launch_binding_documents(
-                      shell_dep_auxiliary_launch_file(cmd, peer_slot), 0)
+      auxiliary ? auxiliary_binding_documents(
+                      shell_dep_auxiliary_launch_cover(cmd, peer_slot))
       : fd ? launch_binding_documents(cmd->launch_output_files[fd - 1u],
                                       whole_launch_output_pair(cmd, fd - 1u))
            : launch_binding_documents(common_launch_input_document(cmd),
@@ -9344,11 +9344,11 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
   for (uint32_t slot = 0; slot < SHELL_DEP_LAUNCH_FD_COUNT; ++slot) {
     if (slot == peer_slot)
       continue;
-    uint16_t file = shell_dep_auxiliary_launch_file(cmd, slot);
-    fact_truth_t selected = select_auxiliary_file(graph, file, clause, slot);
+    uint16_t cover = shell_dep_auxiliary_launch_cover(cmd, slot);
+    fact_truth_t selected = select_auxiliary_file(graph, cover, clause, slot);
     if (selected == FACT_NO)
       continue;
-    uint16_t docs = launch_binding_documents(file, 0);
+    uint16_t docs = auxiliary_binding_documents(cover);
     fact_truth_t distinct =
         lexical_binding_sets_distinct(graph, docs, peer, keys);
     if (distinct == FACT_NO && selected == FACT_YES)
