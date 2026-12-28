@@ -5159,22 +5159,23 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
     return false;
   bool workspace_background = whole_background_action(r->action) &&
                               env_workspace_cwd_kind(r->first.kind);
-  bool local_budget = directory_budget && unary_effect_rule(r) &&
-                      workspace_path_set_role(&r->first);
+  bool workspace_origin_budget = directory_budget && unary_effect_rule(r) &&
+                                 workspace_path_set_role(&r->first);
   if ((r->first.workspace_root_requires_command_assignment && !unary_path &&
-       !workspace_background && !local_budget) ||
+       !workspace_background && !workspace_origin_budget) ||
       (r->second.workspace_root_requires_command_assignment &&
        !background_launch_scope_rule(r)) ||
       (r->invalidator &&
        r->invalidator->workspace_root_requires_command_assignment))
     return false;
-  if ((r->first.workspace_root_requires_inherited_export && !unary_path) ||
+  if ((r->first.workspace_root_requires_inherited_export && !unary_path &&
+       !workspace_origin_budget) ||
       r->second.workspace_root_requires_inherited_export ||
       (r->invalidator &&
        r->invalidator->workspace_root_requires_inherited_export))
     return false;
   if ((r->first.helper_environment_root_at_declared_directory && !unary_path &&
-       !local_budget) ||
+       !workspace_origin_budget) ||
       (r->second.helper_environment_root_at_declared_directory &&
        !open_scoped_verify_tail(r)) ||
       (r->invalidator &&
@@ -18069,9 +18070,9 @@ typedef struct {
   effective_env_value_test_t test;
   unsigned (*classify)(sg_effect_operand_bytes_t, const void *, uint8_t);
   uint32_t profile_options;
-  /* Optional collection mode. Record that an inherited winner could
-   * have been outside the scope without reinterpreting it as absent. */
-  bool *possibly_excluded_inherited;
+  /* Collection with a raw-value grammar: a wrong-origin winner may
+   * contribute zero to a filtered set. It still preempts lower rows. */
+  bool *possibly_excluded_origin;
   uint8_t allowed_rows;
 } effective_env_value_reducer_t;
 
@@ -18099,18 +18100,20 @@ static inline SHELL_NONNULL(1, 2, 4, 5, 7) fact_truth_t
     }
     shell_flow_env_alternatives_t values = launch_env_alternatives(
         local, index->active_inherited[row], owner, storage);
-    if (!local && reducer.possibly_excluded_inherited) {
+    bool wrong_binding =
+        wrong_environment_binding_origin(binding_origin, local);
+    if (wrong_binding && reducer.possibly_excluded_origin) {
       if (values.count || values.opaque_value) {
-        *reducer.possibly_excluded_inherited = true;
-        /* The collector successfully excluded a possible inherited
-         * winner. Report that without attempting to classify its bytes. */
+        *reducer.possibly_excluded_origin = true;
+        /* The collector successfully excluded this possible winner,
+         * without changing whether its row can be absent. */
         grades |= 1u << FACT_YES;
       }
       fallback = values.may_be_absent;
       continue;
     }
     bool wrong_origin =
-        wrong_environment_binding_origin(binding_origin, local) ||
+        wrong_binding ||
         (reducer.allowed_rows && !(reducer.allowed_rows & (1u << row)));
     uint8_t option = (uint8_t)(reducer.profile_options >> (8u * row));
     fallback = values.may_be_absent;
@@ -25673,7 +25676,7 @@ typedef struct {
 
 typedef struct {
   uint8_t count;
-  bool opaque, outside, excluded;
+  bool opaque, outside, excluded, possibly_excluded;
   /* Relative helper root bases are borrowed from these lane-local keys. */
   effect_file_key_t helper_anchor[2];
   launch_environment_root_list_t roots[2][WORKSPACE_WINNER_CAP];
@@ -25712,7 +25715,8 @@ static SHELL_NONNULL(1, 2) fact_truth_t
     workspace_path_set_member(const workspace_owner_roots_t *workspace,
                               const sg_effect_clause_t *selector, unsigned lane,
                               document_key_view_t file) {
-  unsigned grades = workspace->opaque ? 1u << FACT_UNKNOWN : 0u;
+  unsigned grades = (workspace->opaque ? 1u << FACT_UNKNOWN : 0u) |
+                    (workspace->possibly_excluded ? 1u << FACT_NO : 0u);
   for (uint8_t j = 0; j < workspace->count; ++j) {
     fact_truth_t member =
         workspace_path_world_member(workspace, selector, lane, j, file);
@@ -27137,24 +27141,26 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
   uint8_t owner = (uint8_t)(node - graph->nodes);
   sg_error_t error = SG_OK;
   winners->count = 0;
-  bool opaque = false, excluded = false;
-  bool local_only = selector->workspace_root_requires_command_assignment;
+  bool opaque = false, excluded = false, possibly_excluded = false;
+  enum env_binding_origin origin = workspace_binding_origin(selector);
   if (selector->workspace_root_precedence) {
     collect_workspace_roots_t options = {winners};
-    bool absent = false, inherited = false;
+    bool absent = false;
     fact_truth_t resolved = reduce_effective_env_winners(
         ctx, environment, owner, visits, &error,
-        (effective_env_value_reducer_t){.test = collect_workspace_winner,
-                                        .possibly_excluded_inherited =
-                                            local_only ? &inherited : NULL},
-        &options, true, FACT_YES, &absent, ENV_BINDING_ANY);
+        (effective_env_value_reducer_t){
+            .test = collect_workspace_winner,
+            .possibly_excluded_origin =
+                origin != ENV_BINDING_ANY ? &possibly_excluded : NULL},
+        &options, true, FACT_YES, &absent, origin);
     if (error != SG_OK)
       return error;
-    excluded = local_only && !winners->count && resolved == FACT_YES;
-    opaque = !excluded && (absent || inherited || resolved != FACT_YES);
+    excluded =
+        origin != ENV_BINDING_ANY && !winners->count && resolved == FACT_YES;
+    opaque = !excluded && (absent || resolved != FACT_YES);
   } else {
     const shell_dep_doc_t *local = environment->latest[0][owner];
-    if (local_only && !local) {
+    if (wrong_environment_binding_origin(origin, local)) {
       *scope = (workspace_owner_roots_t){.excluded = true};
       return SG_OK;
     }
@@ -27178,6 +27184,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
       .count = winners->count,
       .excluded = excluded,
       .opaque = opaque,
+      .possibly_excluded = possibly_excluded,
       .outside =
           selector->kind == SG_EFFECT_COMMAND_FILE_TAIL_OUTSIDE_ENV_PATH_LIST ||
           selector->kind ==
@@ -28578,10 +28585,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 7, 8, 9) uint16_t
         &scope->flow, environment, owner, visits, error,
         (effective_env_value_reducer_t){
             .test = collect_background_workspace_key,
-            .possibly_excluded_inherited =
+            .possibly_excluded_origin =
                 selector->workspace_root_requires_command_assignment ? &excluded
                                                                      : NULL},
-        &slot, true, FACT_YES, &absent, ENV_BINDING_ANY);
+        &slot, true, FACT_YES, &absent, workspace_binding_origin(selector));
     if (resolved != FACT_YES)
       return UINT16_MAX;
     absent |= excluded;
@@ -30472,8 +30479,13 @@ static SHELL_NONNULL(1, 2, 6, 7, 11) sg_error_t covered_path_tail_tally(
             ? read_framed_path_roots(helper->path, helper->path_length, roots)
             : 1u;
   }
-  distinct_lane_tally_t combined = {.count = proof_only ? UINT16_MAX : 0u,
-                                    .complete = true};
+  /* A wrong-origin world is a proved zero, not an arbitrary workspace.
+   * It lowers a minimum without enlarging a possible maximum. */
+  distinct_lane_tally_t combined = {
+      .count = proof_only && !(workspace && workspace->possibly_excluded)
+                   ? UINT16_MAX
+                   : 0u,
+      .complete = true};
   bool wrapper_lanes =
       cmd->cwd_alternate &&
       (!tail.directory.data || tail.directory.data[0] != '/' ||
@@ -31662,7 +31674,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 6) sg_error_t
   if (error != SG_OK)
     return error;
   *out = 0u;
-  if (roots.excluded)
+  if (roots.excluded || (!proof_only && roots.possibly_excluded))
     return SG_OK;
   if (roots.opaque || !roots.count) {
     *out = proof_only ? UINT16_MAX : 0u;

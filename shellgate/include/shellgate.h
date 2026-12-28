@@ -2402,11 +2402,12 @@ typedef struct {
    * For unary workspace pathname attempt budgets, a known invocation with
    * no eligible local winner is outside the counted scope. */
   bool workspace_root_requires_command_assignment;
-  /* On unary positive direct or helper workspace checks, require the
-   * winning root to come from carried export state rather than a
-   * command-local assignment. An equal override still fails provenance.
-   * Inherited values are not automatically trusted or resolved. An
-   * admitted empty tail with no workspace obligation still needs no root. */
+  /* On unary positive direct or helper workspace checks and unary
+   * workspace pathname budgets, select carried export state rather than
+   * a command-local assignment. An equal local override is not inherited.
+   * A known local winner contributes zero to such a budget and does not
+   * expose a lower-priority inherited value. Unknown eligible values
+   * stay unresolved; an approved empty tail needs no root by itself. */
   bool workspace_root_requires_inherited_export;
 
   /* For *_IN_ENV_TREE launch predicates only. A canonical relative root

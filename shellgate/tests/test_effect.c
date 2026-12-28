@@ -28057,6 +28057,26 @@ static void test_path_attempts_are_bounded_by_lexical_workspace(void) {
         "ROOTS=/shared:green checkpoint_fixture named; "
         "ROOTS=/shared:blue publish_fixture blue/a blue/./a",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.distinct_invocation_paths = false;
+  rule.first.workspace_root_requires_inherited_export = true;
+  rule.first.workspace_root_precedence = true;
+  rule.first.environment_name = NULL;
+  rule.first.environment_name_length = 0u;
+  rule.first.environment_precedence = "PRIMARY:ROOTS";
+  rule.first.environment_precedence_length = sizeof "PRIMARY:ROOTS" - 1u;
+  const char mixed_checkpoint[] =
+      "unset -v PRIMARY || exit 1; export ROOTS=/shared:blue || exit 1; "
+      "publish_fixture blue/a; "
+      "if probe_fixture; then export PRIMARY=/shared:blue || exit 1; "
+      "else unset -v PRIMARY || exit 1; fi; "
+      "if ROOTS=/shared:blue checkpoint_fixture named; then "
+      "unset -v PRIMARY || exit 1; publish_fixture blue/b; else false; fi";
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, mixed_checkpoint, &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, mixed_checkpoint, &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(operand_form);
   st_policy_free(checkpoint);
@@ -35428,6 +35448,40 @@ static void test_total_attempts_in_workspace_alternatives(void) {
                     "unset -v PRIMARY || exit 1; COUNT_SCOPE=/project/a "
                     "count_fixture a/x a/y",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.workspace_root_requires_command_assignment = false;
+  rule.first.workspace_root_requires_inherited_export = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "export PRIMARY=/project/a || exit 1; "
+                    "COUNT_SCOPE=/project/a count_fixture a/x a/y",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "export COUNT_SCOPE=/project/a || exit 1; "
+                    "PRIMARY=$unknown count_fixture a/x a/y",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "unset -v PRIMARY || exit 1; export COUNT_SCOPE=/project/a "
+                    "|| exit 1; count_fixture a/x a/y",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  const char mixed[] = "if probe; then export PRIMARY=/project/a || exit 1; "
+                       "else unset -v PRIMARY || exit 1; fi; "
+                       "COUNT_SCOPE=/project/b count_fixture a/x b/y b/z b/w";
+  check_with_limits(gate, mixed, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, mixed, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export PRIMARY=$unknown || exit 1; "
+                    "COUNT_SCOPE=/project/a count_fixture a/x a/y",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.workspace_root_precedence = false;
+  rule.first.environment_name = "COUNT_SCOPE";
+  rule.first.environment_name_length = sizeof "COUNT_SCOPE" - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "COUNT_SCOPE=/project/a count_fixture a/x a/y",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, two_per_world, &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(owner);
 }
