@@ -35956,7 +35956,32 @@ static void test_pending_background_budget_by_workspace(void) {
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, batch[1].id);
   CHECK(sg_test_background_pending_key_censuses() - scans == 4u);
   rule.first.workspace_root_requires_command_assignment = true;
-  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  other_completion.workspace_root_requires_command_assignment = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "unset PRIMARY BACKUP CUT ALT || exit 1; "
+                    "export PRIMARY=/project || exit 1; "
+                    "BACKUP=/project worker_fixture one & "
+                    "PRIMARY=/project worker_fixture two &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "unset PRIMARY BACKUP CUT ALT || exit 1; "
+                    "BACKUP=/project worker_fixture one & "
+                    "PRIMARY=/project worker_fixture two &",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "unset PRIMARY BACKUP CUT ALT || exit 1; "
+                    "export CUT=/project || exit 1; "
+                    "PRIMARY=/project worker_fixture one & "
+                    "ALT=/project finish_fixture; "
+                    "PRIMARY=/project worker_fixture two &",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "unset PRIMARY BACKUP CUT ALT || exit 1; "
+                    "PRIMARY=/project worker_fixture one & "
+                    "ALT=/project finish_fixture; "
+                    "PRIMARY=/project worker_fixture two &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   rule.first = (sg_effect_clause_t){
       .kind = SG_EFFECT_COMMAND_CWD_IN_ENV_TREE,
       .owner_policy = job,

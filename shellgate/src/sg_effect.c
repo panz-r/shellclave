@@ -4789,10 +4789,8 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
     return false;
   if (r->background_pending_by_workspace &&
       (r->action != SG_EFFECT_REQUIRE_BACKGROUND_PENDING_LIMIT ||
-       !background_workspace_key_selector(&r->first) ||
-       (r->first.workspace_root_precedence &&
-        r->first.workspace_root_requires_command_assignment) ||
-       !unary_effect_rule(r) || r->max_attempts > SHELL_FLOW_MAX_ATTEMPT_LIMIT))
+       !background_workspace_key_selector(&r->first) || !unary_effect_rule(r) ||
+       r->max_attempts > SHELL_FLOW_MAX_ATTEMPT_LIMIT))
     return false;
   bool workspace_background = whole_background_action(r->action) &&
                               env_workspace_cwd_kind(r->first.kind);
@@ -5155,10 +5153,6 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   if ((completion_key || completion_workspace_key) &&
       (r->background_completion_requires_wait_all ||
        r->background_completion_bound_file))
-    return false;
-  if (completion_workspace_key &&
-      completion_selector->workspace_root_precedence &&
-      completion_selector->workspace_root_requires_command_assignment)
     return false;
   if (completion_selector &&
       (r->background_completion_policy ||
@@ -16504,6 +16498,10 @@ enum { ENV_VALUE_MAY_FALL_THROUGH = 1u << 3 };
 typedef struct {
   effective_env_value_test_t test;
   unsigned (*classify)(sg_effect_operand_bytes_t, const void *, unsigned);
+  /* Optional collection mode. Record that an inherited winner could
+   * have been outside the scope without reinterpreting it as absent. */
+  bool *possibly_excluded_inherited;
+
 } effective_env_value_reducer_t;
 
 /* Reduce each potentially winning value before the next row reuses its
@@ -16529,6 +16527,16 @@ static inline SHELL_NONNULL(1, 2, 4, 5, 7) fact_truth_t
     }
     shell_flow_env_alternatives_t values = launch_env_alternatives(
         local, index->active_inherited[row], owner, storage);
+    if (!local && reducer.possibly_excluded_inherited) {
+      if (values.count || values.opaque_value) {
+        *reducer.possibly_excluded_inherited = true;
+        /* The collector successfully excluded a possible inherited
+         * winner. Report that without attempting to classify its bytes. */
+        grades |= 1u << FACT_YES;
+      }
+      fallback = values.may_be_absent;
+      continue;
+    }
     if (values.opaque_value)
       return FACT_UNKNOWN;
     fallback = values.may_be_absent;
@@ -25378,7 +25386,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 7, 8, 9) uint16_t
   }
   const shell_dep_doc_t *local = environment->latest[0][owner];
   bool precedence = selector->workspace_root_precedence;
-  if (!local && selector->workspace_root_requires_command_assignment)
+  if (!precedence && !local &&
+      selector->workspace_root_requires_command_assignment)
     return 0u;
   if (precedence || !local) {
     *error = prepare_background_environment(parent, &scope->flow, environment,
@@ -25400,11 +25409,18 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 7, 8, 9) uint16_t
   background_workspace_key_projection_t *slot = &projection;
   bool absent = false;
   if (precedence) {
-    fact_truth_t resolved = effective_env_winners_test(
+    bool excluded = false;
+    fact_truth_t resolved = reduce_effective_env_winners(
         &scope->flow, environment, owner, visits, error,
-        collect_background_workspace_key, &slot, true, FACT_YES, &absent);
+        (effective_env_value_reducer_t){
+            .test = collect_background_workspace_key,
+            .possibly_excluded_inherited =
+                selector->workspace_root_requires_command_assignment ? &excluded
+                                                                     : NULL},
+        &slot, true, FACT_YES, &absent, false);
     if (resolved != FACT_YES)
       return UINT16_MAX;
+    absent |= excluded;
   } else {
     char storage[SG_EFFECT_MAX_OPERAND_TEXT];
     shell_flow_env_alternatives_t values = launch_env_alternatives(

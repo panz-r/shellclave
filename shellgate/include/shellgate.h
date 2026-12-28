@@ -3960,7 +3960,9 @@ typedef struct {
    * Either selector may use the declared environment precedence order
    * and may anchor a relative root in its own covered launch directory.
    * Only absence lets a later name win; opaque values stay possible.
-   * The command-local-only flag is available for a single name.
+   * Command-local-only requires the winner to be supplied at this launch;
+   * an inherited higher-priority winner does not fall through to a local
+   * lower-priority source.
    * Each covered launch CWD must be in that workspace for a proved
    * launch. Ambiguous workspaces contribute only possible counts. Cap
    * 1..8; a whole-launch completion still resets every workspace. */
