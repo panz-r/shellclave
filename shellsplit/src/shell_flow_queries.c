@@ -2674,9 +2674,17 @@ static inline SHELL_NONNULL(1, 2) flow_resource_bounds_t
       (phase != SHELL_FLOW_INVOKE && phase != SHELL_FLOW_RETURN_SUCCESS &&
        phase != SHELL_FLOW_RETURN_FAILURE))
     return before;
-  shell_dep_soft_limit_transfer_t effect =
+  shell_dep_soft_limit_transfer_t retained =
       dep->nodes[point->owner].cmd.status_soft_limit;
+  shell_dep_soft_limit_transfer_t effect =
+      shell_dep_soft_limit_for_resource(retained, resource);
   if (!effect.value)
+    return before;
+  /* A complete pair attempts each resource only once. Failure may leave
+   * an applied write, but never a finite soft value above its unchanged
+   * hard ceiling. Such a resource therefore retains its incoming state. */
+  if (retained.resource == SHELL_DEP_SOFT_LIMIT_PAIR &&
+      phase == SHELL_FLOW_RETURN_FAILURE && effect.value > before.hard.upper)
     return before;
   /* An opaque invocation can write on failure. Invalidate its possible
    * write footprint at invocation, but do not invalidate on failed setup. */
@@ -2837,7 +2845,10 @@ shell_flow_soft_limit_seed_mask(const shell_dep_graph_t *dep,
     uint8_t owner = graph->points[commands->success[i]].owner;
     shell_dep_soft_limit_transfer_t effect =
         dep->nodes[owner].cmd.status_soft_limit;
-    if (shell_dep_soft_limit_exact(effect) || effect.caps_soft)
+    if (effect.resource == SHELL_DEP_SOFT_LIMIT_PAIR)
+      seeds |= (UINT32_C(1) << (uint8_t)effect.cpu_queue_extreme) |
+               (UINT32_C(1) << (effect.cpu_queue_extreme >> 8));
+    else if (shell_dep_soft_limit_exact(effect) || effect.caps_soft)
       seeds |= UINT32_C(1) << effect.resource;
   }
   return seeds;

@@ -231,12 +231,31 @@ shell_dep_soft_limit_exact(shell_dep_soft_limit_transfer_t limit) {
                               limit.value != SHELL_DEP_SOFT_LIMIT_UNKNOWN));
 }
 
+/* Decode a compact two-resource transfer into the same representation as
+ * one soft-only setter. Other resource queries get no write. Exact amounts
+ * are used on raw success; raw failure still joins the incoming state. */
+static inline shell_dep_soft_limit_transfer_t
+shell_dep_soft_limit_for_resource(shell_dep_soft_limit_transfer_t effect,
+                                  shell_flow_soft_limit_resource_t resource) {
+  if (effect.resource != SHELL_DEP_SOFT_LIMIT_PAIR)
+    return effect;
+  uint8_t first = (uint8_t)effect.cpu_queue_extreme;
+  uint8_t second = (uint8_t)(effect.cpu_queue_extreme >> 8);
+  uint32_t amount = resource == first    ? (uint16_t)effect.value
+                    : resource == second ? effect.value >> 16
+                                         : 0u;
+  return (shell_dep_soft_limit_transfer_t){.value = amount,
+                                           .resource = (uint8_t)resource,
+                                           .may_write_on_failure = true};
+}
+
 /* A selected lane can carry an unknown amount without losing the scope of
  * the write. A complete multi-operation footprint is similarly local,
  * but an entirely opaque resource invocation remains outside this model. */
 static inline bool
 shell_dep_soft_limit_scoped(shell_dep_soft_limit_transfer_t limit) {
   return limit.value && (limit.resource < SHELL_FLOW_SOFT_LIMIT_COUNT ||
+                         limit.resource == SHELL_DEP_SOFT_LIMIT_PAIR ||
                          limit.value != SHELL_DEP_SOFT_LIMIT_UNKNOWN);
 }
 

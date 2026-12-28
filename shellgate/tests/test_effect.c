@@ -13281,6 +13281,50 @@ static void test_distinct_limit_resources_preserve_cpu_evidence(void) {
   st_policy_free(commands);
 }
 
+static void test_distinct_soft_limits_in_one_bash_queue(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("ulimit * * * *");
+  add_command_pattern(commands, "ulimit * *");
+  add_command_pattern(commands, "worker");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *worker = command_policy("worker");
+  sg_effect_rule_t limits[] = {
+      {.id = 60641,
+       .outcome = SG_VERDICT_DENY,
+       .action = SG_EFFECT_REQUIRE,
+       .first = {.kind = SG_EFFECT_COMMAND_CPU_SOFT_LIMIT,
+                 .maximum_soft_limit = 7u,
+                 .owner_policy = worker}},
+      {.id = 60642,
+       .outcome = SG_VERDICT_DENY,
+       .action = SG_EFFECT_REQUIRE,
+       .first = {.kind = SG_EFFECT_COMMAND_NOFILE_SOFT_LIMIT,
+                 .maximum_soft_limit = 16u,
+                 .owner_policy = worker}},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, limits, 2) == SG_OK);
+  check(gate, "ulimit -St 7 -n 16 && worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -Sn 16 -t 8 && worker", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        limits[0].id);
+  check(gate, "ulimit -St 7 -n 17 && worker", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        limits[1].id);
+  check(gate, "(ulimit -St 7 -n 16 && worker)", SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_effect_rules(gate, limits, 1) == SG_OK);
+  check(gate, "(ulimit -St 7 -n 16); worker", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, limits[0].id);
+  check(gate, "ulimit -St 6 && { ulimit -St 7 -n 16 || worker; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -St 6 && { ulimit -St 8 -n 16 || worker; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, limits[0].id);
+  check(gate, "ulimit -St 7 -n 99999 && worker", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, limits[0].id);
+  sg_gate_free(gate);
+  st_policy_free(worker);
+  st_policy_free(commands);
+}
+
 static void test_resource_limit_opaque_postmarker_amount(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -61397,6 +61441,7 @@ int main(void) {
   test_resource_limit_modes_after_amount();
   test_distinct_limit_resources_preserve_cpu_evidence();
   test_resource_limit_opaque_postmarker_amount();
+  test_distinct_soft_limits_in_one_bash_queue();
   test_resource_limit_terminated_literal_tail();
   test_resource_limit_preflight_failure();
   test_resource_limit_queued_write_footprint();

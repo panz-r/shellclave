@@ -8146,6 +8146,24 @@ TEST(validation_rejects_corrupt_counts_documents_and_endpoint_shapes) {
   pass_count++;
 }
 
+TEST(validation_checks_both_packed_soft_limit_writes) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("ulimit -St7 -n16 && worker", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  shell_dep_soft_limit_transfer_t *pair = &graph.nodes[0].cmd.status_soft_limit;
+  ASSERT(pair->resource == SHELL_DEP_SOFT_LIMIT_PAIR);
+  ASSERT(pair->value == (UINT32_C(17) << 16 | 8u));
+  shell_dep_soft_limit_transfer_t saved = *pair;
+  pair->value ^= UINT32_C(1) << 16;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  *pair = saved;
+  pair->cpu_queue_extreme ^= UINT16_C(1) << 8;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
+  *pair = saved;
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  pass_count++;
+}
+
 TEST(validation_rejects_inconsistent_public_metadata) {
   shell_dep_graph_t graph;
   ASSERT(parse("echo x", &graph) == SHELL_DEP_OK);
@@ -42707,6 +42725,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_ambiguous_fd_open_forms);
   RUN(validation_rejects_corrupt_counts_documents_and_endpoint_shapes);
   RUN(validation_rejects_inconsistent_public_metadata);
+  RUN(validation_checks_both_packed_soft_limit_writes);
   RUN(validation_rejects_mismatched_expression_and_document_roles);
   RUN(validation_rejects_duplicate_group_and_expression_effects);
   RUN(validation_rejects_missing_operand_and_effect_facts);

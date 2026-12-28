@@ -139,8 +139,14 @@ typedef struct {
   uint32_t hard_lower[SHELL_FLOW_SOFT_LIMIT_COUNT];
 } shell_dep_entry_resource_limits_t;
 
+/* Two exact soft-only writes to distinct resources can share one retained
+ * transfer without expanding every command node. */
+enum { SHELL_DEP_SOFT_LIMIT_PAIR = SHELL_FLOW_SOFT_LIMIT_COUNT + 1u };
+
 typedef struct {
-  uint32_t value; /* Encoded amount, or a bit mask for resource COUNT. */
+  /* Encoded amount, a footprint for COUNT, or two packed encoded amounts
+   * (low/high 16 bits, in execution order) for SHELL_DEP_SOFT_LIMIT_PAIR. */
+  uint32_t value;
   uint8_t resource;
   /* Distinguish exact infinity on raw success from an opaque UNKNOWN amount
    * without reducing the encoding's largest finite amount. */
@@ -171,6 +177,8 @@ typedef struct {
    * soft or joint request,
    * or smallest hard-only request, plus one. Zero when no representable
    * extremum is retained. The final amount remains in value. */
+  /* For SHELL_DEP_SOFT_LIMIT_PAIR the low/high bytes instead identify
+   * the two resources in order; each has exactly one finite write. */
   uint16_t cpu_queue_extreme; /* Historical member name. */
 } shell_dep_soft_limit_transfer_t;
 
