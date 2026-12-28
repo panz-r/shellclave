@@ -1895,6 +1895,13 @@ typedef struct {
    * selected invocation's one proved absolute working directory. Helper
    * keys additionally require helper_file_relative_to_invocation. */
   bool route_key_relative_to_invocation;
+  /* On lexical COMMAND_KEY, take the static explicit executable request
+   * selected by Shellsplit, not a separately declared argument. Keep the
+   * shape policy, but omit command, argument and operand-affix/window
+   * declarations. Resolved command/exec wrappers use their effective
+   * target. A bare name, dynamic target or directory-form request supplies
+   * no key. This does not resolve an executable or attest its bytes. */
+  bool command_key_from_explicit_executable;
   /* For byte-valued LAST_SETTING and LAST_OPTION clauses only. Grade an
    * explicitly present empty value without treating it as missing or
    * consulting fallback. A zero-length required literal or a 0:, set

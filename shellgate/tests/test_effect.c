@@ -7679,6 +7679,106 @@ static void test_fresh_output_from_declared_helper_key(void) {
   st_policy_free(wrapper);
 }
 
+static void test_explicit_executable_requires_same_path_verifier(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *target = command_policy("/project/tools/formatter_fixture");
+  add_command_pattern(target, "./tools/formatter_fixture");
+  add_command_pattern(target, "command -p /project/tools/formatter_fixture");
+  add_command_pattern(target, "exec /project/tools/formatter_fixture");
+  add_command_pattern(target, "formatter_fixture");
+  add_command_pattern(target, "/project/tools/formatter_fixture/");
+  st_policy_t *verifier = command_policy("verify_tool_fixture *");
+  st_policy_t *update = command_policy("update_tool_fixture *");
+  st_policy_t *flow = command_policy("cd *");
+  add_command_pattern(flow, "probe_fixture");
+  add_command_pattern(flow, "exit 1");
+  add_command_pattern(flow, "true");
+  CHECK(sg_gate_add_policy_borrowed(gate, target, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, verifier, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, update, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, flow, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t executable = {
+      .shape_policy = target,
+      .command_key_from_explicit_executable = true,
+      .lexical_absolute_route_key = true,
+      .route_key_relative_to_invocation = true,
+  };
+  sg_effect_operand_model_t verify = {
+      .shape_policy = verifier,
+      .command = OPERAND_TEXT("verify_tool_fixture"),
+      .argument = 1u,
+      .lexical_absolute_route_key = true,
+      .route_key_relative_to_invocation = true,
+  };
+  sg_effect_operand_model_t write = verify;
+  write.shape_policy = update;
+  write.command =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("update_tool_fixture");
+  sg_effect_clause_t invalidator = {.kind = SG_EFFECT_COMMAND_KEY,
+                                    .owner_policy = update,
+                                    .operand_model = &write};
+  sg_effect_rule_t rule = {
+      .id = 62773,
+      .action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_KEY,
+                .owner_policy = target,
+                .operand_model = &executable},
+      .second = {.kind = SG_EFFECT_COMMAND_KEY,
+                 .owner_policy = verifier,
+                 .operand_model = &verify},
+      .invalidator = &invalidator,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "verify_tool_fixture ./tools/formatter_fixture && "
+        "/project/tools/formatter_fixture",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "verify_tool_fixture /project/tools/formatter_fixture && "
+        "command -p /project/tools/formatter_fixture",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "verify_tool_fixture /project/tools/formatter_fixture && "
+        "exec /project/tools/formatter_fixture",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "verify_tool_fixture /project/tools/formatter_fixture && "
+        "formatter_fixture",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "verify_tool_fixture /project/tools/formatter_fixture && "
+        "/project/tools/formatter_fixture/",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "verify_tool_fixture /project/tools/formatter_fixture && "
+        "update_tool_fixture /project/tools/formatter_fixture && "
+        "./tools/formatter_fixture",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "verify_tool_fixture /project/tools/unrelated && "
+        "./tools/formatter_fixture",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "verify_tool_fixture /project/tools/formatter_fixture && "
+        "cd ./other && ./tools/formatter_fixture",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "verify_tool_fixture /project/tools/formatter_fixture && "
+        "if probe_fixture; then cd /project || exit 1; else cd /other || "
+        "exit 1; fi && ./tools/formatter_fixture",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  executable.lexical_absolute_route_key = false;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(flow);
+  st_policy_free(update);
+  st_policy_free(verifier);
+  st_policy_free(target);
+}
+
 static void test_prior_command_key(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -57136,6 +57236,7 @@ int main(void) {
   test_fixed_pathname_tails_require_glob_evidence();
   test_child_environment_prefix();
   test_prior_command_key();
+  test_explicit_executable_requires_same_path_verifier();
   test_prior_return_for_admitted_helper_key();
   test_helper_key_invalidates_prior_verification();
   test_fresh_output_from_declared_helper_key();

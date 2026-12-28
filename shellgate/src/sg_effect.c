@@ -1303,8 +1303,12 @@ static bool equal_operand_bytes(sg_effect_operand_bytes_t a,
 
 static SHELL_NONNULL(1) bool valid_operand_model(
     const sg_effect_operand_model_t *m) {
-  return m->shape_policy && m->command.length && (m->from_end || m->argument) &&
-         m->argument < SHELL_DEP_MAX_TOKENS &&
+  return m->shape_policy &&
+         (m->command_key_from_explicit_executable
+              ? (!m->command.data && !m->command.length && !m->from_end &&
+                 !m->argument)
+              : (m->command.length && (m->from_end || m->argument) &&
+                 m->argument < SHELL_DEP_MAX_TOKENS)) &&
          valid_operand_bytes(m->command) &&
          valid_operand_bytes(m->file_prefix) &&
          valid_operand_bytes(m->no_file) &&
@@ -2767,6 +2771,18 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
       c->kind != SG_EFFECT_COMMAND_LAST_OPTION_VALUE_IS &&
       c->kind != SG_EFFECT_COMMAND_HELPER_LAST_OPTION_IN_SET)
     return false;
+  if (model->command_key_from_explicit_executable) {
+    if (c->kind != SG_EFFECT_COMMAND_KEY ||
+        !model->lexical_absolute_route_key || model->data_window_marker.data ||
+        model->data_window_marker.length || model->data_window_offset ||
+        model->file_prefix.data || model->file_prefix.length ||
+        model->operand_prefix.data || model->operand_prefix.length ||
+        model->no_file.data || model->no_file.length ||
+        model->unresolved_prefix.data || model->unresolved_prefix.length ||
+        model->strip_key_suffix || model->key_suffix.data ||
+        model->key_suffix.length)
+      return false;
+  }
   if (model->lexical_absolute_route_key && !command_byte_key_kind(c->kind))
     return false;
   if (model->route_key_relative_to_invocation &&
@@ -6057,6 +6073,8 @@ static SHELL_NONNULL(1, 2) bool equal_operand_model(
           a->data_window_offset == b->data_window_offset &&
           a->strip_key_suffix == b->strip_key_suffix &&
           a->lexical_absolute_route_key == b->lexical_absolute_route_key &&
+          a->command_key_from_explicit_executable ==
+              b->command_key_from_explicit_executable &&
           a->route_key_relative_to_invocation ==
               b->route_key_relative_to_invocation &&
           a->maximum_fraction_digits == b->maximum_fraction_digits &&
@@ -19520,6 +19538,27 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t
       !node->cmd.token_count)
     return FACT_NO;
   const sg_effect_operand_model_t *model = selector->operand_model;
+  if (model->command_key_from_explicit_executable) {
+    fact_truth_t subject =
+        memoized_command_test(subjects, node, selector->owner_policy, error);
+    if (*error != SG_OK)
+      return FACT_UNKNOWN;
+    if (subject != FACT_YES)
+      return subject;
+    if (model->shape_policy != selector->owner_policy &&
+        memoized_command_test(subjects, node, model->shape_policy, error) !=
+            FACT_YES)
+      return FACT_UNKNOWN;
+    size_t length;
+    if (executable_request_word(&node->cmd,
+                                !model->route_key_relative_to_invocation,
+                                selector, storage->data, &length) != FACT_YES)
+      return FACT_UNKNOWN;
+    *key = (sg_effect_operand_bytes_t){storage->data, length};
+    if (slot)
+      *slot = UINT32_MAX; /* Shellsplit's effective target, not a data slot. */
+    return FACT_YES;
+  }
   operand_selection_t selection;
   bool candidate = model->data_window_marker.length
                        ? read_marked_operand(node, model, storage, subjects,
@@ -27570,16 +27609,18 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
 
 /* Exact projection still requires one identity. For a finite may-reset
  * set, the same admitted bytes can instead be projected onto each known CWD. */
-static SHELL_NONNULL(1, 2, 3, 6) bool route_command_lexical_key(
-    const shell_dep_graph_t *graph, const shell_dep_cmd_t *cmd,
-    const sg_effect_operand_model_t *model, sg_effect_operand_bytes_t key,
-    uint16_t cwd_alternate, effect_file_key_t *path) {
+static SHELL_NONNULL(1, 2, 6) bool route_command_lexical_key(
+    const shell_dep_graph_t *graph, const sg_effect_operand_model_t *model,
+    sg_effect_operand_bytes_t key, uint32_t cwd, bool absolute,
+    effect_file_key_t *path) {
+  if (model->command_key_from_explicit_executable) {
+    path->has_parent_component = false;
+    return canonical_file_request(graph, key.data, key.length, cwd, absolute,
+                                  path->bytes, &path->length) == FACT_YES;
+  }
   if (key.data[0] == '/' || !model->route_key_relative_to_invocation)
     return absolute_lexical_operand_key(graph, key, path);
-  if (!cwd_alternate && (!cmd->cwd_known || !cmd->cwd_absolute))
-    return false;
-  return lexical_operand_key_at(
-      graph, key, cwd_alternate ? cwd_alternate - 1u : cmd->cwd_offset, path);
+  return absolute && lexical_operand_key_at(graph, key, cwd, path);
 }
 
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) fact_truth_t
@@ -27599,7 +27640,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) fact_truth_t
     const sg_effect_operand_model_t *model = selector->operand_model;
     if ((key->data[0] != '/' && model->route_key_relative_to_invocation &&
          cmd->cwd_alternate) ||
-        !route_command_lexical_key(graph, cmd, model, *key, 0, path))
+        !route_command_lexical_key(graph, model, *key, cmd->cwd_offset,
+                                   cmd->cwd_known && cmd->cwd_absolute, path))
       return FACT_UNKNOWN;
     *key = (sg_effect_operand_bytes_t){path->bytes, path->length};
   }
@@ -27637,12 +27679,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) uint16_t possible_command_cover_keys(
   uint16_t labels = 0;
   for (unsigned lane = 0; lane < 1u + !!alt; ++lane) {
     /* Both lanes of an alternate cover already designate absolute dirs. */
-    bool projected =
-        alt && !lane
-            ? lexical_operand_key_at(graph, raw, cmd->cwd_offset, &path)
-            : route_command_lexical_key(graph, cmd, model, raw, lane ? alt : 0,
-                                        &path);
-    if (!projected)
+    if (!route_command_lexical_key(
+            graph, model, raw, lane ? alt - 1u : cmd->cwd_offset,
+            alt || (cmd->cwd_known && cmd->cwd_absolute), &path))
       return UINT16_MAX;
     uint8_t label =
         create ? route_key_label(keys, path.bytes, (uint16_t)path.length)
