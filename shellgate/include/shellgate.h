@@ -3035,8 +3035,8 @@ typedef struct {
    * Zero preserves the strict-descendant requirement. The maximum, when
    * set, is maximum_path_tail_depth. No physical traversal is inferred. */
   uint16_t minimum_traversal_target_depth;
-  /* On unary declared helper traversal tails, require pairwise distinct
-   * canonical lexical targets in each admitted invocation directory lane.
+  /* On unary declared traversal tails, require pairwise distinct canonical
+   * lexical targets in each admitted direct or helper directory lane.
    * Expanded aliases do not count as different paths. An unresolved
    * target cannot prove distinctness; this does not assert file identity. */
   bool traversal_requires_distinct_targets;

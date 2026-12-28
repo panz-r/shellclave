@@ -35402,6 +35402,27 @@ static void test_direct_traversal_root_in_workspace(void) {
                     "cd \"$unknown\" || exit 1; WORK_ROOTS=. "
                     "prune_fixture . item note",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, symbolic.id);
+  sg_effect_rule_t unique = symbolic;
+  unique.id += 217u;
+  unique.first.traversal_requires_distinct_targets = true;
+  CHECK(sg_gate_set_effect_rules(gate, &unique, 1) == SG_OK);
+  check_with_limits(gate,
+                    "WORK_ROOTS=jobs prune_fixture jobs/stage "
+                    "jobs/stage/a /project/jobs/stage/a note",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, unique.id);
+  check_with_limits(gate,
+                    "cd \"$unknown\" || exit 1; WORK_ROOTS=jobs "
+                    "prune_fixture jobs/stage jobs/stage/a ./jobs/stage/a note",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, unique.id);
+  check_with_limits(gate,
+                    "cd \"$unknown\" || exit 1; WORK_ROOTS=jobs "
+                    "prune_fixture jobs/stage jobs/stage/a jobs/stage/b note",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd \"$unknown\" || exit 1; WORK_ROOTS=jobs "
+                    "prune_fixture jobs/stage jobs/stage/a /jobs/stage/a note",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, unique.id);
+
   sg_effect_rule_t anchored = rule;
   anchored.id += 1000u;
   anchored.first.path_tail_common_root = true;

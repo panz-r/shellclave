@@ -3587,7 +3587,8 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
       !valid_traversal_request_form(c->traversal_target_request_form))
     return false;
   if (c->traversal_requires_distinct_targets &&
-      c->kind != SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT)
+      c->kind != SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT &&
+      !workspace_traversal_kind(c->kind))
     return false;
   if ((requires_traversal_root_origin(c) || c->traversal_target_request_form ||
        c->maximum_traversal_root_depth || c->minimum_traversal_root_depth ||
@@ -20668,10 +20669,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 7, 8, 9) fact_truth_t
                         bool absent, uint32_t *visits, sg_error_t *error,
                         const sg_effect_clause_t *clause, uint32_t anchored_cwd,
                         sg_effect_operand_bytes_t traversal_root, bool opaque,
-                        bool symbolic_basis, bool traversal_symbolic) {
+                        bool symbolic_basis, bool traversal_symbolic,
+                        route_keys_t *unique) {
   enum workspace_tail_relation relation = workspace_tail_relation(clause->kind);
   bool executable = helper_workspace_executable_kind(clause->kind);
   bool traversal = workspace_traversal_kind(clause->kind);
+  if (unique)
+    route_keys_init(unique);
   uint8_t active = 0;
   bool independently_check_targets = opaque, unanchored = false;
   char common_prefix[SG_EFFECT_MAX_PATH + 1u];
@@ -20741,6 +20745,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 7, 8, 9) fact_truth_t
           (sg_effect_operand_bytes_t){file.parent ? NULL : file.path,
                                       file.length},
           clause);
+      if (unique && within_traversal == FACT_YES)
+        within_traversal = note_distinct_traversal_key(unique, file.path,
+                                                       (uint16_t)file.length);
       /* A failed conjunct stays false even if the workspace is opaque. */
       if (within_traversal == FACT_NO)
         return FACT_NO;
@@ -21200,11 +21207,16 @@ _Static_assert(SHELL_FLOW_ENV_LITERAL_BYTES <= SG_EFFECT_MAX_OPERAND_TEXT,
 /* A winner's spans belong to this operation and are not paired by their
  * index with lexical working directories. For each directory, use the same
  * full set of possible values and resolve each field once in that directory. */
-static SHELL_NONNULL(1, 2, 3, 4, 5, 8, 9) fact_truth_t workspace_tail_values(
-    const shell_dep_graph_t *graph, const shell_dep_cmd_t *cmd,
-    const sg_effect_clause_t *clause, const sg_effect_operand_bytes_t *roots,
-    const path_tail_t *tail, uint8_t count, bool absent, uint32_t *visits,
-    sg_error_t *error, const workspace_tail_bindings_t *aux, bool opaque) {
+static SHELL_NONNULL(1, 2, 3, 4, 5, 8, 9) fact_truth_t
+    project_workspace_tail_values(const shell_dep_graph_t *graph,
+                                  const shell_dep_cmd_t *cmd,
+                                  const sg_effect_clause_t *clause,
+                                  const sg_effect_operand_bytes_t *roots,
+                                  const path_tail_t *tail, uint8_t count,
+                                  bool absent, uint32_t *visits,
+                                  sg_error_t *error,
+                                  const workspace_tail_bindings_t *aux,
+                                  bool opaque, route_keys_t *unique) {
   batch_workspace_root_t declared[WORKSPACE_WINNER_CAP];
   bool lists = workspace_tail_root_list(clause->kind);
   fact_truth_t first = FACT_UNKNOWN;
@@ -21319,9 +21331,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 8, 9) fact_truth_t workspace_tail_values(
                                    symbolic_basis && live_owned);
     }
     path_tail_t cursor = *tail;
-    fact_truth_t proof = scan_workspace_tail(
-        graph, cmd, &cursor, declared, count, absent, visits, error, clause,
-        offset, traversal_root, opaque, symbolic_basis, traversal_symbolic);
+    fact_truth_t proof =
+        scan_workspace_tail(graph, cmd, &cursor, declared, count, absent,
+                            visits, error, clause, offset, traversal_root,
+                            opaque, symbolic_basis, traversal_symbolic, unique);
     if (proof == FACT_UNKNOWN || !alternate)
       return proof;
     if (lane)
@@ -21329,6 +21342,28 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 8, 9) fact_truth_t workspace_tail_values(
     first = proof;
   }
   return first;
+}
+
+/* A requested uniqueness projection allocates one shared scratch row
+ * per invocation, not one per possible workspace or launch lane. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 8, 9) fact_truth_t workspace_tail_values(
+    const shell_dep_graph_t *graph, const shell_dep_cmd_t *cmd,
+    const sg_effect_clause_t *clause, const sg_effect_operand_bytes_t *roots,
+    const path_tail_t *tail, uint8_t count, bool absent, uint32_t *visits,
+    sg_error_t *error, const workspace_tail_bindings_t *aux, bool opaque) {
+  route_keys_t *unique = NULL;
+  if (clause->traversal_requires_distinct_targets && tail->remaining > 1u) {
+    unique = malloc(sizeof(*unique));
+    if (!unique) {
+      *error = SG_ERR_MEMORY;
+      return FACT_UNKNOWN;
+    }
+  }
+  fact_truth_t result =
+      project_workspace_tail_values(graph, cmd, clause, roots, tail, count,
+                                    absent, visits, error, aux, opaque, unique);
+  free(unique);
+  return result;
 }
 
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t workspace_tail_predicate(
