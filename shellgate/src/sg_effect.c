@@ -10603,16 +10603,16 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t file_binding_operand_test(
                                     whole_launch_stdin_pair(cmd));
   } else if (fd >= SHELL_DEP_LAUNCH_FD_FIRST) {
     const unsigned slot = fd - SHELL_DEP_LAUNCH_FD_FIRST;
-    uint16_t file = shell_dep_auxiliary_launch_file(cmd, slot);
+    uint16_t cover = shell_dep_auxiliary_launch_cover(cmd, slot);
     sg_effect_clause_t auxiliary = {
         .auxiliary_open_modes = tree
                                     ? (uint8_t)c->workspace_auxiliary_open_modes
                                     : c->auxiliary_open_modes,
     };
-    fact_truth_t selected = select_auxiliary_file(g, file, &auxiliary, slot);
+    fact_truth_t selected = select_auxiliary_file(g, cover, &auxiliary, slot);
     if (selected != FACT_YES)
       return selected;
-    docs = launch_binding_documents(file, 0);
+    docs = auxiliary_binding_documents(cover);
   } else {
     docs = launch_binding_documents(cmd->launch_output_files[fd - 1u],
                                     whole_launch_output_pair(cmd, fd - 1u));
