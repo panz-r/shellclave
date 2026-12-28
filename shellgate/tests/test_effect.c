@@ -19,13 +19,13 @@
 static shell_dep_graph_t graph;
 static sg_result_t result;
 
-static sg_effect_result_t check_with_limits(sg_gate_t *gate, const char *source,
-                                            const shell_dep_limits_t *limits,
-                                            sg_effect_status_t expected,
-                                            sg_verdict_t verdict, uint64_t id) {
+static sg_effect_result_t
+check_at_cwd_with_limits(sg_gate_t *gate, const char *cwd, const char *source,
+                         const shell_dep_limits_t *limits,
+                         sg_effect_status_t expected, sg_verdict_t verdict,
+                         uint64_t id) {
   size_t n = strlen(source);
-  CHECK(shell_dep_graph_parse(source, n, "/project", limits, &graph) ==
-        SHELL_DEP_OK);
+  CHECK(shell_dep_graph_parse(source, n, cwd, limits, &graph) == SHELL_DEP_OK);
   sg_effect_result_t borrowed;
   size_t parses =
       shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_PROCESS_STRICT_PARSE);
@@ -68,6 +68,14 @@ static sg_effect_result_t check_with_limits(sg_gate_t *gate, const char *source,
   }
   free(buffer);
   return borrowed;
+}
+
+static sg_effect_result_t check_with_limits(sg_gate_t *gate, const char *source,
+                                            const shell_dep_limits_t *limits,
+                                            sg_effect_status_t expected,
+                                            sg_verdict_t verdict, uint64_t id) {
+  return check_at_cwd_with_limits(gate, "/project", source, limits, expected,
+                                  verdict, id);
 }
 
 static sg_effect_result_t check(sg_gate_t *gate, const char *source,
@@ -32511,6 +32519,18 @@ static void test_erased_pathname_words_count_on_traversal_routes(void) {
   size_t scans = sg_test_pathname_window_scans();
   check_source_fields(gate, twice, buffer, bytes, SG_EFFECT_MATCH, rule.id);
   CHECK(sg_test_pathname_window_scans() - scans == 2u);
+  rule.first.relative_environment_root = true;
+  fields.spelling = "jobs/stage/*.fixture";
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  CHECK(sg_gate_set_cwd(gate, ".") == SG_OK);
+  check_source_fields(
+      gate,
+      "ROOTS=jobs prune_fixture "
+      "jobs/stage --data jobs/stage/*.fixture jobs/stage/*.fixture",
+      buffer, bytes, SG_EFFECT_MATCH, rule.id);
+  CHECK(sg_gate_set_cwd(gate, "/project") == SG_OK);
+  fields.spelling = "/jobs/stage/*.fixture";
+  rule.first.relative_environment_root = false;
   rule.first.path_tail_empty_requires_glob_erasure = false;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_source_fields(
@@ -35054,6 +35074,27 @@ static void test_direct_traversal_root_in_workspace(void) {
   check_with_limits(gate, two, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
                     rule.id);
   check_with_limits(gate, one, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_cwd(gate, ".") == SG_OK);
+  const char both_relative[] =
+      "WORK_ROOTS=jobs "
+      "prune_fixture jobs/stage jobs/stage/a jobs/stage/b note";
+  const char outside_relative[] =
+      "WORK_ROOTS=jobs "
+      "prune_fixture jobs/stage jobs/stage/a jobs/other/b note";
+  const char mixed_basis[] =
+      "WORK_ROOTS=jobs "
+      "prune_fixture jobs/stage jobs/stage/a /jobs/stage/b note";
+  check_at_cwd_with_limits(gate, ".", both_relative, &limits, SG_EFFECT_MATCH,
+                           SG_VERDICT_DENY, rule.id);
+  check_at_cwd_with_limits(gate, ".", mixed_basis, &limits, SG_EFFECT_NO_MATCH,
+                           0, 0);
+  rule.action = SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_at_cwd_with_limits(gate, ".", outside_relative, &limits,
+                           SG_EFFECT_NO_MATCH, 0, 0);
+  check_at_cwd_with_limits(gate, ".", mixed_basis, &limits, SG_EFFECT_UNKNOWN,
+                           SG_VERDICT_DENY, rule.id);
+  CHECK(sg_gate_set_cwd(gate, "/project") == SG_OK);
   rule.action = SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED;
   rule.max_attempts = 0;
   rule.join = SG_EFFECT_JOIN_FILE;

@@ -25804,20 +25804,24 @@ static SHELL_NONNULL(1, 2) fact_truth_t
     workspace_path_world_member(const workspace_owner_roots_t *workspace,
                                 const sg_effect_clause_t *selector,
                                 unsigned lane, unsigned world,
-                                document_key_view_t file) {
-  if (world == workspace->count || workspace->validity[lane][world] != FACT_YES)
+                                document_key_view_t file, bool symbolic) {
+  if (world == workspace->count)
     return FACT_UNKNOWN;
-  if (!workspace->roots[lane][world].count)
+  const launch_environment_root_list_t *roots = &workspace->roots[lane][world];
+  fact_truth_t validity = workspace->validity[lane][world];
+  if (validity != FACT_YES &&
+      !(symbolic && validity == FACT_UNKNOWN && roots->count))
+    return FACT_UNKNOWN;
+  if (!roots->count)
     return FACT_NO;
   if (file.length == FILE_KEY_UNKNOWN || file.parent)
     return FACT_UNKNOWN;
   bool traversal = workspace_traversal_kind(selector->kind);
-  const launch_environment_root_list_t *roots = &workspace->roots[lane][world];
   fact_truth_t member =
       traversal
           ? workspace_root_mask_grade(traversal_root_scope_masks(
                 file, roots, selector, (uint8_t)((1u << roots->count) - 1u),
-                false))
+                symbolic))
           : path_in_environment_root_list(file, roots,
                                           selector->path_tail_strict,
                                           selector->maximum_path_tail_depth);
@@ -25837,7 +25841,7 @@ static SHELL_NONNULL(1, 2) fact_truth_t
                     (workspace->possibly_excluded ? 1u << FACT_NO : 0u);
   for (uint8_t j = 0; j < workspace->count; ++j) {
     fact_truth_t member =
-        workspace_path_world_member(workspace, selector, lane, j, file);
+        workspace_path_world_member(workspace, selector, lane, j, file, false);
     grades |= 1u << member;
   }
   return resolve_route_grades(grades);
@@ -30639,12 +30643,26 @@ static SHELL_NONNULL(1, 2, 6, 7, 11) sg_error_t covered_path_tail_tally(
     effect_file_key_t root_key;
     sg_effect_operand_bytes_t declared = {0};
     fact_truth_t root_grade = FACT_YES;
+    bool symbolic = false;
     if (paired) {
       if (++*visits > SG_EFFECT_MAX_VISITS)
         return SG_ERR_TRUNC;
       root_grade =
           declared_root_at_launch(graph, root_selector, cmd, tail.declared_root,
                                   lane, &root_key, &declared, tail.directory);
+      /* An occurrence total needs no cross-invocation path or workspace
+       * identity. Never put synthetic keys in the alias or family arena,
+       * or use them to satisfy a second, independently anchored scope. */
+      if (root_grade == FACT_UNKNOWN && traversal && !scope && !helper &&
+          !distinct && !workspace_keys && !cmd->cwd_alternate &&
+          !(cmd->cwd_known && cmd->cwd_absolute) &&
+          workspace_selector->relative_environment_root &&
+          symbolic_traversal_root_key(graph, cmd, root_selector, &tail,
+                                      &root_key)) {
+        symbolic = true;
+        root_grade = FACT_YES;
+        declared = (sg_effect_operand_bytes_t){root_key.bytes, root_key.length};
+      }
     }
     /* Counts from different possible root values are alternatives, not
      * independent pathname attempts. Each world owns its own alias arena. */
@@ -30658,7 +30676,8 @@ static SHELL_NONNULL(1, 2, 6, 7, 11) sg_error_t covered_path_tail_tally(
           return SG_ERR_TRUNC;
         world_root = workspace_path_world_member(
             workspace, workspace_selector, lane, world,
-            (document_key_view_t){declared.data, declared.length, false});
+            (document_key_view_t){declared.data, declared.length, false},
+            symbolic);
       }
       path_tail_t remaining = tail;
       pathname_count_cursor_t match_cursor =
@@ -30698,7 +30717,9 @@ static SHELL_NONNULL(1, 2, 6, 7, 11) sg_error_t covered_path_tail_tally(
         fact_truth_t member = FACT_UNKNOWN;
         effect_file_key_t key;
         document_key_view_t view = {.length = FILE_KEY_UNKNOWN};
-        if (field == FACT_YES) {
+        if (symbolic && field == FACT_YES) {
+          member = FACT_YES; /* Only the common relative comparison follows. */
+        } else if (field == FACT_YES) {
           if (cmd->cwd_alternate) {
             doc.cwd_known = doc.cwd_absolute = true;
             doc.cwd_offset = lane ? cmd->cwd_alternate - 1u : cmd->cwd_offset;
@@ -30729,20 +30750,24 @@ static SHELL_NONNULL(1, 2, 6, 7, 11) sg_error_t covered_path_tail_tally(
           }
         }
         if (traversal && member != FACT_NO) {
+          sg_effect_operand_bytes_t target = {0};
+          if (symbolic) {
+            if (field == FACT_YES && doc.value[0] != '/' &&
+                symbolic_workspace_tail_key(graph, &doc, workspace_selector,
+                                            tail.directory, &key))
+              target = (sg_effect_operand_bytes_t){key.bytes, key.length};
+          } else if (view.length != FILE_KEY_UNKNOWN && !view.parent) {
+            target = (sg_effect_operand_bytes_t){view.path, view.length};
+          }
           fact_truth_t admitted = helper_declared_target_grade(
-              root_grade, declared,
-              (sg_effect_operand_bytes_t){
-                  view.length != FILE_KEY_UNKNOWN && !view.parent ? view.path
-                                                                  : NULL,
-                  view.length},
-              workspace_selector);
+              root_grade, declared, target, workspace_selector);
           if (world_root < admitted)
             admitted = world_root;
           if (admitted < member)
             member = admitted;
         } else if (workspace && member != FACT_NO) {
           fact_truth_t admitted = workspace_path_world_member(
-              workspace, workspace_selector, lane, world, view);
+              workspace, workspace_selector, lane, world, view, false);
           if (admitted < member)
             member = admitted;
         }
