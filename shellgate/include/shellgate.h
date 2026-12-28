@@ -2147,6 +2147,13 @@ typedef struct {
    * separate selector field are source literal, not expanded bytes.
    * Otherwise the selected configuration layer stays opaque. */
   bool setting_named_profile_require_literal;
+  /* Direct settings only: each nonempty named profile operand denotes a
+   * canonical absolute lexical pathname. The invocation's relative request
+   * uses its own modeled CWD; a covered alternate is checked independently.
+   * Omissions and explicitly empty operands retain their existing grammar.
+   * Authored rows describe the requested path, not file contents, existence,
+   * runtime identity or symlink behavior. Helper CWD is not inferred. */
+  bool setting_named_profile_lexical_path;
   /* Instead of last-wins between the explicit and opaque layers, declare
    * that any valid explicit value outranks opaque configuration regardless
    * of argv order. A selected opaque source still blocks environment

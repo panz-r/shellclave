@@ -43732,6 +43732,106 @@ static void test_named_profile_can_reset_prior_explicit_setting(void) {
   st_policy_free(owner);
 }
 
+static void test_named_setting_profile_path_at_launch(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("transport *");
+  add_command_pattern(owner, "transport * *");
+  st_policy_t *flow = command_policy("probe_fixture");
+  add_command_pattern(flow, "cd *");
+  add_command_pattern(flow, "exit 1");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, flow, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("transport"),
+      .argument = 1u,
+      .setting_option = OPERAND_TEXT("--profile"),
+      .setting_opaque_value_options = OPERAND_TEXT("8:--config,"),
+      .setting_opaque_long_attached_optional = true,
+      .setting_named_profile_lexical_path = true,
+      .setting_named_profile_values =
+          OPERAND_TEXT("8:--config,25:/project/team/profile.cfg,6:strict,"
+                       "8:--config,27:/project/legacy/profile.cfg,3:old,"
+                       "8:--config,0:,6:strict,"
+                       "9:--config=,0:,3:old,"),
+  };
+  sg_effect_rule_t rule = {
+      .id = 62870,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_LAST_OPTION_IN_SET,
+                .owner_policy = owner,
+                .operand_model = &model,
+                .setting_value = "6:strict,",
+                .setting_value_length = sizeof "6:strict," - 1u},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "cd ./team && transport --config=./profile.cfg",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "cd ./legacy && transport --config=./profile.cfg",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "cd ./legacy && transport --config=/project/team/profile.cfg",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "cd ./team && transport --config=profile.cfg/", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "cd ./team && transport --config=../team/profile.cfg",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "transport --config", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport --config=", SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(
+      gate,
+      "if probe_fixture; then cd ./team || exit 1; else cd ./legacy || exit 1; "
+      "fi; transport --config=profile.cfg",
+      SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(
+      gate,
+      "if probe_fixture; then cd ./team || exit 1; else cd ./legacy || exit 1; "
+      "fi; transport --config=profile.cfg --profile=strict",
+      SG_EFFECT_NO_MATCH, 0, 0);
+  model.setting_explicit_over_opaque = true;
+  model.setting_named_profile_values = (sg_effect_operand_bytes_t)OPERAND_TEXT(
+      "9:!--config,25:/project/team/profile.cfg,3:old,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "transport --profile=strict --config=/project/team/profile.cfg",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "transport --profile=strict --config=/project/other/profile.cfg",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "cd \"$unknown\"; transport --profile=strict --config=profile.cfg",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "cd \"$unknown\"; transport --config=profile.cfg --profile=strict",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  model.setting_named_profile_values = (sg_effect_operand_bytes_t)OPERAND_TEXT(
+      "9:!--config,0:,3:old,9:--config=,0:,3:old,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "cd \"$unknown\"; transport --profile=strict --config=profile.cfg",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport --profile=strict --config", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "transport --profile=strict --config=", SG_EFFECT_NO_MATCH, 0, 0);
+  model.setting_opaque_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("8:--config,8:--system,");
+  model.setting_named_profile_values = (sg_effect_operand_bytes_t)OPERAND_TEXT(
+      "9:!--system,25:/project/team/profile.cfg,3:old,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "cd \"$unknown\"; transport --profile=strict --config=profile.cfg",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "cd \"$unknown\"; transport --profile=strict --system=profile.cfg",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  model.setting_named_profile_values = (sg_effect_operand_bytes_t)OPERAND_TEXT(
+      "8:--config,11:profile.cfg,6:strict,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(flow);
+  st_policy_free(owner);
+}
+
 static void test_declared_named_setting_profiles(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -56737,6 +56837,7 @@ int main(void) {
   test_opaque_config_short_clusters();
   test_present_empty_named_profile_setting();
   test_named_profile_can_reset_prior_explicit_setting();
+  test_named_setting_profile_path_at_launch();
   test_declared_named_setting_profiles();
   test_direct_typed_value_in_declared_data_tail();
   test_declared_deadline_operand();

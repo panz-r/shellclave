@@ -69,7 +69,7 @@ typedef struct {
   const sg_installed_setting_field_t *setting_fields;
   uint8_t setting_counts[SETTING_GROUP_COUNT];
   uint32_t opaque_modes, profile_aliases;
-  uint8_t profile_count;
+  uint8_t profile_count, pathname_profile_resets;
 } sg_installed_operand_model_t;
 
 typedef struct {
@@ -2144,6 +2144,16 @@ static SHELL_NONNULL(1, 2) uint8_t
   return slot ? (uint8_t)(slot + SETTING_PROFILE_FLAG) : 0;
 }
 
+_Static_assert(EFFECT_SETTING_SET_LIMIT <= 8,
+               "pathname reset selectors fit the compiled byte");
+
+/* Only ordinary option slots can name a nonempty pathname. Empty
+ * operands, marker flags and absent selectors have no reset bit. */
+static uint8_t pathname_reset_bit(unsigned slot) {
+  return slot && slot <= EFFECT_SETTING_SET_LIMIT ? (uint8_t)(1u << (slot - 1u))
+                                                  : 0u;
+}
+
 enum { SETTING_ALIAS_BITS = 4, SETTING_ALIAS_MASK = 15 };
 _Static_assert(SETTING_ALIAS_BITS *EFFECT_SETTING_SET_LIMIT <= 32 &&
                    EFFECT_SETTING_SET_LIMIT <= (unsigned)SETTING_ALIAS_MASK,
@@ -2191,6 +2201,7 @@ static SHELL_NONNULL(1, 2) bool valid_setting_named_profiles(
   sg_effect_operand_bytes_t spec = model->setting_named_profile_values;
   if (!spec.length)
     return !spec.data && !model->setting_named_profile_require_literal &&
+           !model->setting_named_profile_lexical_path &&
            !model->setting_named_profiles_overlay &&
            !model->setting_named_profile_aliases.data &&
            !model->setting_named_profile_aliases.length;
@@ -2216,7 +2227,11 @@ static SHELL_NONNULL(1, 2) bool valid_setting_named_profiles(
          (!model->setting_empty_is_value || row->value.length)))
       return false;
     uint8_t slot = setting_profile_slot(model, row);
-    if (!slot)
+    if (!slot ||
+        (model->setting_named_profile_lexical_path && row->profile.length &&
+         (row->profile.length == 1u ||
+          !valid_path_components(row->profile.data, row->profile.length,
+                                 true))))
       return false;
     if (slot < SETTING_PROFILE_FLAG) {
       unsigned value_slot = slot % SETTING_PROFILE_EMPTY;
@@ -2507,6 +2522,9 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
        !valid_setting_state_markers(c, model->setting_opaque_markers,
                                     model->setting_fallback_markers)))
     return false;
+  if (model->setting_named_profile_lexical_path &&
+      helper_last_setting_kind(c->kind))
+    return false;
   if ((model->setting_opaque_value_options.data ||
        model->setting_opaque_value_options.length ||
        model->setting_opaque_value_grammars.data ||
@@ -2516,6 +2534,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
        model->setting_named_profile_aliases.data ||
        model->setting_named_profile_aliases.length ||
        model->setting_named_profile_require_literal ||
+       model->setting_named_profile_lexical_path ||
        model->setting_named_profiles_overlay ||
        model->setting_opaque_long_attached_optional ||
        model->setting_opaque_long_equals_only ||
@@ -5992,6 +6011,8 @@ static SHELL_NONNULL(1, 2) bool equal_operand_model(
               b->setting_named_profile_require_literal &&
           a->setting_named_profiles_overlay ==
               b->setting_named_profiles_overlay &&
+          a->setting_named_profile_lexical_path ==
+              b->setting_named_profile_lexical_path &&
           a->setting_explicit_require_literal ==
               b->setting_explicit_require_literal &&
           a->setting_controls_require_literal ==
@@ -6625,6 +6646,7 @@ static SHELL_NONNULL(1, 2) void compile_named_profiles(
   const sg_effect_operand_model_t *model = &installed->spec;
   sg_effect_operand_bytes_t spec = model->setting_named_profile_values;
   installed->profile_count = 0;
+  installed->pathname_profile_resets = 0u;
   installed->profiles = NULL;
   if (!spec.length)
     return;
@@ -6634,6 +6656,10 @@ static SHELL_NONNULL(1, 2) void compile_named_profiles(
   installed->profiles = *next_profile;
   while (read_setting_profile(&names, &row)) {
     uint8_t slot = setting_profile_slot(model, &row);
+    /* An unresolved nonempty pathname never selects an omitted operand. */
+    if (model->setting_named_profile_lexical_path && row.profile.length &&
+        (row.flags & SETTING_ROW_RESET_EXPLICIT))
+      installed->pathname_profile_resets |= pathname_reset_bit(slot);
     *(*next_profile)++ = (sg_installed_profile_t){
         .profile_offset = (uint16_t)(row.profile.data - spec.data),
         .profile_length = (uint16_t)row.profile.length,
@@ -8890,12 +8916,13 @@ static SHELL_NONNULL(1, 3, 4, 5) fact_truth_t
 /* A selected relative request uses the lexical CWD for that alternative.
  * Absolute operands do not depend on the directory. */
 static SHELL_NONNULL(1, 2, 6, 7) fact_truth_t
-    executable_request_path(const shell_dep_graph_t *graph, const char *word,
-                            size_t length, uint32_t cwd_offset,
-                            bool absolute_cwd,
-                            char path[SG_EFFECT_MAX_PATH + 1u],
-                            size_t *path_length) {
-  if (word[0] != '/' && !absolute_cwd)
+    canonical_file_request(const shell_dep_graph_t *graph, const char *word,
+                           size_t length, uint32_t cwd_offset,
+                           bool absolute_cwd,
+                           char path[SG_EFFECT_MAX_PATH + 1u],
+                           size_t *path_length) {
+  if (!length || length > SG_EFFECT_MAX_PATH || memchr(word, 0, length) ||
+      (word[0] != '/' && !absolute_cwd))
     return FACT_UNKNOWN;
   shell_dep_doc_t request = operand_file_document_at(
       word, (uint32_t)length, cwd_offset, absolute_cwd, absolute_cwd);
@@ -8920,8 +8947,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) fact_truth_t
   fact_truth_t grade =
       executable_request_word(cmd, absolute_only, clause, word, &length);
   return grade == FACT_YES
-             ? executable_request_path(graph, word, length, cmd->cwd_offset,
-                                       cmd->cwd_absolute, path, path_length)
+             ? canonical_file_request(graph, word, length, cmd->cwd_offset,
+                                      cmd->cwd_absolute, path, path_length)
              : grade;
 }
 
@@ -9030,14 +9057,14 @@ static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
   bool known = (cmd->cwd_known && cmd->cwd_absolute) || alternate;
   char path[SG_EFFECT_MAX_PATH + 1u];
   size_t path_length;
-  fact_truth_t grade = executable_request_path(
+  fact_truth_t grade = canonical_file_request(
       graph, word, length, cmd->cwd_offset, known, path, &path_length);
   if (grade == FACT_YES)
     grade = executable_request_scope(graph, cmd->cwd_offset, known, path,
                                      path_length, clause);
   if (!alternate || grade == FACT_UNKNOWN)
     return grade;
-  fact_truth_t other = executable_request_path(
+  fact_truth_t other = canonical_file_request(
       graph, word, length, alternate - 1u, true, path, &path_length);
   if (other == FACT_YES)
     other = executable_request_scope(graph, alternate - 1u, true, path,
@@ -12097,10 +12124,9 @@ static SHELL_NONNULL(3) opaque_option_selection_t
   return (opaque_option_selection_t){0};
 }
 
-static SHELL_NONNULL(1) const sg_installed_profile_t *find_named_profile(
-    const sg_installed_operand_model_t *installed, uint8_t slot,
-    sg_effect_operand_bytes_t profile) {
-  const char *base = installed->spec.setting_named_profile_values.data;
+static SHELL_NONNULL(1) uint8_t
+    canonical_profile_slot(const sg_installed_operand_model_t *installed,
+                           uint8_t slot) {
   if (installed->profile_aliases && slot < SETTING_PROFILE_FLAG) {
     unsigned shape = slot >= SETTING_PROFILE_EMPTY ? SETTING_PROFILE_EMPTY : 0u;
     unsigned target =
@@ -12108,6 +12134,13 @@ static SHELL_NONNULL(1) const sg_installed_profile_t *find_named_profile(
     if (target)
       slot = (uint8_t)(target + shape);
   }
+  return slot;
+}
+
+static SHELL_NONNULL(1) const sg_installed_profile_t *find_named_profile(
+    const sg_installed_operand_model_t *installed, uint8_t slot,
+    sg_effect_operand_bytes_t profile) {
+  const char *base = installed->spec.setting_named_profile_values.data;
   for (unsigned j = 0; j < installed->profile_count; ++j) {
     const sg_installed_profile_t *row = &installed->profiles[j];
     if (row->option == slot && row->profile_length == profile.length &&
@@ -12223,12 +12256,42 @@ static SHELL_NONNULL(1) void apply_setting_marker(
   }
 }
 
+typedef struct {
+  const shell_dep_node_t *node;
+  const shell_command_arguments_t *arguments;
+  size_t first;
+  const shell_dep_graph_t *graph;
+  bool profile_alternate;
+} setting_origin_view_t;
+
 /* Apply a configuration selection only after decoding the full operand.
  * A declared empty overlay is a no-op, not an unknown selection or reset. */
 static SHELL_NONNULL(1, 2) bool select_named_profile(
     setting_selection_t *selection, const sg_installed_operand_model_t *model,
-    uint8_t slot, sg_effect_operand_bytes_t profile, bool eligible) {
-  const sg_installed_profile_t *row = find_named_profile(model, slot, profile);
+    uint8_t slot, sg_effect_operand_bytes_t profile, bool eligible,
+    setting_origin_view_t origin) {
+  unsigned canonical = canonical_profile_slot(model, slot);
+  const sg_installed_profile_t *row = NULL;
+  bool may_reset = false;
+  if (profile.length && model->spec.setting_named_profile_lexical_path) {
+    char path[SG_EFFECT_MAX_PATH + 1u];
+    size_t width;
+    const shell_dep_cmd_t *cmd = &origin.node->cmd;
+    uint32_t cwd =
+        origin.profile_alternate ? cmd->cwd_alternate - 1u : cmd->cwd_offset;
+    bool absolute = cmd->cwd_alternate || (cmd->cwd_known && cmd->cwd_absolute);
+    if (origin.graph &&
+        canonical_file_request(origin.graph, profile.data, profile.length, cwd,
+                               absolute, path, &width) == FACT_YES) {
+      row = find_named_profile(model, (uint8_t)canonical,
+                               (sg_effect_operand_bytes_t){path, width});
+    } else {
+      may_reset =
+          model->pathname_profile_resets & pathname_reset_bit(canonical);
+    }
+  } else {
+    row = find_named_profile(model, (uint8_t)canonical, profile);
+  }
   uint8_t flags = row ? row->flags : 0u;
   sg_effect_operand_bytes_t value = {0};
   uint8_t named_row = 0u;
@@ -12241,27 +12304,22 @@ static SHELL_NONNULL(1, 2) bool select_named_profile(
   if (slot > SETTING_PROFILE_EMPTY && slot < SETTING_PROFILE_FLAG &&
       !value.data)
     return false; /* Preserve malformed empty argv unless explicitly modeled. */
-  if (flags & SETTING_ROW_RESET_EXPLICIT)
+  if (may_reset || (flags & SETTING_ROW_RESET_EXPLICIT))
     select_explicit_setting(selection, NULL, 0,
-                            eligible ? SETTING_ABSENT : SETTING_UNPROVED);
+                            eligible && !may_reset ? SETTING_ABSENT
+                                                   : SETTING_UNPROVED);
   bool absent =
       value.data && !value.length && !(flags & SETTING_ROW_PRESENT_EMPTY);
   if (absent && model->spec.setting_named_profiles_overlay)
     return true;
   selection->opaque = !absent;
   selection->opaque_wins =
-      !absent && (!model->spec.setting_explicit_over_opaque ||
+      !absent && (!model->spec.setting_explicit_over_opaque || may_reset ||
                   (!eligible && (flags & SETTING_ROW_RESET_EXPLICIT)));
   selection->opaque_value = value;
   selection->named_row = named_row;
   return true;
 }
-
-typedef struct {
-  const shell_dep_node_t *node;
-  const shell_command_arguments_t *arguments;
-  size_t first;
-} setting_origin_view_t;
 
 static SHELL_NONNULL(1) fact_truth_t
     source_literal_argv_field(const shell_dep_node_t *node,
@@ -12398,7 +12456,8 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
     if (pending_profile && optional_profile_next &&
         (status == SHELL_NETSTRING_DONE || stop_marker || option_shaped)) {
       select_named_profile(&selection, installed, pending_profile,
-                           (sg_effect_operand_bytes_t){0}, pending_literal);
+                           (sg_effect_operand_bytes_t){0}, pending_literal,
+                           origin);
       pending_profile = 0;
       optional_profile_next = false;
     }
@@ -12470,7 +12529,7 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
               &selection, installed, slot,
               (sg_effect_operand_bytes_t){(const char *)field.payload,
                                           field.payload_length},
-              eligible))
+              eligible, origin))
         return SETTING_UNPROVED;
       pending_profile = 0;
       optional_profile_next = false;
@@ -12512,7 +12571,8 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
                                  (sg_effect_operand_bytes_t){0},
                                  setting_source_literal(origin, position,
                                                         literal_profiles,
-                                                        &origin_cursor));
+                                                        &origin_cursor),
+                                 origin);
           else
             apply_setting_marker(&selection, action, marker_values,
                                  action < SETTING_SHORT_ACCEPT ||
@@ -12593,7 +12653,7 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
           pending_literal = literal;
           optional_profile_next = option.form == OPAQUE_OPTION_OPTIONAL_NEXT;
         } else if (!select_named_profile(&selection, installed, option.slot,
-                                         option.profile, literal))
+                                         option.profile, literal, origin))
           return SETTING_UNPROVED;
         continue;
       }
@@ -12609,7 +12669,8 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
           &selection, installed, (uint8_t)(SETTING_PROFILE_FLAG + flag),
           (sg_effect_operand_bytes_t){0},
           setting_source_literal(origin, position, literal_profiles,
-                                 &origin_cursor));
+                                 &origin_cursor),
+          origin);
       continue;
     }
     if (!expect_value) {
@@ -12701,6 +12762,27 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
             ? SETTING_ABSENT
             : SETTING_UNPROVED);
   }
+}
+
+static SHELL_NONNULL(1, 2, 4) setting_evidence_t
+    scan_setting_lanes(const sg_effect_clause_t *clause,
+                       const unsigned char *frames, size_t length,
+                       const sg_installed_operand_model_t *installed,
+                       setting_origin_view_t origin,
+                       sg_effect_operand_bytes_t *key) {
+  setting_evidence_t first =
+      scan_explicit_setting(clause, frames, length, installed, origin, key);
+  if (!installed->spec.setting_named_profile_lexical_path ||
+      !origin.node->cmd.cwd_alternate || first == SETTING_UNPROVED)
+    return first;
+  origin.profile_alternate = true;
+  sg_effect_operand_bytes_t other_key;
+  setting_evidence_t other = scan_explicit_setting(
+      clause, frames, length, installed, origin, key ? &other_key : NULL);
+  return first != other || (key && first == SETTING_MATCH &&
+                            !equal_operand_bytes(*key, other_key))
+             ? SETTING_UNPROVED
+             : first;
 }
 
 typedef struct {
@@ -12954,7 +13036,7 @@ static SHELL_NONNULL(1, 2, 3) setting_evidence_t
   sg_effect_clause_t grammar = *clause;
   if (key)
     grammar.kind = option_key_direct_grammar(clause->operand_model);
-  return scan_explicit_setting(
+  return scan_setting_lanes(
       &grammar, first.record, cursor->used - (size_t)(first.record - argv),
       (const sg_installed_operand_model_t *)clause->operand_model, origin, key);
 }
@@ -13155,7 +13237,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) setting_projection_t
                                            cursor.used, subjects, error);
   if (*error != SG_OK)
     return (setting_projection_t){SETTING_UNPROVED, FACT_UNKNOWN};
-  setting_origin_view_t origin = {node, subjects->arguments, 0};
+  setting_origin_view_t origin = {
+      .node = node, .arguments = subjects->arguments, .graph = subjects->graph};
   setting_evidence_t evidence =
       shape != FACT_YES ? SETTING_UNPROVED
       : helper_last_setting_kind(clause->kind)
@@ -14120,7 +14203,10 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t
   if (helper_last_setting_kind(clause->kind))
     return setting_satisfies(helper_setting_evidence(
         clause, head, tail_length,
-        (setting_origin_view_t){node, subjects->arguments, head_index}, NULL));
+        (setting_origin_view_t){.node = node,
+                                .arguments = subjects->arguments,
+                                .first = head_index},
+        NULL));
   bool marked_field =
       clause->kind == SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL;
   if (marked_field ||
@@ -14501,7 +14587,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
       proof = helper_last_setting_kind(clause->kind)
                   ? setting_wrapper_window_tail(
                         clause, argv, &cursor, &first,
-                        (setting_origin_view_t){node, subjects->arguments, 0},
+                        (setting_origin_view_t){
+                            .node = node, .arguments = subjects->arguments},
                         &index)
                   : option_window_tail(model, argv, &cursor, &first, marker,
                                        &index);
@@ -16897,7 +16984,7 @@ static SHELL_NONNULL(1, 2, 3, 4) void seed_fixed_path_cover(
     size_t length;
     fact_truth_t grade = literal;
     if (grade == FACT_YES)
-      grade = executable_request_path(
+      grade = canonical_file_request(
           graph, word, word_length,
           j ? cmd->cwd_alternate - 1u : cmd->cwd_offset,
           j != 0 || cmd->cwd_absolute || cmd->cwd_alternate != 0, path,
@@ -17077,8 +17164,8 @@ static SHELL_NONNULL(1, 2, 3, 5, 6) fact_truth_t
     size_t length;
     fact_truth_t grade = request;
     if (grade == FACT_YES)
-      grade = executable_request_path(graph, word, word_length, offset, true,
-                                      normalized[lane], &length);
+      grade = canonical_file_request(graph, word, word_length, offset, true,
+                                     normalized[lane], &length);
     rejected[lane] = grade == FACT_NO;
     paths.lane[lane] = (workspace_winner_t){
         clause,
@@ -17336,9 +17423,9 @@ static SHELL_NONNULL(1, 2, 4) fact_truth_t
     request = &anchored;
   }
   if (executable)
-    return executable_request_path(graph, request->value, request->value_len,
-                                   request->cwd_offset, request->cwd_absolute,
-                                   key->bytes, &key->length);
+    return canonical_file_request(graph, request->value, request->value_len,
+                                  request->cwd_offset, request->cwd_absolute,
+                                  key->bytes, &key->length);
   key->length = FILE_KEY_UNREAD;
   resolve_file_key(graph, request, key);
   return key->length == FILE_KEY_UNKNOWN ? FACT_UNKNOWN : FACT_YES;
@@ -27201,7 +27288,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) setting_evidence_t
                           subjects, error) != FACT_YES ||
       *error != SG_OK)
     return SETTING_UNPROVED;
-  setting_origin_view_t origin = {node, subjects->arguments, 0};
+  setting_origin_view_t origin = {
+      .node = node, .arguments = subjects->arguments, .graph = subjects->graph};
   return helper_last_setting_kind(clause->kind)
              ? framed_helper_setting(clause, argv, &cursor, error, origin, key)
              : framed_setting_evidence(clause, argv, &cursor, origin, key);
