@@ -57014,6 +57014,27 @@ static void test_fixed_toolchain_path_list_with_cwd_alternatives(void) {
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "cd \"$unknown\"; TOOL_PATH= worker", &limits,
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, zero.id);
+  sg_effect_rule_t cardinality = zero;
+  cardinality.first.path_list_minimum_components = 2u;
+  cardinality.first.path_list_maximum_components = 2u;
+  CHECK(sg_gate_set_effect_rules(gate, &cardinality, 1) == SG_OK);
+  check_with_limits(gate, "TOOL_PATH=/project/tool:/project/vendor worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "TOOL_PATH=/project/tool worker", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, cardinality.id);
+  check_with_limits(gate, "cd ./tool && TOOL_PATH=:bin: worker", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, cardinality.id);
+  check_with_limits(gate, "cd ./tool && TOOL_PATH=:bin worker", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "cd \"$unknown\"; TOOL_PATH=bin:lib:tools worker",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, cardinality.id);
+  check_with_limits(gate, "cd \"$unknown\"; TOOL_PATH=bin:lib worker", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, cardinality.id);
+  check_with_limits(gate,
+                    "export TOOL_PATH=/project/tool:/project/vendor && worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  cardinality.first.path_list_minimum_components = 3u;
+  CHECK(sg_gate_set_effect_rules(gate, &cardinality, 1) == SG_ERR_INVALID);
   zero.first.path_list_preserves_root_order = true;
   zero.first.path_list_required_roots = 3u;
   CHECK(sg_gate_set_effect_rules(gate, &zero, 1) == SG_OK);

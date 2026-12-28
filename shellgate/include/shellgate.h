@@ -2559,6 +2559,14 @@ typedef struct {
    * list grammar and does not attest executable lookup. */
   bool path_list_empty_component_is_cwd;
 
+  /* Inclusive cardinality for a fixed environment search-list policy.
+   * Zero disables the corresponding endpoint. Count authored directory
+   * components, not distinct filesystem directories or approved trees.
+   * An admitted empty component occupies one slot, even if its CWD
+   * cannot be proved. Neither endpoint infers executable lookup. */
+  uint16_t path_list_minimum_components;
+  uint16_t path_list_maximum_components;
+
   /* On ENV_PATH_LIST_IN_TREES instead of path_tail_common_root:
    * classify each requested directory by its first containing approved
    * tree. Require the resulting indices to be nondecreasing. Overlapping

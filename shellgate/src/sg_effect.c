@@ -3832,6 +3832,11 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
                            : direct && model->path_window_marker.length))
       return false;
   }
+  if ((c->path_list_minimum_components || c->path_list_maximum_components) &&
+      (!fixed_env_path_list_kind(c->kind) ||
+       (c->path_list_maximum_components &&
+        c->path_list_minimum_components > c->path_list_maximum_components)))
+    return false;
   if ((c->path_list_preserves_root_order || c->path_list_required_roots) &&
       (c->kind != SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREES ||
        c->path_tail_common_root))
@@ -5244,7 +5249,11 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
        (batch_invocation_verification(r) ||
         original_open_verification_scope(r)));
   if (r->second.path_list_required_roots ||
-      (r->invalidator && r->invalidator->path_list_required_roots))
+      r->second.path_list_minimum_components ||
+      r->second.path_list_maximum_components ||
+      (r->invalidator && (r->invalidator->path_list_required_roots ||
+                          r->invalidator->path_list_minimum_components ||
+                          r->invalidator->path_list_maximum_components)))
     return false;
   if ((r->first.path_list_at_exec_setup && !unary_effect_rule(r)) ||
       r->second.path_list_at_exec_setup ||
@@ -18308,6 +18317,9 @@ static SHELL_NONNULL(2) fact_truth_t
     const char *entry = component.data;
     size_t length = component.length;
     ++position;
+    if (clause->path_list_maximum_components &&
+        position > clause->path_list_maximum_components)
+      return FACT_NO;
     if (length && entry[0] != '/' &&
         clause->kind == SG_EFFECT_COMMAND_ENV_WORKSPACE_PATH_LIST) {
       if (!canonical_workspace_path_entry(entry, length))
@@ -18364,6 +18376,8 @@ static SHELL_NONNULL(2) fact_truth_t
       seen_request_dir = placed == FACT_YES;
     }
   }
+  if (position < clause->path_list_minimum_components)
+    return FACT_NO;
   if (wanted_position) {
     if (position < wanted_position || placed == FACT_NO)
       return FACT_NO;
