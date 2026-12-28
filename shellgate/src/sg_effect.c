@@ -3416,6 +3416,13 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
   if (c->helper_binding_descriptor_argument &&
       !helper_wrapper_file_operand_kind(c->kind))
     return false;
+  sg_effect_operand_bytes_t descriptor_prefix =
+      c->helper_binding_descriptor_prefix;
+  if ((descriptor_prefix.data || descriptor_prefix.length) &&
+      (!c->helper_binding_descriptor_argument ||
+       !valid_operand_bytes(descriptor_prefix) ||
+       descriptor_prefix.length < 2u || descriptor_prefix.data[0] != '-'))
+    return false;
   const unsigned binding_literals =
       SG_EFFECT_HELPER_BINDING_LITERAL_DESCRIPTOR |
       SG_EFFECT_HELPER_BINDING_LITERAL_PATH;
@@ -6968,6 +6975,7 @@ static SHELL_NONNULL(1, 2, 3, 4) size_t
           ? 0
           : clause->path_length;
   text += clause->executable_root_suffix.length;
+  text += clause->helper_binding_descriptor_prefix.length;
   text += clause->traversal_root_allowed_expansions.length;
   if (!clause->operand_model)
     return text;
@@ -6990,6 +6998,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void compile_clause(
     sg_installed_profile_t **next_profile,
     sg_installed_setting_field_t **next_setting, char **next_text) {
   copy_operand_bytes(&c->executable_root_suffix, next_text);
+  copy_operand_bytes(&c->helper_binding_descriptor_prefix, next_text);
   copy_operand_bytes(&c->traversal_root_allowed_expansions, next_text);
   if (c->operand_model) {
     sg_installed_operand_model_t *installed = (*next_model)++;
@@ -14708,9 +14717,13 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t
           clause->kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_IS_FILE;
       unsigned first = auxiliary ? SHELL_DEP_LAUNCH_FD_FIRST : 0u;
       unsigned end = auxiliary ? first + SHELL_DEP_LAUNCH_FD_COUNT : 3u;
-      if (requested.payload_length != 1u ||
-          requested.payload[0] < '0' + first ||
-          requested.payload[0] >= '0' + end)
+      sg_effect_operand_bytes_t prefix =
+          clause->helper_binding_descriptor_prefix;
+      if (requested.payload_length != prefix.length + 1u ||
+          (prefix.length &&
+           memcmp(requested.payload, prefix.data, prefix.length)) ||
+          requested.payload[prefix.length] < '0' + first ||
+          requested.payload[prefix.length] >= '0' + end)
         return FACT_NO;
       if ((clause->helper_binding_source_literals &
            SG_EFFECT_HELPER_BINDING_LITERAL_DESCRIPTOR) &&
@@ -14719,7 +14732,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t
               head_index + clause->helper_binding_descriptor_argument) !=
               FACT_YES)
         return FACT_UNKNOWN;
-      fd = requested.payload[0] - '0';
+      fd = requested.payload[prefix.length] - '0';
       if (!fd && clause->helper_binding_output_modes)
         return FACT_NO;
     }
@@ -15225,6 +15238,8 @@ static SHELL_NONNULL(1,
            a->helper_binding_descriptor == b->helper_binding_descriptor &&
            a->helper_binding_descriptor_argument ==
                b->helper_binding_descriptor_argument &&
+           equal_operand_bytes(a->helper_binding_descriptor_prefix,
+                               b->helper_binding_descriptor_prefix) &&
            a->helper_binding_source_literals ==
                b->helper_binding_source_literals &&
            helper_binding_open_origin(a) == helper_binding_open_origin(b) &&

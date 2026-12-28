@@ -41510,6 +41510,34 @@ static void test_helper_path_matches_surviving_auxiliary_file(void) {
   CHECK(sg_gate_set_effect_rules(gate, literal_pair, 2) == SG_ERR_INVALID);
   CHECK(sg_gate_set_expand_word_netargv(gate, NULL, NULL) == SG_OK);
   free(buffer);
+  char prefix[] = "--fd=";
+  sg_effect_rule_t attached[] = {rule, rule};
+  attached[0].first.helper_binding_descriptor_prefix =
+      (sg_effect_operand_bytes_t){prefix, sizeof prefix - 1u};
+  CHECK(sg_gate_set_effect_rules(gate, attached, 1) == SG_OK);
+  prefix[2] = 'x';
+  check_with_limits(gate,
+                    "delegate_fixture -- publish_fixture key --fd=4 3 4<./key",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "delegate_fixture -- publish_fixture key --fd=3 4 4<./key 3<other",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "delegate_fixture -- publish_fixture key --fd=14 3 4<./key",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "delegate_fixture -- publish_fixture key 4 3 4<./key",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  prefix[2] = 'f';
+  attached[1].id++;
+  attached[1].first.helper_binding_descriptor_prefix =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("--other=");
+  CHECK(sg_gate_set_effect_rules(gate, attached, 2) == SG_OK);
+  check_with_limits(gate,
+                    "delegate_fixture -- publish_fixture key --fd=4 3 4<./key",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, attached[1].id);
+  attached[0].first.helper_binding_descriptor_argument = 0u;
+  attached[0].first.helper_binding_descriptor = 4u;
+  CHECK(sg_gate_set_effect_rules(gate, attached, 1) == SG_ERR_INVALID);
   rule.first.helper_binding_require_local_open = true;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate,

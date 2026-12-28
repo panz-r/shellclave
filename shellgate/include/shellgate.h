@@ -2591,6 +2591,11 @@ typedef struct {
    * output bindings as needed; an output-mode requirement excludes fd 0.
    * This form does not assign a fixed read/write role for temporal joins. */
   uint8_t helper_binding_descriptor_argument;
+  /* Optional exact attached option prefix in that descriptor argument
+   * (for example, "--fd=" or "-F"). Its only suffix is the one admitted
+   * descriptor digit. Empty preserves the positional digit grammar.
+   * The installed rule owns the prefix, not any utility behavior. */
+  sg_effect_operand_bytes_t helper_binding_descriptor_prefix;
   /* Require the chosen numbered descriptor or pathname operand (or both)
    * to come from an independent source-literal field after selecting the
    * admitted helper and any declared data marker. Equal expanded bytes
