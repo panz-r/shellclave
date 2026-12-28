@@ -30443,6 +30443,48 @@ static void test_work_limit(sg_gate_t *gate) {
   st_policy_free(other);
 }
 
+static void
+test_declared_file_join_uses_installed_operand_shape(sg_gate_t *gate) {
+  st_policy_t *emitter = command_policy("emit_fixture * *");
+  sg_effect_operand_model_t first = {.shape_policy = emitter,
+                                     .command = OPERAND_TEXT("emit_fixture"),
+                                     .argument = 1u};
+  sg_effect_operand_model_t second = first;
+  second.argument = 2u;
+  static sg_effect_rule_t rules[5000];
+  for (size_t j = 0; j < sizeof(rules) / sizeof(*rules); ++j)
+    rules[j] =
+        (sg_effect_rule_t){.id = j + 1u,
+                           .outcome = SG_VERDICT_DENY,
+                           .join = SG_EFFECT_JOIN_FILE,
+                           .first = {.kind = SG_EFFECT_FILE_READ},
+                           .second = {.kind = SG_EFFECT_COMMAND_FILE_OPERAND,
+                                      .owner_policy = emitter,
+                                      .operand_model = &first}};
+  rules[4999].second.operand_model = &second;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 5000) == SG_OK);
+  static const char group[] = "cat <a; emit_fixture b c; ";
+  char mostly_disjoint[19u * sizeof(group)];
+  for (unsigned j = 0; j < 19u; ++j)
+    memcpy(mostly_disjoint + j * (sizeof(group) - 1u), group, sizeof(group));
+  check(gate, mostly_disjoint, SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "cat <a; emit_fixture b a", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        5000u);
+  sg_effect_rule_t selected[] = {rules[0], rules[4999]};
+  CHECK(sg_gate_set_effect_rules(gate, selected, 2) == SG_OK);
+  check(gate,
+        "cd /left || cd /right || cd /third || exit 1; "
+        "cat </project/a; emit_fixture b /other; "
+        "emit_fixture /other /project/a",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, 5000u);
+  check(gate,
+        "cd /left || cd /right || cd /third || exit 1; "
+        "cat </project/a; emit_fixture b /other",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_REVIEW, 1u);
+  CHECK(sg_gate_set_effect_rules(gate, NULL, 0) == SG_OK);
+  st_policy_free(emitter);
+}
+
 static void test_output_tie(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -63122,6 +63164,7 @@ int main(void) {
   test_many_rules(gate);
   test_effect_outside_argv_stop(gate);
   test_work_limit(gate);
+  test_declared_file_join_uses_installed_operand_shape(gate);
   test_output_tie();
   test_deciding_policy();
   CHECK(sg_gate_set_effect_rules(gate, NULL, 0) == SG_OK);

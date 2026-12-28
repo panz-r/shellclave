@@ -11086,6 +11086,7 @@ enum { EFFECT_JOIN_BUCKETS = 128u };
 typedef struct {
   uint16_t head[EFFECT_JOIN_BUCKETS], next[SHELL_DEP_MAX_EDGES], unknown;
   sg_effect_kind_t kind;
+  const sg_effect_operand_model_t *model;
 } effect_file_join_t;
 
 static SHELL_NONNULL(1) unsigned effect_file_join_bucket(const char *path,
@@ -11093,28 +11094,52 @@ static SHELL_NONNULL(1) unsigned effect_file_join_bucket(const char *path,
   return (unsigned)XXH3_64bits(path, length) & (EFFECT_JOIN_BUCKETS - 1u);
 }
 
-static SHELL_NONNULL(1, 3, 4, 5) sg_error_t
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
     effect_file_join_prepare(const shell_dep_graph_t *graph,
-                             sg_effect_kind_t kind,
+                             const sg_effect_clause_t *clause,
+                             command_subject_index_t *subjects,
                              document_key_context_t *keys,
                              effect_file_join_t *index, uint32_t *visits) {
-  if (index->kind == kind)
+  sg_effect_kind_t kind = clause->kind;
+  bool declared = kind == SG_EFFECT_COMMAND_FILE_OPERAND;
+  const sg_effect_operand_model_t *model =
+      declared ? clause->operand_model : NULL;
+  if (index->kind == kind &&
+      (index->model == model ||
+       (model && equal_operand_model(index->model, model))))
     return SG_OK;
-  if (graph->edge_count > SG_EFFECT_MAX_VISITS - *visits)
+  uint32_t count = declared ? graph->node_count : graph->edge_count;
+  if (count > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
-  *visits += graph->edge_count;
+  *visits += count;
   memset(index->head, 0xff, sizeof(index->head));
   index->unknown = UINT16_MAX;
-  for (uint32_t j = graph->edge_count; j; --j) {
+  for (uint32_t j = count; j; --j) {
     uint16_t at = (uint16_t)(j - 1u);
     effect_fact_t fact;
-    if (!project(graph, at, kind, &fact))
-      continue;
-    const shell_dep_edge_t *edge = &graph->edges[at];
-    uint32_t doc =
-        fact.document == &graph->nodes[edge->from].doc ? edge->from : edge->to;
     effect_file_key_t scratch;
-    document_key_view_t key = retained_document_key(graph, doc, keys, &scratch);
+    document_key_view_t key;
+    if (declared) {
+      operand_storage_t operands;
+      sg_error_t error = SG_OK;
+      bool projected = project_operand(graph, at, model, true, &fact, &operands,
+                                       &error, subjects);
+      if (error != SG_OK)
+        return error;
+      if (!projected)
+        continue;
+      scratch.length = FILE_KEY_UNREAD;
+      resolve_file_key(graph, fact.document, &scratch);
+      key = (document_key_view_t){scratch.bytes, scratch.length,
+                                  scratch.has_parent_component};
+    } else {
+      if (!project(graph, at, kind, &fact))
+        continue;
+      const shell_dep_edge_t *edge = &graph->edges[at];
+      uint32_t doc = fact.document == &graph->nodes[edge->from].doc ? edge->from
+                                                                    : edge->to;
+      key = retained_document_key(graph, doc, keys, &scratch);
+    }
     uint16_t *head =
         key.length == FILE_KEY_UNKNOWN
             ? &index->unknown
@@ -11123,6 +11148,7 @@ static SHELL_NONNULL(1, 3, 4, 5) sg_error_t
     *head = at;
   }
   index->kind = kind;
+  index->model = model;
   return SG_OK;
 }
 
@@ -35275,11 +35301,12 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10, 11) sg_error_t
       uint16_t lane = UINT16_MAX;
       bool use_incidence = false, use_file = false;
       uint16_t exact = UINT16_MAX, unknown = UINT16_MAX;
-      if (step->rule.join == SG_EFFECT_JOIN_FILE && !second_node &&
-          graph_file_kind(step->rule.second.kind)) {
+      if (step->rule.join == SG_EFFECT_JOIN_FILE &&
+          ((!second_node && graph_file_kind(step->rule.second.kind)) ||
+           step->rule.second.kind == SG_EFFECT_COMMAND_FILE_OPERAND)) {
         resolve_file_key(graph, a.document, &ka);
         if (ka.length != FILE_KEY_UNKNOWN) {
-          error = effect_file_join_prepare(graph, step->rule.second.kind,
+          error = effect_file_join_prepare(graph, &step->rule.second, &subjects,
                                            document_keys, &file_join, &visits);
           if (error != SG_OK)
             return error;
