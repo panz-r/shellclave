@@ -4653,6 +4653,10 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
          (setup_path_selector_kind(r->first.kind) ||
           r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL))))
     return false;
+  if ((r->pathname_budget_checkpoint_literal_argv & UINT64_C(1)) ||
+      (r->pathname_budget_checkpoint_literal_argv &&
+       !r->pathname_budget_checkpoint))
+    return false;
   if (r->pathname_budget_checkpoint_per_workspace &&
       (!r->pathname_budget_checkpoint || !r->pathname_budget_per_workspace))
     return false;
@@ -27871,6 +27875,7 @@ typedef struct {
 typedef struct {
   const st_policy_t *policy;
   shell_flow_edge_cuts_t cuts;
+  uint64_t literal_argv;
   uint16_t edge;
   uint8_t phases, result_cap, smallest_passing, root_argument;
   bool proof_only, has_cuts, selective, literal_root;
@@ -28366,6 +28371,27 @@ static SHELL_NONNULL(1, 2, 3, 4) uint16_t
   return UINT16_MAX;
 }
 
+/* Visit the declared argument positions in increasing order with one
+ * source cursor. Missing evidence is a possible checkpoint, never a
+ * proved reset. An exactly located nonliteral occurrence is outside
+ * the authored contract even if it supplies the same bytes. */
+static SHELL_NONNULL(1) fact_truth_t
+    checkpoint_literal_words(const shell_dep_node_t *node,
+                             const shell_command_arguments_t *arguments,
+                             uint64_t mask) {
+  shell_command_field_cursor_t cursor = shell_command_field_cursor();
+  fact_truth_t result = FACT_YES;
+  for (; mask; mask &= mask - 1u) {
+    fact_truth_t grade =
+        source_literal_at_cursor(node, arguments, shell_ctz64(mask), &cursor);
+    if (grade == FACT_NO)
+      return FACT_NO;
+    if (grade == FACT_UNKNOWN)
+      result = FACT_UNKNOWN;
+  }
+  return result;
+}
+
 /* A possible checkpoint is omitted from the upper-bound history, since
  * there may be no reset. Include it in a lower-bound history, so an
  * uncertain command can never cause a spurious proved excess. */
@@ -28387,8 +28413,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8, 9, 11) sg_error_t
       step->rule.pathname_budget_checkpoint_workspace_argument;
   bool literal_root =
       step->rule.pathname_budget_checkpoint_workspace_require_source_literal;
-  if (checkpoint->policy != policy || checkpoint->selective != selective ||
-      checkpoint->phases != phases || checkpoint->proof_only != proof_only ||
+  uint64_t literal_argv = step->rule.pathname_budget_checkpoint_literal_argv;
+  if (checkpoint->policy != policy ||
+      checkpoint->literal_argv != literal_argv ||
+      checkpoint->selective != selective || checkpoint->phases != phases ||
+      checkpoint->proof_only != proof_only ||
       checkpoint->root_argument != root_argument ||
       checkpoint->literal_root != literal_root) {
     if (flow->point_count > SG_EFFECT_MAX_VISITS - *visits)
@@ -28396,6 +28425,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8, 9, 11) sg_error_t
     *visits += flow->point_count;
     *checkpoint = (pathname_checkpoint_memo_t){.policy = policy,
                                                .phases = phases,
+                                               .literal_argv = literal_argv,
                                                .proof_only = proof_only,
                                                .selective = selective,
                                                .root_argument = root_argument,
@@ -28414,6 +28444,15 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8, 9, 11) sg_error_t
           memoized_command_test(subjects, node, policy, &error);
       if (error != SG_OK)
         return error;
+      if (subject != FACT_NO && literal_argv) {
+        if (node->cmd.token_count > SG_EFFECT_MAX_VISITS - *visits)
+          return SG_ERR_TRUNC;
+        *visits += node->cmd.token_count;
+        fact_truth_t literal =
+            checkpoint_literal_words(node, subjects->arguments, literal_argv);
+        if (literal < subject)
+          subject = literal;
+      }
       if (subject == FACT_NO || (!proof_only && subject != FACT_YES))
         continue;
       for (unsigned j = 0; j < point->successor_count; ++j) {

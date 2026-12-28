@@ -3870,6 +3870,10 @@ typedef struct {
    * No actual cleanup or state restoration is inferred. */
   const st_policy_t *pathname_budget_checkpoint;
   uint8_t pathname_budget_checkpoint_phases;
+  /* Optional mask of logical argv argument positions 1..63 that must
+   * all be independent source-literal fields on this checkpoint.
+   * Expanded equal bytes do not certify its authored counting boundary. */
+  uint64_t pathname_budget_checkpoint_literal_argv;
   /* A unary total workspace pathname budget with workspace_root_position:
    * check the bound independently for each represented lexical workspace
    * on a route, rather than sharing a global count. Use a cap in the

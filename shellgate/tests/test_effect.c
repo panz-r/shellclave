@@ -26590,6 +26590,9 @@ static void test_single_operand_counts_against_common_path_budget(void) {
   st_policy_free(probe);
 }
 
+static void check_checkpoint_literal_argv(sg_gate_t *gate,
+                                          sg_effect_rule_t rule);
+
 static void test_path_attempts_between_admitted_checkpoints(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -26597,6 +26600,7 @@ static void test_path_attempts_between_admitted_checkpoints(void) {
   st_policy_t *prune = command_policy("prune_fixture *");
   add_command_pattern(prune, "prune_fixture * *");
   st_policy_t *flow = command_policy("checkpoint_fixture *");
+  add_command_pattern(flow, "checkpoint_fixture * *");
   add_command_pattern(flow, "true");
   add_command_pattern(flow, "false");
   st_policy_t *checkpoint = command_policy("checkpoint_fixture named");
@@ -26698,6 +26702,7 @@ static void test_path_attempts_between_admitted_checkpoints(void) {
   check(gate, failure, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, uncertain, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "prune_fixture a; prune_fixture ./a", SG_EFFECT_NO_MATCH, 0, 0);
+  check_checkpoint_literal_argv(gate, rule);
   sg_gate_free(gate);
   st_policy_free(checkpoint);
   st_policy_free(flow);
@@ -30611,6 +30616,46 @@ static void check_source_fields(sg_gate_t *gate, const char *source,
           result.effect.verdict == SG_VERDICT_DENY);
     CHECK(sg_result_deciding_policy(&result).effect_rule_id == id);
   }
+}
+
+static void check_checkpoint_literal_argv(sg_gate_t *gate,
+                                          sg_effect_rule_t rule) {
+  st_policy_t *two_arguments = command_policy("checkpoint_fixture named sync");
+  rule.pathname_budget_checkpoint = two_arguments;
+  rule.pathname_budget_checkpoint_literal_argv =
+      (UINT64_C(1) << 1) | (UINT64_C(1) << 2);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "prune_fixture a; if checkpoint_fixture named sync; then "
+        "prune_fixture b; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  const char expanded_mode[] =
+      "prune_fixture a; if checkpoint_fixture named \"$mode\"; then "
+      "prune_fixture b; fi";
+  glob_fields_fixture_t expand = {
+      .spelling = "\"$mode\"",
+      .fields = "4:sync,",
+      .distinct_word_offset = SIZE_MAX,
+  };
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_fixture_glob, &expand) ==
+        SG_OK);
+  size_t bytes = sg_gate_evaluate_size_hint(sizeof expanded_mode);
+  char *buffer = malloc(bytes);
+  CHECK(buffer);
+  sg_effect_rule_t provenance[] = {rule, rule};
+  provenance[0].pathname_budget_checkpoint_literal_argv = UINT64_C(1) << 1;
+  provenance[1].id++;
+  CHECK(sg_gate_set_effect_rules(gate, provenance, 1) == SG_OK);
+  check_source_fields(gate, expanded_mode, buffer, bytes, SG_EFFECT_NO_MATCH,
+                      0);
+  CHECK(sg_gate_set_effect_rules(gate, provenance, 2) == SG_OK);
+  check_source_fields(gate, expanded_mode, buffer, bytes, SG_EFFECT_UNKNOWN,
+                      provenance[1].id);
+  provenance[1].pathname_budget_checkpoint_literal_argv = UINT64_C(1);
+  CHECK(sg_gate_set_effect_rules(gate, provenance, 2) == SG_ERR_INVALID);
+  free(buffer);
+  CHECK(sg_gate_set_effect_rules(gate, NULL, 0) == SG_OK);
+  st_policy_free(two_arguments);
 }
 
 static void test_direct_traversal_erasure_guard(void) {
