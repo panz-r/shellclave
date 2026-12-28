@@ -5237,6 +5237,40 @@ typedef struct {
   uint16_t owners[SHELL_FLOW_MAX_POINTS], count;
 } flow_family_projection_t;
 
+_Static_assert(4u * SHELL_FLOW_MAX_POINTS < UINT16_MAX,
+               "selective reset incidences fit one-based link indices");
+
+/* At most two keys on each of two outgoing edges. The lists only index
+ * existing reset facts; no per-family point bitmap or topology is stored. */
+typedef struct {
+  uint16_t head[UINT8_MAX + 1u], count;
+  struct {
+    uint16_t edge, next;
+  } entries[4u * SHELL_FLOW_MAX_POINTS];
+} flow_family_reset_index_t;
+
+static inline SHELL_NONNULL(1) void flow_family_reset_add(
+    flow_family_reset_index_t *index, uint8_t key, uint16_t edge) {
+  if (!key || key == SHELL_FLOW_ANY_ATTEMPT_KEY)
+    return;
+  unsigned entry = index->count++;
+  index->entries[entry].edge = edge;
+  index->entries[entry].next = index->head[key];
+  index->head[key] = (uint16_t)(entry + 1u);
+}
+
+static inline SHELL_NONNULL(1, 2) void flow_family_reset_index_edge(
+    const shell_flow_edge_cuts_t *base, flow_family_reset_index_t *index,
+    uint16_t at, unsigned lane, uint16_t keys) {
+  if (!keys || shell_flow_point_contains(&base->edge[lane], at))
+    return;
+  uint8_t first = (uint8_t)keys, second = (uint8_t)(keys >> 8);
+  uint16_t edge = (uint16_t)(2u * at + lane);
+  flow_family_reset_add(index, first, edge);
+  if (second != first)
+    flow_family_reset_add(index, second, edge);
+}
+
 /* Build the induced reached/selected-exit subgraph once per batch.
  * Its outgoing boundary edges cannot lead back to a live point. Cut them
  * explicitly so the ordinary retained scheduler still sees a closure.
@@ -5246,7 +5280,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7) void flow_family_projection_prepare(
     const shell_flow_graph_t *graph, const shell_flow_point_set_t *reached,
     const shell_flow_point_set_t *live, const shell_flow_edge_cuts_t *resets,
     const uint16_t (*reset_keys)[2], const uint16_t *offsets,
-    flow_family_projection_t *out) {
+    flow_family_projection_t *out, flow_family_reset_index_t *index) {
   out->cuts = resets ? *resets : (shell_flow_edge_cuts_t){0};
   out->reached = *reached;
   out->count = 0;
@@ -5269,9 +5303,17 @@ static SHELL_NONNULL(1, 2, 5, 6, 7) void flow_family_projection_prepare(
             !shell_flow_point_contains(&out->reached, point->successor[1]))
           shell_flow_point_insert(&out->cuts.edge[1], at);
       }
+      if (index) {
+        if (point->successor_count)
+          flow_family_reset_index_edge(&out->cuts, index, at, 0,
+                                       reset_keys[at][0]);
+        if (point->successor_count > 1u)
+          flow_family_reset_index_edge(&out->cuts, index, at, 1,
+                                       reset_keys[at][1]);
+      }
       if (offsets[at] != offsets[at + 1u] ||
-          (point->successor_count && reset_keys[at][0]) ||
-          (point->successor_count > 1u && reset_keys[at][1]))
+          (!index && ((point->successor_count && reset_keys[at][0]) ||
+                      (point->successor_count > 1u && reset_keys[at][1]))))
         out->owners[out->count++] = at;
     }
 }
@@ -5284,10 +5326,18 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 10) uint16_t
                                      const uint8_t *keys,
                                      const uint8_t *weights, uint8_t key,
                                      uint8_t limit, bool include_unresolved,
-                                     flow_family_schedules_t *memo) {
+                                     flow_family_schedules_t *memo,
+                                     const flow_family_reset_index_t *index) {
   if (!key || key == SHELL_FLOW_ANY_ATTEMPT_KEY)
     return SHELL_FLOW_NO_POINT;
   shell_flow_edge_cuts_t cut = projection->cuts;
+  if (index)
+    for (uint16_t link = index->head[key]; link;
+         link = index->entries[link - 1u].next) {
+      uint16_t edge = index->entries[link - 1u].edge;
+      ORIGIN_WORK(SHELLSPLIT_TEST_WORK_FLOW_FAMILY_RESET_INCIDENCE);
+      shell_flow_point_insert(&cut.edge[edge % 2u], edge / 2u);
+    }
   uint16_t projected[SHELL_FLOW_MAX_POINTS + 1u];
   uint16_t count = 0, cursor = 0, only = SHELL_FLOW_NO_POINT;
   for (uint16_t i = 0; i < projection->count; ++i) {
@@ -5295,18 +5345,20 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 10) uint16_t
     while (cursor <= at)
       projected[cursor++] = count;
     ORIGIN_WORK(SHELLSPLIT_TEST_WORK_FLOW_FAMILY_PROJECT_OWNER);
-    const shell_flow_point_t *point = &graph->points[at];
-    /* The two cut planes are independent. Never walk past the fixed
-     * successor domain based on the stored successor count. */
-    if (point->successor_count) {
-      uint16_t selective = reset_keys[at][0];
-      if ((uint8_t)selective == key || (selective >> 8) == key)
-        shell_flow_point_insert(&cut.edge[0], at);
-    }
-    if (point->successor_count > 1u) {
-      uint16_t selective = reset_keys[at][1];
-      if ((uint8_t)selective == key || (selective >> 8) == key)
-        shell_flow_point_insert(&cut.edge[1], at);
+    if (!index) {
+      const shell_flow_point_t *point = &graph->points[at];
+      /* The two cut planes are independent. Never walk past the fixed
+       * successor domain based on the stored successor count. */
+      if (point->successor_count) {
+        uint16_t selective = reset_keys[at][0];
+        if ((uint8_t)selective == key || (selective >> 8) == key)
+          shell_flow_point_insert(&cut.edge[0], at);
+      }
+      if (point->successor_count > 1u) {
+        uint16_t selective = reset_keys[at][1];
+        if ((uint8_t)selective == key || (selective >> 8) == key)
+          shell_flow_point_insert(&cut.edge[1], at);
+      }
     }
     unsigned amount = 0u;
     for (uint16_t j = offsets[at]; j < offsets[at + 1u]; ++j)
@@ -5412,10 +5464,10 @@ uint16_t shell_flow_sparse_key_family_interval_limit(
   flow_family_schedules_t memo = {.entries = &entry, .capacity = 1u};
   flow_family_projection_t projection;
   flow_family_projection_prepare(graph, reached, completion_live, resets,
-                                 reset_keys, offsets, &projection);
+                                 reset_keys, offsets, &projection, NULL);
   return sparse_key_family_interval_limit(graph, &projection, reset_keys,
                                           offsets, keys, NULL, key, limit,
-                                          include_unresolved, &memo);
+                                          include_unresolved, &memo, NULL);
 }
 
 uint16_t shell_flow_sparse_weighted_family_interval_limit(
@@ -5430,10 +5482,10 @@ uint16_t shell_flow_sparse_weighted_family_interval_limit(
   flow_family_schedules_t memo = {.entries = &entry, .capacity = 1u};
   flow_family_projection_t projection;
   flow_family_projection_prepare(graph, reached, completion_live, resets,
-                                 reset_keys, offsets, &projection);
+                                 reset_keys, offsets, &projection, NULL);
   return sparse_key_family_interval_limit(graph, &projection, reset_keys,
                                           offsets, keys, weights, key, limit,
-                                          include_unresolved, &memo);
+                                          include_unresolved, &memo, NULL);
 }
 
 uint16_t shell_flow_sparse_family_interval_limit_batch(
@@ -5450,13 +5502,19 @@ uint16_t shell_flow_sparse_family_interval_limit_batch(
   flow_family_schedule_t entries[2];
   flow_family_schedules_t memo = {.entries = entries, .capacity = 2u};
   flow_family_projection_t projection;
+  flow_family_reset_index_t backing;
+  flow_family_reset_index_t *index = family_count > 1u ? &backing : NULL;
+  if (index) {
+    memset(index->head, 0, sizeof index->head);
+    index->count = 0;
+  }
   flow_family_projection_prepare(graph, reached, completion_live, resets,
-                                 reset_keys, offsets, &projection);
+                                 reset_keys, offsets, &projection, index);
   while (*tested < family_count) {
     uint8_t key = families[(*tested)++];
     uint16_t witness = sparse_key_family_interval_limit(
         graph, &projection, reset_keys, offsets, keys, weights, key, limit,
-        include_unresolved, &memo);
+        include_unresolved, &memo, index);
     if (witness != SHELL_FLOW_NO_POINT)
       return witness;
   }

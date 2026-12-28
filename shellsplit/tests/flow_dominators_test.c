@@ -15471,27 +15471,39 @@ static void selective_family_projection_skips_empty_and_dead_owners(void) {
   const uint16_t end = LIVE;
   shell_flow_reverse_build(&graph, &reverse);
   shell_flow_reverse_index(&graph, &reverse, &end, 1, &live);
-  const uint16_t key_cuts[POINTS][2] = {[RESET] = {0x0201u}};
+  uint16_t key_cuts[POINTS][2] = {[RESET] = {0x0201u}};
+  /* Most reset-only owners belong to a different family. Even the
+   * same key encoded in both lanes of one edge is a single incidence. */
+  for (uint16_t at = 1u; at < RESET; ++at)
+    key_cuts[at][0] = 0x0909u;
+  key_cuts[RESET - 1u][0] = 0x0202u;
+  const uint16_t (*resets)[2] = (const uint16_t (*)[2])key_cuts;
   const uint8_t keys[] = {SHELL_FLOW_ANY_ATTEMPT_KEY,
                           SHELL_FLOW_ANY_ATTEMPT_KEY, 1u};
   const uint8_t families[] = {1u, 2u, 3u};
   unsigned tested;
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  size_t incidences = shellsplit_test_metadata_work(
+      SHELLSPLIT_TEST_WORK_FLOW_FAMILY_RESET_INCIDENCE);
   size_t owners = shellsplit_test_metadata_work(
       SHELLSPLIT_TEST_WORK_FLOW_FAMILY_PROJECT_OWNER);
 #endif
   CHECK(shell_flow_sparse_family_interval_limit_batch(
-            &graph, &reached, NULL, key_cuts, offsets, keys, NULL, families, 3,
-            1, true, &live, &tested) == 1u);
+            &graph, &reached, NULL, resets, offsets, keys, NULL, families, 3, 1,
+            true, &live, &tested) == 1u);
   CHECK(tested == 3u);
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   CHECK(shellsplit_test_metadata_work(
             SHELLSPLIT_TEST_WORK_FLOW_FAMILY_PROJECT_OWNER) -
             owners ==
-        9u);
+        6u);
+  CHECK(shellsplit_test_metadata_work(
+            SHELLSPLIT_TEST_WORK_FLOW_FAMILY_RESET_INCIDENCE) -
+            incidences ==
+        3u);
 #endif
   CHECK(shell_flow_sparse_key_family_interval_limit(&graph, &reached, NULL,
-                                                    key_cuts, offsets, keys, 1u,
+                                                    resets, offsets, keys, 1u,
                                                     1u, true, NULL) == 2u);
 }
 
