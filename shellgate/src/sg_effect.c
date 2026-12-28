@@ -26607,6 +26607,22 @@ static SHELL_NONNULL(1, 3, 4) sg_error_t
   return SG_OK;
 }
 
+static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t
+    background_access_screen(background_parent_cache_t *cache,
+                             const shell_flow_owner_set_t *writers,
+                             const shell_flow_owner_set_t *readers,
+                             uint32_t *visits, bool *excluded) {
+  uint32_t available =
+      *visits < SG_EFFECT_MAX_VISITS ? SG_EFFECT_MAX_VISITS - *visits : 0u;
+  uint32_t remaining = available;
+  shell_flow_pair_search_t result = shell_flow_parent_access_screen_metered(
+      &cache->graph, &cache->reached, writers, readers, cache->launch_point,
+      &remaining);
+  *visits += available - remaining;
+  *excluded = result == SHELL_FLOW_PAIR_ABSENT;
+  return result == SHELL_FLOW_PAIR_BUDGET_EXHAUSTED ? SG_ERR_TRUNC : SG_OK;
+}
+
 /* The parent-only graph contains no child status or effects. An exact
  * policy rejection can exclude a launch before evaluating its path roles. */
 static SHELL_NONNULL(1, 2, 4, 5, 6, 9) sg_error_t
@@ -26620,14 +26636,12 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 9) sg_error_t
   /* Join and budget rules share the launch census, but never need this
    * global pair proof. Pay for it once, on a disjoint-access demand. */
   if (!cache->all_checked) {
-    unsigned points = cache->graph.point_count;
-    if (points > SG_EFFECT_MAX_VISITS - *visits)
-      return SG_ERR_TRUNC;
-    *visits += points;
     const shell_flow_owner_set_t no_readers = {0};
-    cache->all_excluded = !shell_flow_parent_may_share_access_route_indexed(
-        &cache->graph, &cache->reached, &cache->reached_launches, &no_readers,
-        cache->launch_point);
+    sg_error_t error =
+        background_access_screen(cache, &cache->reached_launches, &no_readers,
+                                 visits, &cache->all_excluded);
+    if (error != SG_OK)
+      return error;
     cache->all_checked = true;
 #ifdef SHELLGATE_TEST_ALLOCATOR
     ++test_background_parent_pair_probes;
@@ -26639,14 +26653,14 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 9) sg_error_t
   }
   if (!cache->role_checked || cache->writer != writer ||
       cache->reader != reader || cache->role_exits != exits) {
-    if (cache->graph.point_count > SG_EFFECT_MAX_VISITS - *visits)
-      return SG_ERR_TRUNC;
-    *visits += cache->graph.point_count;
     shell_flow_owner_set_t writers = {0}, readers = {0};
     sg_error_t error = SG_OK;
     for (uint8_t owner = shell_flow_owner_next(&cache->reached_launches, 0);
          owner != SHELL_FLOW_NO_OWNER;
          owner = shell_flow_owner_next(&cache->reached_launches, owner + 1u)) {
+      if (*visits >= SG_EFFECT_MAX_VISITS)
+        return SG_ERR_TRUNC;
+      ++*visits;
       if (completion_live && !shell_flow_point_contains(
                                  completion_live, cache->launch_point[owner]))
         continue;
@@ -26659,9 +26673,10 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 9) sg_error_t
       if (error != SG_OK)
         return error;
     }
-    cache->role_excluded = !shell_flow_parent_may_share_access_route_indexed(
-        &cache->graph, &cache->reached, &writers, &readers,
-        cache->launch_point);
+    error = background_access_screen(cache, &writers, &readers, visits,
+                                     &cache->role_excluded);
+    if (error != SG_OK)
+      return error;
     cache->writer = writer;
     cache->reader = reader;
     cache->role_exits = exits;
