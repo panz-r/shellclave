@@ -2342,7 +2342,9 @@ typedef struct {
   /* For positive effective workspace tails and executable requests, require
    * a command-local assignment to supply the winning value. Neither an
    * earlier export nor an ambient value can discharge the requirement.
-   * In a precedence list, a local later name cannot override an earlier one. */
+   * In a precedence list, a local later name cannot override an earlier one.
+   * For unary workspace pathname attempt budgets, a known invocation with
+   * no eligible local winner is outside the counted scope. */
   bool workspace_root_requires_command_assignment;
 
   /* For *_IN_ENV_TREE launch predicates only. A canonical relative root

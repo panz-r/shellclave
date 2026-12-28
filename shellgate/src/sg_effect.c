@@ -4815,9 +4815,12 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
     return false;
   bool workspace_background = whole_background_action(r->action) &&
                               env_workspace_cwd_kind(r->first.kind);
+  bool local_budget = directory_budget && unary_effect_rule(r) &&
+                      workspace_path_set_role(&r->first);
   if ((r->first.workspace_root_requires_command_assignment &&
-       (env_workspace_cwd_kind(r->first.kind) ? !workspace_background
-                                              : !unary_path)) ||
+       (env_workspace_cwd_kind(r->first.kind)
+            ? !workspace_background
+            : !unary_path && !local_budget)) ||
       (r->second.workspace_root_requires_command_assignment &&
        !background_launch_scope_rule(r)) ||
       (r->invalidator &&
@@ -23096,7 +23099,7 @@ typedef struct {
 
 typedef struct {
   uint8_t count;
-  bool opaque, outside;
+  bool opaque, outside, excluded;
   launch_environment_root_list_t roots[2][WORKSPACE_WINNER_CAP];
   fact_truth_t validity[2][WORKSPACE_WINNER_CAP];
 } workspace_owner_roots_t;
@@ -24466,18 +24469,27 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
   uint8_t owner = (uint8_t)(node - graph->nodes);
   sg_error_t error = SG_OK;
   winners->count = 0;
-  bool opaque = false;
+  bool opaque = false, excluded = false;
+  bool local_only = selector->workspace_root_requires_command_assignment;
   if (selector->workspace_root_precedence) {
     collect_workspace_roots_t options = {winners};
-    bool absent = false;
-    fact_truth_t resolved = effective_env_winners_test(
-        ctx, environment, owner, visits, &error, collect_workspace_winner,
-        &options, true, FACT_YES, &absent);
+    bool absent = false, inherited = false;
+    fact_truth_t resolved = reduce_effective_env_winners(
+        ctx, environment, owner, visits, &error,
+        (effective_env_value_reducer_t){.test = collect_workspace_winner,
+                                        .possibly_excluded_inherited =
+                                            local_only ? &inherited : NULL},
+        &options, true, FACT_YES, &absent, false);
     if (error != SG_OK)
       return error;
-    opaque = absent || resolved != FACT_YES;
+    excluded = local_only && !winners->count && resolved == FACT_YES;
+    opaque = !excluded && (absent || inherited || resolved != FACT_YES);
   } else {
     const shell_dep_doc_t *local = environment->latest[0][owner];
+    if (local_only && !local) {
+      *scope = (workspace_owner_roots_t){.excluded = true};
+      return SG_OK;
+    }
     if (!local && ctx->flow) {
       error = prepare_env_row(ctx, environment, 0, visits);
       if (error != SG_OK)
@@ -24496,6 +24508,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
   }
   *scope = (workspace_owner_roots_t){
       .count = winners->count,
+      .excluded = excluded,
       .opaque = opaque,
       .outside =
           selector->kind == SG_EFFECT_COMMAND_FILE_TAIL_OUTSIDE_ENV_PATH_LIST ||
@@ -24545,6 +24558,10 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8, 10, 11) sg_error_t
                                         &winners, &scope, visits);
   if (error != SG_OK)
     return error;
+  if (scope.excluded) {
+    projected->subject = FACT_NO;
+    return SG_OK;
+  }
   return reduce_owner_path_set(graph, node, selector, keys, tail, fields,
                                intern, projected, visits, &scope);
 }
@@ -27903,6 +27920,8 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
               &scope_view, workspace->visits);
           if (error != SG_OK)
             return error;
+          if (scope_view.excluded)
+            continue;
         }
         distinct_lane_tally_t tally;
         pathname_count_cursor_t matches = {
@@ -28468,6 +28487,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 6) sg_error_t
   if (error != SG_OK)
     return error;
   *out = 0u;
+  if (roots.excluded)
+    return SG_OK;
   if (roots.opaque || !roots.count) {
     *out = proof_only ? UINT16_MAX : 0u;
     return SG_OK;

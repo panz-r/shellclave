@@ -33449,6 +33449,28 @@ static void test_total_attempts_in_workspace_alternatives(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate, "COUNT_SCOPE=/project/a count_fixture a/x ./a/x",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.distinct_invocation_paths = false;
+  rule.first.workspace_root_requires_command_assignment = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, two_per_world, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "COUNT_SCOPE=/project/a count_fixture a/x a/y",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.workspace_root_precedence = true;
+  rule.first.environment_name = NULL;
+  rule.first.environment_name_length = 0u;
+  rule.first.environment_precedence = "PRIMARY:COUNT_SCOPE";
+  rule.first.environment_precedence_length = sizeof "PRIMARY:COUNT_SCOPE" - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "export PRIMARY=/project/a || exit 1; "
+                    "COUNT_SCOPE=/project/a count_fixture a/x a/y",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "PRIMARY=/project/a count_fixture a/x a/y", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "unset -v PRIMARY || exit 1; COUNT_SCOPE=/project/a "
+                    "count_fixture a/x a/y",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(owner);
 }
