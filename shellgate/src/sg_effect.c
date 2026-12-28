@@ -18547,11 +18547,16 @@ static SHELL_NONNULL(1, 2, 3, 4) workspace_tail_bindings_t
   for (unsigned slot = 0; clause->path_tail_include_auxiliary_files &&
                           slot < SHELL_DEP_LAUNCH_FD_COUNT;
        ++slot) {
-    uint16_t file = shell_dep_auxiliary_launch_file(cmd, slot);
+    uint16_t cover = shell_dep_auxiliary_launch_cover(cmd, slot);
+    uint16_t file =
+        cover == SHELL_DEP_LAUNCH_FILE_NONE ? cover : (uint8_t)cover;
     fact_truth_t selected = select_auxiliary_file(graph, file, clause, slot);
     add_workspace_live_binding(
         &result, cmd, SHELL_DEP_LAUNCH_FD_FIRST + slot,
-        (workspace_tail_binding_t){launch_binding_documents(file, 0), selected},
+        (workspace_tail_binding_t){
+            launch_binding_documents(shell_dep_auxiliary_launch_file(cmd, slot),
+                                     cover),
+            selected},
         clause->path_tail_workspace_binding_origin);
   }
   return result;

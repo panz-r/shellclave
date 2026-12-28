@@ -53134,8 +53134,7 @@ static void test_one_workspace_for_descriptors_and_declared_paths(void) {
   const char both_inside[] = "if probe; then exec 3<a/left || exit 1; "
                              "else exec 3<a/right || exit 1; fi; "
                              "ROOTS=/project/a clean_paths -- a/out";
-  CHECK(shell_dep_graph_parse(both_inside, sizeof both_inside - 1u, "/project",
-                              &limits, &graph) == SHELL_DEP_OK);
+  check_with_limits(gate, both_inside, &limits, SG_EFFECT_NO_MATCH, 0, 0);
   uint32_t owner_id = UINT32_MAX;
   for (uint32_t i = 0; i < graph.node_count; ++i)
     if (graph.nodes[i].type == SHELL_NODE_CMD &&
@@ -53149,6 +53148,25 @@ static void test_one_workspace_for_descriptors_and_declared_paths(void) {
                               &legacy, &graph) == SHELL_DEP_OK);
   CHECK(graph.nodes[owner_id].cmd.launch_files[0] ==
         SHELL_DEP_LAUNCH_FILE_UNKNOWN);
+  sg_effect_result_t legacy_result;
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &legacy_result) ==
+        SG_OK);
+  CHECK(legacy_result.status == SG_EFFECT_UNKNOWN);
+  check_with_limits(gate,
+                    "if probe; then exec 3<a/left || exit 1; "
+                    "else exec 3<b/right || exit 1; fi; "
+                    "ROOTS=/project/a clean_paths -- a/out",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "if probe; then exec 3<b/left || exit 1; "
+                    "else exec 3<b/right || exit 1; fi; "
+                    "ROOTS=/project/a clean_paths -- a/out",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "if probe; then exec 3<a/left || exit 1; "
+                    "else exec 3<b/right || exit 1; fi; "
+                    "ROOTS=/project/a:/project/b clean_paths -- a/out",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   limits.capture_launch_fd_covers = false;
   rule.first.relative_environment_root = true;
   check_with_limits(

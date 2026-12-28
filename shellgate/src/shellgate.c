@@ -2613,6 +2613,7 @@ static sg_error_t sg_gate_evaluate_body(sg_gate_t *gate, const char *cmd,
   uint8_t launch_captures = sg_effect_launch_captures(gate->effect_plan);
   dep_limits.capture_launch_fds =
       (launch_captures & SG_CAPTURE_LAUNCH_AUX) != 0;
+  dep_limits.capture_launch_fd_covers = dep_limits.capture_launch_fds;
   dep_limits.capture_launch_stdin =
       (launch_captures & SG_CAPTURE_LAUNCH_STDIN) != 0;
   dep_limits.capture_output_opens =
