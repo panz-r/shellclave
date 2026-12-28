@@ -2803,8 +2803,9 @@ typedef struct {
   uint8_t executable_standard_path_request;
   /* On unbound fixed search-directory lists, require a bare executable
    * name, or an explicit absolute or relative request containing a slash.
-   * Classifies the effective argv head after Bash wrapper resolution, not
-   * whether Bash searched PATH or what it actually executed. */
+   * Classifies the effective argv head after Bash wrapper resolution,
+   * including exec setup: an exec -a display name is not that head. This
+   * proves neither that Bash searched PATH nor what it executed. */
   uint8_t path_list_executable_request;
   /* On declared traversal policies only: independently bound the root
    * declaration relative to its containing approved root or workspace.

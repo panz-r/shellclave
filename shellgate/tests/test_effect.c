@@ -53197,6 +53197,9 @@ static void test_exec_setup_path_lists_do_not_borrow_child_environment(void) {
   st_policy_t *owner = command_policy("exec -c worker");
   add_command_pattern(owner, "command -p exec -c worker");
   add_command_pattern(owner, "exec worker");
+  add_command_pattern(owner, "exec -c /project/tools/worker");
+  add_command_pattern(owner, "exec -a * -c *");
+  add_command_pattern(owner, "command -p exec -a * -c *");
   CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
   sg_effect_rule_t rules[] = {
       {.id = 50831,
@@ -53239,6 +53242,26 @@ static void test_exec_setup_path_lists_do_not_borrow_child_environment(void) {
   CHECK(sg_gate_set_effect_rules(gate, rules + 1, 1) == SG_OK);
   check_with_limits(gate, "PATH=/project/tools/bin exec worker", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
+  rules[0].first.path_list_executable_request =
+      SG_EFFECT_PATH_LIST_REQUEST_EXPLICIT;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check_with_limits(gate,
+                    "PATH=/project/tools/bin exec -c /project/tools/worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "PATH=/project/tools/bin exec -a /display -c worker",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[0].id);
+  check_with_limits(
+      gate,
+      "PATH=/project/tools/bin command -p exec -a worker -c ./tools/worker",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rules[0].first.path_list_executable_request =
+      SG_EFFECT_PATH_LIST_REQUEST_BARE;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check_with_limits(gate, "PATH=/project/tools/bin exec -a /display -c worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "PATH=/project/tools/bin exec -a worker -c ./tools/worker",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[0].id);
   sg_gate_free(gate);
   st_policy_free(owner);
 }

@@ -3720,7 +3720,6 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
     return false;
   if (c->path_list_executable_request &&
       (!fixed_env_path_list_kind(c->kind) || c->path_list_binds_executable ||
-       c->path_list_at_exec_setup ||
        c->path_list_executable_request > SG_EFFECT_PATH_LIST_REQUEST_EXPLICIT))
     return false;
   if ((c->path_list_exec_accepts_entry_export ||
@@ -19155,12 +19154,6 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
                                    c->executable_standard_path_request)
                               ? executable_request_mode(&node->cmd, c)
                               : FACT_YES;
-    if (c->path_list_executable_request && lookup != FACT_NO) {
-      fact_truth_t form = path_list_executable_form(
-          &node->cmd, c->path_list_executable_request);
-      if (form < lookup)
-        lookup = form;
-    }
     if (c->path_list_at_exec_setup)
       lookup =
           !node->cmd.effective_command_known ? FACT_UNKNOWN
@@ -19169,6 +19162,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
           : node->cmd.effective_exec_environment == SHELL_DEP_EXEC_ENV_UNPROVED
               ? FACT_UNKNOWN
               : FACT_YES;
+    if (c->path_list_executable_request && lookup != FACT_NO) {
+      fact_truth_t form = path_list_executable_form(
+          &node->cmd, c->path_list_executable_request);
+      if (form < lookup)
+        lookup = form;
+    }
     bool wrong_setup_origin =
         c->path_list_exec_requires_entry_export && index->latest[0][i];
     bool need_row = lookup != FACT_NO &&
