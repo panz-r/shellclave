@@ -27833,14 +27833,13 @@ size_t sg_test_background_key_reset_projections(void) {
  * even when other alternatives do not appear in the launch dictionary.
  * An unbounded projection can only clear every count in the proof bound. */
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
-    prepare_background_key_resets(background_parent_cache_t *parent,
-                                  const shell_dep_graph_t *graph,
-                                  const sg_effect_clause_t *selector,
-                                  route_keys_t *keys,
-                                  command_subject_index_t *subjects,
-                                  env_prefix_index_t *environment,
-                                  uint32_t *visits, uint16_t (*reset_keys)[2],
-                                  background_key_reset_grade_t *grade) {
+    prepare_background_key_resets(
+        background_parent_cache_t *parent, const shell_dep_graph_t *graph,
+        const sg_effect_clause_t *selector, route_keys_t *keys,
+        command_subject_index_t *subjects, env_prefix_index_t *environment,
+        uint32_t *visits, uint16_t (*reset_keys)[2],
+        background_key_reset_grade_t *grade,
+        const shell_flow_point_set_t *completion_live) {
   if (!parent->has_completion_cuts)
     return SG_OK;
   background_workspace_scope_t workspace = {.flow = {.graph = graph},
@@ -27853,7 +27852,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
   for (unsigned byte = 0; byte < bytes; ++byte) {
     unsigned lane0 = parent->completion_cuts.edge[0].bits[byte];
     unsigned lane1 = parent->completion_cuts.edge[1].bits[byte];
-    for (unsigned pending = lane0 | lane1; pending; pending &= pending - 1u) {
+    /* A raw return outside this backward closure cannot contribute a
+     * boundary to a prefix that can still reach a selected exit. */
+    unsigned eligible = lane0 | lane1;
+    if (completion_live)
+      eligible &= completion_live->bits[byte];
+    for (unsigned pending = eligible; pending; pending &= pending - 1u) {
       unsigned bit = shell_ctz32(pending);
       if (*visits >= SG_EFFECT_MAX_VISITS)
         return SG_ERR_TRUNC;
@@ -28187,7 +28191,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
     memset(reset_keys, 0, parent->graph.point_count * sizeof(reset_keys[0]));
     error = prepare_background_key_resets(parent, graph, completion,
                                           &local_keys, subjects, environment,
-                                          visits, reset_keys, &grade);
+                                          visits, reset_keys, &grade, live);
     if (error != SG_OK)
       return error;
     ensure_flow_schedule(&parent->graph, &parent->reached, &parent->schedule);

@@ -37380,6 +37380,26 @@ static void test_pending_background_budget_by_workspace(void) {
    * source and retained graph evaluation. */
   CHECK(sg_test_background_key_reset_projections() - workspace_projections ==
         2u);
+  const char separate_exits[] =
+      "if probe_fixture; then WORK=/project worker_fixture one & "
+      "BARRIER=/project finish_fixture; WORK=/project worker_fixture two & "
+      "true; else WORK=/project worker_fixture one & "
+      "BARRIER=/ finish_fixture; WORK=/project worker_fixture two & exit 1; fi";
+  sg_effect_rule_t scoped = rule;
+  scoped.attempt_exits = SG_EFFECT_CLEANUP_EXIT_SUCCESS;
+  CHECK(sg_gate_set_effect_rules(gate, &scoped, 1) == SG_OK);
+  workspace_projections = sg_test_background_key_reset_projections();
+  check_with_limits(gate, separate_exits, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_test_background_key_reset_projections() - workspace_projections ==
+        2u);
+  scoped.attempt_exits = SG_EFFECT_CLEANUP_EXIT_TERMINATED;
+  CHECK(sg_gate_set_effect_rules(gate, &scoped, 1) == SG_OK);
+  workspace_projections = sg_test_background_key_reset_projections();
+  check_with_limits(gate, separate_exits, &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, scoped.id);
+  CHECK(sg_test_background_key_reset_projections() - workspace_projections ==
+        2u);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate, different_completion, &limits, SG_EFFECT_MATCH,
                     SG_VERDICT_DENY, rule.id);
   check_with_limits(gate, unknown_completion, &limits, SG_EFFECT_UNKNOWN,
