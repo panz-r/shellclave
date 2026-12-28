@@ -54094,6 +54094,20 @@ static void test_exact_glob_fallbacks_with_literal_siblings(void) {
   sg_effect_rule_t retained = rule;
   retained.first.count_only_pathname_fallbacks = true;
   CHECK(sg_gate_set_effect_rules(gate, &retained, 1) == SG_ERR_INVALID);
+  sg_effect_rule_t literals = rule;
+  literals.first.count_only_pathname_matches = false;
+  literals.first.count_only_literal_fields = true;
+  CHECK(sg_gate_set_effect_rules(gate, &literals, 1) == SG_OK);
+  check_source_fields(gate, source, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  sg_effect_rule_t mixed_counts[] = {rule, literals};
+  mixed_counts[1].id++;
+  mixed_counts[1].first.minimum_fields = mixed_counts[1].first.maximum_fields =
+      0u;
+  CHECK(sg_gate_set_effect_rules(gate, mixed_counts, 2) == SG_OK);
+  check_source_fields(gate, source, buffer, bytes, SG_EFFECT_MATCH,
+                      mixed_counts[1].id);
+  literals.first.count_only_pathname_matches = true;
+  CHECK(sg_gate_set_effect_rules(gate, &literals, 1) == SG_ERR_INVALID);
   retained.first.count_only_pathname_matches = false;
   CHECK(sg_gate_set_effect_rules(gate, &retained, 1) == SG_OK);
   check_source_fields(gate, source, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
@@ -54327,6 +54341,23 @@ static void test_pathname_counts_distinguish_static_source_words(void) {
                       bytes, SG_EFFECT_NO_MATCH, 0);
   fields.spelling = "./*.fixture";
   check_source_fields(gate, script, buffer, bytes, SG_EFFECT_UNKNOWN, rule.id);
+  nested.literal_fallback = (sg_effect_operand_bytes_t){0};
+  rule.first =
+      (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND_HELPER_SOURCE_TAIL_FIELDS,
+                           .owner_policy = wrapper,
+                           .peer_policy = direct,
+                           .operand_model = &nested,
+                           .helper_path_argument = 2,
+                           .helper_source_positional_tail = true,
+                           .count_only_literal_fields = true,
+                           .minimum_fields = 1u,
+                           .maximum_fields = 1u};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, helper, buffer, bytes, SG_EFFECT_UNKNOWN, rule.id);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_UNMATCHED;
+  check_source_fields(gate, helper, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+  check_source_fields(gate, helper, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(wrapper);

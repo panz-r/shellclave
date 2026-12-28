@@ -2978,6 +2978,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
           c->helper_glob_source_word < SHELL_DEP_MAX_TOKENS &&
           valid_setting_set(model->source_spelling) &&
           (c->count_only_pathname_matches || c->count_only_pathname_fallbacks ||
+           c->count_only_literal_fields ||
            c->source_require_pathname_evidence ||
            (model->literal_fallback.length &&
             valid_setting_set(model->literal_fallback)));
@@ -3519,6 +3520,13 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
   if (c->source_require_pathname_evidence &&
       ((c->kind != SG_EFFECT_COMMAND_SOURCE_TAIL_NO_GLOB_FALLBACK &&
         c->kind != SG_EFFECT_COMMAND_HELPER_TAIL_NO_GLOB_FALLBACK) ||
+       !c->operand_model || c->operand_model->literal_fallback.length))
+    return false;
+  if (c->count_only_literal_fields &&
+      (!(helper_field_cardinality(c->kind) ||
+         (source_field_bounds(c->kind) &&
+          c->kind != SG_EFFECT_COMMAND_SOURCE_TAIL_NO_GLOB_FALLBACK)) ||
+       c->count_only_pathname_matches || c->count_only_pathname_fallbacks ||
        !c->operand_model || c->operand_model->literal_fallback.length))
     return false;
   if (c->count_pathname_contributing_words &&
@@ -11685,6 +11693,32 @@ source_word_pathname_matches(const shell_dep_word_value_t *value,
   }
 }
 
+/* Literal here means a field outside pathname matching, not
+ * source-literal provenance. The two glob classes and literal fields
+ * are disjoint in the same resolver census. */
+static source_field_count_t
+source_word_literal_fields(const shell_dep_word_value_t *value, size_t count) {
+  if (!count || admitted_source_excludes_pathname(value))
+    return (source_field_count_t){count, count};
+  switch (value->pathname_evidence) {
+  case SHELL_WORD_PATHNAME_LITERAL_FIELDS:
+    return (source_field_count_t){count, count};
+  case SHELL_WORD_PATHNAME_MATCHED:
+  case SHELL_WORD_PATHNAME_UNMATCHED:
+  case SHELL_WORD_PATHNAME_MIXED:
+    return (source_field_count_t){0u, 0u};
+  case SHELL_WORD_PATHNAME_MATCHES_WITH_LITERALS:
+  case SHELL_WORD_PATHNAME_CLASSIFIED_FALLBACKS: {
+    source_field_count_t matches = source_word_pathname_matches(value, count);
+    source_field_count_t misses = source_word_pathname_fallbacks(value, count);
+    return (source_field_count_t){count - matches.upper - misses.upper,
+                                  count - matches.lower - misses.lower};
+  }
+  default:
+    return (source_field_count_t){0u, count};
+  }
+}
+
 /* Intersect the certified whole-word census with a contiguous window.
  * Without positions, at most the omitted fields can hold the matches
  * outside that window. Both bounds concern the same projected argv. */
@@ -11720,6 +11754,8 @@ static SHELL_NONNULL(1, 4, 6) source_field_count_t
                             const shell_dep_word_value_t *value,
                             const sg_effect_clause_t *clause) {
   size_t count = shell_command_certified_field_count(value);
+  if (clause->count_only_literal_fields)
+    return source_word_literal_fields(value, count);
   if (clause->count_only_pathname_fallbacks)
     return source_word_pathname_fallbacks(value, count);
   if (clause->count_only_pathname_matches)
@@ -15360,6 +15396,7 @@ static SHELL_NONNULL(1,
            (!helper_field_cardinality(a->kind) ||
             (a->minimum_fields == b->minimum_fields &&
              a->maximum_fields == b->maximum_fields &&
+             a->count_only_literal_fields == b->count_only_literal_fields &&
              a->count_only_pathname_matches == b->count_only_pathname_matches &&
              a->count_only_pathname_fallbacks ==
                  b->count_only_pathname_fallbacks));
@@ -15416,6 +15453,7 @@ static SHELL_NONNULL(1,
   if (source_field_bounds(a->kind))
     return a->minimum_fields == b->minimum_fields &&
            a->maximum_fields == b->maximum_fields &&
+           a->count_only_literal_fields == b->count_only_literal_fields &&
            a->count_only_pathname_matches == b->count_only_pathname_matches &&
            a->count_only_pathname_fallbacks ==
                b->count_only_pathname_fallbacks &&
