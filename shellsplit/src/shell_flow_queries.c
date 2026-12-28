@@ -1513,12 +1513,10 @@ bool shell_flow_parent_may_share_access_route(
  * An omitted third source cannot change whether a distinct witness exists,
  * and successors receive both retained sources. No reachability matrix. */
 typedef struct {
-  uint16_t pending[2u * SHELL_FLOW_MAX_POINTS], count;
+  uint16_t pending[SHELL_FLOW_MAX_POINTS], count;
   uint8_t origins[SHELL_FLOW_MAX_POINTS][2];
+  shell_flow_point_set_t first_sent;
 } parent_distinct_walk_t;
-
-_Static_assert(2u * SHELL_FLOW_MAX_POINTS < UINT16_MAX,
-               "two route origins per point fit the walk IDs");
 
 static SHELL_NONNULL(1) void parent_enqueue_origin(parent_distinct_walk_t *walk,
                                                    uint16_t at,
@@ -1528,7 +1526,11 @@ static SHELL_NONNULL(1) void parent_enqueue_origin(parent_distinct_walk_t *walk,
     return;
   unsigned slot = pair[0] != SHELL_FLOW_NO_OWNER;
   pair[slot] = origin;
-  walk->pending[walk->count++] = (uint16_t)(2u * at + slot);
+  /* The first arrival enqueues the point. A second arrival joins its
+   * pending work unless the first was already sent. No third arrival
+   * can enqueue this point. */
+  if (!slot || shell_flow_point_contains(&walk->first_sent, at))
+    walk->pending[walk->count++] = at;
 }
 
 static SHELL_NONNULL(1, 2, 3, 4, 7) bool parent_distinct_in_order(
@@ -1538,6 +1540,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 7) bool parent_distinct_in_order(
     uint8_t witness[2]) {
   parent_distinct_walk_t walk;
   walk.count = 0;
+  memset(walk.first_sent.bits, 0, (graph->point_count + 7u) / 8u);
   memset(walk.origins, SHELL_FLOW_NO_OWNER,
          graph->point_count * sizeof walk.origins[0]);
   if (launch_points) {
@@ -1558,19 +1561,31 @@ static SHELL_NONNULL(1, 2, 3, 4, 7) bool parent_distinct_in_order(
     }
   }
   while (walk.count) {
-    uint16_t slot = walk.pending[--walk.count];
-    uint16_t at = slot / 2u;
-    uint8_t origin = walk.origins[at][slot % 2u];
+    uint16_t at = walk.pending[--walk.count];
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    shellsplit_test_metadata_charge(SHELLSPLIT_TEST_WORK_PARENT_ORIGIN_STEP);
+#endif
+    unsigned first = shell_flow_point_contains(&walk.first_sent, at);
+    shell_flow_point_insert(&walk.first_sent, at);
+    const uint8_t *origins = walk.origins[at];
+    unsigned end = 1u + (origins[1] != SHELL_FLOW_NO_OWNER);
     const shell_flow_point_t *point = &graph->points[at];
-    if (point->kind == SHELL_FLOW_ASYNC_LAUNCH && origin != point->owner &&
+    if (point->kind == SHELL_FLOW_ASYNC_LAUNCH &&
         shell_flow_owner_contains(targets, point->owner)) {
-      witness[0] = origin;
-      witness[1] = point->owner;
-      return true;
+      for (unsigned j = first; j < end; ++j) {
+        if (origins[j] == point->owner)
+          continue;
+        witness[0] = origins[j];
+        witness[1] = point->owner;
+        return true;
+      }
     }
-    for (unsigned j = 0; j < point->successor_count; ++j)
-      if (!cuts || !shell_flow_point_contains(&cuts->edge[j], at))
-        parent_enqueue_origin(&walk, point->successor[j], origin);
+    for (unsigned edge = 0; edge < point->successor_count; ++edge) {
+      if (cuts && shell_flow_point_contains(&cuts->edge[edge], at))
+        continue;
+      for (unsigned j = first; j < end; ++j)
+        parent_enqueue_origin(&walk, point->successor[edge], origins[j]);
+    }
   }
   return false;
 }

@@ -7902,6 +7902,43 @@ static void parent_distinct_owner_routes(void) {
   }
 }
 
+static void parent_queued_origins_share_successor_scan(void) {
+  const shell_flow_graph_t graph = {
+      .point_count = 4,
+      .points = {
+          {.kind = SHELL_FLOW_ENTRY, .successor_count = 2, .successor = {1, 2}},
+          {.kind = SHELL_FLOW_ASYNC_LAUNCH,
+           .owner = 4,
+           .successor_count = 1,
+           .successor = {3}},
+          {.kind = SHELL_FLOW_ASYNC_LAUNCH,
+           .owner = 5,
+           .successor_count = 1,
+           .successor = {1}},
+          {.kind = SHELL_FLOW_ASYNC_LAUNCH, .owner = 6}}};
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(&graph, 0, &reached);
+  shell_flow_owner_set_t starts = {0}, targets = {0};
+  shell_flow_owner_insert(&starts, 4);
+  shell_flow_owner_insert(&starts, 5);
+  shell_flow_owner_insert(&targets, 7); /* no such launch */
+  uint8_t witness[2] = {135, 136};
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  CHECK(!shell_flow_parent_distinct_route_witness(&graph, &reached, &starts,
+                                                  &targets, witness));
+  CHECK(witness[0] == 135 && witness[1] == 136);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  CHECK(shellsplit_test_metadata_work(
+            SHELLSPLIT_TEST_WORK_PARENT_ORIGIN_STEP) == 3);
+#endif
+  shell_flow_owner_insert(&targets, 6);
+  CHECK(shell_flow_parent_distinct_route_witness(&graph, &reached, &starts,
+                                                 &targets, witness));
+  CHECK((witness[0] == 4 || witness[0] == 5) && witness[1] == 6);
+}
+
 static void parent_overlap_stops_before_unrelated_tail(void) {
   shell_flow_graph_t graph = {
       .point_count = 132,
@@ -15836,6 +15873,7 @@ int main(void) {
   umask_certificate_boundary();
   fixed_builtin_skips();
   fixed_return_omissions();
+  parent_queued_origins_share_successor_scan();
   parent_overlap_stops_before_unrelated_tail();
   parent_async_launch_inherits_export_snapshot();
   parent_async_launch_continuation();
