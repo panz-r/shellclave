@@ -44,7 +44,7 @@ static SHELL_NONNULL(1) bool control_async_atom(const shell_dep_node_t *node) {
   /* Lookup, negation and replacement describe the isolated child.
    * Neither the child's exec failure nor its successful replacement
    * changes the parent's launch result. Only the certified async atom
-   * qualifies; an unresolved invocation still cannot create a point. */
+   * qualifies; child argv is not part of the parent continuation. */
   return cmd->status_async_atom && cmd->token_count &&
          cmd->pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
          (!cmd->has_redirections || cmd->status_background_path_reads ||

@@ -1063,7 +1063,8 @@ typedef struct {
   uint8_t group_kinds;   /* shell_group_kind_t bitset of enclosing groups */
   bool backgrounded : 1; /* Stage of an async list or its compound body. */
   /* Starts and ends its own simple asynchronous unit in the parent
-   * continuation. An inherited background member never gets this bit. */
+   * continuation, independently of whether child argv is known. An
+   * inherited background member never gets this bit. */
   bool status_async_atom : 1;
   /* Every leading `!` belongs to this pipeline. The boolean is the effective
    * odd-count status inversion after all members have run. */

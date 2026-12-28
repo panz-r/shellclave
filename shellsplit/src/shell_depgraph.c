@@ -38938,8 +38938,9 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           &streams->has_bash_candidate);
     }
 
-    node->cmd.status_async_atom =
-        own_async_atom && node->cmd.effective_command_known;
+    /* The async launcher is known from the original unit shape even
+     * when expansion leaves its child's executable undecidable. */
+    node->cmd.status_async_atom = own_async_atom && node->cmd.token_count;
 
     /* Status proof is construction metadata, not a reason to rescan graph
      * edges later. Keep ordinary return outcomes distinct from expansion,
@@ -55599,7 +55600,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
                              i);
       if (n->cmd.status_async_atom &&
           (!n->cmd.backgrounded || n->cmd.kind != SHELL_COMMAND_SIMPLE ||
-           !n->cmd.effective_command_known || n->execution_ordinal))
+           !n->cmd.token_count || n->execution_ordinal))
         dep_validation_error(&r, "CMD node %u: inconsistent async atom", i);
       if ((n->cmd.status_background_path_opens && !g->output_opens_captured) ||
           (n->cmd.status_background_path_reads && !g->input_opens_captured) ||

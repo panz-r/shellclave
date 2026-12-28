@@ -8209,6 +8209,27 @@ static void parent_async_launch_continuation(void) {
     }
     CHECK(active == 1u);
   }
+  const char *opaque_heads[] = {"\"$runner\" & proceed",
+                                "exec \"$runner\" & proceed"};
+  for (size_t j = 0; j < sizeof opaque_heads / sizeof *opaque_heads; ++j) {
+    const char *text = opaque_heads[j];
+    CHECK(shellsplit_test_dep_graph_parse(text, strlen(text), "/project", NULL,
+                                          &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    CHECK(shell_flow_parent_graph_build(&dep, &graph));
+    shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+    unsigned active = 0;
+    for (uint16_t at = 0; at < graph.point_count; ++at) {
+      const shell_flow_point_t *point = &graph.points[at];
+      if (point->kind != SHELL_FLOW_ASYNC_LAUNCH)
+        continue;
+      CHECK(shell_flow_point_contains(&reached, at));
+      CHECK(!dep.nodes[point->owner].cmd.effective_command_known);
+      CHECK(graph.points[point->successor[0]].kind == SHELL_FLOW_INVOKE);
+      ++active;
+    }
+    CHECK(active == 1u);
+  }
   /* A nested expansion can suspend the construction before the command
    * role is finalized. Its parent async unit is still the original one. */
   static const struct {
