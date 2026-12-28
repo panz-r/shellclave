@@ -18027,29 +18027,63 @@ static SHELL_NONNULL(3) fact_truth_t
              : FACT_NO;
 }
 
+/* A parent-free relative executable and a relative environment root
+ * share a symbolic launch anchor. Absolute environment roots keep their
+ * actual spelling: a symbolic request can exclude them, never prove them. */
+static SHELL_NONNULL(3) fact_truth_t
+    executable_environment_entry(document_key_view_t request,
+                                 launch_environment_root_t root,
+                                 const sg_effect_clause_t *clause,
+                                 bool symbolic_absolute_root) {
+  bool exact = clause->kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IS_ENV_PATH;
+  if (root.valid == FACT_NO)
+    return FACT_NO;
+  if (symbolic_absolute_root) {
+    sg_effect_operand_bytes_t tail = {request.path + 1u, request.length - 1u};
+    if (exact)
+      return canonical_component_suffix(root.base, tail) ? FACT_UNKNOWN
+                                                         : FACT_NO;
+    sg_effect_operand_bytes_t role = clause->executable_root_suffix;
+    unsigned depth = clause->maximum_path_tail_depth;
+    if (role.length && ((depth && bounded_suffix_depth(role.data, role.length,
+                                                       depth) > depth) ||
+                        !executable_join_tail_possible(root.base, role, tail)))
+      return FACT_NO;
+    return FACT_UNKNOWN;
+  }
+  return exact ? launch_path_in_environment_scope(request, root,
+                                                  LAUNCH_PATH_EXACT, 0)
+               : executable_environment_root_member(request, root, clause);
+}
+
 /* A value is an authored list of roots, not PATH lookup. The entire
  * declaration must be valid; a matching early entry cannot mask malformed
- * later entries. A relative entry borrows only the known launch CWD. */
+ * later entries. Relative entries share the real or symbolic launch
+ * anchor; absolute entries never borrow the symbolic one. */
 static SHELL_NONNULL(4) fact_truth_t
     executable_in_environment_roots(document_key_view_t request,
                                     sg_effect_operand_bytes_t roots,
                                     sg_effect_operand_bytes_t cwd,
-                                    const sg_effect_clause_t *clause) {
+                                    const sg_effect_clause_t *clause,
+                                    bool symbolic) {
   bool matched = false, opaque = false;
   unsigned wanted = clause->executable_environment_root_position;
   size_t position = 0;
   for (size_t next = 0; next <= roots.length;) {
-    launch_environment_root_t root = next_environment_root(
-        roots, cwd, &next, clause->relative_environment_root,
-        clause->path_list_empty_component_is_cwd);
+    sg_effect_operand_bytes_t entry = next_colon_component(
+        roots, &next, clause->path_list_empty_component_is_cwd);
+    launch_environment_root_t root = project_environment_root(
+        entry, symbolic ? (sg_effect_operand_bytes_t){"/", 1u} : cwd,
+        clause->relative_environment_root);
     if (root.valid == FACT_NO)
       return FACT_NO;
     /* Grammar is global, but an unselected relative root needs no
      * anchor for a positional proof about a different root. */
     ++position;
     if (!wanted || position == wanted) {
-      fact_truth_t member =
-          executable_environment_root_member(request, root, clause);
+      fact_truth_t member = executable_environment_entry(
+          request, root, clause,
+          symbolic && entry.length && entry.data[0] == '/');
       opaque |= member == FACT_UNKNOWN;
       matched |= member == FACT_YES;
     }
@@ -18429,7 +18463,7 @@ static SHELL_NONNULL(1) fact_truth_t
   sg_effect_kind_t kind = clause->kind;
   sg_effect_operand_bytes_t cwd = {wanted, wanted_length};
   if (kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_PATH_LIST)
-    return executable_in_environment_roots(path, bytes, cwd, clause);
+    return executable_in_environment_roots(path, bytes, cwd, clause, false);
   if (kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_TREE)
     return executable_environment_root_member(
         path,
@@ -18713,16 +18747,30 @@ static SHELL_NONNULL(1, 2) sg_effect_operand_bytes_t
              : (sg_effect_operand_bytes_t){0};
 }
 
+static SHELL_NONNULL(2) fact_truth_t
+    test_symbolic_executable_workspace(sg_effect_operand_bytes_t bytes,
+                                       const void *context) {
+  const workspace_winner_t *test = context;
+  const sg_effect_clause_t *clause = test->clause;
+  if (clause->kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_PATH_LIST)
+    return executable_in_environment_roots(test->path, bytes, test->cwd, clause,
+                                           true);
+  return executable_environment_entry(
+      test->path,
+      project_environment_root(bytes, (sg_effect_operand_bytes_t){"/", 1u},
+                               true),
+      clause, bytes.length && bytes.data[0] == '/');
+}
+
 /* Two lexical CWDs require two request projections only when selected by
  * this policy. For each effective environment value, test the request and
  * its relative root under the same directory; do not align environment
  * rows with path lanes. */
 static SHELL_NONNULL(1, 2, 3, 5, 6) fact_truth_t
-    executable_workspace_alternatives(const env_flow_context_t *ctx,
-                                      env_prefix_index_t *index,
-                                      const sg_effect_clause_t *clause,
-                                      uint8_t owner, uint32_t *visits,
-                                      sg_error_t *error) {
+    executable_workspace_routes(const env_flow_context_t *ctx,
+                                env_prefix_index_t *index,
+                                const sg_effect_clause_t *clause, uint8_t owner,
+                                uint32_t *visits, sg_error_t *error) {
   const shell_dep_graph_t *graph = ctx->graph;
   const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
   char word[SG_EFFECT_MAX_PATH + 1u];
@@ -18731,6 +18779,33 @@ static SHELL_NONNULL(1, 2, 3, 5, 6) fact_truth_t
       executable_request_word(cmd, false, clause, word, &word_length);
   if (request == FACT_NO)
     return FACT_NO;
+  if (!cmd->cwd_alternate) {
+    char normalized[SG_EFFECT_MAX_PATH + 1u];
+    workspace_winner_t test = {.clause = clause,
+                               .path = {.length = FILE_KEY_UNKNOWN}};
+    effective_env_value_test_t evaluate = test_workspace_winner;
+    if (request == FACT_YES) {
+      size_t length;
+      if (word[0] == '/') {
+        request = canonical_file_request(graph, word, word_length, 0u, false,
+                                         normalized, &length);
+      } else {
+        sg_effect_operand_bytes_t tail;
+        request =
+            relative_file_tail(graph, word, word_length, normalized, &tail);
+        if (request == FACT_YES) {
+          length = tail.length + 1u;
+          evaluate = test_symbolic_executable_workspace;
+        }
+      }
+      if (request == FACT_NO)
+        return FACT_NO;
+      if (request == FACT_YES)
+        test.path = (document_key_view_t){normalized, length, false};
+    }
+    return workspace_values_test(ctx, index, clause, owner, visits, error,
+                                 evaluate, &test);
+  }
   char normalized[2][SG_EFFECT_MAX_PATH + 1u];
   workspace_lanes_t paths;
   bool rejected[2];
@@ -19927,7 +20002,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
         continue;
     }
     bool executable_choices =
-        !missing_launch_value && node->cmd.cwd_alternate && executable_roots;
+        !missing_launch_value && executable_roots &&
+        (node->cmd.cwd_alternate ||
+         (c->relative_environment_root &&
+          (!node->cmd.cwd_known || !node->cmd.cwd_absolute)));
     if (executable_choices || env_workspace_tail_kind(c->kind)) {
       fact_truth_t violation;
       if (executable_choices) {
@@ -19938,8 +20016,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
         if (subject == FACT_NO)
           continue;
         violation = requirement_violation(
-            subject, executable_workspace_alternatives(
-                         ctx, index, c, (uint8_t)i, visits, &error));
+            subject, executable_workspace_routes(ctx, index, c, (uint8_t)i,
+                                                 visits, &error));
       } else {
         violation = requirement_violation(
             FACT_YES, workspace_tail_grade(ctx, index, c, subjects, (uint8_t)i,

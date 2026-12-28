@@ -2379,8 +2379,10 @@ typedef struct {
 
   /* For *_IN_ENV_TREE launch predicates only. A canonical relative root
    * (or .) in the named effective value can be anchored at the invocation's
-   * proved CWD. A missing CWD leaves that comparison unknown; unresolved
-   * parent components are not accepted as a directory declaration. */
+   * proved CWD. Without a known CWD, a direct executable request can still
+   * compare a parent-free relative path to an effective root at the same
+   * launch anchor. An absolute spelling is not inferred. Unresolved parent
+   * components are not accepted as a directory declaration. */
   union {
     bool relative_environment_root;
     /* On supported standard-descriptor file-in-tree clauses (including
