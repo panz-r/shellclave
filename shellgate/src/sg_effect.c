@@ -893,6 +893,10 @@ static SHELL_NONNULL(1) uint8_t
 
 static SHELL_NONNULL(1) uint8_t
     rule_launch_scope_open_captures(const sg_effect_rule_t *rule) {
+  if (rule->first.kind == SG_EFFECT_OUTPUT_OPEN_TRUNCATE &&
+      (launch_input_binding_kind(rule->second.kind) ||
+       auxiliary_route_binding_kind(rule->second.kind)))
+    return SG_CAPTURE_INPUT_OPENS | SG_CAPTURE_OUTPUT_OPENS;
   if (rule->action == SG_EFFECT_REQUIRE_MATCHING_RELATIVE_FILE_OPERANDS) {
     if (launch_input_binding_kind(rule->second.kind))
       return SG_CAPTURE_INPUT_OPENS;
@@ -9129,6 +9133,11 @@ static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
                                const sg_effect_clause_t *selector,
                                uint32_t document, document_key_context_t *keys);
 
+static SHELL_NONNULL(1, 2, 3, 5, 6) bool launch_relative_scope_lane(
+    const shell_dep_graph_t *graph, const shell_dep_cmd_t *cmd,
+    const sg_effect_clause_t *selector, unsigned lane,
+    sg_effect_clause_t *lexical, char root[SG_EFFECT_MAX_PATH + 1u]);
+
 static SHELL_NONNULL(1, 4) fact_truth_t
     lexical_launch_pair_distinct(const shell_dep_graph_t *graph, uint8_t input,
                                  uint8_t output, document_key_context_t *keys,
@@ -9148,12 +9157,13 @@ static SHELL_NONNULL(1, 4) fact_truth_t
       original_file_cover(graph, input - 1u, keys, a_keys);
   original_file_cover_t b =
       original_file_cover(graph, output - 1u, keys, b_keys);
-  bool same_phase =
+  bool input_phase =
       scope && keys->setup_owners &&
       original_cover_matches_launch(&a, scope->command, keys->setup_owners,
-                                    input - 1u, scope->owner) &&
-      original_cover_matches_launch(&b, scope->command, keys->setup_owners,
-                                    output - 1u, scope->owner);
+                                    input - 1u, scope->owner);
+  bool same_phase = input_phase && original_cover_matches_launch(
+                                       &b, scope->command, keys->setup_owners,
+                                       output - 1u, scope->owner);
   unsigned grades = 0;
   for (unsigned i = 0; i < a.count; i++) {
     document_key_view_t left = a.file[i];
@@ -9170,8 +9180,21 @@ static SHELL_NONNULL(1, 4) fact_truth_t
         if (!scope || !scope->selector)
           grade = FACT_NO;
         else {
-          fact_truth_t match = launch_path_selector_test(graph, scope->command,
-                                                         scope->selector, left);
+          fact_truth_t match;
+          if (input_phase && scope->selector->scope_path_at_command_cwd) {
+            sg_effect_clause_t lexical;
+            char root[SG_EFFECT_MAX_PATH + 1u];
+            unsigned lane = a.cwd[i] != scope->command->cwd_offset;
+            match = launch_relative_scope_lane(graph, scope->command,
+                                               scope->selector, lane, &lexical,
+                                               root)
+                        ? test_file_identity(left.path, left.length,
+                                             left.parent, &lexical)
+                        : FACT_UNKNOWN;
+          } else {
+            match = launch_path_selector_test(graph, scope->command,
+                                              scope->selector, left);
+          }
           grade = match == FACT_YES  ? FACT_NO
                   : match == FACT_NO ? FACT_YES
                                      : FACT_UNKNOWN;
@@ -22361,46 +22384,18 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
       files = launch_binding_documents(common_launch_input_document(&node->cmd),
                                        whole_launch_stdin_pair(&node->cmd));
     }
-    if (!files)
-      return FACT_NO;
-    if (files == UINT16_MAX)
-      return FACT_UNKNOWN;
-    sg_effect_clause_t lexical;
-    if (input->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_CWD_TREE) {
-      if (!launch_cwd_tree(graph, &node->cmd, &lexical))
-        return FACT_UNKNOWN;
-      input = &lexical;
-    }
-
-    /* Only a path admitted by the input selector can be clobbered under
-     * this rule. Test scope and identity for the same candidate, without
-     * reading a retained setup document twice or assuming which fd wins. */
-    unsigned grades = 0;
-    do {
-      effect_file_key_t scratch;
-      document_key_view_t file = retained_document_key(
-          graph, (uint8_t)files - 1u, subjects->document_keys, &scratch);
-      fact_truth_t match =
-          auxiliary
-              ? launch_path_selector_test(graph, &node->cmd, input, file)
-              : test_file_identity(file.path, file.length, file.parent, input);
-      if (match != FACT_NO) {
-        resolve_file_key(graph, &graph->nodes[edge->to].doc, open_key);
-        if (open_key->length == FILE_KEY_UNKNOWN ||
-            file.length == FILE_KEY_UNKNOWN)
-          match = FACT_UNKNOWN;
-        else if (!equal_operand_bytes(
-                     (sg_effect_operand_bytes_t){file.path, file.length},
-                     (sg_effect_operand_bytes_t){open_key->bytes,
-                                                 open_key->length}))
-          match = FACT_NO;
-      }
-      grades |= 1u << match;
-      files >>= 8;
-    } while (files);
-    if (grades == (1u << FACT_NO))
-      return FACT_NO;
-    return grades == (1u << FACT_YES) ? selected : FACT_UNKNOWN;
+    if (input->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_CWD_TREE)
+      input = &launch_relative_cwd_tree;
+    launch_pair_scope_t scope = {&node->cmd, input->path ? input : NULL,
+                                 edge->from};
+    /* The census can prove that both original opens share this invocation's
+     * directory lane. Unrelated inherited files still use the full cover. */
+    fact_truth_t distinct = lexical_binding_sets_distinct_scoped(
+        graph, files, (uint16_t)(edge->to + 1u), subjects->document_keys,
+        &scope);
+    return distinct == FACT_YES  ? FACT_NO
+           : distinct == FACT_NO ? selected
+                                 : FACT_UNKNOWN;
   }
   selected = selected_file_operand(graph, (uint8_t)edge->from, input, &storage,
                                    &operand, error, subjects);

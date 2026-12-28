@@ -21693,6 +21693,30 @@ static void test_truncation_of_effective_stdin(void) {
       &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "cd ./job && transform_fixture <in >/project/in",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  limits.capture_input_opens = true;
+  const char same_workspace_file[] =
+      "if probe; then cd ./a || exit 1; else cd ./b || exit 1; fi; "
+      "transform_fixture <in >in";
+  check_with_limits(gate, same_workspace_file, &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, rule.id);
+  const char different_workspace_files[] =
+      "if probe; then cd ./a || exit 1; else cd ./b || exit 1; fi; "
+      "transform_fixture <in >out";
+  check_with_limits(gate, different_workspace_files, &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_RESTRICT_ON_MATCH;
+  rule.second.kind = SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE;
+  rule.second.path = "/project/a";
+  rule.second.path_length = sizeof("/project/a") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, same_workspace_file, &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_REVIEW, rule.id);
+  const char independent_open[] =
+      "exec <a/in || exit 1; "
+      "if probe; then cd ./a || exit 1; else cd ./b || exit 1; fi; "
+      "transform_fixture >in";
+  check_with_limits(gate, independent_open, &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_REVIEW, rule.id);
   sg_gate_free(gate);
   st_policy_free(owner);
   st_policy_free(commands);
