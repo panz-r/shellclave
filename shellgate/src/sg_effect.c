@@ -20118,6 +20118,30 @@ static SHELL_NONNULL(1, 2, 3, 5) bool symbolic_workspace_tail_key(
   return true;
 }
 
+/* The declared root and every selected target use one admitted request
+ * basis. A helper can explicitly switch that basis to its own directory,
+ * but neither a fixed absolute helper nor an unqualified helper joins
+ * a wrapper-relative symbolic declaration. */
+static SHELL_NONNULL(1, 2, 3, 4, 5) bool symbolic_traversal_root_key(
+    const shell_dep_graph_t *graph, const shell_dep_cmd_t *cmd,
+    const sg_effect_clause_t *clause, const path_tail_t *tail,
+    effect_file_key_t *key) {
+  if (tail->absolute_only ||
+      (tail->directory.data && tail->directory.data[0] == '/'))
+    return false;
+  sg_effect_operand_bytes_t prefix =
+      helper_workspace_traversal_kind(clause->kind)
+          ? clause->operand_model->helper_path_prefix
+          : clause->operand_model->traversal_root_prefix;
+  sg_effect_operand_bytes_t request =
+      helper_path_operand(tail->declared_root, prefix);
+  if (!request.data || request.data[0] == '/')
+    return false;
+  shell_dep_doc_t doc =
+      operand_file_document(cmd, request.data, (uint32_t)request.length);
+  return symbolic_workspace_tail_key(graph, &doc, clause, tail->directory, key);
+}
+
 /* Accumulate the common component prefix of canonical absolute argv.
  * One scratch pathname suffices across all workspace alternatives. Other
  * independently anchored capabilities retain their separate cover. */
@@ -20796,19 +20820,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 8, 9) fact_truth_t workspace_tail_values(
           &traversal_root, tail->directory);
       if (declared_root == FACT_UNKNOWN && !cwd.data && !cmd->cwd_alternate &&
           clause->relative_environment_root && !aux &&
-          !clause->path_tail_workspace_directories &&
-          clause->kind == SG_EFFECT_COMMAND_TARGET_TAIL_BELOW_WORKSPACE) {
-        sg_effect_operand_bytes_t spelling = helper_path_operand(
-            tail->declared_root, clause->operand_model->traversal_root_prefix);
-        sg_effect_operand_bytes_t relative;
-        if (spelling.data && spelling.data[0] != '/' &&
-            relative_file_tail(graph, spelling.data, spelling.length,
-                               root_scratch.bytes, &relative) == FACT_YES) {
-          traversal_root = (sg_effect_operand_bytes_t){root_scratch.bytes,
-                                                       relative.length + 1u};
-          declared_root = FACT_YES;
-          traversal_symbolic = symbolic_basis = true;
-        }
+          symbolic_traversal_root_key(graph, cmd, clause, tail,
+                                      &root_scratch)) {
+        traversal_root = (sg_effect_operand_bytes_t){root_scratch.bytes,
+                                                     root_scratch.length};
+        declared_root = FACT_YES;
+        traversal_symbolic = symbolic_basis = true;
       }
       document_key_view_t selected_root = {
           traversal_root.data,

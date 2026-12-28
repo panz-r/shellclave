@@ -35171,6 +35171,39 @@ static void test_helper_traversal_root_in_workspace(void) {
                 .maximum_path_tail_depth = 1u}};
   shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
   limits.capture_launch_env = true;
+  sg_effect_rule_t symbolic = rule;
+  symbolic.id += 101u;
+  symbolic.first.path_tail_common_root = true;
+  symbolic.first.path_tail_workspace_directories =
+      SG_EFFECT_WORKSPACE_DIRECTORY_HELPER;
+  CHECK(sg_gate_set_effect_rules(gate, &symbolic, 1) == SG_OK);
+  check_with_limits(gate,
+                    "cd \"$unknown\" || exit 1; WORK_ROOTS=jobs "
+                    "relay_fixture --directory jobs -- "
+                    "prune_fixture --root=stage --target=stage/item",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd \"$unknown\" || exit 1; WORK_ROOTS=stage "
+                    "relay_fixture --directory jobs -- "
+                    "prune_fixture --root=stage --target=stage/item",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, symbolic.id);
+  check_with_limits(gate,
+                    "cd \"$unknown\" || exit 1; WORK_ROOTS=jobs "
+                    "relay_fixture --directory jobs -- "
+                    "prune_fixture --root=stage --target=/jobs/stage/item",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, symbolic.id);
+  symbolic.first.helper_environment_root_at_declared_directory = true;
+  CHECK(sg_gate_set_effect_rules(gate, &symbolic, 1) == SG_OK);
+  const char relative_helper[] =
+      "cd \"$unknown\" || exit 1; WORK_ROOTS=. "
+      "relay_fixture --directory jobs -- prune_fixture --root=stage "
+      "--target=stage/item";
+  check_with_limits(gate, relative_helper, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  symbolic.first.path_tail_workspace_directories |=
+      SG_EFFECT_WORKSPACE_DIRECTORY_LAUNCH;
+  CHECK(sg_gate_set_effect_rules(gate, &symbolic, 1) == SG_OK);
+  check_with_limits(gate, relative_helper, &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, symbolic.id);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_effect_rule_t anchored = rule;
   anchored.id += 1000u;
