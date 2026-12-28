@@ -13402,6 +13402,36 @@ static void find_target_at_root(void) {
   CHECK(!shell_flow_reaches_after_edge(&graph, 0, 0));
 }
 
+static void positive_length_reachability_respects_edge_lanes(void) {
+  uint32_t random = 0x4127e1au;
+  for (unsigned trial = 0; trial < 64; ++trial) {
+    shell_flow_graph_t graph = {.point_count = 11};
+    shell_flow_edge_cuts_t cuts = {0};
+    bool path[11][11] = {{0}};
+    for (uint16_t at = 0; at < graph.point_count; ++at) {
+      shell_flow_point_t *point = &graph.points[at];
+      point->successor_count = (uint8_t)(next_random(&random) % 3u);
+      for (uint8_t e = 0; e < point->successor_count; ++e) {
+        uint16_t to = (uint16_t)(next_random(&random) % graph.point_count);
+        point->successor[e] = to;
+        if (next_random(&random) & 1u)
+          shell_flow_point_insert(&cuts.edge[e], at);
+        else
+          path[at][to] = true;
+      }
+    }
+    for (unsigned k = 0; k < graph.point_count; ++k)
+      for (unsigned i = 0; i < graph.point_count; ++i)
+        if (path[i][k])
+          for (unsigned j = 0; j < graph.point_count; ++j)
+            path[i][j] |= path[k][j];
+    for (uint16_t i = 0; i < graph.point_count; ++i)
+      for (uint16_t j = 0; j < graph.point_count; ++j)
+        CHECK(shell_flow_reaches_after_edge_cut(&graph, i, j, &cuts) ==
+              path[i][j]);
+  }
+}
+
 static void find_disconnected_target(void) {
   shell_flow_graph_t graph = {
       .point_count = 4,
@@ -16187,6 +16217,7 @@ int main(void) {
   find_target_across_diamond();
   find_disconnected_target();
   find_target_at_root();
+  positive_length_reachability_respects_edge_lanes();
   sparse_cut_roots_span_complete_words();
   cut_matches_one_key_planes();
   edge_cut_planes_match_individual_byte_bitmap_walks();

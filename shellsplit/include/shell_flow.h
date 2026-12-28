@@ -1542,6 +1542,15 @@ void shell_flow_forward_edge_cut_index(const shell_flow_graph_t *graph,
                                        shell_flow_point_set_t *out)
     SHELL_NONNULL(1, 2, 3, 4);
 
+/* Positive-length reachability on the original successor lanes with a
+ * supplied edge cut. A cut at start also filters the seed edges; in
+ * particular start == target requires a surviving cycle. The initialized
+ * cuts and both point IDs belong to the unchanged graph. No heap storage. */
+bool shell_flow_reaches_after_edge_cut(const shell_flow_graph_t *graph,
+                                       uint16_t start, uint16_t target,
+                                       const shell_flow_edge_cuts_t *cuts)
+    SHELL_NONNULL(1, 4);
+
 /* Reverse reachability with the existing incoming adjacency and cuts
  * over the original successor lanes. Graph, original reverse index,
  * roots and disjoint output follow shell_flow_reverse_index. Every

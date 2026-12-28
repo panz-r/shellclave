@@ -116,22 +116,6 @@ bool shell_flow_walk(const shell_flow_graph_t *graph, uint16_t start,
   return walk_cursor(&cursor, visit, context);
 }
 
-bool shell_flow_reaches_after_edge(const shell_flow_graph_t *graph,
-                                   uint16_t start, uint16_t target) {
-  shell_flow_adjacency_t next = shell_flow_outgoing(graph, start);
-  if (!next.count)
-    return false;
-  shell_flow_cursor_t cursor;
-  shell_flow_cursor_init_roots(&cursor, graph, next.points, next.count);
-  for (;;) {
-    uint16_t point = shell_flow_cursor_next(&cursor, true);
-    if (point == target)
-      return true;
-    if (point == SHELL_FLOW_NO_POINT)
-      return false;
-  }
-}
-
 _Static_assert(2u * SHELL_FLOW_MAX_POINTS <= UINT16_MAX,
                "reverse edge offsets must fit uint16_t");
 
@@ -182,6 +166,41 @@ static inline SHELL_NONNULL(1, 3, 4) uint16_t
     }
   }
   return SHELL_FLOW_NO_POINT;
+}
+
+static inline SHELL_NONNULL(1) bool flow_reaches_after_edge(
+    const shell_flow_graph_t *graph, uint16_t start, uint16_t target,
+    const shell_flow_edge_cuts_t *cuts) {
+  shell_flow_adjacency_t next = shell_flow_outgoing(graph, start);
+  if (!next.count)
+    return false;
+  uint16_t pending[SHELL_FLOW_MAX_POINTS], count = 0;
+  shell_flow_point_set_t seen;
+  memset(seen.bits, 0, (graph->point_count + 7u) / 8u);
+  for (uint8_t e = 0; e < next.count; ++e)
+    if (!cuts || !shell_flow_point_contains(&cuts->edge[e], start)) {
+      if (next.points[e] == target)
+        return true;
+      flow_push_unseen(seen.bits, pending, &count, next.points[e]);
+    }
+  if (!count)
+    return false;
+  shell_flow_point_set_t targets;
+  memset(targets.bits, 0, (graph->point_count + 7u) / 8u);
+  shell_flow_point_insert(&targets, target);
+  return flow_forward_search(graph, NULL, seen.bits, pending, count, &targets,
+                             cuts) != SHELL_FLOW_NO_POINT;
+}
+
+bool shell_flow_reaches_after_edge(const shell_flow_graph_t *graph,
+                                   uint16_t start, uint16_t target) {
+  return flow_reaches_after_edge(graph, start, target, NULL);
+}
+
+bool shell_flow_reaches_after_edge_cut(const shell_flow_graph_t *graph,
+                                       uint16_t start, uint16_t target,
+                                       const shell_flow_edge_cuts_t *cuts) {
+  return flow_reaches_after_edge(graph, start, target, cuts);
 }
 
 void shell_flow_forward_index(const shell_flow_graph_t *graph, uint16_t start,
