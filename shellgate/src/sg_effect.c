@@ -18126,12 +18126,10 @@ static SHELL_NONNULL(3) fact_truth_t
  * declaration must be valid; a matching early entry cannot mask malformed
  * later entries. Relative entries share the real or symbolic launch
  * anchor; absolute entries never borrow the symbolic one. */
-static SHELL_NONNULL(4) fact_truth_t
-    executable_in_environment_roots(document_key_view_t request,
-                                    sg_effect_operand_bytes_t roots,
-                                    sg_effect_operand_bytes_t cwd,
-                                    const sg_effect_clause_t *clause,
-                                    bool symbolic) {
+static SHELL_NONNULL(4) fact_truth_t executable_in_environment_roots(
+    document_key_view_t request, sg_effect_operand_bytes_t roots,
+    sg_effect_operand_bytes_t cwd, const sg_effect_clause_t *clause,
+    const document_key_view_t *absolute_root_tail) {
   bool matched = false, opaque = false;
   unsigned wanted = clause->executable_environment_root_position;
   size_t position = 0;
@@ -18139,7 +18137,7 @@ static SHELL_NONNULL(4) fact_truth_t
     sg_effect_operand_bytes_t entry = next_colon_component(
         roots, &next, clause->path_list_empty_component_is_cwd);
     launch_environment_root_t root = project_environment_root(
-        entry, symbolic ? (sg_effect_operand_bytes_t){"/", 1u} : cwd,
+        entry, absolute_root_tail ? (sg_effect_operand_bytes_t){"/", 1u} : cwd,
         clause->relative_environment_root);
     if (root.valid == FACT_NO)
       return FACT_NO;
@@ -18147,9 +18145,11 @@ static SHELL_NONNULL(4) fact_truth_t
      * anchor for a positional proof about a different root. */
     ++position;
     if (!wanted || position == wanted) {
+      bool absolute_entry =
+          absolute_root_tail && entry.length && entry.data[0] == '/';
       fact_truth_t member = executable_environment_entry(
-          request, root, clause,
-          symbolic && entry.length && entry.data[0] == '/');
+          absolute_entry ? *absolute_root_tail : request, root, clause,
+          absolute_entry);
       opaque |= member == FACT_UNKNOWN;
       matched |= member == FACT_YES;
     }
@@ -18595,7 +18595,7 @@ static SHELL_NONNULL(1) fact_truth_t
   sg_effect_kind_t kind = clause->kind;
   sg_effect_operand_bytes_t cwd = {wanted, wanted_length};
   if (kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_PATH_LIST)
-    return executable_in_environment_roots(path, bytes, cwd, clause, false);
+    return executable_in_environment_roots(path, bytes, cwd, clause, NULL);
   if (kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_TREE)
     return executable_environment_root_member(
         path,
@@ -18879,20 +18879,43 @@ static SHELL_NONNULL(1, 2) sg_effect_operand_bytes_t
              : (sg_effect_operand_bytes_t){0};
 }
 
+typedef struct {
+  workspace_winner_t shared;
+  document_key_view_t absolute_root_tail;
+} symbolic_executable_workspace_t;
+
 static SHELL_NONNULL(2) fact_truth_t
     test_symbolic_executable_workspace(sg_effect_operand_bytes_t bytes,
                                        const void *context) {
-  const workspace_winner_t *test = context;
-  const sg_effect_clause_t *clause = test->clause;
+  const symbolic_executable_workspace_t *test = context;
+  const sg_effect_clause_t *clause = test->shared.clause;
   if (clause->kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_PATH_LIST ||
       clause->kind == SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_ENV_PATH_LIST)
-    return executable_in_environment_roots(test->path, bytes, test->cwd, clause,
-                                           true);
+    return executable_in_environment_roots(test->shared.path, bytes,
+                                           test->shared.cwd, clause,
+                                           &test->absolute_root_tail);
+  bool absolute = bytes.length && bytes.data[0] == '/';
   return executable_environment_entry(
-      test->path,
+      absolute ? test->absolute_root_tail : test->shared.path,
       project_environment_root(bytes, (sg_effect_operand_bytes_t){"/", 1u},
                                true),
-      clause, bytes.length && bytes.data[0] == '/');
+      clause, absolute);
+}
+
+/* Roots relative to the request's basis use the original synthetic
+ * spelling. A fixed absolute environment root may also see the longer,
+ * independently known lexical tail, but still cannot identify its prefix. */
+static SHELL_NONNULL(1, 2, 3, 5) document_key_view_t
+    symbolic_absolute_root_tail(const shell_dep_graph_t *graph,
+                                const shell_dep_cmd_t *cmd, const char *word,
+                                size_t length,
+                                char path[SG_EFFECT_MAX_PATH + 1u],
+                                document_key_view_t fallback) {
+  sg_effect_operand_bytes_t tail;
+  return relative_launch_file_tail(graph, cmd, word, length, path, &tail) ==
+                 FACT_YES
+             ? (document_key_view_t){path, tail.length + 1u, false}
+             : fallback;
 }
 
 /* Two lexical CWDs require two request projections only when selected by
@@ -18914,8 +18937,10 @@ static SHELL_NONNULL(1, 2, 3, 5, 6) fact_truth_t
     return FACT_NO;
   if (!cmd->cwd_alternate) {
     char normalized[SG_EFFECT_MAX_PATH + 1u];
-    workspace_winner_t test = {.clause = clause,
-                               .path = {.length = FILE_KEY_UNKNOWN}};
+    char longer[SG_EFFECT_MAX_PATH + 1u];
+    symbolic_executable_workspace_t test = {
+        .shared = {.clause = clause, .path = {.length = FILE_KEY_UNKNOWN}}};
+    const void *context = &test.shared;
     effective_env_value_test_t evaluate = test_workspace_winner;
     if (request == FACT_YES) {
       size_t length;
@@ -18929,15 +18954,21 @@ static SHELL_NONNULL(1, 2, 3, 5, 6) fact_truth_t
         if (request == FACT_YES) {
           length = tail.length + 1u;
           evaluate = test_symbolic_executable_workspace;
+          context = &test;
+          test.absolute_root_tail =
+              (document_key_view_t){normalized, length, false};
+          if (cmd->cwd_known)
+            test.absolute_root_tail = symbolic_absolute_root_tail(
+                graph, cmd, word, word_length, longer, test.absolute_root_tail);
         }
       }
       if (request == FACT_NO)
         return FACT_NO;
       if (request == FACT_YES)
-        test.path = (document_key_view_t){normalized, length, false};
+        test.shared.path = (document_key_view_t){normalized, length, false};
     }
     return workspace_values_test(ctx, index, clause, owner, visits, error,
-                                 evaluate, &test);
+                                 evaluate, context);
   }
   char normalized[2][SG_EFFECT_MAX_PATH + 1u];
   workspace_lanes_t paths;
@@ -20078,8 +20109,22 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8, 9) bool try_symbolic_helper_workspace(
     *result = FACT_UNKNOWN;
     return true;
   }
-  workspace_winner_t test = {.clause = clause,
-                             .path = {normalized, relative.length + 1u, false}};
+  symbolic_executable_workspace_t test = {
+      .shared = {.clause = clause,
+                 .path = {normalized, relative.length + 1u, false}}};
+  test.absolute_root_tail = test.shared.path;
+  bool needs_helper_prefix =
+      tail->directory.data &&
+      clause->helper_environment_root_at_declared_directory;
+  if (needs_helper_prefix) {
+    width = helper_directory_request(path, width, tail->directory, combined);
+    if (width)
+      path = combined;
+  }
+  char longer[SG_EFFECT_MAX_PATH + 1u];
+  if (width && (cmd->cwd_known || needs_helper_prefix))
+    test.absolute_root_tail = symbolic_absolute_root_tail(
+        ctx->graph, cmd, path, width, longer, test.absolute_root_tail);
   *result = workspace_values_test(ctx, index, clause, owner, visits, error,
                                   test_symbolic_executable_workspace, &test);
   return true;

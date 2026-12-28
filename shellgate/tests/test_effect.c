@@ -53593,6 +53593,23 @@ static void test_executable_environment_roots_share_an_unknown_anchor(void) {
   check_with_limits(gate,
                     "cd work && TOOLS=release/bin/missing ./release/bin/tool",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.kind = SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_PATH_LIST;
+  rule.first.executable_root_suffix =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("bin/tool");
+  rule.first.executable_environment_root_position = 2u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  size_t bytes = sg_gate_evaluate_size_hint(128u);
+  char *buffer = malloc(bytes);
+  CHECK(buffer);
+  CHECK(sg_gate_set_cwd(gate, "workspace") == SG_OK);
+  check_source_fields(gate, "TOOLS=release:/x/release ./release/bin/tool",
+                      buffer, bytes, SG_EFFECT_MATCH, rule.id);
+  check_source_fields(gate,
+                      "TOOLS=release:/x/workspace/release ./release/bin/tool",
+                      buffer, bytes, SG_EFFECT_UNKNOWN, rule.id);
+  check_source_fields(gate, "TOOLS=/tools:release ./release/bin/tool", buffer,
+                      bytes, SG_EFFECT_NO_MATCH, 0);
+  free(buffer);
   sg_gate_free(gate);
   st_policy_free(shell);
   st_policy_free(owner);
