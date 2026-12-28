@@ -23448,7 +23448,8 @@ typedef struct {
   bool completion_requires_wait_all;
   uint64_t completion_literal_argv;
   uint8_t completion_phases;
-  bool checked, available, all_excluded, role_checked, role_excluded;
+  bool checked, available, all_checked, all_excluded, role_checked;
+  bool role_excluded;
   uint8_t candidates; /* Count capped at two; UINT8_MAX until examined. */
   uint8_t join_exits, pending_exits, role_exits;
   bool join_ready;
@@ -23465,6 +23466,7 @@ static _Thread_local uint32_t test_background_parent_pair_budget;
 static _Thread_local unsigned test_background_parent_order_builds;
 static _Thread_local unsigned test_background_parent_hot_keys;
 static _Thread_local unsigned test_background_parent_censuses;
+static _Thread_local size_t test_background_parent_pair_probes;
 static _Thread_local unsigned test_background_completion_root_probes;
 static _Thread_local unsigned test_background_completion_owners;
 
@@ -23478,6 +23480,10 @@ void sg_test_set_background_parent_pair_budget(unsigned budget) {
 
 unsigned sg_test_background_parent_order_builds(void) {
   return test_background_parent_order_builds;
+}
+
+size_t sg_test_background_parent_pair_probes(void) {
+  return test_background_parent_pair_probes;
 }
 
 unsigned sg_test_background_parent_censuses(void) {
@@ -25474,8 +25480,7 @@ static SHELL_NONNULL(1, 3, 4) sg_error_t
   cache->commands_ready = false;
   cache->ordered = cache->reverse_indexed = false;
   cache->pair.forward_ready = cache->pair.reverse_ready = false;
-  cache->all_excluded =
-      !shell_flow_parent_may_launch_pair(&cache->graph, &cache->reached);
+  cache->all_checked = false;
   cache->join_ready = false;
   cache->pending_exits = 0;
   return SG_OK;
@@ -25491,6 +25496,22 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 9) sg_error_t
         const shell_flow_point_set_t *completion_live, uint8_t exits,
         bool *excluded) {
   *excluded = false;
+  /* Join and budget rules share the launch census, but never need this
+   * global pair proof. Pay for it once, on a disjoint-access demand. */
+  if (!cache->all_checked) {
+    unsigned points = cache->graph.point_count;
+    if (points > SG_EFFECT_MAX_VISITS - *visits)
+      return SG_ERR_TRUNC;
+    *visits += points;
+    const shell_flow_owner_set_t no_readers = {0};
+    cache->all_excluded = !shell_flow_parent_may_share_access_route_indexed(
+        &cache->graph, &cache->reached, &cache->reached_launches, &no_readers,
+        cache->launch_point);
+    cache->all_checked = true;
+#ifdef SHELLGATE_TEST_ALLOCATOR
+    ++test_background_parent_pair_probes;
+#endif
+  }
   if (cache->all_excluded) {
     *excluded = true;
     return SG_OK;
@@ -25502,18 +25523,18 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 9) sg_error_t
     *visits += cache->graph.point_count;
     shell_flow_owner_set_t writers = {0}, readers = {0};
     sg_error_t error = SG_OK;
-    for (uint16_t i = 0; i < cache->graph.point_count; ++i) {
-      const shell_flow_point_t *point = &cache->graph.points[i];
-      if (point->kind != SHELL_FLOW_ASYNC_LAUNCH ||
-          !shell_flow_point_contains(&cache->reached, i) ||
-          (completion_live && !shell_flow_point_contains(completion_live, i)))
+    for (uint8_t owner = shell_flow_owner_next(&cache->reached_launches, 0);
+         owner != SHELL_FLOW_NO_OWNER;
+         owner = shell_flow_owner_next(&cache->reached_launches, owner + 1u)) {
+      if (completion_live && !shell_flow_point_contains(
+                                 completion_live, cache->launch_point[owner]))
         continue;
-      const shell_dep_node_t *node = &graph->nodes[point->owner];
+      const shell_dep_node_t *node = &graph->nodes[owner];
       if (memoized_command_test(subjects, node, writer, &error) != FACT_NO)
-        shell_flow_owner_insert(&writers, point->owner);
+        shell_flow_owner_insert(&writers, owner);
       if (error == SG_OK && reader && reader != writer &&
           memoized_command_test(subjects, node, reader, &error) != FACT_NO)
-        shell_flow_owner_insert(&readers, point->owner);
+        shell_flow_owner_insert(&readers, owner);
       if (error != SG_OK)
         return error;
     }

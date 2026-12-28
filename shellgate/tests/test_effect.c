@@ -36224,6 +36224,14 @@ static void test_background_parent_writer_reader_roles(void) {
         "if probe; then emit_fixture a & else read_fixture a & fi; "
         "other_fixture &",
         SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t repeated_roles[] = {rule, rule};
+  repeated_roles[1].id++;
+  CHECK(sg_gate_set_effect_rules(gate, repeated_roles, 2) == SG_OK);
+  size_t probes = sg_test_background_parent_pair_probes();
+  check(gate, "emit_fixture a & true; read_fixture b &", SG_EFFECT_NO_MATCH, 0,
+        0);
+  CHECK(sg_test_background_parent_pair_probes() - probes == 2u);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "read_fixture a & emit_fixture a &", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, rule.id);
   check(gate, "emit_fixture a & read_fixture a &", SG_EFFECT_MATCH,
@@ -37569,6 +37577,7 @@ static void test_pending_background_budget_between_join_barriers(void) {
     limits[j].max_attempts += j & 1u;
   }
   CHECK(sg_gate_set_effect_rules(gate, limits, REPEATED_LIMITS) == SG_OK);
+  size_t probes = sg_test_background_parent_pair_probes();
   size_t builds = sg_test_background_reset_schedule_builds();
   size_t sweeps = sg_test_background_pending_sweeps();
   size_t censuses = sg_test_background_pending_censuses();
@@ -37578,6 +37587,7 @@ static void test_pending_background_budget_between_join_barriers(void) {
   CHECK(sg_test_background_reset_schedule_builds() - builds == 2u);
   CHECK(sg_test_background_pending_sweeps() - sweeps == 4u);
   CHECK(sg_test_background_pending_censuses() - censuses == 2u);
+  CHECK(sg_test_background_parent_pair_probes() == probes);
   /* A single reached launch cannot cross a positive cap without a
    * nonempty revisit, even with many caps and a represented join cut. */
   builds = sg_test_background_reset_schedule_builds();
