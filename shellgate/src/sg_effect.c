@@ -5505,9 +5505,13 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
     return false;
   sg_effect_operand_bytes_t completion_workspace =
       r->background_completion_workspace_name;
+  if (r->background_completion_workspace_requires_local &&
+      r->background_completion_workspace_requires_inherited)
+    return false;
   if ((completion_workspace.data || completion_workspace.length ||
        r->background_completion_workspace_precedence ||
-       r->background_completion_workspace_requires_local) &&
+       r->background_completion_workspace_requires_local ||
+       r->background_completion_workspace_requires_inherited) &&
       (!completion ||
        !(r->background_completion_workspace_precedence
              ? valid_env_profile(completion_workspace.data,
@@ -7143,7 +7147,9 @@ static SHELL_NONNULL(1, 2) bool same_selective_pending_projection(
          a->background_completion_workspace_precedence ==
              b->background_completion_workspace_precedence &&
          a->background_completion_workspace_requires_local ==
-             b->background_completion_workspace_requires_local;
+             b->background_completion_workspace_requires_local &&
+         a->background_completion_workspace_requires_inherited ==
+             b->background_completion_workspace_requires_inherited;
 }
 
 /* Only repeated consecutive projections merit one live memo. Preserve
@@ -24845,7 +24851,8 @@ typedef struct {
   bool has_completion_cuts, has_possible_completion;
   bool completion_bound_file, completion_file_tree;
   uint8_t completion_tree_scope;
-  bool completion_workspace_precedence, completion_workspace_local;
+  bool completion_workspace_precedence;
+  uint8_t completion_workspace_origin; /* enum env_binding_origin */
   bool completion_requires_wait_all;
   uint64_t completion_literal_argv;
   uint8_t completion_phases;
@@ -25054,7 +25061,8 @@ typedef struct {
   uint8_t captures, completion_phases;
   bool uses_parent, completion_bound_file, completion_file_tree;
   uint8_t completion_tree_scope;
-  bool completion_workspace_precedence, completion_workspace_local;
+  bool completion_workspace_precedence;
+  uint8_t completion_workspace_origin; /* enum env_binding_origin */
   bool completion_requires_wait_all;
   uint8_t conflict_exits;
 } background_output_memo_t;
@@ -26921,7 +26929,7 @@ static SHELL_NONNULL(1, 3, 4) sg_error_t
       cache->completion_file_tree = false;
   cache->completion_tree_scope = BACKGROUND_TREE_NONE;
   cache->completion_workspace_precedence = false;
-  cache->completion_workspace_local = false;
+  cache->completion_workspace_origin = ENV_BINDING_ANY;
   cache->completion_requires_wait_all = false;
   cache->cold_walks = 0;
   cache->schedule.ready = false;
@@ -27080,13 +27088,15 @@ static SHELL_NONNULL(1, 2, 3, 4) sg_error_t
 
 static sg_effect_clause_t
 background_workspace_clause(sg_effect_operand_bytes_t name, bool precedence,
-                            bool local) {
+                            enum env_binding_origin origin) {
   return (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND_CWD_IN_ENV_TREE,
                               .environment_name = name.data,
                               .environment_name_length = name.length,
                               .workspace_root_precedence = precedence,
                               .workspace_root_requires_command_assignment =
-                                  local};
+                                  origin == ENV_BINDING_LOCAL,
+                              .workspace_root_requires_inherited_export =
+                                  origin == ENV_BINDING_INHERITED};
 }
 
 typedef struct {
@@ -27170,7 +27180,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
     sg_effect_operand_bytes_t workspace_name,
     sg_effect_operand_bytes_t completion_file, bool completion_bound_file,
     bool completion_file_tree, uint8_t completion_tree_scope,
-    bool workspace_precedence, bool workspace_local, bool wait_all) {
+    bool workspace_precedence, enum env_binding_origin workspace_origin,
+    bool wait_all) {
   if ((policy || helper) && !phases)
     phases = SG_EFFECT_BACKGROUND_COMPLETION_RAW_SUCCESS;
   if (parent->completion_policy == policy &&
@@ -27185,7 +27196,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
       parent->completion_file_tree == completion_file_tree &&
       parent->completion_tree_scope == completion_tree_scope &&
       parent->completion_workspace_precedence == workspace_precedence &&
-      parent->completion_workspace_local == workspace_local &&
+      parent->completion_workspace_origin == workspace_origin &&
       parent->completion_requires_wait_all == wait_all)
     return SG_OK;
   parent->completion_policy = policy;
@@ -27199,7 +27210,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
   parent->completion_file_tree = completion_file_tree;
   parent->completion_tree_scope = completion_tree_scope;
   parent->completion_workspace_precedence = workspace_precedence;
-  parent->completion_workspace_local = workspace_local;
+  parent->completion_workspace_origin = workspace_origin;
   parent->completion_requires_wait_all = wait_all;
   shell_flow_edge_cuts_t prior_cuts = parent->has_completion_cuts
                                           ? parent->completion_cuts
@@ -27221,7 +27232,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
                                         .path = cwd_trees.data,
                                         .path_length = cwd_trees.length};
   const sg_effect_clause_t workspace_scope = background_workspace_clause(
-      workspace_name, workspace_precedence, workspace_local);
+      workspace_name, workspace_precedence, workspace_origin);
   background_workspace_scope_t workspace = {.flow = {.graph = graph},
                                             .environment = environment};
   sg_error_t error = SG_OK;
@@ -27373,7 +27384,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
       : rule->background_completion_bound_subtree   ? BACKGROUND_TREE_BOUND
                                                     : BACKGROUND_TREE_NONE,
       rule->background_completion_workspace_precedence,
-      rule->background_completion_workspace_requires_local,
+      rule->background_completion_workspace_requires_local ? ENV_BINDING_LOCAL
+      : rule->background_completion_workspace_requires_inherited
+          ? ENV_BINDING_INHERITED
+          : ENV_BINDING_ANY,
       rule->background_completion_requires_wait_all);
 }
 
@@ -29084,7 +29098,7 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
   const sg_effect_clause_t workspace_scope =
       background_workspace_clause(parent->completion_workspace_name,
                                   parent->completion_workspace_precedence,
-                                  parent->completion_workspace_local);
+                                  parent->completion_workspace_origin);
   if (parent->completion_tree_scope == BACKGROUND_TREE_WORKSPACE) {
     sg_error_t error = prepare_workspace_path_names(
         subjects->graph, &workspace_scope, paths->environment, paths->visits);
@@ -29229,7 +29243,8 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
   bool file_tree = has_cut && parent->completion_file_tree;
   bool workspace_precedence =
       has_cut && parent->completion_workspace_precedence;
-  bool workspace_local = has_cut && parent->completion_workspace_local;
+  uint8_t workspace_origin =
+      has_cut ? parent->completion_workspace_origin : ENV_BINDING_ANY;
   bool wait_all = has_cut && parent->completion_requires_wait_all;
   uint8_t tree_scope =
       has_cut ? parent->completion_tree_scope : BACKGROUND_TREE_NONE;
@@ -29247,7 +29262,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
       memo->completion_file_tree == file_tree &&
       memo->completion_tree_scope == tree_scope &&
       memo->completion_workspace_precedence == workspace_precedence &&
-      memo->completion_workspace_local == workspace_local &&
+      memo->completion_workspace_origin == workspace_origin &&
       memo->completion_requires_wait_all == wait_all &&
       memo->uses_parent == (parent != NULL) &&
       equal_route_selector(memo->selector, selector) &&
@@ -29329,7 +29344,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
       .completion_file_tree = file_tree,
       .completion_tree_scope = tree_scope,
       .completion_workspace_precedence = workspace_precedence,
-      .completion_workspace_local = workspace_local,
+      .completion_workspace_origin = workspace_origin,
       .completion_requires_wait_all = wait_all,
       .completion_phases = phases,
       .completion_literal_argv = literal_argv,

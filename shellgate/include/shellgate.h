@@ -4210,6 +4210,11 @@ typedef struct {
    * on that invocation. A prior export or a shadowed local assignment
    * does not authorize a completion cut. Requires a workspace name. */
   bool background_completion_workspace_requires_local;
+  /* Alternatively require the winning workspace to arrive through inherited
+   * export state. A command-local assignment with identical bytes cannot
+   * supply this cut. Requires a workspace name; mutually exclusive with
+   * background_completion_workspace_requires_local. */
+  bool background_completion_workspace_requires_inherited;
 
   /* Optional canonical absolute lexical key limiting what the authored
    * completion contract joins. Only a conflict for this exact key can

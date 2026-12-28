@@ -39362,6 +39362,34 @@ static void test_declared_background_completion_boundary(void) {
       (sg_effect_operand_bytes_t)OPERAND_TEXT("OVERRIDE:OVERRIDE");
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
 
+  sg_effect_rule_t inherited = workspace_cut;
+  inherited.background_completion_workspace_requires_inherited = true;
+  CHECK(sg_gate_set_effect_rules(gate, &inherited, 1) == SG_OK);
+  check_with_limits(gate, inherited_completion, &limits, SG_EFFECT_NO_MATCH, 0,
+                    0);
+  check(gate, across_siblings, SG_EFFECT_MATCH, SG_VERDICT_DENY, inherited.id);
+  both[0] = workspace_cut;
+  both[0].outcome = SG_VERDICT_DENY_ESCALATE;
+  both[1] = inherited;
+  both[1].id++;
+  CHECK(sg_gate_set_effect_rules(gate, both, 2) == SG_OK);
+  check(gate, across_siblings, SG_EFFECT_MATCH, SG_VERDICT_DENY, both[1].id);
+  inherited = precedence;
+  inherited.background_completion_workspace_requires_inherited = true;
+  CHECK(sg_gate_set_effect_rules(gate, &inherited, 1) == SG_OK);
+  check_with_limits(gate, fallback_join, &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, inherited.id);
+  const char inherited_first[] =
+      "export OVERRIDE=/project || exit 1; emit_fixture other/a & "
+      "if cd ./inside && JOIN_ROOT=/project finish_jobs_fixture; then "
+      "read_fixture /project/other/a & fi";
+  check_with_limits(gate, inherited_first, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  inherited.background_completion_at_workspace_tree = false;
+  CHECK(sg_gate_set_effect_rules(gate, &inherited, 1) == SG_OK);
+  check_with_limits(gate, inherited_first, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  inherited.background_completion_workspace_requires_local = true;
+  CHECK(sg_gate_set_effect_rules(gate, &inherited, 1) == SG_ERR_INVALID);
+
   sg_effect_rule_t dynamic_cut = wrapped;
   dynamic_cut.background_completion_bound_file = true;
   CHECK(sg_gate_set_effect_rules(gate, &dynamic_cut, 1) == SG_OK);
