@@ -6687,20 +6687,55 @@ static SHELL_NONNULL(1, 2) bool same_pipe_key_projection(
 static SHELL_NONNULL(1, 2) bool same_pending_key_projection(
     const sg_effect_clause_t *a, const sg_effect_clause_t *b);
 
+static SHELL_NONNULL(1, 2) bool same_pending_workspace_projection(
+    const sg_effect_clause_t *a, const sg_effect_clause_t *b) {
+  return a->kind == b->kind && a->owner_policy == b->owner_policy &&
+         a->workspace_root_requires_command_assignment ==
+             b->workspace_root_requires_command_assignment &&
+         a->workspace_root_precedence == b->workspace_root_precedence &&
+         a->workspace_root_position == b->workspace_root_position &&
+         a->path_tail_strict == b->path_tail_strict &&
+         a->maximum_path_tail_depth == b->maximum_path_tail_depth &&
+         equal_operand_bytes(
+             (sg_effect_operand_bytes_t){a->environment_name,
+                                         a->environment_name_length},
+             (sg_effect_operand_bytes_t){b->environment_name,
+                                         b->environment_name_length}) &&
+         equal_operand_bytes(
+             (sg_effect_operand_bytes_t){a->environment_precedence,
+                                         a->environment_precedence_length},
+             (sg_effect_operand_bytes_t){b->environment_precedence,
+                                         b->environment_precedence_length});
+}
+
 static SHELL_NONNULL(1) bool selective_pending_projection(
     const sg_effect_rule_t *rule) {
-  return rule->action == SG_EFFECT_REQUIRE_BACKGROUND_PENDING_LIMIT &&
-         !rule->join && command_byte_key_kind(rule->first.kind) &&
-         rule->background_completion_selector &&
-         command_byte_key_kind(rule->background_completion_selector->kind);
+  const sg_effect_clause_t *completion = rule->background_completion_selector;
+  if (rule->action != SG_EFFECT_REQUIRE_BACKGROUND_PENDING_LIMIT ||
+      rule->join || !completion)
+    return false;
+  return rule->background_pending_by_workspace
+             ? background_workspace_key_selector(&rule->first) &&
+                   background_workspace_key_selector(completion)
+             : command_byte_key_kind(rule->first.kind) &&
+                   command_byte_key_kind(completion->kind);
 }
 
 static SHELL_NONNULL(1, 2) bool same_selective_pending_projection(
     const sg_effect_rule_t *a, const sg_effect_rule_t *b) {
-  return selective_pending_projection(b) &&
-         same_pending_key_projection(&a->first, &b->first) &&
-         same_pending_key_projection(a->background_completion_selector,
-                                     b->background_completion_selector) &&
+  if (!selective_pending_projection(b) ||
+      a->background_pending_by_workspace != b->background_pending_by_workspace)
+    return false;
+  bool same =
+      a->background_pending_by_workspace
+          ? same_pending_workspace_projection(&a->first, &b->first) &&
+                same_pending_workspace_projection(
+                    a->background_completion_selector,
+                    b->background_completion_selector)
+          : same_pending_key_projection(&a->first, &b->first) &&
+                same_pending_key_projection(a->background_completion_selector,
+                                            b->background_completion_selector);
+  return same &&
          a->background_pending_proof_only == b->background_pending_proof_only &&
          a->attempt_exits == b->attempt_exits &&
          a->background_completion_phases == b->background_completion_phases &&
@@ -24603,23 +24638,7 @@ static bool same_background_completion_selector(const sg_effect_clause_t *a,
   if (!a || !b || a->kind != b->kind)
     return false;
   if (background_workspace_key_selector(a))
-    return a->owner_policy == b->owner_policy &&
-           a->workspace_root_requires_command_assignment ==
-               b->workspace_root_requires_command_assignment &&
-           a->workspace_root_precedence == b->workspace_root_precedence &&
-           a->workspace_root_position == b->workspace_root_position &&
-           a->path_tail_strict == b->path_tail_strict &&
-           a->maximum_path_tail_depth == b->maximum_path_tail_depth &&
-           equal_operand_bytes(
-               (sg_effect_operand_bytes_t){a->environment_name,
-                                           a->environment_name_length},
-               (sg_effect_operand_bytes_t){b->environment_name,
-                                           b->environment_name_length}) &&
-           equal_operand_bytes(
-               (sg_effect_operand_bytes_t){a->environment_precedence,
-                                           a->environment_precedence_length},
-               (sg_effect_operand_bytes_t){b->environment_precedence,
-                                           b->environment_precedence_length});
+    return same_pending_workspace_projection(a, b);
   return a->kind == SG_EFFECT_COMMAND_FILE_OPERAND
              ? equal_route_selector(a, b)
              : same_pipeline_selector(a, b);

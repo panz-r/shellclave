@@ -35787,6 +35787,32 @@ static void test_pending_background_budget_by_workspace(void) {
                     "PRIMARY= BACKUP=/project worker_fixture one & "
                     "PRIMARY=/project worker_fixture two &",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t batch[96];
+  for (size_t j = 0; j < sizeof batch / sizeof *batch; ++j) {
+    batch[j] = rule;
+    batch[j].id = (uint32_t)(63800u + j);
+  }
+  CHECK(sg_gate_set_effect_rules(gate, batch, sizeof batch / sizeof *batch) ==
+        SG_OK);
+  size_t scans = sg_test_background_pending_key_censuses();
+  const char grouped[] = "unset PRIMARY BACKUP CUT ALT || exit 1; "
+                         "BACKUP=/project worker_fixture one & "
+                         "ALT=/project finish_fixture; "
+                         "PRIMARY=/project worker_fixture two &";
+  check_with_limits(gate, grouped, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_test_background_pending_key_censuses() - scans == 2u);
+  sg_effect_clause_t distinct_completion = other_completion;
+  distinct_completion.environment_precedence = "ALT:CUT";
+  batch[1].background_completion_selector = &distinct_completion;
+  CHECK(sg_gate_set_effect_rules(gate, batch, 2) == SG_OK);
+  scans = sg_test_background_pending_key_censuses();
+  check_with_limits(gate,
+                    "unset PRIMARY BACKUP CUT ALT || exit 1; "
+                    "BACKUP=/project worker_fixture one & "
+                    "CUT=/project ALT=/ finish_fixture; "
+                    "PRIMARY=/project worker_fixture two &",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, batch[1].id);
+  CHECK(sg_test_background_pending_key_censuses() - scans == 4u);
   rule.first.workspace_root_requires_command_assignment = true;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
