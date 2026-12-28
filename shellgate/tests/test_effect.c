@@ -30523,6 +30523,104 @@ static void test_erased_pathname_words_count_on_traversal_routes(void) {
   st_policy_free(prune);
 }
 
+static void test_counted_pathname_words_use_selected_scope_and_route(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_GLOBS) == SG_OK);
+  st_policy_t *owner = command_policy("prune_fixture * --data * *");
+  add_command_pattern(owner, "prune_fixture * --data * * * *");
+  st_policy_t *probe = command_policy("probe_fixture");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, probe, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("prune_fixture"),
+      .argument = 1u,
+      .path_window_marker = OPERAND_TEXT("--data"),
+  };
+  sg_effect_rule_t rule = {
+      .id = 62874,
+      .action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED,
+      .outcome = SG_VERDICT_DENY,
+      .max_attempts = 1u,
+      .first = {.kind = SG_EFFECT_COMMAND_TARGET_TAIL_BELOW_WORKSPACE,
+                .owner_policy = owner,
+                .operand_model = &model,
+                .environment_name = "ROOTS",
+                .environment_name_length = 5u,
+                .count_only_pathname_matches = true,
+                .count_pathname_contributing_words = true},
+  };
+  glob_fields_fixture_t fields = {
+      .spelling = "/jobs/stage/*.fixture",
+      .fields = "13:/jobs/stage/a,13:/jobs/stage/b,",
+      .distinct_word_offset = SIZE_MAX,
+      .pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES,
+  };
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_fixture_glob, &fields) ==
+        SG_OK);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  size_t bytes = sg_gate_evaluate_size_hint(512);
+  char *buffer = malloc(bytes);
+  CHECK(buffer);
+  const char one[] = "ROOTS=/jobs prune_fixture /jobs/stage --data "
+                     "/jobs/stage/*.fixture";
+  const char two[] = "ROOTS=/jobs prune_fixture /jobs/stage --data "
+                     "/jobs/stage/*.fixture /jobs/stage/*.fixture";
+  check_source_fields(gate, one, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate, two, buffer, bytes, SG_EFFECT_MATCH, rule.id);
+  check_source_fields(
+      gate,
+      "if probe_fixture; then ROOTS=/jobs prune_fixture /jobs/stage --data "
+      "/jobs/stage/*.fixture; else ROOTS=/jobs prune_fixture /jobs/stage "
+      "--data /jobs/stage/*.fixture; fi",
+      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+
+  /* The first field is in scope. A position-free census of one match
+   * might instead refer only to the excluded second field. */
+  fields.fields = "13:/jobs/stage/a,10:/outside/b,";
+  fields.pathname_evidence =
+      SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES_WITH_LITERALS;
+  fields.pathname_match_count = 1u;
+  check_source_fields(gate, two, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  rule.action = SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, two, buffer, bytes, SG_EFFECT_UNKNOWN, rule.id);
+  rule.action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  fields.pathname_match_count = 0u;
+  fields.pathname_match_mask = 1u;
+  check_source_fields(gate, two, buffer, bytes, SG_EFFECT_MATCH, rule.id);
+  fields.pathname_match_mask = 2u;
+  check_source_fields(gate, two, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+
+  rule.first.count_only_pathname_matches = false;
+  rule.first.count_only_pathname_fallbacks = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  fields.pathname_match_mask = 0u;
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_ALL_UNMATCHED;
+  fields.fields = "13:/jobs/stage/a,13:/jobs/stage/b,";
+  check_source_fields(gate, one, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate, two, buffer, bytes, SG_EFFECT_MATCH, rule.id);
+  rule.first.path_footer_fields = 2u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, two, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  rule.first.path_footer_fields = 0u;
+  sg_effect_rule_t paired[] = {rule, rule};
+  paired[1].first.count_pathname_contributing_words = false;
+  paired[1].id++;
+  CHECK(sg_gate_set_effect_rules(gate, paired, 2) == SG_OK);
+  check_source_fields(gate, one, buffer, bytes, SG_EFFECT_MATCH, paired[1].id);
+  rule.distinct_invocation_paths = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  free(buffer);
+  sg_gate_free(gate);
+  st_policy_free(probe);
+  st_policy_free(owner);
+}
+
 static void test_helper_traversal_erasure_guard(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -57248,6 +57346,7 @@ int main(void) {
   test_direct_traversal_erasure_guard();
   test_traversal_root_requires_single_certified_match();
   test_erased_pathname_words_count_on_traversal_routes();
+  test_counted_pathname_words_use_selected_scope_and_route();
   test_helper_traversal_erasure_guard();
   test_total_attempts_in_workspace_alternatives();
   test_attempt_budget_at_declared_helper_directory();

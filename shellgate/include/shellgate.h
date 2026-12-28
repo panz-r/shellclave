@@ -2657,6 +2657,13 @@ typedef struct {
    * workspace scope. Incompatible with field metrics, path deduplication
    * and separate target-path scope. */
   bool count_only_pathname_erasures;
+  /* Workspace traversal route budgets with match-only or fallback-only
+   * counting: each source word contributes at most one, if it supplies
+   * an in-scope field of the chosen class. Counted fields outside the
+   * resolved window or workspace cannot qualify the word. A positional
+   * mask or a sufficient bounded census can prove attribution. Does not
+   * count erased words; incompatible with lexical path deduplication. */
+  bool count_pathname_contributing_words;
   /* NO_GLOB_FALLBACK selectors only, instead of literal_fallback. A
    * selected nonempty contribution must be certified as pathname matches,
    * ordinary literal fields, or their mixture with no retained unmatched

@@ -3439,6 +3439,10 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
         c->kind != SG_EFFECT_COMMAND_HELPER_TAIL_NO_GLOB_FALLBACK) ||
        !c->operand_model || c->operand_model->literal_fallback.length))
     return false;
+  if (c->count_pathname_contributing_words &&
+      (!workspace_traversal_kind(c->kind) ||
+       !(c->count_only_pathname_matches || c->count_only_pathname_fallbacks)))
+    return false;
   if (c->count_only_pathname_erasures &&
       (!workspace_traversal_kind(c->kind) || !c->operand_model ||
        c->count_only_pathname_matches || c->count_only_pathname_fallbacks ||
@@ -4585,6 +4589,10 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
         r->distinct_invocation_paths)) ||
       r->second.count_only_pathname_erasures ||
       (r->invalidator && r->invalidator->count_only_pathname_erasures))
+    return false;
+  if (r->distinct_invocation_paths &&
+      (r->first.count_pathname_contributing_words ||
+       r->second.count_pathname_contributing_words))
     return false;
   const sg_effect_clause_t *counted[] = {&r->first, &r->second, r->invalidator};
   for (unsigned j = 0; j < sizeof counted / sizeof *counted; ++j) {
@@ -22311,6 +22319,8 @@ static SHELL_NONNULL(1,
            a->count_only_pathname_fallbacks ==
                b->count_only_pathname_fallbacks &&
            a->count_only_pathname_erasures == b->count_only_pathname_erasures &&
+           a->count_pathname_contributing_words ==
+               b->count_pathname_contributing_words &&
            equal_operand_model(a->operand_model, b->operand_model) &&
            equal_operand_bytes(
                (sg_effect_operand_bytes_t){a->environment_precedence,
@@ -26310,7 +26320,7 @@ typedef struct {
   const shell_command_arguments_t *arguments;
   size_t base, position;
   uint32_t token;
-  bool fallbacks_only;
+  bool fallbacks_only, count_once;
   const shell_dep_word_value_t *field_word;
 } pathname_count_cursor_t;
 
@@ -26347,6 +26357,7 @@ typedef struct {
   uint32_t token;
   size_t width, eligible;
   source_field_count_t range;
+  bool count_once, certain_or_possible_field;
 } pathname_word_quota_t;
 
 /* A certificate without positions still constrains how many selected
@@ -26355,12 +26366,14 @@ typedef struct {
 static SHELL_NONNULL(1) size_t
     pathname_word_quota_count(const pathname_word_quota_t *quota,
                               bool proof_only) {
-  if (proof_only) {
-    size_t omitted = quota->width - quota->eligible;
-    return quota->range.lower > omitted ? quota->range.lower - omitted : 0u;
-  }
-  return quota->range.upper < quota->eligible ? quota->range.upper
-                                              : quota->eligible;
+  size_t omitted = quota->width - quota->eligible;
+  size_t count =
+      proof_only
+          ? (quota->range.lower > omitted ? quota->range.lower - omitted : 0u)
+          : (quota->range.upper < quota->eligible ? quota->range.upper
+                                                  : quota->eligible);
+  return quota->count_once ? count != 0u || quota->certain_or_possible_field
+                           : count;
 }
 
 static SHELL_NONNULL(1, 2, 3) bool grow_pathname_word_quota(
@@ -26369,7 +26382,8 @@ static SHELL_NONNULL(1, 2, 3) bool grow_pathname_word_quota(
   const shell_dep_word_value_t *word = cursor->field_word;
   if (quota->token != cursor->token) {
     tally->count += pathname_word_quota_count(quota, proof_only);
-    *quota = (pathname_word_quota_t){.token = cursor->token};
+    *quota = (pathname_word_quota_t){.token = cursor->token,
+                                     .count_once = cursor->count_once};
     if (word && !word->pathname_positions_known &&
         (word->pathname_evidence == SHELL_WORD_PATHNAME_MIXED ||
          word->pathname_evidence == SHELL_WORD_PATHNAME_CLASSIFIED_FALLBACKS ||
@@ -26549,8 +26563,12 @@ static SHELL_NONNULL(1, 2, 6, 7, 11) sg_error_t
         if (source_match < member)
           member = source_match;
         if ((member == FACT_YES || (!proof_only && member != FACT_NO)) &&
-            (!distinct || distinct_invocation_key(keys, view, proof_only)))
-          ++tally.count;
+            (!distinct || distinct_invocation_key(keys, view, proof_only))) {
+          if (matches && matches->count_once)
+            quota.certain_or_possible_field = true;
+          else
+            ++tally.count;
+        }
       }
       tally.count += pathname_word_quota_count(&quota, proof_only);
       if (proof_only ? tally.count < combined.count
@@ -27026,7 +27044,8 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
             .base = 1u,
             .position = field_start,
             .token = 1u,
-            .fallbacks_only = operand->count_only_pathname_fallbacks};
+            .fallbacks_only = operand->count_only_pathname_fallbacks,
+            .count_once = operand->count_pathname_contributing_words};
         error = covered_path_tail_tally(
             graph, &node->cmd, clause == operand ? NULL : clause,
             helper_paths ? operand : NULL, tail, &stream->keys, field_visits,
