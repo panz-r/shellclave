@@ -2980,6 +2980,11 @@ typedef struct {
     uint8_t helper_glob_footer_fields;
     uint8_t path_footer_fields;
   };
+  /* On pathname windows with a nonzero fixed footer, require each
+   * reserved field to come from an independent source-literal word.
+   * Expanded data cannot silently occupy a reserved control position.
+   * This neither matches the footer's content nor proves its runtime use. */
+  bool path_tail_requires_literal_footer;
   /* Direct or helper source-word guards: require a selected lexical
    * occurrence in the proved window. A missing occurrence is distinct
    * from a selected word that erased, or unavailable argv evidence. */

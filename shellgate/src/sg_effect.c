@@ -2663,6 +2663,7 @@ static SHELL_NONNULL(1) bool pathname_window_has_field_contract(
   return clause->path_tail_requires_no_glob_fallback ||
          clause->path_tail_minimum_pathname_matches ||
          clause->path_tail_requires_literal_or_pathname_match ||
+         clause->path_tail_requires_literal_footer ||
          clause->path_tail_minimum_matching_words ||
          clause->path_tail_minimum_resolved_pathname_words ||
          clause->path_tail_requires_each_allowed_expansion ||
@@ -4015,6 +4016,10 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
       !workspace_traversal_kind(c->kind) && !scoped_path_tail_kind(c->kind) &&
       !helper_file_tail_kind(c->kind) &&
       c->kind != SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT)
+    return false;
+  if (c->path_tail_requires_literal_footer &&
+      (!c->path_footer_fields || !c->operand_model ||
+       c->operand_model->path_window_end_marker.length))
     return false;
   if (c->path_tail_requires_all_erasures_certified &&
       (!c->path_tail_requires_no_glob_fallback ||
@@ -15047,8 +15052,8 @@ static SHELL_NONNULL(1, 2) fact_truth_t
     traversal_window_origin(const sg_effect_clause_t *clause,
                             const shell_dep_node_t *node,
                             const shell_command_arguments_t *arguments,
-                            size_t first, size_t fields,
-                            source_field_count_t *erasures);
+                            size_t first, size_t fields, size_t literal_footer,
+                            bool require_data, source_field_count_t *erasures);
 
 /* The window selector already proved the exact field span. Its optional
  * source contract is independent of lexical containment of those fields. */
@@ -15061,12 +15066,21 @@ static SHELL_NONNULL(1, 2) fact_truth_t
   bool contract = fields ? pathname_window_has_field_contract(clause)
                          : clause->path_tail_empty_requires_glob_erasure ||
                                clause->path_tail_empty_requires_no_source_words;
-  if (!contract && !erasures)
+  size_t footer = clause->path_tail_requires_literal_footer
+                      ? clause->path_footer_fields
+                      : 0u;
+  if (!contract && !footer && !erasures)
     return FACT_YES;
+  size_t count = fields == SIZE_MAX ? width - first : fields;
+  if (footer && (first > width || count > width - first ||
+                 footer != width - first - count)) {
+    if (erasures)
+      *erasures = (source_field_count_t){0, node->cmd.token_count};
+    return FACT_UNKNOWN;
+  }
   fact_truth_t proof = traversal_window_origin(
-      clause, node, arguments, first,
-      fields == SIZE_MAX ? width - first : fields, erasures);
-  return contract ? proof : FACT_YES;
+      clause, node, arguments, first, count, footer, contract, erasures);
+  return contract || footer ? proof : FACT_YES;
 }
 
 static inline SHELL_NONNULL(1, 2) fact_truth_t
@@ -17008,6 +17022,8 @@ static SHELL_NONNULL(1, 2) bool same_pathname_window_contract(
              b->path_tail_minimum_pathname_matches &&
          a->path_tail_minimum_matching_words ==
              b->path_tail_minimum_matching_words &&
+         a->path_tail_requires_literal_footer ==
+             b->path_tail_requires_literal_footer &&
          a->path_tail_requires_literal_or_pathname_match ==
              b->path_tail_requires_literal_or_pathname_match &&
          a->path_tail_minimum_resolved_pathname_words ==
@@ -17850,8 +17866,8 @@ static SHELL_NONNULL(1, 2) fact_truth_t
     traversal_window_origin(const sg_effect_clause_t *clause,
                             const shell_dep_node_t *node,
                             const shell_command_arguments_t *arguments,
-                            size_t first, size_t fields,
-                            source_field_count_t *erasures) {
+                            size_t first, size_t fields, size_t literal_footer,
+                            bool require_data, source_field_count_t *erasures) {
 #ifdef SHELLGATE_TEST_ALLOCATOR
   ++test_pathname_window_scans;
 #endif
@@ -17894,12 +17910,13 @@ static SHELL_NONNULL(1, 2) fact_truth_t
       cap_erasures || erasures || minimum_resolved || cap_resolved;
   unsigned maximum = clause->path_tail_pathname_cap;
   size_t field = 1u, end = first + fields;
+  size_t footer_end = end + literal_footer;
   fact_truth_t result = FACT_YES;
   bool saw_erasure = false;
   source_field_count_t matched = {0, 0}, words = {0, 0}, capped = {0, 0};
   for (uint32_t token = 1u;
        token < node->cmd.token_count &&
-       (field < end ||
+       (field < footer_end ||
         ((!fields || all_erasures || count_erasures) && field == end));
        ++token) {
     const shell_dep_word_value_t *value =
@@ -17907,7 +17924,7 @@ static SHELL_NONNULL(1, 2) fact_truth_t
     size_t width = shell_command_certified_field_count(value);
     sg_effect_operand_bytes_t source = {node->cmd.tokens[token],
                                         node->cmd.token_lens[token]};
-    if (!width && field >= first) {
+    if (!width && field >= first && field <= end) {
       if (!fields && clause->path_tail_empty_requires_no_source_words)
         return FACT_NO;
       bool certified =
@@ -17926,13 +17943,15 @@ static SHELL_NONNULL(1, 2) fact_truth_t
         if (spellings.count && !bits)
           return FACT_NO;
         saw_erasure = true;
-        if (!fields && !all_erasures && !count_erasures)
+        if (!fields && !all_erasures && !count_erasures && !literal_footer)
           return FACT_YES;
       } else if (all_erasures)
         result = FACT_UNKNOWN;
     }
     size_t last = field + width;
     if (fields && field < end && width && last > first) {
+      if (literal_footer && last > end && !admitted_static_source_word(value))
+        return FACT_NO;
       size_t low = field > first ? field : first;
       size_t high = last < end ? last : end;
       if (clause->path_tail_requires_no_glob_fallback) {
@@ -17997,8 +18016,15 @@ static SHELL_NONNULL(1, 2) fact_truth_t
         }
       }
     }
+    if (literal_footer && width && field >= end &&
+        !admitted_static_source_word(value))
+      return FACT_NO;
     field = last;
   }
+  if (literal_footer && field != footer_end)
+    return FACT_UNKNOWN;
+  if (literal_footer && !require_data)
+    return FACT_YES;
   if (cap_kind == SG_EFFECT_PATHNAME_WINDOW_CAP_MATCHES)
     capped = matched;
   if (cap_words)

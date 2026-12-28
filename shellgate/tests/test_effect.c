@@ -33629,6 +33629,38 @@ static void test_fixed_pathname_tails_require_glob_evidence(void) {
     fields.fields = "16:/jobs/in.fixture,17:/jobs/out.fixture,";
     fields.pathname_evidence =
         SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES_WITH_LITERALS;
+    const char *expanded_footer[] = {
+        "prune_fixture --data /jobs/in.fixture /jobs/*.fixture",
+        "relay_fixture -- prune_fixture --data /jobs/in.fixture "
+        "/jobs/*.fixture"};
+    sg_effect_rule_t footer = rule;
+    footer.id += 102u;
+    footer.first.path_footer_fields = 1u;
+    footer.first.path_tail_requires_literal_footer = true;
+    CHECK(sg_gate_set_effect_rules(gate, &footer, 1) == SG_OK);
+    fields.fields = "16:/jobs/in.fixture,";
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+    check_source_fields(gate, before_footer[j], buffer, size,
+                        SG_EFFECT_NO_MATCH, 0);
+    check_source_fields(gate, expanded_footer[j], buffer, size, SG_EFFECT_MATCH,
+                        footer.id);
+    fields.fields = "16:/jobs/in.fixture,4:note,";
+    fields.pathname_match_count = 1u;
+    fields.pathname_match_mask = 1u;
+    fields.pathname_evidence =
+        SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES_WITH_LITERALS;
+    check_source_fields(gate, script[j], buffer, size, SG_EFFECT_MATCH,
+                        footer.id);
+    fields.pathname_match_count = fields.pathname_match_mask = 0u;
+    fields.fields = NULL;
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_ERASED;
+    check_source_fields(gate, before_footer[j], buffer, size,
+                        SG_EFFECT_NO_MATCH, 0);
+    footer.first.path_footer_fields = 0u;
+    CHECK(sg_gate_set_effect_rules(gate, &footer, 1) == SG_ERR_INVALID);
+    fields.fields = "16:/jobs/in.fixture,17:/jobs/out.fixture,";
+    fields.pathname_evidence =
+        SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES_WITH_LITERALS;
     sg_effect_rule_t enough = rule;
     enough.first.path_tail_empty_requires_glob_erasure = false;
     enough.first.path_tail_allow_empty = false;
