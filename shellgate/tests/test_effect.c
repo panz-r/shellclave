@@ -39990,6 +39990,22 @@ static void test_declared_background_completion_boundary(void) {
       (sg_effect_operand_bytes_t)OPERAND_TEXT("/project/a");
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
 
+  sg_effect_rule_t bounded_cwd = cwd_cut;
+  bounded_cwd.background_completion_file_tree_maximum_depth = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &bounded_cwd, 1) == SG_OK);
+  check(gate, cwd_join, SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "emit_fixture inside/deep/a & if cd ./inside && finish_jobs_fixture; "
+        "then read_fixture /project/inside/deep/a & fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, bounded_cwd.id);
+  const char nested_join[] =
+      "emit_fixture inside/a & if probe; then cd ./inside || exit 1; fi; "
+      "if finish_jobs_fixture; then read_fixture /project/inside/a & fi";
+  check(gate, nested_join, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, bounded_cwd.id);
+  bounded_cwd.background_completion_file_tree_maximum_depth = 2u;
+  CHECK(sg_gate_set_effect_rules(gate, &bounded_cwd, 1) == SG_OK);
+  check(gate, nested_join, SG_EFFECT_NO_MATCH, 0, 0);
+
   sg_effect_rule_t workspace_cut = cwd_cut;
   workspace_cut.background_completion_at_cwd_tree = false;
   workspace_cut.background_completion_at_workspace_tree = true;
@@ -40029,6 +40045,10 @@ static void test_declared_background_completion_boundary(void) {
       "emit_fixture inside/a & if cd ./inside && finish_jobs_fixture; "
       "then read_fixture /project/inside/a & fi",
       &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t bounded_workspace = workspace_cut;
+  bounded_workspace.background_completion_file_tree_maximum_depth = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &bounded_workspace, 1) ==
+        SG_ERR_INVALID);
   const char mixed_workspace_join[] =
       "export JOIN_ROOT=/project || exit 1; if probe; then export "
       "JOIN_ROOT=/project/inside || exit 1; fi; "
@@ -40403,6 +40423,22 @@ static void test_declared_background_completion_boundary(void) {
   both[1].id++;
   CHECK(sg_gate_set_effect_rules(gate, both, 2) == SG_OK);
   check(gate, joindescendant, SG_EFFECT_MATCH, SG_VERDICT_DENY, both[1].id);
+  sg_effect_rule_t bounded_operand = bound_tree;
+  bounded_operand.background_completion_file_tree_maximum_depth = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &bounded_operand, 1) == SG_OK);
+  check(gate, joindescendant, SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "emit_fixture a/deep/out & if finish_file_fixture b q && "
+        "finish_file_fixture c q && finish_file_fixture d q && "
+        "finish_file_fixture e q && finish_file_fixture a q && "
+        "finish_file_fixture a/deep q; then read_fixture a/deep/out & fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "emit_fixture a/deep/out & if finish_file_fixture b q && "
+        "finish_file_fixture c q && finish_file_fixture d q && "
+        "finish_file_fixture e q && finish_file_fixture a q; "
+        "then read_fixture a/deep/out & fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, bounded_operand.id);
   sg_effect_rule_t retained_tree = dynamic_cut;
   retained_tree.background_completion_bound_subtree = true;
   CHECK(sg_gate_set_effect_rules(gate, &retained_tree, 1) == SG_OK);

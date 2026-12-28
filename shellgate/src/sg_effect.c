@@ -5664,7 +5664,9 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
     return false;
   if ((r->background_completion_file_tree && !completion_file.length) ||
       (r->background_completion_file_tree_maximum_depth &&
-       !r->background_completion_file_tree))
+       !r->background_completion_file_tree &&
+       !r->background_completion_at_cwd_tree &&
+       !r->background_completion_bound_subtree))
     return false;
   /* Bound-subtree qualification shares the same proved pathname
    * candidates as exact bound-file completion, including retained opens. */
@@ -25852,6 +25854,8 @@ typedef struct {
   uint16_t next[SHELL_FLOW_MAX_POINTS];
   uint16_t possible_next[2u * SHELL_FLOW_MAX_POINTS];
   uint16_t slot_by_label[SHELL_DEP_MAX_NODES];
+  uint16_t *certain_depth; /* Optional residual depth per projected raw port. */
+  unsigned maximum_depth;
   uint8_t small_roots[BACKGROUND_SMALL_COMPLETION_ROOTS], root_count;
   /* Two slots preserve opposite sides of an interleaved access pair.
    * Keep the certain and optimistic masks together; no per-path matrix. */
@@ -26148,16 +26152,18 @@ static SHELL_NONNULL(1) void background_hot_insert(background_hot_key_t *hot,
   }
 }
 
-static SHELL_NONNULL(1, 2, 4) void background_collect_completion_cuts(
+static SHELL_NONNULL(1, 2, 5) void background_collect_completion_cuts(
     background_bound_completion_t *bound, const shell_flow_graph_t *flow,
-    uint8_t label, background_cut_cell_t *cell) {
-  if (!label)
+    uint8_t label, unsigned depth, background_cut_cell_t *cell) {
+  if (!label || (bound->maximum_depth && depth > bound->maximum_depth))
     return;
   for (uint16_t link = bound->head[label - 1u]; link;) {
     uint16_t at = link - 1u;
-    for (unsigned j = 0; j < flow->points[at].successor_count; ++j)
-      shell_flow_point_insert(&cell->cuts.edge[j], at);
-    cell->any_cut = true;
+    if (!bound->certain_depth || depth <= bound->certain_depth[at]) {
+      for (unsigned j = 0; j < flow->points[at].successor_count; ++j)
+        shell_flow_point_insert(&cell->cuts.edge[j], at);
+      cell->any_cut = true;
+    }
     link = bound->next[at];
   }
   for (uint16_t link = bound->possible_head[label - 1u]; link;) {
@@ -26200,12 +26206,37 @@ static SHELL_NONNULL(1, 2, 4) void background_collect_tree_completion_cuts(
 #ifdef SHELLGATE_TEST_ALLOCATOR
       ++test_background_completion_root_probes;
 #endif
-      if (root->length < slot->length &&
-          path_in_lexical_tree(path, slot->length,
-                               paths->keys.bytes + root->offset, root->length))
-        background_collect_completion_cuts(bound, &paths->parent->graph,
-                                           root_label, cell);
+      if (root->length >= slot->length ||
+          !path_in_lexical_tree(path, slot->length,
+                                paths->keys.bytes + root->offset, root->length))
+        continue;
+      unsigned depth = 0u;
+      if (bound->maximum_depth) {
+        size_t offset = root->length + (root->length != 1u);
+        depth = (unsigned)bounded_suffix_depth(
+            path + offset, slot->length - offset, bound->maximum_depth);
+      }
+      background_collect_completion_cuts(bound, &paths->parent->graph,
+                                         root_label, depth, cell);
     }
+    return;
+  }
+  if (bound->maximum_depth) {
+    /* Only the nearest bounded ancestors can contribute. Walk backward
+     * once, without re-counting the suffix for every interned root. */
+    unsigned depth = 1u;
+    for (uint16_t at = slot->length; at-- > 0u;)
+      if (path[at] == '/') {
+        uint16_t width = at ? at : 1u;
+#ifdef SHELLGATE_TEST_ALLOCATOR
+        ++test_background_completion_root_probes;
+#endif
+        background_collect_completion_cuts(
+            bound, &paths->parent->graph,
+            route_key_lookup(&paths->keys, path, width), depth, cell);
+        if (++depth > bound->maximum_depth)
+          break;
+      }
     return;
   }
   for (uint16_t width = 1u; width < slot->length; ++width)
@@ -26215,7 +26246,7 @@ static SHELL_NONNULL(1, 2, 4) void background_collect_tree_completion_cuts(
 #endif
       background_collect_completion_cuts(
           bound, &paths->parent->graph,
-          route_key_lookup(&paths->keys, path, width), cell);
+          route_key_lookup(&paths->keys, path, width), 0u, cell);
     }
 }
 
@@ -26250,7 +26281,8 @@ static SHELL_NONNULL(1) const shell_flow_edge_cuts_t *background_cuts_for(
       if (parent->completion_tree_scope)
         background_collect_tree_completion_cuts(paths, bound, label, cell);
       else
-        background_collect_completion_cuts(bound, &parent->graph, label, cell);
+        background_collect_completion_cuts(bound, &parent->graph, label, 0u,
+                                           cell);
       if (cell->possible)
         for (unsigned j = 0; j < 2; ++j)
           shell_flow_point_union(&parent->graph, &cell->optimistic.edge[j],
@@ -29721,13 +29753,16 @@ static SHELL_NONNULL(1, 3) background_completion_cover_t
   if (!cmd->cwd_alternate)
     return (background_completion_cover_t){.certain = a, .possible = {a, 0}};
   uint8_t b = route_key_label(keys, second.path, (uint16_t)second.length);
-  uint8_t both =
-      path_in_lexical_tree(second.path, second.length, first.path, first.length)
-          ? b
-      : path_in_lexical_tree(first.path, first.length, second.path,
-                             second.length)
-          ? a
-          : 0u;
+  /* A missing arena label is not evidence that the shallower root was
+   * absent. Keep represented alternatives possible but do not cut. */
+  uint8_t both = !a || !b ? 0u
+                 : path_in_lexical_tree(second.path, second.length, first.path,
+                                        first.length)
+                     ? b
+                 : path_in_lexical_tree(first.path, first.length, second.path,
+                                        second.length)
+                     ? a
+                     : 0u;
   return (background_completion_cover_t){.certain = both,
                                          .possible = {a, a == b ? 0u : b}};
 }
@@ -29875,6 +29910,30 @@ static SHELL_NONNULL(1) void background_completion_add_root(
   bound->root_count = (uint8_t)(n + 1u);
 }
 
+/* A smaller nested root satisfies lexical containment, but the
+ * distance budget still starts at the widest possible root. */
+static SHELL_NONNULL(1, 2) unsigned background_completion_outer_depth(
+    const route_keys_t *keys, const background_completion_cover_t *cover,
+    unsigned bound) {
+  const route_key_slot_t *inner =
+      &keys->slots[keys->slot_by_label[cover->certain - 1u]];
+  size_t outer_length = inner->length;
+  for (unsigned j = 0; j < 2; ++j) {
+    uint8_t label = cover->possible[j];
+    if (label) {
+      const route_key_slot_t *root =
+          &keys->slots[keys->slot_by_label[label - 1u]];
+      if (root->length < outer_length)
+        outer_length = root->length;
+    }
+  }
+  if (outer_length == inner->length)
+    return 0u;
+  size_t offset = outer_length + (outer_length != 1u);
+  return (unsigned)bounded_suffix_depth(keys->bytes + inner->offset + offset,
+                                        inner->length - offset, bound);
+}
+
 #ifdef SHELLGATE_TEST_ALLOCATOR
 static _Thread_local size_t test_background_completion_projections;
 size_t sg_test_background_completion_projections(void) {
@@ -29981,6 +30040,17 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
             parent->completion_tree_scope == BACKGROUND_TREE_BOUND);
         label = owners[owner].certain;
       }
+      unsigned residual = bound->maximum_depth;
+      if (label && certain_phase && residual) {
+        unsigned offset = background_completion_outer_depth(
+            &paths->keys, &owners[owner], residual);
+        if (offset >= residual)
+          certain_phase = false;
+        else {
+          residual -= offset;
+          bound->certain_depth[at] = (uint16_t)residual;
+        }
+      }
       if (label && certain_phase) {
         background_completion_add_root(bound, (uint8_t)label);
         bound->next[at] = bound->head[label - 1u];
@@ -29989,7 +30059,8 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
       if (finite_cover)
         for (unsigned k = 0; k < 2u; ++k) {
           uint8_t key = owners[owner].possible[k];
-          if (!key || (certain_phase && key == label))
+          if (!key || (certain_phase && key == label &&
+                       residual == bound->maximum_depth))
             continue;
           uint16_t incidence = 2u * at + k;
           background_completion_add_root(bound, key);
@@ -30047,7 +30118,9 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
   uint64_t literal_argv = has_cut ? parent->completion_literal_argv : 0u;
   bool bound_file = has_cut && parent->completion_bound_file;
   bool file_tree = has_cut && parent->completion_file_tree;
-  uint16_t tree_depth = file_tree ? maximum_depth : 0u;
+  uint16_t tree_depth = has_cut && (file_tree || parent->completion_tree_scope)
+                            ? maximum_depth
+                            : 0u;
   bool workspace_precedence =
       has_cut && parent->completion_workspace_precedence;
   uint8_t workspace_origin =
@@ -30117,8 +30190,12 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
     memset(paths.keys.scope_keys, 0, sizeof paths.keys.scope_keys);
   }
   paths.witness_count = paths.hot_count = paths.completion_file_label = 0;
+  uint16_t completion_depth[tree_scope && tree_depth ? parent->graph.point_count
+                                                     : 1u];
   background_bound_completion_t bound;
   if (bound_file || tree_scope) {
+    bound.maximum_depth = tree_scope ? tree_depth : 0u;
+    bound.certain_depth = bound.maximum_depth ? completion_depth : NULL;
     sg_error_t prepared =
         prepare_background_bound_completion(&paths, subjects, &bound);
     if (prepared != SG_OK)
