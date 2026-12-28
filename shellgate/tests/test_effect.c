@@ -34939,6 +34939,37 @@ static void test_direct_traversal_root_in_workspace(void) {
       gate,
       "WORK_ROOTS=$unknown prune_fixture jobs/stage jobs/stage/sub/a note",
       &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  sg_effect_rule_t symbolic = rule;
+  symbolic.id += 110u;
+  symbolic.first.path_tail_common_root = true;
+  symbolic.first.traversal_root_strict = true;
+  symbolic.first.minimum_traversal_root_depth = 1u;
+  symbolic.first.maximum_traversal_root_depth = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &symbolic, 1) == SG_OK);
+  check_with_limits(gate,
+                    "cd \"$unknown\" || exit 1; WORK_ROOTS=jobs:/other "
+                    "prune_fixture jobs/stage jobs/stage/a note",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd \"$unknown\" || exit 1; WORK_ROOTS=jobs "
+                    "prune_fixture jobs/stage jobs/stage/sub/a note",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, symbolic.id);
+  check_with_limits(gate,
+                    "cd \"$unknown\" || exit 1; WORK_ROOTS=jobs "
+                    "prune_fixture jobs/stage/deep jobs/stage/deep/a note",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, symbolic.id);
+  check_with_limits(gate,
+                    "cd \"$unknown\" || exit 1; WORK_ROOTS=jobs "
+                    "prune_fixture jobs/stage /jobs/stage/a note",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, symbolic.id);
+  check_with_limits(gate,
+                    "cd \"$unknown\" || exit 1; WORK_ROOTS=/jobs "
+                    "prune_fixture jobs/stage jobs/stage/a note",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, symbolic.id);
+  check_with_limits(gate,
+                    "cd \"$unknown\" || exit 1; WORK_ROOTS=$maybe "
+                    "prune_fixture jobs/stage jobs/other/a note",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, symbolic.id);
   sg_effect_rule_t anchored = rule;
   anchored.id += 1000u;
   anchored.first.path_tail_common_root = true;

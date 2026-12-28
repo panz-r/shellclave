@@ -19166,19 +19166,21 @@ static SHELL_NONNULL(2, 3) workspace_root_masks_t
     traversal_root_scope_masks(document_key_view_t file,
                                const launch_environment_root_list_t *roots,
                                const sg_effect_clause_t *clause,
-                               uint8_t candidates) {
+                               uint8_t candidates, bool symbolic) {
   workspace_root_masks_t result = {0, 0};
   for (uint8_t i = 0; candidates; ++i, candidates >>= 1) {
     if (!(candidates & 1u))
       continue;
     launch_environment_root_t root = roots->members[i];
-    fact_truth_t member = launch_path_in_environment_scope(
+    fact_truth_t member = workspace_path_membership(
         file, root,
         clause->traversal_root_strict ? LAUNCH_PATH_STRICT_TREE
                                       : LAUNCH_PATH_TREE,
-        clause->maximum_traversal_root_depth);
+        clause->maximum_traversal_root_depth, symbolic);
     if (member == FACT_YES && clause->minimum_traversal_root_depth) {
-      size_t root_length = root.base.length;
+      /* A symbolic match can only be against a relative workspace in
+       * the same comparison basis. No synthetic pathname escapes it. */
+      size_t root_length = symbolic ? 1u : root.base.length;
       if (root.relative.length)
         root_length += (root_length != 1u) + root.relative.length;
       if (!relative_target_depth_at_least(file.path, file.length, root_length,
@@ -20197,7 +20199,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 7, 8, 9) fact_truth_t
                         bool absent, uint32_t *visits, sg_error_t *error,
                         const sg_effect_clause_t *clause, uint32_t anchored_cwd,
                         sg_effect_operand_bytes_t traversal_root, bool opaque,
-                        bool symbolic_basis) {
+                        bool symbolic_basis, bool traversal_symbolic) {
   enum workspace_tail_relation relation = workspace_tail_relation(clause->kind);
   bool executable = helper_workspace_executable_kind(clause->kind);
   bool traversal = workspace_traversal_kind(clause->kind);
@@ -20207,8 +20209,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 7, 8, 9) fact_truth_t
   char symbolic_prefix[SG_EFFECT_MAX_PATH + 1u];
   size_t common_length = 0u, symbolic_length = 0u;
   unsigned shortest = SG_EFFECT_MAX_PATH, deepest = 0u;
-  unsigned symbolic_depth_bound =
-      clause->path_tail_common_root ? clause->maximum_path_tail_depth : 0u;
+  unsigned symbolic_depth_bound = clause->path_tail_common_root && !traversal
+                                      ? clause->maximum_path_tail_depth
+                                      : 0u;
   for (uint8_t j = 0; j < count; ++j) {
     active += declared[j].validity == FACT_YES && declared[j].result != FACT_NO;
     independently_check_targets |= declared[j].result == FACT_UNKNOWN;
@@ -20260,7 +20263,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 7, 8, 9) fact_truth_t
         deepest = depth;
     }
     fact_truth_t within_traversal = FACT_UNKNOWN;
-    if (traversal && identity == FACT_YES) {
+    if (traversal && identity == FACT_YES && symbolic == traversal_symbolic) {
+      /* A relative target and a relative declared root can cancel the
+       * same launch anchor. Mixed symbolic/absolute keys never join. */
       within_traversal = helper_declared_target_grade(
           FACT_YES, traversal_root,
           (sg_effect_operand_bytes_t){file.parent ? NULL : file.path,
@@ -20749,7 +20754,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 8, 9) fact_truth_t workspace_tail_values(
     sg_effect_operand_bytes_t cwd = workspace_tail_root_anchor(
         graph, cmd, clause, tail->directory, offset, &directory_scratch);
     /* Only declared argv with a common policy basis uses this projection.
-     * Retained opens and traversal roots keep their own setup evidence. */
+     * Independently retained opens keep their own setup evidence. */
     bool direct_symbolic =
         clause->kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_TREE ||
         clause->kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST ||
@@ -20779,6 +20784,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 8, 9) fact_truth_t workspace_tail_values(
       prepare_batch_workspace_root(&declared[j], roots[j], cwd, clause, lists,
                                    root_position);
     sg_effect_operand_bytes_t traversal_root = {0};
+    bool traversal_symbolic = false;
     effect_file_key_t root_scratch;
     if (workspace_traversal_kind(clause->kind)) {
       if (++*visits > SG_EFFECT_MAX_VISITS) {
@@ -20788,6 +20794,22 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 8, 9) fact_truth_t workspace_tail_values(
       fact_truth_t declared_root = declared_root_at_launch(
           graph, clause, cmd, tail->declared_root, lane, &root_scratch,
           &traversal_root, tail->directory);
+      if (declared_root == FACT_UNKNOWN && !cwd.data && !cmd->cwd_alternate &&
+          clause->relative_environment_root && !aux &&
+          !clause->path_tail_workspace_directories &&
+          clause->kind == SG_EFFECT_COMMAND_TARGET_TAIL_BELOW_WORKSPACE) {
+        sg_effect_operand_bytes_t spelling = helper_path_operand(
+            tail->declared_root, clause->operand_model->traversal_root_prefix);
+        sg_effect_operand_bytes_t relative;
+        if (spelling.data && spelling.data[0] != '/' &&
+            relative_file_tail(graph, spelling.data, spelling.length,
+                               root_scratch.bytes, &relative) == FACT_YES) {
+          traversal_root = (sg_effect_operand_bytes_t){root_scratch.bytes,
+                                                       relative.length + 1u};
+          declared_root = FACT_YES;
+          traversal_symbolic = symbolic_basis = true;
+        }
+      }
       document_key_view_t selected_root = {
           traversal_root.data,
           declared_root == FACT_YES ? traversal_root.length : FILE_KEY_UNKNOWN,
@@ -20798,7 +20820,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 8, 9) fact_truth_t workspace_tail_values(
           continue;
         if (clause->path_tail_common_root) {
           workspace_root_masks_t proof = traversal_root_scope_masks(
-              selected_root, &entry->roots, clause, entry->possible_roots);
+              selected_root, &entry->roots, clause, entry->possible_roots,
+              traversal_symbolic);
           entry->possible_roots &= proof.possible;
           entry->proved_roots &= proof.proved;
           entry->result = workspace_root_mask_grade((workspace_root_masks_t){
@@ -20806,7 +20829,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 8, 9) fact_truth_t workspace_tail_values(
         } else if (declared_root == FACT_YES) {
           uint8_t all = (uint8_t)((1u << entry->roots.count) - 1u);
           entry->result = workspace_root_mask_grade(traversal_root_scope_masks(
-              selected_root, &entry->roots, clause, all));
+              selected_root, &entry->roots, clause, all, traversal_symbolic));
         } else {
           entry->result = declared_root;
         }
@@ -20835,7 +20858,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 8, 9) fact_truth_t workspace_tail_values(
     path_tail_t cursor = *tail;
     fact_truth_t proof = scan_workspace_tail(
         graph, cmd, &cursor, declared, count, absent, visits, error, clause,
-        offset, traversal_root, opaque, symbolic_basis);
+        offset, traversal_root, opaque, symbolic_basis, traversal_symbolic);
     if (proof == FACT_UNKNOWN || !alternate)
       return proof;
     if (lane)
@@ -25776,7 +25799,8 @@ static SHELL_NONNULL(1, 2) fact_truth_t
   fact_truth_t member =
       traversal
           ? workspace_root_mask_grade(traversal_root_scope_masks(
-                file, roots, selector, (uint8_t)((1u << roots->count) - 1u)))
+                file, roots, selector, (uint8_t)((1u << roots->count) - 1u),
+                false))
           : path_in_environment_root_list(file, roots,
                                           selector->path_tail_strict,
                                           selector->maximum_path_tail_depth);
