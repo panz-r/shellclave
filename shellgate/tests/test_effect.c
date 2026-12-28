@@ -20143,6 +20143,30 @@ static void test_invocation_relative_auxiliary_binding(void) {
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60647);
   check_with_limits(gate, "cd ./tenant; worker_fixture 4<data/a 4<&-", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 60647);
+  limits.capture_launch_fd_covers = true;
+  rule.first.path = "data";
+  rule.first.path_length = 4u;
+  rule.first.scope_path_at_command_cwd = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "if probe; then exec 4<tenant/data/a || exit 1; "
+                    "else exec 4<tenant/data/b || exit 1; fi; "
+                    "cd ./tenant && worker_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then exec 4<tenant/data/a || exit 1; "
+                    "else exec 4<data/b || exit 1; fi; "
+                    "cd ./tenant && worker_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "if probe; then exec 4<data/a || exit 1; "
+                    "else exec 4<data/b || exit 1; fi; "
+                    "cd ./tenant && worker_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.scope_path_at_command_cwd = false;
+  rule.first.path = "/project";
+  rule.first.path_length = sizeof("/project") - 1u;
+  limits.capture_launch_fd_covers = false;
   st_policy_t *touch = command_policy("touch_fixture *");
   const sg_effect_operand_model_t resource = {
       .shape_policy = touch,

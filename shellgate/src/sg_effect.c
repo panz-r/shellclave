@@ -9876,10 +9876,14 @@ static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
                              const sg_effect_clause_t *clause,
                              bool allow_nonfile, document_key_context_t *keys) {
   if (auxiliary_route_binding_kind(clause->kind)) {
-    effect_file_key_t scratch;
-    document_key_view_t view;
-    return project_auxiliary_route_binding(graph, cmd, clause, keys, &scratch,
-                                           &view);
+    unsigned slot = clause->auxiliary_descriptor - SHELL_DEP_LAUNCH_FD_FIRST;
+    uint16_t cover = shell_dep_auxiliary_launch_cover(cmd, slot);
+    fact_truth_t mode = select_auxiliary_file(graph, cover, clause, slot);
+    if (mode == FACT_NO)
+      return FACT_NO;
+    fact_truth_t tree =
+        retained_launch_path_alternatives(graph, cmd, clause, cover, keys);
+    return mode < tree ? mode : tree;
   }
   bool input = clause->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_CWD_TREE ||
                clause->kind == SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE ||
