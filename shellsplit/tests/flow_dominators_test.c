@@ -4769,6 +4769,11 @@ static void cwd_command_route(void) {
       "CDPATH=/search:/search builtin cd work && next_step",
       "CDPATH=/search command -- cd work || next_step",
       "CDPATH=/project cd work && next_step",
+      "CDPATH=search cd work && next_step",
+      "CDPATH=.:/search cd work && next_step",
+      "CDPATH=/search:/search/. cd work && next_step",
+      "CDPATH=./. cd work && next_step",
+      "CDPATH=../search cd work && next_step",
   };
   for (size_t j = 0; j < sizeof finite_cdpath / sizeof *finite_cdpath; ++j) {
     CHECK(shellsplit_test_dep_graph_parse(finite_cdpath[j],
@@ -4781,13 +4786,14 @@ static void cwd_command_route(void) {
     CHECK(phases.invocation_count == 2);
     owner = flow.points[phases.invocation[1]].owner;
     const shell_dep_cmd_t *next_cmd = &dep.nodes[owner].cmd;
-    CHECK(next_cmd->cwd_known == (j == 3));
-    CHECK((next_cmd->cwd_alternate != 0u) == (j < 2));
-    if (j != 2)
+    bool finite_pair = j < 2 || (j >= 4 && j <= 6);
+    CHECK(next_cmd->cwd_known == (j == 3 || j == 7));
+    CHECK((next_cmd->cwd_alternate != 0u) == finite_pair);
+    if (finite_pair || next_cmd->cwd_known)
       CHECK(!strcmp(dep.cwd_buf.data + next_cmd->cwd_offset, "/project/work"));
-    if (j < 2)
+    if (finite_pair)
       CHECK(!strcmp(dep.cwd_buf.data + next_cmd->cwd_alternate - 1u,
-                    "/search/work"));
+                    j == 4 ? "/project/search/work" : "/search/work"));
   }
 
   const char *const logical_defaults[] = {

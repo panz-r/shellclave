@@ -52746,6 +52746,19 @@ static void test_approved_cwd_tree_union(void) {
         rule.id);
   check(gate, "HOME=./a HOME= cd && worker", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
         rule.id);
+  check(gate, "CDPATH=./. cd a && worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "CDPATH=./. cd a || worker", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "CDPATH=.:/workspace cd a && worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "CDPATH=/workspace:/workspace/. cd a && worker",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "cd /project/a && { cd /workspace/sub; CDPATH=. cd child && worker; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "cd /project/a && { cd /workspace/sub; CDPATH=search cd child && "
+        "worker; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   root_union[12] = 'a';
   rule.first.kind = SG_EFFECT_CWD_OUTSIDE_TREES;
   rule.action = SG_EFFECT_DENY_IF;

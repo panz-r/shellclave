@@ -3910,50 +3910,65 @@ static SHELL_NONNULL(1, 3, 4, 6) bool dep_cd_prefix_value(
                                                       bytes, capacity, written);
 }
 
-enum { DEP_CD_SEARCH_PATH_CAPACITY = 512 };
+enum { DEP_CD_SEARCH_PATH_CAPACITY = 512, DEP_CD_SEARCH_ROOTS = 2 };
 
-/* A literal CDPATH may contain any number of empty entries and at most
- * one distinct absolute directory. Empty elements and Bash's final
- * direct attempt use the original CWD. A named element can also print,
- * even when its logical destination equals the direct candidate. */
-static SHELL_NONNULL(1, 3, 4) bool dep_cd_bounded_search_path(
-    const dep_token_list_t *tokens, uint32_t command, const char *destination,
-    char searched[DEP_CD_SEARCH_PATH_CAPACITY]) {
+typedef struct {
   char list[257];
+  uint16_t start[DEP_CD_SEARCH_ROOTS], width[DEP_CD_SEARCH_ROOTS];
+  unsigned count;
+} dep_cd_search_t;
+
+/* A literal CDPATH may contain any number of empty elements and a small
+ * set of named directories. Empty elements and the final direct attempt
+ * use the original CWD. Repeated authored elements are not new arms. */
+static SHELL_NONNULL(1,
+                     3) bool dep_cd_search_roots(const dep_token_list_t *tokens,
+                                                 uint32_t command,
+                                                 dep_cd_search_t *search) {
   size_t length;
-  if (!dep_cd_prefix_value(tokens, command, "CDPATH", list, sizeof list,
-                           &length))
+  if (!dep_cd_prefix_value(tokens, command, "CDPATH", search->list,
+                           sizeof search->list, &length))
     return false;
-  size_t first_root = 0u, root_width = 0u;
   for (size_t first = 0; first < length;) {
-    const char *separator = memchr(list + first, ':', length - first);
-    size_t end = separator ? (size_t)(separator - list) : length;
+    const char *separator = memchr(search->list + first, ':', length - first);
+    size_t end = separator ? (size_t)(separator - search->list) : length;
     size_t width = end - first;
     if (width) {
-      if (list[first] != '/' ||
-          (root_width && (width != root_width ||
-                          memcmp(list + first, list + first_root, width))))
-        return false;
-      first_root = first;
-      root_width = width;
+      unsigned j = 0;
+      for (; j < search->count; ++j)
+        if (width == search->width[j] &&
+            !memcmp(search->list + first, search->list + search->start[j],
+                    width))
+          break;
+      if (j == search->count) {
+        if (j == DEP_CD_SEARCH_ROOTS)
+          return false;
+        search->start[j] = (uint16_t)first;
+        search->width[j] = (uint16_t)width;
+        ++search->count;
+      }
     }
     first = end + 1u;
   }
-  if (!root_width) {
-    searched[0] = '\0';
-    return true;
-  }
-  size_t separator = list[first_root + root_width - 1u] != '/';
-  size_t room = DEP_CD_SEARCH_PATH_CAPACITY - root_width - separator;
+  return true;
+}
+
+static SHELL_NONNULL(1, 3, 4) bool dep_cd_search_path(
+    const dep_cd_search_t *search, unsigned root, const char *destination,
+    char searched[DEP_CD_SEARCH_PATH_CAPACITY]) {
+  const char *base = search->list + search->start[root];
+  size_t width = search->width[root];
+  size_t separator = base[width - 1u] != '/';
+  size_t room = DEP_CD_SEARCH_PATH_CAPACITY - width - separator;
   size_t bytes = 0;
   while (bytes < room && destination[bytes])
     ++bytes;
   if (bytes == room)
     return false;
-  memcpy(searched, list + first_root, root_width);
+  memcpy(searched, base, width);
   if (separator)
-    searched[root_width] = '/';
-  memcpy(searched + root_width + separator, destination, bytes + 1u);
+    searched[width] = '/';
+  memcpy(searched + width + separator, destination, bytes + 1u);
   return true;
 }
 
@@ -17295,6 +17310,34 @@ static dep_cwd_state_t dep_cwd_join(dep_cwd_state_t a, dep_cwd_state_t b) {
   a.known = false;
   a.absolute = false;
   return a;
+}
+
+/* Project a single lexical request onto its actual incoming CWD lanes.
+ * Absolute requests collapse the lanes. Use the same interner and finite
+ * join for direct and CDPATH arms, including when their results converge. */
+static SHELL_NONNULL(1, 2, 4, 6) dep_cwd_state_t
+    dep_cd_request_cwd(shell_dep_graph_t *graph, dep_cwd_index_t *index,
+                       dep_cwd_state_t entry, const char *request,
+                       uint32_t capacity, uint32_t *status) {
+  bool absolute = request[0] == '/';
+  if (!absolute && !entry.known && !entry.alternate)
+    return entry;
+  dep_cwd_state_t after = {
+      .offset = cwd_resolve_dedup(graph, index, entry.offset, request, capacity,
+                                  status),
+      .known = true,
+      .absolute = absolute || entry.absolute || entry.alternate};
+  if (!*status && !absolute && entry.alternate) {
+    uint32_t other = cwd_resolve_dedup(graph, index, entry.alternate - 1u,
+                                       request, capacity, status);
+    if (!*status)
+      after = dep_cwd_join(
+          after,
+          (dep_cwd_state_t){.offset = other, .known = true, .absolute = true});
+  }
+  if (*status)
+    after = (dep_cwd_state_t){.offset = after.offset};
+  return after;
 }
 
 /* outcome is a prechecked status-bit index in [0, 5). */
@@ -37593,11 +37636,10 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         bool entry_is_root =
             cd_next_cwd.known && cd_next_cwd.absolute &&
             strcmp(out->cwd_buf.data + cd_next_cwd.offset, "/") == 0;
-        char searched[DEP_CD_SEARCH_PATH_CAPACITY] = {0};
+        dep_cd_search_t search = {.count = 0};
         bool covered =
             !arg_buf || !cwd_operand_uses_cdpath(arg_buf) ||
-            (!cd_physical &&
-             dep_cd_bounded_search_path(tokens, command, arg_buf, searched));
+            (!cd_physical && dep_cd_search_roots(tokens, command, &search));
         if (!arg_buf ||
             (cd_physical && !cwd_root_dot_path(arg_buf, entry_is_root))) {
           cd_next_cwd.known = false;
@@ -37605,50 +37647,41 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
             cd_next_cwd.absolute = false;
           range_cd_failure_writes[si] = true;
         } else if (!covered ||
-                   cwd_operand_may_fallback(arg_buf, entry_is_root) ||
-                   (searched[0] && cwd_operand_may_fallback(searched, false))) {
+                   cwd_operand_may_fallback(arg_buf, entry_is_root)) {
           cd_next_cwd.known = false;
           range_cd_failure_writes[si] = true;
-        } else if (arg_buf[0] == '/' || cd_next_cwd.known || cwd_alternate) {
-          if (arg_buf[0] == '/')
-            cd_next_cwd.known = cd_next_cwd.absolute = true;
+        } else {
+          dep_cwd_state_t entry = cd_next_cwd;
+          entry.alternate = cwd_alternate;
           uint32_t cwd_status = SHELL_DEP_STATUS_OK;
-          cd_next_cwd.offset =
-              cwd_resolve_dedup(out, &streams->cwd_index, cd_next_cwd.offset,
-                                arg_buf, effective_cwd_buf_size, &cwd_status);
-          if (cwd_alternate && arg_buf[0] != '/' && !cwd_status) {
-            uint32_t other =
-                cwd_resolve_dedup(out, &streams->cwd_index, cwd_alternate - 1u,
-                                  arg_buf, effective_cwd_buf_size, &cwd_status);
-            if (!cwd_status) {
-              /* Parent traversals can converge; use the interner's identity
-               * rather than comparing two reconstructed path strings. */
-              if (other == cd_next_cwd.offset)
-                cd_next_cwd.known = cd_next_cwd.absolute = true;
-              else
-                cd_next_cwd.alternate = (uint16_t)(other + 1u);
+          cd_next_cwd =
+              dep_cd_request_cwd(out, &streams->cwd_index, entry, arg_buf,
+                                 effective_cwd_buf_size, &cwd_status);
+          /* Every named element is relative to the original CWD, never
+           * to the result of a previous search attempt. Stop after the
+           * shared join has become opaque; more arms cannot recover it. */
+          for (unsigned j = 0; j < search.count && !cwd_status &&
+                               (cd_next_cwd.known || cd_next_cwd.alternate);
+               ++j) {
+            char searched[DEP_CD_SEARCH_PATH_CAPACITY];
+            if (!dep_cd_search_path(&search, j, arg_buf, searched) ||
+                cwd_operand_may_fallback(searched, entry_is_root)) {
+              cd_next_cwd = (dep_cwd_state_t){.offset = cd_next_cwd.offset};
+              break;
             }
-          }
-          if (searched[0] && !cwd_status) {
-            uint32_t search_offset = cwd_resolve_dedup(
-                out, &streams->cwd_index, cd_next_cwd.offset, searched,
-                effective_cwd_buf_size, &cwd_status);
-            if (!cwd_status)
-              cd_next_cwd = dep_cwd_join(
-                  cd_next_cwd, (dep_cwd_state_t){.offset = search_offset,
-                                                 .known = true,
-                                                 .absolute = true});
+            dep_cwd_state_t selected =
+                dep_cd_request_cwd(out, &streams->cwd_index, entry, searched,
+                                   effective_cwd_buf_size, &cwd_status);
+            cd_next_cwd = dep_cwd_join(cd_next_cwd, selected);
           }
           out->status |= cwd_status;
-          if (cwd_status & SHELL_DEP_STATUS_TRUNCATED) {
-            cd_next_cwd.known = false;
-            cd_next_cwd.alternate = 0u;
-          }
+          if (cwd_status & SHELL_DEP_STATUS_TRUNCATED)
+            cd_next_cwd = (dep_cwd_state_t){.offset = cd_next_cwd.offset};
         }
-        /* The named CDPATH arm can report after chdir. A failed cd can
+        /* A named CDPATH arm can report after chdir. A failed cd can
          * therefore still have moved to one of the modeled directories,
          * and the existing status join owns that loss of precision. */
-        if (searched[0] || !covered)
+        if (search.count || !covered)
           range_cd_failure_writes[si] = true;
         shell_source_scratch_release(mark);
         shell_source_stack_rewind(word_mark);
