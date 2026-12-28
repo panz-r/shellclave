@@ -23459,6 +23459,28 @@ static void test_prior_success_uses_verifiers_final_binding(void) {
       "relay_fixture -- use_fixture /project/left/result 2>>result; "
       "inspect_fixture </project/left/result",
       &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_effect_rule_t exclude = rule;
+  exclude.action = SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE;
+  exclude.invalidator = NULL;
+  exclude.first = helper_reset;
+  exclude.second = rule.first;
+  const char mixed_helper_same_route[] =
+      "cd /project/left || cd /project/right || exit 1; "
+      "relay_fixture -- use_fixture /project/left/result 2>>result; "
+      "inspect_fixture </project/left/result";
+  CHECK(sg_gate_set_effect_rules(gate, &exclude, 1) == SG_OK);
+  check_with_limits(
+      gate,
+      "cd /project/left || cd /project/right || exit 1; "
+      "relay_fixture -- use_fixture /project/left/result 2>>result; "
+      "inspect_fixture </project/right/result",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, mixed_helper_same_route, &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, rule.id);
+  exclude.action = SG_EFFECT_DENY_IF_SHARED_KEY_ROUTE;
+  CHECK(sg_gate_set_effect_rules(gate, &exclude, 1) == SG_OK);
+  check_with_limits(gate, mixed_helper_same_route, &limits, SG_EFFECT_NO_MATCH,
+                    0, 0);
   sg_gate_free(gate);
   st_policy_free(use);
   st_policy_free(wrapper);

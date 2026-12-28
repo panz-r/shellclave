@@ -30439,7 +30439,7 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) uint16_t
                              route_keys_t *keys,
                              command_subject_index_t *subjects,
                              sg_error_t *error, bool create,
-                             bool invalidation) {
+                             bool allow_possible) {
   const shell_dep_node_t *node = &graph->nodes[owner];
   operand_storage_t storage;
   helper_binding_selection_t binding = {0};
@@ -30447,11 +30447,11 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) uint16_t
       node, selector, &storage, subjects, error, &binding);
   if (*error != SG_OK ||
       (subject != FACT_YES &&
-       !(invalidation && subject == FACT_UNKNOWN && binding.possible_lanes)))
+       !(allow_possible && subject == FACT_UNKNOWN && binding.possible_lanes)))
     return subject == FACT_NO ? 0 : UINT16_MAX;
   return helper_bound_document_labels(
       graph, owner, selector, binding.fd, keys, subjects->document_keys, create,
-      invalidation ? binding.possible_lanes : 0);
+      allow_possible ? binding.possible_lanes : 0);
 }
 
 /* Keep single-key proofs on their usual fast path. Switch to the
@@ -31807,9 +31807,13 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) uint16_t
                            route_keys_t *keys,
                            command_subject_index_t *subjects, sg_error_t *error,
                            bool proof_only) {
-  if (!proof_only)
+  if (!proof_only) {
+    if (helper_wrapper_file_operand_kind(selector->kind))
+      return helper_binding_key_cover(graph, owner, selector, keys, subjects,
+                                      error, true, true);
     return possible_binding_keys(graph, owner, selector, keys, subjects, error,
                                  true);
+  }
   uint8_t key;
   if (helper_wrapper_file_operand_kind(selector->kind)) {
     operand_storage_t operands;
