@@ -33918,6 +33918,34 @@ static void test_fixed_pathname_tails_require_glob_evidence(void) {
     fields.fields = NULL;
     fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_ERASED;
 
+    sg_effect_rule_t spelling_counts = restricted;
+    spelling_counts.id += 93u;
+    spelling_counts.first.path_tail_expansion_match_bounds[0].minimum = 2u;
+    spelling_counts.first.path_tail_expansion_match_bounds[0].maximum_plus_one =
+        3u;
+    spelling_counts.first.path_tail_expansion_match_bounds[1].maximum_plus_one =
+        1u;
+    CHECK(sg_gate_set_effect_rules(gate, &spelling_counts, 1) == SG_OK);
+    fields.fields = "16:/jobs/in.fixture,17:/jobs/out.fixture,";
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+    check_source_fields(gate, both_spellings[j], buffer, size,
+                        SG_EFFECT_NO_MATCH, 0);
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED;
+    check_source_fields(gate, both_spellings[j], buffer, size,
+                        SG_EFFECT_UNKNOWN, spelling_counts.id);
+    fields.fields = "16:/jobs/in.fixture,";
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+    check_source_fields(gate, both_spellings[j], buffer, size, SG_EFFECT_MATCH,
+                        spelling_counts.id);
+    check_source_fields(gate, all_erased[j], buffer, size, SG_EFFECT_NO_MATCH,
+                        0); /* Two matching fields, from separate copies. */
+    spelling_counts.first.path_tail_expansion_match_bounds[0].maximum_plus_one =
+        2u;
+    CHECK(sg_gate_set_effect_rules(gate, &spelling_counts, 1) ==
+          SG_ERR_INVALID);
+    fields.fields = NULL;
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_ERASED;
+
     sg_effect_rule_t resolved_cap = rule;
     resolved_cap.first.path_tail_pathname_cap_kind =
         SG_EFFECT_PATHNAME_WINDOW_CAP_RESOLVED_WORDS;

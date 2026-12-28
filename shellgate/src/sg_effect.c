@@ -2648,6 +2648,16 @@ static bool setting_accepts_environment_origin(uint8_t origin) {
          setting_named_environment_union(origin);
 }
 
+static SHELL_NONNULL(1) unsigned pathname_spelling_bound_rows(
+    const sg_effect_clause_t *clause) {
+  unsigned rows = 0u;
+  for (unsigned j = 0; j < EFFECT_SETTING_SET_LIMIT; ++j)
+    if (clause->path_tail_expansion_match_bounds[j].minimum ||
+        clause->path_tail_expansion_match_bounds[j].maximum_plus_one)
+      rows |= 1u << j;
+  return rows;
+}
+
 static SHELL_NONNULL(1) bool pathname_window_has_field_contract(
     const sg_effect_clause_t *clause) {
   return clause->path_tail_requires_no_glob_fallback ||
@@ -2658,7 +2668,8 @@ static SHELL_NONNULL(1) bool pathname_window_has_field_contract(
          clause->path_tail_requires_unique_allowed_expansions ||
          clause->path_tail_required_matching_expansions ||
          clause->path_tail_required_erased_expansions ||
-         clause->path_tail_pathname_cap_kind;
+         clause->path_tail_pathname_cap_kind ||
+         pathname_spelling_bound_rows(clause);
 }
 
 static SHELL_NONNULL(1) unsigned setting_named_rows(
@@ -3868,7 +3879,8 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
     return false;
   unsigned matched_rows = c->path_tail_required_matching_expansions;
   unsigned erased_rows = c->path_tail_required_erased_expansions;
-  if (matched_rows || erased_rows) {
+  unsigned bound_rows = pathname_spelling_bound_rows(c);
+  if (matched_rows || erased_rows || bound_rows) {
     if ((matched_rows & erased_rows) || !c->operand_model ||
         (c->path_tail_allow_empty && !c->path_tail_empty_requires_glob_erasure))
       return false;
@@ -3882,8 +3894,16 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
     unsigned count = 0u;
     while (shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK)
       ++count; /* Validated above, at most eight rows. */
-    if ((matched_rows | erased_rows) >> count)
+    if ((matched_rows | erased_rows | bound_rows) >> count)
       return false;
+    for (unsigned j = 0; j < count; ++j) {
+      unsigned minimum = c->path_tail_expansion_match_bounds[j].minimum;
+      unsigned maximum =
+          c->path_tail_expansion_match_bounds[j].maximum_plus_one;
+      if (maximum &&
+          (minimum >= maximum || (maximum == 1u && (matched_rows & (1u << j)))))
+        return false;
+    }
   }
   if (c->path_tail_pathname_cap_kind >
           SG_EFFECT_PATHNAME_WINDOW_CAP_GLOB_FIELDS ||
@@ -16847,6 +16867,9 @@ static SHELL_NONNULL(1, 2) bool same_pathname_window_contract(
              b->path_tail_required_matching_expansions &&
          a->path_tail_required_erased_expansions ==
              b->path_tail_required_erased_expansions &&
+         !memcmp(a->path_tail_expansion_match_bounds,
+                 b->path_tail_expansion_match_bounds,
+                 sizeof(a->path_tail_expansion_match_bounds)) &&
          a->path_tail_pathname_cap == b->path_tail_pathname_cap &&
          a->path_tail_pathname_cap_kind == b->path_tail_pathname_cap_kind &&
          a->path_tail_empty_requires_glob_erasure ==
@@ -17680,6 +17703,10 @@ static SHELL_NONNULL(1, 2) fact_truth_t
   unsigned row_count = each || unique || required_modes[0] || required_modes[1]
                            ? (unsigned)spellings.count
                            : 0u;
+  unsigned bound_rows = pathname_spelling_bound_rows(clause);
+  source_field_count_t row_fields[EFFECT_SETTING_SET_LIMIT];
+  if (bound_rows)
+    memset(row_fields, 0, sizeof row_fields);
   pathname_spelling_cover_t coverage = {0};
   bool all_erasures =
       clause->path_tail_requires_all_erasures_certified || spellings.count;
@@ -17766,6 +17793,12 @@ static SHELL_NONNULL(1, 2) fact_truth_t
           if (row_count)
             pathname_note_spelling(&coverage, bits, local.lower != 0u,
                                    PATHNAME_SPELLING_MATCHED);
+          for (unsigned pending = bits & bound_rows; pending;
+               pending &= pending - 1u) {
+            unsigned row = shell_ctz32(pending);
+            row_fields[row].lower += local.lower;
+            row_fields[row].upper += local.upper;
+          }
         }
         if (cap_words || minimum_words || minimum_resolved) {
           words.lower += local.lower != 0u;
@@ -17823,6 +17856,18 @@ static SHELL_NONNULL(1, 2) fact_truth_t
     if (required_modes[j] & ~coverage.possible[j])
       return FACT_NO;
     if (required_modes[j] & ~coverage.certain[j])
+      result = FACT_UNKNOWN;
+  }
+  for (unsigned pending = bound_rows; pending; pending &= pending - 1u) {
+    unsigned row = shell_ctz32(pending);
+    unsigned minimum = clause->path_tail_expansion_match_bounds[row].minimum;
+    unsigned maximum =
+        clause->path_tail_expansion_match_bounds[row].maximum_plus_one;
+    if (row_fields[row].upper < minimum ||
+        (maximum && row_fields[row].lower >= maximum))
+      return FACT_NO;
+    if (row_fields[row].lower < minimum ||
+        (maximum && row_fields[row].upper >= maximum))
       result = FACT_UNKNOWN;
   }
   if (resolved.upper < minimum_resolved)

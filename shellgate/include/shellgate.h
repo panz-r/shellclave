@@ -2699,6 +2699,13 @@ typedef struct {
    * are disjoint; unresolved classification stays unproved. */
   uint8_t path_tail_required_matching_expansions;
   uint8_t path_tail_required_erased_expansions;
+  /* Quantitative shape by authored spelling row: total actual matched
+   * fields inside the located window, summed over its occurrences.
+   * Zero minimum has no effect; maximum_plus_one of one forbids matches
+   * and zero disables that upper bound. Erasures contribute no fields. */
+  struct {
+    uint16_t minimum, maximum_plus_one;
+  } path_tail_expansion_match_bounds[8];
   /* Cap one class of fields in the same declared nonempty window, or count
    * source words that erased or contributed a pathname match there. A zero
    * cap excludes only the specified class.
