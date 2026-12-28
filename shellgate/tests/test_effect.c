@@ -36322,6 +36322,7 @@ static void test_pending_background_budget_by_workspace(void) {
   for (size_t j = 0; j < sizeof batch / sizeof *batch; ++j) {
     batch[j] = rule;
     batch[j].id = (uint32_t)(63800u + j);
+    batch[j].max_attempts = 2u + j % (SG_EFFECT_MAX_ATTEMPTS - 1u);
   }
   CHECK(sg_gate_set_effect_rules(gate, batch, sizeof batch / sizeof *batch) ==
         SG_OK);
@@ -36332,6 +36333,19 @@ static void test_pending_background_budget_by_workspace(void) {
                          "PRIMARY=/project worker_fixture two &";
   check_with_limits(gate, grouped, &limits, SG_EFFECT_NO_MATCH, 0, 0);
   CHECK(sg_test_background_pending_key_censuses() - scans == 2u);
+  /* A looser cap reuses the first proof. A later tighter cap must still
+   * identify the original witness, with the verdict of its own step. */
+  const size_t last = sizeof batch / sizeof *batch - 1u;
+  batch[last].max_attempts = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, batch, last + 1u) == SG_OK);
+  scans = sg_test_background_pending_key_censuses();
+  const char unjoined[] = "unset PRIMARY BACKUP CUT ALT || exit 1; "
+                          "BACKUP=/project worker_fixture one & "
+                          "PRIMARY=/project worker_fixture two &";
+  check_with_limits(gate, unjoined, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    batch[last].id);
+  CHECK(sg_test_background_pending_key_censuses() - scans == 4u);
+  batch[0].max_attempts = batch[1].max_attempts = 1u;
   sg_effect_clause_t distinct_completion = other_completion;
   distinct_completion.environment_precedence = "ALT:CUT";
   batch[1].background_completion_selector = &distinct_completion;
@@ -36797,7 +36811,7 @@ static void test_keyed_background_budget_between_joins(void) {
         "worker_fixture blue & if finish_fixture blue; then worker_fixture "
         "blue & fi",
         SG_EFFECT_NO_MATCH, 0, 0);
-  CHECK(sg_test_background_pending_key_censuses() - scans == 4u);
+  CHECK(sg_test_background_pending_key_censuses() - scans == 2u);
   /* The same return edge is selected by both bodies. The independently
    * declared second operand clears green, not the launched blue family. */
   add_command_pattern(finish, "finish_fixture * *");

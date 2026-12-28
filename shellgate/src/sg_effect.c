@@ -23113,6 +23113,7 @@ typedef struct {
   background_pending_frontiers_t *frontiers;
   uint16_t selective_group;
   uint16_t selective_known;
+  uint8_t selective_proved; /* Smallest cap proved free of a witness. */
   background_pending_witness_t selective[SHELL_FLOW_MAX_ATTEMPT_LIMIT];
   background_pending_key_t pending[2];
   background_pending_census_t census;
@@ -26461,14 +26462,20 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
                                         uint32_t *visits,
                                         sg_effect_result_t *best, int *rank) {
   background_reset_schedule_t *memo = parent->reset_schedule;
-  unsigned index = step->rule.max_attempts - 1u;
+  uint8_t cap = (uint8_t)step->rule.max_attempts;
+  unsigned index = cap - 1u;
   unsigned bit = 1u << index;
   uint16_t group = step->projection_group;
   background_pending_witness_t result = {SHELL_FLOW_NO_OWNER, FACT_NO};
   if (group && group != memo->selective_group) {
     memo->selective_group = group;
     memo->selective_known = 0;
+    memo->selective_proved = 0;
   }
+  /* Only proved absence is monotone across caps. A smaller cap may cross
+   * at a different observation or have a different certainty grade. */
+  if (group && memo->selective_proved && cap >= memo->selective_proved)
+    return SG_OK;
   if (group && (memo->selective_known & bit)) {
     result = memo->selective[index];
   } else {
@@ -26477,8 +26484,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
     if (error != SG_OK)
       return error;
     if (group) {
-      memo->selective[index] = result;
-      memo->selective_known |= (uint16_t)bit;
+      if (result.owner == SHELL_FLOW_NO_OWNER)
+        memo->selective_proved = cap;
+      else {
+        memo->selective[index] = result;
+        memo->selective_known |= (uint16_t)bit;
+      }
     }
   }
   if (result.owner != SHELL_FLOW_NO_OWNER)
