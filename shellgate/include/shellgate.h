@@ -2754,9 +2754,9 @@ typedef struct {
    * any covering root. All entries must still form a valid declaration.
    * Position is about policy-authored roots, not OS executable lookup. */
   uint8_t executable_environment_root_position;
-  /* On direct executable request predicates or bound search directory
-   * lists, optional bits indexed by SHELL_DEP_COMMAND_{DIRECT,SEARCH,EXEC}.
-   * Select the final resolved Bash wrapper before the explicit pathname.
+  /* On direct executable requests or fixed search-directory lists,
+   * optional bits indexed by SHELL_DEP_COMMAND_{DIRECT,SEARCH,EXEC}.
+   * Select the final resolved Bash wrapper before the command request.
    * Zero preserves the ordinary behavior. This is not a classification
    * of earlier wrappers and does not identify a runtime executable. */
   uint8_t executable_request_wrappers;

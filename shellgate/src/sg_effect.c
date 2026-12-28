@@ -3450,7 +3450,7 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
   if ((c->executable_request_wrappers || c->executable_standard_path_request) &&
       !executable_path_kind(c->kind) &&
       !executable_environment_roots_kind(c->kind) &&
-      !c->path_list_binds_executable)
+      !fixed_env_path_list_kind(c->kind))
     return false;
   unsigned wrapper_mask = (1u << SHELL_DEP_COMMAND_DIRECT) |
                           (1u << SHELL_DEP_COMMAND_SEARCH) |
@@ -9232,13 +9232,11 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
   return grade;
 }
 
-/* Shellsplit owns wrapper selection and lexical normalization. This
- * checks a requested path before executable lookup, not the result of it. */
-static SHELL_NONNULL(1, 3, 4, 5) fact_truth_t
-    executable_request_word(const shell_dep_cmd_t *cmd, bool absolute_only,
-                            const sg_effect_clause_t *clause,
-                            char word[SG_EFFECT_MAX_PATH + 1u],
-                            size_t *length) {
+/* Wrapper and standard-search intent are already facts on the semantic
+ * command view. A search-list rule need not decode the requested path. */
+static SHELL_NONNULL(1, 2) fact_truth_t
+    executable_request_mode(const shell_dep_cmd_t *cmd,
+                            const sg_effect_clause_t *clause) {
   if (!cmd->effective_command_known)
     return FACT_UNKNOWN;
   uint8_t wrappers = clause->executable_request_wrappers;
@@ -9250,6 +9248,19 @@ static SHELL_NONNULL(1, 3, 4, 5) fact_truth_t
   if (cmd->effective_command_wrapper == SHELL_DEP_COMMAND_BUILTIN ||
       (wrappers && !(wrappers & (1u << cmd->effective_command_wrapper))))
     return FACT_NO;
+  return FACT_YES;
+}
+
+/* Shellsplit owns wrapper selection and lexical normalization. This
+ * checks a requested path before executable lookup, not the result of it. */
+static SHELL_NONNULL(1, 3, 4, 5) fact_truth_t
+    executable_request_word(const shell_dep_cmd_t *cmd, bool absolute_only,
+                            const sg_effect_clause_t *clause,
+                            char word[SG_EFFECT_MAX_PATH + 1u],
+                            size_t *length) {
+  fact_truth_t mode = executable_request_mode(cmd, clause);
+  if (mode != FACT_YES)
+    return mode;
   if (!decode_arg(cmd, cmd->effective_command_token, word,
                   SG_EFFECT_MAX_PATH + 1u, length, NULL))
     return FACT_UNKNOWN;
@@ -18897,15 +18908,20 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
     bool missing_local_root = c->workspace_root_requires_command_assignment &&
                               !c->workspace_root_precedence &&
                               !index->latest[0][i];
-    bool need_row = !missing_local_root && !presence_only &&
-                    (need_absence || effective) && flow && !inherited &&
-                    (report || !index->latest[0][i]);
+    fact_truth_t lookup = fixed_list && !c->path_list_binds_executable &&
+                                  (c->executable_request_wrappers ||
+                                   c->executable_standard_path_request)
+                              ? executable_request_mode(&node->cmd, c)
+                              : FACT_YES;
+    bool need_row = lookup != FACT_NO && !missing_local_root &&
+                    !presence_only && (need_absence || effective) && flow &&
+                    !inherited && (report || !index->latest[0][i]);
     document_key_view_t path = {.length = FILE_KEY_UNKNOWN};
     document_key_view_t second_path;
     const document_key_view_t *other_path = NULL;
     effect_file_key_t scratch;
-    bool path_disproved = false;
-    fact_truth_t mode = FACT_YES;
+    bool path_disproved = lookup == FACT_NO;
+    fact_truth_t mode = lookup;
     file_projection_t projected;
     bool operand_choices = has_operand && node->cmd.cwd_alternate;
     if (has_operand) {
