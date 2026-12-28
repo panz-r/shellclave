@@ -36969,6 +36969,19 @@ static void test_pending_background_budget_between_join_barriers(void) {
   check(gate, qualified, SG_EFFECT_NO_MATCH, 0, 0);
   limits[0].attempt_exits = 0x80u;
   CHECK(sg_gate_set_effect_rules(gate, limits, 1) == SG_ERR_INVALID);
+  /* A possible completion's optimistic cut is shared across cap values.
+   * Repeated passes retain one schedule per evaluation, not one per cap. */
+  for (unsigned j = 0; j < REPEATED_LIMITS; ++j) {
+    limits[j] = scoped;
+    limits[j].id += j;
+    limits[j].max_attempts = (uint8_t)(2u + (j & 1u));
+  }
+  CHECK(sg_gate_set_effect_rules(gate, limits, REPEATED_LIMITS) == SG_OK);
+  builds = sg_test_background_reset_schedule_builds();
+  sweeps = sg_test_background_pending_sweeps();
+  check(gate, mixed_cwd, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_test_background_reset_schedule_builds() - builds == 2u);
+  CHECK(sg_test_background_pending_sweeps() - sweeps == 8u);
   free(limits);
   rule.background_completion_policy = NULL;
   rule.background_completion_requires_wait_all = false;

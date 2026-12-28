@@ -23110,7 +23110,7 @@ typedef struct {
 } background_pending_witness_t;
 
 typedef struct {
-  shell_flow_schedule_t *value;
+  shell_flow_schedule_t *value[2]; /* Certain cuts, then possible cuts. */
   background_pending_frontiers_t *frontiers;
   uint16_t selective_group;
   uint16_t selective_known;
@@ -23118,7 +23118,8 @@ typedef struct {
   background_pending_key_t pending[2];
   background_pending_census_t census;
   background_pending_key_census_t *key_census;
-  bool attempted, ready, frontiers_attempted, key_census_attempted;
+  unsigned attempted, ready;
+  bool frontiers_attempted, key_census_attempted;
 } background_reset_schedule_t;
 
 typedef struct {
@@ -25492,13 +25493,14 @@ qualify_reuse:
    * contract is evaluated, retain graph-only results if its reached
    * cuts are identical; binding-specific answers were invalidated above. */
   if (memcmp(&prior_cuts, &parent->completion_cuts, sizeof prior_cuts)) {
-    parent->reset_schedule->ready = false;
+    parent->reset_schedule->ready = 0u;
     memset(parent->reset_schedule->pending, 0,
            sizeof(parent->reset_schedule->pending));
     parent->join_ready = false;
   }
   if (memcmp(&prior_possible, &parent->completion_possible_only,
              sizeof prior_possible)) {
+    parent->reset_schedule->ready &= ~2u;
     parent->reset_schedule->pending[0] = (background_pending_key_t){0};
     parent->join_ready = false;
   }
@@ -25715,38 +25717,29 @@ size_t sg_test_background_pending_key_censuses(void) {
 }
 #endif
 
-/* Optional operation-local schedule. Allocation failure cannot change
- * a verdict; an uncached query still uses the shared bounded analysis. */
-static SHELL_NONNULL(1) const shell_flow_schedule_t *background_reset_schedule(
-    background_parent_cache_t *parent) {
+/* Keep one lazily retained schedule per grade of completion cut. Both
+ * query families use the same parent graph and exact cut topology.
+ * Allocation failure only selects the caller's transient schedule. */
+static SHELL_NONNULL(1, 2) const shell_flow_schedule_t
+    *background_reset_schedule(background_parent_cache_t *parent,
+                               const shell_flow_edge_cuts_t *cuts,
+                               bool optimistic) {
   background_reset_schedule_t *memo = parent->reset_schedule;
-  if (!memo->attempted) {
-    memo->attempted = true;
-    memo->value = malloc(sizeof(*memo->value));
+  unsigned bit = 1u << optimistic;
+  if (!(memo->attempted & bit)) {
+    memo->attempted |= bit;
+    memo->value[optimistic] = malloc(sizeof(*memo->value[optimistic]));
   }
-  if (memo->value && !memo->ready) {
+  shell_flow_schedule_t *schedule = memo->value[optimistic];
+  if (schedule && !(memo->ready & bit)) {
     shell_flow_schedule_build_between_resets(&parent->graph, &parent->reached,
-                                             &parent->completion_cuts,
-                                             memo->value);
-    memo->ready = true;
+                                             cuts, schedule);
+    memo->ready |= bit;
 #ifdef SHELLGATE_TEST_ALLOCATOR
     ++test_background_reset_schedule_builds;
 #endif
   }
-  return memo->value;
-}
-
-/* Keep the optional retained schedule an optimization even for a
- * completion-qualified query. Allocation failure uses the same kernel. */
-static SHELL_NONNULL(1, 2) uint16_t background_pending_without_memo(
-    const background_parent_cache_t *parent, const uint16_t *offsets,
-    uint8_t limit, const shell_flow_point_set_t *completion_live) {
-  shell_flow_schedule_t schedule;
-  shell_flow_schedule_build_between_resets(&parent->graph, &parent->reached,
-                                           &parent->completion_cuts, &schedule);
-  return shell_flow_sparse_total_attempt_limit_on_schedule(
-      &parent->graph, &schedule, &parent->completion_cuts, offsets, limit,
-      completion_live);
+  return schedule;
 }
 
 /* A second demand for the same observations and cuts earns a frontier.
@@ -25785,17 +25778,15 @@ static SHELL_NONNULL(1, 2) uint8_t
 
   const shell_flow_edge_cuts_t *resets = NULL;
   const shell_flow_schedule_t *schedule;
-  shell_flow_schedule_t optimistic;
+  shell_flow_schedule_t transient;
   shell_flow_edge_cuts_t optimistic_cuts;
   if (!pass && parent->has_possible_completion) {
     background_assume_possible_completions(parent, &optimistic_cuts);
     resets = &optimistic_cuts;
-    shell_flow_schedule_build_between_resets(&parent->graph, &parent->reached,
-                                             resets, &optimistic);
-    schedule = &optimistic;
+    schedule = background_reset_schedule(parent, resets, true);
   } else if (parent->has_completion_cuts) {
     resets = &parent->completion_cuts;
-    schedule = background_reset_schedule(parent);
+    schedule = background_reset_schedule(parent, resets, false);
   } else {
     ensure_flow_schedule(&parent->graph, &parent->reached, &parent->schedule);
     schedule = &parent->schedule.value;
@@ -25821,12 +25812,13 @@ static SHELL_NONNULL(1, 2) uint8_t
       return saved[limit];
     }
   }
-  uint16_t witness =
-      schedule ? shell_flow_sparse_total_attempt_limit_on_schedule(
-                     &parent->graph, schedule, resets, offsets, limit,
-                     completion_live)
-               : background_pending_without_memo(parent, offsets, limit,
-                                                 completion_live);
+  if (!schedule) {
+    shell_flow_schedule_build_between_resets(&parent->graph, &parent->reached,
+                                             resets, &transient);
+    schedule = &transient;
+  }
+  uint16_t witness = shell_flow_sparse_total_attempt_limit_on_schedule(
+      &parent->graph, schedule, resets, offsets, limit, completion_live);
   return witness == SHELL_FLOW_NO_POINT ? SHELL_FLOW_NO_OWNER : owner[witness];
 }
 
@@ -26350,7 +26342,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
     schedule = &parent->schedule.value;
   } else if (parent->has_completion_cuts) {
     resets = &parent->completion_cuts;
-    schedule = background_reset_schedule(parent);
+    schedule = background_reset_schedule(parent, resets, false);
     if (!schedule) {
       shell_flow_schedule_build_between_resets(&parent->graph, &parent->reached,
                                                resets, &cold);
@@ -26417,10 +26409,15 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
       shell_flow_edge_cuts_t optimistic_cuts;
       shell_flow_schedule_t optimistic;
       background_assume_possible_completions(parent, &optimistic_cuts);
-      shell_flow_schedule_build_between_resets(&parent->graph, &parent->reached,
-                                               &optimistic_cuts, &optimistic);
+      const shell_flow_schedule_t *cut_schedule =
+          background_reset_schedule(parent, &optimistic_cuts, true);
+      if (!cut_schedule) {
+        shell_flow_schedule_build_between_resets(
+            &parent->graph, &parent->reached, &optimistic_cuts, &optimistic);
+        cut_schedule = &optimistic;
+      }
       witness = shell_flow_sparse_key_attempt_limit_with_reset_schedule(
-          &parent->graph, &optimistic, &optimistic_cuts, offsets, labels,
+          &parent->graph, cut_schedule, &optimistic_cuts, offsets, labels,
           limit);
     } else {
       witness = shell_flow_sparse_key_attempt_limit_with_reset_schedule(
@@ -34473,7 +34470,8 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   sg_error_t error = effect_eval(
       plan, graph, out, arguments, can_trace ? &context : NULL, &keys,
       &environment_rows, &limit_rows, covers, &argv_cache, &reset_schedule);
-  free(reset_schedule.value);
+  free(reset_schedule.value[0]);
+  free(reset_schedule.value[1]);
   free(reset_schedule.frontiers);
   free(reset_schedule.key_census);
   free(argv_cache.arena);
