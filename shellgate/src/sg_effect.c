@@ -25095,11 +25095,16 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 9, 10) fact_truth_t
                          : 0;
   if (auxiliary_route_binding_kind(selector->kind)) {
     uint32_t slot = selector->auxiliary_descriptor - SHELL_DEP_LAUNCH_FD_FIRST;
-    uint16_t file = shell_dep_auxiliary_launch_file(&node->cmd, slot);
+    uint16_t cover = shell_dep_auxiliary_launch_cover(&node->cmd, slot);
     /* This role requires its original open mode as well as a pathname.
      * Only the admitted slot and mode may contribute their CWD cover. */
-    if (select_auxiliary_file(graph, file, selector, slot) == FACT_YES)
-      choices = file;
+    fact_truth_t mode = select_auxiliary_file(graph, cover, selector, slot);
+    if (mode == FACT_NO) {
+      *unresolved = false;
+      return FACT_NO;
+    }
+    if (mode == FACT_YES)
+      choices = cover;
   }
   /* One retained descriptor can still carry multiple lexical requests
    * from its original opening CWD. Do not rebase it at this launch. */

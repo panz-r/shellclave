@@ -38456,6 +38456,28 @@ static void test_background_roles_with_surviving_file_bindings(void) {
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "write_fixture 3>>work/a & read_fixture 4<work/b &",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  limits.capture_launch_fd_covers = true;
+  check_with_limits(gate,
+                    "if probe; then exec 3>>work/a || exit 1; "
+                    "else exec 3>>work/b || exit 1; fi; "
+                    "write_fixture 1>&- & read_fixture 4<work/c &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then exec 3>>work/a || exit 1; "
+                    "else exec 3>>work/b || exit 1; fi; "
+                    "write_fixture 1>&- & read_fixture 4<work/a &",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "if probe; then exec 3>work/a || exit 1; "
+                    "else exec 3>work/b || exit 1; fi; "
+                    "write_fixture 1>&- & read_fixture 4<work/a &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then exec 4<work/a || exit 1; "
+                    "else exec 4<work/b || exit 1; fi; "
+                    "read_fixture 1>&- & write_fixture 3>>work/c &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  limits.capture_launch_fd_covers = false;
   check_with_limits(gate,
                     "cd /project/left || cd /project/right || exit 1; "
                     "exec 3>>work/a || exit 1; cd /project || exit 1; "
