@@ -178,39 +178,47 @@ static inline SHELL_NONNULL(1, 3, 4) uint16_t
   return SHELL_FLOW_NO_POINT;
 }
 
-static inline SHELL_NONNULL(1) bool flow_reaches_after_edge(
-    const shell_flow_graph_t *graph, uint16_t start, uint16_t target,
-    const shell_flow_edge_cuts_t *cuts) {
+static inline SHELL_NONNULL(1) uint16_t
+    flow_reaches_after_edge(const shell_flow_graph_t *graph, uint16_t start,
+                            uint16_t target, const shell_flow_edge_cuts_t *cuts,
+                            uint32_t *remaining) {
   shell_flow_adjacency_t next = shell_flow_outgoing(graph, start);
   if (!next.count)
-    return false;
+    return SHELL_FLOW_NO_POINT;
+  if (remaining) {
+    if (!*remaining)
+      return FLOW_SEARCH_BUDGET_EXHAUSTED;
+    --*remaining;
+  }
   uint16_t pending[SHELL_FLOW_MAX_POINTS], count = 0;
   shell_flow_point_set_t seen;
   memset(seen.bits, 0, (graph->point_count + 7u) / 8u);
   for (uint8_t e = 0; e < next.count; ++e)
     if (!cuts || !shell_flow_point_contains(&cuts->edge[e], start)) {
       if (next.points[e] == target)
-        return true;
+        return target;
       flow_push_unseen(seen.bits, pending, &count, next.points[e]);
     }
   if (!count)
-    return false;
+    return SHELL_FLOW_NO_POINT;
   shell_flow_point_set_t targets;
   memset(targets.bits, 0, (graph->point_count + 7u) / 8u);
   shell_flow_point_insert(&targets, target);
   return flow_forward_search(graph, NULL, seen.bits, pending, count, &targets,
-                             cuts, NULL) != SHELL_FLOW_NO_POINT;
+                             cuts, remaining);
 }
 
 bool shell_flow_reaches_after_edge(const shell_flow_graph_t *graph,
                                    uint16_t start, uint16_t target) {
-  return flow_reaches_after_edge(graph, start, target, NULL);
+  return flow_reaches_after_edge(graph, start, target, NULL, NULL) !=
+         SHELL_FLOW_NO_POINT;
 }
 
 bool shell_flow_reaches_after_edge_cut(const shell_flow_graph_t *graph,
                                        uint16_t start, uint16_t target,
                                        const shell_flow_edge_cuts_t *cuts) {
-  return flow_reaches_after_edge(graph, start, target, cuts);
+  return flow_reaches_after_edge(graph, start, target, cuts, NULL) !=
+         SHELL_FLOW_NO_POINT;
 }
 
 void shell_flow_forward_index(const shell_flow_graph_t *graph, uint16_t start,
@@ -5357,10 +5365,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 10) uint32_t
   uint16_t count = 0, cursor = 0, only = SHELL_FLOW_NO_POINT;
   for (uint16_t i = 0; i < projection->count; ++i) {
     const uint16_t at = projection->owners[i];
-    if (!flow_family_spend(remaining, 1u + at + 1u - cursor))
+    if (!flow_family_spend(remaining, 1u))
       return FLOW_FAMILY_BUDGET_EXHAUSTED;
-    while (cursor <= at)
-      projected[cursor++] = count;
     ORIGIN_WORK(SHELLSPLIT_TEST_WORK_FLOW_FAMILY_PROJECT_OWNER);
     if (!index) {
       const shell_flow_point_t *point = &graph->points[at];
@@ -5391,8 +5397,23 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 10) uint32_t
         }
       }
     }
-    if (amount)
-      only = count ? graph->point_count : at;
+    if (!amount)
+      continue;
+    if (!count) {
+      only = at;
+    } else {
+      /* A single owner never needs offset storage. Materialize the
+       * leading zeros only when the second observation owner arrives. */
+      if (!flow_family_spend(remaining, at + 1u - cursor))
+        return FLOW_FAMILY_BUDGET_EXHAUSTED;
+      if (only < graph->point_count) {
+        while (cursor <= only)
+          projected[cursor++] = 0u;
+        only = graph->point_count;
+      }
+      while (cursor <= at)
+        projected[cursor++] = count;
+    }
     count += (uint16_t)amount;
   }
   if (!count)
@@ -5417,20 +5438,22 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 10) uint32_t
      * first visit, or by returning along a nonempty retained walk. On a
      * cyclic walk the first observation is the established SCC witness.
      * Do not evict a reusable multi-owner schedule for this query. */
-    if (!slot && !flow_family_spend(remaining, graph->point_count))
-      return FLOW_FAMILY_BUDGET_EXHAUSTED;
-    if (slot && !slot->schedule.acyclic &&
-        shell_flow_component_is_cyclic(
-            &slot->schedule.components,
-            slot->schedule.components.component[only]))
-      witness = 0;
-    else if (!slot &&
-             shell_flow_reaches_after_edge_cut(graph, only, only, &cut))
-      witness = 0;
-    else if (count > limit)
-      witness = limit;
-    else
+    bool repeats;
+    if (slot) {
+      repeats = !slot->schedule.acyclic &&
+                shell_flow_component_is_cyclic(
+                    &slot->schedule.components,
+                    slot->schedule.components.component[only]);
+    } else {
+      uint16_t revisit =
+          flow_reaches_after_edge(graph, only, only, &cut, remaining);
+      if (revisit == FLOW_SEARCH_BUDGET_EXHAUSTED)
+        return FLOW_FAMILY_BUDGET_EXHAUSTED;
+      repeats = revisit != SHELL_FLOW_NO_POINT;
+    }
+    if (!repeats && count <= limit)
       return SHELL_FLOW_NO_POINT;
+    witness = repeats ? 0u : limit;
   } else {
     if (!flow_family_spend(remaining, graph->point_count + 1u - cursor))
       return FLOW_FAMILY_BUDGET_EXHAUSTED;

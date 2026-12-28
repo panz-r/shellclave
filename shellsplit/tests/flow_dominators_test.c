@@ -15485,6 +15485,40 @@ static void single_family_owner_uses_cut_revisit_or_local_rank(void) {
 #endif
 }
 
+static void metered_single_owner_visits_only_its_short_return(void) {
+  enum { POINTS = 257, OBS = POINTS - 2, LAST = POINTS - 1 };
+  shell_flow_graph_t graph = {.point_count = POINTS};
+  uint16_t offsets[POINTS + 1u] = {0};
+  for (uint16_t at = 0; at < LAST; ++at) {
+    graph.points[at].successor_count = 1u;
+    graph.points[at].successor[0] = (uint16_t)(at + 1u);
+  }
+  graph.points[LAST].successor_count = 1u;
+  graph.points[LAST].successor[0] = OBS;
+  offsets[LAST] = offsets[POINTS] = 1u;
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(&graph, 0, &reached);
+  const uint8_t keys[] = {1u};
+  const uint16_t reset_keys[POINTS][2] = {{0}};
+  const uint16_t split_keys[POINTS][2] = {[LAST] = {1}};
+  uint32_t remaining = POINTS + 7u;
+  uint16_t witness;
+  CHECK(shell_flow_sparse_family_interval_limit_metered(
+      &graph, &reached, NULL, reset_keys, offsets, keys, NULL, keys, 1, 1,
+      false, NULL, &remaining, &witness));
+  CHECK(witness == 0u && remaining == 0u);
+  remaining = POINTS + 5u;
+  CHECK(!shell_flow_sparse_family_interval_limit_metered(
+      &graph, &reached, NULL, split_keys, offsets, keys, NULL, keys, 1, 1,
+      false, NULL, &remaining, &witness));
+  CHECK(witness == SHELL_FLOW_NO_POINT);
+  remaining = POINTS + 6u;
+  CHECK(shell_flow_sparse_family_interval_limit_metered(
+      &graph, &reached, NULL, split_keys, offsets, keys, NULL, keys, 1, 1,
+      false, NULL, &remaining, &witness));
+  CHECK(witness == SHELL_FLOW_NO_POINT && remaining == 0u);
+}
+
 static void selective_family_projection_skips_empty_and_dead_owners(void) {
   /* Branch to an unselected exit and put hundreds of empty points between
    * the two observation owners. The selective reset has no observation. */
@@ -16618,6 +16652,7 @@ int main(void) {
   selective_family_batches_share_only_topology();
   metered_interval_preserves_largest_observation_index();
   single_family_owner_uses_cut_revisit_or_local_rank();
+  metered_single_owner_visits_only_its_short_return();
   selective_family_projection_skips_empty_and_dead_owners();
   selective_family_schedule_excludes_other_exit_components();
   selective_partition_skips_bounded_uncut_families();
