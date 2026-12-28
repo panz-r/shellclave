@@ -15453,6 +15453,50 @@ static void selective_family_batches_share_only_topology(void) {
 #endif
 }
 
+static void selective_family_topology_summary_is_not_a_proof(void) {
+  shell_flow_graph_t graph = {.point_count = 5u};
+  for (uint16_t at = 0u; at < 4u; ++at) {
+    graph.points[at].successor_count = 1u;
+    graph.points[at].successor[0] = (uint16_t)(at + 1u);
+  }
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(&graph, 0u, &reached);
+  /* Edges 0+6 and 2+4 have the same size and sum. Only the exact cuts
+   * distinguish whether the two second-family observations can pair. */
+  const uint16_t resets[][2] = {{1}, {2}, {2}, {1}, {0}};
+  const uint16_t offsets[] = {0, 1, 2, 2, 3, 4};
+  const uint8_t keys[] = {1, 1, 2, 2};
+  const uint8_t families[] = {1, 2};
+  unsigned tested;
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  size_t compares = shellsplit_test_metadata_work(
+      SHELLSPLIT_TEST_WORK_FLOW_FAMILY_TOPOLOGY_COMPARE);
+#endif
+  CHECK(shell_flow_sparse_family_interval_limit_batch(
+            &graph, &reached, NULL, resets, offsets, keys, NULL, families, 2u,
+            1u, false, NULL, &tested) == 3u);
+  CHECK(tested == 2u);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  CHECK(shellsplit_test_metadata_work(
+            SHELLSPLIT_TEST_WORK_FLOW_FAMILY_TOPOLOGY_COMPARE) -
+            compares ==
+        1u);
+#endif
+  const uint16_t empty[][2] = {{0}, {0}, {0}, {0}, {0}};
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  compares = shellsplit_test_metadata_work(
+      SHELLSPLIT_TEST_WORK_FLOW_FAMILY_TOPOLOGY_COMPARE);
+#endif
+  CHECK(shell_flow_sparse_family_interval_limit_batch(
+            &graph, &reached, NULL, empty, offsets, keys, NULL, families, 2u,
+            2u, false, NULL, &tested) == SHELL_FLOW_NO_POINT);
+  CHECK(tested == 2u);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  CHECK(shellsplit_test_metadata_work(
+            SHELLSPLIT_TEST_WORK_FLOW_FAMILY_TOPOLOGY_COMPARE) == compares);
+#endif
+}
+
 static void metered_interval_preserves_largest_observation_index(void) {
   const shell_flow_graph_t graph = {.point_count = 1u};
   shell_flow_point_set_t reached = {0};
@@ -16797,6 +16841,7 @@ static void metered_certified_argv_seek_resumes_without_recount(void) {
 int main(void) {
   metered_certified_argv_seek_resumes_without_recount();
   selective_family_batches_share_only_topology();
+  selective_family_topology_summary_is_not_a_proof();
   metered_interval_preserves_largest_observation_index();
   single_family_owner_uses_cut_revisit_or_local_rank();
   metered_single_owner_visits_only_its_short_return();

@@ -5269,6 +5269,8 @@ _Static_assert(SHELL_FLOW_MAX_POINTS *(SHELL_FLOW_MAX_ATTEMPT_LIMIT + 1u) <
 typedef struct {
   shell_flow_schedule_t schedule;
   shell_flow_edge_cuts_t cuts;
+  uint32_t selective_sum;
+  uint16_t selective_count;
 } flow_family_schedule_t;
 
 typedef struct {
@@ -5457,12 +5459,16 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 10) uint32_t
   if (!key || key == SHELL_FLOW_ANY_ATTEMPT_KEY)
     return SHELL_FLOW_NO_POINT;
   shell_flow_edge_cuts_t cut = projection->cuts;
+  uint32_t selective_sum = 0u;
+  uint16_t selective_count = 0u;
   if (index)
     for (uint16_t link = index->head[key]; link;
          link = index->entries[link - 1u].next) {
       if (!flow_family_spend(remaining, 1u))
         return FLOW_FAMILY_BUDGET_EXHAUSTED;
       uint16_t edge = index->entries[link - 1u].edge;
+      ++selective_count;
+      selective_sum += edge;
       ORIGIN_WORK(SHELLSPLIT_TEST_WORK_FLOW_FAMILY_RESET_INCIDENCE);
       shell_flow_point_insert(&cut.edge[edge % 2u], edge / 2u);
     }
@@ -5539,16 +5545,30 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 10) uint32_t
   size_t bytes = (graph->point_count + 7u) / 8u;
   flow_family_schedule_t *slot = NULL;
   for (unsigned i = 0; i < memo->count; ++i) {
-    if (!flow_family_spend(remaining, 2u * (uint32_t)bytes))
-      return FLOW_FAMILY_BUDGET_EXHAUSTED;
-    unsigned index = memo->last ^ i;
-    flow_family_schedule_t *candidate = &memo->entries[index];
-    if (!memcmp(cut.edge[0].bits, candidate->cuts.edge[0].bits, bytes) &&
-        !memcmp(cut.edge[1].bits, candidate->cuts.edge[1].bits, bytes)) {
-      slot = candidate;
-      memo->last = index;
-      break;
+    unsigned candidate_index = memo->last ^ i;
+    flow_family_schedule_t *candidate = &memo->entries[candidate_index];
+    bool exact_check = !index || selective_count != 0u;
+    if (index) {
+      if (!flow_family_spend(remaining, 1u))
+        return FLOW_FAMILY_BUDGET_EXHAUSTED;
+      if (candidate->selective_count != selective_count ||
+          candidate->selective_sum != selective_sum)
+        continue;
     }
+    /* Every candidate in this batch shares the base cuts. An empty
+     * selective set is exact; matching summaries of nonempty sets are
+     * only a prefilter and must still compare the retained edge bits. */
+    if (exact_check) {
+      if (!flow_family_spend(remaining, 2u * (uint32_t)bytes))
+        return FLOW_FAMILY_BUDGET_EXHAUSTED;
+      ORIGIN_WORK(SHELLSPLIT_TEST_WORK_FLOW_FAMILY_TOPOLOGY_COMPARE);
+      if (memcmp(cut.edge[0].bits, candidate->cuts.edge[0].bits, bytes) ||
+          memcmp(cut.edge[1].bits, candidate->cuts.edge[1].bits, bytes))
+        continue;
+    }
+    slot = candidate;
+    memo->last = candidate_index;
+    break;
   }
   uint16_t witness;
   if (only < graph->point_count) {
@@ -5589,6 +5609,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 10) uint32_t
       shell_flow_schedule_build_between_resets(graph, &projection->reached,
                                                &cut, &slot->schedule);
       slot->cuts = cut;
+      slot->selective_count = selective_count;
+      slot->selective_sum = selective_sum;
       memo->last = index;
       ORIGIN_WORK(SHELLSPLIT_TEST_WORK_FLOW_FAMILY_SCHEDULE);
     }
