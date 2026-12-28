@@ -2514,7 +2514,8 @@ static SHELL_NONNULL(1) bool valid_file_scope(const sg_effect_clause_t *c) {
                      : c->kind == SG_EFFECT_OUTPUT_OPEN
                          ? OPEN_BUDGET_WRITE | OPEN_BUDGET_RDWR
                          : 0u;
-    if (c->path_open_modes & ~modes)
+    if ((c->path_open_modes & ~modes) ||
+        c->original_open_descriptor_plus_one > SHELL_DEP_FD_MAX + 1u)
       return false;
   }
   if (pathname_budget_kind(c->kind) &&
@@ -3794,7 +3795,8 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
            c->pipe_receiver_descriptor <= SHELL_DEP_FD_MAX;
   if (c->pipe_receiver_descriptor && !command_byte_key_kind(c->kind) &&
       !pipe_setting_role(c->kind) && !option_key &&
-      c->kind != SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE)
+      c->kind != SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE &&
+      !direct_open_scope_kind(c->kind))
     return false;
   unsigned output_lane = nonpipe_output_lane(c->kind);
   if (c->inherited_output_destinations &&
@@ -4689,6 +4691,15 @@ static bool temporal_path_tail_kind(sg_effect_kind_t kind) {
 
 static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
                                            uint8_t *pipe_rows) {
+  if ((direct_open_scope_kind(r->first.kind) &&
+       r->first.original_open_descriptor_plus_one &&
+       r->action != SG_EFFECT_DENY_IF &&
+       r->action != SG_EFFECT_RESTRICT_ON_MATCH) ||
+      (direct_open_scope_kind(r->second.kind) &&
+       r->second.original_open_descriptor_plus_one) ||
+      (r->invalidator && direct_open_scope_kind(r->invalidator->kind) &&
+       r->invalidator->original_open_descriptor_plus_one))
+    return false;
   bool profile_row_options = environment_profile_has_row_slots(r);
   bool named_fallback =
       r->environment_fallback_profile_option || profile_row_options;
@@ -11496,6 +11507,10 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
         cached_open_document(graph, opens, clause, edge->from, NULL);
     fact_truth_t mode = original_open_mode_grade(
         graph->nodes[edge->from].doc.path_open_mode, clause->path_open_modes);
+    fact_truth_t fd = original_open_descriptor_grade(
+        edge->target_fd, clause->original_open_descriptor_plus_one);
+    if (fd < truth)
+      truth = fd;
     if (mode < truth)
       truth = mode;
     if (phase < truth)
@@ -11545,7 +11560,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
   *visits += graph->edge_count;
   bool proof_only = step->rule.action == SG_EFFECT_DENY_IF;
   bool truncate = clause->kind == SG_EFFECT_OUTPUT_OPEN_TRUNCATE;
-  if ((truncate || clause->path_open_modes) && !graph->output_opens_captured) {
+  if ((truncate || clause->path_open_modes ||
+       clause->original_open_descriptor_plus_one) &&
+      !graph->output_opens_captured) {
     if (!proof_only)
       consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX,
                UINT32_MAX, UINT32_MAX);
@@ -11564,18 +11581,25 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
       return SG_OK;
   }
   uint8_t seen[SHELL_DEP_MAX_NODES];
-  if (truncate)
+  bool deduplicate = truncate && !clause->original_open_descriptor_plus_one;
+  if (deduplicate)
     memset(seen, 0, graph->node_count);
   for (uint16_t j = 0; j < opens->count; ++j) {
     uint16_t i = opens->edges[j];
     const shell_dep_edge_t *edge = &graph->edges[i];
     if (nonappend && output_edge_appends(edge))
       continue;
+    fact_truth_t descriptor = original_open_descriptor_grade(
+        edge->source_fd, clause->original_open_descriptor_plus_one);
+    if (descriptor == FACT_NO)
+      continue;
     fact_truth_t phase = (fact_truth_t)opens->phase_truth[j];
     if (truncate) {
-      if (seen[edge->to])
-        continue;
-      seen[edge->to] = 1;
+      if (deduplicate) {
+        if (seen[edge->to])
+          continue;
+        seen[edge->to] = 1;
+      }
       fact_truth_t truncation = output_truncation(graph, edge);
       if (truncation == FACT_NO)
         continue;
@@ -11588,6 +11612,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
         graph, opens, clause, j, step->rule.join ? &open_key : NULL);
     fact_truth_t mode = original_open_mode_grade(
         graph->nodes[edge->to].doc.path_open_mode, clause->path_open_modes);
+    if (descriptor < truth)
+      truth = descriptor;
     if (mode < truth)
       truth = mode;
     if (phase < truth)

@@ -2812,6 +2812,10 @@ typedef struct {
     /* BACKGROUND_OPEN_IN_SCOPE: the captured FILE open's original
      * descriptor plus one, not a later retained binding. Zero is any. */
     uint32_t background_open_descriptor_plus_one;
+    /* On direct INPUT_OPEN or OUTPUT_OPEN findings (including nonappend
+     * and truncation), select the original numeric fd plus one. Later
+     * descriptor copies or replacement do not change this selector. */
+    uint32_t original_open_descriptor_plus_one;
   };
   /* Absolute lexical identity without terminating NUL. Optional for file
    * effects and required for the CWD and FD predicates.

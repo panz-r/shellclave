@@ -28147,6 +28147,19 @@ static void test_scoped_input_open(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "false && inspect_fixture <private/sample", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t slot = rule;
+  slot.id += 101;
+  slot.first.original_open_descriptor_plus_one = 5u;
+  CHECK(sg_gate_set_effect_rules(gate, &slot, 1) == SG_OK);
+  check_with_limits(gate, "inspect_fixture 4<private/sample <public", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, slot.id);
+  check_with_limits(gate, "inspect_fixture <private/sample 4<&0", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "inspect_fixture 4<private/sample 4<public", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, slot.id);
+  slot.first.original_open_descriptor_plus_one = SHELL_DEP_FD_MAX + 2u;
+  CHECK(sg_gate_set_effect_rules(gate, &slot, 1) == SG_ERR_INVALID);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   static const char uncaptured[] = "inspect_fixture <private/sample";
   CHECK(shell_dep_graph_parse(uncaptured, sizeof(uncaptured) - 1u, "/project",
                               NULL, &graph) == SHELL_DEP_OK);
@@ -28262,6 +28275,18 @@ static void test_scoped_output_open(void) {
 
   check_with_limits(gate, "emit row >>tree/log", &limits, SG_EFFECT_MATCH,
                     SG_VERDICT_DENY, 4804);
+  sg_effect_rule_t slot = rule;
+  slot.id += 101;
+  slot.first.kind = SG_EFFECT_OUTPUT_OPEN_TRUNCATE;
+  slot.first.original_open_descriptor_plus_one = 3u;
+  CHECK(sg_gate_set_effect_rules(gate, &slot, 1) == SG_OK);
+  check_with_limits(gate, "emit row 2>tree/log 2>elsewhere", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, slot.id);
+  check_with_limits(gate, "emit row >tree/log 2>&1", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "emit row 2>>tree/log", &limits, SG_EFFECT_NO_MATCH,
+                    0, 0);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_effect_rule_t nonappend = rule;
   nonappend.first.kind = SG_EFFECT_OUTPUT_OPEN_NONAPPEND;
   CHECK(sg_gate_set_effect_rules(gate, &nonappend, 1) == SG_OK);
