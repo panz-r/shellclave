@@ -30673,12 +30673,12 @@ static SHELL_NONNULL(1, 2, 6, 7, 11) sg_error_t covered_path_tail_tally(
       root_grade =
           declared_root_at_launch(graph, root_selector, cmd, tail.declared_root,
                                   lane, &root_key, &declared, tail.directory);
-      /* An occurrence total needs no cross-invocation path or workspace
-       * identity. Never put synthetic keys in the alias or family arena,
-       * or use them to satisfy a second, independently anchored scope. */
+      /* Relative containment can prove a local tally even when the
+       * workspace has no stable family key across invocations. The alias
+       * arena is reset per world; the separate family arena only accepts
+       * actual workspace identities. No second scope sees synthetic keys. */
       if (root_grade == FACT_UNKNOWN && traversal && !scope && !helper &&
-          !distinct && !workspace_keys && !cmd->cwd_alternate &&
-          !(cmd->cwd_known && cmd->cwd_absolute) &&
+          !cmd->cwd_alternate && !(cmd->cwd_known && cmd->cwd_absolute) &&
           workspace_selector->relative_environment_root &&
           symbolic_traversal_root_key(graph, cmd, root_selector, &tail,
                                       &root_key)) {
@@ -30777,8 +30777,14 @@ static SHELL_NONNULL(1, 2, 6, 7, 11) sg_error_t covered_path_tail_tally(
           if (symbolic) {
             if (field == FACT_YES && doc.value[0] != '/' &&
                 symbolic_workspace_path_key(graph, &doc, workspace_selector,
-                                            tail.directory, &key, false))
+                                            tail.directory, &key, false)) {
               target = (sg_effect_operand_bytes_t){key.bytes, key.length};
+              /* Within this world all interned keys have the same basis.
+               * Literal absolute fields deliberately keep the unknown
+               * sentinel; equal bytes cannot make them symbolic aliases. */
+              if (distinct)
+                view = (document_key_view_t){key.bytes, key.length, false};
+            }
           } else if (view.length != FILE_KEY_UNKNOWN && !view.parent) {
             target = (sg_effect_operand_bytes_t){view.path, view.length};
           }

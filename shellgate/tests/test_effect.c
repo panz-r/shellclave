@@ -35115,6 +35115,37 @@ static void test_direct_traversal_root_in_workspace(void) {
                            SG_EFFECT_NO_MATCH, 0, 0);
   check_at_cwd_with_limits(gate, ".", mixed_basis, &limits, SG_EFFECT_UNKNOWN,
                            SG_VERDICT_DENY, rule.id);
+  const char aliases_relative[] = "WORK_ROOTS=jobs prune_fixture jobs/stage "
+                                  "jobs/stage/a ./jobs/stage/a note";
+  const char lookalike_absolute[] = "WORK_ROOTS=jobs prune_fixture jobs/stage "
+                                    "jobs/stage/a /jobs/stage/a note";
+  const char separate_symbolic[] =
+      "WORK_ROOTS=jobs prune_fixture jobs/stage jobs/stage/a note; "
+      "WORK_ROOTS=jobs prune_fixture jobs/stage jobs/stage/a note";
+  rule.distinct_invocation_paths = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_at_cwd_with_limits(gate, ".", aliases_relative, &limits,
+                           SG_EFFECT_NO_MATCH, 0, 0);
+  check_at_cwd_with_limits(gate, ".", lookalike_absolute, &limits,
+                           SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.pathname_budget_per_workspace = true;
+  rule.first.workspace_root_position = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_at_cwd_with_limits(gate, ".", aliases_relative, &limits,
+                           SG_EFFECT_NO_MATCH, 0, 0);
+  check_at_cwd_with_limits(gate, ".", separate_symbolic, &limits,
+                           SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_at_cwd_with_limits(gate, ".", both_relative, &limits, SG_EFFECT_MATCH,
+                           SG_VERDICT_DENY, rule.id);
+  check_at_cwd_with_limits(gate, ".", aliases_relative, &limits,
+                           SG_EFFECT_NO_MATCH, 0, 0);
+  check_at_cwd_with_limits(gate, ".", separate_symbolic, &limits,
+                           SG_EFFECT_NO_MATCH, 0, 0);
+  rule.distinct_invocation_paths = false;
+  rule.pathname_budget_per_workspace = false;
+  rule.first.workspace_root_position = 0u;
   CHECK(sg_gate_set_cwd(gate, "/project") == SG_OK);
   rule.action = SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED;
   rule.max_attempts = 0;
