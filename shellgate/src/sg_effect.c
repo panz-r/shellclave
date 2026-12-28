@@ -24602,6 +24602,24 @@ static SHELL_NONNULL(4, 5) fact_truth_t
   return FACT_NO;
 }
 
+/* Both exact and opaque access cohorts borrow the same owner index and
+ * the same metered CFG traversal; neither reserves a whole graph visit. */
+static SHELL_NONNULL(1, 2, 3, 5, 6) shell_flow_pair_search_t
+    background_walk_pair(const background_parent_cache_t *parent,
+                         const shell_flow_owner_set_t *first,
+                         const shell_flow_owner_set_t *second,
+                         const shell_flow_edge_cuts_t *cuts, uint32_t *visits,
+                         uint8_t witness[2], uint32_t limit) {
+  uint32_t available = *visits < limit ? limit - *visits : 0u;
+  uint32_t remaining = available;
+  shell_flow_pair_search_t result =
+      shell_flow_parent_distinct_route_search_indexed(
+          &parent->graph, &parent->reached, first, second, parent->launch_point,
+          cuts, &remaining, witness);
+  *visits += available - remaining;
+  return result;
+}
+
 /* Batch each retained cohort once, with separate certain/possible
  * projections. Reader-reader and same-owner pairs can never count.
  * If the search budget is exhausted the cohort remains unproved. */
@@ -24611,18 +24629,16 @@ static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
                          const shell_flow_owner_set_t *other, uint32_t limit,
                          uint8_t witness[2], uint8_t label, bool optimistic) {
   const background_parent_cache_t *parent = paths->parent;
-  unsigned cost = parent->graph.point_count * (writers == other ? 2u : 4u);
-  if (*paths->visits >= limit || cost > limit - *paths->visits)
+  if (*paths->visits >= limit)
     return FACT_UNKNOWN;
-  *paths->visits += cost;
   uint8_t cut_key;
   const shell_flow_edge_cuts_t *cuts =
       background_cuts_for(paths, label, &cut_key, optimistic);
-  return shell_flow_parent_distinct_route_witness_indexed(
-             &parent->graph, &parent->reached, writers, other,
-             parent->launch_point, cuts, witness)
-             ? FACT_YES
-             : FACT_NO;
+  shell_flow_pair_search_t result = background_walk_pair(
+      parent, writers, other, cuts, paths->visits, witness, limit);
+  return result == SHELL_FLOW_PAIR_FOUND              ? FACT_YES
+         : result == SHELL_FLOW_PAIR_BUDGET_EXHAUSTED ? FACT_UNKNOWN
+                                                      : FACT_NO;
 }
 
 static SHELL_NONNULL(1, 2) sg_error_t
@@ -27622,29 +27638,23 @@ static SHELL_NONNULL(1, 2, 3, 4) sg_error_t background_access_route_uncertainty(
   uint8_t witness[2];
   if (memo->conflict != FACT_NO)
     return SG_OK;
-  bool hit = false;
   const shell_flow_edge_cuts_t *cuts =
       parent->has_completion_cuts && !parent->completion_file.length &&
               !parent->completion_bound_file && !parent->completion_tree_scope
           ? &parent->completion_cuts
           : NULL;
-  if (cohorts->any_opaque_writer) {
-    if (parent->graph.point_count > SG_EFFECT_MAX_VISITS - *visits)
-      return SG_ERR_TRUNC;
-    *visits += parent->graph.point_count;
-    hit = shell_flow_parent_distinct_route_witness_indexed(
-        &parent->graph, &parent->reached, &cohorts->opaque_writers,
-        &cohorts->all, parent->launch_point, cuts, witness);
-  }
-  if (!hit && cohorts->any_opaque_reader) {
-    if (parent->graph.point_count > SG_EFFECT_MAX_VISITS - *visits)
-      return SG_ERR_TRUNC;
-    *visits += parent->graph.point_count;
-    hit = shell_flow_parent_distinct_route_witness_indexed(
-        &parent->graph, &parent->reached, &cohorts->opaque_readers,
-        &cohorts->writers, parent->launch_point, cuts, witness);
-  }
-  if (hit)
+  shell_flow_pair_search_t search = SHELL_FLOW_PAIR_ABSENT;
+  if (cohorts->any_opaque_writer)
+    search =
+        background_walk_pair(parent, &cohorts->opaque_writers, &cohorts->all,
+                             cuts, visits, witness, SG_EFFECT_MAX_VISITS);
+  if (search == SHELL_FLOW_PAIR_ABSENT && cohorts->any_opaque_reader)
+    search = background_walk_pair(parent, &cohorts->opaque_readers,
+                                  &cohorts->writers, cuts, visits, witness,
+                                  SG_EFFECT_MAX_VISITS);
+  if (search == SHELL_FLOW_PAIR_BUDGET_EXHAUSTED)
+    return SG_ERR_TRUNC;
+  if (search == SHELL_FLOW_PAIR_FOUND)
     background_open_unproved(memo, witness[1], witness[0]);
   return SG_OK;
 }
