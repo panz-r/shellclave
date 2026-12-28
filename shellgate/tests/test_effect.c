@@ -57830,10 +57830,20 @@ static void test_glob_evidence_from_unquoted_parameter(void) {
       "20:${PATTERN#pre}$@/end,20:./$@${OTHER:-suffix},16:${DIR:-prefix}$@,");
   CHECK(sg_gate_set_effect_rules(gate, &list_rule, 1) == SG_OK);
   static const char *const combined_lists[] = {
-      "${PATTERN#pre}$@/end", "./$@${OTHER:-suffix}",
-      "${DIR:-prefix}$@",     "${@#pre}",
-      "${*//pre/}",           "${@,,}",
-      "${@/%$EXT/.out}",      "./${*#${PREFIX:-pre}}",
+      "${PATTERN#pre}$@/end",
+      "./$@${OTHER:-suffix}",
+      "${DIR:-prefix}$@",
+      "${@#pre}",
+      "${*//pre/}",
+      "${@,,}",
+      "${@/%$EXT/.out}",
+      "./${*#${PREFIX:-pre}}",
+      "${@:-plain}",
+      "${*-$PATTERN}",
+      "${@:+$PATTERN}",
+      "${*+./$PATTERN}",
+      "${@-${MISSING:-plain}}",
+      "${*:+${PATTERN%tail}}",
   };
   for (size_t j = 0; j < sizeof combined_lists / sizeof *combined_lists; ++j) {
     char source[96], spelling[96];
@@ -57847,6 +57857,11 @@ static void test_glob_evidence_from_unquoted_parameter(void) {
     int length = snprintf(source, sizeof source, "collect_fixture -- %s",
                           fields.spelling);
     CHECK(length > 0 && (size_t)length < sizeof source);
+    if (!strcmp(fields.spelling, "${@:-plain}")) {
+      fields.fields = "5:plain,";
+      fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_LITERAL_FIELDS;
+      check_source_fields(gate, source, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+    }
     fields.fields = "9:a.fixture,9:b.fixture,";
     fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
     check_source_fields(gate, source, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
@@ -57863,11 +57878,22 @@ static void test_glob_evidence_from_unquoted_parameter(void) {
   }
   fields.fields = "9:a.fixture,";
   fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
-  const char *const opaque_lists[] = {
-      "./\"$@\"",         "$@$*",           "${DIR:-$@}/prefix",
-      "${DIR:=prefix}$@", "${@:2:-1}",      "${@:OFFSET}",
-      "${@:2}$@",         "${@#pre}$*",     "${@#${PREFIX:=pre}}",
-      "${*//pre/$@}",     "./\"${@#pre}\"", "${@@Q}"};
+  const char *const opaque_lists[] = {"./\"$@\"",
+                                      "$@$*",
+                                      "${DIR:-$@}/prefix",
+                                      "${DIR:=prefix}$@",
+                                      "${@:2:-1}",
+                                      "${@:OFFSET}",
+                                      "${@:2}$@",
+                                      "${@#pre}$*",
+                                      "${@#${PREFIX:=pre}}",
+                                      "${*//pre/$@}",
+                                      "./\"${@#pre}\"",
+                                      "${@@Q}",
+                                      "${@:+plain}",
+                                      "${*:+\"$PATTERN\"}",
+                                      "${@-$*}",
+                                      "${@-${FALLBACK:=prefix}}"};
   for (size_t j = 0; j < sizeof opaque_lists / sizeof *opaque_lists; ++j) {
     char source[80];
     fields.spelling = opaque_lists[j];

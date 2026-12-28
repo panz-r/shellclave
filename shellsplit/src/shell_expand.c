@@ -419,9 +419,21 @@ static SHELL_NONNULL(1) bool expand_pathname_positional_list(const char *text,
   if (expand_pathname_pattern_operator(op))
     return expand_pathname_pattern_transform(text, length - 1u, 4u, op,
                                              PATHNAME_SELECTION_DEPTH - 1u);
+  size_t end = length - 1u, cursor = 3u;
+  bool colon = op == ':';
+  if (colon)
+    op = (unsigned char)text[++cursor];
+  /* A nonmutating default can pass through the positional list.
+   * An alternate can glob only through its own unquoted scalar value.
+   * Admit neither a nested list nor a side effect in the chosen word. */
+  if (cursor < end && (op == '+' || op == '-')) {
+    ++cursor;
+    return expand_pathname_scalar_fragments(
+        text + cursor, end - cursor, PATHNAME_SELECTION_DEPTH - 1u, op == '+');
+  }
   /* A sign adjacent to the first colon is selection syntax, not an offset. */
-  return length >= 6u && op == ':' && text[4] != '+' && text[4] != '-' &&
-         expand_pathname_substring(text, length - 1u, 4u, true);
+  return colon && cursor < end &&
+         expand_pathname_substring(text, end, cursor, true);
 }
 
 /* Ordinary scalars may be joined with quote-protected ordinary scalars
