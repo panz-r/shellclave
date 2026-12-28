@@ -3809,9 +3809,15 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
   if (c->path_list_includes_executable_directory &&
       !c->path_list_binds_executable)
     return false;
-  if (c->path_list_executable_request &&
-      (!fixed_env_path_list_kind(c->kind) || c->path_list_binds_executable ||
-       c->path_list_executable_request > SG_EFFECT_PATH_LIST_REQUEST_EXPLICIT))
+  if (c->executable_request_form &&
+      ((!fixed_env_path_list_kind(c->kind) && !executable_path_kind(c->kind) &&
+        !executable_environment_roots_kind(c->kind)) ||
+       c->executable_request_form > SG_EFFECT_PATH_LIST_REQUEST_RELATIVE ||
+       (c->executable_request_form == SG_EFFECT_PATH_LIST_REQUEST_BARE &&
+        (!fixed_env_path_list_kind(c->kind) ||
+         c->path_list_binds_executable)) ||
+       (c->executable_request_form == SG_EFFECT_PATH_LIST_REQUEST_RELATIVE &&
+        c->kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_TREE)))
     return false;
   if ((c->path_list_exec_accepts_entry_export ||
        c->path_list_exec_requires_entry_export) &&
@@ -9670,8 +9676,28 @@ static SHELL_NONNULL(1, 2) fact_truth_t
   return FACT_YES;
 }
 
-/* A fixed-list requirement can independently require name or pathname
- * form. Decode the same effective head as the bound path checks. */
+/* Form belongs to the decoded request before lexical normalization.
+ * A relative request can resolve to those same absolute bytes. */
+static SHELL_NONNULL(1) fact_truth_t
+    executable_spelling_form(const char *word, size_t length,
+                             uint8_t required) {
+  if (!length)
+    return FACT_NO;
+  if (!required)
+    return FACT_YES;
+  unsigned form = word[0] == '/' ? SG_EFFECT_PATH_LIST_REQUEST_ABSOLUTE
+                  : memchr(word, '/', length)
+                      ? SG_EFFECT_PATH_LIST_REQUEST_RELATIVE
+                      : SG_EFFECT_PATH_LIST_REQUEST_BARE;
+  return required == form ||
+                 (required == SG_EFFECT_PATH_LIST_REQUEST_EXPLICIT &&
+                  form != SG_EFFECT_PATH_LIST_REQUEST_BARE)
+             ? FACT_YES
+             : FACT_NO;
+}
+
+/* Unbound list checks use the same head and spelling predicate, without
+ * performing the additional lexical projection required by bound lists. */
 static SHELL_NONNULL(1) fact_truth_t
     path_list_executable_form(const shell_dep_cmd_t *cmd, uint8_t request) {
   if (!cmd->effective_command_known)
@@ -9681,12 +9707,7 @@ static SHELL_NONNULL(1) fact_truth_t
   if (!decode_arg(cmd, cmd->effective_command_token, word, sizeof(word),
                   &length, NULL))
     return FACT_UNKNOWN;
-  if (!length)
-    return FACT_NO;
-  bool explicit_path = memchr(word, '/', length) != NULL;
-  return explicit_path == (request == SG_EFFECT_PATH_LIST_REQUEST_EXPLICIT)
-             ? FACT_YES
-             : FACT_NO;
+  return executable_spelling_form(word, length, request);
 }
 
 /* Both operands are normalized component spans. An unknown directory can
@@ -9715,7 +9736,8 @@ static SHELL_NONNULL(1, 3, 4, 5) fact_truth_t
   if (!*length ||
       (word[0] != '/' && (absolute_only || !memchr(word, '/', *length))))
     return FACT_NO;
-  return FACT_YES;
+  return executable_spelling_form(word, *length,
+                                  clause->executable_request_form);
 }
 
 /* A selected relative request uses the lexical CWD for that alternative.
@@ -16169,6 +16191,7 @@ static SHELL_NONNULL(1, 2) bool same_pathname_window_contract(
     const sg_effect_clause_t *a, const sg_effect_clause_t *b) {
   return equal_operand_bytes(a->executable_root_suffix,
                              b->executable_root_suffix) &&
+         a->executable_request_form == b->executable_request_form &&
          a->executable_environment_root_position ==
              b->executable_environment_root_position &&
          a->path_list_empty_component_is_cwd ==
@@ -20700,7 +20723,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
     if (lookup == FACT_YES && c->path_list_exec_environment &&
         node->cmd.effective_exec_environment != c->path_list_exec_environment)
       lookup = FACT_NO;
-    if (c->path_list_executable_request && lookup != FACT_NO) {
+    if (fixed_list && !c->path_list_binds_executable &&
+        c->path_list_executable_request && lookup != FACT_NO) {
       fact_truth_t form = path_list_executable_form(
           &node->cmd, c->path_list_executable_request);
       if (form < lookup)

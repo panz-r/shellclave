@@ -2254,6 +2254,8 @@ typedef enum {
   SG_EFFECT_PATH_LIST_REQUEST_ANY = 0,
   SG_EFFECT_PATH_LIST_REQUEST_BARE,
   SG_EFFECT_PATH_LIST_REQUEST_EXPLICIT,
+  SG_EFFECT_PATH_LIST_REQUEST_ABSOLUTE,
+  SG_EFFECT_PATH_LIST_REQUEST_RELATIVE,
 } sg_effect_path_list_request_t;
 
 typedef struct {
@@ -2880,12 +2882,15 @@ typedef struct {
   /* On the same selectors, optionally require or exclude a literal -p
    * on that resolved wrapper. This does not claim that a search occurred. */
   uint8_t executable_standard_path_request;
-  /* On unbound fixed search-directory lists, require a bare executable
-   * name, or an explicit absolute or relative request containing a slash.
-   * Classifies the effective argv head after Bash wrapper resolution,
-   * including exec setup: an exec -a display name is not that head. This
-   * proves neither that Bash searched PATH nor what it executed. */
-  uint8_t path_list_executable_request;
+  /* On a direct executable request or fixed search-directory list,
+   * constrain the effective argv head after Bash wrapper resolution.
+   * Bare names qualify only for unbound lists; explicit, absolute and
+   * relative forms may be combined with lexical root restrictions.
+   * An exec -a display name is not that head. No lookup is inferred. */
+  union {
+    uint8_t path_list_executable_request; /* Retained list-policy name. */
+    uint8_t executable_request_form;      /* sg_effect_path_list_request_t. */
+  };
   /* On declared traversal policies only: independently bound the root
    * declaration relative to its containing approved root or workspace.
    * Zero places no root-depth bound. Target depth is measured from the

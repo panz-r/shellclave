@@ -53055,6 +53055,16 @@ static void test_executable_suffix_under_same_root(void) {
         rule.id);
   check(gate, "cd workspace && ./alias/../bin/worker", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, rule.id);
+  rule.first.executable_request_form = SG_EFFECT_PATH_LIST_REQUEST_RELATIVE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "cd /tools && ./bin/worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "/tools/bin/worker", SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.executable_request_form = SG_EFFECT_PATH_LIST_REQUEST_ABSOLUTE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "/tools/bin/worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "cd workspace && ./bin/worker", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  rule.first.executable_request_form = SG_EFFECT_PATH_LIST_REQUEST_ANY;
   rule.first.maximum_path_tail_depth = 1;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "/tools/bin/worker", SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
@@ -56335,6 +56345,29 @@ test_exec_setup_search_cover_keeps_request_and_path_in_one_root(void) {
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check_with_limits(gate, "PATH=/project/tools/bin exec -c worker", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.path_list_executable_request =
+      SG_EFFECT_PATH_LIST_REQUEST_RELATIVE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate, "cd ./tools && PATH=./bin exec -a /outside/name -c ./bin/worker",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "PATH=/project/tools/bin exec -a ./display -c "
+                    "/project/tools/bin/worker",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.path_list_executable_request =
+      SG_EFFECT_PATH_LIST_REQUEST_ABSOLUTE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "PATH=/project/tools/bin exec -a ./display -c "
+                    "/project/tools/bin/worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "cd ./tools && PATH=./bin exec -a /outside/name -c ./bin/worker",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.path_list_executable_request = SG_EFFECT_PATH_LIST_REQUEST_BARE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.path_list_executable_request = SG_EFFECT_PATH_LIST_REQUEST_ANY;
   const char named[] = "TOOL_PATH=14:/project/tools,15:/project/vendor,";
   rule.first.environment_assignment = named;
   rule.first.environment_assignment_length = sizeof named - 1u;
@@ -56794,7 +56827,8 @@ static void test_fixed_toolchain_path_list_with_cwd_alternatives(void) {
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, request.id);
   check_with_limits(gate, "TOOL_PATH=/outside command -- ./bin/worker", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, request.id);
-  request.first.path_list_executable_request = 3;
+  request.first.path_list_executable_request =
+      SG_EFFECT_PATH_LIST_REQUEST_RELATIVE + 1u;
   CHECK(sg_gate_set_effect_rules(gate, &request, 1) == SG_ERR_INVALID);
   static const char overlapping[] =
       "TOOL_PATH=17:/project/tool/bin,13:/project/tool,";
