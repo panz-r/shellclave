@@ -23316,6 +23316,21 @@ static SHELL_NONNULL(1, 2) void background_collect_completion_cuts(
   }
 }
 
+/* A fixed lexical scope is tested against the same interned key for
+ * both grades. Unknown filenames never acquire lexical membership. */
+static SHELL_NONNULL(1) bool background_fixed_completion_covers(
+    const background_paths_t *paths, uint8_t label) {
+  const background_parent_cache_t *parent = paths->parent;
+  if (!parent->completion_file.length)
+    return true;
+  if (!label)
+    return false;
+  unsigned bit = label - 1u;
+  return parent->completion_file_tree ? (paths->keys.scope_keys[bit / 64u] &
+                                         (UINT64_C(1) << (bit % 64u))) != 0
+                                      : label == paths->completion_file_label;
+}
+
 /* A fixed lexical completion contract uses the same labels as the
  * access comparison. Label zero is deliberately unkeyed. */
 static SHELL_NONNULL(1) const shell_flow_edge_cuts_t *background_cuts_for(
@@ -23350,15 +23365,8 @@ static SHELL_NONNULL(1) const shell_flow_edge_cuts_t *background_cuts_for(
     *cut_key = label;
     return &bound->cuts;
   }
-  bool covered = !parent->completion_file.length;
-  if (label) {
-    unsigned bit = label - 1u;
-    covered |= parent->completion_file_tree && parent->has_completion_cuts
-                   ? (paths->keys.scope_keys[bit / 64u] &
-                      (UINT64_C(1) << (bit % 64u))) != 0
-                   : label == paths->completion_file_label;
-  }
-  if (!parent->has_completion_cuts || !covered)
+  if (!parent->has_completion_cuts ||
+      !background_fixed_completion_covers(paths, label))
     return NULL;
   *cut_key = ROUTE_KEY_UNRESOLVED; /* One fixed cut, independent of labels. */
   return &parent->completion_cuts;
@@ -23422,6 +23430,7 @@ static SHELL_NONNULL(4, 5) fact_truth_t
       continue;
     if (pair == FACT_YES && certain && witness->certain &&
         paths->optimistic_cuts &&
+        background_fixed_completion_covers(paths, label) &&
         background_parent_pair(paths->parent, &paths->optimistic_pair, owner,
                                other, paths->visits, paths->optimistic_cuts,
                                0u) != FACT_YES)
@@ -23473,7 +23482,8 @@ static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
   *paths->visits += cost;
   uint8_t cut_key;
   const shell_flow_edge_cuts_t *cuts =
-      optimistic && paths->optimistic_cuts
+      optimistic && paths->optimistic_cuts &&
+              background_fixed_completion_covers(paths, label)
           ? paths->optimistic_cuts
           : background_cuts_for(paths, label, &cut_key);
   return shell_flow_parent_distinct_route_witness_cut(
@@ -26496,13 +26506,12 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
     command_subject_index_t *subjects, uint32_t *visits,
     background_output_memo_t *memo, background_parent_cache_t *parent,
     env_prefix_index_t *environment) {
-  /* A possible global join can cut either lexical access. Do not
-   * assume that an unproved key-specific join covers an arbitrary file. */
-  bool possible_global = parent && parent->has_possible_completion &&
-                         !parent->completion_file.length &&
-                         !parent->completion_bound_file &&
-                         !parent->completion_tree_scope;
-  bool has_cut = parent && (parent->has_completion_cuts || possible_global);
+  /* A global or fixed lexical contract has one possible cut mask.
+   * For a fixed scope, only a matching key will use that mask. */
+  bool possible_fixed = parent && parent->has_possible_completion &&
+                        !parent->completion_bound_file &&
+                        !parent->completion_tree_scope;
+  bool has_cut = parent && (parent->has_completion_cuts || possible_fixed);
   const st_policy_t *completion = has_cut ? parent->completion_policy : NULL;
   const sg_effect_clause_t *completion_selector =
       has_cut ? parent->completion_selector : NULL;
@@ -26547,7 +26556,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
   background_paths_t paths;
   shell_flow_edge_cuts_t optimistic_cuts;
   paths.optimistic_cuts = NULL;
-  if (possible_global) {
+  if (possible_fixed) {
     background_assume_possible_completions(parent, &optimistic_cuts);
     paths.optimistic_cuts = &optimistic_cuts;
     paths.optimistic_pair.owner = SHELL_FLOW_NO_OWNER;

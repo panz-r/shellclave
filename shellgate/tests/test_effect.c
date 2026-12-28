@@ -37009,6 +37009,33 @@ static void test_declared_background_completion_boundary(void) {
   invalid.background_completion_workspace_name =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("JOB_ROOT=/project");
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
+  sg_effect_rule_t possible_file = scoped;
+  possible_file.background_completion_file =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("/project/a");
+  CHECK(sg_gate_set_effect_rules(gate, &possible_file, 1) == SG_OK);
+  check(gate, partial_scope, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        possible_file.id);
+  check(gate, dense_partial_scope, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        possible_file.id);
+  check(gate,
+        "emit_fixture /project/b & if probe; then cd ./left || exit 1; "
+        "else cd ./other || exit 1; fi; "
+        "if finish_jobs_fixture; then read_fixture /project/b & fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, possible_file.id);
+  possible_file.background_completion_file =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("/project/team");
+  possible_file.background_completion_file_tree = true;
+  CHECK(sg_gate_set_effect_rules(gate, &possible_file, 1) == SG_OK);
+  check(gate,
+        "emit_fixture /project/team/a & if probe; then cd ./left || exit 1; "
+        "else cd ./other || exit 1; fi; "
+        "if finish_jobs_fixture; then read_fixture /project/team/a & fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, possible_file.id);
+  check(gate,
+        "emit_fixture /project/team & if probe; then cd ./left || exit 1; "
+        "else cd ./other || exit 1; fi; "
+        "if finish_jobs_fixture; then read_fixture /project/team & fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, possible_file.id);
   sg_effect_rule_t file_cut = rule;
   file_cut.background_completion_literal_argument = 0;
   char completion_file[] = "/project/a";
