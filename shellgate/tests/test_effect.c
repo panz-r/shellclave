@@ -37132,9 +37132,25 @@ static void test_declared_background_completion_boundary(void) {
   check(gate,
         "emit_fixture other/a & if probe; then cd ./inside || exit 1; fi; "
         "if finish_jobs_fixture; then read_fixture /project/other/a & fi",
-        SG_EFFECT_MATCH, SG_VERDICT_DENY, cwd_cut.id);
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, cwd_cut.id);
   check(gate, "emit_fixture a & if finish_jobs_fixture; then read_fixture & fi",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, cwd_cut.id);
+  sg_effect_rule_t cwd_grades[] = {cwd_cut, cwd_cut};
+  cwd_grades[0].background_conflict_proof_only = true;
+  cwd_grades[0].outcome = SG_VERDICT_DENY_ESCALATE;
+  cwd_grades[1].id++;
+  CHECK(sg_gate_set_effect_rules(gate, cwd_grades, 2) == SG_OK);
+  check(gate,
+        "emit_fixture /project/left/a & if probe; then cd ./left || exit 1; "
+        "else cd ./right || exit 1; fi; if finish_jobs_fixture; then "
+        "read_fixture /project/left/a & fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, cwd_grades[1].id);
+  check(gate,
+        "emit_fixture /project/other/a & if probe; then cd ./left || exit 1; "
+        "else cd ./right || exit 1; fi; if finish_jobs_fixture; then "
+        "read_fixture /project/other/a & fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY_ESCALATE, cwd_grades[0].id);
+  CHECK(sg_gate_set_effect_rules(gate, &cwd_cut, 1) == SG_OK);
   sg_test_set_background_parent_pair_budget(0);
   check(gate, dense, SG_EFFECT_NO_MATCH, 0, 0);
   CHECK(sg_test_background_parent_hot_keys() == 2);

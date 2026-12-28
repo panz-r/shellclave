@@ -23055,17 +23055,21 @@ typedef struct {
   uint8_t label;
 } background_hot_key_t;
 
-/* Linear key-to-return incidence, with a single materialized edge mask
- * reused by sparse and promoted access comparisons. Indices are one
- * based, and a point has at most one certified completion key. */
+/* Sparse key-to-return incidences for the two cut grades. A raw point
+ * has one certain key and up to two extra possible keys. Both masks
+ * borrow the original parent CFG and are materialized only for a query. */
 typedef struct {
   uint16_t head[SHELL_DEP_MAX_NODES];
+  uint16_t possible_head[SHELL_DEP_MAX_NODES];
   uint16_t next[SHELL_FLOW_MAX_POINTS];
+  uint16_t possible_next[2u * SHELL_FLOW_MAX_POINTS];
   uint16_t slot_by_label[SHELL_DEP_MAX_NODES];
-  shell_flow_edge_cuts_t cuts;
+  shell_flow_edge_cuts_t cuts, optimistic;
   uint8_t loaded_key;
-  bool loaded_any_cut;
+  bool loaded_any_cut, loaded_possible;
 } background_bound_completion_t;
+_Static_assert(2u * SHELL_FLOW_MAX_POINTS < UINT16_MAX,
+               "two possible key incidences per point fit one-based links");
 
 typedef struct {
   route_keys_t keys;
@@ -23354,6 +23358,13 @@ static SHELL_NONNULL(1, 2) void background_collect_completion_cuts(
     bound->loaded_any_cut = true;
     link = bound->next[at];
   }
+  for (uint16_t link = bound->possible_head[label - 1u]; link;) {
+    uint16_t incidence = link - 1u, at = incidence / 2u;
+    for (unsigned j = 0; j < flow->points[at].successor_count; ++j)
+      shell_flow_point_insert(&bound->optimistic.edge[j], at);
+    bound->loaded_possible = true;
+    link = bound->possible_next[incidence];
+  }
 }
 
 /* A fixed lexical scope is tested against the same interned key for
@@ -23374,7 +23385,8 @@ static SHELL_NONNULL(1) bool background_fixed_completion_covers(
 /* A fixed lexical completion contract uses the same labels as the
  * access comparison. Label zero is deliberately unkeyed. */
 static SHELL_NONNULL(1) const shell_flow_edge_cuts_t *background_cuts_for(
-    const background_paths_t *paths, uint8_t label, uint8_t *cut_key) {
+    const background_paths_t *paths, uint8_t label, uint8_t *cut_key,
+    bool optimistic) {
   const background_parent_cache_t *parent = paths->parent;
   *cut_key = 0;
   background_bound_completion_t *bound = paths->bound_completion;
@@ -23383,7 +23395,8 @@ static SHELL_NONNULL(1) const shell_flow_edge_cuts_t *background_cuts_for(
       return NULL;
     if (bound->loaded_key != label) {
       bound->cuts = (shell_flow_edge_cuts_t){0};
-      bound->loaded_any_cut = false;
+      bound->optimistic = (shell_flow_edge_cuts_t){0};
+      bound->loaded_any_cut = bound->loaded_possible = false;
       if (parent->completion_tree_scope) {
         const route_key_slot_t *slot =
             &paths->keys.slots[bound->slot_by_label[label - 1u]];
@@ -23398,15 +23411,28 @@ static SHELL_NONNULL(1) const shell_flow_edge_cuts_t *background_cuts_for(
       } else {
         background_collect_completion_cuts(bound, &parent->graph, label);
       }
+      if (bound->loaded_possible)
+        for (unsigned j = 0; j < 2; ++j)
+          shell_flow_point_union(&parent->graph, &bound->optimistic.edge[j],
+                                 &bound->cuts.edge[j]);
       bound->loaded_key = label;
+    }
+    if (optimistic && bound->loaded_possible) {
+      *cut_key = label;
+      return &bound->optimistic;
     }
     if (!bound->loaded_any_cut)
       return NULL;
     *cut_key = label;
     return &bound->cuts;
   }
-  if (!parent->has_completion_cuts ||
-      !background_fixed_completion_covers(paths, label))
+  if (!background_fixed_completion_covers(paths, label))
+    return NULL;
+  if (optimistic && paths->optimistic_cuts) {
+    *cut_key = ROUTE_KEY_UNRESOLVED;
+    return paths->optimistic_cuts;
+  }
+  if (!parent->has_completion_cuts)
     return NULL;
   *cut_key = ROUTE_KEY_UNRESOLVED; /* One fixed cut, independent of labels. */
   return &parent->completion_cuts;
@@ -23462,19 +23488,22 @@ static SHELL_NONNULL(4, 5) fact_truth_t
     }
     uint8_t cut_key;
     const shell_flow_edge_cuts_t *cuts =
-        background_cuts_for(paths, label, &cut_key);
+        background_cuts_for(paths, label, &cut_key, false);
     fact_truth_t pair =
         background_parent_pair(paths->parent, &paths->parent->pair, owner,
                                other, paths->visits, cuts, cut_key);
     if (pair == FACT_NO)
       continue;
-    if (pair == FACT_YES && certain && witness->certain &&
-        paths->optimistic_cuts &&
-        background_fixed_completion_covers(paths, label) &&
-        background_parent_pair(paths->parent, &paths->optimistic_pair, owner,
-                               other, paths->visits, paths->optimistic_cuts,
-                               0u) != FACT_YES)
-      pair = FACT_UNKNOWN;
+    if (pair == FACT_YES && certain && witness->certain) {
+      uint8_t optimistic_key;
+      const shell_flow_edge_cuts_t *optimistic =
+          background_cuts_for(paths, label, &optimistic_key, true);
+      if (optimistic != cuts &&
+          background_parent_pair(paths->parent, &paths->optimistic_pair, owner,
+                                 other, paths->visits, optimistic,
+                                 optimistic_key) != FACT_YES)
+        pair = FACT_UNKNOWN;
+    }
     if (pair == FACT_YES && certain && witness->certain) {
       memo->first = other;
       memo->second = owner;
@@ -23522,10 +23551,7 @@ static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
   *paths->visits += cost;
   uint8_t cut_key;
   const shell_flow_edge_cuts_t *cuts =
-      optimistic && paths->optimistic_cuts &&
-              background_fixed_completion_covers(paths, label)
-          ? paths->optimistic_cuts
-          : background_cuts_for(paths, label, &cut_key);
+      background_cuts_for(paths, label, &cut_key, optimistic);
   return shell_flow_parent_distinct_route_witness_cut(
              &parent->graph, &parent->reached, writers, other, cuts, witness)
              ? FACT_YES
@@ -26367,24 +26393,32 @@ static SHELL_NONNULL(1, 3, 5, 6) uint16_t
                                  unsigned fd, route_keys_t *keys,
                                  document_key_context_t *context, bool create);
 
-/* A smaller nested subtree is the intersection of two known CWD
- * alternatives. Unrelated lexical roots cannot certify any shared cut. */
-static SHELL_NONNULL(1, 3) uint8_t
-    background_completion_cwd_label(const shell_dep_graph_t *graph,
+typedef struct {
+  uint8_t certain, possible[2];
+} background_completion_cover_t;
+
+/* A contained root is the intersection; either directory contributes to
+ * the possible scopes. Unrelated lexical roots do not certify a cut. */
+static SHELL_NONNULL(1, 3) background_completion_cover_t
+    background_completion_cwd_cover(const shell_dep_graph_t *graph,
                                     uint8_t owner, route_keys_t *keys) {
   const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
   document_key_view_t first, second;
   if (!command_workspace_cwd_paths(graph, cmd, &first, &second))
-    return 0;
-  if (cmd->cwd_alternate) {
-    if (path_in_lexical_tree(second.path, second.length, first.path,
-                             first.length))
-      first = second;
-    else if (!path_in_lexical_tree(first.path, first.length, second.path,
-                                   second.length))
-      return 0;
-  }
-  return route_key_label(keys, first.path, (uint16_t)first.length);
+    return (background_completion_cover_t){0};
+  uint8_t a = route_key_label(keys, first.path, (uint16_t)first.length);
+  if (!cmd->cwd_alternate)
+    return (background_completion_cover_t){.certain = a, .possible = {a, 0}};
+  uint8_t b = route_key_label(keys, second.path, (uint16_t)second.length);
+  uint8_t both =
+      path_in_lexical_tree(second.path, second.length, first.path, first.length)
+          ? b
+      : path_in_lexical_tree(first.path, first.length, second.path,
+                             second.length)
+          ? a
+          : 0u;
+  return (background_completion_cover_t){.certain = both,
+                                         .possible = {a, a == b ? 0u : b}};
 }
 
 typedef struct {
@@ -26466,6 +26500,7 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
     return SG_ERR_TRUNC;
   *paths->visits += count;
   memset(bound->head, 0, sizeof bound->head);
+  memset(bound->possible_head, 0, sizeof bound->possible_head);
   bound->loaded_key = 0;
   if (parent->completion_tree_scope)
     paths->keys.slot_by_label = bound->slot_by_label;
@@ -26485,25 +26520,30 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
     if (error != SG_OK)
       return error;
   }
-  uint8_t owners[SHELL_DEP_MAX_NODES];
+  background_completion_cover_t owners[SHELL_DEP_MAX_NODES];
   memset(owners, ROUTE_KEY_UNRESOLVED, sizeof owners);
+  bool cwd_tree = parent->completion_tree_scope == BACKGROUND_TREE_CWD;
   for (uint16_t at = 0; at < count; ++at) {
-    if (!shell_flow_point_contains(&parent->completion_cuts.edge[0], at))
+    bool certain_phase =
+        shell_flow_point_contains(&parent->completion_cuts.edge[0], at);
+    if (!certain_phase &&
+        !(cwd_tree &&
+          shell_flow_point_contains(&parent->completion_possible_only, at)))
       continue;
     uint8_t owner = parent->graph.points[at].owner;
-    unsigned label = owners[owner];
+    unsigned label = owners[owner].certain;
     if (label == ROUTE_KEY_UNRESOLVED &&
         parent->completion_tree_scope == BACKGROUND_TREE_WORKSPACE) {
       sg_error_t error = SG_OK;
-      label = owners[owner] = background_completion_workspace_label(
+      label = owners[owner].certain = background_completion_workspace_label(
           &env_context, paths->environment, &workspace_scope, owner,
           &paths->keys, paths->visits, &error);
       if (error != SG_OK)
         return error;
-    } else if (label == ROUTE_KEY_UNRESOLVED &&
-               parent->completion_tree_scope == BACKGROUND_TREE_CWD) {
-      label = owners[owner] =
-          background_completion_cwd_label(subjects->graph, owner, &paths->keys);
+    } else if (label == ROUTE_KEY_UNRESOLVED && cwd_tree) {
+      owners[owner] =
+          background_completion_cwd_cover(subjects->graph, owner, &paths->keys);
+      label = owners[owner].certain;
     } else if (label == ROUTE_KEY_UNRESOLVED) {
       sg_error_t error = SG_OK;
       const sg_effect_clause_t *selector = parent->completion_selector;
@@ -26519,16 +26559,25 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
                                              subjects->document_keys, true);
       if (error != SG_OK)
         return error;
-      label = owners[owner] =
+      label = owners[owner].certain =
           parent->completion_tree_scope == BACKGROUND_TREE_BOUND
               ? background_bound_subtree_label(&paths->keys, packed)
           : packed <= SHELL_DEP_MAX_NODES ? packed
                                           : 0;
     }
-    if (!label)
-      continue;
-    bound->next[at] = bound->head[label - 1u];
-    bound->head[label - 1u] = at + 1u;
+    if (label && certain_phase) {
+      bound->next[at] = bound->head[label - 1u];
+      bound->head[label - 1u] = at + 1u;
+    }
+    if (cwd_tree)
+      for (unsigned k = 0; k < 2u; ++k) {
+        uint8_t key = owners[owner].possible[k];
+        if (!key || (certain_phase && key == label))
+          continue;
+        uint16_t incidence = 2u * at + k;
+        bound->possible_next[incidence] = bound->possible_head[key - 1u];
+        bound->possible_head[key - 1u] = incidence + 1u;
+      }
   }
   /* A completion key may have been interned before its first writer. */
   memset(paths->witness_head, 0, sizeof paths->witness_head);
@@ -26551,7 +26600,10 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
   bool possible_fixed = parent && parent->has_possible_completion &&
                         !parent->completion_bound_file &&
                         !parent->completion_tree_scope;
-  bool has_cut = parent && (parent->has_completion_cuts || possible_fixed);
+  bool possible_cwd = parent && parent->has_possible_completion &&
+                      parent->completion_tree_scope == BACKGROUND_TREE_CWD;
+  bool has_cut =
+      parent && (parent->has_completion_cuts || possible_fixed || possible_cwd);
   const st_policy_t *completion = has_cut ? parent->completion_policy : NULL;
   const sg_effect_clause_t *completion_selector =
       has_cut ? parent->completion_selector : NULL;
@@ -26596,6 +26648,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
   background_paths_t paths;
   shell_flow_edge_cuts_t optimistic_cuts;
   paths.optimistic_cuts = NULL;
+  paths.optimistic_pair.owner = SHELL_FLOW_NO_OWNER;
   if (possible_fixed) {
     background_assume_possible_completions(parent, &optimistic_cuts);
     paths.optimistic_cuts = &optimistic_cuts;
