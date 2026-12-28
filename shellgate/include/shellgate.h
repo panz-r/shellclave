@@ -3868,6 +3868,12 @@ typedef struct {
    * compliance, credit only a guaranteed same-root reset. This is a
    * counting boundary, not a claim about state or cleanup. */
   bool pathname_budget_checkpoint_per_workspace;
+  /* Optional exact argv position (argv[0] is the command) of the
+   * checkpoint's declared directory instead of its effective root-list
+   * entry. It uses the checkpoint's own lexical launch directory. An
+   * unproved slot cannot clear an upper-bound history. */
+  uint8_t pathname_budget_checkpoint_workspace_argument;
+  bool pathname_budget_checkpoint_workspace_require_source_literal;
   /* Optional for a pipe equality or precedence policy. A sequence of up to four
    * netstrings, each containing one to eight netstring values. Empty is
    * permitted when at least one endpoint uses a KEEP_EMPTY precedence profile.

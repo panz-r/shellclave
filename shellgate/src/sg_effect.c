@@ -4577,6 +4577,11 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   if (r->pathname_budget_checkpoint_per_workspace &&
       (!r->pathname_budget_checkpoint || !r->pathname_budget_per_workspace))
     return false;
+  if ((r->pathname_budget_checkpoint_workspace_argument &&
+       !r->pathname_budget_checkpoint_per_workspace) ||
+      (r->pathname_budget_checkpoint_workspace_require_source_literal &&
+       !r->pathname_budget_checkpoint_workspace_argument))
+    return false;
   bool background_literal_key =
       r->action == SG_EFFECT_REQUIRE_BACKGROUND_PENDING_LIMIT &&
       command_byte_key_kind(r->first.kind);
@@ -27439,8 +27444,8 @@ typedef struct {
   const st_policy_t *policy;
   shell_flow_edge_cuts_t cuts;
   uint16_t edge;
-  uint8_t phases, result_cap, smallest_passing;
-  bool proof_only, has_cuts, selective;
+  uint8_t phases, result_cap, smallest_passing, root_argument;
+  bool proof_only, has_cuts, selective, literal_root;
 } pathname_checkpoint_memo_t;
 
 typedef struct {
@@ -27753,6 +27758,58 @@ static SHELL_NONNULL(1, 2, 3, 4, 6) sg_error_t
   return SG_OK;
 }
 
+/* An operand supplies a request, not a filesystem identity. Project it
+ * from the same exact argument contribution used for command admission.
+ * For a relative request keep the represented CWD lanes separate; a
+ * numbered label names only an already observed lexical workspace. */
+static SHELL_NONNULL(1, 2, 3, 4) uint16_t workspace_checkpoint_operand_keys(
+    const shell_dep_graph_t *graph, const shell_dep_node_t *node,
+    const pathname_checkpoint_memo_t *checkpoint, const route_keys_t *keys,
+    const shell_command_arguments_t *arguments) {
+  const shell_dep_cmd_t *cmd = &node->cmd;
+  size_t position = checkpoint->root_argument;
+  uint16_t unresolved = checkpoint->proof_only ? UINT16_MAX : 0u;
+  shell_command_field_cursor_t cursor = shell_command_field_cursor();
+  if (!direct_operand_owner(cmd) ||
+      !shell_command_seek_certified_field(node, arguments, position, &cursor))
+    return unresolved;
+  if (checkpoint->literal_root && !admitted_static_source_word(cursor.value))
+    return 0u;
+  char directory[SG_EFFECT_MAX_PATH + 1u];
+  size_t length;
+  if (!copy_certified_field(cmd, cursor.token, cursor.value, directory,
+                            sizeof directory, &length, position - cursor.first,
+                            NULL) ||
+      !length)
+    return unresolved;
+  shell_dep_doc_t request =
+      operand_file_document_at(directory, (uint32_t)length, cmd->cwd_offset,
+                               cmd->cwd_known, cmd->cwd_absolute);
+  request.cwd_alternate = cmd->cwd_alternate;
+  effect_file_key_t scratch[2];
+  scratch[0].length = FILE_KEY_UNREAD;
+  resolve_file_key(graph, &request, &scratch[0]);
+  original_file_cover_t cover = lexical_file_cover(
+      graph, &request,
+      (document_key_view_t){scratch[0].bytes, scratch[0].length,
+                            scratch[0].has_parent_component},
+      scratch);
+  uint8_t first = 0u;
+  for (unsigned j = 0; j < cover.count; ++j) {
+    document_key_view_t path = cover.file[j];
+    if (path.length == FILE_KEY_UNKNOWN || path.parent)
+      return unresolved;
+    uint8_t label = route_key_lookup(keys, path.path, (uint16_t)path.length);
+    if (!j)
+      first = label;
+    else if (label != first)
+      return checkpoint->proof_only
+                 ? (first ? (uint16_t)(first | ((uint16_t)label << 8)) : label)
+                 : 0u;
+  }
+  return first;
+}
+
 /* Return only on the already selected raw phase in this shell context. */
 static unsigned pathname_checkpoint_phase(const shell_flow_point_t *point,
                                           const shell_dep_cmd_t *cmd) {
@@ -27766,33 +27823,52 @@ static unsigned pathname_checkpoint_phase(const shell_flow_point_t *point,
              : 0u;
 }
 
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8, 9) sg_error_t
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8, 9, 10) sg_error_t
     workspace_checkpoint_attempt_edge(
         const sg_effect_step_t *step, const shell_flow_graph_t *flow,
         const shell_flow_point_set_t *reached, flow_schedule_cache_t *schedule,
         open_route_index_t *memo, const workspace_path_scan_t *workspace,
-        uint8_t limit, uint32_t *visits, uint16_t *edge) {
+        uint8_t limit, uint32_t *visits, uint16_t *edge,
+        const command_subject_index_t *subjects) {
   pathname_checkpoint_memo_t *checkpoint = &memo->checkpoint;
   const sg_effect_clause_t *selector = &step->rule.first;
-  sg_error_t error = prepare_workspace_path_names(
-      workspace->context.graph, selector, workspace->index, visits);
-  if (error != SG_OK)
-    return error;
+  sg_error_t error = SG_OK;
+  if (!checkpoint->root_argument) {
+    error = prepare_workspace_path_names(workspace->context.graph, selector,
+                                         workspace->index, visits);
+    if (error != SG_OK)
+      return error;
+  }
   uint16_t reset_keys[SHELL_FLOW_MAX_POINTS][2] = {{0}};
   shell_flow_edge_cuts_t all = {0};
   bool any_selective = false, any_global = false;
+  uint16_t memo_keys[SHELL_DEP_MAX_NODES];
+  shell_flow_owner_set_t projected = {0};
   for (uint16_t at = 0; at < flow->point_count; ++at) {
     const shell_flow_point_t *point = &flow->points[at];
     if (!shell_flow_point_contains(&checkpoint->cuts.edge[0], at))
       continue;
     const shell_dep_node_t *node =
         &workspace->context.graph->nodes[point->owner];
-    uint16_t keys;
-    error =
-        workspace_checkpoint_keys(workspace, node, selector, &memo->stream.keys,
-                                  checkpoint->proof_only, &keys);
-    if (error != SG_OK)
-      return error;
+    uint8_t owner = point->owner;
+    if (!shell_flow_owner_contains(&projected, owner)) {
+      if (checkpoint->root_argument) {
+        if (node->cmd.token_count > SG_EFFECT_MAX_VISITS - *visits)
+          return SG_ERR_TRUNC;
+        *visits += node->cmd.token_count;
+        memo_keys[owner] = workspace_checkpoint_operand_keys(
+            workspace->context.graph, node, checkpoint, &memo->stream.keys,
+            subjects->arguments);
+      } else {
+        error = workspace_checkpoint_keys(
+            workspace, node, selector, &memo->stream.keys,
+            checkpoint->proof_only, &memo_keys[owner]);
+        if (error != SG_OK)
+          return error;
+      }
+      shell_flow_owner_insert(&projected, owner);
+    }
+    uint16_t keys = memo_keys[owner];
     if (!keys)
       continue;
     for (unsigned e = 0; e < point->successor_count; ++e)
@@ -27844,15 +27920,23 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8, 9, 11) sg_error_t
                        ? step->rule.pathname_budget_checkpoint_phases
                        : SG_EFFECT_BACKGROUND_COMPLETION_RAW_SUCCESS;
   bool selective = step->rule.pathname_budget_checkpoint_per_workspace;
+  uint8_t root_argument =
+      step->rule.pathname_budget_checkpoint_workspace_argument;
+  bool literal_root =
+      step->rule.pathname_budget_checkpoint_workspace_require_source_literal;
   if (checkpoint->selective != selective || checkpoint->policy != policy ||
-      checkpoint->phases != phases || checkpoint->proof_only != proof_only) {
+      checkpoint->phases != phases || checkpoint->proof_only != proof_only ||
+      checkpoint->root_argument != root_argument ||
+      checkpoint->literal_root != literal_root) {
     if (flow->point_count > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
     *visits += flow->point_count;
     *checkpoint = (pathname_checkpoint_memo_t){.policy = policy,
                                                .phases = phases,
                                                .proof_only = proof_only,
-                                               .selective = selective};
+                                               .selective = selective,
+                                               .root_argument = root_argument,
+                                               .literal_root = literal_root};
     for (uint16_t at = 0; at < flow->point_count; ++at) {
       const shell_flow_point_t *point = &flow->points[at];
       if (point->kind != SHELL_FLOW_RETURN_SUCCESS &&
@@ -27892,7 +27976,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8, 9, 11) sg_error_t
   if (checkpoint->result_cap != limit && selective) {
     sg_error_t error = workspace_checkpoint_attempt_edge(
         step, flow, reached, schedule, memo, workspace, limit, visits,
-        &checkpoint->edge);
+        &checkpoint->edge, subjects);
     if (error != SG_OK)
       return error;
     checkpoint->result_cap = limit;

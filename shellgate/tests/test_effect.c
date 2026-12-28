@@ -26690,6 +26690,7 @@ static void test_path_attempts_are_bounded_by_lexical_workspace(void) {
   add_command_pattern(flow, "true");
   add_command_pattern(flow, "false");
   add_command_pattern(flow, "checkpoint_fixture *");
+  add_command_pattern(flow, "checkpoint_fixture * *");
   CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
   CHECK(sg_gate_add_policy_borrowed(gate, flow, SG_VERDICT_ALLOW) == SG_OK);
   const sg_effect_operand_model_t model = {
@@ -26876,9 +26877,36 @@ static void test_path_attempts_are_bounded_by_lexical_workspace(void) {
   check(gate, ambiguous_root, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, one_reset, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, same_checkpoint, SG_EFFECT_NO_MATCH, 0, 0);
+  const char operand_checkpoint[] =
+      "ROOTS=/shared:blue publish_fixture blue/a; "
+      "if ROOTS=/shared:green checkpoint_fixture ./blue green; then "
+      "ROOTS=/shared:blue publish_fixture blue/b; true; else false; fi";
+  st_policy_t *operand_form = command_policy("checkpoint_fixture * *");
+  rule.pathname_budget_checkpoint = operand_form;
+  rule.pathname_budget_checkpoint_workspace_argument = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, operand_checkpoint, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t positions[] = {rule, rule};
+  positions[1].id++;
+  positions[1].pathname_budget_checkpoint_workspace_argument = 2u;
+  CHECK(sg_gate_set_effect_rules(gate, positions, 2) == SG_OK);
+  check(gate, operand_checkpoint, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        positions[1].id);
+  rule.pathname_budget_checkpoint_workspace_require_source_literal = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, operand_checkpoint, SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "ROOTS=/shared:blue publish_fixture blue/a; "
+        "if checkpoint_fixture \"$name\" green; then "
+        "ROOTS=/shared:blue publish_fixture blue/b; true; else false; fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.pathname_budget_checkpoint_workspace_argument = 0u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.pathname_budget_checkpoint_workspace_require_source_literal = false;
   rule.pathname_budget_per_workspace = false;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
+  st_policy_free(operand_form);
   st_policy_free(checkpoint);
   st_policy_free(flow);
   st_policy_free(owner);
