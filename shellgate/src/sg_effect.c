@@ -3791,7 +3791,8 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
            c->pipe_receiver_descriptor >= 3u &&
            c->pipe_receiver_descriptor <= SHELL_DEP_FD_MAX;
   if (c->pipe_receiver_descriptor && !command_byte_key_kind(c->kind) &&
-      !pipe_setting_role(c->kind) && !option_key)
+      !pipe_setting_role(c->kind) && !option_key &&
+      c->kind != SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE)
     return false;
   unsigned output_lane = nonpipe_output_lane(c->kind);
   if (c->inherited_output_destinations &&
@@ -3958,7 +3959,11 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
            valid_setup_path_scope(c);
   if (c->kind == SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE)
     return c->owner_policy && !(c->path_open_modes & ~OPEN_BUDGET_MODES) &&
-           valid_background_file_scope(c);
+           c->background_open_descriptor_plus_one <= SHELL_DEP_FD_MAX + 1u &&
+           (c->path
+                ? valid_background_file_scope(c)
+                : c->background_open_descriptor_plus_one && !c->path_length &&
+                      !c->file_path_match && !c->setup_path_at_open_cwd);
   if (cwd_tree_union_kind(c->kind))
     return c->path && valid_path_root_frames(c->path, c->path_length);
   if (cwd_tree_kind(c->kind))
@@ -7991,6 +7996,14 @@ static SHELL_NONNULL(1, 4) fact_truth_t
   return original_cwd && doc
              ? test_setup_relative_scope(graph, doc, file, clause)
              : test_file_identity(file.path, file.length, file.parent, clause);
+}
+
+static fact_truth_t original_open_descriptor_grade(uint32_t fd,
+                                                   uint32_t selected) {
+  return !selected               ? FACT_YES
+         : fd > SHELL_DEP_FD_MAX ? FACT_UNKNOWN
+         : fd + 1u == selected   ? FACT_YES
+                                 : FACT_NO;
 }
 
 /* A requested original mode can be proved absent, present, or unavailable
@@ -22897,6 +22910,8 @@ static SHELL_NONNULL(1,
           (a->kind == SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE
                ? scope_path_match(a) == scope_path_match(b) &&
                      a->path_open_modes == b->path_open_modes &&
+                     a->background_open_descriptor_plus_one ==
+                         b->background_open_descriptor_plus_one &&
                      a->setup_path_at_open_cwd == b->setup_path_at_open_cwd
            : auxiliary_route_binding_kind(a->kind)
                ? a->auxiliary_descriptor == b->auxiliary_descriptor &&
@@ -24243,7 +24258,7 @@ static SHELL_NONNULL(1, 6, 7, 8, 9) bool background_record_covered_document(
     const shell_dep_graph_t *graph, uint16_t alternate,
     const background_path_scope_t *scope, uint32_t owner, bool read,
     shell_dep_doc_t *doc, background_paths_t *paths,
-    background_output_memo_t *memo, bool *unresolved) {
+    background_output_memo_t *memo, bool *unresolved, fact_truth_t open_grade) {
   unsigned lanes = 1u + !!alternate;
   effect_file_key_t keys[2];
   fact_truth_t members[2];
@@ -24289,7 +24304,9 @@ static SHELL_NONNULL(1, 6, 7, 8, 9) bool background_record_covered_document(
     fact_truth_t conflict = background_record_graded_key(
         (document_key_view_t){key->bytes, key->length,
                               key->has_parent_component},
-        owner, read, certain && members[lane] == FACT_YES, paths, memo);
+        owner, read,
+        open_grade == FACT_YES && certain && members[lane] == FACT_YES, paths,
+        memo);
     *unresolved |= conflict == FACT_UNKNOWN;
     if (conflict == FACT_YES)
       break;
@@ -24357,17 +24374,21 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9) sg_error_t
     if (writer == UINT32_MAX && !projected)
       continue;
     ++seen[owner];
-    uint16_t modes = scope_selector->kind == SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE
-                         ? scope_selector->path_open_modes
-                         : 0;
-    uint8_t open_mode = graph->nodes[doc].doc.path_open_mode;
-    if (modes && open_mode != SHELL_DEP_PATH_OPEN_NONE &&
-        !(modes & (1u << open_mode)))
-      continue;
     const shell_dep_doc_t *request = &graph->nodes[doc].doc;
+    fact_truth_t open_grade = FACT_YES;
+    if (scope_selector->kind == SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE) {
+      open_grade = original_open_mode_grade(request->path_open_mode,
+                                            scope_selector->path_open_modes);
+      fact_truth_t descriptor = original_open_descriptor_grade(
+          read ? edge->target_fd : edge->source_fd,
+          scope_selector->background_open_descriptor_plus_one);
+      if (descriptor < open_grade)
+        open_grade = descriptor;
+    }
+    if (open_grade == FACT_NO)
+      continue;
     fact_truth_t conflict;
-    if (request->cwd_alternate &&
-        (!modes || open_mode != SHELL_DEP_PATH_OPEN_NONE)) {
+    if (request->cwd_alternate) {
       if (*visits > SG_EFFECT_MAX_VISITS - 2u)
         return SG_ERR_TRUNC;
       *visits += 2;
@@ -24382,7 +24403,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9) sg_error_t
       bool unresolved = false;
       if (!background_record_covered_document(
               graph, request->cwd_alternate, scoped ? &scopes : NULL, owner,
-              read, &scratch, paths, memo, &unresolved))
+              read, &scratch, paths, memo, &unresolved, open_grade))
         continue;
       conflict = memo->conflict == FACT_YES ? FACT_YES
                  : unresolved               ? FACT_UNKNOWN
@@ -24401,10 +24422,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9) sg_error_t
       if (scope == FACT_NO)
         continue;
       conflict = background_record_graded_key(
-          view, owner, read,
-          scope == FACT_YES &&
-              (!modes || open_mode != SHELL_DEP_PATH_OPEN_NONE),
-          paths, memo);
+          view, owner, read, scope == FACT_YES && open_grade == FACT_YES, paths,
+          memo);
     }
     if (conflict == FACT_YES)
       return SG_OK;
@@ -24596,7 +24615,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 7, 8, 9, 10) fact_truth_t
                                          memo) == FACT_UNKNOWN;
   } else {
     background_record_covered_document(graph, cmd->cwd_alternate, NULL, owner,
-                                       read, &doc, paths, memo, unresolved);
+                                       read, &doc, paths, memo, unresolved,
+                                       FACT_YES);
   }
   return selected;
 }
@@ -24910,7 +24930,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 9, 10) fact_truth_t
   request.cwd_offset = cmd->cwd_offset;
   return background_record_covered_document(
              graph, cmd->cwd_alternate, selector->path ? &scope : NULL, owner,
-             read, &request, paths, memo, unresolved)
+             read, &request, paths, memo, unresolved, FACT_YES)
              ? selected
              : FACT_NO;
 }
@@ -32731,15 +32751,11 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t pipeline_redirect_scope(
         continue;
       fact_truth_t grade = original_open_mode_grade(
           graph->nodes[doc].doc.path_open_mode, clause->path_open_modes);
-      if (clause->pipeline_open_descriptor_plus_one) {
-        uint32_t fd = input ? edge->target_fd : edge->source_fd;
-        fact_truth_t descriptor =
-            fd > SHELL_DEP_FD_MAX ? FACT_UNKNOWN
-            : fd + 1u == clause->pipeline_open_descriptor_plus_one ? FACT_YES
-                                                                   : FACT_NO;
-        if (descriptor < grade)
-          grade = descriptor;
-      }
+      fact_truth_t descriptor = original_open_descriptor_grade(
+          input ? edge->target_fd : edge->source_fd,
+          clause->pipeline_open_descriptor_plus_one);
+      if (descriptor < grade)
+        grade = descriptor;
       if (grade == FACT_NO)
         continue;
       fact_truth_t path = cached_open_document(graph, opens, clause, doc, NULL);

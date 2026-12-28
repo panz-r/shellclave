@@ -35060,6 +35060,30 @@ static void test_background_captured_access_for_independent_roles(void) {
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60241);
   check_with_limits(gate, "write_fixture >work/a & read_fixture <$maybe &",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60241);
+  sg_effect_rule_t scoped = rule;
+  scoped.id += 101;
+  scoped.first.kind = SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE;
+  scoped.first.background_open_descriptor_plus_one = 3u; /* stderr */
+  scoped.second.kind = SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE;
+  scoped.second.background_open_descriptor_plus_one = 1u; /* stdin */
+  CHECK(sg_gate_set_effect_rules(gate, &scoped, 1) == SG_OK);
+  check_with_limits(gate, "write_fixture >work/a & read_fixture <work/a &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "write_fixture 2>work/a & read_fixture <work/a &",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, scoped.id);
+  check_with_limits(gate,
+                    "write_fixture 2>work/a 2>other & read_fixture <work/a &",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, scoped.id);
+  check_with_limits(gate, "write_fixture >work/a 2>&1 & read_fixture <work/a &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "write_fixture 2>work/a & read_fixture 4<work/a &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  scoped.second.background_open_descriptor_plus_one = 5u;
+  CHECK(sg_gate_set_effect_rules(gate, &scoped, 1) == SG_OK);
+  check_with_limits(gate, "write_fixture 2>work/a & read_fixture 4<work/a &",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, scoped.id);
+  scoped.second.background_open_descriptor_plus_one = SHELL_DEP_FD_MAX + 2u;
+  CHECK(sg_gate_set_effect_rules(gate, &scoped, 1) == SG_ERR_INVALID);
   rule.background_use_parent_routes = true;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate,

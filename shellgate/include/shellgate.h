@@ -860,7 +860,8 @@ typedef enum {
    * its captured pathname census to path, using file_path_match. A
    * tree-union mode selects one to eight framed absolute roots. The
    * scope can select one or both valid roles of a captured background
-   * disjointness requirement; outside-scope opens are not compared. */
+   * disjointness requirement; outside-scope opens are not compared.
+   * If selecting an original descriptor explicitly, path may be omitted. */
   /* A relative tree union frames each root relative to the original
    * open directory; a later launch directory never supplies its anchor. */
   SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE,
@@ -2804,6 +2805,9 @@ typedef struct {
     /* Pipeline original-open scope: numeric open descriptor plus one
      * (zero is unrestricted). Later descriptor copies do not change it. */
     uint32_t pipeline_open_descriptor_plus_one;
+    /* BACKGROUND_OPEN_IN_SCOPE: the captured FILE open's original
+     * descriptor plus one, not a later retained binding. Zero is any. */
+    uint32_t background_open_descriptor_plus_one;
   };
   /* Absolute lexical identity without terminating NUL. Optional for file
    * effects and required for the CWD and FD predicates.
