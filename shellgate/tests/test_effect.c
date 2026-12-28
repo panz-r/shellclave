@@ -36963,6 +36963,29 @@ static void test_pending_background_budget_between_join_barriers(void) {
         "worker_fixture first & cd ./right || exit 1; if finish_jobs_fixture; "
         "then worker_fixture second & fi",
         SG_EFFECT_MATCH, SG_VERDICT_DENY_ESCALATE, grades[0].id);
+  /* Ambiguous launch scope on the failure arm cannot force an extra
+   * possible sweep or poison a success-only count. Switching masks must
+   * still observe both ambiguous launches in that failure arm. */
+  sg_effect_rule_t projected[] = {rule, rule};
+  projected[0].first.kind = SG_EFFECT_CWD_IN_TREE;
+  projected[0].first.path = "/project/left";
+  projected[0].first.path_length = sizeof "/project/left" - 1u;
+  projected[0].attempt_exits = SG_EFFECT_CLEANUP_EXIT_SUCCESS;
+  projected[1] = projected[0];
+  projected[1].id += 100u;
+  projected[1].attempt_exits = SG_EFFECT_CLEANUP_EXIT_FAILURE;
+  const char separated[] =
+      "if probe_fixture; then "
+      "if probe_fixture; then cd ./left || exit 1; "
+      "else cd ./right || exit 1; fi; "
+      "worker_fixture off1 & worker_fixture off2 & false; "
+      "else cd ./left || exit 1; worker_fixture on & true; fi";
+  CHECK(sg_gate_set_effect_rules(gate, projected, 1) == SG_OK);
+  size_t selected_sweeps = sg_test_background_pending_sweeps();
+  check(gate, separated, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_test_background_pending_sweeps() - selected_sweeps == 2u);
+  CHECK(sg_gate_set_effect_rules(gate, projected, 2) == SG_OK);
+  check(gate, separated, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, projected[1].id);
   enum { REPEATED_LIMITS = 192 };
   sg_effect_rule_t *limits = malloc(REPEATED_LIMITS * sizeof(*limits));
   CHECK(limits);

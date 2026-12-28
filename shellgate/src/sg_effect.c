@@ -23188,6 +23188,7 @@ typedef struct {
 typedef struct {
   const sg_effect_clause_t *selector;
   shell_flow_owner_set_t known, possible;
+  uint8_t exit_mask;
   bool any, conditional;
 } background_pending_census_t;
 
@@ -26637,9 +26638,16 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
                                                environment, visits, best, rank);
   const sg_effect_clause_t *selector = &step->rule.first;
   bool modeled = parent->available && parent->complete_launch_index;
+  uint8_t exits = step->rule.attempt_exits;
+  const shell_flow_point_set_t *live;
+  bool empty;
+  error = select_background_budget_routes(parent, exits, visits, &live, &empty);
+  if (error != SG_OK || empty)
+    return error;
   background_pending_census_t *memo = &parent->reset_schedule->census;
   background_pending_census_t selected = {0};
   if (modeled && !step->rule.join && memo->selector &&
+      memo->exit_mask == exits &&
       same_pending_launch_selector(memo->selector, selector)) {
     selected = *memo;
   } else {
@@ -26655,6 +26663,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
       if (!background_simple_invocation(node) ||
           (modeled && !shell_flow_point_contains(&parent->reached,
                                                  parent->launch_point[i])))
+        continue;
+      if (live && !shell_flow_point_contains(live, parent->launch_point[i]))
         continue;
       fact_truth_t subject = background_rule_launch_subject(
           graph, &step->rule, i, modeled, subjects, parent, &workspace, visits,
@@ -26678,6 +26688,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
     if (modeled && !step->rule.join &&
         !env_workspace_cwd_kind(selector->kind)) {
       selected.selector = selector;
+      selected.exit_mask = exits;
       *memo = selected;
     }
   }
@@ -26686,14 +26697,6 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
   error = prepare_background_rule_completion(&step->rule, graph, parent,
                                              subjects, environment, visits);
   if (error != SG_OK)
-    return error;
-  const shell_flow_point_set_t *completion_live;
-  uint8_t exits = step->rule.attempt_exits;
-  error =
-      background_pending_completion(parent, exits, visits, &completion_live);
-  if (error != SG_OK ||
-      (completion_live &&
-       !shell_flow_point_contains(completion_live, SHELL_FLOW_ENTRY_ID)))
     return error;
   uint16_t points = parent->graph.point_count;
   uint8_t limit = (uint8_t)step->rule.max_attempts;
@@ -26710,8 +26713,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
     *visits += charge;
     const shell_flow_owner_set_t *owners =
         pass ? &selected.possible : &selected.known;
-    uint8_t owner = background_pending_witness(parent, owners, pass, limit,
-                                               exits, completion_live);
+    uint8_t owner =
+        background_pending_witness(parent, owners, pass, limit, exits, live);
     if (owner != SHELL_FLOW_NO_OWNER) {
       consider(best, rank, step, pass ? FACT_UNKNOWN : FACT_YES, UINT32_MAX,
                UINT32_MAX, owner, UINT32_MAX);
