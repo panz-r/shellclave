@@ -4755,6 +4755,13 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
        r->invalidator->helper_directory_require_source_literal &&
        helper_workspace_tail_kind(r->invalidator->kind)))
     return false;
+  if (r->background_pending_by_workspace &&
+      (r->action != SG_EFFECT_REQUIRE_BACKGROUND_PENDING_LIMIT ||
+       r->first.kind != SG_EFFECT_COMMAND_CWD_IN_ENV_TREE ||
+       r->first.workspace_root_precedence ||
+       r->first.relative_environment_root || !unary_effect_rule(r) ||
+       r->max_attempts > SHELL_FLOW_MAX_ATTEMPT_LIMIT))
+    return false;
   bool workspace_background = whole_background_action(r->action) &&
                               env_workspace_cwd_kind(r->first.kind);
   if ((r->first.workspace_root_requires_command_assignment &&
@@ -25213,6 +25220,79 @@ static SHELL_NONNULL(1, 2) bool same_pending_key_projection(
          same_argv_property(a, b);
 }
 
+/* Use the parent launch journal and the existing workspace membership
+ * predicate. Count known canonical roots individually; an opaque winning
+ * value can name any root, while a known absent or outside workspace is
+ * not admitted. No per-workspace control graph is constructed. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 7, 8, 9) uint16_t
+    project_background_workspace_key(const shell_dep_graph_t *graph,
+                                     const sg_effect_clause_t *selector,
+                                     background_parent_cache_t *parent,
+                                     background_workspace_scope_t *scope,
+                                     route_keys_t *keys, uint8_t owner,
+                                     uint32_t *visits, sg_error_t *error,
+                                     bool *proved) {
+  env_prefix_index_t *environment = scope->environment;
+  *proved = false;
+  if (!scope->names_ready) {
+    bind_env_flow(environment, parent->commands_ready ? &parent->graph : NULL);
+    *error = prepare_workspace_path_names(graph, selector, environment, visits);
+    if (*error != SG_OK)
+      return 0u;
+    scope->names_ready = true;
+  }
+  const shell_dep_doc_t *local = environment->latest[0][owner];
+  if (!local && selector->workspace_root_requires_command_assignment)
+    return 0u;
+  if (!local) {
+    *error = prepare_background_environment(parent, &scope->flow, environment,
+                                            visits);
+    if (*error == SG_OK)
+      *error = prepare_env_row(&scope->flow, environment, 0u, visits);
+    if (*error != SG_OK)
+      return 0u;
+  }
+  char storage[SG_EFFECT_MAX_OPERAND_TEXT];
+  shell_flow_env_alternatives_t values = launch_env_alternatives(
+      local, environment->active_inherited[0], owner, storage);
+  if (values.opaque_value)
+    return UINT16_MAX;
+  const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
+  document_key_view_t cwd = {0}, alternate = {0};
+  bool known_cwd = command_workspace_cwd_paths(graph, cmd, &cwd, &alternate);
+  workspace_winner_t test = {
+      selector, cwd, cmd->cwd_alternate ? &alternate : NULL, {0}};
+  bool certain = !values.may_be_absent;
+  uint16_t packed = 0u;
+  for (uint8_t j = 0; j < values.count; ++j) {
+    shell_flow_env_literal_t value = values.literals[j];
+    if (!value.length ||
+        !valid_path_components(value.data, value.length, true)) {
+      certain = false;
+      continue;
+    }
+    fact_truth_t match =
+        known_cwd
+            ? test_workspace_winner(
+                  (sg_effect_operand_bytes_t){value.data, value.length}, &test)
+            : FACT_UNKNOWN;
+    if (match != FACT_YES)
+      certain = false;
+    if (match == FACT_NO)
+      continue;
+    uint8_t label = route_key_label(keys, value.data, (uint16_t)value.length);
+    if (!label)
+      return UINT16_MAX;
+    if (label == (uint8_t)packed || label == packed >> 8)
+      continue;
+    if (packed >> 8)
+      return UINT16_MAX;
+    packed = packed ? (uint16_t)(packed | (uint16_t)(label << 8)) : label;
+  }
+  *proved = certain && packed && packed <= UINT8_MAX;
+  return packed;
+}
+
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
     prepare_background_key_census(const shell_dep_graph_t *graph,
                                   const sg_effect_rule_t *rule,
@@ -25253,9 +25333,25 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
       if (scope == FACT_NO)
         continue;
     }
-    operand_storage_t scratch;
-    uint16_t packed = possible_command_cover_keys(
-        graph, node, selector, keys, &scratch, &error, subjects, true);
+    uint16_t packed;
+    if (rule->background_pending_by_workspace) {
+      fact_truth_t command =
+          memoized_command_test(subjects, node, selector->owner_policy, &error);
+      if (error != SG_OK)
+        return error;
+      if (command == FACT_NO)
+        continue;
+      bool proved = false;
+      packed = modeled ? project_background_workspace_key(
+                             graph, selector, parent, &workspace, keys,
+                             (uint8_t)i, visits, &error, &proved)
+                       : UINT16_MAX;
+      scope = command == FACT_YES && proved ? FACT_YES : FACT_UNKNOWN;
+    } else {
+      operand_storage_t scratch;
+      packed = possible_command_cover_keys(graph, node, selector, keys,
+                                           &scratch, &error, subjects, true);
+    }
     if (error != SG_OK)
       return error;
     if (!packed)
@@ -25336,7 +25432,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
   const sg_effect_clause_t *completion =
       step->rule.background_completion_selector;
   bool selective = completion && command_byte_key_kind(completion->kind);
-  bool cacheable = !selective && !step->rule.join;
+  bool cacheable = !selective && !step->rule.join &&
+                   !step->rule.background_pending_by_workspace;
   route_keys_t local_keys;
   background_reset_schedule_t *memo = parent->reset_schedule;
   if (!memo->key_census_attempted && parent->available &&
@@ -25522,7 +25619,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
   sg_error_t error = prepare_background_parent(graph, 1, visits, parent);
   if (error != SG_OK || !parent->candidates)
     return error;
-  if (command_byte_key_kind(step->rule.first.kind))
+  if (step->rule.background_pending_by_workspace ||
+      command_byte_key_kind(step->rule.first.kind))
     return eval_background_keyed_pending_limit(step, graph, parent, subjects,
                                                environment, visits, best, rank);
   const sg_effect_clause_t *selector = &step->rule.first;

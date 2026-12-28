@@ -35548,6 +35548,82 @@ static void test_background_launch_selection_by_workspace(void) {
   st_policy_free(job);
 }
 
+static void test_pending_background_budget_by_workspace(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project/nested") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *job = command_policy("worker_fixture *");
+  st_policy_t *done = command_policy("finish_fixture");
+  st_policy_t *flow = command_policy("probe_fixture");
+  add_command_pattern(flow, "export *");
+  add_command_pattern(flow, "exit 1");
+  add_command_pattern(flow, "true");
+  CHECK(sg_gate_add_policy_borrowed(gate, job, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, done, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, flow, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t rule = {
+      .id = 62765,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE_BACKGROUND_PENDING_LIMIT,
+      .first = {.kind = SG_EFFECT_COMMAND_CWD_IN_ENV_TREE,
+                .environment_name = "WORK",
+                .environment_name_length = 4,
+                .owner_policy = job},
+      .max_attempts = 1u,
+      .background_pending_by_workspace = true,
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char separate[] = "WORK=/project worker_fixture one & "
+                          "WORK=/project/nested worker_fixture two &";
+  const char same[] = "WORK=/project worker_fixture one & "
+                      "WORK=/project worker_fixture two &";
+  check_with_limits(gate, separate, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, same, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    rule.id);
+  check_with_limits(gate,
+                    "WORK=/outside worker_fixture one & "
+                    "WORK=/project worker_fixture two &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  const char inherited[] =
+      "export WORK=/project || exit 1; worker_fixture one & "
+      "worker_fixture two &";
+  check_with_limits(gate, inherited, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    rule.id);
+  const char ambiguous[] =
+      "if probe_fixture; then export WORK=/project || exit 1; "
+      "else export WORK=/project/nested || exit 1; fi; "
+      "worker_fixture one & WORK=/project worker_fixture two &";
+  check_with_limits(gate, ambiguous, &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, rule.id);
+  rule.background_pending_proof_only = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, ambiguous, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.background_pending_proof_only = false;
+  rule.first.workspace_root_requires_command_assignment = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, inherited, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, same, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    rule.id);
+  rule.background_completion_policy = done;
+  rule.background_completion_phases =
+      SG_EFFECT_BACKGROUND_COMPLETION_ANY_RETURN;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "WORK=/project worker_fixture one & finish_fixture; "
+                    "WORK=/project worker_fixture two &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.max_attempts = SHELL_FLOW_MAX_ATTEMPT_LIMIT + 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.background_pending_by_workspace = false;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  sg_gate_free(gate);
+  st_policy_free(flow);
+  st_policy_free(done);
+  st_policy_free(job);
+}
+
 static void test_keyed_background_budget_between_joins(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -58089,6 +58165,7 @@ int main(void) {
   test_wait_barrier_from_inherited_workspace();
   test_background_launch_selection_by_admitted_helper();
   test_pending_background_budget_between_join_barriers();
+  test_pending_background_budget_by_workspace();
   test_keyed_background_budget_between_joins();
   test_declared_background_completion_boundary();
   test_background_finite_stdio_choices();

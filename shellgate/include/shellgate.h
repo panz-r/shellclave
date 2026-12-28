@@ -3927,6 +3927,13 @@ typedef struct {
     bool background_conflict_proof_only;
     bool background_pending_proof_only;
   };
+  /* With a pending limit and a single canonical absolute workspace
+   * environment root (COMMAND_CWD_IN_ENV_TREE), count separately for
+   * each selected workspace rather than across all admitted launches.
+   * Each covered launch CWD must be in that workspace for a proved
+   * launch. Ambiguous workspaces contribute only possible counts. Cap
+   * 1..8; a whole-launch completion still resets every workspace. */
+  bool background_pending_by_workspace;
   /* Background disjointness rules only. Exclude a conflict when the
    * supported parent continuation excludes a pair of selected owners
    * (at least one writer) on every modeled route. Unsupported
