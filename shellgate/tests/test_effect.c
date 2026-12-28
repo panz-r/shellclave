@@ -54301,6 +54301,32 @@ static void test_pathname_counts_distinguish_static_source_words(void) {
   rule.first.source_require_pathname_evidence = true;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_source_fields(gate, helper, buffer, bytes, SG_EFFECT_MATCH, rule.id);
+  rule.first.kind = SG_EFFECT_COMMAND_HELPER_SOURCE_TAIL_FIELDS;
+  rule.first.source_require_pathname_evidence = false;
+  rule.first.minimum_fields = rule.first.maximum_fields = 2u;
+  nested.literal_fallback = model.literal_fallback =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("7:literal,11:./*.fixture,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, helper, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  rule.first =
+      (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND_SOURCE_TAIL_FIELDS,
+                           .owner_policy = direct,
+                           .operand_model = &model,
+                           .minimum_fields = 2u,
+                           .maximum_fields = 2u};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, script, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+
+  model.source_spelling = (sg_effect_operand_bytes_t)OPERAND_TEXT(
+      "9:'literal',9:\"$QUOTED\",11:./*.fixture,");
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED;
+  fields.fields = "11:./*.fixture,";
+  fields.spelling = "\"$QUOTED\"";
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, "collect_fixture -- 'literal' \"$QUOTED\"", buffer,
+                      bytes, SG_EFFECT_NO_MATCH, 0);
+  fields.spelling = "./*.fixture";
+  check_source_fields(gate, script, buffer, bytes, SG_EFFECT_UNKNOWN, rule.id);
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(wrapper);

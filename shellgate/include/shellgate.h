@@ -252,8 +252,9 @@ typedef enum {
    * policies still see the final argv, including when that word disappears.
    * DENY_IF matches only a proved out-of-range count. With literal_fallback,
    * listed fields retain their argv positions; without pathname evidence
-   * they contribute anywhere from zero to their full count. Certified matches
-   * count, all-retained results discount listed fields exactly, and mixed
+   * they contribute anywhere from zero to their full count. Fields that
+   * excluded pathname expansion always count. Certified matches count,
+   * all-retained results discount listed fields exactly, and mixed
    * results tighten the bounds without identifying individual positions.
    * Optional data_window_marker
    * adds a placement obligation: all contributions from the selected word

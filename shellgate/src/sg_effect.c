@@ -11724,8 +11724,10 @@ static SHELL_NONNULL(1, 4, 6) source_field_count_t
     return source_word_pathname_fallbacks(value, count);
   if (clause->count_only_pathname_matches)
     return source_word_pathname_matches(value, count);
-  unsigned evidence = value ? value->pathname_evidence : 0;
-  if (!count || evidence == SHELL_WORD_PATHNAME_MATCHED ||
+  if (!count || admitted_source_excludes_pathname(value))
+    return (source_field_count_t){count, count};
+  unsigned evidence = value->pathname_evidence;
+  if (evidence == SHELL_WORD_PATHNAME_MATCHED ||
       evidence == SHELL_WORD_PATHNAME_LITERAL_FIELDS)
     return (source_field_count_t){count, count};
   if (evidence == SHELL_WORD_PATHNAME_CLASSIFIED_FALLBACKS) {
