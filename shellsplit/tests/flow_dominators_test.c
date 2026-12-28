@@ -14713,10 +14713,11 @@ static void bounded_occurrence_product_oracle(void) {
       for (uint8_t e = 0; e < graph.points[at].successor_count; ++e)
         if ((sample + 3u * at + e) % 4u == 0)
           shell_flow_point_insert(&resets.edge[e], at);
-    uint8_t keyed_reset[ATTEMPT_ORACLE_POINTS][2] = {{0}};
+    uint16_t keyed_reset[ATTEMPT_ORACLE_POINTS][2] = {{0}};
     for (uint16_t at = 0; at < n; ++at)
       for (uint8_t e = 0; e < graph.points[at].successor_count; ++e)
-        keyed_reset[at][e] = (uint8_t)((sample + at + e * 3u) % 4u);
+        keyed_reset[at][e] = (uint16_t)(((sample + at + e * 3u) % 4u) |
+                                        ((sample >> (at % 5u)) % 4u << 8));
     shell_flow_schedule_t retained;
     shell_flow_schedule_build_between_resets(&graph, &reached, &resets,
                                              &retained);
@@ -14799,7 +14800,8 @@ static void bounded_occurrence_product_oracle(void) {
       shell_flow_edge_cuts_t oracle_cuts = resets;
       for (uint16_t at = 0; at < n; ++at)
         for (uint8_t e = 0; e < graph.points[at].successor_count; ++e)
-          if (keyed_reset[at][e] == family)
+          if ((uint8_t)keyed_reset[at][e] == family ||
+              (keyed_reset[at][e] >> 8) == family)
             shell_flow_point_insert(&oracle_cuts.edge[e], at);
       uint8_t family_labels[3u * ATTEMPT_ORACLE_POINTS] = {0};
       for (uint16_t k = 0; k < offsets[n]; ++k)
@@ -14811,8 +14813,8 @@ static void bounded_occurrence_product_oracle(void) {
       bounded_attempt_oracle(&graph, root, family_labels, limit, sparse_witness,
                              NULL, offsets, false, &oracle_cuts);
       got = shell_flow_sparse_key_family_interval_limit(
-          &graph, &reached, &resets, (const uint8_t (*)[2])keyed_reset, offsets,
-          uncertain, family, limit, include_unresolved,
+          &graph, &reached, &resets, (const uint16_t (*)[2])keyed_reset,
+          offsets, uncertain, family, limit, include_unresolved,
           completing_only ? &completion_live : NULL);
       expected = false;
       for (uint16_t j = 0; j < offsets[n]; ++j)
@@ -14826,19 +14828,19 @@ static void bounded_occurrence_product_oracle(void) {
         for (uint8_t k = 1u; k <= 4u; ++k)
           any_family |=
               shell_flow_sparse_key_family_interval_limit(
-                  &graph, &reached, &resets, (const uint8_t (*)[2])keyed_reset,
+                  &graph, &reached, &resets, (const uint16_t (*)[2])keyed_reset,
                   offsets, uncertain, k, limit, true,
                   NULL) != SHELL_FLOW_NO_POINT;
         uint16_t packed;
         if (retained.acyclic) {
           packed = shell_flow_sparse_key_selective_limit_ordered(
               &graph, &retained.order, &resets,
-              (const uint8_t (*)[2])keyed_reset, offsets, uncertain, limit);
+              (const uint16_t (*)[2])keyed_reset, offsets, uncertain, limit);
         } else {
           uint8_t fixed[3u * ATTEMPT_ORACLE_POINTS];
           shell_flow_key_partition_t partition;
           shell_flow_partition_selective_keys(
-              &graph, (const uint8_t (*)[2])keyed_reset, offsets, uncertain,
+              &graph, (const uint16_t (*)[2])keyed_reset, offsets, uncertain,
               fixed, &partition);
           CHECK(partition.selective_count <= 3u);
           packed =
@@ -14850,7 +14852,7 @@ static void bounded_occurrence_product_oracle(void) {
                packed == SHELL_FLOW_NO_POINT && k < partition.selective_count;
                ++k)
             packed = shell_flow_sparse_key_family_interval_limit(
-                &graph, &reached, &resets, (const uint8_t (*)[2])keyed_reset,
+                &graph, &reached, &resets, (const uint16_t (*)[2])keyed_reset,
                 offsets, uncertain, partition.selective[k], limit,
                 partition.wildcard, NULL);
         }
@@ -14931,15 +14933,15 @@ static void sparse_occurrence_second_bank(void) {
                                               labels, 1) == 129);
   CHECK(shell_flow_sparse_label_attempt_limit(
             &graph, &schedule, offsets, labels, 2) == SHELL_FLOW_NO_POINT);
-  uint8_t keyed[4][2] = {{0}};
-  keyed[1][0] = 65u;
+  uint16_t keyed[4][2] = {{0}};
+  keyed[1][0] = 6u | (65u << 8);
   CHECK(shell_flow_sparse_key_selective_limit_ordered(
-            &graph, &schedule.order, NULL, (const uint8_t (*)[2])keyed, offsets,
-            labels, 1) == SHELL_FLOW_NO_POINT);
+            &graph, &schedule.order, NULL, (const uint16_t (*)[2])keyed,
+            offsets, labels, 1) == SHELL_FLOW_NO_POINT);
   keyed[1][0] = 64u;
   CHECK(shell_flow_sparse_key_selective_limit_ordered(
-            &graph, &schedule.order, NULL, (const uint8_t (*)[2])keyed, offsets,
-            labels, 1) == 129u);
+            &graph, &schedule.order, NULL, (const uint16_t (*)[2])keyed,
+            offsets, labels, 1) == 129u);
   labels[129] = SHELL_FLOW_ANY_ATTEMPT_KEY;
   CHECK(shell_flow_sparse_key_attempt_limit(&graph, &schedule, offsets, labels,
                                             1) == 129);

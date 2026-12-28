@@ -34839,6 +34839,33 @@ static void test_keyed_background_budget_between_joins(void) {
         "blue & worker_fixture green & if finish_fixture blue; then "
         "worker_fixture green & fi; fi",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, selective.id);
+  sg_effect_operand_model_t lexical_job = model, lexical_finish = finish_model;
+  lexical_job.lexical_absolute_route_key = true;
+  lexical_finish.lexical_absolute_route_key = true;
+  lexical_finish.route_key_relative_to_invocation = true;
+  sg_effect_clause_t lexical_completion = finish_key;
+  lexical_completion.operand_model = &lexical_finish;
+  sg_effect_rule_t lexical = selective;
+  lexical.first.operand_model = &lexical_job;
+  lexical.background_completion_selector = &lexical_completion;
+  CHECK(sg_gate_set_effect_rules(gate, &lexical, 1) == SG_OK);
+  check(
+      gate,
+      "worker_fixture /third/job & if probe_fixture; then cd /left || exit 1; "
+      "else cd /right || exit 1; fi; if finish_fixture ./job; then "
+      "worker_fixture /third/job & fi",
+      SG_EFFECT_MATCH, SG_VERDICT_DENY, lexical.id);
+  check(gate,
+        "worker_fixture /left/job & worker_fixture /right/job & "
+        "if probe_fixture; then cd /left || exit 1; "
+        "else cd /right || exit 1; fi; if finish_fixture ./job; then "
+        "worker_fixture /right/job & fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, lexical.id);
+  check(gate,
+        "worker_fixture /left/job & if probe_fixture; then cd /left || exit 1; "
+        "else cd /right || exit 1; fi; if finish_fixture ./job; then "
+        "worker_fixture /left/job & fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, lexical.id);
   selective.first =
       (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND, .owner_policy = job};
   CHECK(sg_gate_set_effect_rules(gate, &selective, 1) == SG_ERR_INVALID);

@@ -1896,13 +1896,14 @@ uint16_t shell_flow_sparse_key_attempt_limit_with_reset_schedule(
 
 /* Acyclic fast path for selective resets. order is a topological order
  * of the rooted graph before these additional cuts, or with only its
- * all-key reset edges removed. Each edge kills only the indicated lane;
+ * all-key reset edges removed. Each edge kills the lanes named by its two
+ * packed bytes (low and high, zero means none);
  * the independent wildcard family is never named by a selective reset.
  * Supply labels 0 (none) or 1..253, and a cap from 1 to 8. Uses the same
  * packed histories as sparse_key_attempt_limit. */
 uint16_t shell_flow_sparse_key_selective_limit_ordered(
     const shell_flow_graph_t *graph, const shell_flow_order_t *order,
-    const shell_flow_edge_cuts_t *resets, const uint8_t (*key_cuts)[2],
+    const shell_flow_edge_cuts_t *resets, const uint16_t (*key_cuts)[2],
     const uint16_t *offsets, const uint8_t *keys, uint8_t limit)
     SHELL_NONNULL(1, 2, 4, 5, 6);
 
@@ -1918,14 +1919,14 @@ typedef struct {
   bool any_packed, wildcard;
 } shell_flow_key_partition_t;
 void shell_flow_partition_selective_keys(const shell_flow_graph_t *graph,
-                                         const uint8_t (*key_cuts)[2],
+                                         const uint16_t (*key_cuts)[2],
                                          const uint16_t *offsets,
                                          const uint8_t *keys, uint8_t *packed,
                                          shell_flow_key_partition_t *result)
     SHELL_NONNULL(1, 2, 3, 4, 5, 6);
 
 /* Test one key family under shared resets and an additional reset on
- * each edge whose declared label equals key. Zero means no keyed reset;
+ * each edge whose low or high byte equals key. Zero means no keyed reset;
  * 255 is reserved for unknown observations, never a reset label. Branches
  * keep independent histories, and a reset clears history but not reachability.
  * When include_unresolved is true, count each wildcard as one possible
@@ -1936,7 +1937,7 @@ void shell_flow_partition_selective_keys(const shell_flow_graph_t *graph,
  * scratch is linear in points, without materializing another graph. */
 uint16_t shell_flow_sparse_key_family_interval_limit(
     const shell_flow_graph_t *graph, const shell_flow_point_set_t *reached,
-    const shell_flow_edge_cuts_t *resets, const uint8_t (*reset_keys)[2],
+    const shell_flow_edge_cuts_t *resets, const uint16_t (*reset_keys)[2],
     const uint16_t *offsets, const uint8_t *keys, uint8_t key, uint8_t limit,
     bool include_unresolved, const shell_flow_point_set_t *completion_live)
     SHELL_NONNULL(1, 2, 4, 5, 6);

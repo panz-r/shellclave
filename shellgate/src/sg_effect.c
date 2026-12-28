@@ -24517,17 +24517,23 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) uint8_t
                            sg_error_t *error, command_subject_index_t *subjects,
                            bool create);
 
-/* Candidate barrier edges establish the phase and scope. Only an exact
- * requested key in the launch dictionary qualifies a selective reset. */
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
+typedef struct {
+  shell_flow_edge_cuts_t all_possible;
+  shell_flow_point_set_t selective_possible_only;
+  bool any_all_possible, any_selective_possible;
+} background_key_reset_grade_t;
+
+/* A finite lexical projection qualifies only those possible keyed cuts,
+ * even when other alternatives do not appear in the launch dictionary.
+ * An unbounded projection can only clear every count in the proof bound. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
     prepare_background_key_resets(const background_parent_cache_t *parent,
                                   const shell_dep_graph_t *graph,
                                   const sg_effect_clause_t *selector,
                                   route_keys_t *keys,
                                   command_subject_index_t *subjects,
-                                  uint32_t *visits, uint8_t (*reset_keys)[2],
-                                  shell_flow_edge_cuts_t *uncertain,
-                                  bool *has_uncertain) {
+                                  uint32_t *visits, uint16_t (*reset_keys)[2],
+                                  background_key_reset_grade_t *grade) {
   if (!parent->has_completion_cuts)
     return SG_OK;
   for (uint16_t at = 0; at < parent->graph.point_count; ++at) {
@@ -24542,24 +24548,32 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
     operand_storage_t scratch;
     sg_error_t error = SG_OK;
     uint8_t owner = parent->graph.points[at].owner;
-    uint8_t label =
-        classified_command_key(graph, &graph->nodes[owner], selector, keys,
-                               &scratch, &error, subjects, false);
+    const shell_dep_node_t *node = &graph->nodes[owner];
+    uint16_t labels = classified_command_key(graph, node, selector, keys,
+                                             &scratch, &error, subjects, false);
+    bool possible_only =
+        shell_flow_point_contains(&parent->completion_possible_only, at);
+    if (error == SG_OK && labels == ROUTE_KEY_UNRESOLVED) {
+      possible_only = true;
+      labels = possible_command_cover_keys(graph, node, selector, keys,
+                                           &scratch, &error, subjects, false);
+    }
     if (error != SG_OK)
       return error;
-    if (label == ROUTE_KEY_UNRESOLVED) {
+    if (labels == UINT16_MAX) {
       if (first)
-        shell_flow_point_insert(&uncertain->edge[0], at);
+        shell_flow_point_insert(&grade->all_possible.edge[0], at);
       if (second)
-        shell_flow_point_insert(&uncertain->edge[1], at);
-      *has_uncertain = true;
+        shell_flow_point_insert(&grade->all_possible.edge[1], at);
+      grade->any_all_possible = true;
       continue;
     }
-    if (label &&
-        shell_flow_point_contains(&parent->completion_possible_only, at))
-      *has_uncertain = true;
-    reset_keys[at][0] = first ? label : 0u;
-    reset_keys[at][1] = second ? label : 0u;
+    if (labels && possible_only) {
+      shell_flow_point_insert(&grade->selective_possible_only, at);
+      grade->any_selective_possible = true;
+    }
+    reset_keys[at][0] = first ? labels : 0u;
+    reset_keys[at][1] = second ? labels : 0u;
   }
   return SG_OK;
 }
@@ -24644,7 +24658,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 9, 10) sg_error_t
     background_selective_cyclic_witness(const background_parent_cache_t *parent,
                                         const shell_flow_schedule_t *base,
                                         const shell_flow_edge_cuts_t *all_cuts,
-                                        const uint8_t (*key_cuts)[2],
+                                        const uint16_t (*key_cuts)[2],
                                         const uint16_t *offsets,
                                         const uint8_t *labels, uint8_t limit,
                                         const shell_flow_point_set_t *live,
@@ -24742,17 +24756,16 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
   if (error != SG_OK ||
       (live && !shell_flow_point_contains(live, SHELL_FLOW_ENTRY_ID)))
     return error;
-  uint8_t reset_keys[SHELL_FLOW_MAX_POINTS][2];
-  shell_flow_edge_cuts_t uncertain = {0};
-  bool has_uncertain = false;
+  uint16_t reset_keys[SHELL_FLOW_MAX_POINTS][2];
+  background_key_reset_grade_t grade = {0};
   const shell_flow_edge_cuts_t *resets = NULL;
   const shell_flow_schedule_t *schedule = NULL;
   shell_flow_schedule_t cold;
   if (selective) {
     memset(reset_keys, 0, parent->graph.point_count * sizeof(reset_keys[0]));
-    error = prepare_background_key_resets(
-        parent, graph, completion, &local_keys, subjects, visits, reset_keys,
-        &uncertain, &has_uncertain);
+    error =
+        prepare_background_key_resets(parent, graph, completion, &local_keys,
+                                      subjects, visits, reset_keys, &grade);
     if (error != SG_OK)
       return error;
     ensure_flow_schedule(&parent->graph, &parent->reached, &parent->schedule);
@@ -24773,7 +24786,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
   uint8_t labels[2u * SHELL_DEP_MAX_NODES], owners[2u * SHELL_DEP_MAX_NODES];
   uint16_t points = parent->graph.point_count;
   uint8_t limit = (uint8_t)step->rule.max_attempts;
-  bool possible = (census->conditional || has_uncertain) &&
+  bool possible = (census->conditional || grade.any_all_possible ||
+                   grade.any_selective_possible) &&
                   !step->rule.background_pending_proof_only;
   for (unsigned pass = 0; pass <= (unsigned)possible; ++pass) {
     uint32_t charge = points * (3u + limit) * ROUTE_KEY_PLANES;
@@ -24784,7 +24798,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
     for (uint16_t at = 0; at < points; ++at) {
       offsets[at] = used;
       if (pass && selective &&
-          shell_flow_point_contains(&parent->completion_possible_only, at))
+          shell_flow_point_contains(&grade.selective_possible_only, at))
         reset_keys[at][0] = reset_keys[at][1] = 0u;
       const shell_flow_point_t *point = &parent->graph.points[at];
       if (point->kind != SHELL_FLOW_ASYNC_LAUNCH ||
@@ -24809,12 +24823,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
     if (selective && schedule->acyclic) {
       witness = shell_flow_sparse_key_selective_limit_ordered(
           &parent->graph, &schedule->order,
-          !pass && has_uncertain ? &uncertain : NULL,
-          (const uint8_t (*)[2])reset_keys, offsets, labels, limit);
+          !pass && grade.any_all_possible ? &grade.all_possible : NULL,
+          (const uint16_t (*)[2])reset_keys, offsets, labels, limit);
     } else if (selective) {
       error = background_selective_cyclic_witness(
-          parent, schedule, !pass && has_uncertain ? &uncertain : NULL,
-          (const uint8_t (*)[2])reset_keys, offsets, labels, limit, live,
+          parent, schedule,
+          !pass && grade.any_all_possible ? &grade.all_possible : NULL,
+          (const uint16_t (*)[2])reset_keys, offsets, labels, limit, live,
           visits, &witness);
       if (error != SG_OK)
         return error;

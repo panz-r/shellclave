@@ -4197,7 +4197,7 @@ static inline SHELL_NONNULL(1, 2, 3, 5) uint16_t flow_occurrences_ordered(
     const shell_flow_graph_t *graph, const shell_flow_order_t *order,
     const uint8_t *labels, unsigned limit, uint64_t *histories,
     const uint8_t *weights, const uint16_t *offsets, bool any_key,
-    const shell_flow_edge_cuts_t *resets, const uint8_t (*key_cuts)[2]) {
+    const shell_flow_edge_cuts_t *resets, const uint16_t (*key_cuts)[2]) {
   flow_repeat_lanes_t lanes = {.any_key = any_key};
   unsigned threshold =
       flow_key_threshold(graph, labels, offsets, limit, any_key);
@@ -4223,10 +4223,10 @@ static inline SHELL_NONNULL(1, 2, 3, 5) uint16_t flow_occurrences_ordered(
                      : 0u;
       for (uint16_t e = 0; e < next.count; ++e) {
         uint64_t *to = histories + (size_t)next.points[e] * limit;
+        uint16_t cut = key_cuts ? key_cuts[id][original_lane + e] : 0u;
         uint64_t blocked =
-            key_cuts ? shell_flow_label_bit(
-                           lanes.lane[key_cuts[id][original_lane + e]], base)
-                     : 0;
+            shell_flow_label_bit(lanes.lane[(uint8_t)cut], base) |
+            shell_flow_label_bit(lanes.lane[cut >> 8], base);
         if (!blocked)
           flow_repeat_join(to, history, limit);
         else
@@ -4393,7 +4393,7 @@ uint16_t shell_flow_sparse_key_attempt_limit_with_reset_schedule(
 
 uint16_t shell_flow_sparse_key_selective_limit_ordered(
     const shell_flow_graph_t *graph, const shell_flow_order_t *order,
-    const shell_flow_edge_cuts_t *resets, const uint8_t (*key_cuts)[2],
+    const shell_flow_edge_cuts_t *resets, const uint16_t (*key_cuts)[2],
     const uint16_t *offsets, const uint8_t *keys, uint8_t limit) {
   uint64_t histories[SHELL_FLOW_MAX_ATTEMPT_LIMIT * SHELL_FLOW_MAX_POINTS];
   return flow_occurrences_ordered(graph, order, keys, limit, histories, NULL,
@@ -4401,7 +4401,7 @@ uint16_t shell_flow_sparse_key_selective_limit_ordered(
 }
 
 void shell_flow_partition_selective_keys(const shell_flow_graph_t *graph,
-                                         const uint8_t (*key_cuts)[2],
+                                         const uint16_t (*key_cuts)[2],
                                          const uint16_t *offsets,
                                          const uint8_t *keys, uint8_t *packed,
                                          shell_flow_key_partition_t *result) {
@@ -4411,8 +4411,11 @@ void shell_flow_partition_selective_keys(const shell_flow_graph_t *graph,
   result->selective_count = 0;
   result->any_packed = result->wildcard = false;
   for (uint16_t at = 0; at < points; ++at)
-    for (unsigned e = 0; e < graph->points[at].successor_count; ++e)
-      flags[key_cuts[at][e]] |= CUT_FAMILY;
+    for (unsigned e = 0; e < graph->points[at].successor_count; ++e) {
+      uint16_t cut = key_cuts[at][e];
+      flags[(uint8_t)cut] |= CUT_FAMILY;
+      flags[cut >> 8] |= CUT_FAMILY;
+    }
   for (uint16_t i = 0; i < used; ++i) {
     uint8_t key = keys[i];
     flags[key] |= SEEN_FAMILY;
@@ -4569,7 +4572,7 @@ static bool flow_key_family_contains(uint8_t observation, uint8_t key,
 
 uint16_t shell_flow_sparse_key_family_interval_limit(
     const shell_flow_graph_t *graph, const shell_flow_point_set_t *reached,
-    const shell_flow_edge_cuts_t *resets, const uint8_t (*reset_keys)[2],
+    const shell_flow_edge_cuts_t *resets, const uint16_t (*reset_keys)[2],
     const uint16_t *offsets, const uint8_t *keys, uint8_t key, uint8_t limit,
     bool include_unresolved, const shell_flow_point_set_t *completion_live) {
   if (!key || key == SHELL_FLOW_ANY_ATTEMPT_KEY)
@@ -4583,9 +4586,11 @@ uint16_t shell_flow_sparse_key_family_interval_limit(
         (completion_live && !shell_flow_point_contains(completion_live, at)))
       continue;
     const shell_flow_point_t *point = &graph->points[at];
-    for (uint8_t e = 0; e < point->successor_count; ++e)
-      if (reset_keys[at][e] == key)
+    for (uint8_t e = 0; e < point->successor_count; ++e) {
+      uint16_t selective = reset_keys[at][e];
+      if ((uint8_t)selective == key || (selective >> 8) == key)
         shell_flow_point_insert(&cut.edge[e], at);
+    }
     for (uint16_t j = offsets[at]; j < offsets[at + 1u]; ++j)
       count += flow_key_family_contains(keys[j], key, include_unresolved);
   }
