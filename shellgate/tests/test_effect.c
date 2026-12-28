@@ -53130,6 +53130,26 @@ static void test_one_workspace_for_descriptors_and_declared_paths(void) {
                     "exec 3<a/in && cd ./b && ROOTS=/project/a:/project/b "
                     "clean_paths -- /project/a/out",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  limits.capture_launch_fd_covers = true;
+  const char both_inside[] = "if probe; then exec 3<a/left || exit 1; "
+                             "else exec 3<a/right || exit 1; fi; "
+                             "ROOTS=/project/a clean_paths -- a/out";
+  CHECK(shell_dep_graph_parse(both_inside, sizeof both_inside - 1u, "/project",
+                              &limits, &graph) == SHELL_DEP_OK);
+  uint32_t owner_id = UINT32_MAX;
+  for (uint32_t i = 0; i < graph.node_count; ++i)
+    if (graph.nodes[i].type == SHELL_NODE_CMD &&
+        shell_dep_auxiliary_launch_cover(&graph.nodes[i].cmd, 0) !=
+            shell_dep_auxiliary_launch_file(&graph.nodes[i].cmd, 0))
+      owner_id = i;
+  CHECK(owner_id != UINT32_MAX && shell_dep_graph_validate(&graph).valid);
+  shell_dep_limits_t legacy = limits;
+  legacy.capture_launch_fd_covers = false;
+  CHECK(shell_dep_graph_parse(both_inside, sizeof both_inside - 1u, "/project",
+                              &legacy, &graph) == SHELL_DEP_OK);
+  CHECK(graph.nodes[owner_id].cmd.launch_files[0] ==
+        SHELL_DEP_LAUNCH_FILE_UNKNOWN);
+  limits.capture_launch_fd_covers = false;
   rule.first.relative_environment_root = true;
   check_with_limits(
       gate, "cd ./a; ROOTS=/project/a:/project/b clean_paths -- out 3<in",

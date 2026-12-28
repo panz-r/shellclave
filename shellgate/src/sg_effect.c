@@ -8926,7 +8926,7 @@ static SHELL_NONNULL(1, 2, 3) launch_file_slot_span_t
     }
   }
   for (uint32_t slot = 0; slot < SHELL_DEP_LAUNCH_FD_COUNT; ++slot) {
-    uint16_t file = cmd->launch_files[slot];
+    uint16_t file = shell_dep_auxiliary_launch_file(cmd, slot);
     fact_truth_t selected = select_auxiliary_file(graph, file, selector, slot);
     if (selected == FACT_NO)
       continue;
@@ -9184,7 +9184,7 @@ static SHELL_NONNULL(1, 2, 3, 4) launch_file_slot_span_t
   uint8_t documents[SHELL_DEP_LAUNCH_FD_COUNT], used = 0;
   unsigned certain = 0;
   for (uint32_t slot = 0; slot < SHELL_DEP_LAUNCH_FD_COUNT; ++slot) {
-    uint16_t file = cmd->launch_files[slot];
+    uint16_t file = shell_dep_auxiliary_launch_file(cmd, slot);
     fact_truth_t grade = select_auxiliary_file(graph, file, selector, slot);
     if (grade == FACT_NO)
       continue;
@@ -9291,7 +9291,7 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
   uint8_t count = 0;
   fact_truth_t proof = FACT_YES;
   for (uint32_t slot = 0; slot < SHELL_DEP_LAUNCH_FD_COUNT; ++slot) {
-    uint16_t file = cmd->launch_files[slot];
+    uint16_t file = shell_dep_auxiliary_launch_file(cmd, slot);
     fact_truth_t grade = select_auxiliary_file(graph, file, clause, slot);
     if (grade == FACT_NO)
       continue;
@@ -9321,18 +9321,19 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
   unsigned peer_slot =
       auxiliary ? fd - SHELL_DEP_LAUNCH_FD_FIRST : SHELL_DEP_LAUNCH_FD_COUNT;
   uint16_t peer =
-      auxiliary ? launch_binding_documents(cmd->launch_files[peer_slot], 0)
-      : fd      ? launch_binding_documents(cmd->launch_output_files[fd - 1u],
-                                           whole_launch_output_pair(cmd, fd - 1u))
-                : launch_binding_documents(common_launch_input_document(cmd),
-                                           whole_launch_stdin_pair(cmd));
+      auxiliary ? launch_binding_documents(
+                      shell_dep_auxiliary_launch_file(cmd, peer_slot), 0)
+      : fd ? launch_binding_documents(cmd->launch_output_files[fd - 1u],
+                                      whole_launch_output_pair(cmd, fd - 1u))
+           : launch_binding_documents(common_launch_input_document(cmd),
+                                      whole_launch_stdin_pair(cmd));
   if (!peer)
     return FACT_YES;
   fact_truth_t grade = FACT_YES;
   for (uint32_t slot = 0; slot < SHELL_DEP_LAUNCH_FD_COUNT; ++slot) {
     if (slot == peer_slot)
       continue;
-    uint16_t file = cmd->launch_files[slot];
+    uint16_t file = shell_dep_auxiliary_launch_file(cmd, slot);
     fact_truth_t selected = select_auxiliary_file(graph, file, clause, slot);
     if (selected == FACT_NO)
       continue;
@@ -9834,7 +9835,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) fact_truth_t
                                     effect_file_key_t *scratch,
                                     document_key_view_t *view) {
   uint32_t slot = clause->auxiliary_descriptor - SHELL_DEP_LAUNCH_FD_FIRST;
-  uint16_t file = cmd->launch_files[slot];
+  uint16_t file = shell_dep_auxiliary_launch_file(cmd, slot);
   fact_truth_t selected = select_auxiliary_file(graph, file, clause, slot);
   if (selected == FACT_NO)
     return FACT_NO;
@@ -10591,7 +10592,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t file_binding_operand_test(
                                     whole_launch_stdin_pair(cmd));
   } else if (fd >= SHELL_DEP_LAUNCH_FD_FIRST) {
     const unsigned slot = fd - SHELL_DEP_LAUNCH_FD_FIRST;
-    uint16_t file = cmd->launch_files[slot];
+    uint16_t file = shell_dep_auxiliary_launch_file(cmd, slot);
     sg_effect_clause_t auxiliary = {
         .auxiliary_open_modes = tree
                                     ? (uint8_t)c->workspace_auxiliary_open_modes
@@ -17680,7 +17681,7 @@ static SHELL_NONNULL(2) fact_truth_t
        ++slot) {
     if (test->selected[slot] == FACT_NO)
       continue;
-    uint16_t file = test->cmd->launch_files[slot];
+    uint16_t file = shell_dep_auxiliary_launch_file(test->cmd, slot);
     original_file_cover_t cover = {0};
     if (file != SHELL_DEP_LAUNCH_FILE_UNKNOWN)
       cover = original_file_cover(test->graph, file - 1u, test->keys, scratch);
@@ -17761,7 +17762,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 8, 9, 11) fact_truth_t
   fact_truth_t any = FACT_NO;
   for (uint32_t slot = 0; slot < SHELL_DEP_LAUNCH_FD_COUNT; ++slot) {
     test.selected[slot] = select_auxiliary_file(
-        ctx->graph, cmd->launch_files[slot], clause, slot);
+        ctx->graph, shell_dep_auxiliary_launch_file(cmd, slot), clause, slot);
     if (test.selected[slot] > any)
       any = test.selected[slot];
   }
@@ -18546,7 +18547,7 @@ static SHELL_NONNULL(1, 2, 3, 4) workspace_tail_bindings_t
   for (unsigned slot = 0; clause->path_tail_include_auxiliary_files &&
                           slot < SHELL_DEP_LAUNCH_FD_COUNT;
        ++slot) {
-    uint16_t file = cmd->launch_files[slot];
+    uint16_t file = shell_dep_auxiliary_launch_file(cmd, slot);
     fact_truth_t selected = select_auxiliary_file(graph, file, clause, slot);
     add_workspace_live_binding(
         &result, cmd, SHELL_DEP_LAUNCH_FD_FIRST + slot,
@@ -19324,7 +19325,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
     }
     if (c->kind == SG_EFFECT_COMMAND_AUX_FILE_IS_ENV_PATH) {
       uint32_t slot = c->auxiliary_descriptor - SHELL_DEP_LAUNCH_FD_FIRST;
-      uint16_t file = node->cmd.launch_files[slot];
+      uint16_t file = shell_dep_auxiliary_launch_file(&node->cmd, slot);
       descriptor_documents = launch_binding_documents(file, 0);
       mode = select_auxiliary_file(graph, file, c, slot);
       path_disproved = mode == FACT_NO;
@@ -21284,7 +21285,7 @@ static SHELL_NONNULL(1, 2, 3) uint16_t
                                const sg_effect_clause_t *selector) {
   if (auxiliary_route_binding_kind(selector->kind)) {
     unsigned slot = selector->auxiliary_descriptor - SHELL_DEP_LAUNCH_FD_FIRST;
-    uint16_t file = cmd->launch_files[slot];
+    uint16_t file = shell_dep_auxiliary_launch_file(cmd, slot);
     return select_auxiliary_file(graph, file, selector, slot) == FACT_NO
                ? 0
                : launch_binding_documents(file, 0);
@@ -22316,7 +22317,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
     uint16_t files;
     if (auxiliary) {
       unsigned slot = input->auxiliary_descriptor - SHELL_DEP_LAUNCH_FD_FIRST;
-      uint16_t file = node->cmd.launch_files[slot];
+      uint16_t file = shell_dep_auxiliary_launch_file(&node->cmd, slot);
       fact_truth_t mode = select_auxiliary_file(graph, file, input, slot);
       if (mode == FACT_NO)
         return FACT_NO;
@@ -25082,7 +25083,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 9, 10) fact_truth_t
                          : 0;
   if (auxiliary_route_binding_kind(selector->kind)) {
     uint32_t slot = selector->auxiliary_descriptor - SHELL_DEP_LAUNCH_FD_FIRST;
-    uint16_t file = node->cmd.launch_files[slot];
+    uint16_t file = shell_dep_auxiliary_launch_file(&node->cmd, slot);
     /* This role requires its original open mode as well as a pathname.
      * Only the admitted slot and mode may contribute their CWD cover. */
     if (select_auxiliary_file(graph, file, selector, slot) == FACT_YES)
@@ -30754,7 +30755,7 @@ static SHELL_NONNULL(1, 2, 3) uint16_t
                           const sg_effect_clause_t *selector) {
   if (auxiliary_route_binding_kind(selector->kind)) {
     unsigned slot = selector->auxiliary_descriptor - SHELL_DEP_LAUNCH_FD_FIRST;
-    uint16_t file = cmd->launch_files[slot];
+    uint16_t file = shell_dep_auxiliary_launch_file(cmd, slot);
     return select_auxiliary_file(graph, file, selector, slot) == FACT_YES ? file
                                                                           : 0;
   }
@@ -30772,7 +30773,8 @@ static SHELL_NONNULL(1, 2) uint16_t
                                 unsigned fd) {
   if (selector->kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_IS_FILE)
     return launch_binding_documents(
-        cmd->launch_files[fd - SHELL_DEP_LAUNCH_FD_FIRST], 0);
+        shell_dep_auxiliary_launch_file(cmd, fd - SHELL_DEP_LAUNCH_FD_FIRST),
+        0);
   return fd ? launch_binding_documents(cmd->launch_output_files[fd - 1u],
                                        whole_launch_output_pair(cmd, fd - 1u))
             : launch_binding_documents(common_launch_input_document(cmd),

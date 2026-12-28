@@ -571,6 +571,9 @@ typedef struct {
   /* Known entry values in disjoint SHELL_EDITOR_* enable/disable lanes.
    * Zero is unknown. The executor must establish every supplied value. */
   uint8_t entry_editor_options;
+  /* With capture_launch_fds, opt into complete two-file auxiliary covers.
+   * Otherwise launch_files retains its original single-file encoding. */
+  bool capture_launch_fd_covers;
 } shell_dep_limits_t;
 
 static const shell_dep_limits_t SHELL_DEP_LIMITS_DEFAULT = {
@@ -589,7 +592,8 @@ static const shell_dep_limits_t SHELL_DEP_LIMITS_DEFAULT = {
     false,
     NULL,
     0,
-    0};
+    0,
+    false};
 
 /**
  * Get human-readable error string for depgraph error code.
@@ -1125,6 +1129,10 @@ typedef struct {
    * qualify, but is not a byte use.
    * Entries do not include close-on-exec saves or describe process startup
    * outside the executor contract. The first implementation covers fd 3–9. */
+  /* Only with capture_launch_fd_covers may a slot pack two one-based
+   * documents (low byte first), both of the same original open mode.
+   * Use shell_dep_auxiliary_launch_file() for the single-file view or
+   * shell_dep_auxiliary_launch_cover() for the complete alternatives. */
   uint16_t launch_files[SHELL_DEP_LAUNCH_FD_COUNT];
   /* Bit i is set only when all represented routes for launch_files[i]
    * originate at this command's own pathname open or, respectively, at
@@ -1401,6 +1409,24 @@ static inline SHELL_NONNULL(1) uint8_t
                                 unsigned slot) {
   return (uint8_t)(((cmd->launch_output_path_modes[lane] >> (3u * slot)) & 7u)
                    << SHELL_DEP_PATH_OPEN_TRUNCATE);
+}
+
+/* slot is a numeric auxiliary descriptor minus SHELL_DEP_LAUNCH_FD_FIRST.
+ * The single-file view keeps UNKNOWN for alternate documents; the cover
+ * additionally returns two packed one-based documents when retained.
+ * Both views preserve NONE and UNKNOWN sentinels. */
+static inline SHELL_NONNULL(1) uint16_t
+    shell_dep_auxiliary_launch_cover(const shell_dep_cmd_t *cmd,
+                                     unsigned slot) {
+  return cmd->launch_files[slot];
+}
+
+static inline SHELL_NONNULL(1) uint16_t
+    shell_dep_auxiliary_launch_file(const shell_dep_cmd_t *cmd, unsigned slot) {
+  uint16_t cover = shell_dep_auxiliary_launch_cover(cmd, slot);
+  return cover != SHELL_DEP_LAUNCH_FILE_NONE && cover >> 8
+             ? SHELL_DEP_LAUNCH_FILE_UNKNOWN
+             : cover;
 }
 
 /**
