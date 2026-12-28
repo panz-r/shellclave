@@ -384,6 +384,15 @@ static SHELL_NONNULL(1) size_t
                                                                          : 0;
 }
 
+/* Exact spelling of a positional-list fragment, not a scalar or array. */
+static SHELL_NONNULL(1) bool expand_pathname_positional_list(const char *text,
+                                                             size_t length) {
+  return (length == 2u && text[0] == '$' &&
+          (text[1] == '@' || text[1] == '*')) ||
+         (length == 4u && text[0] == '$' && text[1] == '{' && text[3] == '}' &&
+          (text[2] == '@' || text[2] == '*'));
+}
+
 /* Ordinary scalars may be joined with quote-protected ordinary scalars
  * or literals. At least one unquoted reference can introduce a pattern;
  * caller evidence classifies the entire word at every reaching state. */
@@ -396,7 +405,7 @@ static SHELL_NONNULL(1) bool expand_pathname_scalar_fragments(
           : 0;
   shell_word_fragment_scan_t scan = {.position = cursor};
   shell_word_fragment_view_t fragment;
-  bool unquoted = false;
+  bool unquoted = false, scalar = false, positional = false;
   while (shell_source_next_word_fragment(word, length, &scan, &fragment)) {
     const char *name;
     size_t name_length;
@@ -408,11 +417,23 @@ static SHELL_NONNULL(1) bool expand_pathname_scalar_fragments(
       cursor = fragment.after;
       continue;
     }
-    if (fragment.kind != SHELL_WORD_FRAGMENT_PARAMETER ||
-        (!shell_source_word_parameter_name(part, width, &name, &name_length) &&
-         !expand_pathname_scalar_selection(part, width, selection_depth,
-                                           !fragment.quote)))
+    if (fragment.kind != SHELL_WORD_FRAGMENT_PARAMETER || positional)
       return false;
+    /* Exactly one unquoted positional list may have inert affixes. Bash
+     * need not apply an affix to every resulting field; the resolver must
+     * attest the complete contribution. Keep lists out of scalar operands
+     * and do not infer framing for two lists or for mixed dynamic data. */
+    if (!scalar && !fragment.quote &&
+        selection_depth == PATHNAME_SELECTION_DEPTH &&
+        expand_pathname_positional_list(part, width)) {
+      positional = true;
+    } else {
+      if (!shell_source_word_parameter_name(part, width, &name, &name_length) &&
+          !expand_pathname_scalar_selection(part, width, selection_depth,
+                                            !fragment.quote))
+        return false;
+      scalar = true;
+    }
     if (!fragment.quote) {
       cursor = fragment.after;
       unquoted = true;
@@ -421,16 +442,6 @@ static SHELL_NONNULL(1) bool expand_pathname_scalar_fragments(
   return (!need_unquoted || unquoted) && scan.position == length &&
          !scan.quote &&
          expand_pathname_literal_prefix(word, length, length, &cursor);
-}
-
-/* An independent unquoted positional list can undergo splitting and
- * pathname expansion. Concatenated lists do not inherit this admission. */
-static SHELL_NONNULL(1) bool expand_pathname_positional_list(const char *text,
-                                                             size_t length) {
-  return (length == 2u && text[0] == '$' &&
-          (text[1] == '@' || text[1] == '*')) ||
-         (length == 4u && text[0] == '$' && text[1] == '{' && text[3] == '}' &&
-          (text[2] == '@' || text[2] == '*'));
 }
 
 /* Quoted fragments may be joined with inert literal bytes without
@@ -558,8 +569,7 @@ shell_expand_resolve(const shell_dep_expand_request_t *request, void *context) {
          !shell_source_word_has_parameter_value_glob(request->word,
                                                      request->word_length) &&
          !expand_pathname_scalar_fragments(request->word, request->word_length,
-                                           PATHNAME_SELECTION_DEPTH, true) &&
-         !expand_pathname_positional_list(request->word, request->word_length)))
+                                           PATHNAME_SELECTION_DEPTH, true)))
       goto rejected;
     switch (status) {
     case SHELL_EXPAND_RESOLVED_PATHNAME_ERASED:
