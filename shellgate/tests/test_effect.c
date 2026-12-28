@@ -40047,8 +40047,46 @@ static void test_declared_background_completion_boundary(void) {
       &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_effect_rule_t bounded_workspace = workspace_cut;
   bounded_workspace.background_completion_file_tree_maximum_depth = 1u;
-  CHECK(sg_gate_set_effect_rules(gate, &bounded_workspace, 1) ==
-        SG_ERR_INVALID);
+  CHECK(sg_gate_set_effect_rules(gate, &bounded_workspace, 1) == SG_OK);
+  check_with_limits(gate, across_siblings, &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, bounded_workspace.id);
+  const char nested_workspace[] =
+      "export JOIN_ROOT=/project || exit 1; "
+      "if probe; then export JOIN_ROOT=/project/inside || exit 1; fi; "
+      "emit_fixture inside/a & if cd ./inside && finish_jobs_fixture; "
+      "then read_fixture /project/inside/a & fi";
+  check_with_limits(gate, nested_workspace, &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, bounded_workspace.id);
+  bounded_workspace.background_completion_file_tree_maximum_depth = 2u;
+  CHECK(sg_gate_set_effect_rules(gate, &bounded_workspace, 1) == SG_OK);
+  check_with_limits(gate, across_siblings, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, nested_workspace, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  const char wider_workspace[] =
+      "if probe; then export JOIN_ROOT=/project || exit 1; "
+      "elif probe; then export JOIN_ROOT=/project/inside || exit 1; "
+      "else export JOIN_ROOT=/project/inside/deep || exit 1; fi; "
+      "emit_fixture inside/deep/a & if cd ./inside/deep && "
+      "finish_jobs_fixture; then read_fixture /project/inside/deep/a & fi";
+  check_with_limits(gate, wider_workspace, &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, bounded_workspace.id);
+  const char wider_workspace_sibling[] =
+      "if probe; then export JOIN_ROOT=/project/inside || exit 1; "
+      "elif probe; then export JOIN_ROOT=/project/inside/deep || exit 1; "
+      "else export JOIN_ROOT=/project/inside/deep/run || exit 1; fi; "
+      "emit_fixture sibling/a & if cd ./inside/deep/run && "
+      "finish_jobs_fixture; then read_fixture /project/sibling/a & fi";
+  check_with_limits(gate, wider_workspace_sibling, &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, bounded_workspace.id);
+  bounded_workspace.background_conflict_proof_only = true;
+  CHECK(sg_gate_set_effect_rules(gate, &bounded_workspace, 1) == SG_OK);
+  check_with_limits(gate, wider_workspace_sibling, &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, bounded_workspace.id);
+  check_with_limits(gate, wider_workspace, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  bounded_workspace.background_conflict_proof_only = false;
+  bounded_workspace.background_completion_file_tree_maximum_depth = 3u;
+  CHECK(sg_gate_set_effect_rules(gate, &bounded_workspace, 1) == SG_OK);
+  check_with_limits(gate, wider_workspace, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_effect_rules(gate, &workspace_cut, 1) == SG_OK);
   const char mixed_workspace_join[] =
       "export JOIN_ROOT=/project || exit 1; if probe; then export "
       "JOIN_ROOT=/project/inside || exit 1; fi; "

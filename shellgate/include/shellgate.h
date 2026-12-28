@@ -4317,7 +4317,7 @@ typedef struct {
    * below that root. Unknown paths or adjacent prefix spellings never
    * use the cut. Incompatible with background_completion_bound_file. */
   bool background_completion_file_tree;
-  /* For fixed, CWD, or bound lexical completion trees, limit
+  /* For fixed, CWD, workspace, or bound lexical completion trees, limit
    * the key's relative component depth in each possible root. Zero is
    * unbounded. A deeper key retains its uncut route in that root. */
   uint16_t background_completion_file_tree_maximum_depth;
