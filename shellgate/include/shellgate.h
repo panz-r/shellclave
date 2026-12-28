@@ -2465,6 +2465,10 @@ typedef struct {
   /* Admit a proved incoming export when there is no explicit local setting.
    * The command's own assignment, even opaque, shadows the incoming export. */
   bool path_list_exec_accepts_entry_export;
+  /* Admit only a proved incoming export for exec setup. Even an equal
+   * command-local assignment fails this origin requirement. Mutually
+   * exclusive with accepting either a local value or an incoming export. */
+  bool path_list_exec_requires_entry_export;
   /* Also require a list entry to equal the explicit executable request's
    * lexical parent directory on that same launch lane. Requires
    * path_list_binds_executable. This does not resolve a bare command name

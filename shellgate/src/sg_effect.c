@@ -3711,7 +3711,12 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
        c->path_list_at_exec_setup ||
        c->path_list_executable_request > SG_EFFECT_PATH_LIST_REQUEST_EXPLICIT))
     return false;
-  if (c->path_list_exec_accepts_entry_export && !c->path_list_at_exec_setup)
+  if ((c->path_list_exec_accepts_entry_export ||
+       c->path_list_exec_requires_entry_export) &&
+      !c->path_list_at_exec_setup)
+    return false;
+  if (c->path_list_exec_accepts_entry_export &&
+      c->path_list_exec_requires_entry_export)
     return false;
   if (c->path_list_at_exec_setup &&
       (!fixed_env_path_list_kind(c->kind) || c->path_list_binds_executable ||
@@ -19032,17 +19037,21 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
           : node->cmd.effective_exec_environment == SHELL_DEP_EXEC_ENV_UNPROVED
               ? FACT_UNKNOWN
               : FACT_YES;
+    bool wrong_setup_origin =
+        c->path_list_exec_requires_entry_export && index->latest[0][i];
     bool need_row = lookup != FACT_NO &&
                     (!c->path_list_at_exec_setup ||
-                     c->path_list_exec_accepts_entry_export) &&
-                    !missing_launch_value && !missing_local_root &&
-                    !presence_only && (need_absence || effective) && flow &&
-                    !inherited && (report || !index->latest[0][i]);
+                     c->path_list_exec_accepts_entry_export ||
+                     c->path_list_exec_requires_entry_export) &&
+                    !wrong_setup_origin && !missing_launch_value &&
+                    !missing_local_root && !presence_only &&
+                    (need_absence || effective) && flow && !inherited &&
+                    (report || !index->latest[0][i]);
     document_key_view_t path = {.length = FILE_KEY_UNKNOWN};
     document_key_view_t second_path;
     const document_key_view_t *other_path = NULL;
     effect_file_key_t scratch;
-    bool path_disproved = lookup == FACT_NO;
+    bool path_disproved = lookup == FACT_NO || wrong_setup_origin;
     fact_truth_t mode = lookup;
     file_projection_t projected;
     bool operand_choices = has_operand && node->cmd.cwd_alternate;

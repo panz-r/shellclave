@@ -52954,6 +52954,25 @@ static void test_exec_setup_can_require_a_guarded_entry_export(void) {
   CHECK(sg_gate_set_effect_rules(gate, reverse, 2) == SG_OK);
   check_with_limits(gate, entry, &limits, SG_EFFECT_MATCH, SG_VERDICT_REVIEW,
                     rules[1].id);
+  sg_effect_rule_t carried = rules[0];
+  carried.id += 2;
+  carried.first.path_list_exec_requires_entry_export = true;
+  CHECK(sg_gate_set_effect_rules(gate, &carried, 1) == SG_ERR_INVALID);
+  carried.first.path_list_exec_accepts_entry_export = false;
+  CHECK(sg_gate_set_effect_rules(gate, &carried, 1) == SG_OK);
+  check_with_limits(gate, entry, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "unset -v TOOL_PATH && exec -c worker", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, carried.id);
+  check_with_limits(gate,
+                    "export TOOL_PATH=/approved/bin && TOOL_PATH=/approved/bin "
+                    "exec -c worker",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, carried.id);
+  check_with_limits(
+      gate,
+      "export TOOL_PATH=/approved/bin && TOOL_PATH=$opaque exec -c worker",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, carried.id);
+  carried.first.path_list_at_exec_setup = false;
+  CHECK(sg_gate_set_effect_rules(gate, &carried, 1) == SG_ERR_INVALID);
   rules[0].first.path_list_at_exec_setup = false;
   CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
