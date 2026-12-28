@@ -3873,10 +3873,19 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
        c->path_list_maximum_components > EFFECT_PATH_ROOT_LIMIT))
     return false;
   unsigned component_forms =
-      c->path_list_absolute_components | c->path_list_relative_components;
+      c->path_list_absolute_components | c->path_list_relative_components |
+      c->path_list_allowed_empty_slots | c->path_list_required_empty_slots;
   if (component_forms &&
       (!fixed_env_path_list_kind(c->kind) ||
-       (c->path_list_absolute_components & c->path_list_relative_components) ||
+       (c->path_list_absolute_components &
+        (c->path_list_relative_components |
+         c->path_list_required_empty_slots)) ||
+       ((c->path_list_allowed_empty_slots ||
+         c->path_list_required_empty_slots) &&
+        !c->path_list_empty_component_is_cwd) ||
+       (c->path_list_allowed_empty_slots &&
+        (c->path_list_required_empty_slots &
+         ~c->path_list_allowed_empty_slots)) ||
        (c->path_list_relative_components && !c->relative_environment_root) ||
        (c->path_list_maximum_components &&
         c->path_list_maximum_components < 8u &&
@@ -5310,13 +5319,17 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       r->second.path_list_requires_distinct_components ||
       r->second.path_list_absolute_components ||
       r->second.path_list_relative_components ||
+      r->second.path_list_allowed_empty_slots ||
+      r->second.path_list_required_empty_slots ||
       (r->invalidator &&
        (r->invalidator->path_list_required_roots ||
         r->invalidator->path_list_minimum_components ||
         r->invalidator->path_list_maximum_components ||
         r->invalidator->path_list_requires_distinct_components ||
         r->invalidator->path_list_absolute_components ||
-        r->invalidator->path_list_relative_components)))
+        r->invalidator->path_list_relative_components ||
+        r->invalidator->path_list_allowed_empty_slots ||
+        r->invalidator->path_list_required_empty_slots)))
     return false;
   if ((r->first.path_list_at_exec_setup && !unary_effect_rule(r)) ||
       r->second.path_list_at_exec_setup ||
@@ -18512,11 +18525,13 @@ static fact_truth_t launch_path_in_environment_scope(
  * component to the same lexical request as ".". No filesystem is consulted. */
 static SHELL_NONNULL(2) sg_effect_operand_bytes_t
     next_colon_component(sg_effect_operand_bytes_t list, size_t *next,
-                         bool empty_is_cwd) {
+                         bool empty_is_cwd, bool *was_empty) {
   size_t start = *next, end = start;
   while (end < list.length && list.data[end] != ':')
     ++end;
   *next = end + 1u;
+  if (was_empty)
+    *was_empty = end == start;
   if (end == start)
     return empty_is_cwd ? (sg_effect_operand_bytes_t){".", 1u}
                         : (sg_effect_operand_bytes_t){"", 0u};
@@ -18692,10 +18707,13 @@ static SHELL_NONNULL(2) fact_truth_t
   }
   unsigned pending_forms = clause->path_list_absolute_components |
                            clause->path_list_relative_components;
+  unsigned pending_empty = clause->path_list_required_empty_slots;
+  unsigned allowed_empty = clause->path_list_allowed_empty_slots;
   size_t position = 0u;
   for (size_t next = 0; next <= value.length;) {
+    bool empty;
     sg_effect_operand_bytes_t entry = next_colon_component(
-        value, &next, clause->path_list_empty_component_is_cwd);
+        value, &next, clause->path_list_empty_component_is_cwd, &empty);
 #ifdef SHELLGATE_TEST_ALLOCATOR
     ++test_search_list_component_scans;
 #endif
@@ -18705,6 +18723,10 @@ static SHELL_NONNULL(2) fact_truth_t
       return FACT_NO;
     bool absolute = entry.length && entry.data[0] == '/';
     unsigned form_bit = position <= 8u ? 1u << (position - 1u) : 0u;
+    if ((empty && allowed_empty && !(allowed_empty & form_bit)) ||
+        (!empty && (pending_empty & form_bit)))
+      return FACT_NO;
+    pending_empty &= ~form_bit;
     if (pending_forms & form_bit) {
       if (absolute != !!(clause->path_list_absolute_components & form_bit))
         return FACT_NO;
@@ -18728,7 +18750,8 @@ static SHELL_NONNULL(2) fact_truth_t
         (!test->alternate || lane[1].verdict == FACT_NO))
       return FACT_NO;
   }
-  if (pending_forms || position < clause->path_list_minimum_components)
+  if (pending_forms || pending_empty ||
+      position < clause->path_list_minimum_components)
     return FACT_NO;
   unsigned wanted = clause->path_list_executable_directory_position;
   fact_truth_t first = finish_fixed_path_lane(&lane[0], position, wanted);
@@ -18821,7 +18844,8 @@ static SHELL_NONNULL(3) launch_environment_root_t
                           sg_effect_operand_bytes_t cwd, size_t *next,
                           bool relative_enabled, bool empty_is_cwd) {
   return project_environment_root(
-      next_colon_component(list, next, empty_is_cwd), cwd, relative_enabled);
+      next_colon_component(list, next, empty_is_cwd, NULL), cwd,
+      relative_enabled);
 }
 
 static SHELL_NONNULL(3) fact_truth_t
@@ -18907,7 +18931,7 @@ static SHELL_NONNULL(4) fact_truth_t executable_in_environment_roots(
   size_t position = 0;
   for (size_t next = 0; next <= roots.length;) {
     sg_effect_operand_bytes_t entry = next_colon_component(
-        roots, &next, clause->path_list_empty_component_is_cwd);
+        roots, &next, clause->path_list_empty_component_is_cwd, NULL);
     launch_environment_root_t root = project_environment_root(
         entry, absolute_root_tail ? (sg_effect_operand_bytes_t){"/", 1u} : cwd,
         clause->relative_environment_root);

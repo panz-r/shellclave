@@ -2569,6 +2569,13 @@ typedef struct {
    * An absent variable does not contribute a component. This is a declared
    * list grammar and does not attest executable lookup. */
   bool path_list_empty_component_is_cwd;
+  /* Fixed search lists admitting empty components only. If nonzero,
+   * allow a raw zero-width component only at these first eight slots
+   * (bit zero is first). The required mask also demands those slots
+   * exist and contain an empty component. An explicit "." is not an
+   * empty component even when both anchor to the same directory. */
+  uint8_t path_list_allowed_empty_slots;
+  uint8_t path_list_required_empty_slots;
 
   /* Inclusive cardinality for a fixed environment search-list policy.
    * Zero disables the corresponding endpoint. Count authored directory
