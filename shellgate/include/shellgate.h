@@ -3855,9 +3855,10 @@ typedef struct {
    * check the bound independently for each represented lexical workspace
    * on a route, rather than sharing a global count. Use a cap in the
    * bounded per-key range. A complete cover of up to two possible roots
-   * retains a separate upper count for each. A proved charge requires
-   * one identified root; an incomplete cover is unresolved. None of
-   * these lexical roots identify a runtime filesystem object.
+   * retains a separate upper count for each. Aggregating proved charges
+   * from different invocations requires one identified root. One invocation
+   * alone can prove excess if it exceeds the bound for every represented
+   * selected root. These roots do not identify runtime filesystem objects.
    * Incompatible with checkpoint resets and per-invocation path dedup. */
   bool pathname_budget_per_workspace;
   /* Optional for a pipe equality or precedence policy. A sequence of up to four

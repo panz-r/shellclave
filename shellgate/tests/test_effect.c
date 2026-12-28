@@ -26734,10 +26734,36 @@ static void test_path_attempts_are_bounded_by_lexical_workspace(void) {
   shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
   limits.capture_launch_env = true;
   const char ambiguous[] =
-      "if probe_fixture; then export ROOTS=/shared:/project; "
-      "else export ROOTS=/shared:/project/blue; fi; "
+      "if probe_fixture; then export ROOTS=/shared:/project || exit 1; "
+      "else export ROOTS=/shared:/project/blue || exit 1; fi; "
       "publish_fixture blue/a blue/b";
-  check_with_limits(gate, ambiguous, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, ambiguous, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    rule.id);
+  CHECK(graph.nodes[result.effect.first_owner].cmd.tokens[0] != NULL);
+  /* Ambiguous workspace occurrences from distinct invocations cannot be
+   * added to each other as if their roots were established to be the same. */
+  check_with_limits(
+      gate,
+      "if probe_fixture; then export ROOTS=/shared:/project || exit 1; "
+      "else export ROOTS=/shared:/project/blue || exit 1; fi; "
+      "publish_fixture blue/a; publish_fixture blue/b",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  /* A world with only one qualifying file defeats the local lower bound. */
+  check_with_limits(
+      gate,
+      "if probe_fixture; then export ROOTS=/shared:/project || exit 1; "
+      "else export ROOTS=/shared:/project/blue || exit 1; fi; "
+      "publish_fixture blue/a /project/other",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.budget_exits = SG_EFFECT_CLEANUP_EXIT_SUCCESS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate,
+      "if probe_fixture; then export ROOTS=/shared:/project || exit 1; "
+      "else export ROOTS=/shared:/project/blue || exit 1; fi; "
+      "publish_fixture blue/a blue/b; false",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.budget_exits = 0u;
   rule.action = SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate, ambiguous, &limits, SG_EFFECT_UNKNOWN,

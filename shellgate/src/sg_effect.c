@@ -26293,6 +26293,8 @@ typedef struct {
     uint16_t setup_offsets[SHELL_DEP_MAX_NODES];
   };
   uint16_t count, unproved, only_setup, setup_count;
+  uint16_t workspace_intrinsic_count;
+  uint8_t workspace_intrinsic_owner;
   bool any_attempt_key;
   route_keys_t keys;
 } open_route_stream_t;
@@ -26759,6 +26761,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
                    mode == OPEN_STREAM_PROVED_TOTAL;
   if (per_workspace)
     memset(stream->workspace_family, 0, graph->node_count);
+  stream->workspace_intrinsic_count = 0u;
   stream->count = 0;
   stream->unproved = UINT16_MAX;
   stream->any_attempt_key = false;
@@ -27197,6 +27200,13 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
         if (error != SG_OK)
           return error;
         if (per_workspace && tally.count) {
+          /* Each world contributes to precisely one selected workspace.
+           * Its minimum can prove a local crossing without giving that
+           * workspace a shared identity on this or another route. */
+          if (proof_only && tally.count > stream->workspace_intrinsic_count) {
+            stream->workspace_intrinsic_count = tally.count;
+            stream->workspace_intrinsic_owner = owner;
+          }
           if (tally.unbounded_families || !tally.family[0] ||
               (proof_only && tally.family[1])) {
             if (proof_only)
@@ -27805,6 +27815,9 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
   if (error != SG_OK)
     return error;
   uint16_t edge = memo->stream.unproved;
+  if (edge == UINT16_MAX && step->rule.pathname_budget_per_workspace &&
+      memo->stream.workspace_intrinsic_count > step->rule.max_attempts)
+    edge = OPEN_STREAM_INVOKE | memo->stream.workspace_intrinsic_owner;
   bool any = flow && memo->stream.count != 0;
   if (edge == UINT16_MAX && any) {
     uint8_t cap = explicit_distinct_key_cap(step->rule.action)
