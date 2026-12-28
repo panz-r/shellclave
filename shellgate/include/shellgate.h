@@ -3842,6 +3842,15 @@ typedef struct {
    * verification for that key can restore the proof. */
   bool invalidator_requires_success;
   uint8_t command_budget_phase; /* sg_effect_command_budget_phase_t */
+  /* Total pathname attempt budgets may reset the count on ordinary raw
+   * returns of a separately admitted synchronous checkpoint command.
+   * Select SG_EFFECT_BACKGROUND_COMPLETION_RAW_* bits; zero defaults to
+   * success. A compound status, failed setup, pipeline member or
+   * isolated/background return supplies no checkpoint. Count resets on
+   * outgoing edges, preserving reachability and original exit selection.
+   * No actual cleanup or state restoration is inferred. */
+  const st_policy_t *pathname_budget_checkpoint;
+  uint8_t pathname_budget_checkpoint_phases;
   /* Optional for a pipe equality or precedence policy. A sequence of up to four
    * netstrings, each containing one to eight netstring values. Empty is
    * permitted when at least one endpoint uses a KEEP_EMPTY precedence profile.

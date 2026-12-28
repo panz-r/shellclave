@@ -4566,6 +4566,14 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
                                            uint8_t *pipe_rows) {
   if (r->environment_fallback_profile_option && !layered_setting_rule(r))
     return false;
+  if ((r->pathname_budget_checkpoint_phases &&
+       (!r->pathname_budget_checkpoint ||
+        (r->pathname_budget_checkpoint_phases &
+         ~SG_EFFECT_BACKGROUND_COMPLETION_ANY_RETURN))) ||
+      (r->pathname_budget_checkpoint &&
+       r->action != SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS &&
+       r->action != SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED))
+    return false;
   bool background_literal_key =
       r->action == SG_EFFECT_REQUIRE_BACKGROUND_PENDING_LIMIT &&
       command_byte_key_kind(r->first.kind);
@@ -27334,10 +27342,19 @@ typedef struct {
 } open_attempt_memo_t;
 
 typedef struct {
+  const st_policy_t *policy;
+  shell_flow_edge_cuts_t cuts;
+  uint16_t edge;
+  uint8_t phases, result_cap, smallest_passing;
+  bool proof_only, has_cuts;
+} pathname_checkpoint_memo_t;
+
+typedef struct {
   const sg_effect_clause_t *selector, *cleanup, *verifier, *invalidator,
       *operand;
   open_route_stream_t stream;
   open_attempt_memo_t attempts;
+  pathname_checkpoint_memo_t checkpoint;
   uint8_t distinct_known;
   uint8_t mode, verifier_return_mask, command_budget_phase;
   bool distinct_invocation_paths;
@@ -27379,6 +27396,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t prepare_open_route_index(
   memo->command_budget_phase = command_phase;
   memo->attempts.tightest_proved = memo->attempts.total_limit = 0;
   memo->attempts.exit_mask = completion_mask;
+  memo->checkpoint.result_cap = memo->checkpoint.smallest_passing = 0;
   memo->distinct_known = 0;
   memo->cleanup = memo->verifier = NULL;
   return SG_OK;
@@ -27487,6 +27505,87 @@ static SHELL_NONNULL(1, 2, 3, 4) uint16_t cached_open_attempt_edge(
   return edge;
 }
 
+/* A possible checkpoint is omitted from the upper-bound history, since
+ * there may be no reset. Include it in a lower-bound history, so an
+ * uncertain command can never cause a spurious proved excess. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8, 9) sg_error_t
+    checkpoint_open_attempt_edge(
+        const sg_effect_step_t *step, const shell_flow_graph_t *flow,
+        const shell_flow_point_set_t *reached, flow_schedule_cache_t *schedule,
+        open_route_index_t *memo, command_subject_index_t *subjects,
+        const shell_flow_point_set_t *completion_live, uint32_t *visits,
+        uint16_t *edge, bool proof_only) {
+  pathname_checkpoint_memo_t *checkpoint = &memo->checkpoint;
+  const st_policy_t *policy = step->rule.pathname_budget_checkpoint;
+  uint8_t phases = step->rule.pathname_budget_checkpoint_phases
+                       ? step->rule.pathname_budget_checkpoint_phases
+                       : SG_EFFECT_BACKGROUND_COMPLETION_RAW_SUCCESS;
+  if (checkpoint->policy != policy || checkpoint->phases != phases ||
+      checkpoint->proof_only != proof_only) {
+    if (flow->point_count > SG_EFFECT_MAX_VISITS - *visits)
+      return SG_ERR_TRUNC;
+    *visits += flow->point_count;
+    *checkpoint = (pathname_checkpoint_memo_t){
+        .policy = policy, .phases = phases, .proof_only = proof_only};
+    for (uint16_t at = 0; at < flow->point_count; ++at) {
+      const shell_flow_point_t *point = &flow->points[at];
+      unsigned phase = point->kind == SHELL_FLOW_RETURN_SUCCESS
+                           ? SG_EFFECT_BACKGROUND_COMPLETION_RAW_SUCCESS
+                       : point->kind == SHELL_FLOW_RETURN_FAILURE
+                           ? SG_EFFECT_BACKGROUND_COMPLETION_RAW_FAILURE
+                           : 0u;
+      if (!(phases & phase) || !shell_flow_point_contains(reached, at))
+        continue;
+      const shell_dep_node_t *node = &subjects->graph->nodes[point->owner];
+      if (node->cmd.backgrounded || node->cmd.status_pipeline ||
+          (node->cmd.group_kinds & SHELL_GROUP_SUBSHELL))
+        continue;
+      sg_error_t error = SG_OK;
+      fact_truth_t subject =
+          memoized_command_test(subjects, node, policy, &error);
+      if (error != SG_OK)
+        return error;
+      if (subject == FACT_NO || (!proof_only && subject != FACT_YES))
+        continue;
+      for (unsigned j = 0; j < point->successor_count; ++j) {
+        shell_flow_point_insert(&checkpoint->cuts.edge[j], at);
+        checkpoint->has_cuts = true;
+      }
+    }
+  }
+  uint8_t limit = (uint8_t)step->rule.max_attempts;
+  if (!checkpoint->has_cuts) {
+    *edge = cached_open_attempt_edge(flow, reached, schedule, memo, limit, true,
+                                     completion_live);
+    return SG_OK;
+  }
+  if (checkpoint->smallest_passing && limit >= checkpoint->smallest_passing) {
+    *edge = UINT16_MAX;
+    return SG_OK;
+  }
+  if (checkpoint->result_cap != limit) {
+    uint32_t charge = flow->point_count * 7u;
+    if (charge > SG_EFFECT_MAX_VISITS - *visits)
+      return SG_ERR_TRUNC;
+    *visits += charge;
+    shell_flow_schedule_t retained;
+    shell_flow_schedule_build_between_resets(flow, reached, &checkpoint->cuts,
+                                             &retained);
+    uint16_t witness = shell_flow_sparse_total_attempt_limit_on_schedule(
+        flow, &retained, &checkpoint->cuts, memo->stream.offsets, limit,
+        completion_live);
+    checkpoint->edge =
+        witness == SHELL_FLOW_NO_POINT
+            ? UINT16_MAX
+            : aggregate_open_witness(flow, &memo->stream, witness);
+    checkpoint->result_cap = limit;
+    if (checkpoint->edge == UINT16_MAX)
+      checkpoint->smallest_passing = limit;
+  }
+  *edge = checkpoint->edge;
+  return SG_OK;
+}
+
 static SHELL_NONNULL(1, 2, 3, 4) uint16_t
     cached_sparse_distinct_edge(const shell_flow_graph_t *flow,
                                 const shell_flow_point_set_t *reached,
@@ -27585,10 +27684,17 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
                       : distinct_target_cap(step->rule.action);
     if (cap)
       edge = cached_sparse_distinct_edge(flow, reached, schedule, memo, cap);
-    else
+    else if (step->rule.pathname_budget_checkpoint) {
+      error = checkpoint_open_attempt_edge(step, flow, reached, schedule, memo,
+                                           subjects, completion_live, visits,
+                                           &edge, proof_only);
+      if (error != SG_OK)
+        return error;
+    } else {
       edge = cached_open_attempt_edge(flow, reached, schedule, memo,
                                       step->rule.max_attempts, total,
                                       completion_live);
+    }
   }
   if (edge != UINT16_MAX &&
       (!proof_only || memo->stream.unproved == UINT16_MAX)) {
@@ -31663,6 +31769,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10, 11) sg_error_t
   route_labels.memo.known = 0;
   open_route_index_t open_attempts;
   open_attempts.selector = NULL;
+  open_attempts.checkpoint.policy = NULL;
   flow_schedule_cache_t schedule;
   schedule.ready = false;
   schedule.cold_route_misses = 0;

@@ -26590,6 +26590,94 @@ static void test_single_operand_counts_against_common_path_budget(void) {
   st_policy_free(probe);
 }
 
+static void test_path_attempts_between_admitted_checkpoints(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *prune = command_policy("prune_fixture *");
+  add_command_pattern(prune, "prune_fixture * *");
+  st_policy_t *flow = command_policy("checkpoint_fixture *");
+  add_command_pattern(flow, "true");
+  add_command_pattern(flow, "false");
+  st_policy_t *checkpoint = command_policy("checkpoint_fixture named");
+  CHECK(sg_gate_add_policy_borrowed(gate, prune, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, flow, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = prune,
+      .command = OPERAND_TEXT("prune_fixture"),
+      .argument = 1u,
+  };
+  sg_effect_rule_t rule = {
+      .id = 62778,
+      .action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED,
+      .outcome = SG_VERDICT_DENY,
+      .max_attempts = 1u,
+      .first = {.kind = SG_EFFECT_COMMAND_FILE_TAIL,
+                .owner_policy = prune,
+                .operand_model = &model},
+      .pathname_budget_checkpoint = checkpoint,
+  };
+  const char success[] = "prune_fixture a; if checkpoint_fixture named; then "
+                         "prune_fixture b; fi";
+  const char failure[] = "prune_fixture a; if checkpoint_fixture named; then "
+                         "true; else prune_fixture b; fi";
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, success, SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, failure, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "prune_fixture a; checkpoint_fixture named; prune_fixture b",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "prune_fixture a b; if checkpoint_fixture named; then true; fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(
+      gate,
+      "prune_fixture a; if checkpoint_fixture other; then prune_fixture b; fi",
+      SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "prune_fixture a; if ( checkpoint_fixture named ); then "
+        "prune_fixture b; fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.pathname_budget_checkpoint_phases =
+      SG_EFFECT_BACKGROUND_COMPLETION_RAW_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, failure, SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, success, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.pathname_budget_checkpoint_phases =
+      SG_EFFECT_BACKGROUND_COMPLETION_ANY_RETURN;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "prune_fixture a; checkpoint_fixture named; prune_fixture b",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  const char uncertain[] = "prune_fixture a; if checkpoint_fixture \"$name\"; "
+                           "then prune_fixture b; fi";
+  check(gate, uncertain, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, uncertain, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+
+  sg_effect_rule_t paired[] = {rule, rule};
+  paired[1].id++;
+  paired[1].pathname_budget_checkpoint_phases =
+      SG_EFFECT_BACKGROUND_COMPLETION_RAW_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, paired, 2) == SG_OK);
+  check(gate, success, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, paired[1].id);
+  paired[1].pathname_budget_checkpoint_phases = 0u;
+  paired[1].pathname_budget_checkpoint = NULL;
+  CHECK(sg_gate_set_effect_rules(gate, paired, 2) == SG_OK);
+  check(gate, success, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, paired[1].id);
+  rule.action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
+  rule.budget_exits = SG_EFFECT_CLEANUP_EXIT_SUCCESS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "prune_fixture a b; checkpoint_fixture named; true",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "prune_fixture a b; checkpoint_fixture named; false",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.pathname_budget_checkpoint = NULL;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(checkpoint);
+  st_policy_free(flow);
+  st_policy_free(prune);
+}
+
 static void test_declared_path_tail_route_budgets(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -57985,6 +58073,7 @@ int main(void) {
   test_attempt_budget_counts_selected_helpers();
   test_single_operand_counts_against_common_path_budget();
   test_declared_path_tail_route_budgets();
+  test_path_attempts_between_admitted_checkpoints();
   test_pathname_budget_uses_each_occurrence_workspace();
   test_workspace_tail_selects_declared_root_position();
   test_combined_pathname_open_budget();
