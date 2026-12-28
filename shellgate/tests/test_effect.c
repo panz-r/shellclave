@@ -52471,6 +52471,91 @@ static void test_declared_file_tail_under_effective_workspace(void) {
   st_policy_free(owner);
 }
 
+static void test_exec_replacement_clears_launch_environment(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  st_policy_t *owner = command_policy("worker");
+  st_policy_t *commands = command_policy("export *");
+  const char *selected[] = {
+      "exec worker",       "exec -c worker",    "command exec -ca alias worker",
+      "exec -c -- worker", "exec -a -c worker", "exec -ac worker",
+      "exec -- worker -c",
+  };
+  for (size_t i = 0; i < sizeof selected / sizeof *selected; ++i) {
+    add_command_pattern(owner, selected[i]);
+    add_command_pattern(commands, selected[i]);
+  }
+  add_command_pattern(commands, "worker");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t rule = {
+      .id = 5074,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_ENV_ABSENT,
+                .environment_name = "TOKEN",
+                .environment_name_length = sizeof("TOKEN") - 1u,
+                .owner_policy = owner},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  const char *cleared[] = {
+      "export TOKEN=secret && exec -c worker",
+      "export TOKEN=secret && command exec -ca alias worker",
+      "TOKEN=secret exec -c -- worker",
+  };
+  const char *retained[] = {
+      "export TOKEN=secret && exec worker",
+      "export TOKEN=secret && exec -a -c worker",
+      "export TOKEN=secret && exec -ac worker",
+      "export TOKEN=secret && exec -- worker -c",
+  };
+  for (size_t i = 0; i < sizeof cleared / sizeof *cleared; ++i)
+    check_with_limits(gate, cleared[i], &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  for (size_t i = 0; i < sizeof retained / sizeof *retained; ++i)
+    check_with_limits(gate, retained[i], &limits, SG_EFFECT_UNKNOWN,
+                      SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  for (size_t i = 0; i < sizeof cleared / sizeof *cleared; ++i)
+    check_with_limits(gate, cleared[i], &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "TOKEN=secret worker", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, rule.id);
+  rule.first.kind = SG_EFFECT_COMMAND_ENV_EFFECTIVE_LITERAL;
+  rule.first.environment_assignment = "TOKEN=on";
+  rule.first.environment_assignment_length = sizeof("TOKEN=on") - 1u;
+  rule.action = SG_EFFECT_REQUIRE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "TOKEN=on exec -c worker", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "export TOKEN=on && exec -c worker", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+
+  rule.first.kind = SG_EFFECT_COMMAND_ENV_EFFECTIVE_PRECEDENCE;
+  rule.first.environment_precedence = "TOKEN:DEFAULT_TOKEN=on";
+  rule.first.environment_precedence_length =
+      sizeof("TOKEN:DEFAULT_TOKEN=on") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "TOKEN=on DEFAULT_TOKEN=on exec -c worker", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+
+  rule.first = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREE,
+      .owner_policy = owner,
+      .environment_assignment = "TOKEN=/approved",
+      .environment_assignment_length = sizeof("TOKEN=/approved") - 1u,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "TOKEN=/approved/bin exec -c worker", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(owner);
+}
+
 static void test_inherited_environment_value_alternatives(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -59249,6 +59334,7 @@ int main(void) {
   test_helper_directory_shares_target_workspace();
   test_declared_file_tail_under_effective_workspace();
   test_declared_file_tail_depth_under_effective_workspace();
+  test_exec_replacement_clears_launch_environment();
   test_inherited_environment_value_alternatives();
   test_workspace_relative_path_environment();
   test_fixed_toolchain_path_list_with_cwd_alternatives();

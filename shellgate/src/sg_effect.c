@@ -18847,6 +18847,18 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
         node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count ||
         (report && node->cmd.status_env != SHELL_DEP_ENV_EXPORT_REPORT))
       continue;
+    bool cleared =
+        node->cmd.effective_exec_environment == SHELL_DEP_EXEC_ENV_CLEARED;
+    if (c->kind == SG_EFFECT_COMMAND_ENV_ABSENT && cleared)
+      continue;
+    /* These predicates require a value in the launched program, not the
+     * context used by Bash to select its executable. */
+    bool missing_launch_value =
+        cleared && (c->kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_LITERAL ||
+                    profile || cwd_path_list ||
+                    (fixed_list && !c->path_list_binds_executable &&
+                     !c->executable_request_wrappers &&
+                     !c->executable_standard_path_request));
     fact_truth_t scope = FACT_YES;
     uint32_t edge = UINT32_MAX;
     uint32_t peer = UINT32_MAX;
@@ -18913,9 +18925,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
                                    c->executable_standard_path_request)
                               ? executable_request_mode(&node->cmd, c)
                               : FACT_YES;
-    bool need_row = lookup != FACT_NO && !missing_local_root &&
-                    !presence_only && (need_absence || effective) && flow &&
-                    !inherited && (report || !index->latest[0][i]);
+    bool need_row = lookup != FACT_NO && !missing_launch_value &&
+                    !missing_local_root && !presence_only &&
+                    (need_absence || effective) && flow && !inherited &&
+                    (report || !index->latest[0][i]);
     document_key_view_t path = {.length = FILE_KEY_UNKNOWN};
     document_key_view_t second_path;
     const document_key_view_t *other_path = NULL;
@@ -19042,7 +19055,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
       inherited = index->active_inherited[0];
     }
     fact_truth_t predicate;
-    if (path_disproved || missing_local_root) {
+    if (path_disproved || missing_local_root || missing_launch_value) {
       predicate = FACT_NO;
     } else if (descriptor_cover) {
       predicate = descriptor_workspace_cover(
