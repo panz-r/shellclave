@@ -55083,6 +55083,39 @@ static void test_glob_evidence_from_unquoted_parameter(void) {
   fields.spelling = "${PATTERN:+plain}";
   CHECK(sg_gate_evaluate(gate, inert_alternate, sizeof inert_alternate - 1u,
                          buffer, bytes, &result) == SG_ERR_EXPAND);
+  static const char *const scalar_alternates[] = {
+      "${ENABLE:+$PATTERN}",
+      "${ENABLE+${PATTERN}}",
+      "${ENABLE:+$1}",
+  };
+  for (size_t j = 0; j < sizeof scalar_alternates / sizeof *scalar_alternates;
+       ++j) {
+    char spelling[80], source[96];
+    const char *word = scalar_alternates[j];
+    int framed =
+        snprintf(spelling, sizeof spelling, "%zu:%s,", strlen(word), word);
+    CHECK(framed > 0 && (size_t)framed < sizeof spelling);
+    model.source_spelling =
+        (sg_effect_operand_bytes_t){spelling, (size_t)framed};
+    CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+    int line = snprintf(source, sizeof source, "collect_fixture -- %s", word);
+    CHECK(line > 0 && (size_t)line < sizeof source);
+    fields.spelling = word;
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+    fields.fields = "9:a.fixture,";
+    check_source_fields(gate, source, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_UNMATCHED;
+    fields.fields = "9:*.fixture,";
+    check_source_fields(gate, source, buffer, bytes, SG_EFFECT_MATCH, rule.id);
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED;
+    check_source_fields(gate, source, buffer, bytes, SG_EFFECT_UNKNOWN,
+                        rule.id);
+  }
+  const char quoted_alternate[] = "collect_fixture -- ${ENABLE:+\"$PATTERN\"}";
+  fields.spelling = "${ENABLE:+\"$PATTERN\"}";
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+  CHECK(sg_gate_evaluate(gate, quoted_alternate, sizeof quoted_alternate - 1u,
+                         buffer, bytes, &result) == SG_ERR_EXPAND);
   st_policy_t *list_shape = command_policy("collect_fixture --");
   add_command_pattern(list_shape, "collect_fixture -- * *");
   CHECK(sg_gate_add_policy_borrowed(gate, list_shape, SG_VERDICT_ALLOW) ==

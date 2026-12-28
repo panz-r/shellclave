@@ -172,12 +172,12 @@ static SHELL_NONNULL(1, 4) bool expand_pathname_literal_prefix(const char *text,
   return true;
 }
 
-/* A nonmutating default can pass through the selected scalar when
- * present. Even an inert fallback does not make that branch literal.
- * Keep the alternate, errors, transformations and nested computations
- * out of this proof; active literal globs have a separate source path. */
-static SHELL_NONNULL(1) bool expand_pathname_scalar_default(const char *text,
-                                                            size_t length) {
+/* A nonmutating default can pass through the original scalar. An alternate
+ * instead contributes only its selected value operand: an ordinary unquoted
+ * scalar there can introduce a pattern, while literal or quoted bytes cannot.
+ * The callback must still attest the entire word, not just the branch. */
+static SHELL_NONNULL(1) bool expand_pathname_scalar_selection(const char *text,
+                                                              size_t length) {
   if (length < 5u || text[0] != '$' || text[1] != '{')
     return false;
   unsigned char first = (unsigned char)text[2];
@@ -191,7 +191,16 @@ static SHELL_NONNULL(1) bool expand_pathname_scalar_default(const char *text,
     return false;
   if (cursor < end && text[cursor] == ':')
     ++cursor;
-  if (cursor >= end || text[cursor++] != '-')
+  if (cursor >= end)
+    return false;
+  unsigned char op = (unsigned char)text[cursor++];
+  if (op == '+') {
+    const char *name;
+    size_t name_length;
+    return shell_source_word_parameter_name(text + cursor, end - cursor, &name,
+                                            &name_length);
+  }
+  if (op != '-')
     return false;
   shell_word_fragment_scan_t scan = {0};
   shell_word_fragment_view_t fragment;
@@ -220,7 +229,7 @@ static SHELL_NONNULL(1) bool expand_pathname_scalar_fragments(const char *word,
         !expand_pathname_literal_prefix(word, length, fragment.start,
                                         &cursor) ||
         (!shell_source_word_parameter_name(part, width, &name, &name_length) &&
-         !expand_pathname_scalar_default(part, width)))
+         !expand_pathname_scalar_selection(part, width)))
       return false;
     if (!fragment.quote) {
       cursor = fragment.after;
