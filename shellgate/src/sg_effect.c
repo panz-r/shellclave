@@ -3938,6 +3938,8 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
     return false;
   if (c->path_list_at_exec_setup &&
       (!fixed_env_path_list_kind(c->kind) || c->workspace_root_precedence ||
+       c->workspace_root_requires_command_assignment ||
+       c->workspace_root_requires_inherited_export ||
        c->executable_standard_path_request || c->executable_request_wrappers))
     return false;
   if (c->path_list_binds_executable &&
@@ -4102,6 +4104,7 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
     return false;
   if (c->workspace_root_requires_command_assignment &&
       ((!workspace_path_set_kind(c->kind) &&
+        !fixed_env_path_list_kind(c->kind) &&
         !executable_environment_roots_kind(c->kind) &&
         !helper_workspace_executable_kind(c->kind) &&
         !workspace_direct_binding_origin_kind(c->kind)) ||
@@ -4111,7 +4114,8 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
   if (c->workspace_root_requires_inherited_export &&
       (c->workspace_root_requires_command_assignment ||
        (!workspace_direct_binding_origin_kind(c->kind) &&
-        !env_workspace_tail_kind(c->kind)) ||
+        !env_workspace_tail_kind(c->kind) &&
+        !fixed_env_path_list_kind(c->kind)) ||
        c->kind == SG_EFFECT_COMMAND_FILE_TAIL_OUTSIDE_ENV_PATH_LIST ||
        c->kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_OUTSIDE_ENV_PATH_LIST))
     return false;
@@ -21649,9 +21653,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
       char directory[2][SG_EFFECT_MAX_PATH + 1u];
       fixed_env_path_cover_t test = prepare_fixed_path_cover(
           graph, &node->cmd, c, &fixed_roots, directory);
-      predicate = effective_env_winners_test(
+      predicate = effective_env_winners_with_origin(
           ctx, index, (uint8_t)i, visits, &error,
-          test_fixed_environment_path_cover, &test, true, FACT_NO, NULL);
+          test_fixed_environment_path_cover, &test, true, FACT_NO, NULL,
+          workspace_binding_origin(c));
       if (error != SG_OK)
         return error;
     } else if (c->workspace_root_precedence) {

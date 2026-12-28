@@ -57734,6 +57734,54 @@ static void test_fixed_toolchain_path_list_with_cwd_alternatives(void) {
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "cd \"$unknown\"; TOOL_PATH= worker", &limits,
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, zero.id);
+  sg_effect_rule_t carried = rule;
+  carried.id += 395u;
+  carried.first.workspace_root_requires_inherited_export = true;
+  CHECK(sg_gate_set_effect_rules(gate, &carried, 1) == SG_OK);
+  check_with_limits(gate,
+                    "export TOOL_PATH=/project/tool/bin || exit 1; worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "TOOL_PATH=/project/tool/bin worker", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, carried.id);
+  check_with_limits(gate, "export TOOL_PATH=/outside || exit 1; worker",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, carried.id);
+  carried.first.path_list_at_exec_setup = true;
+  CHECK(sg_gate_set_effect_rules(gate, &carried, 1) == SG_ERR_INVALID);
+  carried.first.path_list_at_exec_setup = false;
+  carried.first.workspace_root_precedence = true;
+  carried.first.environment_assignment = NULL;
+  carried.first.environment_assignment_length = 0u;
+  carried.first.environment_precedence =
+      "TOOL_PATH:BACKUP=13:/project/tool,15:/project/vendor,";
+  carried.first.environment_precedence_length =
+      sizeof "TOOL_PATH:BACKUP=13:/project/tool,15:/project/vendor," - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &carried, 1) == SG_OK);
+  check_with_limits(gate,
+                    "export TOOL_PATH=/project/tool/bin || exit 1; "
+                    "BACKUP=/outside worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export BACKUP=/project/tool/bin || exit 1; "
+                    "TOOL_PATH=$opaque worker",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, carried.id);
+  check_with_limits(gate,
+                    "unset -v TOOL_PATH || exit 1; "
+                    "export BACKUP=/project/tool/bin || exit 1; worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t local = carried;
+  local.id++;
+  local.first.workspace_root_requires_inherited_export = false;
+  local.first.workspace_root_requires_command_assignment = true;
+  CHECK(sg_gate_set_effect_rules(gate, &local, 1) == SG_OK);
+  check_with_limits(gate,
+                    "export TOOL_PATH=/project/tool/bin || exit 1; "
+                    "BACKUP=/project/tool/bin worker",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, local.id);
+  check_with_limits(
+      gate, "unset -v TOOL_PATH || exit 1; BACKUP=/project/tool/bin worker",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "TOOL_PATH=$opaque worker", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, local.id);
   sg_effect_rule_t cardinality = zero;
   cardinality.first.path_list_minimum_components = 2u;
   cardinality.first.path_list_maximum_components = 2u;

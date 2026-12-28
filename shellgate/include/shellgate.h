@@ -2405,17 +2405,18 @@ typedef struct {
    * effective environment; absolute roots are unchanged. */
   bool helper_environment_root_at_declared_directory;
   /* For positive effective workspace CWD, declared pathname, retained
-   * binding and executable requests, require a command-local assignment
-   * to supply the winning value. This does not select the FILE open's
-   * provenance; an earlier open may supply the checked pathname. Neither an
-   * earlier export nor an ambient value can discharge the requirement.
-   * In a precedence list, a local later name cannot override an earlier one.
-   * For unary workspace pathname attempt budgets, a known invocation with
-   * no eligible local winner is outside the counted scope. */
+   * binding, executable and fixed launch search-list requests, require a
+   * command-local assignment to supply the winning value. This does not select
+   * the FILE open's provenance; an earlier open may supply the checked
+   * pathname. Neither an earlier export nor an ambient value can discharge the
+   * requirement. In a precedence list, a local later name cannot override an
+   * earlier one. For unary workspace pathname attempt budgets, a known
+   * invocation with no eligible local winner is outside the counted scope. */
   bool workspace_root_requires_command_assignment;
   /* On positive direct or helper workspace checks, workspace pathname
-   * budgets, and parent workspace scopes for pending jobs or completion,
-   * select carried export state rather than a command-local assignment. An
+   * budgets, parent workspace scopes for pending jobs or completion, and
+   * fixed launch search lists, select carried export state rather than a
+   * command-local assignment. Exec setup has its own entry-export rules. An
    * equal local override is not inherited. A known local winner contributes
    * zero to such a budget and does not expose a lower-priority inherited value.
    * Unknown eligible values stay unresolved; an approved empty tail needs no
