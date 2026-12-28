@@ -3888,8 +3888,11 @@ typedef struct {
      * still bounds every prefix, including paths that cannot complete. */
     uint8_t attempt_exits;
     /* Optional completion classes for same-route exclusion of command
-     * classes, byte keys or lexical paths. Count only pairs that can
-     * extend to one of these modeled exits. Zero includes every prefix. */
+     * classes, byte keys or lexical paths and for background disjointness
+     * with parent routes enabled. Count only pairs that can extend to one
+     * of these modeled exits. Zero includes every prefix. A background
+     * completion boundary can separate the launches, not erase their
+     * uncut suffix to a selected exit. */
     uint8_t route_conflict_exits;
     uint8_t key_route_exits; /* Alias for byte-key callers. */
     /* Same completion scope for distinct-target caps. Different branches

@@ -34969,6 +34969,35 @@ static void test_background_declared_writes_against_setup_reads(void) {
                     "if probe; then { inspect_fixture & } <outer; "
                     "assemble_fixture a & else inspect_fixture <b & fi",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  st_policy_t *suffix = command_policy("false");
+  add_command_pattern(suffix, "true");
+  add_command_pattern(suffix, "exit 1");
+  CHECK(sg_gate_add_policy_borrowed(gate, suffix, SG_VERDICT_ALLOW) == SG_OK);
+  const char mixed[] =
+      "if probe; then assemble_fixture out & inspect_fixture <out & false; "
+      "else assemble_fixture a & inspect_fixture <b & true; fi";
+  sg_effect_rule_t scoped = rule;
+  scoped.route_conflict_exits = SG_EFFECT_CLEANUP_EXIT_SUCCESS;
+  CHECK(sg_gate_set_effect_rules(gate, &scoped, 1) == SG_OK);
+  check_with_limits(gate, mixed, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "assemble_fixture out & inspect_fixture <out & true",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "assemble_fixture out & inspect_fixture <out & exit 1",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t both[] = {scoped, scoped};
+  both[1].id++;
+  both[1].route_conflict_exits = SG_EFFECT_CLEANUP_EXIT_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, both, 2) == SG_OK);
+  check_with_limits(gate, mixed, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    both[1].id);
+  scoped.route_conflict_exits = SG_EFFECT_CLEANUP_EXIT_TERMINATED;
+  CHECK(sg_gate_set_effect_rules(gate, &scoped, 1) == SG_OK);
+  check_with_limits(gate,
+                    "assemble_fixture out & inspect_fixture <out & exit 1",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  scoped.background_use_parent_routes = false;
+  CHECK(sg_gate_set_effect_rules(gate, &scoped, 1) == SG_ERR_INVALID);
   rule.background_use_parent_routes = false;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   const char missing[] = "assemble_fixture out & inspect_fixture <out &";
@@ -35002,6 +35031,7 @@ static void test_background_declared_writes_against_setup_reads(void) {
                     "assemble_fixture out <out & assemble_fixture other <out &",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60178);
   sg_gate_free(gate);
+  st_policy_free(suffix);
   st_policy_free(commands);
   st_policy_free(writer);
   st_policy_free(reader);

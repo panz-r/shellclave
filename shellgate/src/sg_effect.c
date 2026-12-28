@@ -5229,7 +5229,9 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       ((!creator_cleanup_action(r->action) && !open_budget_action(r->action) &&
         !route_exclusion_action(r->action) &&
         r->action != SG_EFFECT_REQUIRE_BACKGROUND_JOIN_AT_COMPLETION &&
-        r->action != SG_EFFECT_REQUIRE_BACKGROUND_PENDING_LIMIT) ||
+        r->action != SG_EFFECT_REQUIRE_BACKGROUND_PENDING_LIMIT &&
+        !(background_output_action(r->action) &&
+          r->background_use_parent_routes)) ||
        (r->cleanup_exits & ~SG_EFFECT_CLEANUP_EXIT_ALL)))
     return false;
   if (attempt_budget_action(r->action)) {
@@ -23335,6 +23337,7 @@ typedef struct {
   uint8_t completion_tree_scope;
   bool completion_workspace_precedence, completion_workspace_local;
   bool completion_requires_wait_all;
+  uint8_t conflict_exits;
 } background_output_memo_t;
 
 /* Bound total observed key/owner incidences, not the width of one
@@ -23409,6 +23412,7 @@ typedef struct {
   uint8_t hot_slot[SHELL_DEP_MAX_NODES], hot_count; /* one based by label */
   uint8_t completion_file_label;
   background_hot_key_t hot[BACKGROUND_HOT_KEYS];
+  const shell_flow_point_set_t *completion_live;
 } background_paths_t;
 
 typedef struct {
@@ -25074,14 +25078,15 @@ static bool background_simple_invocation(const shell_dep_node_t *node) {
 
 /* Only an indexed, unreachable launch is absent. A missing parent
  * graph or missing owner anchor cannot erase a dependency observation. */
-static bool
-background_unreachable_launch(const background_parent_cache_t *parent,
-                              uint8_t owner) {
-  if (!parent)
+static bool background_unreachable_launch(const background_paths_t *paths,
+                                          uint8_t owner) {
+  if (!paths->parent)
     return false;
-  uint16_t at = parent->launch_point[owner];
+  uint16_t at = paths->parent->launch_point[owner];
   return at != SHELL_FLOW_NO_POINT &&
-         !shell_flow_point_contains(&parent->reached, at);
+         (!shell_flow_point_contains(&paths->parent->reached, at) ||
+          (paths->completion_live &&
+           !shell_flow_point_contains(paths->completion_live, at)));
 }
 
 /* Share the unchanged parent graph. Pair-only queries can still avoid
@@ -26676,7 +26681,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t background_declared_reads(
     uint32_t writer = owner == first ? second : first;
     if (writer == UINT32_MAX ||
         !background_simple_invocation(&graph->nodes[owner]) ||
-        background_unreachable_launch(paths->parent, (uint8_t)owner))
+        background_unreachable_launch(paths, (uint8_t)owner))
       continue;
     bool unresolved;
     sg_error_t error = SG_OK;
@@ -26755,7 +26760,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
         owner == writers->first ? writers->second : writers->first;
     const shell_dep_node_t *node = &graph->nodes[owner];
     if (writer == UINT32_MAX || !background_simple_invocation(node) ||
-        background_unreachable_launch(paths->parent, (uint8_t)owner))
+        background_unreachable_launch(paths, (uint8_t)owner))
       continue;
     fact_truth_t match =
         selected_wrapper_subject(node, reader, &storage, subjects, &error);
@@ -27089,7 +27094,8 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
     const sg_effect_clause_t *reader, uint8_t captures,
     command_subject_index_t *subjects, uint32_t *visits,
     background_output_memo_t *memo, background_parent_cache_t *parent,
-    env_prefix_index_t *environment) {
+    env_prefix_index_t *environment, uint8_t exits,
+    const shell_flow_point_set_t *completion_live) {
   /* A global or fixed lexical contract has one possible cut mask.
    * For a fixed scope, only a matching key will use that mask. */
   bool possible_fixed = parent && parent->has_possible_completion &&
@@ -27122,7 +27128,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
   uint8_t tree_scope =
       has_cut ? parent->completion_tree_scope : BACKGROUND_TREE_NONE;
   if (memo->selector && memo->captures == captures &&
-      memo->completion_policy == completion &&
+      memo->conflict_exits == exits && memo->completion_policy == completion &&
       same_background_completion_selector(memo->completion_selector,
                                           completion_selector) &&
       memo->completion_phases == phases &&
@@ -27152,6 +27158,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
     paths.optimistic_pair.owner = SHELL_FLOW_NO_OWNER;
   }
   paths.parent = parent;
+  paths.completion_live = completion_live;
   paths.bound_completion = NULL;
   background_access_cohorts_t cohorts = {0};
   paths.visits = visits;
@@ -27218,6 +27225,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
       .completion_phases = phases,
       .completion_literal_argv = literal_argv,
       .captures = captures,
+      .conflict_exits = exits,
       .uses_parent = parent != NULL};
   sg_error_t error = SG_OK;
   operand_storage_t storage;
@@ -27226,7 +27234,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
       return SG_ERR_TRUNC;
     const shell_dep_node_t *node = &graph->nodes[owner];
     if (!background_simple_invocation(node) ||
-        background_unreachable_launch(parent, (uint8_t)owner))
+        background_unreachable_launch(&paths, (uint8_t)owner))
       continue;
     fact_truth_t selection;
     bool unresolved;
@@ -34278,7 +34286,15 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10, 11) sg_error_t
       uint8_t captures = background_open_captures(step->rule.action);
       const sg_effect_clause_t *reader =
           step->rule.second.kind == SG_EFFECT_NONE ? NULL : &step->rule.second;
-      if (step->rule.background_use_parent_routes) {
+      uint8_t exits = step->rule.route_conflict_exits;
+      if (exits) {
+        error =
+            prepare_background_parent(graph, 2, &visits, &background_parent);
+        if (error != SG_OK)
+          return error;
+        if (background_parent.candidates < 2)
+          continue;
+      } else if (step->rule.background_use_parent_routes) {
         bool excluded;
         error = background_check_launch_pair(
             graph, step->rule.first.owner_policy,
@@ -34293,7 +34309,15 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10, 11) sg_error_t
           step->rule.background_use_parent_routes && background_parent.available
               ? &background_parent
               : NULL;
+      const shell_flow_point_set_t *suffix = NULL;
+      if (exits && parent && !parent->complete_launch_index)
+        parent = NULL;
       if (parent) {
+        error = background_pending_completion(parent, exits, &visits, &suffix);
+        if (error != SG_OK)
+          return error;
+        if (suffix && !shell_flow_point_contains(suffix, SHELL_FLOW_ENTRY_ID))
+          continue;
         error = prepare_background_rule_completion(
             &step->rule, graph, parent, &subjects, &env_prefix, &visits);
         if (error != SG_OK)
@@ -34301,15 +34325,17 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10, 11) sg_error_t
       }
       error = background_output_conflict(
           graph, &step->rule.first, reader, captures, &subjects, &visits,
-          &background_outputs, parent, &env_prefix);
+          &background_outputs, parent, &env_prefix, exits, suffix);
       if (error != SG_OK)
         return error;
-      if (step->rule.background_conflict_proof_only &&
-          background_outputs.conflict != FACT_YES)
+      fact_truth_t conflict = background_outputs.conflict;
+      if (exits && !suffix && conflict == FACT_YES)
+        conflict = FACT_UNKNOWN;
+      if (step->rule.background_conflict_proof_only && conflict != FACT_YES)
         continue;
-      consider(&best, &rank, step, background_outputs.conflict, UINT32_MAX,
-               UINT32_MAX, background_outputs.first, background_outputs.second);
-      if (background_outputs.conflict == FACT_YES)
+      consider(&best, &rank, step, conflict, UINT32_MAX, UINT32_MAX,
+               background_outputs.first, background_outputs.second);
+      if (conflict == FACT_YES)
         break;
       continue;
     }
