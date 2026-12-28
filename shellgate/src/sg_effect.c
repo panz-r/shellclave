@@ -767,6 +767,11 @@ static SHELL_NONNULL(1) uint8_t
                                             : 0u;
 }
 
+static SHELL_NONNULL(1) bool resource_headroom_requested(
+    const sg_effect_clause_t *clause) {
+  return clause->minimum_resource_headroom || clause->maximum_resource_headroom;
+}
+
 static bool setup_limit_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_FILE_SETUP_RESOURCE_LIMIT ||
          kind == SG_EFFECT_FILE_SETUP_FSIZE_SOFT_LIMIT ||
@@ -3733,7 +3738,7 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
                                 c->pipeline_open_descriptor_plus_one) &&
            c->pipeline_open_descriptor_plus_one <= SHELL_DEP_FD_MAX + 1u &&
            !c->peer_policy && !c->operand_model &&
-           !requested_resource_relation(c) && !c->minimum_resource_headroom &&
+           !requested_resource_relation(c) && !resource_headroom_requested(c) &&
            !c->resource_hard_limit &&
            !(c->path_open_modes & ~OPEN_BUDGET_MODES) &&
            valid_open_path_scope(c, false);
@@ -3744,11 +3749,13 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
        c->setup_limit_resource))
     return false;
   if ((c->resource_soft_equals_hard && c->resource_soft_below_hard) ||
-      (c->minimum_resource_headroom &&
-       (c->resource_soft_equals_hard || c->resource_soft_below_hard ||
-        c->minimum_resource_headroom > SHELL_DEP_SOFT_LIMIT_MAX)))
+      (resource_headroom_requested(c) && requested_resource_relation(c)) ||
+      c->minimum_resource_headroom > SHELL_DEP_SOFT_LIMIT_MAX ||
+      c->maximum_resource_headroom > SHELL_DEP_SOFT_LIMIT_MAX ||
+      (c->maximum_resource_headroom &&
+       c->minimum_resource_headroom > c->maximum_resource_headroom))
     return false;
-  if ((requested_resource_relation(c) || c->minimum_resource_headroom) &&
+  if ((requested_resource_relation(c) || resource_headroom_requested(c)) &&
       !(setup_limit_kind(c->kind)
             ? shell_dep_resource_ordered_counts(setup_limit_resource(c))
             : soft_limit_kind(c->kind) && shell_dep_resource_ordered_counts(
@@ -7757,7 +7764,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
       uint32_t bit = UINT32_C(1) << resource;
       if (requested_resource_relation(&step->rule.first))
         plan->setup_limit_relations |= bit;
-      if (step->rule.first.minimum_resource_headroom)
+      if (resource_headroom_requested(&step->rule.first))
         plan->setup_limit_headroom |= bit;
       if (step->rule.first.resource_hard_limit)
         plan->setup_hard_limit_resources |= bit;
@@ -7770,7 +7777,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
         uint32_t bit = UINT32_C(1) << resource;
         if (requested_resource_relation(&step->rule.first))
           plan->launch_limit_relations |= bit;
-        if (step->rule.first.minimum_resource_headroom)
+        if (resource_headroom_requested(&step->rule.first))
           plan->launch_limit_headroom |= bit;
         if (step->rule.first.resource_hard_limit)
           plan->hard_launch_limits |= bit;
@@ -17340,15 +17347,20 @@ static fact_truth_t resource_limit_with_relation(fact_truth_t interval,
 static SHELL_NONNULL(1) fact_truth_t evaluate_resource_requirements(
     const sg_effect_clause_t *clause, fact_truth_t interval,
     const shell_flow_resource_limit_range_t *headroom, uint8_t relation) {
-  if (clause->minimum_resource_headroom) {
+  if (resource_headroom_requested(clause)) {
     if (interval == FACT_NO)
       return FACT_NO;
     if (!headroom || !headroom->upper)
       return FACT_UNKNOWN;
     uint32_t minimum = clause->minimum_resource_headroom + 1u;
-    return headroom->upper < minimum    ? FACT_NO
-           : headroom->lower >= minimum ? interval
-                                        : FACT_UNKNOWN;
+    uint32_t maximum = clause->maximum_resource_headroom
+                           ? clause->maximum_resource_headroom + 1u
+                           : UINT32_MAX;
+    if (headroom->upper < minimum || headroom->lower > maximum)
+      return FACT_NO;
+    return headroom->lower >= minimum && headroom->upper <= maximum
+               ? interval
+               : FACT_UNKNOWN;
   }
   uint8_t required = requested_resource_relation(clause);
   return required ? resource_limit_with_relation(interval, relation, required)

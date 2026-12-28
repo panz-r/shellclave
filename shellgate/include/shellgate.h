@@ -2844,6 +2844,11 @@ typedef struct {
    * an unlimited soft endpoint does not. Zero disables this independent
    * check. Mutually exclusive with the two relation-only requests. */
   uint32_t minimum_resource_headroom;
+  /* Complementary inclusive upper bound on the same modeled headroom.
+   * Zero disables the upper bound; use resource_soft_equals_hard to
+   * require exactly zero. Nonzero endpoints form one interval. An
+   * infinite gap cannot establish a finite upper bound. */
+  uint32_t maximum_resource_headroom;
   /* For STDOUT/STDERR_INHERITED_ROUTE only: a bit per original inherited
    * descriptor number 0–9, or zero to match any inherited destination.
    * Select the boundary endpoint after duplication, not the local
