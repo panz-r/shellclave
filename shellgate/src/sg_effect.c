@@ -2674,6 +2674,22 @@ static bool valid_traversal_request_form(uint8_t form) {
          form == SG_EFFECT_PATH_LIST_REQUEST_RELATIVE;
 }
 
+static SHELL_NONNULL(1) unsigned pipe_typed_environment_slots(
+    const sg_effect_clause_t *clause) {
+  unsigned slot = clause->pipe_option_key_environment_profile;
+  if (slot > EFFECT_SETTING_SET_LIMIT)
+    return UINT_MAX;
+  unsigned uniform = slot ? 1u << slot : 0u, rows = 0u;
+  for (unsigned j = 0; j < ENV_PREFIX_WIDTH; ++j) {
+    slot = clause->pipe_option_key_environment_profile_by_name[j];
+    if (slot > EFFECT_SETTING_SET_LIMIT)
+      return UINT_MAX;
+    if (slot)
+      rows |= 1u << slot;
+  }
+  return uniform && rows ? UINT_MAX : uniform | rows;
+}
+
 static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     const sg_effect_clause_t *c, const sg_effect_operand_model_t *model,
     bool option_key) {
@@ -3594,11 +3610,10 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
       (c->kind != SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_FILE_IN_TREE ||
        c->allowed_wrapper_nonfile_routes))
     return false;
-  if (c->pipe_option_key_environment_profile &&
-      (!option_key || !c->operand_model ||
-       c->pipe_option_key_environment_profile > EFFECT_SETTING_SET_LIMIT ||
-       !setting_profile_slots_have_rows(
-           c->operand_model, 1u << c->pipe_option_key_environment_profile)))
+  unsigned typed_pipe = pipe_typed_environment_slots(c);
+  if (typed_pipe &&
+      (!option_key || !c->operand_model || typed_pipe == UINT_MAX ||
+       !setting_profile_slots_have_rows(c->operand_model, typed_pipe)))
     return false;
   if (c->pipe_option_key_named_profile &&
       (!option_key || !c->operand_model ||
@@ -4387,24 +4402,33 @@ static SHELL_NONNULL(1) sg_effect_kind_t
 static bool valid_clause(const sg_effect_clause_t *c) {
   if (!option_key_kind(c->kind))
     return valid_clause_layout(c, false);
+  unsigned typed_pipe = pipe_typed_environment_slots(c);
   if (!c->operand_model || c->operand_model->setting_allowed_prefixes ||
-      (c->pipe_option_key_environment_profile && !c->environment_precedence) ||
+      (typed_pipe && !c->environment_precedence) ||
       setting_explicit_environment_union(c->setting_value_origin) ||
       setting_named_environment_union(c->setting_value_origin) ||
       (c->setting_value_origin == SG_EFFECT_SETTING_ORIGIN_ENVIRONMENT &&
        (!c->environment_precedence ||
-        (setting_named_rows(c) && !c->pipe_option_key_environment_profile))) ||
+        (setting_named_rows(c) && !typed_pipe))) ||
       c->setting_value_origin == SG_EFFECT_SETTING_ORIGIN_LOCAL_ENVIRONMENT ||
       c->setting_value_origin ==
           SG_EFFECT_SETTING_ORIGIN_INHERITED_ENVIRONMENT ||
       (c->pipe_option_key_named_profile && c->environment_precedence &&
-       !c->pipe_option_key_environment_profile) ||
+       !typed_pipe) ||
       c->operand_model->lexical_absolute_route_key ||
       (c->environment_precedence
            ? !valid_env_profile(c->environment_precedence,
                                 c->environment_precedence_length)
            : c->environment_precedence_length != 0u))
     return false;
+  if (typed_pipe) {
+    sg_effect_operand_bytes_t names[ENV_PREFIX_WIDTH];
+    size_t count = split_env_profile(c->environment_precedence,
+                                     c->environment_precedence_length, names);
+    for (size_t j = count; j < ENV_PREFIX_WIDTH; ++j)
+      if (c->pipe_option_key_environment_profile_by_name[j])
+        return false;
+  }
   sg_effect_clause_t grammar = *c;
   grammar.path = NULL;
   grammar.path_length = 0;
@@ -7177,6 +7201,9 @@ static SHELL_NONNULL(1,
          a->pipe_option_key_named_profile == b->pipe_option_key_named_profile &&
          a->pipe_option_key_environment_profile ==
              b->pipe_option_key_environment_profile &&
+         !memcmp(a->pipe_option_key_environment_profile_by_name,
+                 b->pipe_option_key_environment_profile_by_name,
+                 sizeof(a->pipe_option_key_environment_profile_by_name)) &&
          a->pipe_key_require_source_literal ==
              b->pipe_key_require_source_literal &&
          a->pipe_producer_descriptor == b->pipe_producer_descriptor &&
@@ -14233,8 +14260,8 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
                   (!value.data && selection.last == SETTING_ABSENT))) {
         return SETTING_MISMATCH;
       }
-      if (key && clause->pipe_option_key_environment_profile &&
-          !using_profile && !value.data && selection.last == SETTING_ABSENT)
+      if (key && pipe_typed_environment_slots(clause) && !using_profile &&
+          !value.data && selection.last == SETTING_ABSENT)
         return SETTING_ABSENT;
       if (key && clause->pipe_option_key_named_profile) {
         if (!using_profile || !selection.named_row)
@@ -21944,7 +21971,7 @@ _Static_assert(ENV_PREFIX_WIDTH * 3u < 15u, "pipe environment order width");
 /* Return the selected literal document, or NULL when an opaque or absent
  * higher-priority setting blocks proof, or the whole profile is empty. */
 static SHELL_NONNULL(1) const shell_dep_doc_t *effective_env_prefix(
-    env_prefix_index_t *index, uint32_t owner, unsigned role) {
+    env_prefix_index_t *index, uint32_t owner, unsigned role, uint8_t *winner) {
   uint8_t row = index->effective[role][owner];
   if (!row) {
     row = UINT8_MAX;
@@ -21965,6 +21992,8 @@ static SHELL_NONNULL(1) const shell_dep_doc_t *effective_env_prefix(
     }
     index->effective[role][owner] = row;
   }
+  if (winner)
+    *winner = row;
   return row == UINT8_MAX ? NULL : index->latest[row - 1u][owner];
 }
 
@@ -22392,10 +22421,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
             return error;
         } else {
           const shell_dep_doc_t *left =
-              precedence ? effective_env_prefix(index, owner[0], 0)
+              precedence ? effective_env_prefix(index, owner[0], 0, NULL)
                          : index->latest[0][owner[0]];
           const shell_dep_doc_t *right =
-              precedence ? effective_env_prefix(index, owner[1], 1)
+              precedence ? effective_env_prefix(index, owner[1], 1, NULL)
                          : index->latest[properties.rows[1]][owner[1]];
           proof = literal_prefix_compatible(left, right, index);
         }
@@ -32780,10 +32809,10 @@ size_t sg_test_pipe_key_projections(void) { return test_pipe_key_projections; }
  * row identity and empty-value semantics as the declared setting model. */
 static SHELL_NONNULL(1, 3) bool pipe_environment_profile_key_at_lane(
     const sg_effect_clause_t *clause, sg_effect_operand_bytes_t request,
-    sg_effect_operand_bytes_t *key, setting_origin_view_t origin) {
+    sg_effect_operand_bytes_t *key, setting_origin_view_t origin,
+    uint8_t option) {
   const sg_installed_operand_model_t *model =
       (const sg_installed_operand_model_t *)clause->operand_model;
-  uint8_t option = clause->pipe_option_key_environment_profile;
   uint8_t slot = canonical_profile_slot(
       model, option + (!request.length ? SETTING_PROFILE_EMPTY : 0u));
   bool may_reset = false;
@@ -32811,7 +32840,7 @@ static SHELL_NONNULL(1, 3) bool pipe_environment_profile_key_at_lane(
 static SHELL_NONNULL(1, 2, 4, 5) unsigned pipe_environment_profile_keys(
     const sg_effect_clause_t *clause, const shell_dep_node_t *node,
     sg_effect_operand_bytes_t request, command_subject_index_t *subjects,
-    sg_effect_operand_bytes_t *key) {
+    sg_effect_operand_bytes_t *key, uint8_t option) {
   bool cwd_read = false;
   setting_origin_view_t origin = {.node = node,
                                   .arguments = subjects->arguments,
@@ -32819,14 +32848,30 @@ static SHELL_NONNULL(1, 2, 4, 5) unsigned pipe_environment_profile_keys(
                                   .profile_cwd_read = &cwd_read};
   char directory[SG_EFFECT_MAX_PATH + 1u];
   if (!setting_profile_directory_origin(clause, &origin, directory) ||
-      !pipe_environment_profile_key_at_lane(clause, request, key, origin))
+      !pipe_environment_profile_key_at_lane(clause, request, key, origin,
+                                            option))
     return 0u;
   if (!cwd_read || !node->cmd.cwd_alternate)
     return 1u;
   origin.profile_alternate = true;
-  if (!pipe_environment_profile_key_at_lane(clause, request, key + 1u, origin))
+  if (!pipe_environment_profile_key_at_lane(clause, request, key + 1u, origin,
+                                            option))
     return 0u;
   return equal_operand_bytes(key[0], key[1]) ? 1u : 2u;
+}
+
+/* Census indices are shared between the two endpoints, but profiles
+ * follow each endpoint's authored precedence order. */
+static SHELL_NONNULL(1) uint8_t
+    pipe_winning_profile_option(const sg_effect_clause_t *clause,
+                                uint8_t winner, uint16_t order) {
+  if (clause->pipe_option_key_environment_profile)
+    return clause->pipe_option_key_environment_profile;
+  order &= ~PIPE_ENV_KEEP_EMPTY;
+  for (unsigned j = 0; order; ++j, order >>= 3)
+    if ((order & 7u) == winner)
+      return clause->pipe_option_key_environment_profile_by_name[j];
+  return 0u;
 }
 
 static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
@@ -32863,19 +32908,25 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
         return FACT_UNKNOWN;
       continue;
     }
-    const shell_dep_doc_t *doc = effective_env_prefix(index, owner[role], role);
+    uint8_t winner;
+    const shell_dep_doc_t *doc =
+        effective_env_prefix(index, owner[role], role, &winner);
     size_t length;
     if (!doc || !shell_dep_doc_write_literal_prefix(doc, storage[role].data,
                                                     sizeof(storage[role].data),
                                                     &length))
       return FACT_UNKNOWN;
     values[role][0] = (sg_effect_operand_bytes_t){storage[role].data, length};
-    if (endpoint->pipe_option_key_environment_profile) {
+    uint8_t option =
+        pipe_winning_profile_option(endpoint, winner, index->pipe_orders[role]);
+    if (option) {
       widths[role] = pipe_environment_profile_keys(
-          endpoint, node, values[role][0], subjects, values[role]);
+          endpoint, node, values[role][0], subjects, values[role], option);
       if (!widths[role])
         return FACT_UNKNOWN;
-    }
+    } else if (endpoint->pipe_option_key_named_profile ||
+               setting_named_rows(endpoint))
+      return FACT_UNKNOWN;
   }
   /* Connected endpoints may have independent possible CWDs. Use the
    * complete small product, never a zip by ordinal or a probable lane. */

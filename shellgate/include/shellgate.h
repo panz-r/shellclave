@@ -2823,6 +2823,11 @@ typedef struct {
    * only the actual precedence winner. Unknown and empty noncontributing
    * profiles do not expose a lower source. Zero compares raw bytes. */
   uint8_t pipe_option_key_environment_profile;
+  /* Alternative to one uniform option: type each declared environment
+   * name separately, in precedence order. A zero entry compares that
+   * winner's raw value. A named-profile key or row selection cannot be
+   * supplied by a raw winner. Trailing unused entries remain zero. */
+  uint8_t pipe_option_key_environment_profile_by_name[4];
 
   /* A shell_flow_soft_limit_resource_t for FILE_SETUP_RESOURCE_LIMIT.
    * CPU is index zero; other selectors leave this field zero. */

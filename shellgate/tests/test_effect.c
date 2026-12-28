@@ -6554,6 +6554,35 @@ static void test_pipe_effective_option_keys(void) {
   check(gate, either_layout, SG_EFFECT_MATCH, SG_VERDICT_DENY,
         typed_profile.id);
 
+  sg_effect_rule_t row_typed = rule;
+  row_typed.id += 102u;
+  row_typed.first.pipe_option_key_environment_profile_by_name[0] = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &row_typed, 1) == SG_OK);
+  check(gate, local_profile, SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "OUT_LAYOUT= FORMAT=compact render_fixture --stdout | "
+        "IN_CODEC=compact ingest_fixture --stdin",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "OUT_LAYOUT= FORMAT=managed render_fixture --stdout | "
+        "IN_CODEC=compact ingest_fixture --stdin",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, row_typed.id);
+  row_typed.first.pipe_option_key_named_profile = true;
+  CHECK(sg_gate_set_effect_rules(gate, &row_typed, 1) == SG_OK);
+  check(gate,
+        "OUT_LAYOUT= FORMAT=managed render_fixture --stdout | "
+        "IN_CODEC=managed ingest_fixture --stdin",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, row_typed.id);
+  check(gate,
+        "OUT_LAYOUT=managed render_fixture --stdout | "
+        "IN_CODEC=managed ingest_fixture --stdin",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  row_typed.first.pipe_option_key_environment_profile = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &row_typed, 1) == SG_ERR_INVALID);
+  row_typed.first.pipe_option_key_environment_profile = 0u;
+  row_typed.first.pipe_option_key_environment_profile_by_name[2] = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &row_typed, 1) == SG_ERR_INVALID);
+
   sg_effect_rule_t profile_only = rule;
   profile_only.id += 50u;
   profile_only.first.setting_value_origin =
