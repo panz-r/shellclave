@@ -2987,7 +2987,7 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
     const shell_flow_command_index_t *commands, const shell_flow_order_t *order,
     const shell_flow_components_t *components, const char *name, size_t length,
-    uint8_t *launch, shell_flow_env_value_index_t *exact) {
+    uint8_t *launch, shell_flow_env_value_index_t *exact, bool exec_entry) {
   uint8_t table[256];
   if (exact)
     memset(table, 0, sizeof table);
@@ -3007,10 +3007,12 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
       /* A replacement starts with no exported entries even if there were
        * no assignments to the queried name (and therefore no flow work).
        * The empty child environment is not a shell-state transfer. */
-      if (exact)
-        exact->alternatives[owner] = SHELL_FLOW_ENV_ABSENT;
-      else
-        launch[owner] = SHELL_FLOW_ENV_ABSENT;
+      if (!exec_entry) {
+        if (exact)
+          exact->alternatives[owner] = SHELL_FLOW_ENV_ABSENT;
+        else
+          launch[owner] = SHELL_FLOW_ENV_ABSENT;
+      }
       continue;
     }
     uint16_t effect = cmd->status_env;
@@ -3088,6 +3090,11 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
      * but does not establish that the wait will succeed. A preserving exec
      * supplies the replaced process with the same incoming exported state.
      * This is independent of whether the replacement can be started. */
+    if (exec_entry) {
+      if (cmd->effective_exec_environment != SHELL_DEP_EXEC_ENV_UNPROVED)
+        exact->alternatives[owner] = incoming[at];
+      continue;
+    }
     if (cmd->effective_exec_environment == SHELL_DEP_EXEC_ENV_CLEARED)
       continue;
     if (cmd->status_env == SHELL_DEP_ENV_EXTERNAL ||
@@ -3102,6 +3109,8 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
         launch[owner] = (uint8_t)incoming[at];
     }
   }
+  if (exec_entry)
+    return;
   /* Parent launches read the incoming environment at their own point.
    * The command never enters the transfer census for the parent shell. */
   for (uint16_t i = 0; i < commands->async_launch_count; ++i) {
@@ -3121,7 +3130,7 @@ void shell_flow_env_index_build(const shell_dep_graph_t *dep,
                                 const char *name, size_t length,
                                 shell_flow_env_index_t *out) {
   flow_env_index_build(dep, graph, commands, order, NULL, name, length,
-                       out->launch, NULL);
+                       out->launch, NULL, false);
 }
 
 void shell_flow_env_index_build_scheduled(
@@ -3133,7 +3142,21 @@ void shell_flow_env_index_build_scheduled(
                        schedule && schedule->acyclic ? &schedule->order : NULL,
                        schedule && !schedule->acyclic ? &schedule->components
                                                       : NULL,
-                       name, length, out->launch, NULL);
+                       name, length, out->launch, NULL, false);
+}
+
+static SHELL_NONNULL(1, 2, 3, 5, 7) void flow_env_value_index_project(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule, const char *name, size_t length,
+    shell_flow_env_value_index_t *out, bool exec_entry) {
+  out->value_count = 0;
+  out->used = 0;
+  flow_env_index_build(dep, graph, commands,
+                       schedule && schedule->acyclic ? &schedule->order : NULL,
+                       schedule && !schedule->acyclic ? &schedule->components
+                                                      : NULL,
+                       name, length, NULL, out, exec_entry);
 }
 
 void shell_flow_env_value_index_build(
@@ -3141,13 +3164,17 @@ void shell_flow_env_value_index_build(
     const shell_flow_command_index_t *commands,
     const shell_flow_schedule_t *schedule, const char *name, size_t length,
     shell_flow_env_value_index_t *out) {
-  out->value_count = 0;
-  out->used = 0;
-  flow_env_index_build(dep, graph, commands,
-                       schedule && schedule->acyclic ? &schedule->order : NULL,
-                       schedule && !schedule->acyclic ? &schedule->components
-                                                      : NULL,
-                       name, length, NULL, out);
+  flow_env_value_index_project(dep, graph, commands, schedule, name, length,
+                               out, false);
+}
+
+void shell_flow_env_exec_entry_value_index_build(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule, const char *name, size_t length,
+    shell_flow_env_value_index_t *out) {
+  flow_env_value_index_project(dep, graph, commands, schedule, name, length,
+                               out, true);
 }
 
 shell_flow_env_presence_t

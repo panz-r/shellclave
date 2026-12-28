@@ -12412,6 +12412,58 @@ static void wrapped_mask_redirect_failure(void) {
   CHECK(got.set == 077 && got.clear == 0700);
 }
 
+static void exec_entry_and_child_environments_are_independent(void) {
+  static shell_dep_graph_t dep;
+  static const char *const scripts[] = {
+      "export TRACK=/approved/bin && TRACK=/local/bin command exec -c build",
+      "unset -v TRACK && exec -c /approved/bin/build",
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  for (size_t j = 0; j < sizeof scripts / sizeof *scripts; ++j) {
+    CHECK(shellsplit_test_dep_graph_parse(scripts[j], strlen(scripts[j]),
+                                          "/project", &limits,
+                                          &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    shell_flow_graph_t flow;
+    shell_flow_point_set_t reached;
+    shell_flow_command_index_t phases;
+    shell_flow_schedule_t schedule;
+    bool built = shell_flow_graph_build(&dep, &flow);
+    if (!built)
+      fprintf(stderr, "cannot build exec entry flow: %s\n", scripts[j]);
+    CHECK(built);
+    shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_command_index_build(&flow, &reached, &phases);
+    shell_flow_schedule_build(&flow, &reached, &schedule);
+    CHECK(phases.invocation_count == 2);
+    uint8_t owner = flow.points[phases.invocation[1]].owner;
+    shell_flow_env_value_index_t entry, launch;
+    for (unsigned mode = 0; mode < 2; ++mode) {
+      const shell_flow_schedule_t *ordered = mode ? &schedule : NULL;
+      shell_flow_env_exec_entry_value_index_build(&dep, &flow, &phases, ordered,
+                                                  "TRACK", 5, &entry);
+      shell_flow_env_value_index_build(&dep, &flow, &phases, ordered, "TRACK",
+                                       5, &launch);
+      CHECK(shell_flow_env_value_presence(&launch, owner) ==
+            SHELL_FLOW_ENV_ABSENT);
+      CHECK(shell_flow_env_value_presence(
+                &entry, flow.points[phases.invocation[0]].owner) ==
+            SHELL_FLOW_ENV_UNKNOWN);
+      if (j == 0) {
+        const char *value;
+        size_t length;
+        CHECK(shell_flow_env_known_value(&entry, owner, &value, &length));
+        CHECK(length == sizeof("/approved/bin") - 1u &&
+              !memcmp(value, "/approved/bin", length));
+      } else {
+        CHECK(shell_flow_env_value_presence(&entry, owner) ==
+              SHELL_FLOW_ENV_ABSENT);
+      }
+    }
+  }
+}
+
 static void searched_launch_environment(void) {
   CHECK(last_export("TRACK=demo command exec -c -- build", "TRACK") ==
         SHELL_FLOW_ENV_ABSENT);
@@ -15568,6 +15620,7 @@ int main(void) {
   wrapped_env_capture_boundary();
   wrapped_mask_opaque_then_reset();
   wrapped_mask_redirect_failure();
+  exec_entry_and_child_environments_are_independent();
   searched_launch_environment();
   env_join_and_key_isolation();
   env_redirection_and_inversion();

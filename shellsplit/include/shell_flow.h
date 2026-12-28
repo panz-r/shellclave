@@ -1275,6 +1275,15 @@ void shell_flow_env_value_index_build(
     const shell_flow_command_index_t *commands,
     const shell_flow_schedule_t *schedule, const char *name, size_t length,
     shell_flow_env_value_index_t *out) SHELL_NONNULL(1, 2, 3, 5, 7);
+/* As above, but observe incoming exports at a certified synchronous exec
+ * before local prefixes and before exec may clear the child's environment.
+ * Other owners remain unknown. This does not resolve executable lookup,
+ * attest shell-local variables, or apply an authored PATH search policy. */
+void shell_flow_env_exec_entry_value_index_build(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule, const char *name, size_t length,
+    shell_flow_env_value_index_t *out) SHELL_NONNULL(1, 2, 3, 5, 7);
 shell_flow_env_presence_t
 shell_flow_env_value_presence(const shell_flow_env_value_index_t *index,
                               uint8_t owner) SHELL_NONNULL(1);
