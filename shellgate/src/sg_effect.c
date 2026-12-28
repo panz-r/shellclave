@@ -18132,6 +18132,26 @@ static SHELL_NONNULL(6) fact_truth_t
   return valid;
 }
 
+/* Candidate boundaries are the full prefix and at most one shallower
+ * component for each spare depth unit. Only a suffix of the fixed root
+ * can be consumed relative to the unidentified launch directory. */
+static bool symbolic_root_matches_prefix(sg_effect_operand_bytes_t prefix,
+                                         sg_effect_operand_bytes_t root,
+                                         unsigned spare, bool whole) {
+  if (whole && canonical_component_suffix(root, prefix))
+    return true;
+  for (size_t end = prefix.length; end && spare;) {
+    --end;
+    if (prefix.data[end] != '/')
+      continue;
+    if (canonical_component_suffix(
+            root, (sg_effect_operand_bytes_t){prefix.data, end}))
+      return true;
+    --spare;
+  }
+  return false;
+}
+
 /* A fixed absolute root and an unanchored relative target may be
  * incompatible even without a CWD. If the target tail exceeds the depth
  * limit, the root must consume some prefix of that tail at component
@@ -18144,19 +18164,8 @@ static bool symbolic_target_may_fit_absolute_root(
     return canonical_component_suffix(root, tail);
   if (!depth || bounded_suffix_depth(tail.data, tail.length, depth) <= depth)
     return true;
-  if (relation != LAUNCH_PATH_STRICT_TREE &&
-      canonical_component_suffix(root, tail))
-    return true;
-  for (size_t end = tail.length; end && depth;) {
-    --end;
-    if (tail.data[end] != '/')
-      continue;
-    if (canonical_component_suffix(root,
-                                   (sg_effect_operand_bytes_t){tail.data, end}))
-      return true;
-    --depth;
-  }
-  return false;
+  return symbolic_root_matches_prefix(tail, root, depth,
+                                      relation != LAUNCH_PATH_STRICT_TREE);
 }
 
 /* A source pathname relative to the invocation and a relative root in
@@ -18245,10 +18254,17 @@ static SHELL_NONNULL(2, 3) workspace_root_masks_t
   for (uint8_t i = 0; candidates; ++i, candidates >>= 1) {
     if (!(candidates & 1u))
       continue;
-    fact_truth_t member = workspace_path_membership(
-        file, roots->members[i],
-        clause->path_tail_strict ? LAUNCH_PATH_STRICT_TREE : LAUNCH_PATH_TREE,
-        clause->maximum_path_tail_depth, symbolic);
+    launch_environment_root_t root = roots->members[i];
+    /* The whole symbolic prefix tests fixed roots once, after all fields.
+     * Relative roots still intersect on each selected occurrence. */
+    fact_truth_t member =
+        symbolic && root.valid == FACT_YES
+            ? FACT_UNKNOWN
+            : workspace_path_membership(
+                  file, root,
+                  clause->path_tail_strict ? LAUNCH_PATH_STRICT_TREE
+                                           : LAUNCH_PATH_TREE,
+                  clause->maximum_path_tail_depth, symbolic);
     uint8_t bit = (uint8_t)(1u << i);
     if (member != FACT_NO)
       mask.possible |= bit;
@@ -19206,6 +19222,35 @@ static SHELL_NONNULL(2) fact_truth_t
       (workspace_root_masks_t){entry->possible_roots, entry->proved_roots});
 }
 
+typedef struct {
+  sg_effect_operand_bytes_t prefix;
+  unsigned shortest, deepest, depth;
+} symbolic_workspace_prefix_t;
+
+static SHELL_NONNULL(1, 2) fact_truth_t intersect_symbolic_workspace_prefix(
+    batch_workspace_root_t *entry, const symbolic_workspace_prefix_t *summary,
+    unsigned bound, bool strict) {
+  /* When CWD equals the root, a short whole tail may already fit. */
+  if (summary->deepest <= bound)
+    return entry->result;
+  unsigned remaining = summary->deepest - summary->depth;
+  uint8_t candidates = entry->possible_roots;
+  while (candidates) {
+    unsigned lane = shell_ctz32(candidates);
+    uint8_t bit = (uint8_t)(1u << lane);
+    candidates &= (uint8_t)~bit;
+    launch_environment_root_t root = entry->roots.members[lane];
+    if (root.valid == FACT_YES &&
+        (remaining > bound ||
+         !symbolic_root_matches_prefix(
+             summary->prefix, root.base, bound - remaining,
+             !strict || summary->depth < summary->shortest)))
+      entry->possible_roots &= (uint8_t)~bit;
+  }
+  return workspace_root_mask_grade((workspace_root_masks_t){
+      entry->possible_roots, entry->proved_roots & entry->possible_roots});
+}
+
 static SHELL_NONNULL(1, 2, 3, 4, 7, 8, 9) fact_truth_t
     scan_workspace_tail(const shell_dep_graph_t *graph,
                         const shell_dep_cmd_t *cmd, path_tail_t *tail,
@@ -19220,7 +19265,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 7, 8, 9) fact_truth_t
   uint8_t active = 0;
   bool independently_check_targets = opaque, unanchored = false;
   char common_prefix[SG_EFFECT_MAX_PATH + 1u];
-  size_t common_length = 0u;
+  char symbolic_prefix[SG_EFFECT_MAX_PATH + 1u];
+  size_t common_length = 0u, symbolic_length = 0u;
+  unsigned shortest = SG_EFFECT_MAX_PATH, deepest = 0u;
+  unsigned symbolic_depth_bound =
+      clause->path_tail_common_root ? clause->maximum_path_tail_depth : 0u;
   for (uint8_t j = 0; j < count; ++j) {
     active += declared[j].validity == FACT_YES && declared[j].result != FACT_NO;
     independently_check_targets |= declared[j].result == FACT_UNKNOWN;
@@ -19262,6 +19311,15 @@ static SHELL_NONNULL(1, 2, 3, 4, 7, 8, 9) fact_truth_t
                                 key.has_parent_component};
     if (unanchored && !symbolic)
       tighten_workspace_argv_prefix(common_prefix, &common_length, file);
+    if (symbolic && symbolic_depth_bound) {
+      tighten_workspace_argv_prefix(symbolic_prefix, &symbolic_length, file);
+      unsigned depth = (unsigned)bounded_suffix_depth(
+          file.path + 1u, file.length - 1u, SG_EFFECT_MAX_PATH);
+      if (depth < shortest)
+        shortest = depth;
+      if (depth > deepest)
+        deepest = depth;
+    }
     fact_truth_t within_traversal = FACT_UNKNOWN;
     if (traversal && identity == FACT_YES) {
       within_traversal = helper_declared_target_grade(
@@ -19301,6 +19359,15 @@ static SHELL_NONNULL(1, 2, 3, 4, 7, 8, 9) fact_truth_t
       active -= field_pass == FACT_NO;
     }
   }
+  symbolic_workspace_prefix_t symbolic_summary = {0};
+  if (symbolic_length) {
+    symbolic_summary = (symbolic_workspace_prefix_t){
+        .prefix = {symbolic_prefix + 1u, symbolic_length - 1u},
+        .shortest = shortest,
+        .deepest = deepest,
+        .depth = (unsigned)bounded_suffix_depth(
+            symbolic_prefix + 1u, symbolic_length - 1u, SG_EFFECT_MAX_PATH)};
+  }
   bool outside = relation == WORKSPACE_TAIL_OUTSIDE;
   unsigned grades = (opaque ? 1u << FACT_UNKNOWN : 0u) |
                     (absent ? 1u << (outside ? FACT_UNKNOWN : FACT_NO) : 0u);
@@ -19310,6 +19377,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 7, 8, 9) fact_truth_t
         entry->result == FACT_UNKNOWN)
       entry->result = intersect_unanchored_argv_prefix(
           (document_key_view_t){common_prefix, common_length, false}, entry);
+    if (symbolic_length && entry->validity == FACT_YES &&
+        entry->result == FACT_UNKNOWN)
+      entry->result = intersect_symbolic_workspace_prefix(
+          entry, &symbolic_summary, symbolic_depth_bound,
+          clause->path_tail_strict);
     grades |= 1u << (outside && entry->validity != FACT_YES ? FACT_UNKNOWN
                                                             : entry->result);
   }
