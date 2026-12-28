@@ -5384,16 +5384,18 @@ static inline bool flow_family_spend(uint32_t *remaining, uint32_t cost) {
 typedef struct {
   uint16_t head[UINT8_MAX + 1u];
   struct {
-    uint16_t owner, next;
+    uint16_t owner, next, amount;
   } entries[SHELL_FLOW_MAX_POINTS];
 } flow_family_observation_index_t;
 
 static SHELL_NONNULL(1, 2, 3, 4) bool flow_family_index_observations(
     const flow_family_projection_t *projection, const uint16_t *offsets,
     const uint8_t *keys, flow_family_observation_index_t *index,
-    bool include_unresolved, uint32_t *remaining) {
+    const uint8_t *weights, uint8_t limit, bool include_unresolved,
+    uint32_t *remaining) {
   memset(index->head, 0, sizeof index->head);
   uint16_t used = 0u;
+  const unsigned cap = weights ? (unsigned)limit + 1u : UINT16_MAX;
   /* Prepending in reverse owner order gives two sorted streams which can
    * be merged without changing the observation's original ordinal. */
   for (uint16_t pos = projection->count; pos; --pos) {
@@ -5401,32 +5403,44 @@ static SHELL_NONNULL(1, 2, 3, 4) bool flow_family_index_observations(
     for (uint16_t i = offsets[owner]; i < offsets[owner + 1u]; ++i) {
       if (!flow_family_spend(remaining, 1u))
         return false;
+      ORIGIN_WORK(SHELLSPLIT_TEST_WORK_FLOW_FAMILY_OBSERVATION_SCAN);
       uint8_t key = keys[i];
-      if (!key || (key == SHELL_FLOW_ANY_ATTEMPT_KEY && !include_unresolved))
+      unsigned weight = weights ? weights[i] : 1u;
+      if (!key || !weight ||
+          (key == SHELL_FLOW_ANY_ATTEMPT_KEY && !include_unresolved))
         continue;
       uint16_t previous = index->head[key];
-      if (previous && index->entries[previous - 1u].owner == owner)
+      if (previous && index->entries[previous - 1u].owner == owner) {
+        uint16_t *amount = &index->entries[previous - 1u].amount;
+        unsigned total = *amount + weight;
+        *amount = (uint16_t)(total < cap ? total : cap);
         continue;
+      }
       index->entries[used].owner = owner;
       index->entries[used].next = previous;
+      index->entries[used].amount = (uint16_t)(weight < cap ? weight : cap);
       index->head[key] = ++used;
     }
   }
   return true;
 }
 
-static SHELL_NONNULL(1, 2, 3) uint16_t flow_family_next_observation_owner(
+static SHELL_NONNULL(1, 2, 3, 4) uint16_t flow_family_next_observation_owner(
     const flow_family_observation_index_t *index, uint16_t *named,
-    uint16_t *wildcard) {
+    uint16_t *wildcard, unsigned *amount) {
   uint16_t a = *named ? index->entries[*named - 1u].owner : SHELL_FLOW_NO_POINT;
   uint16_t b =
       *wildcard ? index->entries[*wildcard - 1u].owner : SHELL_FLOW_NO_POINT;
   if (a == SHELL_FLOW_NO_POINT && b == SHELL_FLOW_NO_POINT)
     return SHELL_FLOW_NO_POINT;
-  if (a <= b)
+  if (a <= b) {
+    *amount += index->entries[*named - 1u].amount;
     *named = index->entries[*named - 1u].next;
-  if (b <= a)
+  }
+  if (b <= a) {
+    *amount += index->entries[*wildcard - 1u].amount;
     *wildcard = index->entries[*wildcard - 1u].next;
+  }
   return a < b ? a : b;
 }
 
@@ -5459,8 +5473,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 10) uint32_t
                           ? observations->head[SHELL_FLOW_ANY_ATTEMPT_KEY]
                           : 0u;
   for (uint16_t i = 0;; ++i) {
+    unsigned amount = 0u;
     uint16_t at = observations ? flow_family_next_observation_owner(
-                                     observations, &named, &wildcard)
+                                     observations, &named, &wildcard, &amount)
                   : i < projection->count ? projection->owners[i]
                                           : SHELL_FLOW_NO_POINT;
     if (at == SHELL_FLOW_NO_POINT)
@@ -5483,14 +5498,17 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 10) uint32_t
           shell_flow_point_insert(&cut.edge[1], at);
       }
     }
-    unsigned amount = 0u;
-    for (uint16_t j = offsets[at]; j < offsets[at + 1u]; ++j) {
-      if (!flow_family_spend(remaining, 1u))
-        return FLOW_FAMILY_BUDGET_EXHAUSTED;
-      if (flow_key_family_contains(keys[j], key, include_unresolved)) {
+    if (observations) {
+      if (weights && amount > limit)
+        amount = (unsigned)limit + 1u;
+    } else {
+      for (uint16_t j = offsets[at]; j < offsets[at + 1u]; ++j) {
+        if (!flow_family_spend(remaining, 1u))
+          return FLOW_FAMILY_BUDGET_EXHAUSTED;
+        ORIGIN_WORK(SHELLSPLIT_TEST_WORK_FLOW_FAMILY_OBSERVATION_SCAN);
+        if (!flow_key_family_contains(keys[j], key, include_unresolved))
+          continue;
         amount += weights ? weights[j] : 1u;
-        /* Once this point alone can cross, later weight cannot affect the
-         * earliest original witness or the retained schedule. */
         if (weights && amount > limit) {
           amount = (unsigned)limit + 1u;
           break;
@@ -5677,9 +5695,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 13) uint32_t
               offsets[graph->point_count] <= SHELL_FLOW_MAX_POINTS
           ? &observation_backing
           : NULL;
-  if (observations &&
-      !flow_family_index_observations(&projection, offsets, keys, observations,
-                                      include_unresolved, remaining))
+  if (observations && !flow_family_index_observations(
+                          &projection, offsets, keys, observations, weights,
+                          limit, include_unresolved, remaining))
     return FLOW_FAMILY_BUDGET_EXHAUSTED;
   while (*tested < family_count) {
     if (!flow_family_spend(remaining, 1u))

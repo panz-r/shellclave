@@ -15616,6 +15616,8 @@ static void selective_family_observation_incidence_merges_original_order(void) {
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   size_t owners = shellsplit_test_metadata_work(
       SHELLSPLIT_TEST_WORK_FLOW_FAMILY_PROJECT_OWNER);
+  size_t scans = shellsplit_test_metadata_work(
+      SHELLSPLIT_TEST_WORK_FLOW_FAMILY_OBSERVATION_SCAN);
 #endif
   CHECK(shell_flow_sparse_family_interval_limit_batch(
             &graph, &reached, NULL, reset_keys, offsets, keys, weights,
@@ -15627,6 +15629,10 @@ static void selective_family_observation_incidence_merges_original_order(void) {
             SHELLSPLIT_TEST_WORK_FLOW_FAMILY_PROJECT_OWNER) -
             owners ==
         3u * FAMILIES);
+  CHECK(shellsplit_test_metadata_work(
+            SHELLSPLIT_TEST_WORK_FLOW_FAMILY_OBSERVATION_SCAN) -
+            scans ==
+        WILDCARD + 1u);
 #endif
   weights[WILDCARD - 1u] = 2u;
   CHECK(shell_flow_sparse_family_interval_limit_batch(
@@ -15640,6 +15646,11 @@ static void selective_family_observation_incidence_merges_original_order(void) {
             &graph, &reached, NULL, reset_keys, offsets, keys, weights,
             families, FAMILIES, 3u, false, NULL,
             &tested) == SHELL_FLOW_NO_POINT);
+  weights[WILDCARD - 1u] = 255u;
+  weights[WILDCARD] = 0u;
+  CHECK(shell_flow_sparse_family_interval_limit_batch(
+            &graph, &reached, NULL, reset_keys, offsets, keys, weights,
+            families, FAMILIES, 3u, true, NULL, &tested) == WILDCARD - 1u);
 }
 
 static void selective_family_schedule_excludes_other_exit_components(void) {
