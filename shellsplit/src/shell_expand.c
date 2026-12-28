@@ -194,6 +194,43 @@ static SHELL_NONNULL(1, 4) bool expand_pathname_literal_prefix(const char *text,
 static SHELL_NONNULL(1) bool expand_pathname_scalar_fragments(
     const char *word, size_t length, bool allow_selection, bool need_unquoted);
 
+/* Substring indices are lexically bounded canonical decimal fields, not
+ * expressions to evaluate here. Keep arithmetic, names and substitutions
+ * out of the callback's pathname-provenance grammar. */
+static SHELL_NONNULL(1,
+                     3) bool expand_pathname_decimal_offset(const char *text,
+                                                            size_t end,
+                                                            size_t *position) {
+  size_t cursor = *position;
+  while (cursor < end && (text[cursor] == ' ' || text[cursor] == '\t'))
+    ++cursor;
+  if (cursor < end && (text[cursor] == '+' || text[cursor] == '-'))
+    ++cursor;
+  size_t digit = cursor;
+  while (cursor < end && shell_ascii_digit((unsigned char)text[cursor]))
+    ++cursor;
+  size_t width = cursor - digit;
+  if (!width || width > 9u || (width > 1u && text[digit] == '0'))
+    return false;
+  while (cursor < end && (text[cursor] == ' ' || text[cursor] == '\t'))
+    ++cursor;
+  if (!shell_source_work_charge(cursor - *position))
+    return false;
+  *position = cursor;
+  return true;
+}
+
+static SHELL_NONNULL(1) bool expand_pathname_substring(const char *text,
+                                                       size_t end,
+                                                       size_t cursor) {
+  if (!expand_pathname_decimal_offset(text, end, &cursor))
+    return false;
+  if (cursor == end)
+    return true;
+  return text[cursor++] == ':' && shell_source_work_charge(1) &&
+         expand_pathname_decimal_offset(text, end, &cursor) && cursor == end;
+}
+
 /* A nonmutating default can pass through the original scalar. An alternate
  * instead contributes only its selected value operand: an ordinary unquoted
  * scalar there can introduce a pattern, while literal or quoted bytes cannot.
@@ -211,8 +248,9 @@ static SHELL_NONNULL(1) bool expand_pathname_scalar_selection(const char *text,
                                        &length_query) !=
       SHELL_SOURCE_PARAMETER_COMPLETE)
     return false;
-  if (cursor < end && text[cursor] == ':')
-    ++cursor;
+  bool has_colon = cursor < end && text[cursor] == ':';
+  if (has_colon && ++cursor < end && text[cursor] != '+' && text[cursor] != '-')
+    return expand_pathname_substring(text, end, cursor);
   if (cursor >= end)
     return false;
   unsigned char op = (unsigned char)text[cursor++];
