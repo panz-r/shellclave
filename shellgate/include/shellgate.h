@@ -2808,6 +2808,11 @@ typedef struct {
     bool resource_soft_equals_hard;
     bool cpu_soft_equals_hard; /* Retained spelling for CPU callers. */
   };
+  /* Alternatively require a strictly lower soft endpoint at the selected
+   * launch or original pathname setup, using the same ordered resource
+   * relation. Equal endpoints disprove it; mixed possible relations are
+   * unproved. Mutually exclusive with resource_soft_equals_hard. */
+  bool resource_soft_below_hard;
   /* For STDOUT/STDERR_INHERITED_ROUTE only: a bit per original inherited
    * descriptor number 0–9, or zero to match any inherited destination.
    * Select the boundary endpoint after duplication, not the local

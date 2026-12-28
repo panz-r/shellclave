@@ -758,6 +758,13 @@ setup_limit_resource(const sg_effect_clause_t *clause) {
   }
 }
 
+static SHELL_NONNULL(1) uint8_t
+    requested_resource_relation(const sg_effect_clause_t *clause) {
+  return clause->resource_soft_equals_hard  ? SHELL_FLOW_RESOURCE_AT_HARD
+         : clause->resource_soft_below_hard ? SHELL_FLOW_RESOURCE_BELOW_HARD
+                                            : 0u;
+}
+
 static bool setup_limit_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_FILE_SETUP_RESOURCE_LIMIT ||
          kind == SG_EFFECT_FILE_SETUP_FSIZE_SOFT_LIMIT ||
@@ -3697,7 +3704,7 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
                                 c->pipeline_open_descriptor_plus_one) &&
            c->pipeline_open_descriptor_plus_one <= SHELL_DEP_FD_MAX + 1u &&
            !c->peer_policy && !c->operand_model &&
-           !c->resource_soft_equals_hard && !c->resource_hard_limit &&
+           !requested_resource_relation(c) && !c->resource_hard_limit &&
            !(c->path_open_modes & ~OPEN_BUDGET_MODES) &&
            valid_open_path_scope(c, false);
   }
@@ -3706,7 +3713,9 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
       (c->kind != SG_EFFECT_FILE_SETUP_RESOURCE_LIMIT &&
        c->setup_limit_resource))
     return false;
-  if (c->resource_soft_equals_hard &&
+  if (c->resource_soft_equals_hard && c->resource_soft_below_hard)
+    return false;
+  if (requested_resource_relation(c) &&
       !(setup_limit_kind(c->kind)
             ? shell_dep_resource_ordered_counts(setup_limit_resource(c))
             : soft_limit_kind(c->kind) && shell_dep_resource_ordered_counts(
@@ -7676,7 +7685,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
         setup_limit_resource(&step->rule.first);
     if (resource != SHELL_FLOW_SOFT_LIMIT_COUNT) {
       uint32_t bit = UINT32_C(1) << resource;
-      if (step->rule.first.resource_soft_equals_hard)
+      if (requested_resource_relation(&step->rule.first))
         plan->setup_limit_relations |= bit;
       if (step->rule.first.resource_hard_limit)
         plan->setup_hard_limit_resources |= bit;
@@ -7687,7 +7696,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
       resource = soft_limit_resource(step->rule.first.kind);
       if (resource != SHELL_FLOW_SOFT_LIMIT_COUNT) {
         uint32_t bit = UINT32_C(1) << resource;
-        if (step->rule.first.resource_soft_equals_hard)
+        if (requested_resource_relation(&step->rule.first))
           plan->launch_limit_relations |= bit;
         if (step->rule.first.resource_hard_limit)
           plan->hard_launch_limits |= bit;
@@ -17068,10 +17077,11 @@ static fact_truth_t soft_limit_interval(shell_flow_soft_limit_range_t range,
 }
 
 static fact_truth_t resource_limit_with_relation(fact_truth_t interval,
-                                                 uint8_t options) {
-  if (interval == FACT_NO || options == SHELL_FLOW_RESOURCE_BELOW_HARD)
+                                                 uint8_t options,
+                                                 uint8_t required) {
+  if (interval == FACT_NO || (options && !(options & required)))
     return FACT_NO;
-  return options == SHELL_FLOW_RESOURCE_AT_HARD ? interval : FACT_UNKNOWN;
+  return options == required ? interval : FACT_UNKNOWN;
 }
 
 static SHELL_NONNULL(1) fact_truth_t
@@ -17083,9 +17093,10 @@ static SHELL_NONNULL(1) fact_truth_t
   fact_truth_t interval =
       soft_limit_interval(index->launch[owner], clause->minimum_soft_limit,
                           clause->maximum_soft_limit);
-  return !clause->resource_soft_equals_hard
-             ? interval
-             : resource_limit_with_relation(interval, relation[owner]);
+  uint8_t required = requested_resource_relation(clause);
+  return required ? resource_limit_with_relation(
+                        interval, relation ? relation[owner] : 0u, required)
+                  : interval;
 }
 
 /* Use the original pathname-open census and its setup coverage, not the
@@ -17101,6 +17112,7 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11, 12) sg_error_t
                           argv_property_memo_t *memo) {
   bool proof_only = step->rule.action == SG_EFFECT_DENY_IF;
   const sg_effect_clause_t *clause = &step->rule.first;
+  uint8_t required = requested_resource_relation(clause);
   uint8_t captures = setup_limit_captures(clause);
   bool input = captures & SG_CAPTURE_INPUT_OPENS;
   bool output = captures & SG_CAPTURE_OUTPUT_OPENS;
@@ -17138,9 +17150,9 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11, 12) sg_error_t
                                   clause->minimum_setup_soft_limit,
                                   clause->maximum_soft_limit)
             : FACT_UNKNOWN;
-    if (clause->resource_soft_equals_hard && relation &&
-        opens->phase_truth[j] == FACT_YES)
-      proof = resource_limit_with_relation(proof, relation[owner]);
+    if (required && opens->phase_truth[j] == FACT_YES)
+      proof = resource_limit_with_relation(
+          proof, relation ? relation[owner] : 0u, required);
     if (proof == FACT_YES || (proof_only && proof == FACT_UNKNOWN))
       continue;
     fact_truth_t scope = setup_attribute_scope(graph, opens, clause, j);
@@ -36798,7 +36810,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
             step, graph, modeled ? &commands : NULL, &visits, &best, &rank,
             &decided, &subjects, &data_form, &pipes,
             plan->file_projection_reuse ? &file_cache : NULL, limit_index,
-            step->rule.first.resource_soft_equals_hard ? relation_row : NULL,
+            requested_resource_relation(&step->rule.first) ? relation_row
+                                                           : NULL,
             helper_workspace_launch_scope_rule(&step->rule) ? &scope : NULL);
       }
       if (error != SG_OK)

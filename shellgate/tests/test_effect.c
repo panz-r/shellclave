@@ -14224,6 +14224,20 @@ static void test_cpu_limit_at_original_pathname_setup(void) {
   check_with_limits(
       gate, "ulimit -t8 && ulimit -St4 && ulimit -Ht4 && worker >fixture",
       &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.resource_soft_below_hard = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.resource_soft_equals_hard = false;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "ulimit -t8 && ulimit -St4 && worker >fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "ulimit -t8 && worker >fixture", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "ulimit -t8 && ulimit -St4 >fixture", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "worker >fixture", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, rule.id);
+  rule.first.kind = SG_EFFECT_FILE_SETUP_FSIZE_SOFT_LIMIT;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(commands);
 }
@@ -14364,6 +14378,20 @@ static void test_launch_descriptor_limit_relation_with_setup(void) {
   check_with_limits(
       gate, "ulimit -t7 && ulimit -St6 && ulimit -n28 && worker >fixture",
       &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60686);
+  rules[0].first.resource_soft_equals_hard = false;
+  rules[0].first.resource_soft_below_hard = true;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check_with_limits(gate, "ulimit -n32 && ulimit -Sn24 && worker", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "ulimit -n32 && worker", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, rules[0].id);
+  check_with_limits(gate, "worker", &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+                    rules[0].id);
+  rules[0].first.resource_hard_limit = true;
+  rules[0].first.maximum_soft_limit = 24u;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check_with_limits(gate, "ulimit -n32 && ulimit -Sn24 && worker", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[0].id);
   sg_gate_free(gate);
   st_policy_free(worker);
   st_policy_free(commands);
