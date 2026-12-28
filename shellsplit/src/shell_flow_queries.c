@@ -3075,9 +3075,12 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
     const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
     /* A certified parent-shell wait supplies a barrier request, not
      * an external child. Its incoming environment can qualify the request,
-     * but does not establish that the wait will succeed. */
+     * but does not establish that the wait will succeed. A preserving exec
+     * supplies the replaced process with the same incoming exported state.
+     * This is independent of whether the replacement can be started. */
     if (cmd->status_env == SHELL_DEP_ENV_EXTERNAL ||
         cmd->status_env == SHELL_DEP_ENV_EXPORT_REPORT ||
+        cmd->effective_exec_environment == SHELL_DEP_EXEC_ENV_PRESERVED ||
         shell_dep_pipeline_external_return(cmd) ||
         (commands->async_launch_count &&
          shell_dep_wait_all_termination_request(cmd))) {

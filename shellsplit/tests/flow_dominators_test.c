@@ -11963,7 +11963,10 @@ static shell_flow_env_presence_t last_export(const char *source,
   shell_flow_command_index_t phases;
   shell_flow_order_t order;
   shell_flow_env_index_t worklist, ordered;
-  CHECK(shell_flow_graph_build(&graph, &flow));
+  bool built = shell_flow_graph_build(&graph, &flow);
+  if (!built)
+    fprintf(stderr, "cannot build environment flow: %s\n", source);
+  CHECK(built);
   shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
   shell_flow_command_index_build(&flow, &reached, &phases);
   shell_flow_order_build(&flow, &reached, &order);
@@ -11989,7 +11992,8 @@ static shell_flow_env_presence_t last_export(const char *source,
   unsigned head = owner->effective_command_token;
   CHECK(owner->token_lens[head] == 5 &&
         !memcmp(owner->tokens[head], "build", 5));
-  CHECK(owner->status_env == SHELL_DEP_ENV_EXTERNAL);
+  CHECK(owner->status_env == SHELL_DEP_ENV_EXTERNAL ||
+        owner->effective_exec_environment == SHELL_DEP_EXEC_ENV_PRESERVED);
   return (shell_flow_env_presence_t)worklist.launch[flow.points[at].owner];
 }
 
@@ -12400,6 +12404,13 @@ static void wrapped_mask_redirect_failure(void) {
 }
 
 static void searched_launch_environment(void) {
+  CHECK(last_export("export TRACK=demo && exec build", "TRACK") ==
+        SHELL_FLOW_ENV_PRESENT);
+  CHECK(last_export("unset -v TRACK && exec -a -c build", "TRACK") ==
+        SHELL_FLOW_ENV_ABSENT);
+  CHECK(last_export("if probe; then export TRACK=demo; else unset -v TRACK; "
+                    "fi && exec -- build",
+                    "TRACK") == SHELL_FLOW_ENV_UNKNOWN);
   CHECK(last_export("export TRACK=demo && command -- build", "TRACK") ==
         SHELL_FLOW_ENV_PRESENT);
   CHECK(last_export("unset -v TRACK && builtin command -- build", "TRACK") ==

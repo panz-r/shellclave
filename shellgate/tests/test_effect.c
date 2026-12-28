@@ -52489,6 +52489,8 @@ static void test_exec_replacement_clears_launch_environment(void) {
     add_command_pattern(commands, selected[i]);
   }
   add_command_pattern(commands, "worker");
+  add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "unset -v TOKEN");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   sg_effect_rule_t rule = {
       .id = 5074,
@@ -52516,12 +52518,21 @@ static void test_exec_replacement_clears_launch_environment(void) {
   for (size_t i = 0; i < sizeof cleared / sizeof *cleared; ++i)
     check_with_limits(gate, cleared[i], &limits, SG_EFFECT_NO_MATCH, 0, 0);
   for (size_t i = 0; i < sizeof retained / sizeof *retained; ++i)
-    check_with_limits(gate, retained[i], &limits, SG_EFFECT_UNKNOWN,
+    check_with_limits(gate, retained[i], &limits, SG_EFFECT_MATCH,
                       SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "unset -v TOKEN && exec worker", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then export TOKEN=on; else unset -v TOKEN; "
+                    "fi && exec worker",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   rule.action = SG_EFFECT_DENY_IF;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   for (size_t i = 0; i < sizeof cleared / sizeof *cleared; ++i)
     check_with_limits(gate, cleared[i], &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  for (size_t i = 0; i < sizeof retained / sizeof *retained; ++i)
+    check_with_limits(gate, retained[i], &limits, SG_EFFECT_MATCH,
+                      SG_VERDICT_DENY, rule.id);
   check_with_limits(gate, "TOKEN=secret exec worker", &limits, SG_EFFECT_MATCH,
                     SG_VERDICT_DENY, rule.id);
   check_with_limits(gate, "TOKEN=secret exec -a -c worker", &limits,
@@ -52540,6 +52551,10 @@ static void test_exec_replacement_clears_launch_environment(void) {
   check_with_limits(gate, "TOKEN=on exec -c worker", &limits, SG_EFFECT_MATCH,
                     SG_VERDICT_DENY, rule.id);
   check_with_limits(gate, "export TOKEN=on && exec -c worker", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "export TOKEN=on && exec worker", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "export TOKEN=off && exec worker", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
 
   rule.first.kind = SG_EFFECT_COMMAND_ENV_EFFECTIVE_PRECEDENCE;
