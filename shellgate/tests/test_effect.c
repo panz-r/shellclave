@@ -37276,6 +37276,22 @@ static void test_declared_background_completion_boundary(void) {
       &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY_ESCALATE,
       maybe_qualified[0].id);
   CHECK(sg_gate_set_effect_rules(gate, workspace_grades, 2) == SG_OK);
+  const char three_nested_joins[] =
+      "if probe; then export JOIN_ROOT=/project || exit 1; "
+      "elif probe; then export JOIN_ROOT=/project/inside || exit 1; "
+      "else export JOIN_ROOT=/project/inside/sub || exit 1; fi; "
+      "emit_fixture other/a & if cd ./inside/sub && finish_jobs_fixture; "
+      "then read_fixture /project/other/a & fi";
+  check_with_limits(gate, three_nested_joins, &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, workspace_grades[1].id);
+  check_with_limits(
+      gate,
+      "if probe; then export JOIN_ROOT=/project || exit 1; "
+      "elif probe; then export JOIN_ROOT=/project/inside || exit 1; "
+      "else export JOIN_ROOT=/project/inside/sub || exit 1; fi; "
+      "emit_fixture inside/sub/a & if cd ./inside/sub && finish_jobs_fixture; "
+      "then read_fixture /project/inside/sub/a & fi",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
   both[0] = both[1] = workspace_cut;
   both[0].outcome = SG_VERDICT_DENY_ESCALATE;
   both[1].id++;

@@ -26518,12 +26518,40 @@ static SHELL_NONNULL(1, 3) background_completion_cover_t
 
 typedef struct {
   workspace_winner_t cwd;
-  route_keys_t *keys;
   char root[SG_EFFECT_MAX_PATH + 1u];
-  size_t length;
-  uint8_t possible[2];
+  char possible[2][SG_EFFECT_MAX_PATH + 1u];
+  size_t length, possible_length[2];
   bool empty_intersection, wide;
 } background_workspace_tree_t;
+
+/* A lexical directory lane induces a chain of containing roots. Keep
+ * only the maximal roots for the possible cut: at most one per known CWD
+ * lane, not one interner entry per reachable environment value. */
+static SHELL_NONNULL(1) void collect_maximal_workspace_root(
+    background_workspace_tree_t *tree, sg_effect_operand_bytes_t bytes) {
+  if (tree->wide)
+    return;
+  for (unsigned j = 0; j < 2; ++j)
+    if (tree->possible_length[j] &&
+        path_in_lexical_tree(bytes.data, bytes.length, tree->possible[j],
+                             tree->possible_length[j]))
+      return;
+  unsigned slot = 2;
+  for (unsigned j = 0; j < 2; ++j) {
+    if (tree->possible_length[j] &&
+        path_in_lexical_tree(tree->possible[j], tree->possible_length[j],
+                             bytes.data, bytes.length))
+      tree->possible_length[j] = 0;
+    if (slot == 2 && !tree->possible_length[j])
+      slot = j;
+  }
+  if (slot == 2) {
+    tree->wide = true;
+    return;
+  }
+  memcpy(tree->possible[slot], bytes.data, bytes.length);
+  tree->possible_length[slot] = bytes.length;
+}
 
 static SHELL_NONNULL(2) fact_truth_t
     collect_background_workspace_tree(sg_effect_operand_bytes_t bytes,
@@ -26545,20 +26573,7 @@ static SHELL_NONNULL(2) fact_truth_t
      * completion on that lane, but none of its subtree is a proved cut. */
     tree->empty_intersection = true;
   }
-  if (!tree->wide) {
-    uint8_t label =
-        route_key_label(tree->keys, bytes.data, (uint16_t)bytes.length);
-    if (!label)
-      tree->wide = true;
-    else if (!tree->possible[0])
-      tree->possible[0] = label;
-    else if (tree->possible[0] != label && tree->possible[1] != label) {
-      if (tree->possible[1])
-        tree->wide = true;
-      else
-        tree->possible[1] = label;
-    }
-  }
+  collect_maximal_workspace_root(tree, bytes);
   if (tree->empty_intersection)
     return FACT_YES;
   if (tree->length) {
@@ -26588,18 +26603,18 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) background_completion_cover_t
   if (!command_workspace_cwd_paths(ctx->graph, cmd, &cwd, &alternate))
     return cover;
   background_workspace_tree_t tree = {
-      .cwd = {clause, cwd, cmd->cwd_alternate ? &alternate : NULL, {0}},
-      .keys = keys};
+      .cwd = {clause, cwd, cmd->cwd_alternate ? &alternate : NULL, {0}}};
   background_workspace_tree_t *tree_slot = &tree;
   fact_truth_t proof =
       workspace_values_test(ctx, environment, clause, owner, visits, error,
                             collect_background_workspace_tree, &tree_slot);
   if (proof == FACT_YES && !tree.empty_intersection && tree.length)
     cover.certain = route_key_label(keys, tree.root, (uint16_t)tree.length);
-  if (!tree.wide && proof != FACT_NO) {
-    cover.possible[0] = tree.possible[0];
-    cover.possible[1] = tree.possible[1];
-  }
+  if (!tree.wide && proof != FACT_NO)
+    for (unsigned j = 0; j < 2; ++j)
+      if (tree.possible_length[j])
+        cover.possible[j] = route_key_label(keys, tree.possible[j],
+                                            (uint16_t)tree.possible_length[j]);
   return cover;
 }
 
