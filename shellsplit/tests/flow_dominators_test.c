@@ -4747,6 +4747,7 @@ static void cwd_command_route(void) {
       "CDPATH=search CDPATH='' builtin cd workspace && next_step",
       "CDPATH= command -- cd workspace && next_step",
       "CDPATH= cd workspace || next_step",
+      "CDPATH=:: builtin cd workspace && next_step",
   };
   for (size_t j = 0; j < sizeof fixed_cdpath / sizeof *fixed_cdpath; ++j) {
     CHECK(shellsplit_test_dep_graph_parse(fixed_cdpath[j],
@@ -4761,6 +4762,32 @@ static void cwd_command_route(void) {
     CHECK(dep.nodes[owner].cmd.cwd_known);
     CHECK(!strcmp(dep.cwd_buf.data + dep.nodes[owner].cmd.cwd_offset,
                   j == 3 ? "/project" : "/project/workspace"));
+  }
+
+  const char *const finite_cdpath[] = {
+      "CDPATH=:/search:: cd work && next_step",
+      "CDPATH=/search:/search builtin cd work && next_step",
+      "CDPATH=/search command -- cd work || next_step",
+      "CDPATH=/project cd work && next_step",
+  };
+  for (size_t j = 0; j < sizeof finite_cdpath / sizeof *finite_cdpath; ++j) {
+    CHECK(shellsplit_test_dep_graph_parse(finite_cdpath[j],
+                                          strlen(finite_cdpath[j]), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    CHECK(shell_flow_graph_build(&dep, &flow));
+    shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_command_index_build(&flow, &reached, &phases);
+    CHECK(phases.invocation_count == 2);
+    owner = flow.points[phases.invocation[1]].owner;
+    const shell_dep_cmd_t *next_cmd = &dep.nodes[owner].cmd;
+    CHECK(next_cmd->cwd_known == (j == 3));
+    CHECK((next_cmd->cwd_alternate != 0u) == (j < 2));
+    if (j != 2)
+      CHECK(!strcmp(dep.cwd_buf.data + next_cmd->cwd_offset, "/project/work"));
+    if (j < 2)
+      CHECK(!strcmp(dep.cwd_buf.data + next_cmd->cwd_alternate - 1u,
+                    "/search/work"));
   }
 
   const char *const logical_defaults[] = {

@@ -3910,13 +3910,51 @@ static SHELL_NONNULL(1, 3, 4, 6) bool dep_cd_prefix_value(
                                                       bytes, capacity, written);
 }
 
-static SHELL_NONNULL(1) bool dep_cd_prefix_disables_search(
-    const dep_token_list_t *tokens, uint32_t command) {
-  char unused[1];
+enum { DEP_CD_SEARCH_PATH_CAPACITY = 512 };
+
+/* A literal CDPATH may contain any number of empty entries and at most
+ * one distinct absolute directory. Empty elements and Bash's final
+ * direct attempt use the original CWD. A named element can also print,
+ * even when its logical destination equals the direct candidate. */
+static SHELL_NONNULL(1, 3, 4) bool dep_cd_bounded_search_path(
+    const dep_token_list_t *tokens, uint32_t command, const char *destination,
+    char searched[DEP_CD_SEARCH_PATH_CAPACITY]) {
+  char list[257];
   size_t length;
-  return dep_cd_prefix_value(tokens, command, "CDPATH", unused, sizeof unused,
-                             &length) &&
-         !length;
+  if (!dep_cd_prefix_value(tokens, command, "CDPATH", list, sizeof list,
+                           &length))
+    return false;
+  size_t first_root = 0u, root_width = 0u;
+  for (size_t first = 0; first < length;) {
+    const char *separator = memchr(list + first, ':', length - first);
+    size_t end = separator ? (size_t)(separator - list) : length;
+    size_t width = end - first;
+    if (width) {
+      if (list[first] != '/' ||
+          (root_width && (width != root_width ||
+                          memcmp(list + first, list + first_root, width))))
+        return false;
+      first_root = first;
+      root_width = width;
+    }
+    first = end + 1u;
+  }
+  if (!root_width) {
+    searched[0] = '\0';
+    return true;
+  }
+  size_t separator = list[first_root + root_width - 1u] != '/';
+  size_t room = DEP_CD_SEARCH_PATH_CAPACITY - root_width - separator;
+  size_t bytes = 0;
+  while (bytes < room && destination[bytes])
+    ++bytes;
+  if (bytes == room)
+    return false;
+  memcpy(searched, list + first_root, root_width);
+  if (separator)
+    searched[root_width] = '/';
+  memcpy(searched + root_width + separator, destination, bytes + 1u);
+  return true;
 }
 
 /* A dot-only path starting at the filesystem root cannot encounter a
@@ -37552,15 +37590,20 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         bool entry_is_root =
             cd_next_cwd.known && cd_next_cwd.absolute &&
             strcmp(out->cwd_buf.data + cd_next_cwd.offset, "/") == 0;
+        char searched[DEP_CD_SEARCH_PATH_CAPACITY] = {0};
+        bool covered =
+            !arg_buf || !cwd_operand_uses_cdpath(arg_buf) ||
+            (!cd_physical &&
+             dep_cd_bounded_search_path(tokens, command, arg_buf, searched));
         if (!arg_buf ||
             (cd_physical && !cwd_root_dot_path(arg_buf, entry_is_root))) {
           cd_next_cwd.known = false;
           if (local_destination)
             cd_next_cwd.absolute = false;
           range_cd_failure_writes[si] = true;
-        } else if ((cwd_operand_uses_cdpath(arg_buf) &&
-                    !dep_cd_prefix_disables_search(tokens, command)) ||
-                   cwd_operand_may_fallback(arg_buf, entry_is_root)) {
+        } else if (!covered ||
+                   cwd_operand_may_fallback(arg_buf, entry_is_root) ||
+                   (searched[0] && cwd_operand_may_fallback(searched, false))) {
           cd_next_cwd.known = false;
           range_cd_failure_writes[si] = true;
         } else if (arg_buf[0] == '/' || cd_next_cwd.known || cwd_alternate) {
@@ -37583,10 +37626,27 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
                 cd_next_cwd.alternate = (uint16_t)(other + 1u);
             }
           }
+          if (searched[0] && !cwd_status) {
+            uint32_t search_offset = cwd_resolve_dedup(
+                out, &streams->cwd_index, cd_next_cwd.offset, searched,
+                effective_cwd_buf_size, &cwd_status);
+            if (!cwd_status)
+              cd_next_cwd = dep_cwd_join(
+                  cd_next_cwd, (dep_cwd_state_t){.offset = search_offset,
+                                                 .known = true,
+                                                 .absolute = true});
+          }
           out->status |= cwd_status;
-          if (cwd_status & SHELL_DEP_STATUS_TRUNCATED)
+          if (cwd_status & SHELL_DEP_STATUS_TRUNCATED) {
             cd_next_cwd.known = false;
+            cd_next_cwd.alternate = 0u;
+          }
         }
+        /* The named CDPATH arm can report after chdir. A failed cd can
+         * therefore still have moved to one of the modeled directories,
+         * and the existing status join owns that loss of precision. */
+        if (searched[0] || !covered)
+          range_cd_failure_writes[si] = true;
         shell_source_scratch_release(mark);
         shell_source_stack_rewind(word_mark);
       } else if (cd_target_kind == DEP_CD_DYNAMIC && !cwd_isolated &&
