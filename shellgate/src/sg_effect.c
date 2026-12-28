@@ -23261,7 +23261,7 @@ typedef struct {
   shell_flow_point_set_t unjoined_completion, optimistically_unjoined;
   shell_flow_point_set_t pending_completion;
   bool complete_launch_index, ordered, reverse_indexed;
-  shell_flow_owner_set_t enclosing_setup;
+  shell_flow_owner_set_t enclosing_setup, reached_launches;
 } background_parent_cache_t;
 
 #ifdef SHELLGATE_TEST_ALLOCATOR
@@ -25239,12 +25239,18 @@ static SHELL_NONNULL(1, 3, 4) sg_error_t
       cache->launch_point[point->owner] = i;
   }
   cache->complete_launch_index = true;
-  for (uint32_t i = 0; i < graph->node_count; ++i)
-    if (cache->launch_point[i] == SHELL_FLOW_NO_POINT &&
-        background_simple_invocation(&graph->nodes[i])) {
+  cache->reached_launches = (shell_flow_owner_set_t){0};
+  for (uint32_t i = 0; i < graph->node_count; ++i) {
+    if (!background_simple_invocation(&graph->nodes[i]))
+      continue;
+    uint16_t launch = cache->launch_point[i];
+    if (launch == SHELL_FLOW_NO_POINT) {
       cache->complete_launch_index = false;
       break;
     }
+    if (shell_flow_point_contains(&cache->reached, launch))
+      shell_flow_owner_insert(&cache->reached_launches, (uint8_t)i);
+  }
   cache->pair.owner = SHELL_FLOW_NO_OWNER;
   cache->completion_policy = NULL;
   cache->completion_selector = NULL;
@@ -26248,6 +26254,34 @@ static SHELL_NONNULL(1, 2) bool same_pending_key_projection(
          same_argv_property(a, b);
 }
 
+#ifdef SHELLGATE_TEST_ALLOCATOR
+static _Thread_local size_t test_background_budget_owner_visits;
+
+size_t sg_test_background_budget_owner_visits(void) {
+  return test_background_budget_owner_visits;
+}
+#endif
+
+/* Iterate the parent graph's original reached launch owners. Keep source
+ * owner order and charge skipped IDs as before, so witness and budget
+ * boundaries do not change. An incomplete parent graph still needs the
+ * source census; its absence of a launch is not a proof of exclusion. */
+static SHELL_NONNULL(1, 2, 4, 5) uint32_t
+    next_background_budget_owner(const shell_dep_graph_t *graph,
+                                 const background_parent_cache_t *parent,
+                                 bool modeled, uint32_t *next,
+                                 uint32_t *visits) {
+  uint32_t owner =
+      modeled ? shell_flow_owner_next(&parent->reached_launches, (uint8_t)*next)
+              : *next;
+  uint32_t result = charge_effect_owner(owner, graph->node_count, next, visits);
+#ifdef SHELLGATE_TEST_ALLOCATOR
+  if (result < graph->node_count)
+    ++test_background_budget_owner_visits;
+#endif
+  return result;
+}
+
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
     prepare_background_key_census(
         const shell_dep_graph_t *graph, const sg_effect_rule_t *rule,
@@ -26269,17 +26303,17 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
           : NULL;
   background_workspace_scope_t workspace = {.flow = {.graph = graph},
                                             .environment = environment};
-  for (uint32_t i = 0; i < graph->node_count; ++i) {
-    if (++*visits > SG_EFFECT_MAX_VISITS)
+  uint32_t next = 0;
+  while (next < graph->node_count) {
+    uint32_t i =
+        next_background_budget_owner(graph, parent, modeled, &next, visits);
+    if (i == EFFECT_OWNER_LIMIT)
       return SG_ERR_TRUNC;
+    if (i == EFFECT_OWNER_END)
+      break;
     const shell_dep_node_t *node = &graph->nodes[i];
-    if (!background_simple_invocation(node) ||
-        (modeled &&
-         !shell_flow_point_contains(&parent->reached, parent->launch_point[i])))
+    if (!modeled && !background_simple_invocation(node))
       continue;
-    /* The original completion closure is backward closed. An observation
-     * outside it cannot contribute, even after cutting a reset edge.
-     * Exclude it before it can consume key capacity or add uncertainty. */
     if (live && !shell_flow_point_contains(live, parent->launch_point[i]))
       continue;
     sg_error_t error = SG_OK;
@@ -26656,13 +26690,15 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
 #endif
     background_workspace_scope_t workspace = {.flow = {.graph = graph},
                                               .environment = environment};
-    for (uint32_t i = 0; i < graph->node_count; ++i) {
-      if (++*visits > SG_EFFECT_MAX_VISITS)
+    uint32_t next = 0;
+    while (next < graph->node_count) {
+      uint32_t i =
+          next_background_budget_owner(graph, parent, modeled, &next, visits);
+      if (i == EFFECT_OWNER_LIMIT)
         return SG_ERR_TRUNC;
-      const shell_dep_node_t *node = &graph->nodes[i];
-      if (!background_simple_invocation(node) ||
-          (modeled && !shell_flow_point_contains(&parent->reached,
-                                                 parent->launch_point[i])))
+      if (i == EFFECT_OWNER_END)
+        break;
+      if (!modeled && !background_simple_invocation(&graph->nodes[i]))
         continue;
       if (live && !shell_flow_point_contains(live, parent->launch_point[i]))
         continue;

@@ -37069,6 +37069,26 @@ static void test_pending_background_budget_between_join_barriers(void) {
   CHECK(sg_test_background_pending_sweeps() - selected_sweeps == 2u);
   CHECK(sg_gate_set_effect_rules(gate, projected, 2) == SG_OK);
   check(gate, separated, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, projected[1].id);
+  const sg_effect_operand_model_t sparse_key = {
+      .shape_policy = job,
+      .command = OPERAND_TEXT("worker_fixture"),
+      .argument = 1u,
+  };
+  sg_effect_rule_t sparse[] = {rule, rule};
+  sparse[0].max_attempts = sparse[1].max_attempts = 2u;
+  sparse[1].id += 200u;
+  sparse[1].first.kind = SG_EFFECT_COMMAND_KEY;
+  sparse[1].first.operand_model = &sparse_key;
+  CHECK(sg_gate_set_effect_rules(gate, sparse, 2) == SG_OK);
+  char mostly_foreground[400] = "";
+  for (unsigned j = 0; j < 40u; ++j)
+    memcpy(mostly_foreground + j * 6u, "true; ", 6u);
+  strcpy(mostly_foreground + 40u * 6u,
+         "worker_fixture blue & true; worker_fixture blue &");
+  size_t launch_visits = sg_test_background_budget_owner_visits();
+  check(gate, mostly_foreground, SG_EFFECT_NO_MATCH, 0, 0);
+  /* Two launched owners, two kinds of cap, and both gate entry points. */
+  CHECK(sg_test_background_budget_owner_visits() - launch_visits == 8u);
   enum { REPEATED_LIMITS = 192 };
   sg_effect_rule_t *limits = malloc(REPEATED_LIMITS * sizeof(*limits));
   CHECK(limits);
