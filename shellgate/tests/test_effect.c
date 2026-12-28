@@ -34866,6 +34866,38 @@ static void test_keyed_background_budget_between_joins(void) {
         "else cd /right || exit 1; fi; if finish_fixture ./job; then "
         "worker_fixture /left/job & fi",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, lexical.id);
+  sg_effect_rule_t *compiled_repeats =
+      malloc(KEY_REPEATS * sizeof(*compiled_repeats));
+  CHECK(compiled_repeats);
+  for (unsigned j = 0; j < KEY_REPEATS; ++j) {
+    compiled_repeats[j] = selective;
+    compiled_repeats[j].id += j;
+    compiled_repeats[j].max_attempts = 1u + (j & 1u);
+  }
+  CHECK(sg_gate_set_effect_rules(gate, compiled_repeats, KEY_REPEATS) == SG_OK);
+  scans = sg_test_background_pending_key_censuses();
+  check(gate,
+        "worker_fixture blue & if finish_fixture blue; then worker_fixture "
+        "blue & fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_test_background_pending_key_censuses() - scans == 4u);
+  /* The same return edge is selected by both bodies. The independently
+   * declared second operand clears green, not the launched blue family. */
+  add_command_pattern(finish, "finish_fixture * *");
+  sg_effect_operand_model_t other_finish = finish_model;
+  other_finish.argument = 2u;
+  sg_effect_clause_t other_key = finish_key;
+  other_key.operand_model = &other_finish;
+  sg_effect_rule_t distinct[] = {selective, selective, selective};
+  distinct[1].id++;
+  distinct[2].id += 2u;
+  distinct[2].background_completion_selector = &other_key;
+  CHECK(sg_gate_set_effect_rules(gate, distinct, 3) == SG_OK);
+  check(gate,
+        "worker_fixture blue & if finish_fixture blue green; then "
+        "worker_fixture blue & fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, distinct[2].id);
+  free(compiled_repeats);
   selective.first =
       (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND, .owner_policy = job};
   CHECK(sg_gate_set_effect_rules(gate, &selective, 1) == SG_ERR_INVALID);

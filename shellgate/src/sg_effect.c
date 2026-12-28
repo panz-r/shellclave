@@ -88,7 +88,7 @@ typedef struct {
   };
   uint8_t env_profile_count;
   uint8_t pipe_compat_count;
-  uint16_t pipe_key_group;
+  uint16_t projection_group;
   union {
     uint16_t env_name_length;
     uint16_t pipeline_repeat;
@@ -6422,23 +6422,60 @@ static SHELL_NONNULL(1, 2) bool same_pipe_key_projection(
                              b->pipe_environment_pairs);
 }
 
+static SHELL_NONNULL(1, 2) bool same_pending_key_projection(
+    const sg_effect_clause_t *a, const sg_effect_clause_t *b);
+
+static SHELL_NONNULL(1) bool selective_pending_projection(
+    const sg_effect_rule_t *rule) {
+  return rule->action == SG_EFFECT_REQUIRE_BACKGROUND_PENDING_LIMIT &&
+         !rule->join && command_byte_key_kind(rule->first.kind) &&
+         rule->background_completion_selector &&
+         command_byte_key_kind(rule->background_completion_selector->kind);
+}
+
+static SHELL_NONNULL(1, 2) bool same_selective_pending_projection(
+    const sg_effect_rule_t *a, const sg_effect_rule_t *b) {
+  return selective_pending_projection(b) &&
+         same_pending_key_projection(&a->first, &b->first) &&
+         same_pending_key_projection(a->background_completion_selector,
+                                     b->background_completion_selector) &&
+         a->background_pending_proof_only == b->background_pending_proof_only &&
+         a->attempt_exits == b->attempt_exits &&
+         a->background_completion_phases == b->background_completion_phases &&
+         a->background_completion_literal_argument ==
+             b->background_completion_literal_argument &&
+         equal_operand_bytes(a->background_completion_cwd_trees,
+                             b->background_completion_cwd_trees) &&
+         equal_operand_bytes(a->background_completion_workspace_name,
+                             b->background_completion_workspace_name) &&
+         a->background_completion_workspace_precedence ==
+             b->background_completion_workspace_precedence &&
+         a->background_completion_workspace_requires_local ==
+             b->background_completion_workspace_requires_local;
+}
+
 /* Only repeated consecutive projections merit one live memo. Preserve
  * every policy step and its verdict; the group covers evidence alone. */
-static SHELL_NONNULL(1, 2) void prepare_pipe_key_groups(
+static SHELL_NONNULL(1, 2) void prepare_evidence_projection_groups(
     sg_effect_plan_t *plan, const sg_effect_rule_t *source) {
   for (size_t first = 0; first < plan->count;) {
     sg_effect_step_t *head = &plan->steps[first];
     size_t end = first + 1u;
-    if (pipe_key_action(head->rule.action)) {
-      const sg_effect_rule_t *a = &source[head->pipe_key_group];
-      while (
-          end < plan->count &&
-          same_pipe_key_projection(a, &source[plan->steps[end].pipe_key_group]))
+    const sg_effect_rule_t *a = &source[head->projection_group];
+    bool pipe = pipe_key_action(head->rule.action);
+    if (pipe || selective_pending_projection(a)) {
+      while (end < plan->count) {
+        const sg_effect_rule_t *b = &source[plan->steps[end].projection_group];
+        bool equal = pipe ? same_pipe_key_projection(a, b)
+                          : same_selective_pending_projection(a, b);
+        if (!equal)
+          break;
         ++end;
+      }
     }
     uint16_t group = end - first == 1u ? 0u : (uint16_t)(first + 1u);
     for (size_t i = first; i < end; ++i)
-      plan->steps[i].pipe_key_group = group;
+      plan->steps[i].projection_group = group;
     first = end;
   }
 }
@@ -6842,7 +6879,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
   for (size_t i = 0; i < count; ++i) {
     sg_effect_step_t *step = &plan->steps[i];
     step->rule = rules[i];
-    step->pipe_key_group = (uint16_t)i;
+    step->projection_group = (uint16_t)i;
     plan->source_origins |= protected_parameter_kind(step->rule.first.kind) ||
                             literal_source_kind(step->rule.first.kind);
     plan->scalar_origins |= protected_parameter_kind(step->rule.first.kind);
@@ -7160,7 +7197,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     }
   }
   qsort(plan->steps, count, sizeof(plan->steps[0]), step_cmp);
-  prepare_pipe_key_groups(plan, rules);
+  prepare_evidence_projection_groups(plan, rules);
   prepare_pipeline_runs(plan);
   *out = plan;
   return SG_OK;
@@ -18828,8 +18865,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t
   }
   if (error == SG_OK) {
     prepare_pipe_env_compatibility(index, step);
-    if (index->pipe_key_group != step->pipe_key_group) {
-      index->pipe_key_group = step->pipe_key_group;
+    if (index->pipe_key_group != step->projection_group) {
+      index->pipe_key_group = step->projection_group;
       index->agreement_ready = false;
     }
   }
@@ -18857,7 +18894,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
       step->rule.action == SG_EFFECT_DENY_IF_PIPE_ENV_LITERAL_MISMATCH ||
       step->rule.action == SG_EFFECT_DENY_IF_PIPE_ENV_INCOMPATIBLE ||
       step->rule.action == SG_EFFECT_DENY_IF_PIPE_KEYS_INCOMPATIBLE;
-  uint16_t group = keys ? step->pipe_key_group : 0u;
+  uint16_t group = keys ? step->projection_group : 0u;
   if (group && group == pipes->complete_key_group &&
       proof_only == pipes->complete_key_proof_only) {
     if (pipes->complete_key_visits > SG_EFFECT_MAX_VISITS - *visits)
@@ -21990,8 +22027,16 @@ typedef struct {
 } background_pending_key_census_t;
 
 typedef struct {
+  uint8_t owner;
+  fact_truth_t grade;
+} background_pending_witness_t;
+
+typedef struct {
   shell_flow_schedule_t *value;
   background_pending_frontiers_t *frontiers;
+  uint16_t selective_group;
+  uint16_t selective_known;
+  background_pending_witness_t selective[SHELL_FLOW_MAX_ATTEMPT_LIMIT];
   background_pending_key_t pending[2];
   background_pending_census_t census;
   background_pending_key_census_t *key_census;
@@ -24586,6 +24631,11 @@ static SHELL_NONNULL(1, 2) bool same_pending_key_projection(
          a->background_key_require_source_literal ==
              b->background_key_require_source_literal &&
          a->helper_key_argument == b->helper_key_argument &&
+         equal_operand_bytes(
+             (sg_effect_operand_bytes_t){a->argument_marker,
+                                         a->argument_marker_length},
+             (sg_effect_operand_bytes_t){b->argument_marker,
+                                         b->argument_marker_length}) &&
          same_argv_property(a, b);
 }
 
@@ -24701,14 +24751,14 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 9, 10) sg_error_t
 
 /* A finite ambiguous identity contributes each possible key at most once
  * to its own lane. No lane treats a wildcard as a proved identity. */
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
-    eval_background_keyed_pending_limit(const sg_effect_step_t *step,
-                                        const shell_dep_graph_t *graph,
-                                        background_parent_cache_t *parent,
-                                        command_subject_index_t *subjects,
-                                        env_prefix_index_t *environment,
-                                        uint32_t *visits,
-                                        sg_effect_result_t *best, int *rank) {
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
+    query_background_keyed_pending_limit(const sg_effect_step_t *step,
+                                         const shell_dep_graph_t *graph,
+                                         background_parent_cache_t *parent,
+                                         command_subject_index_t *subjects,
+                                         env_prefix_index_t *environment,
+                                         uint32_t *visits,
+                                         background_pending_witness_t *result) {
   const sg_effect_clause_t *completion =
       step->rule.background_completion_selector;
   bool selective = completion && command_byte_key_kind(completion->kind);
@@ -24739,8 +24789,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
       return projected;
     if (unmodeled != UINT8_MAX) {
       if (!step->rule.background_pending_proof_only)
-        consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX,
-                 unmodeled, UINT32_MAX);
+        *result = (background_pending_witness_t){unmodeled, FACT_UNKNOWN};
       return SG_OK;
     }
   }
@@ -24838,11 +24887,50 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
           &parent->graph, schedule, resets, offsets, labels, limit);
     }
     if (witness != SHELL_FLOW_NO_POINT) {
-      consider(best, rank, step, pass ? FACT_UNKNOWN : FACT_YES, UINT32_MAX,
-               UINT32_MAX, owners[witness], UINT32_MAX);
+      *result = (background_pending_witness_t){owners[witness],
+                                               pass ? FACT_UNKNOWN : FACT_YES};
       return SG_OK;
     }
   }
+  return SG_OK;
+}
+
+/* A compiled group shares evaluation evidence only. Distinct cap values
+ * keep separate witnesses, and the consuming step supplies its own ID
+ * and verdict. In particular, equal raw cut sites are not equal per-key
+ * cuts: the compile comparator covers the entire key operand contract. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
+    eval_background_keyed_pending_limit(const sg_effect_step_t *step,
+                                        const shell_dep_graph_t *graph,
+                                        background_parent_cache_t *parent,
+                                        command_subject_index_t *subjects,
+                                        env_prefix_index_t *environment,
+                                        uint32_t *visits,
+                                        sg_effect_result_t *best, int *rank) {
+  background_reset_schedule_t *memo = parent->reset_schedule;
+  unsigned index = step->rule.max_attempts - 1u;
+  unsigned bit = 1u << index;
+  uint16_t group = step->projection_group;
+  background_pending_witness_t result = {SHELL_FLOW_NO_OWNER, FACT_NO};
+  if (group && group != memo->selective_group) {
+    memo->selective_group = group;
+    memo->selective_known = 0;
+  }
+  if (group && (memo->selective_known & bit)) {
+    result = memo->selective[index];
+  } else {
+    sg_error_t error = query_background_keyed_pending_limit(
+        step, graph, parent, subjects, environment, visits, &result);
+    if (error != SG_OK)
+      return error;
+    if (group) {
+      memo->selective[index] = result;
+      memo->selective_known |= (uint16_t)bit;
+    }
+  }
+  if (result.owner != SHELL_FLOW_NO_OWNER)
+    consider(best, rank, step, result.grade, UINT32_MAX, UINT32_MAX,
+             result.owner, UINT32_MAX);
   return SG_OK;
 }
 
