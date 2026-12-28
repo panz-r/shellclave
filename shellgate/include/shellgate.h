@@ -2693,6 +2693,12 @@ typedef struct {
    * produced. May be combined with requires_each to require exactly one
    * of each spelling. A repeat with incomplete evidence remains unknown. */
   bool path_tail_requires_unique_allowed_expansions;
+  /* Select authored spelling rows that must produce a pathname match or
+   * must erase: bit zero is the first allowed spelling. An erasure cannot
+   * supply a match requirement, nor can a match supply an erasure. Masks
+   * are disjoint; unresolved classification stays unproved. */
+  uint8_t path_tail_required_matching_expansions;
+  uint8_t path_tail_required_erased_expansions;
   /* Cap one class of fields in the same declared nonempty window, or count
    * source words that erased or contributed a pathname match there. A zero
    * cap excludes only the specified class.

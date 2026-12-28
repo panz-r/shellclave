@@ -2656,6 +2656,8 @@ static SHELL_NONNULL(1) bool pathname_window_has_field_contract(
          clause->path_tail_minimum_resolved_pathname_words ||
          clause->path_tail_requires_each_allowed_expansion ||
          clause->path_tail_requires_unique_allowed_expansions ||
+         clause->path_tail_required_matching_expansions ||
+         clause->path_tail_required_erased_expansions ||
          clause->path_tail_pathname_cap_kind;
 }
 
@@ -3864,6 +3866,25 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
        !c->operand_model->pathname_window_allowed_expansions.length ||
        (c->path_tail_allow_empty && !c->path_tail_empty_requires_glob_erasure)))
     return false;
+  unsigned matched_rows = c->path_tail_required_matching_expansions;
+  unsigned erased_rows = c->path_tail_required_erased_expansions;
+  if (matched_rows || erased_rows) {
+    if ((matched_rows & erased_rows) || !c->operand_model ||
+        (c->path_tail_allow_empty && !c->path_tail_empty_requires_glob_erasure))
+      return false;
+    sg_effect_operand_bytes_t rows =
+        c->operand_model->pathname_window_allowed_expansions;
+    if (!rows.length)
+      return false;
+    shell_netstring_iter_t iter;
+    shell_netstring_iter_init(&iter, rows.data, rows.length);
+    shell_netstring_view_t field;
+    unsigned count = 0u;
+    while (shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK)
+      ++count; /* Validated above, at most eight rows. */
+    if ((matched_rows | erased_rows) >> count)
+      return false;
+  }
   if (c->path_tail_pathname_cap_kind >
           SG_EFFECT_PATHNAME_WINDOW_CAP_GLOB_FIELDS ||
       (c->path_tail_pathname_cap_kind ==
@@ -16822,6 +16843,10 @@ static SHELL_NONNULL(1, 2) bool same_pathname_window_contract(
              b->path_tail_requires_each_allowed_expansion &&
          a->path_tail_requires_unique_allowed_expansions ==
              b->path_tail_requires_unique_allowed_expansions &&
+         a->path_tail_required_matching_expansions ==
+             b->path_tail_required_matching_expansions &&
+         a->path_tail_required_erased_expansions ==
+             b->path_tail_required_erased_expansions &&
          a->path_tail_pathname_cap == b->path_tail_pathname_cap &&
          a->path_tail_pathname_cap_kind == b->path_tail_pathname_cap_kind &&
          a->path_tail_empty_requires_glob_erasure ==
@@ -17607,18 +17632,26 @@ size_t sg_test_pathname_window_scans(void) {
 }
 #endif
 
+enum {
+  PATHNAME_SPELLING_MATCHED,
+  PATHNAME_SPELLING_ERASED,
+  PATHNAME_SPELLING_MODES
+};
 typedef struct {
-  unsigned certain, possible;
+  unsigned certain[PATHNAME_SPELLING_MODES], possible[PATHNAME_SPELLING_MODES];
   bool maybe_repeated, repeated;
 } pathname_spelling_cover_t;
 
 static SHELL_NONNULL(1) void pathname_note_spelling(
-    pathname_spelling_cover_t *cover, unsigned bits, bool certain) {
-  cover->maybe_repeated |= (cover->possible & bits) != 0u;
-  cover->possible |= bits;
+    pathname_spelling_cover_t *cover, unsigned bits, bool certain,
+    unsigned mode) {
+  unsigned possible = cover->possible[0] | cover->possible[1];
+  cover->maybe_repeated |= (possible & bits) != 0u;
+  cover->possible[mode] |= bits;
   if (certain) {
-    cover->repeated |= (cover->certain & bits) != 0u;
-    cover->certain |= bits;
+    unsigned known = cover->certain[0] | cover->certain[1];
+    cover->repeated |= (known & bits) != 0u;
+    cover->certain[mode] |= bits;
   }
 }
 
@@ -17641,7 +17674,12 @@ static SHELL_NONNULL(1, 2) fact_truth_t
       (const sg_installed_operand_model_t *)clause->operand_model);
   bool each = clause->path_tail_requires_each_allowed_expansion;
   bool unique = clause->path_tail_requires_unique_allowed_expansions;
-  unsigned row_count = each || unique ? (unsigned)spellings.count : 0u;
+  const unsigned required_modes[PATHNAME_SPELLING_MODES] = {
+      clause->path_tail_required_matching_expansions,
+      clause->path_tail_required_erased_expansions};
+  unsigned row_count = each || unique || required_modes[0] || required_modes[1]
+                           ? (unsigned)spellings.count
+                           : 0u;
   pathname_spelling_cover_t coverage = {0};
   bool all_erasures =
       clause->path_tail_requires_all_erasures_certified || spellings.count;
@@ -17689,7 +17727,8 @@ static SHELL_NONNULL(1, 2) fact_truth_t
                           ? pathname_spelling_bits(spellings, source)
                           : 0u;
       if (row_count)
-        pathname_note_spelling(&coverage, bits, certified);
+        pathname_note_spelling(&coverage, bits, certified,
+                               PATHNAME_SPELLING_ERASED);
       if (certified) {
         if (spellings.count && !bits)
           return FACT_NO;
@@ -17725,7 +17764,8 @@ static SHELL_NONNULL(1, 2) fact_truth_t
             result = FACT_UNKNOWN;
           }
           if (row_count)
-            pathname_note_spelling(&coverage, bits, local.lower != 0u);
+            pathname_note_spelling(&coverage, bits, local.lower != 0u,
+                                   PATHNAME_SPELLING_MATCHED);
         }
         if (cap_words || minimum_words || minimum_resolved) {
           words.lower += local.lower != 0u;
@@ -17774,9 +17814,15 @@ static SHELL_NONNULL(1, 2) fact_truth_t
     result = FACT_UNKNOWN;
   if (each) {
     unsigned required = (1u << row_count) - 1u;
-    if (coverage.possible != required)
+    if ((coverage.possible[0] | coverage.possible[1]) != required)
       return FACT_NO;
-    if (coverage.certain != required)
+    if ((coverage.certain[0] | coverage.certain[1]) != required)
+      result = FACT_UNKNOWN;
+  }
+  for (unsigned j = 0; j < PATHNAME_SPELLING_MODES; ++j) {
+    if (required_modes[j] & ~coverage.possible[j])
+      return FACT_NO;
+    if (required_modes[j] & ~coverage.certain[j])
       result = FACT_UNKNOWN;
   }
   if (resolved.upper < minimum_resolved)

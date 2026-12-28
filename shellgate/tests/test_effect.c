@@ -33892,6 +33892,32 @@ static void test_fixed_pathname_tails_require_glob_evidence(void) {
     fields.fields = NULL;
     fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_ERASED;
 
+    sg_effect_rule_t assigned_outcomes = restricted;
+    assigned_outcomes.id += 92u;
+    assigned_outcomes.first.path_tail_required_matching_expansions = 1u;
+    assigned_outcomes.first.path_tail_required_erased_expansions = 2u;
+    CHECK(sg_gate_set_effect_rules(gate, &assigned_outcomes, 1) == SG_OK);
+    check_source_fields(gate, both_spellings[j], buffer, size, SG_EFFECT_MATCH,
+                        assigned_outcomes.id); /* Both erased. */
+    fields.fields = "16:/jobs/in.fixture,";
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+    check_source_fields(gate, both_spellings[j], buffer, size,
+                        SG_EFFECT_NO_MATCH, 0);
+    check_source_fields(gate, script[j], buffer, size, SG_EFFECT_MATCH,
+                        assigned_outcomes.id); /* Missing the second word. */
+    fields.other_evidence = SHELL_EXPAND_RESOLVED;
+    check_source_fields(gate, both_spellings[j], buffer, size,
+                        SG_EFFECT_UNKNOWN, assigned_outcomes.id);
+    assigned_outcomes.first.path_tail_required_erased_expansions = 1u;
+    CHECK(sg_gate_set_effect_rules(gate, &assigned_outcomes, 1) ==
+          SG_ERR_INVALID);
+    assigned_outcomes.first.path_tail_required_erased_expansions = 8u;
+    CHECK(sg_gate_set_effect_rules(gate, &assigned_outcomes, 1) ==
+          SG_ERR_INVALID);
+    fields.other_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_ERASED;
+    fields.fields = NULL;
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_ERASED;
+
     sg_effect_rule_t resolved_cap = rule;
     resolved_cap.first.path_tail_pathname_cap_kind =
         SG_EFFECT_PATHNAME_WINDOW_CAP_RESOLVED_WORDS;
