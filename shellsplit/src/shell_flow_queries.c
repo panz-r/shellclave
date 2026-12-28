@@ -4516,6 +4516,61 @@ uint16_t shell_flow_sparse_total_attempt_limit_on_schedule(
                                     completion_live, resets, NULL);
 }
 
+static bool flow_key_family_contains(uint8_t observation, uint8_t key,
+                                     bool include_unresolved) {
+  return observation == key ||
+         (include_unresolved && observation == SHELL_FLOW_ANY_ATTEMPT_KEY);
+}
+
+uint16_t shell_flow_sparse_key_family_interval_limit(
+    const shell_flow_graph_t *graph, const shell_flow_point_set_t *reached,
+    const shell_flow_edge_cuts_t *resets, const uint8_t (*reset_keys)[2],
+    const uint16_t *offsets, const uint8_t *keys, uint8_t key, uint8_t limit,
+    bool include_unresolved, const shell_flow_point_set_t *completion_live) {
+  if (!key || key == SHELL_FLOW_ANY_ATTEMPT_KEY)
+    return SHELL_FLOW_NO_POINT;
+  shell_flow_edge_cuts_t cut = resets ? *resets : (shell_flow_edge_cuts_t){0};
+  uint16_t projected[SHELL_FLOW_MAX_POINTS + 1u];
+  uint16_t count = 0;
+  for (uint16_t at = 0; at < graph->point_count; ++at) {
+    projected[at] = count;
+    if (!shell_flow_point_contains(reached, at) ||
+        (completion_live && !shell_flow_point_contains(completion_live, at)))
+      continue;
+    const shell_flow_point_t *point = &graph->points[at];
+    for (uint8_t e = 0; e < point->successor_count; ++e)
+      if (reset_keys[at][e] == key)
+        shell_flow_point_insert(&cut.edge[e], at);
+    for (uint16_t j = offsets[at]; j < offsets[at + 1u]; ++j)
+      count += flow_key_family_contains(keys[j], key, include_unresolved);
+  }
+  projected[graph->point_count] = count;
+  if (!count)
+    return SHELL_FLOW_NO_POINT;
+  shell_flow_schedule_t schedule;
+  shell_flow_schedule_build_between_resets(graph, reached, &cut, &schedule);
+  uint16_t witness = sparse_total_attempt_limit(
+      graph, &schedule, projected, limit, completion_live, &cut, NULL);
+  if (witness != SHELL_FLOW_NO_POINT) {
+    /* Map the compact rank back without a second per-observation array.
+     * Equal offsets identify empty points, never an observation owner. */
+    uint16_t lo = 0u, hi = graph->point_count;
+    while (lo + 1u < hi) {
+      uint16_t mid = (uint16_t)(lo + (hi - lo) / 2u);
+      if (projected[mid] <= witness)
+        lo = mid;
+      else
+        hi = mid;
+    }
+    uint16_t rank = witness - projected[lo];
+    for (uint16_t j = offsets[lo]; j < offsets[lo + 1u]; ++j)
+      if (flow_key_family_contains(keys[j], key, include_unresolved) &&
+          rank-- == 0u)
+        return j;
+  }
+  return SHELL_FLOW_NO_POINT;
+}
+
 void shell_flow_sparse_total_attempt_frontier(
     const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
     const shell_flow_edge_cuts_t *resets, const uint16_t *offsets,

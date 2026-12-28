@@ -1894,6 +1894,23 @@ uint16_t shell_flow_sparse_key_attempt_limit_with_reset_schedule(
     const shell_flow_edge_cuts_t *resets, const uint16_t *offsets,
     const uint8_t *keys, uint8_t limit) SHELL_NONNULL(1, 2, 4, 5);
 
+/* Test one key family under shared resets and an additional reset on
+ * each edge whose declared label equals key. Zero means no keyed reset;
+ * 255 is reserved for unknown observations, never a reset label. Branches
+ * keep independent histories, and a reset clears history but not reachability.
+ * When include_unresolved is true, count each wildcard as one possible
+ * occurrence of this key. completion_live optionally restricts the bound
+ * to prefixes extending to the desired exits in the original graph.
+ * Return the crossing index in the original sparse array, or NO_POINT.
+ * Time is linear in points, edges and observations, independent of cap;
+ * scratch is linear in points, without materializing another graph. */
+uint16_t shell_flow_sparse_key_family_interval_limit(
+    const shell_flow_graph_t *graph, const shell_flow_point_set_t *reached,
+    const shell_flow_edge_cuts_t *resets, const uint8_t (*reset_keys)[2],
+    const uint16_t *offsets, const uint8_t *keys, uint8_t key, uint8_t limit,
+    bool include_unresolved, const shell_flow_point_set_t *completion_live)
+    SHELL_NONNULL(1, 2, 4, 5, 6);
+
 /* Single-budget sparse layout: each entry in offsets' ranges contributes
  * one attempt to a common cap. Return a crossing witness on a modeled walk,
  * or SHELL_FLOW_NO_POINT. Schedule/offsets follow sparse_label_attempt_limit;

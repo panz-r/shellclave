@@ -14713,6 +14713,10 @@ static void bounded_occurrence_product_oracle(void) {
       for (uint8_t e = 0; e < graph.points[at].successor_count; ++e)
         if ((sample + 3u * at + e) % 4u == 0)
           shell_flow_point_insert(&resets.edge[e], at);
+    uint8_t keyed_reset[ATTEMPT_ORACLE_POINTS][2] = {{0}};
+    for (uint16_t at = 0; at < n; ++at)
+      for (uint8_t e = 0; e < graph.points[at].successor_count; ++e)
+        keyed_reset[at][e] = (uint8_t)((sample + at + e * 3u) % 4u);
     shell_flow_schedule_t retained;
     shell_flow_schedule_build_between_resets(&graph, &reached, &resets,
                                              &retained);
@@ -14783,6 +14787,33 @@ static void bounded_occurrence_product_oracle(void) {
                              NULL, offsets, true, &resets);
       got = shell_flow_sparse_key_attempt_limit_with_reset_schedule(
           &graph, &retained, &resets, offsets, uncertain, limit);
+      expected = false;
+      for (uint16_t j = 0; j < offsets[n]; ++j)
+        expected |= sparse_witness[j];
+      CHECK(got == SHELL_FLOW_NO_POINT
+                ? !expected
+                : got < offsets[n] && sparse_witness[got]);
+      uint8_t family = (uint8_t)(1u + sample % 3u);
+      bool include_unresolved = (sample & 1u) != 0;
+      bool completing_only = (sample & 2u) != 0;
+      shell_flow_edge_cuts_t oracle_cuts = resets;
+      for (uint16_t at = 0; at < n; ++at)
+        for (uint8_t e = 0; e < graph.points[at].successor_count; ++e)
+          if (keyed_reset[at][e] == family)
+            shell_flow_point_insert(&oracle_cuts.edge[e], at);
+      uint8_t family_labels[3u * ATTEMPT_ORACLE_POINTS] = {0};
+      for (uint16_t k = 0; k < offsets[n]; ++k)
+        if (!completing_only || completing[k])
+          family_labels[k] = uncertain[k] == family ||
+                             (include_unresolved &&
+                              uncertain[k] == SHELL_FLOW_ANY_ATTEMPT_KEY);
+      memset(sparse_witness, 0, sizeof sparse_witness);
+      bounded_attempt_oracle(&graph, root, family_labels, limit, sparse_witness,
+                             NULL, offsets, false, &oracle_cuts);
+      got = shell_flow_sparse_key_family_interval_limit(
+          &graph, &reached, &resets, (const uint8_t (*)[2])keyed_reset, offsets,
+          uncertain, family, limit, include_unresolved,
+          completing_only ? &completion_live : NULL);
       expected = false;
       for (uint16_t j = 0; j < offsets[n]; ++j)
         expected |= sparse_witness[j];
