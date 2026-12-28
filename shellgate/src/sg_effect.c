@@ -23372,7 +23372,7 @@ enum {
 typedef struct {
   shell_flow_owner_set_t selected;
   uint8_t exits;
-  bool seen, ready;
+  bool seen, ready, singleton_cached, singleton_repeats;
 } background_pending_key_t;
 
 typedef struct {
@@ -26051,11 +26051,12 @@ static SHELL_NONNULL(1, 2) const shell_flow_schedule_t
 /* A second demand for the same observations and cuts earns a frontier.
  * Cache the projected owner, not the scratch layout or another CFG. Separate
  * admission lanes preserve both verdict grade and original witness order. */
-static SHELL_NONNULL(1, 2) uint8_t
+static SHELL_NONNULL(1, 2, 7) uint32_t
     background_pending_witness(background_parent_cache_t *parent,
                                const shell_flow_owner_set_t *selected,
                                unsigned pass, uint8_t limit, uint8_t exits,
-                               const shell_flow_point_set_t *completion_live) {
+                               const shell_flow_point_set_t *completion_live,
+                               uint32_t *visits) {
   background_reset_schedule_t *memo = parent->reset_schedule;
   background_pending_key_t *key = &memo->pending[pass];
   bool same =
@@ -26067,6 +26068,58 @@ static SHELL_NONNULL(1, 2) uint8_t
     *key = (background_pending_key_t){
         .selected = *selected, .exits = exits, .seen = true};
 
+  uint8_t first = shell_flow_owner_next(selected, 0);
+  if (first == SHELL_FLOW_NO_OWNER)
+    return first;
+  if (shell_flow_owner_next(selected, first + 1u) == SHELL_FLOW_NO_OWNER) {
+    /* A positive cap can only be exceeded by revisiting the lone launch.
+     * Every counted owner is already reached and has the selected exit
+     * suffix. If the cycle survives the cuts any positive cap can be
+     * exceeded; if it does not, no attempt stream is needed. */
+    if (!key->singleton_cached) {
+      uint16_t at = parent->launch_point[first];
+      bool optimistic = !pass && parent->has_possible_completion;
+      bool filtered = optimistic || parent->has_completion_cuts;
+      unsigned bit = 1u << optimistic;
+      const shell_flow_schedule_t *ready =
+          filtered ? (memo->ready & bit ? memo->value[optimistic] : NULL)
+                   : (parent->schedule.ready ? &parent->schedule.value : NULL);
+      /* A cached component membership has no closure cost. Otherwise
+       * charge the search and, when needed, the optimistic mask build. */
+      uint32_t charge =
+          ready ? 0u : parent->graph.point_count * (1u + optimistic);
+      if (charge > SG_EFFECT_MAX_VISITS - *visits)
+        return EFFECT_OWNER_LIMIT;
+      *visits += charge;
+      bool repeats;
+      if (ready) {
+        repeats = !ready->acyclic &&
+                  shell_flow_component_is_cyclic(
+                      &ready->components, ready->components.component[at]);
+      } else if (filtered) {
+        shell_flow_edge_cuts_t may;
+        if (optimistic)
+          background_assume_possible_completions(parent, &may);
+        repeats = shell_flow_reaches_after_edge_cut(
+            &parent->graph, at, at,
+            optimistic ? &may : &parent->completion_cuts);
+      } else {
+        repeats = shell_flow_reaches_after_edge(&parent->graph, at, at);
+      }
+      key->singleton_repeats = repeats;
+      key->singleton_cached = true;
+    }
+    return key->singleton_repeats ? first : SHELL_FLOW_NO_OWNER;
+  }
+
+  uint32_t charge =
+      parent->graph.point_count *
+      (parent->has_completion_cuts || (!pass && parent->has_possible_completion)
+           ? 8u
+           : 3u);
+  if (charge > SG_EFFECT_MAX_VISITS - *visits)
+    return EFFECT_OWNER_LIMIT;
+  *visits += charge;
   uint16_t offsets[SHELL_FLOW_MAX_POINTS + 1u];
   uint8_t owner[SHELL_DEP_MAX_NODES];
   uint16_t points = parent->graph.point_count, used = 0;
@@ -26935,23 +26988,16 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
                                              subjects, environment, visits);
   if (error != SG_OK)
     return error;
-  uint16_t points = parent->graph.point_count;
   uint8_t limit = (uint8_t)step->rule.max_attempts;
   bool possible = (selected.conditional || parent->has_possible_completion) &&
                   !step->rule.background_pending_proof_only;
   for (unsigned pass = 0; pass <= (unsigned)possible; ++pass) {
-    uint32_t charge =
-        points * (parent->has_completion_cuts ||
-                          (!pass && parent->has_possible_completion)
-                      ? 8u
-                      : 3u);
-    if (charge > SG_EFFECT_MAX_VISITS - *visits)
-      return SG_ERR_TRUNC;
-    *visits += charge;
     const shell_flow_owner_set_t *owners =
         pass ? &selected.possible : &selected.known;
-    uint8_t owner =
-        background_pending_witness(parent, owners, pass, limit, exits, live);
+    uint32_t owner = background_pending_witness(parent, owners, pass, limit,
+                                                exits, live, visits);
+    if (owner == EFFECT_OWNER_LIMIT)
+      return SG_ERR_TRUNC;
     if (owner != SHELL_FLOW_NO_OWNER) {
       consider(best, rank, step, pass ? FACT_UNKNOWN : FACT_YES, UINT32_MAX,
                UINT32_MAX, owner, UINT32_MAX);

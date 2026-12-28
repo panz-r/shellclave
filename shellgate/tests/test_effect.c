@@ -37537,7 +37537,7 @@ static void test_pending_background_budget_between_join_barriers(void) {
   CHECK(sg_gate_set_effect_rules(gate, projected, 1) == SG_OK);
   size_t selected_sweeps = sg_test_background_pending_sweeps();
   check(gate, separated, SG_EFFECT_NO_MATCH, 0, 0);
-  CHECK(sg_test_background_pending_sweeps() - selected_sweeps == 2u);
+  CHECK(sg_test_background_pending_sweeps() == selected_sweeps);
   CHECK(sg_gate_set_effect_rules(gate, projected, 2) == SG_OK);
   check(gate, separated, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, projected[1].id);
   const sg_effect_operand_model_t sparse_key = {
@@ -37578,6 +37578,14 @@ static void test_pending_background_budget_between_join_barriers(void) {
   CHECK(sg_test_background_reset_schedule_builds() - builds == 2u);
   CHECK(sg_test_background_pending_sweeps() - sweeps == 4u);
   CHECK(sg_test_background_pending_censuses() - censuses == 2u);
+  /* A single reached launch cannot cross a positive cap without a
+   * nonempty revisit, even with many caps and a represented join cut. */
+  builds = sg_test_background_reset_schedule_builds();
+  sweeps = sg_test_background_pending_sweeps();
+  check(gate, "true; if wait -f; then worker_fixture singleton & true; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_test_background_reset_schedule_builds() == builds);
+  CHECK(sg_test_background_pending_sweeps() == sweeps);
   /* These different contracts select exactly the same raw return edge
    * on this graph. No extra retained schedule or budget sweep is needed. */
   for (unsigned j = REPEATED_LIMITS / 2u; j < REPEATED_LIMITS; ++j)
@@ -37642,6 +37650,29 @@ static void test_pending_background_budget_between_join_barriers(void) {
   check(gate, mixed_cwd, SG_EFFECT_NO_MATCH, 0, 0);
   CHECK(sg_test_background_reset_schedule_builds() - builds == 2u);
   CHECK(sg_test_background_pending_sweeps() - sweeps == 8u);
+  /* A large installed plan reuses a compact frontier on both entry points.
+   * Cached consultations must not charge imaginary graph walks and truncate
+   * an otherwise fully decided policy set. */
+  enum { LARGE_CAP_PLAN = 5000, PREFIX_COMMANDS = 54 };
+  sg_effect_rule_t *large = malloc(LARGE_CAP_PLAN * sizeof(*large));
+  CHECK(large);
+  for (unsigned j = 0; j < LARGE_CAP_PLAN; ++j) {
+    large[j] = rule;
+    large[j].id += j;
+    large[j].max_attempts = (uint8_t)(1u + j % UINT8_MAX);
+  }
+  CHECK(sg_gate_set_effect_rules(gate, large, LARGE_CAP_PLAN) == SG_OK);
+  const char probe[] = "probe_fixture; ";
+  const char tail[] =
+      "worker_fixture first & if wait -f; then worker_fixture second & fi";
+  char wide[PREFIX_COMMANDS * (sizeof probe - 1u) + sizeof tail];
+  for (unsigned j = 0; j < PREFIX_COMMANDS; ++j)
+    memcpy(wide + j * (sizeof probe - 1u), probe, sizeof probe - 1u);
+  memcpy(wide + PREFIX_COMMANDS * (sizeof probe - 1u), tail, sizeof tail);
+  sweeps = sg_test_background_pending_sweeps();
+  check(gate, wide, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_test_background_pending_sweeps() - sweeps == 4u);
+  free(large);
   free(limits);
   rule.background_completion_policy = NULL;
   rule.background_completion_requires_wait_all = false;
