@@ -2680,12 +2680,15 @@ static inline SHELL_NONNULL(1, 2) flow_resource_bounds_t
   if (!effect.value)
     return before;
   bool pair = retained.resource == SHELL_DEP_SOFT_LIMIT_PAIR;
-  bool saturated = pair && effect.value == SHELL_DEP_SOFT_LIMIT_UNKNOWN;
+  bool saturated = pair && effect.value == SHELL_DEP_SOFT_LIMIT_UNKNOWN &&
+                   !effect.raises_soft && !effect.hard_from_soft &&
+                   !effect.unlimited;
   uint32_t opaque_minimum = saturated ? SHELL_DEP_RESOURCE_PAIR_AMOUNT_MAX : 1u;
   /* A complete pair attempts each resource only once. Failure may leave
    * an applied write, but a one-sided request cannot cross the untouched
    * endpoint. Saturation retains only a lower bound, never an exact cap. */
-  if (pair && phase == SHELL_FLOW_RETURN_FAILURE &&
+  if (pair && (saturated || effect.value != SHELL_DEP_SOFT_LIMIT_UNKNOWN) &&
+      phase == SHELL_FLOW_RETURN_FAILURE &&
       ((!effect.writes_hard &&
         (saturated ? opaque_minimum : effect.value) > before.hard.upper) ||
        (effect.caps_soft && !saturated && effect.value < before.soft.lower)))

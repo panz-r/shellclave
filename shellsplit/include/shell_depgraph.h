@@ -139,7 +139,7 @@ typedef struct {
   uint32_t hard_lower[SHELL_FLOW_SOFT_LIMIT_COUNT];
 } shell_dep_entry_resource_limits_t;
 
-/* Two exact finite writes to distinct ordered-count resources can share
+/* Two decoded writes to distinct ordered-count resources can share
  * one retained transfer without expanding every command node. The same
  * setter mode applies to both. */
 enum { SHELL_DEP_SOFT_LIMIT_PAIR = SHELL_FLOW_SOFT_LIMIT_COUNT + 1u };
@@ -147,8 +147,8 @@ enum { SHELL_DEP_SOFT_LIMIT_PAIR = SHELL_FLOW_SOFT_LIMIT_COUNT + 1u };
 typedef struct {
   /* Encoded amount, a footprint for COUNT, or CPU (low 24 bits) and
    * the low eight bits of NOFILE (high eight bits) for PAIR. Both values
-   * use amount-plus-one; a saturated 24-bit field instead denotes that
-   * lower bound without representing the full amount. */
+   * encode finite amount-plus-one (or a saturated lower bound), with
+   * three reserved codes for soft, hard and unlimited. */
   uint32_t value;
   uint8_t resource;
   /* Distinguish exact infinity on raw success from an opaque UNKNOWN amount

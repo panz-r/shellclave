@@ -13696,6 +13696,59 @@ typedef enum {
 _Static_assert(sizeof(shell_dep_soft_limit_transfer_t) <= 8,
                "CPU queue endpoint uses existing transfer padding");
 
+typedef enum {
+  DEP_ULIMIT_WRITABLE_UNKNOWN,
+  DEP_ULIMIT_WRITABLE_INVALID,
+  DEP_ULIMIT_WRITABLE_OPAQUE_AMOUNT,
+  DEP_ULIMIT_WRITABLE_NUMBER,
+  DEP_ULIMIT_WRITABLE_SOFT,
+  DEP_ULIMIT_WRITABLE_HARD,
+  DEP_ULIMIT_WRITABLE_UNLIMITED,
+} dep_ulimit_setting_kind_t;
+
+static SHELL_NONNULL(1) dep_ulimit_setting_kind_t
+    dep_ulimit_classify_amount(const dep_ulimit_amount_t *amount) {
+  if (amount->length == 4u) {
+    if (!memcmp(amount->word, "soft", 4u))
+      return DEP_ULIMIT_WRITABLE_SOFT;
+    if (!memcmp(amount->word, "hard", 4u))
+      return DEP_ULIMIT_WRITABLE_HARD;
+  }
+  if (amount->length == sizeof(amount->word) &&
+      !memcmp(amount->word, "unlimited", sizeof(amount->word)))
+    return DEP_ULIMIT_WRITABLE_UNLIMITED;
+  return amount->length && !amount->decimal.invalid
+             ? DEP_ULIMIT_WRITABLE_NUMBER
+             : DEP_ULIMIT_WRITABLE_INVALID;
+}
+
+static uint32_t dep_ulimit_symbolic_code(dep_ulimit_setting_kind_t kind) {
+  switch (kind) {
+  case DEP_ULIMIT_WRITABLE_SOFT:
+    return SHELL_DEP_RESOURCE_PAIR_SOFT;
+  case DEP_ULIMIT_WRITABLE_HARD:
+    return SHELL_DEP_RESOURCE_PAIR_HARD;
+  case DEP_ULIMIT_WRITABLE_UNLIMITED:
+    return SHELL_DEP_RESOURCE_PAIR_UNLIMITED;
+  default:
+    return 0;
+  }
+}
+
+static SHELL_NONNULL(1) uint32_t
+    dep_ulimit_pair_amount(const dep_ulimit_amount_t *amount, bool opaque) {
+  if (opaque)
+    return 0;
+  dep_ulimit_setting_kind_t kind = dep_ulimit_classify_amount(amount);
+  if (kind != DEP_ULIMIT_WRITABLE_NUMBER)
+    return dep_ulimit_symbolic_code(kind);
+  if (amount->decimal.overflow)
+    return 0;
+  return amount->decimal.amount >= SHELL_DEP_RESOURCE_PAIR_AMOUNT_MAX
+             ? SHELL_DEP_RESOURCE_PAIR_AMOUNT_MAX
+             : amount->decimal.amount + 1u;
+}
+
 typedef struct {
   dep_ulimit_amount_t amount;
   uint32_t writes;
@@ -13703,8 +13756,8 @@ typedef struct {
   uint32_t minimum_amount, maximum_amount;
   dep_ulimit_mode_t mode;
   bool typed_write, numeric_queue, repeated_exact, opaque_amount;
-  bool first_numeric, last_numeric, numeric_pair;
-  bool may_write_on_failure;
+  uint32_t first_pair_amount, second_pair_amount;
+  bool decoded_pair, may_write_on_failure;
 } dep_ulimit_plan_t;
 
 static SHELL_NONNULL(1, 2, 5) void dep_ulimit_record_write(
@@ -13717,9 +13770,12 @@ static SHELL_NONNULL(1, 2, 5) void dep_ulimit_record_write(
   if (++plan->settings == 1u) {
     plan->resource = resource;
     plan->opaque_amount = opaque;
-    plan->first_numeric = plan->numeric_queue = plan->repeated_exact = numeric;
+    plan->numeric_queue = plan->repeated_exact = numeric;
+    plan->first_pair_amount = dep_ulimit_pair_amount(amount, opaque);
     plan->minimum_amount = plan->maximum_amount = amount->decimal.amount;
   } else {
+    if (plan->settings == 2u)
+      plan->second_pair_amount = dep_ulimit_pair_amount(amount, opaque);
     plan->numeric_queue &= numeric && resource == plan->resource;
     plan->repeated_exact &=
         plan->numeric_queue &&
@@ -13734,7 +13790,6 @@ static SHELL_NONNULL(1, 2, 5) void dep_ulimit_record_write(
   /* A complete same-resource numeric queue finishes at its last setting
    * when Bash reports success. Intermediate amounts are not this result. */
   plan->last_resource = resource;
-  plan->last_numeric = numeric;
   plan->amount = *amount;
 }
 
@@ -13808,18 +13863,15 @@ static SHELL_NONNULL(1) dep_ulimit_plan_t
     if (shell_source_argument_has_dynamic_syntax(words[i]->start,
                                                  words[i]->len))
       return plan;
-  /* A complete pair with different numeric resources retains the first
-   * amount in minimum_amount: the homogeneous-queue accumulator does
-   * not combine quantities expressed in different units. Only ordered
-   * count resources (CPU and NOFILE) qualify. Bash uses one mode for the
-   * complete queue; a failed second operation can leave the first. */
-  plan.numeric_pair = !all && plan.settings == 2u && plan.first_numeric &&
+  /* A pair requires a fully decoded write to each of two ordered-count
+   * resources. Other queues retain their existing footprint bounds. */
+  plan.decoded_pair = !all && plan.settings == 2u && plan.first_pair_amount &&
+                      plan.second_pair_amount &&
                       plan.resource != plan.last_resource &&
                       plan.resource < SHELL_FLOW_SOFT_LIMIT_COUNT &&
                       plan.last_resource < SHELL_FLOW_SOFT_LIMIT_COUNT &&
                       shell_dep_resource_ordered_counts(plan.resource) &&
-                      shell_dep_resource_ordered_counts(plan.last_resource) &&
-                      plan.last_numeric;
+                      shell_dep_resource_ordered_counts(plan.last_resource);
   if (all || !plan.settings)
     plan.mode = DEP_ULIMIT_REPORT;
   else if (plan.settings == 1u ||
@@ -13869,37 +13921,12 @@ static SHELL_NONNULL(1) bool dep_ulimit_query(const dep_token_list_t *tokens,
   return dep_ulimit_plan(tokens, command).mode == DEP_ULIMIT_REPORT;
 }
 
-typedef enum {
-  DEP_ULIMIT_WRITABLE_UNKNOWN,
-  DEP_ULIMIT_WRITABLE_INVALID,
-  DEP_ULIMIT_WRITABLE_OPAQUE_AMOUNT,
-  DEP_ULIMIT_WRITABLE_NUMBER,
-  DEP_ULIMIT_WRITABLE_SOFT,
-  DEP_ULIMIT_WRITABLE_HARD,
-  DEP_ULIMIT_WRITABLE_UNLIMITED,
-} dep_ulimit_setting_kind_t;
-
-/* Classify a single write using the amount selected by the same plan
- * that supplies the possible writes and reports. */
 static SHELL_NONNULL(1) dep_ulimit_setting_kind_t
     dep_ulimit_setting(const dep_ulimit_plan_t *plan) {
   if (!plan->typed_write)
     return DEP_ULIMIT_WRITABLE_UNKNOWN;
-  if (plan->opaque_amount)
-    return DEP_ULIMIT_WRITABLE_OPAQUE_AMOUNT;
-  const dep_ulimit_amount_t *amount = &plan->amount;
-  if (amount->length == 4u) {
-    if (!memcmp(amount->word, "soft", 4u))
-      return DEP_ULIMIT_WRITABLE_SOFT;
-    if (!memcmp(amount->word, "hard", 4u))
-      return DEP_ULIMIT_WRITABLE_HARD;
-  }
-  if (amount->length == sizeof(amount->word) &&
-      !memcmp(amount->word, "unlimited", sizeof(amount->word)))
-    return DEP_ULIMIT_WRITABLE_UNLIMITED;
-  return amount->length && !amount->decimal.invalid
-             ? DEP_ULIMIT_WRITABLE_NUMBER
-             : DEP_ULIMIT_WRITABLE_INVALID;
+  return plan->opaque_amount ? DEP_ULIMIT_WRITABLE_OPAQUE_AMOUNT
+                             : dep_ulimit_classify_amount(&plan->amount);
 }
 
 /* Typed transfers require one representable successful write outcome.
@@ -13915,9 +13942,9 @@ static SHELL_NONNULL(1) shell_dep_soft_limit_transfer_t
   dep_ulimit_plan_t plan = dep_ulimit_plan(tokens, command);
   if (plan.mode != DEP_ULIMIT_UNDECIDED)
     return (shell_dep_soft_limit_transfer_t){0};
-  if (plan.numeric_pair) {
-    uint32_t first = plan.minimum_amount + 1u;
-    uint32_t second = plan.amount.decimal.amount + 1u;
+  if (plan.decoded_pair) {
+    uint32_t first = plan.first_pair_amount;
+    uint32_t second = plan.second_pair_amount;
     bool cpu_first = plan.resource == SHELL_FLOW_SOFT_LIMIT_CPU;
     return shell_dep_soft_limit_pair(
         cpu_first ? first : second, cpu_first ? second : first,
@@ -13964,6 +13991,16 @@ static SHELL_NONNULL(1) shell_dep_soft_limit_transfer_t
     result.writes_hard = modern && !soft;
     return result;
   }
+  uint32_t symbolic = dep_ulimit_symbolic_code(kind);
+  if (modern && symbolic) {
+    shell_dep_soft_limit_transfer_t transfer =
+        shell_dep_modern_symbolic_limit(resource, symbolic, !soft, hard);
+    if (transfer.value) {
+      transfer.may_write_on_failure = result.may_write_on_failure;
+      transfer.opaque_prefix_on_failure = result.opaque_prefix_on_failure;
+    }
+    return transfer;
+  }
   bool from_soft = kind == DEP_ULIMIT_WRITABLE_SOFT;
   bool from_hard = kind == DEP_ULIMIT_WRITABLE_HARD;
   bool unlimited = kind == DEP_ULIMIT_WRITABLE_UNLIMITED;
@@ -13971,17 +14008,9 @@ static SHELL_NONNULL(1) shell_dep_soft_limit_transfer_t
    * setrlimit resources, -H writes only the hard amount; a successful
    * finite cap proves the old soft amount did not exceed the new hard one.
    * Keep the file-size projection conservative. */
-  if (from_soft) {
-    if (modern && !soft) {
-      result.value = SHELL_DEP_SOFT_LIMIT_UNKNOWN;
-      result.caps_soft = result.writes_hard = result.hard_from_soft = true;
-      return result;
-    }
+  if (from_soft)
     return (shell_dep_soft_limit_transfer_t){0};
-  }
   if (hard && modern) {
-    if (from_hard)
-      return (shell_dep_soft_limit_transfer_t){0};
     result.value =
         kind == DEP_ULIMIT_WRITABLE_NUMBER && !amount.decimal.overflow
             ? amount.decimal.amount + 1u
@@ -13989,14 +14018,6 @@ static SHELL_NONNULL(1) shell_dep_soft_limit_transfer_t
     result.caps_soft = true;
     result.writes_hard = true;
     result.unlimited = unlimited;
-    return result;
-  }
-  /* A soft infinity request either installs infinity or clamps to the
-   * current hard amount. Neither successful setting lowers a valid soft
-   * limit on the setrlimit backends. */
-  if ((from_hard || (soft && unlimited)) && modern) {
-    result.value = SHELL_DEP_SOFT_LIMIT_UNKNOWN;
-    result.raises_soft = true;
     return result;
   }
   result.writes_hard = modern && !soft && !hard;

@@ -231,7 +231,34 @@ shell_dep_soft_limit_exact(shell_dep_soft_limit_transfer_t limit) {
                               limit.value != SHELL_DEP_SOFT_LIMIT_UNKNOWN));
 }
 
-#define SHELL_DEP_RESOURCE_PAIR_AMOUNT_MAX UINT32_C(0x00ffffff)
+#define SHELL_DEP_RESOURCE_PAIR_MASK UINT32_C(0x00ffffff)
+#define SHELL_DEP_RESOURCE_PAIR_AMOUNT_MAX UINT32_C(0x00fffffc)
+#define SHELL_DEP_RESOURCE_PAIR_SOFT UINT32_C(0x00fffffd)
+#define SHELL_DEP_RESOURCE_PAIR_HARD UINT32_C(0x00fffffe)
+#define SHELL_DEP_RESOURCE_PAIR_UNLIMITED UINT32_C(0x00ffffff)
+
+/* Both the standalone modern setter and a lane of a packed pair use
+ * this transfer. A symbolic amount is evaluated against incoming state,
+ * not against the adjacent operation's unrelated resource. */
+static inline shell_dep_soft_limit_transfer_t
+shell_dep_modern_symbolic_limit(unsigned resource, uint32_t code,
+                                bool writes_hard, bool caps_soft) {
+  shell_dep_soft_limit_transfer_t result = {
+      .value = SHELL_DEP_SOFT_LIMIT_UNKNOWN, .resource = (uint8_t)resource};
+  if (code == SHELL_DEP_RESOURCE_PAIR_SOFT) {
+    if (!writes_hard)
+      return (shell_dep_soft_limit_transfer_t){0};
+    result.caps_soft = result.writes_hard = result.hard_from_soft = true;
+  } else if (code == SHELL_DEP_RESOURCE_PAIR_HARD || !writes_hard) {
+    if (caps_soft)
+      return (shell_dep_soft_limit_transfer_t){0};
+    result.raises_soft = true;
+  } else {
+    result.caps_soft = caps_soft;
+    result.writes_hard = result.unlimited = true;
+  }
+  return result;
+}
 
 /* Canonical order frees the former resource IDs for larger amounts without
  * growing the per-command transfer. There is only one operation per resource
@@ -239,10 +266,6 @@ shell_dep_soft_limit_exact(shell_dep_soft_limit_transfer_t limit) {
 static inline shell_dep_soft_limit_transfer_t
 shell_dep_soft_limit_pair(uint32_t cpu, uint32_t nofile, bool writes_hard,
                           bool caps_soft) {
-  if (cpu > SHELL_DEP_RESOURCE_PAIR_AMOUNT_MAX)
-    cpu = SHELL_DEP_RESOURCE_PAIR_AMOUNT_MAX;
-  if (nofile > SHELL_DEP_RESOURCE_PAIR_AMOUNT_MAX)
-    nofile = SHELL_DEP_RESOURCE_PAIR_AMOUNT_MAX;
   return (shell_dep_soft_limit_transfer_t){
       .value = cpu | (nofile << 24),
       .resource = SHELL_DEP_SOFT_LIMIT_PAIR,
@@ -263,10 +286,16 @@ shell_dep_soft_limit_for_resource(shell_dep_soft_limit_transfer_t effect,
     return effect;
   uint32_t amount =
       resource == SHELL_FLOW_SOFT_LIMIT_CPU
-          ? effect.value & SHELL_DEP_RESOURCE_PAIR_AMOUNT_MAX
+          ? effect.value & SHELL_DEP_RESOURCE_PAIR_MASK
       : resource == SHELL_FLOW_SOFT_LIMIT_NOFILE
           ? (effect.value >> 24) | ((uint32_t)effect.cpu_queue_extreme << 8)
           : 0u;
+  if (amount > SHELL_DEP_RESOURCE_PAIR_AMOUNT_MAX) {
+    shell_dep_soft_limit_transfer_t symbolic = shell_dep_modern_symbolic_limit(
+        resource, amount, effect.writes_hard, effect.caps_soft);
+    symbolic.may_write_on_failure = symbolic.value != 0;
+    return symbolic;
+  }
   if (amount == SHELL_DEP_RESOURCE_PAIR_AMOUNT_MAX)
     amount = SHELL_DEP_SOFT_LIMIT_UNKNOWN;
   return (shell_dep_soft_limit_transfer_t){.value = amount,

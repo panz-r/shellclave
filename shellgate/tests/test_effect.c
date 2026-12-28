@@ -12694,7 +12694,7 @@ static void test_inherited_cpu_soft_limit(void) {
   check(gate, "ulimit -S -t 12 && { ulimit -H -t unlimited; worker; }",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, 4847);
   check(gate, "ulimit -S -t 7 && ulimit -H -t hard -n hard && worker",
-        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4847);
+        SG_EFFECT_NO_MATCH, 0, 0);
 
   check(gate, "ulimit -St 7 && worker", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "( ulimit -St 7 && worker )", SG_EFFECT_NO_MATCH, 0, 0);
@@ -13338,6 +13338,29 @@ static void test_distinct_soft_limits_in_one_bash_queue(void) {
   check(gate, "ulimit -t 7 -n 16 && worker", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "ulimit -Sn 24 && { ulimit -Ht 7 -n 16 || worker; }",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, limits[1].id);
+  /* A symbolic amount uses that resource's inherited state. The adjacent
+   * numeric write neither supplies nor invalidates that state. */
+  check(gate, "ulimit -t 7 && { ulimit -Sn16 -t hard && worker; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -t 8 && { ulimit -St unlimited -n16 && worker; }",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, limits[0].id);
+  check(gate, "ulimit -Sn 16 && { ulimit -St7 -n soft && worker; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -Sn 24 && { ulimit -St7 -n soft && worker; }",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, limits[1].id);
+  limits[0].first.resource_hard_limit = true;
+  CHECK(sg_gate_set_effect_rules(gate, limits, 2) == SG_OK);
+  check(gate, "ulimit -St 7 && { ulimit -Ht soft -n16 && worker; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -St 8 && { ulimit -Ht soft -n16 && worker; }",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, limits[0].id);
+  check(gate, "ulimit -t 7 && { ulimit -Ht hard -n16 && worker; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -St 7 && { ulimit -Ht soft -n16 || worker; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, limits[0].id);
+  limits[0].first.resource_hard_limit = false;
+  check(gate, "ulimit -n16 -t unlimited && worker", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, limits[0].id);
   limits[0].first.maximum_soft_limit = 65536u;
   limits[1].first.maximum_soft_limit = 1048576u;
   CHECK(sg_gate_set_effect_rules(gate, limits, 2) == SG_OK);
