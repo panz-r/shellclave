@@ -3045,6 +3045,11 @@ typedef struct {
    * Similar component spellings are not overlap. No symlink or actual
    * traversal-time identity is inferred. */
   bool traversal_requires_nonoverlapping_targets;
+  /* Framed canonical paths relative to the invocation's declared traversal
+   * root. Exclude both descendants and ancestors of protected subtrees:
+   * requesting an enclosing directory cannot certify protection for an
+   * enclosed path. "." protects the whole declared root. Copied on install. */
+  sg_effect_operand_bytes_t traversal_excluded_subtrees;
   /* Disallow selecting the containing approved root itself. Another
    * approved ancestor may prove strict containment. Lexical only. */
   bool traversal_root_strict;

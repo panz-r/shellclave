@@ -35445,6 +35445,37 @@ static void test_direct_traversal_root_in_workspace(void) {
                     "jobs/stage/a jobs/stage/a-other jobs/stage/ab/item note",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
 
+  sg_effect_rule_t protected_tail = disjoint_targets;
+  protected_tail.id++;
+  protected_tail.first.traversal_requires_nonoverlapping_targets = false;
+  char protected_rows[] = "9:admin/log,";
+  protected_tail.first.traversal_excluded_subtrees =
+      (sg_effect_operand_bytes_t){protected_rows, sizeof protected_rows - 1u};
+  CHECK(sg_gate_set_effect_rules(gate, &protected_tail, 1) == SG_OK);
+  protected_rows[2] = 'X';
+  check_with_limits(gate,
+                    "WORK_ROOTS=jobs prune_fixture jobs/stage "
+                    "jobs/stage/admin/log/file note",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    protected_tail.id);
+  check_with_limits(gate,
+                    "WORK_ROOTS=jobs prune_fixture jobs/stage "
+                    "jobs/stage/admin note",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    protected_tail.id);
+  check_with_limits(gate,
+                    "WORK_ROOTS=jobs prune_fixture jobs/stage "
+                    "jobs/stage/admin/logger/file note",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd \"$unknown\" || exit 1; WORK_ROOTS=jobs "
+                    "prune_fixture jobs/stage jobs/stage/admin note",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    protected_tail.id);
+  protected_tail.first.traversal_excluded_subtrees =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("6:../log,");
+  CHECK(sg_gate_set_effect_rules(gate, &protected_tail, 1) == SG_ERR_INVALID);
+
   sg_effect_rule_t anchored = rule;
   anchored.id += 1000u;
   anchored.first.path_tail_common_root = true;
@@ -45054,6 +45085,21 @@ static void test_helper_declared_staged_replacement(void) {
   check(gate,
         "delegate_fixture -- publish_fixture --root=/project/stage "
         "--target=/project/stage/a --target=/project/stage/ab/item",
+        SG_EFFECT_NO_MATCH, 0, 0);
+
+  sg_effect_rule_t protected_helper = nonoverlapping;
+  protected_helper.id++;
+  protected_helper.first.traversal_requires_nonoverlapping_targets = false;
+  protected_helper.first.traversal_excluded_subtrees =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("4:.git,");
+  CHECK(sg_gate_set_effect_rules(gate, &protected_helper, 1) == SG_OK);
+  check(gate,
+        "delegate_fixture -- publish_fixture --root=/project/stage "
+        "--target=/project/stage/.git/HEAD",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, protected_helper.id);
+  check(gate,
+        "delegate_fixture -- publish_fixture --root=/project/stage "
+        "--target=/project/stage/.git-backup/HEAD",
         SG_EFFECT_NO_MATCH, 0, 0);
 
   rule.action = SG_EFFECT_DENY_IF;
