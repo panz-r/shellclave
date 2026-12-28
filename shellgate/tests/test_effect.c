@@ -6470,6 +6470,37 @@ static void test_pipe_effective_option_keys(void) {
         "OUT_LAYOUT=compact; render_fixture --stdout | "
         "IN_CODEC=compact ingest_fixture --stdin",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_effect_rule_t typed_profile = rule;
+  typed_profile.id += 101u;
+  typed_profile.first.pipe_option_key_environment_profile = 1u;
+  const char local_profile[] =
+      "OUT_LAYOUT=managed render_fixture --stdout | IN_CODEC=compact "
+      "ingest_fixture --stdin";
+  CHECK(sg_gate_set_effect_rules(gate, &typed_profile, 1) == SG_OK);
+  check(gate, local_profile, SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "OUT_LAYOUT=unlisted FORMAT=managed render_fixture --stdout | "
+        "IN_CODEC=compact ingest_fixture --stdin",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, typed_profile.id);
+  check(gate,
+        "OUT_LAYOUT=managed render_fixture --layout=packed | "
+        "IN_CODEC=compact ingest_fixture --stdin",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, typed_profile.id);
+  sg_effect_rule_t distinguish_typed[] = {typed_profile, rule};
+  distinguish_typed[0].outcome = SG_VERDICT_DENY_ESCALATE;
+  CHECK(sg_gate_set_effect_rules(gate, distinguish_typed, 2) == SG_OK);
+  check(gate, local_profile, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  typed_profile.first.pipe_option_key_named_profile = true;
+  CHECK(sg_gate_set_effect_rules(gate, &typed_profile, 1) == SG_OK);
+  check(gate,
+        "OUT_LAYOUT=managed render_fixture --stdout | "
+        "IN_CODEC=managed ingest_fixture --stdin",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, local_profile, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        typed_profile.id);
+  typed_profile.first.pipe_option_key_environment_profile = 2u;
+  CHECK(sg_gate_set_effect_rules(gate, &typed_profile, 1) == SG_ERR_INVALID);
+
   sg_effect_rule_t profile_only = rule;
   profile_only.id += 50u;
   profile_only.first.setting_value_origin =

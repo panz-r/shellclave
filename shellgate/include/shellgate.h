@@ -2814,9 +2814,15 @@ typedef struct {
   /* On an option key endpoint, compare the nonempty name of the winning
    * declared configuration profile instead of its projected setting value.
    * An explicit option, opaque profile, anonymous flag or empty selector
-   * supplies no name. Cannot use fallback or lexical-directory comparison.
+   * supplies no name. A typed environment fallback may also supply the
+   * profile name. Cannot use lexical-directory comparison.
    * Matching policy labels say nothing about actual configuration files. */
   bool pipe_option_key_named_profile;
+  /* Type an option-key endpoint's local environment fallback as a named
+   * profile request in this one-based opaque option vocabulary. Decode
+   * only the actual precedence winner. Unknown and empty noncontributing
+   * profiles do not expose a lower source. Zero compares raw bytes. */
+  uint8_t pipe_option_key_environment_profile;
 
   /* A shell_flow_soft_limit_resource_t for FILE_SETUP_RESOURCE_LIMIT.
    * CPU is index zero; other selectors leave this field zero. */

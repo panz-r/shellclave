@@ -2394,6 +2394,39 @@ static SHELL_NONNULL(1) bool environment_profile_has_row_slots(
 /* Every selected option must exist and have at least one named row
  * (including through an explicitly declared alias). Validate the
  * vocabulary once regardless of how many names use it. */
+static SHELL_NONNULL(1) bool setting_profile_slots_have_rows(
+    const sg_effect_operand_model_t *model, unsigned wanted) {
+  shell_netstring_iter_t iter;
+  shell_netstring_iter_init(&iter, model->setting_opaque_value_options.data,
+                            model->setting_opaque_value_options.length);
+  shell_netstring_view_t field;
+  unsigned count = 0;
+  while (shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK)
+    ++count;
+  if (count > EFFECT_SETTING_SET_LIMIT || wanted >> (count + 1u))
+    return false;
+  uint32_t aliases;
+  if (!compile_profile_aliases(model, &aliases))
+    return false;
+  unsigned canonical = 0u;
+  for (unsigned slot = 1; slot <= count; ++slot)
+    if (wanted & (1u << slot)) {
+      unsigned target = setting_alias_target(aliases, slot);
+      canonical |= 1u << (target ? target : slot);
+    }
+  shell_netstring_iter_init(&iter, model->setting_named_profile_values.data,
+                            model->setting_named_profile_values.length);
+  while (iter.offset < iter.length && canonical) {
+    setting_profile_value_t row;
+    if (!read_setting_profile(&iter, &row))
+      return false;
+    uint8_t slot = setting_profile_slot(model, &row);
+    if (slot && slot < SETTING_PROFILE_FLAG)
+      canonical &= ~(1u << (slot % SETTING_PROFILE_EMPTY));
+  }
+  return !canonical;
+}
+
 static SHELL_NONNULL(1) bool valid_environment_fallback_profile(
     const sg_effect_rule_t *rule, bool row_options) {
   const sg_effect_operand_model_t *model = rule->first.operand_model;
@@ -2435,35 +2468,7 @@ static SHELL_NONNULL(1) bool valid_environment_fallback_profile(
       return false;
     wanted = 1u << slot;
   }
-  shell_netstring_iter_t iter;
-  shell_netstring_iter_init(&iter, model->setting_opaque_value_options.data,
-                            model->setting_opaque_value_options.length);
-  shell_netstring_view_t field;
-  unsigned count = 0;
-  while (shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK)
-    ++count;
-  if (count > EFFECT_SETTING_SET_LIMIT || wanted >> (count + 1u))
-    return false;
-  uint32_t aliases;
-  if (!compile_profile_aliases(model, &aliases))
-    return false;
-  unsigned canonical = 0u;
-  for (unsigned slot = 1; slot <= count; ++slot)
-    if (wanted & (1u << slot)) {
-      unsigned target = setting_alias_target(aliases, slot);
-      canonical |= 1u << (target ? target : slot);
-    }
-  shell_netstring_iter_init(&iter, model->setting_named_profile_values.data,
-                            model->setting_named_profile_values.length);
-  while (iter.offset < iter.length && canonical) {
-    setting_profile_value_t row;
-    if (!read_setting_profile(&iter, &row))
-      return false;
-    uint8_t slot = setting_profile_slot(model, &row);
-    if (slot && slot < SETTING_PROFILE_FLAG)
-      canonical &= ~(1u << (slot % SETTING_PROFILE_EMPTY));
-  }
-  return !canonical;
+  return setting_profile_slots_have_rows(model, wanted);
 }
 
 static SHELL_NONNULL(1) bool valid_setting_opaque_value_options(
@@ -3589,6 +3594,13 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
       (c->kind != SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_FILE_IN_TREE ||
        c->allowed_wrapper_nonfile_routes))
     return false;
+  if (c->pipe_option_key_environment_profile &&
+      (!option_key || !c->operand_model ||
+       c->operand_model->setting_named_profile_lexical_path ||
+       c->pipe_option_key_environment_profile > EFFECT_SETTING_SET_LIMIT ||
+       !setting_profile_slots_have_rows(
+           c->operand_model, 1u << c->pipe_option_key_environment_profile)))
+    return false;
   if (c->pipe_option_key_named_profile &&
       (!option_key || !c->operand_model ||
        !c->operand_model->setting_named_profile_values.length))
@@ -4377,14 +4389,17 @@ static bool valid_clause(const sg_effect_clause_t *c) {
   if (!option_key_kind(c->kind))
     return valid_clause_layout(c, false);
   if (!c->operand_model || c->operand_model->setting_allowed_prefixes ||
+      (c->pipe_option_key_environment_profile && !c->environment_precedence) ||
       setting_explicit_environment_union(c->setting_value_origin) ||
       setting_named_environment_union(c->setting_value_origin) ||
       (c->setting_value_origin == SG_EFFECT_SETTING_ORIGIN_ENVIRONMENT &&
-       (!c->environment_precedence || setting_named_rows(c))) ||
+       (!c->environment_precedence ||
+        (setting_named_rows(c) && !c->pipe_option_key_environment_profile))) ||
       c->setting_value_origin == SG_EFFECT_SETTING_ORIGIN_LOCAL_ENVIRONMENT ||
       c->setting_value_origin ==
           SG_EFFECT_SETTING_ORIGIN_INHERITED_ENVIRONMENT ||
-      (c->pipe_option_key_named_profile && c->environment_precedence) ||
+      (c->pipe_option_key_named_profile && c->environment_precedence &&
+       !c->pipe_option_key_environment_profile) ||
       c->operand_model->lexical_absolute_route_key ||
       (c->environment_precedence
            ? !valid_env_profile(c->environment_precedence,
@@ -7161,6 +7176,8 @@ static SHELL_NONNULL(1,
          a->setting_value_origin == b->setting_value_origin &&
          setting_named_rows(a) == setting_named_rows(b) &&
          a->pipe_option_key_named_profile == b->pipe_option_key_named_profile &&
+         a->pipe_option_key_environment_profile ==
+             b->pipe_option_key_environment_profile &&
          a->pipe_key_require_source_literal ==
              b->pipe_key_require_source_literal &&
          a->pipe_producer_descriptor == b->pipe_producer_descriptor &&
@@ -14217,6 +14234,9 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
                   (!value.data && selection.last == SETTING_ABSENT))) {
         return SETTING_MISMATCH;
       }
+      if (key && clause->pipe_option_key_environment_profile &&
+          !using_profile && !value.data && selection.last == SETTING_ABSENT)
+        return SETTING_ABSENT;
       if (key && clause->pipe_option_key_named_profile) {
         if (!using_profile || !selection.named_row)
           return SETTING_UNPROVED;
@@ -32748,6 +32768,34 @@ static _Thread_local size_t test_pipe_key_projections;
 size_t sg_test_pipe_key_projections(void) { return test_pipe_key_projections; }
 #endif
 
+/* A fallback profile is not raw key text. Use the same canonical slot,
+ * row identity and empty-value semantics as the declared setting model. */
+static SHELL_NONNULL(1, 3) bool pipe_environment_profile_key(
+    const sg_effect_clause_t *clause, sg_effect_operand_bytes_t request,
+    sg_effect_operand_bytes_t *key) {
+  const sg_installed_operand_model_t *model =
+      (const sg_installed_operand_model_t *)clause->operand_model;
+  uint8_t option = clause->pipe_option_key_environment_profile;
+  uint8_t slot = canonical_profile_slot(
+      model, option + (!request.length ? SETTING_PROFILE_EMPTY : 0u));
+  const sg_installed_profile_t *row = find_named_profile(model, slot, request);
+  if (!row ||
+      (!row->value_length && !(row->flags & SETTING_ROW_PRESENT_EMPTY)) ||
+      !setting_named_row_allowed(setting_named_rows(clause),
+                                 (size_t)(row - model->profiles) + 1u))
+    return false;
+  const char *table = model->spec.setting_named_profile_values.data;
+  if (clause->pipe_option_key_named_profile) {
+    if (!row->profile_length)
+      return false;
+    *key = (sg_effect_operand_bytes_t){table + row->profile_offset,
+                                       row->profile_length};
+  } else
+    *key = (sg_effect_operand_bytes_t){table + row->value_offset,
+                                       row->value_length};
+  return true;
+}
+
 static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
     pipe_key_compatibility(const sg_effect_rule_t *rule, const uint32_t *owner,
                            env_prefix_index_t *index,
@@ -32788,6 +32836,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
                                                     &length))
       return FACT_UNKNOWN;
     values[role] = (sg_effect_operand_bytes_t){storage[role].data, length};
+    if (endpoint->pipe_option_key_environment_profile &&
+        !pipe_environment_profile_key(endpoint, values[role], &values[role]))
+      return FACT_UNKNOWN;
   }
   return rule->pipe_key_lexical_directory
              ? pipe_lexical_directories(subjects->graph, owner, values)
