@@ -1550,6 +1550,16 @@ shell_flow_pair_search_t shell_flow_parent_distinct_route_search_indexed(
     const uint16_t *launch_points, const shell_flow_edge_cuts_t *cuts,
     uint32_t *remaining, uint8_t witness[2]) SHELL_NONNULL(1, 2, 3, 4, 5, 7, 8);
 
+/* Conservative access screen: after a selected launch, a later writer or
+ * reader must have a role compatible with the earlier launch. Same-owner
+ * revisits can keep this screen open. Meter selected owners examined and
+ * actual walk points; exhaustion, unlike ABSENT, cannot exclude a pair. */
+shell_flow_pair_search_t shell_flow_parent_access_screen_metered(
+    const shell_flow_graph_t *graph, const shell_flow_point_set_t *reached,
+    const shell_flow_owner_set_t *writers,
+    const shell_flow_owner_set_t *readers, const uint16_t *launch_points,
+    uint32_t *remaining) SHELL_NONNULL(1, 2, 3, 4, 5, 6);
+
 /* Rooted closure charged by actual visited points. With reverse == NULL,
  * follow forward edges; otherwise use the supplied exact incoming index.
  * NULL cuts means all edges. Only return true if the closure is complete;

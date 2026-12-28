@@ -1435,7 +1435,8 @@ bool shell_flow_pipeline_passive_tail_roots(
 static inline SHELL_NONNULL(1, 2, 5) uint16_t flow_forward_filtered_search(
     const shell_flow_graph_t *graph, const shell_flow_point_set_t *roots,
     const shell_flow_point_set_t *cuts, const shell_flow_edge_cuts_t *edge_cuts,
-    shell_flow_point_set_t *out, const shell_flow_point_set_t *targets) {
+    shell_flow_point_set_t *out, const shell_flow_point_set_t *targets,
+    uint32_t *remaining) {
   uint16_t pending[SHELL_FLOW_MAX_POINTS], count = 0;
   unsigned bytes = (graph->point_count + 7u) / 8u;
   unsigned tail = graph->point_count % 8u;
@@ -1488,14 +1489,14 @@ static inline SHELL_NONNULL(1, 2, 5) uint16_t flow_forward_filtered_search(
     }
   }
   return flow_forward_search(graph, cuts, out->bits, pending, count, targets,
-                             edge_cuts, NULL);
+                             edge_cuts, remaining);
 }
 
 void shell_flow_forward_cut_index(const shell_flow_graph_t *graph,
                                   const shell_flow_point_set_t *roots,
                                   const shell_flow_point_set_t *cuts,
                                   shell_flow_point_set_t *out) {
-  (void)flow_forward_filtered_search(graph, roots, cuts, NULL, out, NULL);
+  (void)flow_forward_filtered_search(graph, roots, cuts, NULL, out, NULL, NULL);
 }
 
 /* The forward hit establishes at least one selected launch whose
@@ -1531,12 +1532,13 @@ static SHELL_NONNULL(1, 2, 3) uint16_t
     flow_parent_pair_target(const shell_flow_graph_t *graph,
                             const shell_flow_point_set_t *roots,
                             const shell_flow_point_set_t *targets,
-                            bool collect_witness) {
+                            bool collect_witness, uint32_t *remaining) {
   shell_flow_point_set_t reached;
   if (!collect_witness)
     return flow_forward_filtered_search(graph, roots, NULL, NULL, &reached,
-                                        targets);
-  (void)flow_forward_filtered_search(graph, roots, NULL, NULL, &reached, NULL);
+                                        targets, remaining);
+  (void)flow_forward_filtered_search(graph, roots, NULL, NULL, &reached, NULL,
+                                     NULL);
   return shell_flow_first_intersection(graph, targets, &reached);
 }
 
@@ -1571,11 +1573,11 @@ static inline SHELL_NONNULL(1, 2) void flow_parent_pair_seed(
 
 /* A NULL writer set selects every launch; NULL readers disable that role.
  * An indexed caller supplies both explicit role sets. */
-static SHELL_NONNULL(1, 2) bool flow_parent_may_pair(
+static SHELL_NONNULL(1, 2) shell_flow_pair_search_t flow_parent_may_pair(
     const shell_flow_graph_t *graph, const shell_flow_point_set_t *reached,
     const shell_flow_owner_set_t *writers,
     const shell_flow_owner_set_t *readers, bool include_writer_pairs,
-    const uint16_t *launch_points, uint8_t *witness) {
+    const uint16_t *launch_points, uint8_t *witness, uint32_t *remaining) {
   flow_parent_pair_seeds_t seed = {0};
   if (launch_points) {
     shell_flow_owner_set_t selected;
@@ -1584,6 +1586,11 @@ static SHELL_NONNULL(1, 2) bool flow_parent_may_pair(
     for (uint8_t owner = shell_flow_owner_next(&selected, 0);
          owner != SHELL_FLOW_NO_OWNER;
          owner = shell_flow_owner_next(&selected, (uint8_t)(owner + 1u))) {
+      if (remaining) {
+        if (!*remaining)
+          return SHELL_FLOW_PAIR_BUDGET_EXHAUSTED;
+        --*remaining;
+      }
       uint16_t at = launch_points[owner];
       if (at != SHELL_FLOW_NO_POINT && shell_flow_point_contains(reached, at))
         flow_parent_pair_seed(&seed, &graph->points[at], at,
@@ -1605,23 +1612,31 @@ static SHELL_NONNULL(1, 2) bool flow_parent_may_pair(
     }
   }
   if (!seed.any_write)
-    return false;
-  uint16_t target = flow_parent_pair_target(
-      graph, &seed.after_write, &seed.writer_targets, witness != NULL);
+    return SHELL_FLOW_PAIR_ABSENT;
+  uint16_t target =
+      flow_parent_pair_target(graph, &seed.after_write, &seed.writer_targets,
+                              witness != NULL, remaining);
+  if (target == FLOW_SEARCH_BUDGET_EXHAUSTED)
+    return SHELL_FLOW_PAIR_BUDGET_EXHAUSTED;
   bool from_writer = target != SHELL_FLOW_NO_POINT;
   if (!from_writer && seed.any_read)
     target = flow_parent_pair_target(graph, &seed.after_read, &seed.writes,
-                                     witness != NULL);
+                                     witness != NULL, remaining);
+  if (target == FLOW_SEARCH_BUDGET_EXHAUSTED)
+    return SHELL_FLOW_PAIR_BUDGET_EXHAUSTED;
   if (target == SHELL_FLOW_NO_POINT)
-    return false;
-  return !witness ||
-         flow_parent_pair_witness(
-             graph, from_writer ? &seed.writes : &seed.reads, target, witness);
+    return SHELL_FLOW_PAIR_ABSENT;
+  return !witness || flow_parent_pair_witness(
+                         graph, from_writer ? &seed.writes : &seed.reads,
+                         target, witness)
+             ? SHELL_FLOW_PAIR_FOUND
+             : SHELL_FLOW_PAIR_ABSENT;
 }
 
 bool shell_flow_parent_may_launch_pair(const shell_flow_graph_t *graph,
                                        const shell_flow_point_set_t *reached) {
-  return flow_parent_may_pair(graph, reached, NULL, NULL, true, NULL, NULL);
+  return flow_parent_may_pair(graph, reached, NULL, NULL, true, NULL, NULL,
+                              NULL) == SHELL_FLOW_PAIR_FOUND;
 }
 
 bool shell_flow_parent_may_share_access_route(
@@ -1629,7 +1644,7 @@ bool shell_flow_parent_may_share_access_route(
     const shell_flow_owner_set_t *writers,
     const shell_flow_owner_set_t *readers) {
   return flow_parent_may_pair(graph, reached, writers, readers, true, NULL,
-                              NULL);
+                              NULL, NULL) == SHELL_FLOW_PAIR_FOUND;
 }
 
 bool shell_flow_parent_may_share_access_route_indexed(
@@ -1637,7 +1652,17 @@ bool shell_flow_parent_may_share_access_route_indexed(
     const shell_flow_owner_set_t *writers,
     const shell_flow_owner_set_t *readers, const uint16_t *launch_points) {
   return flow_parent_may_pair(graph, reached, writers, readers, true,
-                              launch_points, NULL);
+                              launch_points, NULL,
+                              NULL) == SHELL_FLOW_PAIR_FOUND;
+}
+
+shell_flow_pair_search_t shell_flow_parent_access_screen_metered(
+    const shell_flow_graph_t *graph, const shell_flow_point_set_t *reached,
+    const shell_flow_owner_set_t *writers,
+    const shell_flow_owner_set_t *readers, const uint16_t *launch_points,
+    uint32_t *remaining) {
+  return flow_parent_may_pair(graph, reached, writers, readers, true,
+                              launch_points, NULL, remaining);
 }
 
 /* Two real sources suffice: a target can exclude only its own owner.
@@ -1821,7 +1846,7 @@ bool shell_flow_parent_access_witness(const shell_flow_graph_t *graph,
                                       const shell_flow_owner_set_t *readers,
                                       uint8_t witness[2]) {
   return flow_parent_may_pair(graph, reached, writers, readers, true, NULL,
-                              witness);
+                              witness, NULL) == SHELL_FLOW_PAIR_FOUND;
 }
 
 bool shell_flow_parent_cross_role_witness(const shell_flow_graph_t *graph,
@@ -1830,14 +1855,14 @@ bool shell_flow_parent_cross_role_witness(const shell_flow_graph_t *graph,
                                           const shell_flow_owner_set_t *second,
                                           uint8_t witness[2]) {
   return flow_parent_may_pair(graph, reached, first, second, false, NULL,
-                              witness);
+                              witness, NULL) == SHELL_FLOW_PAIR_FOUND;
 }
 
 void shell_flow_forward_edge_cut_index(const shell_flow_graph_t *graph,
                                        const shell_flow_point_set_t *roots,
                                        const shell_flow_edge_cuts_t *cuts,
                                        shell_flow_point_set_t *out) {
-  (void)flow_forward_filtered_search(graph, roots, NULL, cuts, out, NULL);
+  (void)flow_forward_filtered_search(graph, roots, NULL, cuts, out, NULL, NULL);
 }
 
 bool shell_flow_walk_reverse(const shell_flow_graph_t *graph,

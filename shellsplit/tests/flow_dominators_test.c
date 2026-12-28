@@ -16060,6 +16060,36 @@ static void sparse_occurrence_second_bank(void) {
                                             2) == SHELL_FLOW_NO_POINT);
 }
 
+static void metered_access_screen_keeps_immediate_and_reverse_roles(void) {
+  shell_flow_graph_t graph = {
+      .point_count = 128,
+      .points = {{.kind = SHELL_FLOW_ASYNC_LAUNCH,
+                  .owner = 2,
+                  .successor = {1},
+                  .successor_count = 1},
+                 {.kind = SHELL_FLOW_ASYNC_LAUNCH, .owner = 3}}};
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(&graph, 0, &reached);
+  shell_flow_owner_set_t writers = {0}, readers = {0};
+  uint16_t launches[SHELL_DEP_MAX_NODES] = {[2] = 0, [3] = 1};
+  shell_flow_owner_insert(&writers, 3);
+  shell_flow_owner_insert(&readers, 2);
+  uint32_t remaining = 1u;
+  CHECK(shell_flow_parent_access_screen_metered(
+            &graph, &reached, &writers, &readers, launches, &remaining) ==
+        SHELL_FLOW_PAIR_BUDGET_EXHAUSTED);
+  remaining = 2u; /* the two indexed seeds, then an immediate target */
+  CHECK(shell_flow_parent_access_screen_metered(
+            &graph, &reached, &writers, &readers, launches, &remaining) ==
+        SHELL_FLOW_PAIR_FOUND);
+  CHECK(!remaining);
+  readers = (shell_flow_owner_set_t){0};
+  remaining = 1u;
+  CHECK(shell_flow_parent_access_screen_metered(
+            &graph, &reached, &writers, &readers, launches, &remaining) ==
+        SHELL_FLOW_PAIR_ABSENT);
+}
+
 static void metered_single_point_closure_consumes_only_live_points(void) {
   shell_flow_graph_t graph = {
       .point_count = 128,
@@ -16510,6 +16540,7 @@ int main(void) {
   reverse_closure_widens_without_rescanning_its_members();
   bounded_occurrence_product_oracle();
   sparse_occurrence_second_bank();
+  metered_access_screen_keeps_immediate_and_reverse_roles();
   metered_single_point_closure_consumes_only_live_points();
   ordered_attempt_budget_skips_empty_prefix();
   component_attempt_budget_skips_empty_prefix();
