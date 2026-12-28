@@ -9805,12 +9805,18 @@ static bool executable_join_tail_possible(sg_effect_operand_bytes_t root,
              root, (sg_effect_operand_bytes_t){tail.data, before});
 }
 
-static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
-    executable_unknown_anchor(const shell_dep_graph_t *graph, const char *word,
+static SHELL_NONNULL(1, 2, 3, 5, 6) fact_truth_t
+    executable_unknown_anchor(const shell_dep_graph_t *graph,
+                              const shell_dep_cmd_t *cmd, const char *word,
                               size_t length, const sg_effect_clause_t *clause,
                               char path[SG_EFFECT_MAX_PATH + 1u]) {
   sg_effect_operand_bytes_t tail;
-  fact_truth_t grade = relative_file_tail(graph, word, length, path, &tail);
+  /* Comparing relative roots and requests cancels their common launch
+   * directory. Only an absolute policy target can use its retained tail. */
+  fact_truth_t grade =
+      clause->scope_path_at_command_cwd
+          ? relative_file_tail(graph, word, length, path, &tail)
+          : relative_launch_file_tail(graph, cmd, word, length, path, &tail);
   if (grade != FACT_YES)
     return grade;
   if (clause->kind == SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IS ||
@@ -9858,8 +9864,10 @@ static SHELL_NONNULL(3) bool executable_role_root(
 /* The request itself is absolute, but the root list has an unknown common
  * anchor. A candidate can stay possible only at a compatible component
  * boundary. A possible boundary does not identify the launch directory. */
-static SHELL_NONNULL(2) fact_truth_t
-    executable_unknown_relative_roots(document_key_view_t request,
+static SHELL_NONNULL(1, 2, 4) fact_truth_t
+    executable_unknown_relative_roots(const shell_dep_graph_t *graph,
+                                      const shell_dep_cmd_t *cmd,
+                                      document_key_view_t request,
                                       const sg_effect_clause_t *clause) {
   sg_effect_operand_bytes_t suffix = clause->executable_root_suffix;
   unsigned depth = clause->maximum_path_tail_depth;
@@ -9874,16 +9882,22 @@ static SHELL_NONNULL(2) fact_truth_t
   sg_effect_operand_bytes_t roots[EFFECT_PATH_ROOT_LIMIT];
   size_t count = executable_fixed_roots(clause, roots);
   for (size_t j = 0; j < count; ++j) {
-    if ((roots[j].length == 1u && roots[j].data[0] == '.') ||
-        unanchored_tail_membership(request, roots[j], relation, depth) !=
-            FACT_NO)
+    char normalized[SG_EFFECT_MAX_PATH + 1u];
+    sg_effect_operand_bytes_t root = roots[j], tail;
+    if (cmd->cwd_known &&
+        relative_launch_file_tail(graph, cmd, root.data, root.length,
+                                  normalized, &tail) == FACT_YES)
+      root = tail;
+    if ((root.length == 1u && root.data[0] == '.') ||
+        unanchored_tail_membership(request, root, relation, depth) != FACT_NO)
       return FACT_UNKNOWN;
   }
   return FACT_NO;
 }
 
-static SHELL_NONNULL(1, 4) fact_truth_t
-    executable_request_scope(const shell_dep_graph_t *graph, uint32_t offset,
+static SHELL_NONNULL(1, 2, 5) fact_truth_t
+    executable_request_scope(const shell_dep_graph_t *graph,
+                             const shell_dep_cmd_t *cmd, uint32_t offset,
                              bool known, const char *path, size_t path_length,
                              const sg_effect_clause_t *clause) {
   if (clause->kind == SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IS ||
@@ -9895,7 +9909,7 @@ static SHELL_NONNULL(1, 4) fact_truth_t
   if (clause->scope_path_at_command_cwd) {
     if (!known)
       return executable_unknown_relative_roots(
-          (document_key_view_t){path, path_length, false}, clause);
+          graph, cmd, (document_key_view_t){path, path_length, false}, clause);
     const char *cwd_path = graph->cwd_buf.data + offset;
     size_t width = strlen(cwd_path);
     if (!valid_path_components(cwd_path, width, true))
@@ -9935,19 +9949,19 @@ static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
   bool known = (cmd->cwd_known && cmd->cwd_absolute) || alternate;
   char path[SG_EFFECT_MAX_PATH + 1u];
   if (!known && word[0] != '/')
-    return executable_unknown_anchor(graph, word, length, clause, path);
+    return executable_unknown_anchor(graph, cmd, word, length, clause, path);
   size_t path_length;
   fact_truth_t grade = canonical_file_request(
       graph, word, length, cmd->cwd_offset, known, path, &path_length);
   if (grade == FACT_YES)
-    grade = executable_request_scope(graph, cmd->cwd_offset, known, path,
+    grade = executable_request_scope(graph, cmd, cmd->cwd_offset, known, path,
                                      path_length, clause);
   if (!alternate || grade == FACT_UNKNOWN)
     return grade;
   fact_truth_t other = canonical_file_request(
       graph, word, length, alternate - 1u, true, path, &path_length);
   if (other == FACT_YES)
-    other = executable_request_scope(graph, alternate - 1u, true, path,
+    other = executable_request_scope(graph, cmd, alternate - 1u, true, path,
                                      path_length, clause);
   return grade == other ? grade : FACT_UNKNOWN;
 }

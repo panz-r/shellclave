@@ -52742,6 +52742,21 @@ static void test_exact_executable_request(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "cd ./bin; ./worker", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "/project/bin/other", SG_EFFECT_MATCH, SG_VERDICT_DENY, 60603);
+  rule.action = SG_EFFECT_REQUIRE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  size_t bytes = sg_gate_evaluate_size_hint(128u);
+  char *buffer = malloc(bytes);
+  CHECK(buffer);
+  CHECK(sg_gate_set_cwd(gate, "./old") == SG_OK);
+  check_source_fields(gate, "./worker", buffer, bytes, SG_EFFECT_MATCH,
+                      rule.id);
+  CHECK(sg_gate_set_cwd(gate, "./bin") == SG_OK);
+  check_source_fields(gate, "./worker", buffer, bytes, SG_EFFECT_UNKNOWN,
+                      rule.id);
+  CHECK(sg_gate_set_cwd(gate, "../old") == SG_OK);
+  check_source_fields(gate, "./worker", buffer, bytes, SG_EFFECT_UNKNOWN,
+                      rule.id);
+  free(buffer);
   sg_gate_free(gate);
   st_policy_free(subject);
   st_policy_free(commands);
@@ -52811,6 +52826,18 @@ static void test_approved_executable_tree_union(void) {
         SG_VERDICT_DENY, rule.id);
   check(gate, "cd /opt && command -- /opt/shared/worker", SG_EFFECT_NO_MATCH, 0,
         0);
+  size_t bytes = sg_gate_evaluate_size_hint(128u);
+  char *buffer = malloc(bytes);
+  CHECK(buffer);
+  CHECK(sg_gate_set_cwd(gate, "legacy") == SG_OK);
+  check_source_fields(gate, "/project/bin/worker", buffer, bytes,
+                      SG_EFFECT_MATCH, rule.id);
+  check_source_fields(gate, "./bin/worker", buffer, bytes, SG_EFFECT_NO_MATCH,
+                      0);
+  CHECK(sg_gate_set_cwd(gate, "project") == SG_OK);
+  check_source_fields(gate, "/project/bin/worker", buffer, bytes,
+                      SG_EFFECT_UNKNOWN, rule.id);
+  free(buffer);
   sg_gate_free(gate);
   st_policy_free(setup);
   st_policy_free(owner);
