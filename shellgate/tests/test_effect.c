@@ -26678,6 +26678,86 @@ static void test_path_attempts_between_admitted_checkpoints(void) {
   st_policy_free(prune);
 }
 
+static void test_path_attempts_are_bounded_by_lexical_workspace(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("publish_fixture *");
+  add_command_pattern(owner, "publish_fixture * *");
+  st_policy_t *flow = command_policy("probe_fixture");
+  add_command_pattern(flow, "export *");
+  add_command_pattern(flow, "true");
+  add_command_pattern(flow, "false");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, flow, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("publish_fixture"),
+      .argument = 1u,
+  };
+  sg_effect_rule_t rule = {
+      .id = 62779,
+      .action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED,
+      .outcome = SG_VERDICT_DENY,
+      .max_attempts = 1u,
+      .first = {.kind = SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST,
+                .owner_policy = owner,
+                .operand_model = &model,
+                .environment_name = "ROOTS",
+                .environment_name_length = 5u,
+                .relative_environment_root = true,
+                .workspace_root_position = 2u},
+      .pathname_budget_per_workspace = true,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char separate[] =
+      "ROOTS=/shared:/project/blue publish_fixture blue/x; "
+      "ROOTS=/shared:/project/green publish_fixture green/y";
+  check(gate, separate, SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "ROOTS=/shared:/project/blue publish_fixture blue/x; "
+        "ROOTS=/shared:./blue publish_fixture blue/y",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "ROOTS=/shared:./blue publish_fixture blue/a blue/b",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "if probe_fixture; then ROOTS=/shared:./blue publish_fixture blue/a; "
+        "else ROOTS=/shared:/project/blue publish_fixture blue/b; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t pair[] = {rule, rule};
+  pair[1].id++;
+  pair[1].pathname_budget_per_workspace = false;
+  CHECK(sg_gate_set_effect_rules(gate, pair, 2) == SG_OK);
+  check(gate, separate, SG_EFFECT_MATCH, SG_VERDICT_DENY, pair[1].id);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  const char ambiguous[] =
+      "if probe_fixture; then export ROOTS=/shared:/project; "
+      "else export ROOTS=/shared:/project/blue; fi; "
+      "publish_fixture blue/a blue/b";
+  check_with_limits(gate, ambiguous, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, ambiguous, &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, rule.id);
+  check(gate, separate, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.budget_exits = SG_EFFECT_CLEANUP_EXIT_SUCCESS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "ROOTS=/shared:blue publish_fixture blue/a blue/b; false",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ROOTS=/shared:blue publish_fixture blue/a blue/b; true",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.max_attempts = SG_EFFECT_MAX_TOTAL_ATTEMPTS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.max_attempts = 1u;
+  rule.pathname_budget_checkpoint = flow;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(flow);
+  st_policy_free(owner);
+}
+
 static void test_declared_path_tail_route_budgets(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -58074,6 +58154,7 @@ int main(void) {
   test_single_operand_counts_against_common_path_budget();
   test_declared_path_tail_route_budgets();
   test_path_attempts_between_admitted_checkpoints();
+  test_path_attempts_are_bounded_by_lexical_workspace();
   test_pathname_budget_uses_each_occurrence_workspace();
   test_workspace_tail_selects_declared_root_position();
   test_combined_pathname_open_budget();

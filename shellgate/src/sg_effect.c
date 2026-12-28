@@ -4620,6 +4620,13 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       (r->first.count_pathname_contributing_words ||
        r->second.count_pathname_contributing_words))
     return false;
+  if (r->pathname_budget_per_workspace &&
+      (!directory_budget || !unary_effect_rule(r) ||
+       !r->first.workspace_root_position ||
+       !workspace_path_set_role(&r->first) || r->distinct_invocation_paths ||
+       r->pathname_budget_checkpoint || !r->max_attempts ||
+       r->max_attempts > SHELL_FLOW_MAX_ATTEMPT_LIMIT))
+    return false;
   const sg_effect_clause_t *counted[] = {&r->first, &r->second, r->invalidator};
   for (unsigned j = 0; j < sizeof counted / sizeof *counted; ++j) {
     const sg_effect_clause_t *role = counted[j];
@@ -26279,6 +26286,8 @@ typedef struct {
   uint16_t edges[SHELL_DEP_MAX_NODES];
   union {
     uint8_t labels[SHELL_DEP_MAX_NODES];
+    /* A unary per-workspace aggregate has no setup observations. */
+    uint8_t workspace_family[SHELL_DEP_MAX_NODES];
     /* Aggregate streams store only real opens in edges. This sorted map
      * resolves their virtual positions; other positions name a phase. */
     uint16_t setup_offsets[SHELL_DEP_MAX_NODES];
@@ -26341,6 +26350,8 @@ typedef enum {
   OPEN_STREAM_PER_KEY,
   OPEN_STREAM_TOTAL,
   OPEN_STREAM_PROVED_TOTAL,
+  OPEN_STREAM_TOTAL_PER_WORKSPACE,
+  OPEN_STREAM_PROVED_TOTAL_PER_WORKSPACE,
   OPEN_STREAM_PROVED_PER_KEY,
   OPEN_STREAM_VERIFY_BINDINGS,
 } open_stream_mode_t;
@@ -26431,8 +26442,31 @@ static SHELL_NONNULL(1, 2) fact_truth_t
 
 typedef struct {
   uint16_t count, examined;
+  uint8_t family;
   bool complete;
 } distinct_lane_tally_t;
+
+static SHELL_NONNULL(1, 2) uint8_t
+    workspace_world_budget_key(const workspace_owner_roots_t *workspace,
+                               route_keys_t *keys, unsigned lane,
+                               unsigned world) {
+  if (world >= workspace->count ||
+      workspace->validity[lane][world] != FACT_YES ||
+      workspace->roots[lane][world].count != 1u)
+    return ROUTE_KEY_UNRESOLVED;
+  launch_environment_root_t root = workspace->roots[lane][world].members[0];
+  sg_effect_operand_bytes_t path = root.base;
+  char joined[2u * SG_EFFECT_MAX_PATH + 2u];
+  if (root.relative.length) {
+    size_t width = helper_directory_request(root.relative.data,
+                                            root.relative.length, path, joined);
+    if (!width || width > SG_EFFECT_MAX_PATH)
+      return ROUTE_KEY_UNRESOLVED;
+    path = (sg_effect_operand_bytes_t){joined, width};
+  }
+  uint8_t label = route_key_label(keys, path.data, (uint16_t)path.length);
+  return label ? label : ROUTE_KEY_UNRESOLVED;
+}
 
 typedef struct {
   uint32_t token;
@@ -26484,18 +26518,16 @@ static SHELL_NONNULL(1, 2, 3) bool grow_pathname_word_quota(
  * lanes instead of interning a product of alternatives. Collapse counts,
  * not identities, after the optional intra-invocation deduplication. NULL
  * scope denotes a helper-only budget, with no second lexical filter. */
-static SHELL_NONNULL(1, 2, 6, 7, 11) sg_error_t
-    covered_path_tail_tally(const shell_dep_graph_t *graph,
-                            const shell_dep_cmd_t *cmd,
-                            const sg_effect_clause_t *scope,
-                            const sg_effect_clause_t *helper, path_tail_t tail,
-                            route_keys_t *keys, uint32_t *visits,
-                            unsigned field_limit, bool proof_only,
-                            bool distinct, distinct_lane_tally_t *summary,
-                            const sg_effect_clause_t *workspace_selector,
-                            const workspace_owner_roots_t *workspace,
-                            const pathname_count_cursor_t *matches,
-                            const source_field_count_t *erasures) {
+static SHELL_NONNULL(1, 2, 6, 7, 11) sg_error_t covered_path_tail_tally(
+    const shell_dep_graph_t *graph, const shell_dep_cmd_t *cmd,
+    const sg_effect_clause_t *scope, const sg_effect_clause_t *helper,
+    path_tail_t tail, route_keys_t *keys, uint32_t *visits,
+    unsigned field_limit, bool proof_only, bool distinct,
+    distinct_lane_tally_t *summary,
+    const sg_effect_clause_t *workspace_selector,
+    const workspace_owner_roots_t *workspace,
+    const pathname_count_cursor_t *matches,
+    const source_field_count_t *erasures, bool per_workspace) {
   sg_effect_operand_bytes_t roots[EFFECT_PATH_ROOT_LIMIT];
   size_t root_count = 0;
   bool traversal =
@@ -26652,6 +26684,14 @@ static SHELL_NONNULL(1, 2, 6, 7, 11) sg_error_t
         }
       }
       tally.count += pathname_word_quota_count(&quota, proof_only);
+      if (workspace && per_workspace && tally.count) {
+        uint8_t family =
+            workspace_world_budget_key(workspace, keys, lane, world);
+        if (!combined.family)
+          combined.family = family;
+        else if (family != combined.family)
+          combined.family = ROUTE_KEY_UNRESOLVED;
+      }
       if (proof_only ? tally.count < combined.count
                      : tally.count > combined.count)
         combined.count = tally.count;
@@ -26695,10 +26735,15 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
     open_stream_mode_t mode, bool distinct_invocation_paths,
     uint8_t command_phase, const shell_flow_point_set_t *completion_live,
     uint32_t *field_visits, const workspace_path_scan_t *workspace) {
-  bool proof_only =
-      mode == OPEN_STREAM_PROVED_TOTAL || mode == OPEN_STREAM_PROVED_PER_KEY;
-  bool aggregate =
-      mode == OPEN_STREAM_TOTAL || mode == OPEN_STREAM_PROVED_TOTAL;
+  bool per_workspace = mode == OPEN_STREAM_TOTAL_PER_WORKSPACE ||
+                       mode == OPEN_STREAM_PROVED_TOTAL_PER_WORKSPACE;
+  bool proof_only = mode == OPEN_STREAM_PROVED_TOTAL ||
+                    mode == OPEN_STREAM_PROVED_PER_KEY ||
+                    mode == OPEN_STREAM_PROVED_TOTAL_PER_WORKSPACE;
+  bool aggregate = per_workspace || mode == OPEN_STREAM_TOTAL ||
+                   mode == OPEN_STREAM_PROVED_TOTAL;
+  if (per_workspace)
+    memset(stream->workspace_family, 0, graph->node_count);
   stream->count = 0;
   stream->unproved = UINT16_MAX;
   stream->any_attempt_key = false;
@@ -27133,14 +27178,23 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
             field_limit - fields, proof_only, distinct_invocation_paths, &tally,
             workspace ? operand : NULL, scope_needed ? &scope_view : NULL,
             filter_pathname_fields && tail.remaining ? &matches : NULL,
-            erasures_only ? &erasures : NULL);
+            erasures_only ? &erasures : NULL, per_workspace);
         if (error != SG_OK)
           return error;
+        if (per_workspace && tally.count &&
+            (!tally.family || tally.family == ROUTE_KEY_UNRESOLVED)) {
+          if (proof_only)
+            continue;
+          stream->unproved = OPEN_STREAM_INVOKE | owner;
+          return SG_OK;
+        }
         if (!proof_only && !tally.complete) {
           stream->unproved = OPEN_STREAM_INVOKE | owner;
           return SG_OK;
         }
         fields += tally.examined;
+        if (per_workspace)
+          stream->workspace_family[owner] = tally.family;
         invocation_count[owner] = tally.count;
         stream->count += tally.count;
         continue;
@@ -27607,6 +27661,41 @@ static SHELL_NONNULL(1, 2, 3, 4) uint16_t
   return UINT16_MAX;
 }
 
+/* The existing aggregate stream retains the count at each graph point.
+ * Supply one weighted label per owning workspace instead of expanding
+ * that count into a second stream or building a graph per root. */
+static SHELL_NONNULL(1, 2, 3, 4) uint16_t
+    cached_workspace_attempt_edge(const shell_flow_graph_t *flow,
+                                  const shell_flow_point_set_t *reached,
+                                  flow_schedule_cache_t *schedule,
+                                  open_route_index_t *memo, uint8_t limit) {
+  open_attempt_memo_t *attempts = &memo->attempts;
+  if (attempts->tightest_proved && limit >= attempts->tightest_proved)
+    return UINT16_MAX;
+  unsigned index = limit - 1u;
+  unsigned bit = 1u << index;
+  if (!(attempts->known & bit)) {
+    uint8_t weights[SHELL_FLOW_MAX_POINTS], labels[SHELL_FLOW_MAX_POINTS];
+    for (uint16_t at = 0; at < flow->point_count; ++at) {
+      unsigned count = memo->stream.offsets[at + 1u] - memo->stream.offsets[at];
+      weights[at] = count > limit ? (uint8_t)(limit + 1u) : (uint8_t)count;
+      labels[at] =
+          count ? memo->stream.workspace_family[flow->points[at].owner] : 0u;
+    }
+    ensure_flow_schedule(flow, reached, schedule);
+    uint16_t point = shell_flow_weighted_label_attempt_limit(
+        flow, &schedule->value, labels, weights, limit);
+    attempts->conflicts[index] =
+        point == SHELL_FLOW_NO_POINT
+            ? UINT16_MAX
+            : OPEN_STREAM_INVOKE | flow->points[point].owner;
+    attempts->known |= (uint8_t)bit;
+    if (point == SHELL_FLOW_NO_POINT)
+      attempts->tightest_proved = limit;
+  }
+  return attempts->conflicts[index];
+}
+
 /* Return the selected captured open that crosses the modeled bound.
  * Cache the result by selector and cap, not by the outcome or rule ID. */
 static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
@@ -27667,7 +27756,10 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
       {graph, flow, commands, reached, schedule}, environment, visits};
   sg_error_t error = prepare_open_route_index(
       graph, flow, commands, clause, opens, subjects, memo, operand,
-      proof_only
+      step->rule.pathname_budget_per_workspace
+          ? (proof_only ? OPEN_STREAM_PROVED_TOTAL_PER_WORKSPACE
+                        : OPEN_STREAM_TOTAL_PER_WORKSPACE)
+      : proof_only
           ? (total ? OPEN_STREAM_PROVED_TOTAL : OPEN_STREAM_PROVED_PER_KEY)
           : (total ? OPEN_STREAM_TOTAL : OPEN_STREAM_PER_KEY),
       step->rule.distinct_invocation_paths, step->rule.command_budget_phase,
@@ -27684,7 +27776,15 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
                       : distinct_target_cap(step->rule.action);
     if (cap)
       edge = cached_sparse_distinct_edge(flow, reached, schedule, memo, cap);
-    else if (step->rule.pathname_budget_checkpoint) {
+    else if (step->rule.pathname_budget_per_workspace) {
+      unsigned cost =
+          flow->point_count * (3u + step->rule.max_attempts) * ROUTE_KEY_PLANES;
+      if (cost > SG_EFFECT_MAX_VISITS - *visits)
+        return SG_ERR_TRUNC;
+      *visits += cost;
+      edge = cached_workspace_attempt_edge(flow, reached, schedule, memo,
+                                           (uint8_t)step->rule.max_attempts);
+    } else if (step->rule.pathname_budget_checkpoint) {
       error = checkpoint_open_attempt_edge(step, flow, reached, schedule, memo,
                                            subjects, completion_live, visits,
                                            &edge, proof_only);

@@ -3851,6 +3851,13 @@ typedef struct {
    * No actual cleanup or state restoration is inferred. */
   const st_policy_t *pathname_budget_checkpoint;
   uint8_t pathname_budget_checkpoint_phases;
+  /* A unary total workspace pathname budget with workspace_root_position:
+   * check the bound independently for each represented lexical workspace
+   * on a route, rather than sharing a global count. Use a cap in the
+   * bounded per-key range. Ambiguous workspace identities are unresolved;
+   * selecting a root does not identify a runtime filesystem object.
+   * Incompatible with checkpoint resets and per-invocation path dedup. */
+  bool pathname_budget_per_workspace;
   /* Optional for a pipe equality or precedence policy. A sequence of up to four
    * netstrings, each containing one to eight netstring values. Empty is
    * permitted when at least one endpoint uses a KEEP_EMPTY precedence profile.
