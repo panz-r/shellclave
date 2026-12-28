@@ -2821,7 +2821,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
       c->setting_value_origin == SG_EFFECT_SETTING_ORIGIN_NAMED_PROFILE ||
       c->setting_value_origin == SG_EFFECT_SETTING_ORIGIN_EXPLICIT_OR_NAMED;
   if (c->setting_value_origin &&
-      (c->setting_value_origin > SG_EFFECT_SETTING_ORIGIN_LOCAL_ENVIRONMENT ||
+      (c->setting_value_origin >
+           SG_EFFECT_SETTING_ORIGIN_INHERITED_ENVIRONMENT ||
        (c->kind != SG_EFFECT_COMMAND_LAST_OPTION_IN_SET &&
         c->kind != SG_EFFECT_COMMAND_LAST_SHORT_OPTION_IN_SET &&
         c->kind != SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE &&
@@ -3380,7 +3381,8 @@ static SHELL_NONNULL(1) unsigned helper_binding_open_origin(
  * without requiring the value predicate that the pipe comparison replaces. */
 static bool setting_environment_origin(uint8_t origin) {
   return origin == SG_EFFECT_SETTING_ORIGIN_ENVIRONMENT ||
-         origin == SG_EFFECT_SETTING_ORIGIN_LOCAL_ENVIRONMENT;
+         origin == SG_EFFECT_SETTING_ORIGIN_LOCAL_ENVIRONMENT ||
+         origin == SG_EFFECT_SETTING_ORIGIN_INHERITED_ENVIRONMENT;
 }
 
 static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
@@ -4099,6 +4101,8 @@ static bool valid_clause(const sg_effect_clause_t *c) {
       (c->setting_value_origin == SG_EFFECT_SETTING_ORIGIN_ENVIRONMENT &&
        !c->environment_precedence) ||
       c->setting_value_origin == SG_EFFECT_SETTING_ORIGIN_LOCAL_ENVIRONMENT ||
+      c->setting_value_origin ==
+          SG_EFFECT_SETTING_ORIGIN_INHERITED_ENVIRONMENT ||
       (c->pipe_option_key_named_profile && c->environment_precedence) ||
       c->operand_model->lexical_absolute_route_key ||
       (c->environment_precedence
@@ -10921,8 +10925,8 @@ typedef struct {
   setting_test_t expected_profile;
   const sg_effect_clause_t *profile_clause;
   uint32_t profile_options;
-  bool profile_keeps_empty, profile_test_ready, profile_requires_local,
-      profile_skip_absent;
+  bool profile_keeps_empty, profile_test_ready, profile_skip_absent;
+  uint8_t profile_binding_origin;
   uint8_t profile_fallback_grade; /* fact_truth_t */
   uint8_t profile_comparison[SHELL_DEP_MAX_NODES];
   /* Names borrow installed clause bytes. These exact graph facts only
@@ -16654,6 +16658,11 @@ typedef fact_truth_t (*effective_env_value_test_t)(
  * of the same relative configuration request). Do not merge absence into
  * Unknown before testing the lower-priority source. */
 enum { ENV_VALUE_MAY_FALL_THROUGH = 1u << 3 };
+enum env_binding_origin {
+  ENV_BINDING_ANY,
+  ENV_BINDING_LOCAL,
+  ENV_BINDING_INHERITED,
+};
 typedef struct {
   effective_env_value_test_t test;
   unsigned (*classify)(sg_effect_operand_bytes_t, const void *, unsigned);
@@ -16673,7 +16682,8 @@ static inline SHELL_NONNULL(1, 2, 4, 5, 7) fact_truth_t
                                  effective_env_value_reducer_t reducer,
                                  const void *test_context, bool keeps_empty,
                                  fact_truth_t fallback_grade,
-                                 bool *may_fallback, bool command_local_only) {
+                                 bool *may_fallback,
+                                 enum env_binding_origin binding_origin) {
   char storage[SG_EFFECT_MAX_OPERAND_TEXT];
   bool fallback = true;
   unsigned grades = 0;
@@ -16706,13 +16716,20 @@ static inline SHELL_NONNULL(1, 2, 4, 5, 7) fact_truth_t
         continue;
       }
       sg_effect_operand_bytes_t bytes = {value.data, value.length};
+      bool wrong_origin = (binding_origin == ENV_BINDING_LOCAL && !local) ||
+                          (binding_origin == ENV_BINDING_INHERITED && local);
       unsigned possible =
-          command_local_only && !local ? 1u << FACT_NO
-          : reducer.classify
+          reducer.classify
               ? reducer.classify(bytes, test_context, (unsigned)row)
-              : 1u << reducer.test(bytes, test_context);
+          : wrong_origin ? 1u << FACT_NO
+                         : 1u << reducer.test(bytes, test_context);
       if (possible & (1u << FACT_UNKNOWN))
         return FACT_UNKNOWN;
+      if (wrong_origin && (possible & ~(unsigned)ENV_VALUE_MAY_FALL_THROUGH)) {
+        /* Apply provenance only to contributing winners. A profile that
+         * contributes no value can still select a lower-priority source. */
+        possible = (possible & ENV_VALUE_MAY_FALL_THROUGH) | (1u << FACT_NO);
+      }
       fallback |= (possible & ENV_VALUE_MAY_FALL_THROUGH) != 0;
       grades |= possible & ~(unsigned)ENV_VALUE_MAY_FALL_THROUGH;
       if (grades == ((1u << FACT_YES) | (1u << FACT_NO)))
@@ -16733,11 +16750,11 @@ static inline SHELL_NONNULL(1, 2, 4, 5, 6, 7) fact_truth_t
         const env_flow_context_t *ctx, env_prefix_index_t *index, uint8_t owner,
         uint32_t *visits, sg_error_t *error, effective_env_value_test_t test,
         const void *test_context, bool keeps_empty, fact_truth_t fallback_grade,
-        bool *may_fallback, bool command_local_only) {
+        bool *may_fallback, enum env_binding_origin binding_origin) {
   return reduce_effective_env_winners(
       ctx, index, owner, visits, error,
       (effective_env_value_reducer_t){.test = test}, test_context, keeps_empty,
-      fallback_grade, may_fallback, command_local_only);
+      fallback_grade, may_fallback, binding_origin);
 }
 
 static inline SHELL_NONNULL(1, 2, 4, 5, 6, 7) fact_truth_t
@@ -16748,9 +16765,9 @@ static inline SHELL_NONNULL(1, 2, 4, 5, 6, 7) fact_truth_t
                                const void *test_context, bool keeps_empty,
                                fact_truth_t fallback_grade,
                                bool *may_fallback) {
-  return effective_env_winners_with_origin(ctx, index, owner, visits, error,
-                                           test, test_context, keeps_empty,
-                                           fallback_grade, may_fallback, false);
+  return effective_env_winners_with_origin(
+      ctx, index, owner, visits, error, test, test_context, keeps_empty,
+      fallback_grade, may_fallback, ENV_BINDING_ANY);
 }
 
 static SHELL_NONNULL(2) fact_truth_t
@@ -16842,7 +16859,7 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
                                           test_environment_profile_request},
       &request, index->profile_keeps_empty,
       (fact_truth_t)index->profile_fallback_grade, NULL,
-      index->profile_requires_local);
+      index->profile_binding_origin);
 }
 
 static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
@@ -16857,14 +16874,14 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
       ctx, index, owner, visits, error, test_effective_setting,
       &index->expected_profile, index->profile_keeps_empty,
       (fact_truth_t)index->profile_fallback_grade, NULL,
-      index->profile_requires_local);
+      index->profile_binding_origin);
 }
 
 static SHELL_NONNULL(1, 2, 3, 4, 6) sg_error_t prepare_effective_profile(
     const sg_effect_step_t *step, const shell_dep_graph_t *graph,
     const sg_effect_operand_bytes_t *names, env_prefix_index_t *index,
     setting_test_t expected, uint32_t *visits, fact_truth_t fallback_grade,
-    bool keep_empty, bool requires_local) {
+    bool keep_empty, enum env_binding_origin binding_origin) {
   sg_error_t error =
       index_env_profile(graph, names, step->env_profile_count, index, visits);
   if (error != SG_OK)
@@ -16888,7 +16905,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 6) sg_error_t prepare_effective_profile(
         !equal_operand_model(prior->operand_model, clause->operand_model))) ||
       index->profile_keeps_empty != keep_empty ||
       index->profile_fallback_grade != fallback_grade ||
-      index->profile_requires_local != requires_local ||
+      index->profile_binding_origin != binding_origin ||
       !same_setting_test(index->expected_profile, expected)) {
     index->profile_test_ready = true;
     index->profile_options = options;
@@ -16896,7 +16913,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 6) sg_error_t prepare_effective_profile(
     index->profile_keeps_empty = keep_empty;
     index->profile_skip_absent = skip_absent;
     index->profile_fallback_grade = (uint8_t)fallback_grade;
-    index->profile_requires_local = requires_local;
+    index->profile_binding_origin = (uint8_t)binding_origin;
     index->expected_profile = expected;
     memset(index->profile_comparison, 0,
            graph->node_count * sizeof(*index->profile_comparison));
@@ -17832,7 +17849,8 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
   if (clause->workspace_root_precedence)
     return effective_env_winners_with_origin(
         ctx, index, owner, visits, error, test, paths, true, absence, NULL,
-        clause->workspace_root_requires_command_assignment);
+        clause->workspace_root_requires_command_assignment ? ENV_BINDING_LOCAL
+                                                           : ENV_BINDING_ANY);
   const shell_dep_doc_t *local = index->latest[0][owner];
   if (!local && clause->workspace_root_requires_command_assignment)
     return FACT_NO;
@@ -18063,7 +18081,9 @@ static SHELL_NONNULL(1, 2, 3, 8, 9, 10) fact_truth_t workspace_winners_test(
   return effective_env_winners_with_origin(
       ctx, index, owner, visits, error, test_workspace_winner, &test, true,
       protected_workspace_path_kind(clause->kind) ? FACT_UNKNOWN : FACT_NO,
-      NULL, clause->workspace_root_requires_command_assignment);
+      NULL,
+      clause->workspace_root_requires_command_assignment ? ENV_BINDING_LOCAL
+                                                         : ENV_BINDING_ANY);
 }
 
 /* Keep complete root alternatives separate. One root list may reject
@@ -18614,7 +18634,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 7, 8) fact_truth_t
   bool local_only = clause->workspace_root_requires_command_assignment;
   fact_truth_t origin = effective_env_winners_with_origin(
       ctx, index, owner, visits, error, collect_workspace_winner, &options,
-      true, local_only ? FACT_NO : FACT_YES, &absent, local_only);
+      true, local_only ? FACT_NO : FACT_YES, &absent,
+      local_only ? ENV_BINDING_LOCAL : ENV_BINDING_ANY);
   if (origin != FACT_YES)
     return origin;
   return workspace_tail_values(ctx->graph, cmd, clause, winners.values, tail,
@@ -18868,7 +18889,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
                               ? SETTING_SET
                               : SETTING_LITERAL,
                       .bytes = {value, value_length}},
-                  visits, FACT_UNKNOWN, false, false);
+                  visits, FACT_UNKNOWN, false, ENV_BINDING_ANY);
   } else if (c->workspace_root_precedence) {
     sg_effect_operand_bytes_t names[ENV_PREFIX_WIDTH];
     compiled_env_profile(step, c->environment_precedence, names);
@@ -19338,7 +19359,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
             step, graph, names, env, expected, visits, fallback,
             setting_env_keeps_empty(profile->kind),
             clause->setting_value_origin ==
-                SG_EFFECT_SETTING_ORIGIN_LOCAL_ENVIRONMENT);
+                    SG_EFFECT_SETTING_ORIGIN_LOCAL_ENVIRONMENT
+                ? ENV_BINDING_LOCAL
+            : clause->setting_value_origin ==
+                    SG_EFFECT_SETTING_ORIGIN_INHERITED_ENVIRONMENT
+                ? ENV_BINDING_INHERITED
+                : ENV_BINDING_ANY);
         if (error != SG_OK)
           return error;
         profile_ready = true;
@@ -24637,7 +24663,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
         (effective_env_value_reducer_t){.test = collect_workspace_winner,
                                         .possibly_excluded_inherited =
                                             local_only ? &inherited : NULL},
-        &options, true, FACT_YES, &absent, false);
+        &options, true, FACT_YES, &absent, ENV_BINDING_ANY);
     if (error != SG_OK)
       return error;
     excluded = local_only && !winners->count && resolved == FACT_YES;
@@ -25829,7 +25855,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 7, 8, 9) uint16_t
             .possibly_excluded_inherited =
                 selector->workspace_root_requires_command_assignment ? &excluded
                                                                      : NULL},
-        &slot, true, FACT_YES, &absent, false);
+        &slot, true, FACT_YES, &absent, ENV_BINDING_ANY);
     if (resolved != FACT_YES)
       return UINT16_MAX;
     absent |= excluded;

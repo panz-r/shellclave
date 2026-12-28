@@ -1781,6 +1781,9 @@ typedef enum {
   SG_EFFECT_SETTING_ORIGIN_ENVIRONMENT,
   /* The winning environment row must be assigned by this invocation. */
   SG_EFFECT_SETTING_ORIGIN_LOCAL_ENVIRONMENT,
+  /* The winning row must arrive through inherited export state. A
+   * command-local override does not qualify even if its value is equal. */
+  SG_EFFECT_SETTING_ORIGIN_INHERITED_ENVIRONMENT,
 } sg_effect_setting_origin_t;
 
 typedef enum {

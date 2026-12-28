@@ -46132,6 +46132,36 @@ static void test_environment_selected_configuration_profile(void) {
                     "else cd ./legacy || exit 1; fi; CONFIG=x "
                     "BACKUP=/project/legacy/a transport peer",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_effect_rule_t inherited = rule;
+  inherited.id += 101;
+  inherited.first.setting_value_origin =
+      SG_EFFECT_SETTING_ORIGIN_INHERITED_ENVIRONMENT;
+  inherited.second.kind = SG_EFFECT_COMMAND_ENV_PRECEDENCE_KEEP_EMPTY;
+  inherited.second.environment_precedence = "CONFIG:BACKUP";
+  inherited.second.environment_precedence_length = sizeof "CONFIG:BACKUP" - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &inherited, 1) == SG_OK);
+  check_with_limits(gate,
+                    "export BACKUP=team/a && CONFIG=team/n transport peer",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export BACKUP=team/a && CONFIG=team/a transport peer",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, inherited.id);
+  check_with_limits(gate,
+                    "export BACKUP=team/a && CONFIG=unknown transport peer",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, inherited.id);
+  sg_effect_rule_t local = inherited;
+  local.id++;
+  local.first.setting_value_origin = SG_EFFECT_SETTING_ORIGIN_LOCAL_ENVIRONMENT;
+  CHECK(sg_gate_set_effect_rules(gate, &local, 1) == SG_OK);
+  check_with_limits(gate,
+                    "export CONFIG=team/n && BACKUP=team/a transport peer",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export CONFIG=team/a && BACKUP=team/a transport peer",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, local.id);
+  check_with_limits(gate,
+                    "export CONFIG=unknown && BACKUP=team/a transport peer",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, local.id);
   sg_effect_rule_t omission_rules[] = {rule, rule};
   omission_rules[1].id++;
   omission_rules[1].environment_fallback_profile_skip_absent = false;
@@ -46329,6 +46359,29 @@ static void test_declared_named_setting_profiles(void) {
   check_with_limits(
       gate, "export PRIORITY=strict && PRIORITY= PROFILE=strict transport --",
       &origins_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t carried = scoped_choice[0];
+  carried.id += 2;
+  carried.first.setting_value_origin =
+      SG_EFFECT_SETTING_ORIGIN_INHERITED_ENVIRONMENT;
+  CHECK(sg_gate_set_effect_rules(gate, &carried, 1) == SG_OK);
+  check_with_limits(gate, "export PRIORITY=strict && PROFILE=old transport --",
+                    &origins_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "export PRIORITY=strict && PRIORITY=strict transport --",
+      &origins_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, carried.id);
+  check_with_limits(gate, "export PROFILE=strict && PRIORITY= transport --",
+                    &origins_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "export PROFILE=strict && PRIORITY=$opaque transport --",
+      &origins_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, carried.id);
+  check_with_limits(gate, "export PROFILE=strict && transport --profile=strict",
+                    &origins_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    carried.id);
+  sg_effect_rule_t cache_order[] = {scoped_choice[0], carried};
+  CHECK(sg_gate_set_effect_rules(gate, cache_order, 2) == SG_OK);
+  check_with_limits(gate, "export PRIORITY=old && PRIORITY=strict transport --",
+                    &origins_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    carried.id);
   environment_only.action = SG_EFFECT_REQUIRE;
   environment_only.second = (sg_effect_clause_t){0};
   CHECK(sg_gate_set_effect_rules(gate, &environment_only, 1) == SG_ERR_INVALID);
