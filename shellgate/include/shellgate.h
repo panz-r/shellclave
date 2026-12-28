@@ -2955,8 +2955,9 @@ typedef struct {
      * descriptor plus one, not a later retained binding. Zero is any. */
     uint32_t background_open_descriptor_plus_one;
     /* For captured open findings, pathname attempt budgets, prior return
-     * requirements, cleanup/freshness, and pipeline setup status, select the
-     * original numeric fd plus one. Later descriptor copies or replacement do
+     * requirements, cleanup/freshness, pipeline setup status, and setup
+     * umask or resource-limit requirements, select the original numeric fd
+     * plus one. Later descriptor copies or replacement do
      * not change this selector. A single open is still counted once even when
      * several edges represent it. */
     uint32_t original_open_descriptor_plus_one;

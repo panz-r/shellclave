@@ -1348,7 +1348,8 @@ static SHELL_NONNULL(1) bool valid_setup_path_scope(
               setup_limit_resource(clause) != SHELL_FLOW_SOFT_LIMIT_FSIZE
           ? OPEN_BUDGET_MODES
           : OPEN_BUDGET_WRITE | OPEN_BUDGET_RDWR;
-  return !(clause->setup_path_open_modes & ~allowed) &&
+  return clause->original_open_descriptor_plus_one <= SHELL_DEP_FD_MAX + 1u &&
+         !(clause->setup_path_open_modes & ~allowed) &&
          valid_open_path_scope(clause, true);
 }
 
@@ -3987,6 +3988,7 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
   if (c->pipe_receiver_descriptor && !command_byte_key_kind(c->kind) &&
       !pipe_setting_role(c->kind) && !option_key &&
       c->kind != SG_EFFECT_BACKGROUND_OPEN_IN_SCOPE &&
+      c->kind != SG_EFFECT_FILE_SETUP_UMASK && !setup_limit_kind(c->kind) &&
       !direct_open_scope_kind(c->kind) && !pathname_budget_kind(c->kind))
     return false;
   unsigned output_lane = nonpipe_output_lane(c->kind);
@@ -4938,11 +4940,15 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
        !open_budget_action(r->action) && !prior_return_action(r->action) &&
        !pipeline_setup_open_rule(r) && !setup_lifecycle) ||
       ((direct_open_scope_kind(r->second.kind) ||
-        pathname_budget_kind(r->second.kind)) &&
+        pathname_budget_kind(r->second.kind) ||
+        r->second.kind == SG_EFFECT_FILE_SETUP_UMASK ||
+        setup_limit_kind(r->second.kind)) &&
        r->second.original_open_descriptor_plus_one) ||
       (r->invalidator &&
        (direct_open_scope_kind(r->invalidator->kind) ||
-        pathname_budget_kind(r->invalidator->kind)) &&
+        pathname_budget_kind(r->invalidator->kind) ||
+        r->invalidator->kind == SG_EFFECT_FILE_SETUP_UMASK ||
+        setup_limit_kind(r->invalidator->kind)) &&
        r->invalidator->original_open_descriptor_plus_one))
     return false;
   bool profile_row_options = environment_profile_has_row_slots(r);
@@ -12489,23 +12495,25 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
   return SG_OK;
 }
 
-/* An unavailable original open mode is a possible selected open, never
- * a proof of either inclusion or exclusion under a mode filter. */
+/* Retain the original mode and descriptor from the same captured setup
+ * edge. Missing mode or descriptor evidence is not a proved exclusion. */
 static SHELL_NONNULL(1, 2, 3) fact_truth_t
     setup_attribute_scope(const shell_dep_graph_t *graph,
                           setup_open_index_t *opens,
                           const sg_effect_clause_t *clause, uint16_t slot) {
-  uint16_t mask = clause->setup_path_open_modes;
   bool read = slot >= opens->count;
   const shell_dep_edge_t *edge = &graph->edges[opens->edges[slot]];
   uint32_t doc = read ? edge->from : edge->to;
-  uint8_t mode = graph->nodes[doc].doc.path_open_mode;
-  if (mask && mode != SHELL_DEP_PATH_OPEN_NONE && !(mask & (1u << mode)))
+  fact_truth_t fd =
+      original_open_descriptor_grade(read ? edge->target_fd : edge->source_fd,
+                                     clause->original_open_descriptor_plus_one);
+  fact_truth_t mode = original_open_mode_grade(
+      graph->nodes[doc].doc.path_open_mode, clause->setup_path_open_modes);
+  fact_truth_t selected = fd < mode ? fd : mode;
+  if (selected == FACT_NO)
     return FACT_NO;
   fact_truth_t path = cached_open_document(graph, opens, clause, doc, NULL);
-  return path == FACT_YES && mask && mode == SHELL_DEP_PATH_OPEN_NONE
-             ? FACT_UNKNOWN
-             : path;
+  return path < selected ? path : selected;
 }
 
 static fact_truth_t compare_setting_value(sg_effect_operand_bytes_t value,
@@ -17136,14 +17144,17 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11, 12) sg_error_t
     prepare_open_scope(opens, clause);
   uint16_t end = opens->count + (input ? opens->input_count : 0u);
   uint8_t seen[SHELL_DEP_MAX_NODES] = {0};
+  bool deduplicate = !clause->original_open_descriptor_plus_one;
   for (uint16_t j = output ? 0 : opens->count; j < end; ++j) {
     uint16_t id = opens->edges[j];
     bool read = j >= opens->count;
     uint32_t owner = read ? graph->edges[id].to : graph->edges[id].from;
     uint32_t doc = read ? graph->edges[id].from : graph->edges[id].to;
-    if (seen[doc])
-      continue;
-    seen[doc] = 1;
+    if (deduplicate) {
+      if (seen[doc])
+        continue;
+      seen[doc] = 1;
+    }
     fact_truth_t proof =
         limits && opens->phase_truth[j] == FACT_YES
             ? soft_limit_interval(limits[owner],

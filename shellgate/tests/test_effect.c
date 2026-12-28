@@ -21828,6 +21828,37 @@ static void test_pathname_setup_descriptor_bound(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "ulimit -S -n 32 && emit_fixture <in", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 60263);
+  rules[0].first.original_open_descriptor_plus_one = 4u;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  sg_effect_result_t selected =
+      check_with_limits(gate, "ulimit -S -n 32 && emit_fixture 3<in <other",
+                        &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[0].id);
+  CHECK(graph.edges[selected.first_edge].target_fd == 3u);
+  check_with_limits(gate, "ulimit -S -n 32 && emit_fixture <in 3<&0", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "ulimit -S -n 32 && emit_fixture 3<in 3<&-", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[0].id);
+  rules[0].first.original_open_descriptor_plus_one = SHELL_DEP_FD_MAX + 2u;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_ERR_INVALID);
+
+  add_command_pattern(commands, "umask *");
+  limits.capture_output_opens = true;
+  sg_effect_rule_t creation = {
+      .id = 60265,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_FILE_SETUP_UMASK,
+                .required_umask = 0077,
+                .original_open_descriptor_plus_one = 4u}};
+  CHECK(sg_gate_set_effect_rules(gate, &creation, 1) == SG_OK);
+  selected =
+      check_with_limits(gate, "umask 022 && emit_fixture 3>log 3>&-", &limits,
+                        SG_EFFECT_MATCH, SG_VERDICT_DENY, creation.id);
+  CHECK(graph.edges[selected.first_edge].source_fd == 3u);
+  check_with_limits(gate, "umask 022 && emit_fixture >log 3>&1", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "umask 077 && emit_fixture 3>log", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(commands);
 }
