@@ -1880,6 +1880,15 @@ uint16_t shell_flow_sparse_weighted_label_attempt_limit(
     const uint16_t *offsets, const uint8_t *labels, const uint8_t *weights,
     uint8_t limit) SHELL_NONNULL(1, 2, 3, 4, 5);
 
+/* Weighted bounds on the retained closure after removing outgoing reset
+ * edges. Reset successors are still reachable but start with no history
+ * from the cut edge. NULL resets selects the ordinary schedule. */
+uint16_t shell_flow_sparse_weighted_label_attempt_limit_on_schedule(
+    const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
+    const shell_flow_edge_cuts_t *resets, const uint16_t *offsets,
+    const uint8_t *labels, const uint8_t *weights, uint8_t limit)
+    SHELL_NONNULL(1, 2, 4, 5, 6);
+
 /* The same sparse bound with unresolved key observations. Zero still
  * contributes nothing. SHELL_FLOW_ANY_ATTEMPT_KEY contributes once to
  * each key's possible count, including an otherwise unobserved key.
