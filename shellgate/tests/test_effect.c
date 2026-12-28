@@ -52731,6 +52731,15 @@ static void test_fixed_toolchain_path_list_with_cwd_alternatives(void) {
   check_with_limits(
       gate, "export TOOL_PATH=/project/tool/bin || exit 1; command -- worker",
       &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, lookup.id);
+  check_with_limits(gate, "TOOL_PATH=tool/bin command -p worker", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "TOOL_PATH=/outside command -p worker", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, lookup.id);
+  lookup.first.executable_standard_path_request =
+      SG_EFFECT_STANDARD_PATH_NOT_REQUESTED;
+  CHECK(sg_gate_set_effect_rules(gate, &lookup, 1) == SG_OK);
+  check_with_limits(gate, "TOOL_PATH=tool/bin command -- worker", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
   static const char overlapping[] =
       "TOOL_PATH=17:/project/tool/bin,13:/project/tool,";
   ordered.first.environment_assignment = overlapping;

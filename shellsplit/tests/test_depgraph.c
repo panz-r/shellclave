@@ -16382,6 +16382,26 @@ TEST(validation_rejects_assignment_after_unrelated_argv) {
   ASSERT(!shell_dep_graph_validate(&graph).valid);
   ASSERT(parse("x=1 export y=2; command export z=3", &graph) == SHELL_DEP_OK);
   ASSERT(shell_dep_graph_validate(&graph).valid);
+  const char *external_forms[] = {"x=1 command -- worker",
+                                  "x=1 command -p worker"};
+  for (size_t j = 0; j < sizeof external_forms / sizeof external_forms[0];
+       ++j) {
+    ASSERT(parse(external_forms[j], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    edge = round4_edge(&graph, SHELL_EDGE_ENV);
+    ASSERT(edge != UINT32_MAX &&
+           graph.edges[edge].flags == SHELL_DEP_EDGE_FLAG_ENV_PREFIX);
+    shell_dep_cmd_t *wrapped = &graph.nodes[graph.edges[edge].to].cmd;
+    ASSERT(wrapped->effective_command_known &&
+           wrapped->effective_command_wrapper == SHELL_DEP_COMMAND_SEARCH);
+    ASSERT(wrapped->effective_command_standard_path_requested == (j == 1u));
+  }
+  ASSERT(parse("x=1 command -- printf hi", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  edge = round4_edge(&graph, SHELL_EDGE_ENV);
+  ASSERT(edge != UINT32_MAX && graph.edges[edge].flags == 0);
+  graph.edges[edge].flags = SHELL_DEP_EDGE_FLAG_ENV_PREFIX;
+  ASSERT(!shell_dep_graph_validate(&graph).valid);
   pass_count++;
 }
 

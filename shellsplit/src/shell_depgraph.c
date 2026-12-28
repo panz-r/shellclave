@@ -4452,6 +4452,16 @@ static bool add_doc_file_named_fd_open(shell_dep_graph_t *g, uint32_t max_nodes,
   return true;
 }
 
+/* The documented launch environment follows an external target of
+ * Bash command (including -p), not a builtin or an exec-specific setup.
+ * The wrapper's search-path selection does not replace the child value. */
+static SHELL_NONNULL(2) bool dep_external_prefix_target(
+    shell_dep_command_wrapper_t wrapper, const char *target, size_t length) {
+  return (wrapper == SHELL_DEP_COMMAND_DIRECT ||
+          wrapper == SHELL_DEP_COMMAND_SEARCH) &&
+         !shell_source_word_is_builtin(target, length);
+}
+
 static bool add_doc_envvar(shell_dep_graph_t *g, uint32_t max_nodes,
                            uint32_t max_edges, const char *name,
                            uint32_t name_len, const char *value,
@@ -15313,7 +15323,7 @@ static SHELL_NONNULL(1) bool dep_scoped_builtin_source(
 static SHELL_NONNULL(2) bool dep_search_external_target(
     shell_dep_command_wrapper_t wrapper, const dep_token_t *target) {
   return wrapper == SHELL_DEP_COMMAND_SEARCH && target->start && target->len &&
-         !shell_source_word_is_builtin(target->start, target->len);
+         dep_external_prefix_target(wrapper, target->start, target->len);
 }
 
 static SHELL_NONNULL(1) bool dep_external_return_shape(
@@ -38537,10 +38547,9 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
             assignment_active && !depth &&
             range->kind == SHELL_COMMAND_SIMPLE &&
             argv_presence == DEP_ARGV_PRESENT && effective_builtin &&
-            effective_command == command &&
-            effective_wrapper == SHELL_DEP_COMMAND_DIRECT &&
-            !shell_source_word_is_builtin(effective_builtin->start,
-                                          effective_builtin->len);
+            dep_external_prefix_target(effective_wrapper,
+                                       effective_builtin->start,
+                                       effective_builtin->len);
         if (!add_doc_envvar(
                 out, max_nodes, max_edges, tok->start, assignment.name_end,
                 tok->start + assignment.equals + 1,
@@ -57175,11 +57184,13 @@ dep_validate_graph(const shell_dep_graph_t *g) {
         shell_source_assignment_word_t prefix;
         ok = !g->nodes[e->to].execution_ordinal && owner->token_count &&
              owner->effective_command_known &&
-             owner->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
+             owner->effective_command_token < owner->token_count &&
              name < value && value <= command &&
              doc->value_len <= command - value &&
-             !shell_source_word_is_builtin(owner->tokens[0],
-                                           owner->token_lens[0]) &&
+             dep_external_prefix_target(
+                 owner->effective_command_wrapper,
+                 owner->tokens[owner->effective_command_token],
+                 owner->token_lens[owner->effective_command_token]) &&
              shell_source_parse_scalar_assignment_word(
                  doc->name, (size_t)(value - name) + doc->value_len, &prefix) &&
              prefix.name_end == doc->name_len &&
