@@ -46526,6 +46526,28 @@ static void test_environment_selected_configuration_profile(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate, pass, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
                     rule.id);
+  const char cross_layer[] = "if probe_fixture; then cd ./team || exit 1; "
+                             "else cd ./legacy || exit 1; fi; "
+                             "CONFIG=y transport peer --config=x";
+  check_with_limits(gate, cross_layer, &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, rule.id);
+  model.setting_named_profile_values = (sg_effect_operand_bytes_t)OPERAND_TEXT(
+      "8:--config,15:/project/team/x,6:strict,"
+      "8:--config,17:/project/legacy/x,0:,"
+      "8:--config,15:/project/team/y,3:old,"
+      "8:--config,17:/project/legacy/y,6:strict,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, cross_layer, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "if probe_fixture; then cd ./legacy || exit 1; "
+      "else cd ./team || exit 1; fi; CONFIG=y transport peer --config=x",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe_fixture; then cd ./team || exit 1; "
+                    "else cd ./legacy || exit 1; fi; "
+                    "CONFIG=unlisted transport peer --config=x",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   model.setting_named_profile_values = saved_rows;
   sg_effect_rule_t inherited = rule;
   inherited.id += 101;

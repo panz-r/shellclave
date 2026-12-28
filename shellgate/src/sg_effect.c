@@ -12812,6 +12812,7 @@ typedef struct {
   size_t first;
   const shell_dep_graph_t *graph;
   sg_effect_operand_bytes_t profile_helper_directory;
+  setting_evidence_t *alternate_evidence;
   bool profile_alternate, profile_in_helper;
 } setting_origin_view_t;
 
@@ -13389,6 +13390,10 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
   sg_effect_operand_bytes_t other_key = {0};
   setting_evidence_t other = scan_explicit_setting(
       clause, frames, length, installed, origin, key ? &other_key : NULL);
+  if (origin.alternate_evidence && first != other) {
+    *origin.alternate_evidence = other;
+    return first;
+  }
   return first != other || (key && first == SETTING_MATCH &&
                             !equal_operand_bytes(*key, other_key))
              ? SETTING_UNPROVED
@@ -13815,8 +13820,11 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
                                maximum_depth, false, false, fields);
 }
 
+enum { SETTING_EVIDENCE_BITS = 3, SETTING_EVIDENCE_MASK = 7 };
+_Static_assert((unsigned)SETTING_WRONG_HELPER <= SETTING_EVIDENCE_MASK,
+               "two CWD lane grades fit the existing evidence byte");
 typedef struct {
-  uint8_t evidence; /* setting_evidence_t */
+  uint8_t evidence; /* primary grade, then optional alternate grade */
   uint8_t subject;  /* fact_truth_t */
 } setting_projection_t;
 
@@ -13849,21 +13857,25 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) setting_projection_t
                                            cursor.used, subjects, error);
   if (*error != SG_OK)
     return (setting_projection_t){SETTING_UNPROVED, FACT_UNKNOWN};
-  setting_origin_view_t origin = {
-      .node = node, .arguments = subjects->arguments, .graph = subjects->graph};
+  setting_evidence_t alternate = SETTING_UNTESTED;
+  setting_origin_view_t origin = {.node = node,
+                                  .arguments = subjects->arguments,
+                                  .graph = subjects->graph,
+                                  .alternate_evidence = &alternate};
   setting_evidence_t evidence =
       shape != FACT_YES ? SETTING_UNPROVED
       : helper_last_setting_kind(clause->kind)
           ? framed_helper_setting(clause, argv, &cursor, error, origin, NULL)
           : framed_setting_evidence(clause, argv, &cursor, origin, NULL);
-  if (evidence == SETTING_MATCH)
+  if (evidence == SETTING_MATCH && alternate == SETTING_UNTESTED)
     return (setting_projection_t){evidence, FACT_UNKNOWN};
   fact_truth_t subject =
       clause->owner_policy == model->shape_policy
           ? shape
           : framed_command_test(node, clause->owner_policy, argv, cursor.used,
                                 subjects, error);
-  return (setting_projection_t){evidence, subject};
+  return (setting_projection_t){
+      (uint8_t)(evidence | (alternate << SETTING_EVIDENCE_BITS)), subject};
 }
 
 /* Start at one exact framed field. The wrapper and its admitted helper
@@ -16949,6 +16961,16 @@ static SHELL_NONNULL(2) unsigned test_environment_profile_request(
   return 1u << grade;
 }
 
+enum {
+  ENV_PROFILE_BOTH_LANES,
+  ENV_PROFILE_PRIMARY_LANE,
+  ENV_PROFILE_ALTERNATE_LANE,
+  ENV_PROFILE_GRADE_BITS = 2,
+  ENV_PROFILE_GRADE_MASK = 3,
+};
+_Static_assert(FACT_YES + 1 <= ENV_PROFILE_GRADE_MASK,
+               "environment memo grade and empty sentinel fit in two bits");
+
 /* SETTING_ABSENT from a helper was issued only after wrapper, shape,
  * helper and directory admission. Read that field from the same argv
  * journal; do not reconstruct the frame or retain a pathname per owner. */
@@ -16956,7 +16978,8 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
     test_effective_named_profile(const env_flow_context_t *ctx,
                                  env_prefix_index_t *index, uint8_t owner,
                                  uint32_t *visits, sg_error_t *error,
-                                 const shell_command_arguments_t *arguments) {
+                                 const shell_command_arguments_t *arguments,
+                                 unsigned lane) {
   const sg_effect_clause_t *clause = index->profile_clause;
   const shell_dep_node_t *node = &ctx->graph->nodes[owner];
   environment_profile_request_t request = {
@@ -16985,11 +17008,13 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
       .profile_options = index->profile_options,
       .required_row = index->profile_required_row};
   fact_truth_t fallback = (fact_truth_t)index->profile_fallback_grade;
+  request.origin.profile_alternate = lane == ENV_PROFILE_ALTERNATE_LANE;
   fact_truth_t result = reduce_effective_env_winners(
       ctx, index, owner, visits, error, reducer, &request,
       index->profile_keeps_empty, fallback, NULL,
       index->profile_binding_origin);
-  if (*error != SG_OK || result == FACT_UNKNOWN ||
+  if (lane != ENV_PROFILE_BOTH_LANES || *error != SG_OK ||
+      result == FACT_UNKNOWN ||
       !request.model->spec.setting_named_profile_lexical_path ||
       !node->cmd.cwd_alternate)
     return result;
@@ -17009,10 +17034,11 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
     effective_env_profile_test(const env_flow_context_t *ctx,
                                env_prefix_index_t *index, uint8_t owner,
                                uint32_t *visits, sg_error_t *error,
-                               const shell_command_arguments_t *arguments) {
+                               const shell_command_arguments_t *arguments,
+                               unsigned lane) {
   if (index->profile_clause)
     return test_effective_named_profile(ctx, index, owner, visits, error,
-                                        arguments);
+                                        arguments, lane);
   return reduce_effective_env_winners(
       ctx, index, owner, visits, error,
       (effective_env_value_reducer_t){.test = test_effective_setting,
@@ -17073,17 +17099,22 @@ static SHELL_NONNULL(1, 2, 3, 4, 6) sg_error_t prepare_effective_profile(
   return SG_OK;
 }
 
-static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t memoized_effective_profile_test(
-    const env_flow_context_t *ctx, env_prefix_index_t *index, uint8_t owner,
-    uint32_t *visits, sg_error_t *error,
-    const shell_command_arguments_t *arguments) {
-  uint8_t memo = index->profile_comparison[owner];
-  if (memo)
-    return (fact_truth_t)(memo - 1u);
-  fact_truth_t proof =
-      effective_env_profile_test(ctx, index, owner, visits, error, arguments);
+static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
+    memoized_effective_profile_test(const env_flow_context_t *ctx,
+                                    env_prefix_index_t *index, uint8_t owner,
+                                    uint32_t *visits, sg_error_t *error,
+                                    const shell_command_arguments_t *arguments,
+                                    unsigned lane) {
+  unsigned shift = lane * ENV_PROFILE_GRADE_BITS;
+  uint8_t cached = index->profile_comparison[owner];
+  unsigned grade = (cached >> shift) & ENV_PROFILE_GRADE_MASK;
+  if (grade)
+    return (fact_truth_t)(grade - 1u);
+  fact_truth_t proof = effective_env_profile_test(ctx, index, owner, visits,
+                                                  error, arguments, lane);
   if (*error == SG_OK)
-    index->profile_comparison[owner] = (uint8_t)(proof + 1u);
+    index->profile_comparison[owner] =
+        cached | (uint8_t)((proof + 1u) << shift);
   return proof;
 }
 
@@ -19333,8 +19364,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
       if (error != SG_OK)
         return error;
     } else if (profile) {
-      predicate = memoized_effective_profile_test(ctx, index, (uint8_t)i,
-                                                  visits, &error, NULL);
+      predicate = memoized_effective_profile_test(
+          ctx, index, (uint8_t)i, visits, &error, NULL, ENV_PROFILE_BOTH_LANES);
       if (error != SG_OK)
         return error;
     } else if (presence_only) {
@@ -19487,13 +19518,16 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
       return error;
     if (projection.subject == FACT_NO)
       continue;
+    setting_evidence_t primary = projection.evidence & SETTING_EVIDENCE_MASK;
+    setting_evidence_t alternate = projection.evidence >> SETTING_EVIDENCE_BITS;
     /* A wrong helper fails the obligation, but its setting grammar does
      * not apply and therefore cannot prove a setting mismatch. */
-    if (projection.evidence == SETTING_WRONG_HELPER &&
+    if (primary == SETTING_WRONG_HELPER &&
         step->rule.action == SG_EFFECT_DENY_IF)
       continue;
-    fact_truth_t proof = setting_satisfies(projection.evidence);
-    if (layered && projection.evidence == SETTING_ABSENT) {
+    fact_truth_t proof = setting_satisfies(primary);
+    fact_truth_t other = setting_satisfies(alternate);
+    if (layered && (primary == SETTING_ABSENT || alternate == SETTING_ABSENT)) {
       if (!profile_ready) {
         sg_effect_operand_bytes_t names[ENV_PREFIX_WIDTH];
         const sg_effect_clause_t *profile = &step->rule.second;
@@ -19524,11 +19558,20 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
           return error;
         profile_ready = true;
       }
-      proof = memoized_effective_profile_test(ctx, env, (uint8_t)owner, visits,
-                                              &error, subjects->arguments);
+      if (primary == SETTING_ABSENT)
+        proof = memoized_effective_profile_test(
+            ctx, env, (uint8_t)owner, visits, &error, subjects->arguments,
+            alternate == SETTING_UNTESTED ? ENV_PROFILE_BOTH_LANES
+                                          : ENV_PROFILE_PRIMARY_LANE);
+      else if (alternate == SETTING_ABSENT)
+        other = memoized_effective_profile_test(
+            ctx, env, (uint8_t)owner, visits, &error, subjects->arguments,
+            ENV_PROFILE_ALTERNATE_LANE);
       if (error != SG_OK)
         return error;
     }
+    if (alternate != SETTING_UNTESTED && proof != other)
+      proof = FACT_UNKNOWN;
     fact_truth_t violation = requirement_violation(projection.subject, proof);
     if (workspace_scope && violation != FACT_NO) {
       fact_truth_t scope =
