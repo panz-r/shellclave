@@ -34074,6 +34074,38 @@ static void test_direct_traversal_root_in_workspace(void) {
       "prune_fixture /project/jobs/stage /project/jobs/stage/a note",
       &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, anchored.id);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  sg_effect_rule_t setup = rule;
+  setup.id += 1100u;
+  setup.first.path_tail_common_root = true;
+  setup.first.path_tail_workspace_setup_modes = 1u
+                                                << SHELL_DEP_PATH_OPEN_TRUNCATE;
+  CHECK(sg_gate_set_effect_rules(gate, &setup, 1) == SG_OK);
+  check_with_limits(gate,
+                    "WORK_ROOTS=jobs:/other prune_fixture jobs/stage "
+                    "jobs/stage/a note >jobs/audit/sub/log",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "WORK_ROOTS=jobs:/other prune_fixture jobs/stage "
+                    "jobs/stage/a note >/other/log >jobs/log",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, setup.id);
+  check_with_limits(gate,
+                    "WORK_ROOTS=jobs:/other prune_fixture jobs/stage "
+                    "jobs/stage/a note >>/other/log >jobs/log",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  const char missing_setup[] =
+      "WORK_ROOTS=jobs:/other prune_fixture jobs/stage "
+      "jobs/stage/a note >jobs/log";
+  shell_dep_limits_t missing_capture = limits;
+  missing_capture.capture_output_opens = false;
+  CHECK(shell_dep_graph_parse(missing_setup, sizeof(missing_setup) - 1u,
+                              "/project", &missing_capture,
+                              &graph) == SHELL_DEP_OK);
+  sg_effect_result_t incomplete;
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &incomplete) ==
+        SG_OK);
+  CHECK(incomplete.status == SG_EFFECT_UNKNOWN &&
+        incomplete.rule_id == setup.id);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_effect_rule_t precedence = rule;
   precedence.first.workspace_root_precedence = true;
   precedence.first.environment_name = NULL;
@@ -34238,6 +34270,37 @@ static void test_helper_traversal_root_in_workspace(void) {
                     "WORK_ROOTS=jobs:/other relay_fixture --directory jobs "
                     "-- prune_fixture --root=stage --target=stage/item",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, anchored.id);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  sg_effect_rule_t capabilities = anchored;
+  capabilities.id += 1u;
+  capabilities.first.path_tail_workspace_directories =
+      SG_EFFECT_WORKSPACE_DIRECTORY_HELPER;
+  capabilities.first.path_tail_include_auxiliary_files = true;
+  capabilities.first.traversal_workspace_auxiliary_descriptor = 3u;
+  capabilities.first.traversal_workspace_auxiliary_open_modes =
+      1u << SHELL_DEP_PATH_OPEN_READ;
+  capabilities.first.path_tail_workspace_binding_origin =
+      SG_EFFECT_AUX_OPEN_ELSEWHERE;
+  shell_dep_limits_t captures = limits;
+  captures.capture_input_opens = captures.capture_launch_fds = true;
+  CHECK(sg_gate_set_effect_rules(gate, &capabilities, 1) == SG_OK);
+  check_with_limits(gate,
+                    "exec 3<jobs/inputs/deep/key && WORK_ROOTS=jobs:/other "
+                    "relay_fixture --directory jobs -- prune_fixture "
+                    "--root=stage --target=stage/item",
+                    &captures, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "exec 3</other/key && WORK_ROOTS=jobs:/other "
+                    "relay_fixture --directory jobs -- prune_fixture "
+                    "--root=stage --target=stage/item",
+                    &captures, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    capabilities.id);
+  check_with_limits(gate,
+                    "WORK_ROOTS=jobs:/other relay_fixture --directory jobs "
+                    "-- prune_fixture --root=stage --target=stage/item "
+                    "3<jobs/inputs/key",
+                    &captures, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    capabilities.id);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate,
                     "WORK_ROOTS=./jobs:/other relay_fixture --directory jobs "

@@ -1813,12 +1813,23 @@ static bool valid_auxiliary_open_modes(unsigned selected) {
   return !(selected & ~modes);
 }
 
-static SHELL_NONNULL(1) bool valid_auxiliary_selector(
-    const sg_effect_clause_t *clause) {
-  uint8_t fd = clause->auxiliary_descriptor;
-  return valid_auxiliary_open_modes(clause->auxiliary_open_modes) &&
+static bool valid_auxiliary_selection(uint8_t fd, uint8_t modes) {
+  return valid_auxiliary_open_modes(modes) &&
          (!fd || (fd >= SHELL_DEP_LAUNCH_FD_FIRST &&
                   fd < SHELL_DEP_LAUNCH_FD_FIRST + SHELL_DEP_LAUNCH_FD_COUNT));
+}
+
+static SHELL_NONNULL(1) bool valid_auxiliary_selector(
+    const sg_effect_clause_t *clause) {
+  return valid_auxiliary_selection(clause->auxiliary_descriptor,
+                                   clause->auxiliary_open_modes);
+}
+
+static SHELL_NONNULL(1) uint8_t
+    workspace_tail_auxiliary_modes(const sg_effect_clause_t *clause) {
+  return workspace_traversal_kind(clause->kind)
+             ? clause->traversal_workspace_auxiliary_open_modes
+             : clause->auxiliary_open_modes;
 }
 
 enum { DECIMAL_UNIT_LIMIT = 8 };
@@ -3766,14 +3777,24 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
       (c->path_tail_workspace_binding_origin > SG_EFFECT_AUX_OPEN_ELSEWHERE ||
        !(c->path_tail_include_auxiliary_files || c->path_tail_workspace_stdio)))
     return false;
+  bool traversal = workspace_traversal_kind(c->kind);
+  if ((c->traversal_workspace_auxiliary_descriptor ||
+       c->traversal_workspace_auxiliary_open_modes) &&
+      (!traversal || !c->path_tail_include_auxiliary_files))
+    return false;
   if ((c->path_tail_include_auxiliary_files || c->path_tail_workspace_stdio ||
        c->path_tail_workspace_setup_modes) &&
       (!c->path_tail_common_root ||
        (c->kind != SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST &&
-        c->kind != SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_ENV_PATH_LIST) ||
+        c->kind != SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_ENV_PATH_LIST &&
+        !workspace_traversal_kind(c->kind)) ||
        (c->path_tail_workspace_stdio & ~7u) ||
        !valid_auxiliary_open_modes(c->path_tail_workspace_setup_modes) ||
-       (c->path_tail_include_auxiliary_files && !valid_auxiliary_selector(c))))
+       (c->path_tail_include_auxiliary_files &&
+        !(traversal ? valid_auxiliary_selection(
+                          c->traversal_workspace_auxiliary_descriptor,
+                          c->traversal_workspace_auxiliary_open_modes)
+                    : valid_auxiliary_selector(c)))))
     return false;
   if (c->path_tail_workspace_directories &&
       ((c->path_tail_workspace_directories &
@@ -7549,7 +7570,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
       sg_effect_kind_t kind = step->rule.first.kind;
       if (env_workspace_auxiliary_list_kind(kind) ||
           step->rule.first.path_tail_include_auxiliary_files) {
-        uint8_t modes = step->rule.first.auxiliary_open_modes;
+        uint8_t modes = workspace_tail_auxiliary_modes(&step->rule.first);
         if (!modes || (modes & ((1u << SHELL_DEP_PATH_OPEN_READ) |
                                 (1u << SHELL_DEP_PATH_OPEN_READ_WRITE))))
           plan->launch_captures |= SG_CAPTURE_INPUT_OPENS;
@@ -8958,21 +8979,29 @@ typedef struct {
 
 /* Selection is independent of the lexical predicate. An unresolved
  * binding or mode can be selected, but never proves a selected capability. */
-static SHELL_NONNULL(1, 3) fact_truth_t
-    select_auxiliary_file(const shell_dep_graph_t *graph, uint16_t cover,
-                          const sg_effect_clause_t *selector, uint32_t slot) {
+static SHELL_NONNULL(1) fact_truth_t
+    select_auxiliary_file_mode(const shell_dep_graph_t *graph, uint16_t cover,
+                               uint8_t descriptor, uint8_t modes,
+                               uint32_t slot) {
   uint32_t fd = slot + SHELL_DEP_LAUNCH_FD_FIRST;
-  if (cover == SHELL_DEP_LAUNCH_FILE_NONE ||
-      (selector->auxiliary_descriptor && selector->auxiliary_descriptor != fd))
+  if (cover == SHELL_DEP_LAUNCH_FILE_NONE || (descriptor && descriptor != fd))
     return FACT_NO;
   if (cover == SHELL_DEP_LAUNCH_FILE_UNKNOWN)
     return FACT_UNKNOWN;
-  if (!selector->auxiliary_open_modes)
+  if (!modes)
     return FACT_YES;
   uint8_t mode = graph->nodes[(uint8_t)cover - 1u].doc.path_open_mode;
   if (mode == SHELL_DEP_PATH_OPEN_NONE)
     return FACT_UNKNOWN;
-  return selector->auxiliary_open_modes & (1u << mode) ? FACT_YES : FACT_NO;
+  return modes & (1u << mode) ? FACT_YES : FACT_NO;
+}
+
+static SHELL_NONNULL(1, 3) fact_truth_t
+    select_auxiliary_file(const shell_dep_graph_t *graph, uint16_t cover,
+                          const sg_effect_clause_t *selector, uint32_t slot) {
+  return select_auxiliary_file_mode(graph, cover,
+                                    selector->auxiliary_descriptor,
+                                    selector->auxiliary_open_modes, slot);
 }
 
 /* A slot is one possible capability, even when multiple slots borrow the
@@ -15734,6 +15763,10 @@ static SHELL_NONNULL(1, 2) bool same_pathname_window_contract(
          a->path_tail_common_root == b->path_tail_common_root &&
          a->path_tail_include_auxiliary_files ==
              b->path_tail_include_auxiliary_files &&
+         a->traversal_workspace_auxiliary_descriptor ==
+             b->traversal_workspace_auxiliary_descriptor &&
+         a->traversal_workspace_auxiliary_open_modes ==
+             b->traversal_workspace_auxiliary_open_modes &&
          a->path_tail_workspace_setup_modes ==
              b->path_tail_workspace_setup_modes &&
          a->path_tail_workspace_binding_origin ==
@@ -18829,11 +18862,16 @@ static SHELL_NONNULL(1, 2, 3, 4) workspace_tail_bindings_t
     add_workspace_live_binding(&result, cmd, fd, binding,
                                clause->path_tail_workspace_binding_origin);
   }
+  uint8_t descriptor = workspace_traversal_kind(clause->kind)
+                           ? clause->traversal_workspace_auxiliary_descriptor
+                           : clause->auxiliary_descriptor;
+  uint8_t modes = workspace_tail_auxiliary_modes(clause);
   for (unsigned slot = 0; clause->path_tail_include_auxiliary_files &&
                           slot < SHELL_DEP_LAUNCH_FD_COUNT;
        ++slot) {
     uint16_t cover = shell_dep_auxiliary_launch_cover(cmd, slot);
-    fact_truth_t selected = select_auxiliary_file(graph, cover, clause, slot);
+    fact_truth_t selected =
+        select_auxiliary_file_mode(graph, cover, descriptor, modes, slot);
     add_workspace_live_binding(
         &result, cmd, SHELL_DEP_LAUNCH_FD_FIRST + slot,
         (workspace_tail_binding_t){auxiliary_binding_documents(cover),
@@ -19080,9 +19118,17 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 8, 9) fact_truth_t workspace_tail_values(
     if (clause->path_tail_workspace_directories)
       seed_workspace_tail_directories(graph, cmd, clause, tail->directory,
                                       declared, count, offset);
-    if (aux)
-      seed_workspace_tail_bindings(graph, cmd, clause, aux, declared, count,
-                                   offset);
+    if (aux) {
+      /* A wrapper-provided capability must share the workspace root,
+       * not the traversal target's relative depth or strictness. */
+      sg_effect_clause_t binding_clause = *clause;
+      if (workspace_traversal_kind(clause->kind)) {
+        binding_clause.path_tail_strict = false;
+        binding_clause.maximum_path_tail_depth = 0u;
+      }
+      seed_workspace_tail_bindings(graph, cmd, &binding_clause, aux, declared,
+                                   count, offset);
+    }
     path_tail_t cursor = *tail;
     fact_truth_t proof = scan_workspace_tail(
         graph, cmd, &cursor, declared, count, absent, visits, error, clause,
@@ -19270,7 +19316,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 7) fact_truth_t
     }
   }
   if (!tail.remaining && !clause->path_tail_workspace_directories && bindings &&
-      !bindings->definite && path == FACT_NO)
+      !workspace_traversal_kind(clause->kind) && !bindings->definite &&
+      path == FACT_NO)
     path = FACT_UNKNOWN;
   return combine_path_tail_truth(origin, path);
 }

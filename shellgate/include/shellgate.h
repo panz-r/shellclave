@@ -2448,11 +2448,13 @@ typedef struct {
    * use a different approved root. Strict membership and depth still
    * apply to each request relative to that root. */
   bool path_tail_common_root;
-  /* On direct or independently admitted helper FILE_TAIL_IN_ENV_PATH_LIST
-   * requirements with path_tail_common_root, include the surviving
-   * auxiliary file slots selected by auxiliary_descriptor/open_modes.
-   * Their original opening directories are independent of argv and
-   * helper execution directories. A missing capture is not an empty set. */
+  /* On direct or independently admitted helper effective root-list tails
+   * with path_tail_common_root, include surviving auxiliary file slots
+   * selected by auxiliary_descriptor/open_modes. Traversal tails use the
+   * traversal_workspace_auxiliary_* selectors; those capabilities
+   * share the workspace root, not the traversal target's depth and strictness.
+   * Original opening directories are independent of argv and helper
+   * execution directories. Missing capture is not an empty set. */
   bool path_tail_include_auxiliary_files;
   /* Add surviving standard file bindings to the same common-root proof,
    * for descriptors selected by bits 0–2. Proved local non-file routes
@@ -2814,6 +2816,11 @@ typedef struct {
    * target. Zero is unbounded, a root itself has depth zero, and an immediate
    * child has depth one. This does not constrain on-disk traversal. */
   uint16_t maximum_path_tail_depth;
+  /* For traversal workspace capability filters, the auxiliary selection
+   * is separate from the helper argv coordinate. Zero selects every
+   * tracked fd or original mode, respectively. */
+  uint8_t traversal_workspace_auxiliary_descriptor;
+  uint8_t traversal_workspace_auxiliary_open_modes;
   /* On executable tree requests or a search list bound to an explicit
    * executable, require this exact canonical root-relative pathname. A
    * bound list must also fit inside a root satisfying the suffix. Installed
