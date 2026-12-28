@@ -33600,6 +33600,9 @@ static void test_protected_export_report_name(void) {
   add_command_pattern(commands, "declare *");
   add_command_pattern(commands, "typeset * *");
   add_command_pattern(commands, "builtin declare *");
+  add_command_pattern(listing, "declare -g -xp --");
+  add_command_pattern(listing, "declare -gp");
+  add_command_pattern(commands, "declare * * *");
   add_command_pattern(listing, "declare -xp");
   add_command_pattern(listing, "declare -p");
   add_command_pattern(listing, "declare -x");
@@ -33648,6 +33651,10 @@ static void test_protected_export_report_name(void) {
   check_with_limits(gate, "unset LEAF && declare -x >public", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "export LEAF=fixture && declare -p >public", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "export LEAF=fixture && declare -g -xp -- >public",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60165);
+  check_with_limits(gate, "export LEAF=fixture && declare -gp >public", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
   /* A retained graph can recognize the listing without collecting export
    * state. Missing evidence is not absence of a command or protected name. */
@@ -49366,6 +49373,26 @@ static void test_declared_setting_environment_fallback(void) {
                     "export PRIMARY=on && "
                     "export -p -p -- -- PRIMARY=off && verify_layered peer",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "declare -gx -- PRIMARY=on && verify_layered peer",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "typeset -g -x -- OTHER=ignore PRIMARY=off && verify_layered peer",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "export PRIMARY=off FALLBACK=on && "
+                    "declare -g +x -- PRIMARY=off && verify_layered peer",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export PRIMARY=off && (typeset -g -x PRIMARY=on) "
+                    "&& verify_layered peer",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "export PRIMARY=off && declare -g -x +x PRIMARY=on "
+                    "&& verify_layered peer",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "export PRIMARY=off && declare -gp && verify_layered peer",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check_with_limits(gate, "declare -x PRIMARY=on && verify_layered peer",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(

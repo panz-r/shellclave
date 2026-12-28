@@ -12575,8 +12575,12 @@ static uint16_t wrapper_env_fact(const char *source, bool capture) {
   static shell_dep_graph_t graph;
   shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
   limits.capture_launch_env = capture;
-  CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
-                                        &limits, &graph) == SHELL_DEP_OK);
+  shell_dep_error_t parsed = shellsplit_test_dep_graph_parse(
+      source, strlen(source), "/project", &limits, &graph);
+  if (parsed != SHELL_DEP_OK)
+    fprintf(stderr, "cannot parse environment fixture: %s (%d)\n", source,
+            parsed);
+  CHECK(parsed == SHELL_DEP_OK);
   CHECK(shell_dep_graph_validate(&graph).valid);
   for (uint32_t j = 0; j < graph.node_count; ++j)
     if (graph.nodes[j].type == SHELL_NODE_CMD)
@@ -12619,6 +12623,12 @@ static void wrapped_env_bounded_forms(void) {
   CHECK(wrapper_env_fact("export -p -p -- TRACK=demo", false) == 0);
   CHECK(wrapper_env_fact("export -p -n -- -- TRACK", true) == 0);
   CHECK(wrapper_env_fact("export -p -n -- A B C D E", true) == 0);
+  CHECK(wrapper_env_fact("builtin declare -gx -- TRACK=demo", true) ==
+        SHELL_DEP_ENV_EXPORT);
+  CHECK(wrapper_env_fact("command typeset +x -g TRACK", true) ==
+        SHELL_DEP_ENV_REMOVE_EXPORT);
+  CHECK(wrapper_env_fact("declare -g -x +x TRACK=demo", true) == 0);
+  CHECK(wrapper_env_fact("declare -g TRACK=demo", true) == 0);
   CHECK(wrapper_env_fact("builtin export -n TRACK OTHER", true) ==
         SHELL_DEP_ENV_REMOVE_EXPORT);
   CHECK(wrapper_env_fact("command export TRACK=demo OTHER=value", true) ==

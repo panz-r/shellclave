@@ -14452,7 +14452,7 @@ static SHELL_NONNULL(1, 2, 4) uint8_t dep_static_builtin_argv_return(
   if ((dep_token_static_equals(target, "export") &&
        dep_builtin_flags_without_operands(tokens, command, "np", 0)) ||
       (dep_is_export_declaration(target) &&
-       dep_builtin_flags_without_operands(tokens, command, "px",
+       dep_builtin_flags_without_operands(tokens, command, "gpx",
                                           UINT32_C(1) << ('x' - 'a')))) {
     *export_listing = true;
     return SHELL_DEP_RETURN_EITHER;
@@ -14461,7 +14461,8 @@ static SHELL_NONNULL(1, 2, 4) uint8_t dep_static_builtin_argv_return(
       dep_declaration_report(tokens, command))
     return SHELL_DEP_RETURN_EITHER;
   if (dep_is_export_declaration(target) &&
-      (dep_named_declaration_report(tokens, command) ||
+      (dep_builtin_flags_without_operands(tokens, command, "gp", 0) ||
+       dep_named_declaration_report(tokens, command) ||
        dep_function_declaration_report(tokens, command)))
     return SHELL_DEP_RETURN_EITHER;
   if (dep_token_static_equals(target, "pwd")) {
@@ -15488,6 +15489,15 @@ static SHELL_NONNULL(1) uint16_t
              : operation;
 }
 
+static uint16_t dep_export_attribute_form(uint32_t head, uint32_t first,
+                                          bool removes) {
+  if (first == head + 2u)
+    return removes ? SHELL_DEP_ENV_REMOVE_EXPORT
+                   : SHELL_DEP_ENV_EXPORT | SHELL_DEP_ENV_EXPORT_MODE;
+  return (uint16_t)(SHELL_DEP_ENV_INDEXED | (first - head) |
+                    (removes ? SHELL_DEP_ENV_INDEXED_REMOVE : 0u));
+}
+
 /* Once a recognized option is present, accept subsequent -n/-p words
  * until Bash's first operand or terminator. Publish the exact boundary
  * for projection instead of reinterpreting flags for each requested name. */
@@ -15504,11 +15514,31 @@ static SHELL_NONNULL(1) uint16_t
     ++first;
   }
   bool removes = (flags & (UINT32_C(1) << ('n' - 'a'))) != 0;
-  if (first == head + 2u)
-    return removes ? SHELL_DEP_ENV_REMOVE_EXPORT
-                   : SHELL_DEP_ENV_EXPORT | SHELL_DEP_ENV_EXPORT_MODE;
-  return (uint16_t)(SHELL_DEP_ENV_INDEXED | (first - head) |
-                    (removes ? SHELL_DEP_ENV_INDEXED_REMOVE : 0u));
+  return dep_export_attribute_form(head, first, removes);
+}
+
+/* In a represented shell scope, -g does not make an export write escape
+ * its child. Admit only an explicit -x or +x plus optional -g. Other
+ * attributes may change scalar representation or name resolution. */
+static SHELL_NONNULL(1) uint16_t
+    dep_declaration_export_mode(const shell_dep_cmd_t *cmd, uint32_t head) {
+  unsigned mode = 0;
+  uint32_t first = head + 1u;
+  for (; first < cmd->token_count; ++first) {
+    const dep_token_t word = {cmd->tokens[first], cmd->token_lens[first]};
+    uint32_t flags = dep_static_short_flags(&word, "gx");
+    if (flags) {
+      if (flags & (UINT32_C(1) << ('x' - 'a')))
+        mode |= 1u;
+    } else if (dep_token_static_equals(&word, "+x")) {
+      mode |= 2u;
+    } else {
+      break;
+    }
+  }
+  return mode == 1u || mode == 2u
+             ? dep_export_attribute_form(head, first, mode == 2u)
+             : SHELL_DEP_ENV_OPAQUE;
 }
 
 static SHELL_NONNULL(1) uint16_t
@@ -15560,14 +15590,10 @@ static SHELL_NONNULL(1) uint16_t
         return dep_environment_operands(
             cmd, dep_export_attribute_mode(cmd, head, flags));
     }
-    /* The launch transfer tracks export membership, not unexported
-     * scalar values. An assignment accompanying +x is absent on success. */
     if (dep_is_export_declaration(&target)) {
-      if (dep_token_static_equals(&option, "-x"))
-        return dep_environment_operands(cmd, SHELL_DEP_ENV_EXPORT |
-                                                 SHELL_DEP_ENV_EXPORT_MODE);
-      if (dep_token_static_equals(&option, "+x"))
-        return dep_environment_operands(cmd, SHELL_DEP_ENV_REMOVE_EXPORT);
+      uint16_t mode = dep_declaration_export_mode(cmd, head);
+      if (mode)
+        return dep_environment_operands(cmd, mode);
     }
     if (unset_target && dep_token_static_equals(&option, "-v"))
       return dep_environment_operands(cmd, SHELL_DEP_ENV_UNSET);
