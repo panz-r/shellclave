@@ -2838,6 +2838,12 @@ typedef struct {
    * relation. Equal endpoints disprove it; mixed possible relations are
    * unproved. Mutually exclusive with resource_soft_equals_hard. */
   bool resource_soft_below_hard;
+  /* For ordered-count resources, require at least this much modeled
+   * headroom (hard minus soft) in the resource's units at the same launch
+   * or open. An unlimited hard endpoint over a finite soft one qualifies;
+   * an unlimited soft endpoint does not. Zero disables this independent
+   * check. Mutually exclusive with the two relation-only requests. */
+  uint32_t minimum_resource_headroom;
   /* For STDOUT/STDERR_INHERITED_ROUTE only: a bit per original inherited
    * descriptor number 0–9, or zero to match any inherited destination.
    * Select the boundary endpoint after duplication, not the local

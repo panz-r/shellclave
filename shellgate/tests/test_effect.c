@@ -14250,6 +14250,82 @@ static void test_cpu_limit_at_original_pathname_setup(void) {
   st_policy_free(commands);
 }
 
+static void test_minimum_resource_headroom(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  st_policy_t *commands = command_policy("ulimit *");
+  add_command_pattern(commands, "ulimit * *");
+  add_command_pattern(commands, "worker");
+  add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "exit 1");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *worker = command_policy("worker");
+  sg_effect_rule_t rule = {
+      .id = 60690,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_NOFILE_SOFT_LIMIT,
+                .maximum_soft_limit = 64u,
+                .minimum_resource_headroom = 8u,
+                .owner_policy = worker},
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_input_opens = limits.capture_output_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "ulimit -n32 && ulimit -Sn24 && worker", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "ulimit -n32 && ulimit -Sn25 && worker", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "ulimit -n32 || exit 1; "
+                    "if probe; then ulimit -Sn24 || exit 1; else "
+                    "ulimit -Sn20 || exit 1; fi; worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "ulimit -n32 || exit 1; "
+                    "if probe; then ulimit -Sn24 || exit 1; else "
+                    "ulimit -Sn25 || exit 1; fi; worker",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "ulimit -Sn24 && worker", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, rule.id);
+  const char correlated[] =
+      "if probe; then ulimit -n16 && ulimit -Sn8; "
+      "else ulimit -n32 && ulimit -Sn24; fi && worker >out";
+  check_with_limits(gate, correlated, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  shell_dep_entry_resource_limits_t entry = {
+      .soft_lower = {[SHELL_FLOW_SOFT_LIMIT_NOFILE] = 25u},
+      .soft_upper = {[SHELL_FLOW_SOFT_LIMIT_NOFILE] = 25u},
+      .hard_lower = {[SHELL_FLOW_SOFT_LIMIT_NOFILE] = UINT32_MAX},
+      .hard_upper = {[SHELL_FLOW_SOFT_LIMIT_NOFILE] = UINT32_MAX},
+  };
+  limits.entry_resource_limits = &entry;
+  sg_gate_set_entry_resource_limits(gate, &entry);
+  check_with_limits(gate, "worker", &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  entry.soft_lower[SHELL_FLOW_SOFT_LIMIT_NOFILE] = UINT32_MAX;
+  entry.soft_upper[SHELL_FLOW_SOFT_LIMIT_NOFILE] = UINT32_MAX;
+  check_with_limits(gate, "worker", &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    rule.id);
+  limits.entry_resource_limits = NULL;
+  sg_gate_set_entry_resource_limits(gate, NULL);
+  rule.first.kind = SG_EFFECT_FILE_SETUP_NOFILE_SOFT_LIMIT;
+  rule.first.resource_hard_limit = true;
+  rule.first.owner_policy = NULL;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "ulimit -n32 && ulimit -Sn24 && worker >out", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, correlated, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "ulimit -n32 && ulimit -Sn24 >out && worker", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.kind = SG_EFFECT_FILE_SETUP_FSIZE_SOFT_LIMIT;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.kind = SG_EFFECT_FILE_SETUP_NOFILE_SOFT_LIMIT;
+  rule.first.resource_soft_below_hard = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(worker);
+  st_policy_free(commands);
+}
+
 static void test_typed_resource_limit_at_original_setup(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -65454,6 +65530,7 @@ int main(void) {
   test_soft_only_resource_queue_keeps_hard_ceiling();
   test_launch_descriptor_hard_limit();
   test_cpu_limit_at_original_pathname_setup();
+  test_minimum_resource_headroom();
   test_typed_resource_limit_at_original_setup();
   test_launch_descriptor_ordered_limit_writes();
   test_launch_descriptor_limit_relation_with_setup();
