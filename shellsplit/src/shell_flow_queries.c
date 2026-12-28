@@ -4712,7 +4712,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) void partition_selective_keys(
       }
       flags[key] |= SEEN_FAMILY;
       packed[i] = flags[key] & CUT_FAMILY ? 0u : key;
-      result->any_packed |= packed[i] != 0u;
+      if (!components)
+        result->any_packed |= packed[i] != 0u;
       if (components) {
         unsigned sum = upper[key] + weight;
         upper[key] =
@@ -4722,11 +4723,18 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) void partition_selective_keys(
   }
   result->wildcard = (flags[SHELL_FLOW_ANY_ATTEMPT_KEY] & SEEN_FAMILY) != 0;
   unsigned unknown = upper[SHELL_FLOW_ANY_ATTEMPT_KEY];
-  for (unsigned key = 1u; key < SHELL_FLOW_ANY_ATTEMPT_KEY; ++key)
-    if ((flags[key] & CUT_FAMILY) &&
-        (result->wildcard || (flags[key] & SEEN_FAMILY)) &&
-        (!components || upper[key] + unknown > limit))
-      result->selective[result->selective_count++] = (uint8_t)key;
+  if (components)
+    result->any_packed = unknown > limit;
+  for (unsigned key = 1u; key < SHELL_FLOW_ANY_ATTEMPT_KEY; ++key) {
+    if (components && upper[key] + unknown <= limit)
+      continue;
+    if (flags[key] & CUT_FAMILY) {
+      if (result->wildcard || (flags[key] & SEEN_FAMILY))
+        result->selective[result->selective_count++] = (uint8_t)key;
+    } else if (components && (flags[key] & SEEN_FAMILY)) {
+      result->any_packed = true;
+    }
+  }
 }
 
 void shell_flow_partition_selective_keys(const shell_flow_graph_t *graph,

@@ -15149,6 +15149,52 @@ static void selective_family_batches_share_only_topology(void) {
   CHECK(tested == 2);
 }
 
+static void selective_partition_skips_bounded_uncut_families(void) {
+  shell_flow_graph_t graph = {.point_count = 4,
+                              .points = {
+                                  {.successor = {0, 1}, .successor_count = 2},
+                                  {.successor = {2}, .successor_count = 1},
+                                  {.successor = {3}, .successor_count = 1},
+                              }};
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(&graph, 0, &reached);
+  shell_flow_edge_cuts_t resets = {0};
+  shell_flow_schedule_t schedule;
+  shell_flow_schedule_build_between_resets(&graph, &reached, &resets,
+                                           &schedule);
+  CHECK(!schedule.acyclic);
+  const uint16_t key_cuts[][2] = {{3}, {0}, {0}, {0}};
+  const uint16_t offsets[] = {0, 1, 2, 3, 3};
+  const uint8_t keys[] = {3, 1, SHELL_FLOW_ANY_ATTEMPT_KEY};
+  uint8_t packed[3];
+  shell_flow_key_partition_t partition;
+  /* Only the cut family has a cyclic observation. The wildcard and named
+   * acyclic observation may combine, but cannot exceed a cap of two. */
+  shell_flow_partition_selective_keys_for_limit(&graph, &schedule.components,
+                                                key_cuts, offsets, keys, NULL,
+                                                2u, packed, &partition);
+  CHECK(!partition.any_packed && partition.wildcard);
+  CHECK(partition.selective_count == 1 && partition.selective[0] == 3);
+  CHECK(packed[0] == 0 && packed[1] == 1 &&
+        packed[2] == SHELL_FLOW_ANY_ATTEMPT_KEY);
+  shell_flow_partition_selective_keys_for_limit(&graph, &schedule.components,
+                                                key_cuts, offsets, keys, NULL,
+                                                1u, packed, &partition);
+  CHECK(partition.any_packed);
+  CHECK(shell_flow_sparse_key_attempt_limit_with_reset_schedule(
+            &graph, &schedule, &resets, offsets, packed, 1u) == 2u);
+  /* A weighted anonymous lane can cross by itself, even with no named
+   * observation in that packed lane. */
+  const uint8_t anonymous[] = {3, 0, SHELL_FLOW_ANY_ATTEMPT_KEY};
+  const uint8_t weights[] = {1, 1, 3};
+  shell_flow_partition_selective_keys_for_limit(
+      &graph, &schedule.components, key_cuts, offsets, anonymous, weights, 2u,
+      packed, &partition);
+  CHECK(partition.any_packed && partition.wildcard);
+  CHECK(shell_flow_sparse_weighted_key_attempt_limit_on_schedule(
+            &graph, &schedule, &resets, offsets, packed, weights, 2u) == 2u);
+}
+
 static void bounded_occurrence_product_oracle(void) {
 
   uint32_t random_state = UINT32_C(0xb35202e1);
@@ -15915,6 +15961,7 @@ static void sparse_prior_oracle(void) {
 
 int main(void) {
   selective_family_batches_share_only_topology();
+  selective_partition_skips_bounded_uncut_families();
   bounded_occurrence_product_oracle();
   sparse_occurrence_second_bank();
   sparse_distinct_product_oracle();

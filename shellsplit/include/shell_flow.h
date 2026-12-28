@@ -1986,6 +1986,8 @@ void shell_flow_partition_selective_keys(const shell_flow_graph_t *graph,
  * component schedule with at most the shared reset edges removed, never
  * a per-key schedule. Skip selective families whose total weight, even
  * with unknown keys, cannot cross; positive cyclic weight may repeat.
+ * any_packed is false if the same bound excludes every uncut family and
+ * the independent wildcard lane, even when packed has observations.
  * NULL weights mean one per observation. Scratch is fixed per key. */
 void shell_flow_partition_selective_keys_for_limit(
     const shell_flow_graph_t *graph, const shell_flow_components_t *components,
