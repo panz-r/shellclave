@@ -33346,6 +33346,30 @@ static void test_fixed_pathname_tails_require_glob_evidence(void) {
     CHECK(sg_gate_set_effect_rules(gate, classes, 2) == SG_OK);
     check_source_fields(gate, script[j], buffer, size, SG_EFFECT_MATCH,
                         classes[1].id);
+    sg_effect_rule_t combined = cap;
+    combined.first.path_tail_pathname_cap_kind =
+        SG_EFFECT_PATHNAME_WINDOW_CAP_GLOB_FIELDS;
+    fields.pathname_match_mask = 0u; /* no class positions are certified */
+    CHECK(sg_gate_set_effect_rules(gate, &combined, 1) == SG_OK);
+    /* The selected field is either a match or a fallback. Neither class
+     * proves a crossing on its own, but the union necessarily crosses. */
+    check_source_fields(gate, script[j], buffer, size, SG_EFFECT_MATCH,
+                        combined.id);
+    combined.first.path_tail_pathname_cap = 1u;
+    combined.first.path_footer_fields = 0u;
+    CHECK(sg_gate_set_effect_rules(gate, &combined, 1) == SG_OK);
+    check_source_fields(gate, script[j], buffer, size, SG_EFFECT_MATCH,
+                        combined.id);
+    fields.fields = "16:/jobs/in.fixture,17:/jobs/out.fixture,";
+    fields.pathname_evidence =
+        SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES_WITH_LITERALS;
+    check_source_fields(gate, script[j], buffer, size, SG_EFFECT_NO_MATCH, 0);
+    fields.pathname_match_count = 0u;
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED;
+    check_source_fields(gate, script[j], buffer, size, SG_EFFECT_UNKNOWN,
+                        combined.id);
+    fields.fields = "15:/jobs/*.fixture,17:/jobs/out.fixture,";
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MIXED;
     fields.pathname_match_mask = 1u; /* now the fallback is the footer */
     CHECK(sg_gate_set_effect_rules(gate, &cap, 1) == SG_OK);
     check_source_fields(gate, script[j], buffer, size, SG_EFFECT_MATCH,

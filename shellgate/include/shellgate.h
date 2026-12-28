@@ -1822,6 +1822,10 @@ typedef enum {
    * counting each word once. An admitted empty window must explicitly
    * require pathname erasure. Requires the no-fallback contract. */
   SG_EFFECT_PATHNAME_WINDOW_CAP_RESOLVED_WORDS,
+  /* Bound actual matches and retained unmatched patterns together. The
+   * selected window's ordinary fields and erased words do not spend this
+   * cap; an unknown classification may spend it. */
+  SG_EFFECT_PATHNAME_WINDOW_CAP_GLOB_FIELDS,
 } sg_effect_pathname_window_cap_t;
 
 typedef enum {

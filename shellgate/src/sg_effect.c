@@ -3807,7 +3807,7 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
        (c->path_tail_allow_empty && !c->path_tail_empty_requires_glob_erasure)))
     return false;
   if (c->path_tail_pathname_cap_kind >
-          SG_EFFECT_PATHNAME_WINDOW_CAP_RESOLVED_WORDS ||
+          SG_EFFECT_PATHNAME_WINDOW_CAP_GLOB_FIELDS ||
       (c->path_tail_pathname_cap_kind ==
            SG_EFFECT_PATHNAME_WINDOW_CAP_RESOLVED_WORDS &&
        (!c->path_tail_requires_no_glob_fallback ||
@@ -3820,8 +3820,10 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
            SG_EFFECT_PATHNAME_WINDOW_CAP_ERASED_WORDS_INCLUDING_EMPTY &&
        !c->path_tail_empty_requires_glob_erasure) ||
       (c->path_tail_pathname_cap && !c->path_tail_pathname_cap_kind) ||
-      (c->path_tail_pathname_cap_kind ==
-           SG_EFFECT_PATHNAME_WINDOW_CAP_MATCHES &&
+      ((c->path_tail_pathname_cap_kind ==
+            SG_EFFECT_PATHNAME_WINDOW_CAP_MATCHES ||
+        c->path_tail_pathname_cap_kind ==
+            SG_EFFECT_PATHNAME_WINDOW_CAP_GLOB_FIELDS) &&
        (c->path_tail_pathname_cap < c->path_tail_minimum_pathname_matches ||
         c->path_tail_pathname_cap < c->path_tail_minimum_matching_words)) ||
       (c->path_tail_pathname_cap_kind ==
@@ -17518,11 +17520,20 @@ static SHELL_NONNULL(1, 2) fact_truth_t
         capped.lower += local.lower;
         capped.upper += local.upper;
       }
-      if (cap_kind == SG_EFFECT_PATHNAME_WINDOW_CAP_LITERAL_FIELDS) {
+      if (cap_kind == SG_EFFECT_PATHNAME_WINDOW_CAP_LITERAL_FIELDS ||
+          cap_kind == SG_EFFECT_PATHNAME_WINDOW_CAP_GLOB_FIELDS) {
+        size_t selected = high - low;
         source_field_count_t local =
-            source_window_literal_count(value, low - field, width, high - low);
-        capped.lower += local.lower;
-        capped.upper += local.upper;
+            source_window_literal_count(value, low - field, width, selected);
+        if (cap_kind == SG_EFFECT_PATHNAME_WINDOW_CAP_GLOB_FIELDS) {
+          /* These three classes partition the same window. Complement
+           * once, rather than adding bounds whose uncertainties overlap. */
+          capped.lower += selected - local.upper;
+          capped.upper += selected - local.lower;
+        } else {
+          capped.lower += local.lower;
+          capped.upper += local.upper;
+        }
       }
     }
     field = last;
