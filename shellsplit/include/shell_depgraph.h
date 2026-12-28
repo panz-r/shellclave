@@ -441,6 +441,10 @@ typedef enum {
    * environment entry. It does not record inherited exports or prove the
    * launch or value. */
   SHELL_DEP_EDGE_FLAG_ENV_PREFIX = UINT32_C(1) << 25,
+  /* Active scalar prefix for a certified clearing exec. The assignment is
+   * an input to Bash's exec setup, not an entry of the replacement
+   * environment. Like ENV_PREFIX, it makes no exact-value assertion. */
+  SHELL_DEP_EDGE_FLAG_ENV_EXEC_SETUP = UINT32_C(1) << 30,
   /* The redirection open this edge records must succeed for a safe run: a
    * later descriptor use depends on it. An application must check or provide
    * the resource (for example, that the file exists and can be opened in this
@@ -3382,12 +3386,12 @@ bool shell_dep_doc_env_name_equals(const shell_dep_doc_t *doc, const char *name,
                                    size_t name_length) SHELL_NONNULL(1, 2);
 
 /** Copy a certified ENV_PREFIX document's context-independent literal RHS.
- * The document must come from a validated SHELL_DEP_EDGE_FLAG_ENV_PREFIX
- * edge. Appends, expansion, and unsupported assignment contexts are not
- * literals. On success written excludes the terminator (none is stored);
- * on failure written is zero, and destination may contain a partial value.
- * destination must not overlap the document's borrowed source bytes. This
- * reads one assignment, not the effective environment after other writes. */
+ * The document must come from a validated ENV_PREFIX or ENV_EXEC_SETUP edge.
+ * Appends, expansion, and unsupported assignment contexts are not literals. On
+ * success written excludes the terminator (none is stored); on failure written
+ * is zero, and destination may contain a partial value. destination must not
+ * overlap the document's borrowed source bytes. This reads one assignment, not
+ * the effective environment after other writes. */
 bool shell_dep_doc_write_literal_prefix(const shell_dep_doc_t *doc,
                                         char *destination, size_t capacity,
                                         size_t *written) SHELL_NONNULL(1, 2, 4);

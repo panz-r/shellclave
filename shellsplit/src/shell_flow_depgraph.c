@@ -562,13 +562,14 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
         return false;
       continue;
     }
-    if (e->type == SHELL_EDGE_ENV && !e->flags &&
-        from->type == SHELL_NODE_DOC && from->doc.kind == SHELL_DOC_ENVVAR &&
-        to->type == SHELL_NODE_CMD && stage[e->to] == CONTROL_STAGE &&
-        (control_cd_prefix(from, &to->cmd) ||
+    if (e->type == SHELL_EDGE_ENV && from->type == SHELL_NODE_DOC &&
+        from->doc.kind == SHELL_DOC_ENVVAR && to->type == SHELL_NODE_CMD &&
+        stage[e->to] == CONTROL_STAGE &&
+        ((!e->flags && control_cd_prefix(from, &to->cmd)) ||
          /* A literal exec -c prefix is setup before replacement, not an
           * exported value after clearing. Keep it on its own CFG stage. */
-         (to->cmd.effective_exec_environment == SHELL_DEP_EXEC_ENV_CLEARED &&
+         (e->flags == SHELL_DEP_EDGE_FLAG_ENV_EXEC_SETUP &&
+          to->cmd.effective_exec_environment == SHELL_DEP_EXEC_ENV_CLEARED &&
           to->cmd.status_shell_exit == SHELL_DEP_SHELL_EXIT_MAY &&
           control_literal_command_prefix(from, &to->cmd))))
       continue;

@@ -16446,12 +16446,13 @@ TEST(exec_replacement_retains_temporary_environment) {
     ASSERT(shell_dep_graph_validate(&graph).valid);
     uint32_t edge = round4_edge(&graph, SHELL_EDGE_ENV);
     ASSERT(edge != UINT32_MAX);
-    ASSERT(graph.edges[edge].flags ==
-           (i < 3 ? SHELL_DEP_EDGE_FLAG_ENV_PREFIX : 0));
-    if (i >= 3) {
-      graph.edges[edge].flags = SHELL_DEP_EDGE_FLAG_ENV_PREFIX;
-      ASSERT(!shell_dep_graph_validate(&graph).valid);
-    }
+    ASSERT(graph.edges[edge].flags == (i < 3 ? SHELL_DEP_EDGE_FLAG_ENV_PREFIX
+                                       : i == 3
+                                           ? SHELL_DEP_EDGE_FLAG_ENV_EXEC_SETUP
+                                           : 0));
+    graph.edges[edge].flags = i < 3 ? SHELL_DEP_EDGE_FLAG_ENV_EXEC_SETUP
+                                    : SHELL_DEP_EDGE_FLAG_ENV_PREFIX;
+    ASSERT(!shell_dep_graph_validate(&graph).valid);
   }
   pass_count++;
 }
@@ -18394,6 +18395,10 @@ TEST(validation_rejects_concealed_nonexport_assignment) {
     graph.status |= SHELL_DEP_STATUS_TRUNCATED;
     owner->status_shell_exit = SHELL_DEP_SHELL_EXIT_NONE;
     owner->effective_command_known = false;
+    if (graph.edges[edge].flags == SHELL_DEP_EDGE_FLAG_ENV_EXEC_SETUP) {
+      ASSERT(!shell_dep_graph_validate(&graph).valid);
+      graph.edges[edge].flags = 0;
+    }
     owner->effective_exec_environment = SHELL_DEP_EXEC_ENV_UNPROVED;
     owner->effective_command_token = 0;
     owner->effective_command_wrapper = SHELL_DEP_COMMAND_DIRECT;

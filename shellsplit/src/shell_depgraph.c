@@ -3118,7 +3118,8 @@ static SHELL_NONNULL(1) bool dep_stdin_code_prior_exports(
       DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_STARTUP_REPLAY);
     const shell_dep_edge_t *edge = &graph->edges[e];
     if (edge->type != SHELL_EDGE_ENV ||
-        (edge->flags != 0 && edge->flags != SHELL_DEP_EDGE_FLAG_ENV_PREFIX) ||
+        (edge->flags != 0 && edge->flags != SHELL_DEP_EDGE_FLAG_ENV_PREFIX &&
+         edge->flags != SHELL_DEP_EDGE_FLAG_ENV_EXEC_SETUP) ||
         graph->nodes[edge->from].type != SHELL_NODE_DOC ||
         graph->nodes[edge->to].type != SHELL_NODE_CMD)
       continue;
@@ -4463,20 +4464,29 @@ static SHELL_NONNULL(2) bool dep_external_prefix_target(
 }
 
 /* Bash exec always requests an executable, even when the name also denotes a
- * builtin. A temporary prefix reaches that program only if exec kept it. */
-static SHELL_NONNULL(2) bool dep_launch_prefix_target(
-    shell_dep_command_wrapper_t wrapper, const char *target, size_t length,
-    uint8_t exec_environment) {
-  return wrapper == SHELL_DEP_COMMAND_EXEC
-             ? exec_environment == SHELL_DEP_EXEC_ENV_PRESERVED
-             : dep_external_prefix_target(wrapper, target, length);
+ * builtin. A certified prefix has separate setup and child-environment roles.
+ */
+static SHELL_NONNULL(2) uint32_t
+    dep_command_prefix_flag(shell_dep_command_wrapper_t wrapper,
+                            const char *target, size_t length,
+                            uint8_t exec_environment) {
+  if (wrapper == SHELL_DEP_COMMAND_EXEC) {
+    if (exec_environment == SHELL_DEP_EXEC_ENV_CLEARED)
+      return SHELL_DEP_EDGE_FLAG_ENV_EXEC_SETUP;
+    return exec_environment == SHELL_DEP_EXEC_ENV_PRESERVED
+               ? SHELL_DEP_EDGE_FLAG_ENV_PREFIX
+               : 0;
+  }
+  return dep_external_prefix_target(wrapper, target, length)
+             ? SHELL_DEP_EDGE_FLAG_ENV_PREFIX
+             : 0;
 }
 
 static bool add_doc_envvar(shell_dep_graph_t *g, uint32_t max_nodes,
                            uint32_t max_edges, const char *name,
                            uint32_t name_len, const char *value,
                            uint32_t value_len, bool append, bool active,
-                           uint32_t cmd_idx, bool launch_prefix,
+                           uint32_t cmd_idx, uint32_t prefix_flag,
                            uint32_t *status) {
   if (g->node_count >= max_nodes || (active && g->edge_count >= max_edges)) {
     *status |= SHELL_DEP_STATUS_TRUNCATED;
@@ -4499,8 +4509,7 @@ static bool add_doc_envvar(shell_dep_graph_t *g, uint32_t max_nodes,
     shell_dep_edge_t *e = &g->edges[g->edge_count++];
     dep_init_edge(e, g->node_count - 1, cmd_idx, SHELL_EDGE_ENV,
                   SHELL_DIR_FORWARD, SHELL_DEP_FD_NONE, SHELL_DEP_FD_NONE);
-    if (launch_prefix)
-      e->flags = SHELL_DEP_EDGE_FLAG_ENV_PREFIX;
+    e->flags = prefix_flag;
   }
 
   return true;
@@ -38558,22 +38567,24 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
                                                         &assignment);
         bool assignment_active = active && ti < assignment_stop &&
                                  !(rejected_assignments & (UINT64_C(1) << ti));
-        bool launch_prefix =
-            assignment_active && !depth &&
+        uint32_t prefix_flag = 0;
+        if (assignment_active && !depth &&
             range->kind == SHELL_COMMAND_SIMPLE &&
-            argv_presence == DEP_ARGV_PRESENT && effective_builtin &&
-            (exec_analysis.kind == DEP_EXEC_REPLACE
-                 ? dep_launch_prefix_target(
-                       SHELL_DEP_COMMAND_EXEC, exec_analysis.target.start,
-                       exec_analysis.target.len, exec_analysis.environment)
-                 : dep_external_prefix_target(effective_wrapper,
-                                              effective_builtin->start,
-                                              effective_builtin->len));
+            argv_presence == DEP_ARGV_PRESENT && effective_builtin) {
+          if (exec_analysis.kind == DEP_EXEC_REPLACE)
+            prefix_flag = dep_command_prefix_flag(
+                SHELL_DEP_COMMAND_EXEC, exec_analysis.target.start,
+                exec_analysis.target.len, exec_analysis.environment);
+          else
+            prefix_flag = dep_command_prefix_flag(
+                effective_wrapper, effective_builtin->start,
+                effective_builtin->len, SHELL_DEP_EXEC_ENV_UNPROVED);
+        }
         if (!add_doc_envvar(
                 out, max_nodes, max_edges, tok->start, assignment.name_end,
                 tok->start + assignment.equals + 1,
                 tok->len - assignment.equals - 1, assignment.append,
-                assignment_active, cmd_node_idx, launch_prefix, &out->status) &&
+                assignment_active, cmd_node_idx, prefix_flag, &out->status) &&
             assignment_active)
           return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
         /* Temporary readonly prefixes are rejected before expanding their
@@ -38672,7 +38683,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
                             tok->start + export_assignment.equals + 1,
                             tok->len - export_assignment.equals - 1,
                             export_assignment.append, export_active,
-                            cmd_node_idx, false, &out->status) &&
+                            cmd_node_idx, 0, &out->status) &&
             export_active)
           return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
         if (node->cmd.token_count < SHELL_DEP_MAX_TOKENS) {
@@ -56754,6 +56765,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
                           SHELL_DEP_EDGE_FLAG_FD_OPEN_DUP |
                           SHELL_DEP_EDGE_FLAG_ENV_READ |
                           SHELL_DEP_EDGE_FLAG_ENV_PREFIX |
+                          SHELL_DEP_EDGE_FLAG_ENV_EXEC_SETUP |
                           SHELL_DEP_EDGE_FLAG_REQUIRED)) != 0 ||
                ((e->flags & SHELL_DEP_EDGE_FLAG_REQUIRED) != 0 &&
                 ((e->type != SHELL_EDGE_READ && e->type != SHELL_EDGE_WRITE &&
@@ -56767,7 +56779,8 @@ dep_validate_graph(const shell_dep_graph_t *g) {
                              SHELL_DEP_EDGE_FLAG_SUBST_DYNAMIC_NAME)) != 0 &&
                 e->type != SHELL_EDGE_SUBST) ||
                ((e->flags & (SHELL_DEP_EDGE_FLAG_ENV_READ |
-                             SHELL_DEP_EDGE_FLAG_ENV_PREFIX)) != 0 &&
+                             SHELL_DEP_EDGE_FLAG_ENV_PREFIX |
+                             SHELL_DEP_EDGE_FLAG_ENV_EXEC_SETUP)) != 0 &&
                 e->type != SHELL_EDGE_ENV) ||
                ((e->flags & SHELL_DEP_EDGE_FLAG_FD_OPEN_APPEND) != 0 &&
                 e->type != SHELL_EDGE_FD_OPEN) ||
@@ -57186,23 +57199,25 @@ dep_validate_graph(const shell_dep_graph_t *g) {
              dep_doc_env_read_valid(&g->nodes[e->from].doc);
         break;
       }
-      ok = ft == SHELL_NODE_DOC && tt == SHELL_NODE_CMD &&
-           g->nodes[e->from].doc.kind == SHELL_DOC_ENVVAR &&
-           e->source_fd == SHELL_DEP_FD_NONE &&
-           e->target_fd == SHELL_DEP_FD_NONE &&
-           (e->flags == SHELL_DEP_EDGE_FLAG_ENV_READ
-                ? dep_file_observer_cached(g, observer_cache, e->to) &&
-                      g->nodes[e->from].doc.value == NULL &&
-                      g->nodes[e->from].doc.flags == 0
-                : (e->flags == 0 ||
-                   e->flags == SHELL_DEP_EDGE_FLAG_ENV_PREFIX) &&
-                      g->nodes[e->from].doc.value != NULL &&
-                      g->nodes[e->to].cmd.kind == SHELL_COMMAND_SIMPLE &&
-                      dep_assignment_owner_span_valid(
-                          g, &g->nodes[e->to].cmd, &g->nodes[e->from].doc,
-                          dep_validation_predecessor(g, &index, e->to),
-                          dep_validation_successor_start(g, &index, e->to)));
-      if (ok && e->flags == SHELL_DEP_EDGE_FLAG_ENV_PREFIX) {
+      ok =
+          ft == SHELL_NODE_DOC && tt == SHELL_NODE_CMD &&
+          g->nodes[e->from].doc.kind == SHELL_DOC_ENVVAR &&
+          e->source_fd == SHELL_DEP_FD_NONE &&
+          e->target_fd == SHELL_DEP_FD_NONE &&
+          (e->flags == SHELL_DEP_EDGE_FLAG_ENV_READ
+               ? dep_file_observer_cached(g, observer_cache, e->to) &&
+                     g->nodes[e->from].doc.value == NULL &&
+                     g->nodes[e->from].doc.flags == 0
+               : (e->flags == 0 || e->flags == SHELL_DEP_EDGE_FLAG_ENV_PREFIX ||
+                  e->flags == SHELL_DEP_EDGE_FLAG_ENV_EXEC_SETUP) &&
+                     g->nodes[e->from].doc.value != NULL &&
+                     g->nodes[e->to].cmd.kind == SHELL_COMMAND_SIMPLE &&
+                     dep_assignment_owner_span_valid(
+                         g, &g->nodes[e->to].cmd, &g->nodes[e->from].doc,
+                         dep_validation_predecessor(g, &index, e->to),
+                         dep_validation_successor_start(g, &index, e->to)));
+      if (ok && (e->flags == SHELL_DEP_EDGE_FLAG_ENV_PREFIX ||
+                 e->flags == SHELL_DEP_EDGE_FLAG_ENV_EXEC_SETUP)) {
         const shell_dep_cmd_t *owner = &g->nodes[e->to].cmd;
         const shell_dep_doc_t *doc = &g->nodes[e->from].doc;
         uintptr_t name = (uintptr_t)doc->name;
@@ -57214,11 +57229,11 @@ dep_validate_graph(const shell_dep_graph_t *g) {
              owner->effective_command_token < owner->token_count &&
              name < value && value <= command &&
              doc->value_len <= command - value &&
-             dep_launch_prefix_target(
-                 owner->effective_command_wrapper,
-                 owner->tokens[owner->effective_command_token],
-                 owner->token_lens[owner->effective_command_token],
-                 owner->effective_exec_environment) &&
+             e->flags == dep_command_prefix_flag(
+                             owner->effective_command_wrapper,
+                             owner->tokens[owner->effective_command_token],
+                             owner->token_lens[owner->effective_command_token],
+                             owner->effective_exec_environment) &&
              shell_source_parse_scalar_assignment_word(
                  doc->name, (size_t)(value - name) + doc->value_len, &prefix) &&
              prefix.name_end == doc->name_len &&
