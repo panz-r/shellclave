@@ -25635,6 +25635,9 @@ static inline SHELL_NONNULL(1, 2, 3, 4, 5) uint16_t
                         const shell_flow_point_set_t *cuts,
                         const shell_flow_point_set_t *targets,
                         forward_cut_memo_t *memo) {
+  uint16_t witness;
+  if (shell_flow_cut_root_witness(flow, roots, cuts, targets, &witness))
+    return witness;
   return shell_flow_first_intersection(
       flow, targets, memoized_forward_cut(flow, roots, cuts, memo));
 }

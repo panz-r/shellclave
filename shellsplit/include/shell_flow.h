@@ -1462,6 +1462,17 @@ void shell_flow_forward_cut_index(const shell_flow_graph_t *graph,
                                   shell_flow_point_set_t *out)
     SHELL_NONNULL(1, 2, 3, 4);
 
+/* Decide a lowest-target cut query from the roots alone when possible.
+ * True sets witness to the least uncut target if it is already a root, or
+ * NO_POINT when there are no uncut targets. False leaves witness unchanged
+ * and requires a reachability query. No graph traversal or retained data. */
+bool shell_flow_cut_root_witness(const shell_flow_graph_t *graph,
+                                 const shell_flow_point_set_t *roots,
+                                 const shell_flow_point_set_t *cuts,
+                                 const shell_flow_point_set_t *targets,
+                                 uint16_t *witness)
+    SHELL_NONNULL(1, 2, 3, 4, 5);
+
 /* Each lane marks source points whose successor at that ordinal is removed.
  * A mark at a point without that successor has no effect. Cutting an edge
  * does not remove its source, or its destination by some other route. */

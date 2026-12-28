@@ -13521,6 +13521,29 @@ static void sparse_cut_roots_span_complete_words(void) {
   CHECK(!(reached.bits[64] & 0xf8));
 }
 
+static void cut_root_witness_preserves_lowest_id_and_masks_padding(void) {
+  shell_flow_graph_t graph = {.point_count = 132};
+  graph.points[129] =
+      (shell_flow_point_t){.successor = {3}, .successor_count = 1u};
+  shell_flow_point_set_t roots = {0}, cuts = {0}, targets = {0}, reached;
+  shell_flow_point_insert(&roots, 129);
+  shell_flow_point_insert(&targets, 3);
+  shell_flow_point_insert(&targets, 129);
+  targets.bits[16] |= 0xf0;
+  uint16_t witness = UINT16_MAX - 2u;
+  CHECK(
+      !shell_flow_cut_root_witness(&graph, &roots, &cuts, &targets, &witness));
+  CHECK(witness == UINT16_MAX - 2u);
+  shell_flow_forward_cut_index(&graph, &roots, &cuts, &reached);
+  CHECK(shell_flow_first_intersection(&graph, &reached, &targets) == 3u);
+  shell_flow_point_insert(&cuts, 3);
+  CHECK(shell_flow_cut_root_witness(&graph, &roots, &cuts, &targets, &witness));
+  CHECK(witness == 129u);
+  shell_flow_point_insert(&cuts, 129);
+  CHECK(shell_flow_cut_root_witness(&graph, &roots, &cuts, &targets, &witness));
+  CHECK(witness == SHELL_FLOW_NO_POINT);
+}
+
 static void cut_matches_one_key_planes(void) {
   uint32_t random = 0xc07b58e1u;
   for (unsigned trial = 0; trial < 2400; ++trial) {
@@ -16987,6 +17010,7 @@ int main(void) {
   positive_length_reachability_respects_edge_lanes();
   sparse_cut_roots_span_complete_words();
   cut_matches_one_key_planes();
+  cut_root_witness_preserves_lowest_id_and_masks_padding();
   edge_cut_planes_match_individual_byte_bitmap_walks();
   cut_successor_backedge();
   cut_successor_projection();

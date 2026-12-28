@@ -306,6 +306,39 @@ uint16_t shell_flow_first_intersection(const shell_flow_graph_t *graph,
   return SHELL_FLOW_NO_POINT;
 }
 
+bool shell_flow_cut_root_witness(const shell_flow_graph_t *graph,
+                                 const shell_flow_point_set_t *roots,
+                                 const shell_flow_point_set_t *cuts,
+                                 const shell_flow_point_set_t *targets,
+                                 uint16_t *witness) {
+  unsigned bytes = (graph->point_count + 7u) / 8u;
+  unsigned complete = graph->point_count / 8u, byte = 0u;
+  uint16_t candidate = SHELL_FLOW_NO_POINT;
+  for (; byte + sizeof(uint64_t) <= complete; byte += sizeof(uint64_t)) {
+    uint64_t word =
+        flow_bitmap_word(targets, byte) & ~flow_bitmap_word(cuts, byte);
+    if (word) {
+      candidate = flow_first_word_point(word, byte);
+      break;
+    }
+  }
+  if (candidate == SHELL_FLOW_NO_POINT)
+    for (; byte < bytes; ++byte) {
+      unsigned bits =
+          flow_live_bits(targets, byte, bytes, graph->point_count % 8u) &
+          (unsigned)~cuts->bits[byte];
+      if (bits) {
+        candidate = (uint16_t)(byte * 8u + shell_ctz32(bits));
+        break;
+      }
+    }
+  if (candidate != SHELL_FLOW_NO_POINT &&
+      !shell_flow_point_contains(roots, candidate))
+    return false;
+  *witness = candidate;
+  return true;
+}
+
 /* Keep the original ordered literal operands in the same pass used to
  * certify the comparison. Consumers need no additional dependency walk. */
 static SHELL_NONNULL(1, 2) void flow_literal_comparison_operands(
