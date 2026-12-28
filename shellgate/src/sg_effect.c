@@ -5148,7 +5148,7 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   bool pending_background =
       r->action == SG_EFFECT_REQUIRE_BACKGROUND_PENDING_LIMIT;
   bool whole_background = joins_background || pending_background;
-  if (((r->background_conflict_proof_only && !pending_background) ||
+  if (((r->background_conflict_proof_only && !whole_background) ||
        (r->background_use_parent_routes && !whole_background)) &&
       !background_output_action(r->action))
     return false;
@@ -22796,7 +22796,8 @@ typedef struct {
   uint8_t candidates; /* Count capped at two; UINT8_MAX until examined. */
   uint8_t join_exits, pending_exits;
   bool join_ready;
-  shell_flow_point_set_t unjoined_completion, pending_completion;
+  shell_flow_point_set_t unjoined_completion, optimistically_unjoined;
+  shell_flow_point_set_t pending_completion;
   bool complete_launch_index, ordered, reverse_indexed;
   bool owner_forward_ready, owner_reverse_ready;
   shell_flow_owner_set_t enclosing_setup;
@@ -24985,8 +24986,10 @@ qualify_reuse:
     parent->join_ready = false;
   }
   if (memcmp(&prior_possible, &parent->completion_possible_only,
-             sizeof prior_possible))
+             sizeof prior_possible)) {
     parent->reset_schedule->pending[0] = (background_pending_key_t){0};
+    parent->join_ready = false;
+  }
   return SG_OK;
 }
 
@@ -25080,6 +25083,19 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9) fact_truth_t
   return subject < scoped ? subject : scoped;
 }
 
+/* Optimistic histories cut a raw continuation at every possible
+ * completion; strict histories cut only certified completions. A mark
+ * for a nonexistent successor is inert, so both bit planes share the
+ * same projection of selected points. */
+static SHELL_NONNULL(1, 2) void background_assume_possible_completions(
+    const background_parent_cache_t *parent, shell_flow_edge_cuts_t *out) {
+  *out = parent->has_completion_cuts ? parent->completion_cuts
+                                     : (shell_flow_edge_cuts_t){0};
+  for (unsigned j = 0; j < 2; ++j)
+    shell_flow_point_union(&parent->graph, &out->edge[j],
+                           &parent->completion_possible_only);
+}
+
 /* Test from completion back to each launch using the same parent graph
  * and original raw-return cuts as path disjointness. A wait before a
  * launch cannot clear an obligation created by that later launch. */
@@ -25094,6 +25110,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
   if (error != SG_OK || !parent->candidates)
     return error;
   const sg_effect_rule_t *rule = &step->rule;
+  bool proof_only = rule->background_join_proof_only;
   uint8_t exits =
       rule->cleanup_exits ? rule->cleanup_exits : SG_EFFECT_CLEANUP_EXIT_ALL;
   background_workspace_scope_t workspace = {.flow = {.graph = graph},
@@ -25113,11 +25130,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
         graph, rule, i, modeled, subjects, parent, &workspace, visits, &error);
     if (error != SG_OK)
       return error;
-    if (subject == FACT_NO)
+    if (subject == FACT_NO || (proof_only && subject != FACT_YES))
       continue;
     if (!modeled) {
-      consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, i,
-               UINT32_MAX);
+      if (!proof_only)
+        consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, i,
+                 UINT32_MAX);
       return SG_OK;
     }
     if (!prepared) {
@@ -25137,6 +25155,16 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
             &parent->graph, &parent->reverse, selected, used,
             parent->has_completion_cuts ? &parent->completion_cuts : &empty,
             &parent->unjoined_completion);
+        if (parent->has_possible_completion) {
+          if (parent->graph.point_count > SG_EFFECT_MAX_VISITS - *visits)
+            return SG_ERR_TRUNC;
+          *visits += parent->graph.point_count;
+          shell_flow_edge_cuts_t optimistic;
+          background_assume_possible_completions(parent, &optimistic);
+          shell_flow_reverse_edge_cut_index(&parent->graph, &parent->reverse,
+                                            selected, used, &optimistic,
+                                            &parent->optimistically_unjoined);
+        }
         parent->join_exits = exits;
         parent->join_ready = true;
       }
@@ -25144,7 +25172,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
     }
     if (!shell_flow_point_contains(&parent->unjoined_completion, launch))
       continue;
-    consider(best, rank, step, subject, UINT32_MAX, UINT32_MAX, i, UINT32_MAX);
+    if (parent->has_possible_completion &&
+        !shell_flow_point_contains(&parent->optimistically_unjoined, launch))
+      subject = FACT_UNKNOWN;
+    if (!proof_only || subject == FACT_YES)
+      consider(best, rank, step, subject, UINT32_MAX, UINT32_MAX, i,
+               UINT32_MAX);
     if (subject == FACT_YES)
       return SG_OK;
   }
@@ -25202,19 +25235,6 @@ static SHELL_NONNULL(1, 2) uint16_t background_pending_without_memo(
   return shell_flow_sparse_total_attempt_limit_on_schedule(
       &parent->graph, &schedule, &parent->completion_cuts, offsets, limit,
       completion_live);
-}
-
-/* Optimistic histories cut a raw continuation at every possible
- * completion; strict histories cut only certified completions. A mark
- * for a nonexistent successor is inert, so both bit planes share the
- * same projection of selected points. */
-static SHELL_NONNULL(1, 2) void background_assume_possible_completions(
-    const background_parent_cache_t *parent, shell_flow_edge_cuts_t *out) {
-  *out = parent->has_completion_cuts ? parent->completion_cuts
-                                     : (shell_flow_edge_cuts_t){0};
-  for (unsigned j = 0; j < 2; ++j)
-    shell_flow_point_union(&parent->graph, &out->edge[j],
-                           &parent->completion_possible_only);
 }
 
 /* A second demand for the same observations and cuts earns a frontier.

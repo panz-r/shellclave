@@ -3944,13 +3944,14 @@ typedef struct {
   bool pipe_key_lexical_directory;
 
   /* A proof-only background rule restricts only on a modeled, proved
-   * crossing: same-path conflict for independence, or a pending limit
-   * exceeded by admitted launches with proved keys when applicable.
+   * violation: a same-path conflict, an unjoined launch on a selected exit,
+   * or a pending limit exceeded by admitted launches with proved keys.
    * Incomplete coverage or a possible crossing does not trigger it.
    * No claim of actual concurrency is made. */
   union {
     bool background_conflict_proof_only;
     bool background_pending_proof_only;
+    bool background_join_proof_only;
   };
   /* With a pending limit and a canonical workspace selected
    * from the environment, count separately for each workspace rather

@@ -35394,7 +35394,37 @@ static void test_await_selected_background_launches_at_exit(void) {
   rule.background_completion_file =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("/project/job");
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  st_policy_t *external_done = command_policy("finish_jobs_fixture");
+  add_command_pattern(flow, "cd *");
+  add_command_pattern(flow, "exit 1");
+  add_command_pattern(flow, "probe_fixture");
+  CHECK(sg_gate_add_policy_borrowed(gate, external_done, SG_VERDICT_ALLOW) ==
+        SG_OK);
+  rule.background_completion_policy = external_done;
+  rule.background_completion_requires_wait_all = false;
+  rule.background_completion_file = (sg_effect_operand_bytes_t){0};
+  rule.background_completion_cwd_trees =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("13:/project/left,");
+  rule.cleanup_exits = SG_EFFECT_CLEANUP_EXIT_SUCCESS;
+  const char mixed[] =
+      "worker_fixture job & if probe_fixture; then cd ./left || exit 1; "
+      "else cd ./right || exit 1; fi; finish_jobs_fixture";
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, mixed, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "worker_fixture job & cd ./left || exit 1; finish_jobs_fixture",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "worker_fixture job & cd ./right || exit 1; finish_jobs_fixture",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  sg_effect_rule_t grades[] = {rule, rule};
+  grades[0].background_join_proof_only = true;
+  grades[0].outcome = SG_VERDICT_DENY_ESCALATE;
+  grades[0].id++;
+  CHECK(sg_gate_set_effect_rules(gate, grades, 2) == SG_OK);
+  check(gate, mixed, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "worker_fixture job & true", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY_ESCALATE, grades[0].id);
   sg_gate_free(gate);
+  st_policy_free(external_done);
   st_policy_free(flow);
   st_policy_free(done);
   st_policy_free(job);
