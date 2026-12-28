@@ -37374,7 +37374,12 @@ static void test_pending_background_budget_by_workspace(void) {
   const char unknown_completion[] =
       "WORK=/project worker_fixture one & BARRIER=\"$unknown\" finish_fixture; "
       "WORK=/project worker_fixture two &";
+  size_t workspace_projections = sg_test_background_key_reset_projections();
   check_with_limits(gate, same_completion, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  /* Raw success and failure share launch-context evidence once each in
+   * source and retained graph evaluation. */
+  CHECK(sg_test_background_key_reset_projections() - workspace_projections ==
+        2u);
   check_with_limits(gate, different_completion, &limits, SG_EFFECT_MATCH,
                     SG_VERDICT_DENY, rule.id);
   check_with_limits(gate, unknown_completion, &limits, SG_EFFECT_UNKNOWN,

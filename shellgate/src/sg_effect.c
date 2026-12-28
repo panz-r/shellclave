@@ -27821,6 +27821,14 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint16_t scalar_path_route_label_cover(
     operand_storage_t *storage, command_subject_index_t *subjects,
     sg_error_t *error, bool create, bool *one_identity);
 
+#ifdef SHELLGATE_TEST_ALLOCATOR
+static _Thread_local size_t test_background_key_reset_projections;
+
+size_t sg_test_background_key_reset_projections(void) {
+  return test_background_key_reset_projections;
+}
+#endif
+
 /* A finite lexical projection qualifies only those possible keyed cuts,
  * even when other alternatives do not appear in the launch dictionary.
  * An unbounded projection can only clear every count in the proof bound. */
@@ -27837,63 +27845,82 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
     return SG_OK;
   background_workspace_scope_t workspace = {.flow = {.graph = graph},
                                             .environment = environment};
-  for (uint16_t at = 0; at < parent->graph.point_count; ++at) {
-    if (++*visits > SG_EFFECT_MAX_VISITS)
-      return SG_ERR_TRUNC;
-    bool first =
-        shell_flow_point_contains(&parent->completion_cuts.edge[0], at);
-    bool second =
-        shell_flow_point_contains(&parent->completion_cuts.edge[1], at);
-    if (!first && !second)
-      continue;
-    sg_error_t error = SG_OK;
-    uint8_t owner = parent->graph.points[at].owner;
-    const shell_dep_node_t *node = &graph->nodes[owner];
-    bool possible_only =
-        shell_flow_point_contains(&parent->completion_possible_only, at);
+  struct {
     uint16_t labels;
-    if (background_workspace_key_selector(selector)) {
-      bool proved = false;
-      labels = project_background_workspace_key(graph, selector, parent,
-                                                &workspace, keys, owner, visits,
-                                                &error, &proved, false);
-      possible_only |= !proved;
-    } else if (selector->kind == SG_EFFECT_COMMAND_FILE_OPERAND) {
-      /* Grade the complete lexical cover before dictionary lookup.
-       * One tracked alternative is not one known workspace when another
-       * path has no pending launches in this census. */
-      operand_storage_t scratch;
-      bool one_identity = false;
-      labels =
-          scalar_path_route_label_cover(graph, owner, selector, keys, &scratch,
-                                        subjects, &error, false, &one_identity);
-      possible_only |= !one_identity;
-    } else {
-      operand_storage_t scratch;
-      labels = classified_command_key(graph, node, selector, keys, &scratch,
-                                      &error, subjects, false);
-      if (error == SG_OK && labels == ROUTE_KEY_UNRESOLVED) {
-        possible_only = true;
-        labels = possible_command_cover_keys(graph, node, selector, keys,
-                                             &scratch, &error, subjects, false);
+    bool possible, known;
+  } memo[SHELL_DEP_MAX_NODES] = {0};
+  unsigned bytes = (parent->graph.point_count + 7u) / 8u;
+  for (unsigned byte = 0; byte < bytes; ++byte) {
+    unsigned lane0 = parent->completion_cuts.edge[0].bits[byte];
+    unsigned lane1 = parent->completion_cuts.edge[1].bits[byte];
+    for (unsigned pending = lane0 | lane1; pending; pending &= pending - 1u) {
+      unsigned bit = shell_ctz32(pending);
+      if (*visits >= SG_EFFECT_MAX_VISITS)
+        return SG_ERR_TRUNC;
+      ++*visits;
+      uint16_t at = (uint16_t)(8u * byte + bit);
+      bool first = (lane0 & (1u << bit)) != 0;
+      bool second = (lane1 & (1u << bit)) != 0;
+      uint8_t owner = parent->graph.points[at].owner;
+      if (!memo[owner].known) {
+        sg_error_t error = SG_OK;
+        const shell_dep_node_t *node = &graph->nodes[owner];
+        bool possible_only = false;
+#ifdef SHELLGATE_TEST_ALLOCATOR
+        ++test_background_key_reset_projections;
+#endif
+        uint16_t labels;
+        if (background_workspace_key_selector(selector)) {
+          bool proved = false;
+          labels = project_background_workspace_key(
+              graph, selector, parent, &workspace, keys, owner, visits, &error,
+              &proved, false);
+          possible_only |= !proved;
+        } else if (selector->kind == SG_EFFECT_COMMAND_FILE_OPERAND) {
+          /* Grade the complete lexical cover before dictionary lookup.
+           * One tracked alternative is not one known workspace when another
+           * path has no pending launches in this census. */
+          operand_storage_t scratch;
+          bool one_identity = false;
+          labels = scalar_path_route_label_cover(graph, owner, selector, keys,
+                                                 &scratch, subjects, &error,
+                                                 false, &one_identity);
+          possible_only |= !one_identity;
+        } else {
+          operand_storage_t scratch;
+          labels = classified_command_key(graph, node, selector, keys, &scratch,
+                                          &error, subjects, false);
+          if (error == SG_OK && labels == ROUTE_KEY_UNRESOLVED) {
+            possible_only = true;
+            labels = possible_command_cover_keys(
+                graph, node, selector, keys, &scratch, &error, subjects, false);
+          }
+        }
+        if (error != SG_OK)
+          return error;
+        memo[owner].labels = labels;
+        memo[owner].possible = possible_only;
+        memo[owner].known = true;
       }
+      uint16_t labels = memo[owner].labels;
+      bool possible_only =
+          memo[owner].possible ||
+          shell_flow_point_contains(&parent->completion_possible_only, at);
+      if (labels == UINT16_MAX) {
+        if (first)
+          shell_flow_point_insert(&grade->all_possible.edge[0], at);
+        if (second)
+          shell_flow_point_insert(&grade->all_possible.edge[1], at);
+        grade->any_all_possible = true;
+        continue;
+      }
+      if (labels && possible_only) {
+        shell_flow_point_insert(&grade->selective_possible_only, at);
+        grade->any_selective_possible = true;
+      }
+      reset_keys[at][0] = first ? labels : 0u;
+      reset_keys[at][1] = second ? labels : 0u;
     }
-    if (error != SG_OK)
-      return error;
-    if (labels == UINT16_MAX) {
-      if (first)
-        shell_flow_point_insert(&grade->all_possible.edge[0], at);
-      if (second)
-        shell_flow_point_insert(&grade->all_possible.edge[1], at);
-      grade->any_all_possible = true;
-      continue;
-    }
-    if (labels && possible_only) {
-      shell_flow_point_insert(&grade->selective_possible_only, at);
-      grade->any_selective_possible = true;
-    }
-    reset_keys[at][0] = first ? labels : 0u;
-    reset_keys[at][1] = second ? labels : 0u;
   }
   return SG_OK;
 }
