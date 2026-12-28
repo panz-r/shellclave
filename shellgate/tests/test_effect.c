@@ -54371,6 +54371,8 @@ static void test_helper_file_tail_under_effective_workspace(void) {
   add_command_pattern(owner, "wrap_fixture -- * * * * * *");
   st_policy_t *commands = command_policy("wrap_fixture -- * * * *");
   add_command_pattern(commands, "wrap_fixture -- * * * * * *");
+  add_command_pattern(owner, "wrap_fixture * -- * * * *");
+  add_command_pattern(commands, "wrap_fixture * -- * * * *");
   add_command_pattern(commands, "cd *");
   add_command_pattern(commands, "exit 1");
   st_policy_t *helper = command_policy("worker_fixture * * *");
@@ -54480,6 +54482,50 @@ static void test_helper_file_tail_under_effective_workspace(void) {
                     "JOB_ROOTS=one:two wrap_fixture -- worker_fixture "
                     "-- out=one/a out=two/b",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "cd staging && JOB_ROOTS=one:two wrap_fixture -- worker_fixture "
+      "-- out=one/a out=two/b",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "cd staging && JOB_ROOTS=one:two wrap_fixture -- worker_fixture "
+      "-- out=one/a out=three/b",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate,
+      "cd staging && JOB_ROOTS=one:two wrap_fixture -- other_fixture "
+      "-- out=one/a out=two/b",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_effect_rule_t relative_helper = rule;
+  relative_helper.id += 210u;
+  relative_helper.first.helper_directory_argument = 1u;
+  relative_helper.first.helper_directory_relative_to_wrapper = true;
+  relative_helper.first.helper_directory_require_source_literal = true;
+  model.helper_file_relative_to_invocation = false;
+  CHECK(sg_gate_set_effect_rules(gate, &relative_helper, 1) == SG_OK);
+  check_with_limits(
+      gate,
+      "cd staging && JOB_ROOTS=nest/one:nest/two wrap_fixture nest -- "
+      "worker_fixture -- out=one/a out=two/b",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd staging && JOB_ROOTS=one:two wrap_fixture nest -- "
+                    "worker_fixture -- out=one/a out=two/b",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    relative_helper.id);
+  relative_helper.first.helper_environment_root_at_declared_directory = true;
+  CHECK(sg_gate_set_effect_rules(gate, &relative_helper, 1) == SG_OK);
+  check_with_limits(gate,
+                    "cd staging && JOB_ROOTS=one:two wrap_fixture nest -- "
+                    "worker_fixture -- out=one/a out=two/b",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "cd staging && JOB_ROOTS=nest/one:nest/two wrap_fixture nest -- "
+      "worker_fixture -- out=one/a out=two/b",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, relative_helper.id);
+  model.helper_file_relative_to_invocation = true;
   rule.action = SG_EFFECT_DENY_IF;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate,

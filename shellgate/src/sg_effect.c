@@ -19101,6 +19101,32 @@ static SHELL_NONNULL(1, 2, 4) fact_truth_t
   return key->length == FILE_KEY_UNKNOWN ? FACT_UNKNOWN : FACT_YES;
 }
 
+/* The complete field and helper directory have already been admitted.
+ * Compare relative operands in the wrapper basis when the environment
+ * declaration uses that basis, or in the helper basis when explicitly
+ * selected. Actual absolute directories never use the synthetic path. */
+static SHELL_NONNULL(1, 2, 3, 5) bool symbolic_workspace_tail_key(
+    const shell_dep_graph_t *graph, const shell_dep_doc_t *doc,
+    const sg_effect_clause_t *clause, sg_effect_operand_bytes_t directory,
+    effect_file_key_t *key) {
+  const char *path = doc->value;
+  size_t width = doc->value_len;
+  char combined[2u * SG_EFFECT_MAX_PATH + 2u];
+  if (directory.data &&
+      !clause->helper_environment_root_at_declared_directory) {
+    width = helper_directory_request(path, width, directory, combined);
+    if (!width)
+      return false;
+    path = combined;
+  }
+  sg_effect_operand_bytes_t relative;
+  if (relative_file_tail(graph, path, width, key->bytes, &relative) != FACT_YES)
+    return false;
+  key->length = relative.length + 1u;
+  key->has_parent_component = false;
+  return true;
+}
+
 /* Accumulate the common component prefix of canonical absolute argv.
  * One scratch pathname suffices across all workspace alternatives. Other
  * independently anchored capabilities retain their separate cover. */
@@ -19192,17 +19218,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 7, 8, 9) fact_truth_t
                   executable &&
                       clause->operand_model->helper_file_relative_to_invocation)
             : FACT_UNKNOWN;
-    bool symbolic = false;
-    if (symbolic_basis && field == FACT_YES && identity == FACT_UNKNOWN &&
-        !doc.cwd_known && doc.value[0] != '/') {
-      sg_effect_operand_bytes_t relative;
-      if (relative_file_tail(graph, doc.value, doc.value_len, key.bytes,
-                             &relative) == FACT_YES) {
-        key.length = relative.length + 1u;
-        identity = FACT_YES;
-        symbolic = true;
-      }
-    }
+    bool symbolic =
+        symbolic_basis && field == FACT_YES && identity == FACT_UNKNOWN &&
+        (!doc.cwd_known || !doc.cwd_absolute) && doc.value[0] != '/' &&
+        symbolic_workspace_tail_key(graph, &doc, clause, tail->directory, &key);
+    if (symbolic)
+      identity = FACT_YES;
     document_key_view_t file = {key.bytes, key.length,
                                 key.has_parent_component};
     if (unanchored && !symbolic)
@@ -19617,17 +19638,25 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 8, 9) fact_truth_t workspace_tail_values(
       seed_workspace_tail_bindings(graph, cmd, &binding_clause, aux, declared,
                                    count, offset);
     }
-    /* Only declared direct argv uses the invocation's symbolic basis.
-     * Retained opens, independently scoped directories, helper operands
-     * and traversal roots have separate anchors or setup evidence. */
-    bool symbolic_basis =
-        !aux && !cwd.data && !cmd->cwd_alternate &&
-        !clause->path_tail_workspace_directories &&
-        clause->relative_environment_root &&
-        (clause->kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_TREE ||
-         clause->kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST ||
-         clause->kind == SG_EFFECT_COMMAND_FILE_TAIL_OUTSIDE_ENV_PATH_LIST ||
-         clause->kind == SG_EFFECT_COMMAND_FILE_TAIL_IS_ENV_PATH);
+    /* Only declared argv with a common policy basis uses this projection.
+     * Retained opens, independently scoped directories, and traversal
+     * roots keep their own setup evidence. */
+    bool direct_symbolic =
+        clause->kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_TREE ||
+        clause->kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST ||
+        clause->kind == SG_EFFECT_COMMAND_FILE_TAIL_OUTSIDE_ENV_PATH_LIST ||
+        clause->kind == SG_EFFECT_COMMAND_FILE_TAIL_IS_ENV_PATH;
+    bool helper_symbolic =
+        (clause->kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_ENV_PATH_LIST ||
+         clause->kind ==
+             SG_EFFECT_COMMAND_HELPER_FILE_TAIL_OUTSIDE_ENV_PATH_LIST) &&
+        (tail->directory.data
+             ? tail->directory.data[0] != '/'
+             : clause->operand_model->helper_file_relative_to_invocation);
+    bool symbolic_basis = !aux && !cwd.data && !cmd->cwd_alternate &&
+                          !clause->path_tail_workspace_directories &&
+                          clause->relative_environment_root &&
+                          (direct_symbolic || helper_symbolic);
     path_tail_t cursor = *tail;
     fact_truth_t proof = scan_workspace_tail(
         graph, cmd, &cursor, declared, count, absent, visits, error, clause,
