@@ -3694,7 +3694,7 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
         !c->path_tail_empty_requires_no_source_words)))
     return false;
   if (c->path_tail_pathname_cap_kind >
-          SG_EFFECT_PATHNAME_WINDOW_CAP_ERASED_WORDS_INCLUDING_EMPTY ||
+          SG_EFFECT_PATHNAME_WINDOW_CAP_LITERAL_FIELDS ||
       (c->path_tail_pathname_cap_kind ==
            SG_EFFECT_PATHNAME_WINDOW_CAP_ERASED_WORDS_INCLUDING_EMPTY &&
        !c->path_tail_empty_requires_glob_erasure) ||
@@ -12371,6 +12371,17 @@ source_word_literal_fields(const shell_dep_word_value_t *value, size_t count) {
   }
 }
 
+/* Bounds for any class from its whole-word census. Ownership of a
+ * particular field is not inferred from equal bytes or from cardinality. */
+static source_field_count_t
+bound_source_count_to_window(source_field_count_t whole, size_t width,
+                             size_t count) {
+  size_t omitted = width - count;
+  return (source_field_count_t){whole.lower > omitted ? whole.lower - omitted
+                                                      : 0u,
+                                whole.upper < count ? whole.upper : count};
+}
+
 /* Intersect the certified whole-word census with a contiguous window.
  * Without positions, at most the omitted fields can hold the matches
  * outside that window. Both bounds concern the same projected argv. */
@@ -12387,10 +12398,22 @@ source_window_pathname_count(const shell_dep_word_value_t *value, size_t offset,
   source_field_count_t whole =
       fallbacks ? source_word_pathname_fallbacks(value, value->count)
                 : source_word_pathname_matches(value, value->count);
-  size_t omitted = value->count - count;
-  return (source_field_count_t){whole.lower > omitted ? whole.lower - omitted
-                                                      : 0u,
-                                whole.upper < count ? whole.upper : count};
+  return bound_source_count_to_window(whole, value->count, count);
+}
+
+static source_field_count_t
+source_window_literal_count(const shell_dep_word_value_t *value, size_t offset,
+                            size_t width, size_t count) {
+  if (admitted_source_excludes_pathname(value))
+    return (source_field_count_t){count, count};
+  if (value->pathname_positions_known) {
+    size_t literal =
+        count - shell_word_pathname_positions(value, offset, count, false) -
+        shell_word_pathname_positions(value, offset, count, true);
+    return (source_field_count_t){literal, literal};
+  }
+  return bound_source_count_to_window(source_word_literal_fields(value, width),
+                                      width, count);
 }
 
 /* Cardinality and data placement use the same validated argv contribution.
@@ -16852,6 +16875,12 @@ static SHELL_NONNULL(1, 2) fact_truth_t
       if (cap_kind == SG_EFFECT_PATHNAME_WINDOW_CAP_FALLBACKS) {
         source_field_count_t local =
             source_window_pathname_count(value, low - field, high - low, true);
+        capped.lower += local.lower;
+        capped.upper += local.upper;
+      }
+      if (cap_kind == SG_EFFECT_PATHNAME_WINDOW_CAP_LITERAL_FIELDS) {
+        source_field_count_t local =
+            source_window_literal_count(value, low - field, width, high - low);
         capped.lower += local.lower;
         capped.upper += local.upper;
       }

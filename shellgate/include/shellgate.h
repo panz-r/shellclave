@@ -1801,6 +1801,9 @@ typedef enum {
   SG_EFFECT_PATHNAME_WINDOW_CAP_MATCHING_WORDS,
   /* Apply the erased-word cap even if no argv fields remain in the window. */
   SG_EFFECT_PATHNAME_WINDOW_CAP_ERASED_WORDS_INCLUDING_EMPTY,
+  /* Count ordinary fields, excluding certified matches and retained
+   * unmatched patterns. "Ordinary" is not a source-literal certificate. */
+  SG_EFFECT_PATHNAME_WINDOW_CAP_LITERAL_FIELDS,
 } sg_effect_pathname_window_cap_t;
 
 typedef enum {
@@ -2587,7 +2590,7 @@ typedef struct {
   uint16_t path_tail_minimum_pathname_matches;
   /* Cap one class of fields in the same declared nonempty window, or count
    * source words that erased or contributed a pathname match there. A zero
-   * cap excludes that class without excluding source-literal siblings.
+   * cap excludes only the specified class.
    * Incomplete classification remains unknown unless the certified bounds
    * decide the cap. With ERASED_WORDS_INCLUDING_EMPTY, also bound an empty
    * window admitted by certified erasure; other caps leave it independent.
