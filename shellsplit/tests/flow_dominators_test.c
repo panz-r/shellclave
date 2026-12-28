@@ -16060,6 +16060,47 @@ static void sparse_occurrence_second_bank(void) {
                                             2) == SHELL_FLOW_NO_POINT);
 }
 
+static void ordered_attempt_budget_skips_empty_prefix(void) {
+  enum { POINTS = 192 };
+  shell_flow_graph_t graph = {.point_count = POINTS};
+  for (uint16_t p = 1; p < POINTS; ++p) {
+    graph.points[p].successor[0] = p - 1u;
+    graph.points[p].successor_count = 1;
+  }
+  shell_flow_point_set_t reached;
+  shell_flow_schedule_t schedule;
+  shell_flow_forward_index(&graph, POINTS - 1u, &reached);
+  shell_flow_schedule_build(&graph, &reached, &schedule);
+  CHECK(schedule.acyclic);
+  uint8_t labels[POINTS] = {[0] = 9u, [2] = 9u, [3] = 9u, [161] = 7u};
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  size_t initialized = shellsplit_test_metadata_work(
+      SHELLSPLIT_TEST_WORK_FLOW_ATTEMPT_SUFFIX_INIT);
+  size_t visited = shellsplit_test_metadata_work(
+      SHELLSPLIT_TEST_WORK_FLOW_ATTEMPT_ORDER_VISIT);
+#endif
+  CHECK(shell_flow_label_attempt_limit(&graph, &schedule, labels, 2u) == 0u);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  CHECK(shellsplit_test_metadata_work(
+            SHELLSPLIT_TEST_WORK_FLOW_ATTEMPT_SUFFIX_INIT) -
+            initialized ==
+        4u);
+  CHECK(shellsplit_test_metadata_work(
+            SHELLSPLIT_TEST_WORK_FLOW_ATTEMPT_ORDER_VISIT) -
+            visited ==
+        4u);
+#endif
+  /* The early wildcard must seed the concrete key even though that
+   * key first appears at the end of the schedule. */
+  uint16_t offsets[POINTS + 1u];
+  for (uint16_t p = 0; p <= POINTS; ++p)
+    offsets[p] = p;
+  labels[2] = 0;
+  labels[161] = SHELL_FLOW_ANY_ATTEMPT_KEY;
+  CHECK(shell_flow_sparse_key_attempt_limit(&graph, &schedule, offsets, labels,
+                                            2u) == 0u);
+}
+
 /* Track each concrete set separately; do not use the budget summaries or
  * condense SCCs. Record the first crossing on every explored route. */
 static void sparse_distinct_product_oracle(void) {
@@ -16401,6 +16442,7 @@ int main(void) {
   reverse_closure_widens_without_rescanning_its_members();
   bounded_occurrence_product_oracle();
   sparse_occurrence_second_bank();
+  ordered_attempt_budget_skips_empty_prefix();
   sparse_distinct_product_oracle();
   sparse_cleanup_oracle();
   sparse_prior_oracle();

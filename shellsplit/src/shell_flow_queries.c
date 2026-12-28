@@ -4614,14 +4614,52 @@ static inline SHELL_NONNULL(1, 2, 3, 5) uint16_t flow_occurrences_ordered(
   flow_repeat_lanes_t lanes = {.any_key = any_key};
   unsigned threshold =
       flow_key_threshold(graph, labels, offsets, weights, limit, any_key);
+  uint16_t first[UINT8_MAX + 1u] = {0};
   for (uint16_t j = 0; j < order->count; ++j) {
-    uint16_t at = order->points[j];
-    flow_register_observations(&lanes, labels, weights, offsets, at, threshold);
+    flow_observation_range_t span =
+        flow_observation_range(offsets, order->points[j]);
+    for (uint16_t i = span.first; i < span.end; ++i) {
+      uint8_t label = labels[i];
+      unsigned weight = weights ? weights[i] : 1u;
+      if (!label || !weight)
+        continue;
+      if (!first[label])
+        first[label] = j + 1u;
+      flow_repeat_register(&lanes, label, threshold, weight);
+    }
   }
+  /* A key is registered on reaching its threshold, but its bank must
+   * begin at its earliest positive observation, in topological order.
+   * A wildcard can start every bank before any of its concrete labels. */
+  uint16_t initial[4] = {0};
+  for (unsigned label = 1; label <= UINT8_MAX; ++label) {
+    unsigned lane = lanes.lane[label];
+    if (lane) {
+      uint16_t *start = &initial[(lane - 1u) / 64u];
+      if (!*start || first[label] < *start)
+        *start = first[label];
+    }
+  }
+  unsigned wildcard = any_key ? first[SHELL_FLOW_ANY_ATTEMPT_KEY] : 0u;
   for (unsigned base = 1; base <= lanes.count; base += 64u) {
-    memset(histories, 0,
-           (size_t)graph->point_count * limit * sizeof(*histories));
-    for (uint16_t j = 0; j < order->count; ++j) {
+    unsigned start = initial[(base - 1u) / 64u];
+    if (wildcard && wildcard < start)
+      start = wildcard;
+    --start;
+    if (order->count - start < graph->point_count / 2u) {
+      /* Successors of retained points are later in this same order. No
+       * prefix point has accumulated anything from this bank. */
+      for (unsigned j = start; j < order->count; ++j) {
+        memset(histories + (size_t)order->points[j] * limit, 0,
+               limit * sizeof(*histories));
+        ORIGIN_WORK(SHELLSPLIT_TEST_WORK_FLOW_ATTEMPT_SUFFIX_INIT);
+      }
+    } else {
+      memset(histories, 0,
+             (size_t)graph->point_count * limit * sizeof(*histories));
+    }
+    for (unsigned j = start; j < order->count; ++j) {
+      ORIGIN_WORK(SHELLSPLIT_TEST_WORK_FLOW_ATTEMPT_ORDER_VISIT);
       uint16_t id = order->points[j];
       uint64_t *history = histories + (size_t)id * limit;
       uint16_t witness = flow_crossing_observation(
