@@ -2593,6 +2593,17 @@ static bool setting_environment_origin(uint8_t origin) {
          origin == SG_EFFECT_SETTING_ORIGIN_INHERITED_ENVIRONMENT;
 }
 
+static bool setting_explicit_environment_union(uint8_t origin) {
+  return origin == SG_EFFECT_SETTING_ORIGIN_EXPLICIT_OR_ENVIRONMENT ||
+         origin == SG_EFFECT_SETTING_ORIGIN_EXPLICIT_OR_LOCAL_ENVIRONMENT ||
+         origin == SG_EFFECT_SETTING_ORIGIN_EXPLICIT_OR_INHERITED_ENVIRONMENT;
+}
+
+static bool setting_accepts_environment_origin(uint8_t origin) {
+  return setting_environment_origin(origin) ||
+         setting_explicit_environment_union(origin);
+}
+
 static SHELL_NONNULL(1) bool pathname_window_has_field_contract(
     const sg_effect_clause_t *clause) {
   return clause->path_tail_requires_no_glob_fallback ||
@@ -2894,7 +2905,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
       c->setting_value_origin == SG_EFFECT_SETTING_ORIGIN_EXPLICIT_OR_NAMED;
   if (c->setting_value_origin &&
       (c->setting_value_origin >
-           SG_EFFECT_SETTING_ORIGIN_INHERITED_ENVIRONMENT ||
+           SG_EFFECT_SETTING_ORIGIN_EXPLICIT_OR_INHERITED_ENVIRONMENT ||
        (c->kind != SG_EFFECT_COMMAND_LAST_OPTION_IN_SET &&
         c->kind != SG_EFFECT_COMMAND_LAST_SHORT_OPTION_IN_SET &&
         c->kind != SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE &&
@@ -2906,7 +2917,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     return false;
   if (c->setting_required_named_row || c->setting_allowed_named_rows) {
     if ((!named_setting_origin &&
-         !setting_environment_origin(c->setting_value_origin)) ||
+         !setting_accepts_environment_origin(c->setting_value_origin)) ||
         (c->setting_required_named_row && c->setting_allowed_named_rows))
       return false;
     size_t count = installed_profile_count(model->setting_named_profile_values);
@@ -4254,6 +4265,7 @@ static bool valid_clause(const sg_effect_clause_t *c) {
   if (!option_key_kind(c->kind))
     return valid_clause_layout(c, false);
   if (!c->operand_model || c->operand_model->setting_allowed_prefixes ||
+      setting_explicit_environment_union(c->setting_value_origin) ||
       (c->setting_value_origin == SG_EFFECT_SETTING_ORIGIN_ENVIRONMENT &&
        (!c->environment_precedence || setting_named_rows(c))) ||
       c->setting_value_origin == SG_EFFECT_SETTING_ORIGIN_LOCAL_ENVIRONMENT ||
@@ -4883,7 +4895,7 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
     const sg_effect_clause_t *env = &r->second;
     sg_effect_operand_bytes_t names[ENV_PREFIX_WIDTH];
     if (!layered_setting_rule(r) ||
-        !setting_environment_origin(r->first.setting_value_origin) ||
+        !setting_accepts_environment_origin(r->first.setting_value_origin) ||
         setting_env_default_kind(env->kind) ||
         (r->setting_required_environment_row &&
          r->setting_allowed_environment_rows) ||
@@ -4900,7 +4912,7 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       r->environment_fallback_profile_option || profile_row_options;
   if ((named_fallback && !layered_setting_rule(r)) ||
       (r->environment_fallback_profile_skip_absent && !named_fallback) ||
-      (setting_environment_origin(r->first.setting_value_origin) &&
+      (setting_accepts_environment_origin(r->first.setting_value_origin) &&
        setting_named_rows(&r->first) && !named_fallback))
     return false;
   if ((r->pathname_budget_checkpoint_phases &&
@@ -6148,7 +6160,7 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
        !pipe_key_action(r->action)))
     return false;
   bool environment_origin =
-      setting_environment_origin(r->first.setting_value_origin);
+      setting_accepts_environment_origin(r->first.setting_value_origin);
   if (environment_origin && !layered_setting_rule(r))
     return false;
   if (named_fallback &&
@@ -13802,7 +13814,7 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
         if (!selection.opaque_value.data)
           return SETTING_UNPROVED;
         if (clause->setting_value_origin == SG_EFFECT_SETTING_ORIGIN_EXPLICIT ||
-            setting_environment_origin(clause->setting_value_origin) ||
+            setting_accepts_environment_origin(clause->setting_value_origin) ||
             !setting_named_row_allowed(setting_named_rows(clause),
                                        selection.named_row))
           return SETTING_MISMATCH;
@@ -13813,6 +13825,8 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
             selection.last == SETTING_MISMATCH)
           return SETTING_MISMATCH;
       } else if (clause->setting_value_origin &&
+                 !setting_explicit_environment_union(
+                     clause->setting_value_origin) &&
                  selection.last != SETTING_UNPROVED &&
                  (clause->setting_value_origin ==
                       SG_EFFECT_SETTING_ORIGIN_NAMED_PROFILE ||
@@ -21056,7 +21070,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
             compiled_env_profile(step, profile->environment_precedence, names);
         setting_test_t expected = explicit_setting_test(clause);
         fact_truth_t fallback =
-            setting_environment_origin(clause->setting_value_origin)
+            setting_accepts_environment_origin(clause->setting_value_origin)
                 ? FACT_NO
                 : FACT_UNKNOWN;
         if (setting_env_default_kind(profile->kind)) {
@@ -21068,11 +21082,15 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
         error = prepare_effective_profile(
             step, graph, names, env, expected, visits, fallback,
             setting_env_keeps_empty(profile->kind),
-            clause->setting_value_origin ==
-                    SG_EFFECT_SETTING_ORIGIN_LOCAL_ENVIRONMENT
+            (clause->setting_value_origin ==
+                 SG_EFFECT_SETTING_ORIGIN_LOCAL_ENVIRONMENT ||
+             clause->setting_value_origin ==
+                 SG_EFFECT_SETTING_ORIGIN_EXPLICIT_OR_LOCAL_ENVIRONMENT)
                 ? ENV_BINDING_LOCAL
-            : clause->setting_value_origin ==
-                    SG_EFFECT_SETTING_ORIGIN_INHERITED_ENVIRONMENT
+            : (clause->setting_value_origin ==
+                   SG_EFFECT_SETTING_ORIGIN_INHERITED_ENVIRONMENT ||
+               clause->setting_value_origin ==
+                   SG_EFFECT_SETTING_ORIGIN_EXPLICIT_OR_INHERITED_ENVIRONMENT)
                 ? ENV_BINDING_INHERITED
                 : ENV_BINDING_ANY);
         if (error != SG_OK)

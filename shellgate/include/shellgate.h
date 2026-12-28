@@ -1795,6 +1795,12 @@ typedef enum {
   /* The winning row must arrive through inherited export state. A
    * command-local override does not qualify even if its value is equal. */
   SG_EFFECT_SETTING_ORIGIN_INHERITED_ENVIRONMENT,
+  /* Layered rules only: admit an explicit choice, or the effective
+   * environment value with this binding origin. An unmodeled default
+   * or a named argv profile does not satisfy this disjunction. */
+  SG_EFFECT_SETTING_ORIGIN_EXPLICIT_OR_ENVIRONMENT,
+  SG_EFFECT_SETTING_ORIGIN_EXPLICIT_OR_LOCAL_ENVIRONMENT,
+  SG_EFFECT_SETTING_ORIGIN_EXPLICIT_OR_INHERITED_ENVIRONMENT,
 } sg_effect_setting_origin_t;
 
 typedef enum {

@@ -50017,6 +50017,50 @@ static void test_helper_setting_environment_fallback(void) {
   check(gate, "VERIFY=on launcher_fixture -- inspect_fixture --config=unknown",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
 
+  sg_effect_rule_t compound_origin = rule;
+  compound_origin.first.setting_value_origin =
+      SG_EFFECT_SETTING_ORIGIN_EXPLICIT_OR_LOCAL_ENVIRONMENT;
+  CHECK(sg_gate_set_effect_rules(gate, &compound_origin, 1) == SG_OK);
+  check(gate, "VERIFY=off launcher_fixture -- inspect_fixture --verify",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "VERIFY=on launcher_fixture -- inspect_fixture",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "VERIFY=on launcher_fixture -- inspect_fixture --config=managed",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, compound_origin.id);
+  check(gate, "VERIFY=on launcher_fixture -- inspect_fixture --config=unknown",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, compound_origin.id);
+  check(gate, "VERIFY=on launcher_fixture -- inspect_fixture --insecure",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, compound_origin.id);
+  compound_origin.first.setting_value_origin =
+      SG_EFFECT_SETTING_ORIGIN_EXPLICIT_OR_INHERITED_ENVIRONMENT;
+  CHECK(sg_gate_set_effect_rules(gate, &compound_origin, 1) == SG_OK);
+  check(gate, "VERIFY=off launcher_fixture -- inspect_fixture --verify",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "VERIFY=on launcher_fixture -- inspect_fixture", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, compound_origin.id);
+  shell_dep_limits_t explicit_or_exported = SHELL_DEP_LIMITS_DEFAULT;
+  explicit_or_exported.capture_launch_env = true;
+  check_with_limits(gate,
+                    "export VERIFY=on && launcher_fixture -- inspect_fixture",
+                    &explicit_or_exported, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "export VERIFY=on && VERIFY=on launcher_fixture -- inspect_fixture",
+      &explicit_or_exported, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+      compound_origin.id);
+  compound_origin.first.setting_value_origin =
+      SG_EFFECT_SETTING_ORIGIN_EXPLICIT_OR_ENVIRONMENT;
+  CHECK(sg_gate_set_effect_rules(gate, &compound_origin, 1) == SG_OK);
+  check(gate, "VERIFY=on launcher_fixture -- inspect_fixture",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export VERIFY=on && launcher_fixture -- inspect_fixture",
+                    &explicit_or_exported, SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "VERIFY=on launcher_fixture -- inspect_fixture --config=managed",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, compound_origin.id);
+  compound_origin.action = SG_EFFECT_REQUIRE;
+  compound_origin.second = (sg_effect_clause_t){0};
+  CHECK(sg_gate_set_effect_rules(gate, &compound_origin, 1) == SG_ERR_INVALID);
+
   rule.first.kind = SG_EFFECT_COMMAND_LAST_MARKER_IS;
   rule.first.owner_policy = helper;
   rule.first.peer_policy = NULL;
