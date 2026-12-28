@@ -57045,11 +57045,14 @@ static void test_fixed_toolchain_path_list_with_cwd_alternatives(void) {
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, distinct.id);
   check_with_limits(gate, "cd \"$unknown\"; TOOL_PATH=bin:./bin worker",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, distinct.id);
+  size_t path_scans = sg_test_search_list_component_scans();
   check_with_limits(gate,
                     "if probe; then cd ./tool || exit 1; "
                     "else cd ./vendor || exit 1; fi; "
                     "TOOL_PATH=./bin:/project/tool/bin worker",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, distinct.id);
+  /* One two-component scan in each of the borrowed and source evaluations. */
+  CHECK(sg_test_search_list_component_scans() - path_scans == 4u);
   distinct.first.path_list_maximum_components = 0u;
   CHECK(sg_gate_set_effect_rules(gate, &distinct, 1) == SG_ERR_INVALID);
   sg_effect_rule_t forms = cardinality;

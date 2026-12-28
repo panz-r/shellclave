@@ -18335,131 +18335,191 @@ static bool same_projected_search_directory(launch_environment_root_t a,
              root, LAUNCH_PATH_EXACT, 0u) == FACT_YES;
 }
 
-/* Root declarations are already framed and bounded by installation. A
- * path-list entry is checked against the union, with segment boundaries. */
-static SHELL_NONNULL(2) fact_truth_t
-    env_path_list_test(sg_effect_operand_bytes_t value,
-                       const sg_effect_clause_t *clause, const char *root,
-                       size_t root_length, sg_effect_operand_bytes_t cwd,
-                       uint8_t seed, fact_truth_t request,
-                       sg_effect_operand_bytes_t request_dir) {
-  if (request == FACT_NO)
+typedef struct {
+  const sg_effect_clause_t *clause;
+  sg_effect_operand_bytes_t root;
+  sg_effect_operand_bytes_t cwd[2];
+  sg_effect_operand_bytes_t directory[2];
+  uint8_t mask[2];
+  fact_truth_t request[2];
+  bool alternate;
+} fixed_env_path_cover_t;
+
+typedef struct {
+  size_t prior_root, unknown_entries, seen_count;
+  uint8_t common, required;
+  fact_truth_t placed, verdict;
+  bool seen_request_dir;
+  launch_environment_root_t seen[EFFECT_PATH_ROOT_LIMIT];
+} fixed_env_path_lane_t;
+
+static SHELL_NONNULL(1, 2, 3) void advance_fixed_path_lane(
+    const fixed_env_path_cover_t *test, fixed_env_path_lane_t *lane,
+    const sg_effect_operand_bytes_t *roots, size_t count, size_t position,
+    unsigned role, launch_environment_root_t component) {
+  const sg_effect_clause_t *clause = test->clause;
+  launch_environment_root_t anchored =
+      anchor_environment_root(component, test->cwd[role]);
+  if (clause->path_list_requires_distinct_components) {
+    /* Installation bounds position by the authored maximum. */
+    for (size_t j = 0; j < lane->seen_count; ++j)
+      if (same_projected_search_directory(lane->seen[j], anchored)) {
+        lane->verdict = FACT_NO;
+        return;
+      }
+    lane->seen[lane->seen_count++] = anchored;
+  }
+  if (anchored.valid == FACT_UNKNOWN) {
+    /* A known inversion remains a violation across an unresolved entry;
+     * the unanchored entry never supplies an ordering proof. */
+    lane->verdict = FACT_UNKNOWN;
+    ++lane->unknown_entries;
+    return;
+  }
+  uint8_t candidates = clause->path_tail_common_root
+                           ? lane->common
+                           : (uint8_t)((1u << count) - 1u);
+  uint8_t matching = 0;
+  for (size_t j = 0; j < count; ++j) {
+    uint8_t bit = (uint8_t)(1u << j);
+    if (!(candidates & bit) || !projected_environment_path_in_tree(
+                                   anchored, roots[j], clause->path_tail_strict,
+                                   clause->maximum_path_tail_depth))
+      continue;
+    matching |= bit;
+    if (clause->path_tail_common_root)
+      continue;
+    if (clause->path_list_preserves_root_order) {
+      /* Only unknown entries in the preceding gap could have supplied
+       * still-missing classes below this known component. */
+      unsigned lower = (1u << j) - 1u;
+      if (j < lane->prior_root ||
+          !unresolved_entries_can_cover(lane->required & lower,
+                                        lane->unknown_entries)) {
+        lane->verdict = FACT_NO;
+        return;
+      }
+      lane->required &= (uint8_t)~lower;
+      lane->unknown_entries = 0;
+      lane->prior_root = j;
+    }
+    break;
+  }
+  if (!matching) {
+    lane->verdict = FACT_NO;
+    return;
+  }
+  lane->common = matching;
+  lane->required &= (uint8_t)~matching;
+  unsigned wanted = clause->path_list_executable_directory_position;
+  if (!lane->seen_request_dir && (!wanted || position == wanted)) {
+    sg_effect_operand_bytes_t dir = test->directory[role];
+    lane->placed = launch_path_in_environment_scope(
+        (document_key_view_t){dir.data, (uint32_t)dir.length, false}, anchored,
+        LAUNCH_PATH_EXACT, 0);
+    lane->seen_request_dir = lane->placed == FACT_YES;
+  }
+}
+
+static SHELL_NONNULL(1) fact_truth_t
+    finish_fixed_path_lane(const fixed_env_path_lane_t *lane, size_t position,
+                           unsigned wanted) {
+  if (lane->verdict == FACT_NO ||
+      !unresolved_entries_can_cover(lane->required, lane->unknown_entries))
     return FACT_NO;
-  if (!root)
+  if (wanted)
+    return position < wanted || lane->placed == FACT_NO ? FACT_NO
+           : lane->placed == FACT_UNKNOWN               ? FACT_UNKNOWN
+                                                        : lane->verdict;
+  return !lane->seen_request_dir && !lane->unknown_entries ? FACT_NO
+                                                           : lane->verdict;
+}
+
+#ifdef SHELLGATE_TEST_ALLOCATOR
+static _Thread_local size_t test_search_list_component_scans;
+size_t sg_test_search_list_component_scans(void) {
+  return test_search_list_component_scans;
+}
+#endif
+
+/* Decode and validate the source list once. Keep independent root covers,
+ * relative placement, ordering and duplicates for each modeled CWD lane. */
+static SHELL_NONNULL(2) fact_truth_t
+    env_path_list_reduce(sg_effect_operand_bytes_t value,
+                         const fixed_env_path_cover_t *test) {
+  const sg_effect_clause_t *clause = test->clause;
+  unsigned lanes = 1u + test->alternate;
+  if (test->request[0] == FACT_NO &&
+      (!test->alternate || test->request[1] == FACT_NO))
+    return FACT_NO;
+  if (!test->root.data)
     return FACT_UNKNOWN;
   if (!value.length && !clause->path_list_empty_component_is_cwd)
     return FACT_NO;
   sg_effect_operand_bytes_t roots[EFFECT_PATH_ROOT_LIMIT];
-  size_t count = 0;
-  if (clause->kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREES)
-    count = read_framed_path_roots(root, root_length, roots);
-  else
-    roots[count++] = (sg_effect_operand_bytes_t){root, root_length};
-  const uint8_t all = (uint8_t)((1u << count) - 1u);
-  uint8_t common = all & seed;
-  size_t prior_root = 0, position = 0;
-  unsigned wanted_position = clause->path_list_executable_directory_position;
-  fact_truth_t placed = FACT_UNKNOWN;
-  size_t unknown_entries = 0;
-  uint8_t required = clause->path_list_required_roots;
-  bool ordered = clause->path_list_preserves_root_order;
-  bool seen_request_dir = !request_dir.length;
-  fact_truth_t verdict = request;
-  launch_environment_root_t seen[EFFECT_PATH_ROOT_LIMIT];
-  size_t seen_count = 0u;
+  size_t count;
+  if (clause->kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREES) {
+    count = read_framed_path_roots(test->root.data, test->root.length, roots);
+  } else {
+    count = 1u;
+    roots[0] = test->root;
+  }
+  uint8_t all = (uint8_t)((1u << count) - 1u);
+  fixed_env_path_lane_t lane[2];
+  for (unsigned j = 0; j < lanes; ++j) {
+    lane[j].prior_root = lane[j].unknown_entries = lane[j].seen_count = 0u;
+    lane[j].common = all & test->mask[j];
+    lane[j].required = clause->path_list_required_roots;
+    lane[j].placed = FACT_UNKNOWN;
+    lane[j].verdict = test->request[j];
+    lane[j].seen_request_dir = !test->directory[j].length;
+  }
   unsigned pending_forms = clause->path_list_absolute_components |
                            clause->path_list_relative_components;
+  size_t position = 0u;
   for (size_t next = 0; next <= value.length;) {
-    sg_effect_operand_bytes_t component = next_colon_component(
+    sg_effect_operand_bytes_t entry = next_colon_component(
         value, &next, clause->path_list_empty_component_is_cwd);
-    const char *entry = component.data;
-    size_t length = component.length;
+#ifdef SHELLGATE_TEST_ALLOCATOR
+    ++test_search_list_component_scans;
+#endif
     ++position;
     if (clause->path_list_maximum_components &&
         position > clause->path_list_maximum_components)
       return FACT_NO;
+    bool absolute = entry.length && entry.data[0] == '/';
     unsigned form_bit = position <= 8u ? 1u << (position - 1u) : 0u;
     if (pending_forms & form_bit) {
-      bool absolute = length && entry[0] == '/';
       if (absolute != !!(clause->path_list_absolute_components & form_bit))
         return FACT_NO;
       pending_forms &= ~form_bit;
     }
-    if (length && entry[0] != '/' &&
+    if (!absolute && entry.length &&
         clause->kind == SG_EFFECT_COMMAND_ENV_WORKSPACE_PATH_LIST) {
-      if (!canonical_workspace_path_entry(entry, length))
+      if (!canonical_workspace_path_entry(entry.data, entry.length))
         return FACT_NO;
       continue;
     }
-    launch_environment_root_t anchored = project_environment_root(
-        component, cwd, clause->relative_environment_root);
-    if (anchored.valid == FACT_NO)
+    launch_environment_root_t parsed =
+        parse_environment_root(entry, clause->relative_environment_root);
+    if (parsed.valid == FACT_NO)
       return FACT_NO;
-    if (clause->path_list_requires_distinct_components) {
-      /* Installation bounds position by the authored maximum above. */
-      for (size_t j = 0; j < seen_count; ++j)
-        if (same_projected_search_directory(seen[j], anchored))
-          return FACT_NO;
-      seen[seen_count++] = anchored;
-    }
-    if (anchored.valid == FACT_UNKNOWN) {
-      /* A known inversion remains a violation across an unresolved
-       * entry; an unresolved entry never supplies an ordering proof. */
-      verdict = FACT_UNKNOWN;
-      ++unknown_entries;
-      continue;
-    }
-    uint8_t candidates = clause->path_tail_common_root ? common : all;
-    uint8_t matching = 0;
-    for (size_t j = 0; j < count; ++j) {
-      uint8_t bit = (uint8_t)(1u << j);
-      if ((candidates & bit) &&
-          projected_environment_path_in_tree(anchored, roots[j],
-                                             clause->path_tail_strict,
-                                             clause->maximum_path_tail_depth)) {
-        matching |= bit;
-        if (!clause->path_tail_common_root) {
-          if (ordered) {
-            /* Lower root classes cannot be credited after this known
-             * component. Only the unknowns in the preceding gap could
-             * have supplied the still-missing classes below it. */
-            unsigned lower = (1u << j) - 1u;
-            if (j < prior_root || !unresolved_entries_can_cover(
-                                      required & lower, unknown_entries))
-              return FACT_NO;
-            required &= (uint8_t)~lower;
-            unknown_entries = 0;
-            prior_root = j;
-          }
-          break;
-        }
-      }
-    }
-    if (!matching)
+    for (unsigned j = 0; j < lanes; ++j)
+      if (lane[j].verdict != FACT_NO)
+        advance_fixed_path_lane(test, &lane[j], roots, count, position, j,
+                                parsed);
+    if (lane[0].verdict == FACT_NO &&
+        (!test->alternate || lane[1].verdict == FACT_NO))
       return FACT_NO;
-    common = matching;
-    required &= (uint8_t)~matching;
-    if (!seen_request_dir &&
-        (!wanted_position || position == wanted_position)) {
-      placed = launch_path_in_environment_scope(
-          (document_key_view_t){request_dir.data, (uint32_t)request_dir.length,
-                                false},
-          anchored, LAUNCH_PATH_EXACT, 0);
-      seen_request_dir = placed == FACT_YES;
-    }
   }
   if (pending_forms || position < clause->path_list_minimum_components)
     return FACT_NO;
-  if (wanted_position) {
-    if (position < wanted_position || placed == FACT_NO)
-      return FACT_NO;
-    if (placed == FACT_UNKNOWN)
-      verdict = FACT_UNKNOWN;
-  } else if (!seen_request_dir && !unknown_entries) {
-    return FACT_NO;
-  }
-  return unresolved_entries_can_cover(required, unknown_entries) ? verdict
-                                                                 : FACT_NO;
+  unsigned wanted = clause->path_list_executable_directory_position;
+  fact_truth_t first = finish_fixed_path_lane(&lane[0], position, wanted);
+  return test->alternate &&
+                 first != finish_fixed_path_lane(&lane[1], position, wanted)
+             ? FACT_UNKNOWN
+             : first;
 }
 
 /* A canonical relative tail must occur as complete components in any
@@ -19150,10 +19210,13 @@ static SHELL_NONNULL(1) fact_truth_t
         project_environment_root(bytes, cwd, clause->relative_environment_root),
         clause->path_tail_strict ? LAUNCH_PATH_STRICT_TREE : LAUNCH_PATH_TREE,
         clause->maximum_path_tail_depth);
-  if (env_path_list_kind(kind))
-    return env_path_list_test(bytes, clause, wanted, wanted_length,
-                              (sg_effect_operand_bytes_t){0}, UINT8_MAX,
-                              FACT_YES, (sg_effect_operand_bytes_t){0});
+  if (env_path_list_kind(kind)) {
+    fixed_env_path_cover_t cover = {.clause = clause,
+                                    .root = {wanted, wanted_length},
+                                    .mask = {UINT8_MAX},
+                                    .request = {FACT_YES}};
+    return env_path_list_reduce(bytes, &cover);
+  }
   return equal_operand_bytes(bytes, cwd) ? FACT_YES : FACT_NO;
 }
 
@@ -19174,30 +19237,10 @@ static SHELL_NONNULL(1, 2) fact_truth_t
   return resolve_route_grades(grades);
 }
 
-typedef struct {
-  const sg_effect_clause_t *clause;
-  sg_effect_operand_bytes_t root;
-  sg_effect_operand_bytes_t cwd[2];
-  sg_effect_operand_bytes_t directory[2];
-  uint8_t mask[2];
-  fact_truth_t request[2];
-  bool alternate;
-} fixed_env_path_cover_t;
-
 static SHELL_NONNULL(2) fact_truth_t
     test_fixed_environment_path_cover(sg_effect_operand_bytes_t bytes,
                                       const void *context) {
-  const fixed_env_path_cover_t *test = context;
-  fact_truth_t first = env_path_list_test(
-      bytes, test->clause, test->root.data, test->root.length, test->cwd[0],
-      test->mask[0], test->request[0], test->directory[0]);
-  return test->alternate && first != FACT_UNKNOWN &&
-                 first != env_path_list_test(
-                              bytes, test->clause, test->root.data,
-                              test->root.length, test->cwd[1], test->mask[1],
-                              test->request[1], test->directory[1])
-             ? FACT_UNKNOWN
-             : first;
+  return env_path_list_reduce(bytes, context);
 }
 
 /* The executable and relative list entries borrow the same CWD lane.
