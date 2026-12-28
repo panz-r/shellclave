@@ -3058,6 +3058,10 @@ typedef struct {
    * Bit zero is the first frame; when frames overlap, only the first receives
    * credit. An unresolved target cannot supply proof of required coverage. */
   uint8_t traversal_required_target_subtrees;
+  /* Independent occurrence ceilings for the eight allowed frames (zero
+   * leaves a frame uncapped). Repeating an argument spends another slot.
+   * The first matching frame owns the target, as for required coverage. */
+  uint16_t traversal_subtree_maximum_targets[8];
   /* Disallow selecting the containing approved root itself. Another
    * approved ancestor may prove strict containment. Lexical only. */
   bool traversal_root_strict;

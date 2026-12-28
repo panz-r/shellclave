@@ -35504,6 +35504,19 @@ static void test_direct_traversal_root_in_workspace(void) {
   scoped_tail.first.traversal_required_target_subtrees = 4u;
   CHECK(sg_gate_set_effect_rules(gate, &scoped_tail, 1) == SG_ERR_INVALID);
   scoped_tail.first.traversal_required_target_subtrees = 0u;
+  scoped_tail.first.traversal_subtree_maximum_targets[0] = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &scoped_tail, 1) == SG_OK);
+  check_with_limits(gate,
+                    "WORK_ROOTS=jobs prune_fixture jobs/stage "
+                    "jobs/stage/cache jobs/stage/cache note",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, scoped_tail.id);
+  check_with_limits(gate,
+                    "WORK_ROOTS=jobs prune_fixture jobs/stage "
+                    "jobs/stage/cache jobs/stage/temp/a jobs/stage/temp/b note",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  scoped_tail.first.traversal_subtree_maximum_targets[2] = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &scoped_tail, 1) == SG_ERR_INVALID);
+  scoped_tail.first.traversal_subtree_maximum_targets[2] = 0u;
   scoped_tail.first.traversal_allowed_subtrees =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("6:/cache,");
   CHECK(sg_gate_set_effect_rules(gate, &scoped_tail, 1) == SG_ERR_INVALID);
@@ -45163,6 +45176,14 @@ static void test_helper_declared_staged_replacement(void) {
         "--target=/project/stage/export/log/item "
         "--target=/project/stage/export/document",
         SG_EFFECT_NO_MATCH, 0, 0);
+  protected_helper.first.traversal_subtree_maximum_targets[0] = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &protected_helper, 1) == SG_OK);
+  check(gate,
+        "delegate_fixture -- publish_fixture --root=/project/stage "
+        "--target=/project/stage/export/log/item "
+        "--target=/project/stage/export/log/other "
+        "--target=/project/stage/export/document",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, protected_helper.id);
 
   rule.action = SG_EFFECT_DENY_IF;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
