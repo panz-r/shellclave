@@ -38645,6 +38645,22 @@ static void test_background_roles_with_surviving_file_bindings(void) {
                     "exec <work/a || exit 1; cd /project || exit 1; "
                     "read_fixture 0<&0 & write_fixture 2>left/work/a &",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.kind = SG_EFFECT_COMMAND_OUTPUT_FILE_IN_TREE;
+  rule.first.path = "4:work,5:cache,";
+  rule.first.path_length = sizeof("4:work,5:cache,") - 1u;
+  rule.first.scope_path_at_command_cwd = true;
+  rule.first.launch_root_union = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "write_fixture 2>work/a & read_fixture <work/a &",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "write_fixture 2>cache/a & read_fixture <cache/a &",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "write_fixture 2>public/a & read_fixture <public/a &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd ./job || exit 1; write_fixture 2>cache/a & "
+                    "read_fixture </project/job/cache/a &",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   rule.action = SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_WRITES;
   rule.first =
       (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND, .owner_policy = writer};

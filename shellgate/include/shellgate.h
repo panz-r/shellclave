@@ -2373,8 +2373,9 @@ typedef struct {
    * parent components are not accepted as a directory declaration. */
   union {
     bool relative_environment_root;
-    /* On unary standard-descriptor file-in-tree clauses (including output
-     * mode and independently admitted wrapper/helper forms), path carries
+    /* On supported standard-descriptor file-in-tree clauses (including
+     * unary checks, declared background access roles and independently
+     * admitted wrapper/helper forms), path carries
      * one to eight framed canonical roots instead of one lexical root.
      * With scope_path_at_command_cwd, every framed root is relative to the
      * selected invocation's proved directory. Checks the surviving binding,

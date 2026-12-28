@@ -5129,13 +5129,21 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
         r->invalidator)
       return false;
   }
+  bool background_writer_union =
+      launch_output_binding_kind(r->first.kind) &&
+      (r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS ||
+       r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_READS);
+  bool background_reader_union =
+      launch_input_binding_kind(r->second.kind) &&
+      (r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS ||
+       r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_WRITES);
   if ((lexical_tree_union_mode(scope_path_match(&r->second)) &&
        r->second.kind != SG_EFFECT_PERMISSION_TARGET_TAIL &&
        !(nonpipe_file_route_kind(r->second.kind) && scoped_origin_rule(r)) &&
        !pipeline_open_stage_kind(r->second.kind) &&
-       !background_file_scope_kind(&r->second) && !scoped_path_total_rule(r) &&
-       !helper_directory_scope && !helper_cleanup_tail &&
-       !helper_verifier_tail &&
+       !background_file_scope_kind(&r->second) && !background_reader_union &&
+       !scoped_path_total_rule(r) && !helper_directory_scope &&
+       !helper_cleanup_tail && !helper_verifier_tail &&
        !((r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_DECLARED_ACCESS ||
           r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_CAPTURED_WRITES) &&
          helper_attempt_path_kind(r->second.kind))) ||
@@ -5143,6 +5151,7 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
        lexical_tree_union_mode(scope_path_match(r->invalidator))))
     return false;
   if (launch_tree_union_kind(r->first.kind) && r->first.launch_root_union &&
+      !background_writer_union &&
       !(unary_effect_rule(r) &&
         (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF)))
     return false;
@@ -8884,11 +8893,6 @@ static bool project_clause(const shell_dep_graph_t *g, uint32_t i,
   return true;
 }
 
-static SHELL_NONNULL(1, 2,
-                     3) bool launch_cwd_tree(const shell_dep_graph_t *graph,
-                                             const shell_dep_cmd_t *cmd,
-                                             sg_effect_clause_t *tree);
-
 static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
     retained_launch_path_alternatives(const shell_dep_graph_t *graph,
                                       const shell_dep_cmd_t *cmd,
@@ -9133,10 +9137,11 @@ static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
                                const sg_effect_clause_t *selector,
                                uint32_t document, document_key_context_t *keys);
 
-static SHELL_NONNULL(1, 2, 3, 5, 6) bool launch_relative_scope_lane(
-    const shell_dep_graph_t *graph, const shell_dep_cmd_t *cmd,
-    const sg_effect_clause_t *selector, unsigned lane,
-    sg_effect_clause_t *lexical, char root[SG_EFFECT_MAX_PATH + 1u]);
+static SHELL_NONNULL(1, 2, 3) fact_truth_t
+    launch_lexical_lane_test(const shell_dep_graph_t *graph,
+                             const shell_dep_cmd_t *cmd,
+                             const sg_effect_clause_t *selector,
+                             document_key_view_t file, unsigned lane);
 
 static SHELL_NONNULL(1, 4) fact_truth_t
     lexical_launch_pair_distinct(const shell_dep_graph_t *graph, uint8_t input,
@@ -9182,15 +9187,9 @@ static SHELL_NONNULL(1, 4) fact_truth_t
         else {
           fact_truth_t match;
           if (input_phase && scope->selector->scope_path_at_command_cwd) {
-            sg_effect_clause_t lexical;
-            char root[SG_EFFECT_MAX_PATH + 1u];
             unsigned lane = a.cwd[i] != scope->command->cwd_offset;
-            match = launch_relative_scope_lane(graph, scope->command,
-                                               scope->selector, lane, &lexical,
-                                               root)
-                        ? test_file_identity(left.path, left.length,
-                                             left.parent, &lexical)
-                        : FACT_UNKNOWN;
+            match = launch_lexical_lane_test(graph, scope->command,
+                                             scope->selector, left, lane);
           } else {
             match = launch_path_selector_test(graph, scope->command,
                                               scope->selector, left);
@@ -9624,42 +9623,28 @@ static SHELL_NONNULL(1, 2) sg_effect_operand_bytes_t
   return (sg_effect_operand_bytes_t){path, strlen(path)};
 }
 
-/* Project the invocation's proved lexical CWD into a fixed-tree
- * selector. Do not resolve runtime aliases or rebase a retained open. */
-static SHELL_NONNULL(1, 2,
-                     3) bool launch_cwd_tree(const shell_dep_graph_t *graph,
-                                             const shell_dep_cmd_t *cmd,
-                                             sg_effect_clause_t *tree) {
-  sg_effect_operand_bytes_t cwd = command_cwd_bytes(graph, cmd);
-  if (!cwd.data || !valid_path_components(cwd.data, cwd.length, true))
-    return false;
-  *tree = (sg_effect_clause_t){
-      .kind = SG_EFFECT_COMMAND_STDIN_FILE_IN_TREE,
-      .path = cwd.data,
-      .path_length = cwd.length,
-  };
-  return true;
-}
-
 static SHELL_NONNULL(2, 3, 4) bool relative_open_selector(
     sg_effect_operand_bytes_t cwd, const sg_effect_clause_t *selector,
     char root[SG_EFFECT_MAX_PATH + 1u], sg_effect_clause_t *absolute);
 
 /* A directory cover supplies two genuine absolute invocation lanes even
  * when the joined single-CWD view is unknown. */
+static SHELL_NONNULL(1, 2) sg_effect_operand_bytes_t
+    launch_cwd_lane_bytes(const shell_dep_graph_t *graph,
+                          const shell_dep_cmd_t *cmd, unsigned lane) {
+  if (!cmd->cwd_alternate)
+    return command_cwd_bytes(graph, cmd);
+  uint32_t offset = lane ? cmd->cwd_alternate - 1u : cmd->cwd_offset;
+  const char *path = graph->cwd_buf.data + offset;
+  return (sg_effect_operand_bytes_t){path, strlen(path)};
+}
+
 static SHELL_NONNULL(1, 2, 3, 5, 6) bool launch_relative_scope_lane(
     const shell_dep_graph_t *graph, const shell_dep_cmd_t *cmd,
     const sg_effect_clause_t *selector, unsigned lane,
     sg_effect_clause_t *lexical, char root[SG_EFFECT_MAX_PATH + 1u]) {
-  sg_effect_operand_bytes_t cwd;
-  if (cmd->cwd_alternate) {
-    uint32_t offset = lane ? cmd->cwd_alternate - 1u : cmd->cwd_offset;
-    const char *path = graph->cwd_buf.data + offset;
-    cwd = (sg_effect_operand_bytes_t){path, strlen(path)};
-  } else {
-    cwd = command_cwd_bytes(graph, cmd);
-  }
-  return relative_open_selector(cwd, selector, root, lexical);
+  return relative_open_selector(launch_cwd_lane_bytes(graph, cmd, lane),
+                                selector, root, lexical);
 }
 
 /* Original document normalization and invocation-relative scope have
@@ -9671,18 +9656,10 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
                               document_key_view_t view) {
   if (!selector->scope_path_at_command_cwd)
     return test_file_identity(view.path, view.length, view.parent, selector);
-  sg_effect_clause_t lexical;
-  char root[SG_EFFECT_MAX_PATH + 1u];
-  if (!launch_relative_scope_lane(graph, cmd, selector, 0, &lexical, root))
-    return FACT_UNKNOWN;
-  fact_truth_t first =
-      test_file_identity(view.path, view.length, view.parent, &lexical);
+  fact_truth_t first = launch_lexical_lane_test(graph, cmd, selector, view, 0);
   if (!cmd->cwd_alternate || first == FACT_UNKNOWN)
     return first;
-  if (!launch_relative_scope_lane(graph, cmd, selector, 1, &lexical, root))
-    return FACT_UNKNOWN;
-  return first == test_file_identity(view.path, view.length, view.parent,
-                                     &lexical)
+  return first == launch_lexical_lane_test(graph, cmd, selector, view, 1)
              ? first
              : FACT_UNKNOWN;
 }
@@ -9729,6 +9706,29 @@ static SHELL_NONNULL(3) fact_truth_t
   return member != outside ? FACT_YES : FACT_NO;
 }
 
+/* A known pathname can be tested independently of how it was obtained.
+ * Framed relative roots are suffixes, not one pathname to concatenate. */
+static SHELL_NONNULL(1, 2, 3) fact_truth_t
+    launch_lexical_lane_test(const shell_dep_graph_t *graph,
+                             const shell_dep_cmd_t *cmd,
+                             const sg_effect_clause_t *selector,
+                             document_key_view_t file, unsigned lane) {
+  sg_effect_operand_bytes_t cwd = launch_cwd_lane_bytes(graph, cmd, lane);
+  if (launch_tree_union_kind(selector->kind) && selector->launch_root_union) {
+    if (!cwd.data || !valid_path_components(cwd.data, cwd.length, true))
+      return FACT_UNKNOWN;
+    sg_effect_operand_bytes_t roots[EFFECT_PATH_ROOT_LIMIT];
+    size_t count =
+        read_framed_path_roots(selector->path, selector->path_length, roots);
+    return relative_root_union_test(file, cwd, roots, count, false);
+  }
+  sg_effect_clause_t lexical;
+  char root[SG_EFFECT_MAX_PATH + 1u];
+  return relative_open_selector(cwd, selector, root, &lexical)
+             ? test_file_identity(file.path, file.length, file.parent, &lexical)
+             : FACT_UNKNOWN;
+}
+
 /* Two covered directories and two original open paths need not vary
  * together. Align their lanes only with that invocation's setup proof. */
 static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
@@ -9743,12 +9743,9 @@ static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
   sg_effect_operand_bytes_t cwd[2], roots[EFFECT_PATH_ROOT_LIMIT];
   unsigned lanes = 1u + !!alternate;
   for (unsigned lane = 0; lane < lanes; ++lane) {
-    const char *path =
-        graph->cwd_buf.data + (lane ? alternate - 1u : cmd->cwd_offset);
-    size_t length = strlen(path);
-    if (!valid_path_components(path, length, true))
+    cwd[lane] = launch_cwd_lane_bytes(graph, cmd, lane);
+    if (!valid_path_components(cwd[lane].data, cwd[lane].length, true))
       return FACT_UNKNOWN;
-    cwd[lane] = (sg_effect_operand_bytes_t){path, length};
   }
   size_t count =
       read_framed_path_roots(selector->path, selector->path_length, roots);
@@ -21355,16 +21352,6 @@ static SHELL_NONNULL(1, 2, 3) uint16_t
                                   whole_launch_stdin_pair(cmd));
 }
 
-static SHELL_NONNULL(1, 2, 3) fact_truth_t
-    metadata_binding_scope(const shell_dep_graph_t *graph,
-                           const shell_dep_cmd_t *cmd,
-                           const sg_effect_clause_t *selector,
-                           document_key_view_t key) {
-  return auxiliary_route_binding_kind(selector->kind)
-             ? launch_path_selector_test(graph, cmd, selector, key)
-             : bound_route_scope(graph, cmd, selector, &key);
-}
-
 /* An opaque lexical key can touch either operand. */
 static SHELL_NONNULL(2) bool metadata_key_touches(
     document_key_view_t key, const sg_effect_clause_t *path,
@@ -21416,7 +21403,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 8) bool metadata_writer_touches(
       effect_file_key_t scratch;
       document_key_view_t key = retained_document_key(
           graph, (uint8_t)docs - 1u, query->subjects->document_keys, &scratch);
-      if (metadata_binding_scope(graph, &node->cmd, query->selector, key) !=
+      if (bound_route_scope(graph, &node->cmd, query->selector, &key) !=
               FACT_NO &&
           metadata_key_touches(key, path, baseline))
         return true;
@@ -21863,7 +21850,7 @@ static SHELL_NONNULL(1, 2, 5, 9, 10, 11) sg_error_t prior_launch_file_binding(
     effect_file_key_t scratch;
     document_key_view_t key = retained_document_key(
         graph, document, reset->subjects->document_keys, &scratch);
-    if (metadata_binding_scope(graph, &node->cmd, target, key) == FACT_NO)
+    if (bound_route_scope(graph, &node->cmd, target, &key) == FACT_NO)
       continue;
     error = prior_file_test_cut(
         graph, flow, reached, reset->subjects->document_keys, memo, target,
@@ -23189,7 +23176,10 @@ static SHELL_NONNULL(1,
                          b->scope_path_at_command_cwd
            : route_binding_kind(a->kind)
                ? (!launch_output_binding_kind(a->kind) ||
-                  a->output_descriptor == b->output_descriptor)
+                  a->output_descriptor == b->output_descriptor) &&
+                     a->launch_root_union == b->launch_root_union &&
+                     a->scope_path_at_command_cwd ==
+                         b->scope_path_at_command_cwd
                : (a->kind != SG_EFFECT_BACKGROUND_DECLARED_FILE_TAIL_IN_SCOPE ||
                   (scope_path_match(a) == scope_path_match(b) &&
                    a->scope_path_at_command_cwd ==
@@ -24755,13 +24745,9 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
                       const shell_dep_cmd_t *cmd,
                       const sg_effect_clause_t *selector,
                       const document_key_view_t *view) {
-  sg_effect_clause_t lexical;
-  if (launch_cwd_file_kind(selector->kind)) {
-    if (!launch_cwd_tree(graph, cmd, &lexical))
-      return FACT_UNKNOWN;
-    selector = &lexical;
-  }
-  return test_file_identity(view->path, view->length, view->parent, selector);
+  if (launch_cwd_file_kind(selector->kind))
+    selector = &launch_relative_cwd_tree;
+  return launch_path_selector_test(graph, cmd, selector, *view);
 }
 
 /* Keep the document's lexical view tied to the caller's read scratch.
