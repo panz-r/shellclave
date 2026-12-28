@@ -12294,6 +12294,34 @@ static SHELL_NONNULL(1, 3) void index_input_opens(
   index->input_ready = true;
 }
 
+#ifdef SHELLGATE_TEST_ALLOCATOR
+static _Thread_local size_t test_setup_attribute_census_passes;
+size_t sg_test_setup_attribute_census_passes(void) {
+  return test_setup_attribute_census_passes;
+}
+#endif
+
+/* Setup-state predicates share the captured-open census. Charge each raw
+ * traversal only when its input or output side is missing, then meter
+ * individual retained candidates in the predicate itself. */
+static SHELL_NONNULL(1, 3, 5) bool prepare_setup_attribute_census(
+    const shell_dep_graph_t *graph, const shell_flow_command_index_t *phases,
+    setup_open_index_t *index, bool input, uint32_t *visits) {
+  unsigned scans = !index->ready + (input && !index->input_ready);
+  unsigned count = scans * graph->edge_count;
+  if (count > SG_EFFECT_MAX_VISITS - *visits)
+    return false;
+  *visits += count;
+#ifdef SHELLGATE_TEST_ALLOCATOR
+  test_setup_attribute_census_passes += scans;
+#endif
+  if (input)
+    index_input_opens(graph, phases, index);
+  else
+    index_setup_opens(graph, phases, index);
+  return true;
+}
+
 static SHELL_NONNULL(1, 2, 3) bool prepare_setup_owner_lists(
     const shell_dep_graph_t *graph, setup_open_index_t *index,
     uint32_t *visits) {
@@ -16786,13 +16814,14 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11, 12) sg_error_t
   const sg_effect_clause_t *clause = &step->rule.first;
   bool proof_only = step->rule.action == SG_EFFECT_DENY_IF;
   sg_error_t error = SG_OK;
-  if (graph->edge_count > SG_EFFECT_MAX_VISITS - *visits)
+  if (!prepare_setup_attribute_census(graph, phases, opens, false, visits))
     return SG_ERR_TRUNC;
-  *visits += graph->edge_count;
-  index_setup_opens(graph, phases, opens);
   if (clause->path)
     prepare_open_scope(opens, clause);
   for (uint16_t j = 0; j < opens->count; ++j) {
+    if (*visits == SG_EFFECT_MAX_VISITS)
+      return SG_ERR_TRUNC;
+    ++*visits;
     uint16_t i = opens->edges[j];
     const shell_dep_edge_t *edge = &graph->edges[i];
 
@@ -17133,19 +17162,17 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11, 12) sg_error_t
   }
   if (proof_only && !limits)
     return SG_OK;
-  if (graph->edge_count > SG_EFFECT_MAX_VISITS - *visits)
+  if (!prepare_setup_attribute_census(graph, phases, opens, input, visits))
     return SG_ERR_TRUNC;
-  *visits += graph->edge_count;
-  if (input)
-    index_input_opens(graph, phases, opens);
-  else
-    index_setup_opens(graph, phases, opens);
   if (clause->path)
     prepare_open_scope(opens, clause);
   uint16_t end = opens->count + (input ? opens->input_count : 0u);
   uint8_t seen[SHELL_DEP_MAX_NODES] = {0};
   bool deduplicate = !clause->original_open_descriptor_plus_one;
   for (uint16_t j = output ? 0 : opens->count; j < end; ++j) {
+    if (*visits == SG_EFFECT_MAX_VISITS)
+      return SG_ERR_TRUNC;
+    ++*visits;
     uint16_t id = opens->edges[j];
     bool read = j >= opens->count;
     uint32_t owner = read ? graph->edges[id].to : graph->edges[id].from;

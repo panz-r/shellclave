@@ -21863,6 +21863,50 @@ static void test_pathname_setup_descriptor_bound(void) {
   st_policy_free(commands);
 }
 
+static void test_setup_attribute_rules_share_read_and_write_censuses(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("ulimit *");
+  add_command_pattern(commands, "umask *");
+  add_command_pattern(commands, "worker");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  enum { RULES = 256 };
+  sg_effect_rule_t *rules = calloc(RULES, sizeof *rules);
+  CHECK(rules);
+  for (unsigned j = 0; j < RULES; ++j) {
+    rules[j] = (sg_effect_rule_t){
+        .id = j + 1u, .action = SG_EFFECT_REQUIRE, .outcome = SG_VERDICT_DENY};
+    if (j & 1u) {
+      rules[j].first.kind = SG_EFFECT_FILE_SETUP_CPU_SOFT_LIMIT;
+      rules[j].first.maximum_soft_limit = 8u;
+    } else {
+      rules[j].first.kind = SG_EFFECT_FILE_SETUP_UMASK;
+      rules[j].first.required_umask = 0077u;
+    }
+  }
+  CHECK(sg_gate_set_effect_rules(gate, rules, RULES) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_input_opens = limits.capture_output_opens = true;
+  const char source[] = "ulimit -t4 && umask 077 && worker 3<input 4>output";
+  CHECK(shell_dep_graph_parse(source, sizeof source - 1u, "/project", &limits,
+                              &graph) == SHELL_DEP_OK);
+  size_t scans = sg_test_setup_attribute_census_passes();
+  sg_effect_result_t effect;
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &effect) == SG_OK);
+  CHECK(effect.status == SG_EFFECT_NO_MATCH);
+  CHECK(sg_test_setup_attribute_census_passes() - scans == 2u);
+  rules[RULES - 1].first.maximum_soft_limit = 2u;
+  CHECK(sg_gate_set_effect_rules(gate, rules, RULES) == SG_OK);
+  scans = sg_test_setup_attribute_census_passes();
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &effect) == SG_OK);
+  CHECK(effect.status == SG_EFFECT_MATCH && effect.rule_id == RULES);
+  CHECK(sg_test_setup_attribute_census_passes() - scans == 2u);
+  free(rules);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+}
+
 static void test_truncation_of_surviving_auxiliary_path(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -64773,6 +64817,7 @@ int main(void) {
   test_output_setup_file_size_bound();
   test_helper_scoped_original_setup_attributes();
   test_pathname_setup_descriptor_bound();
+  test_setup_attribute_rules_share_read_and_write_censuses();
   test_invocation_cwd_in_declared_workspace();
   test_declared_empty_option_values_are_not_fallbacks();
   test_mixed_option_setting_precedence();
