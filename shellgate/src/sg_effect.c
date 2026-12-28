@@ -5117,12 +5117,20 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   bool completion_key =
       completion_selector && command_byte_key_kind(completion_selector->kind) &&
       pending_background && command_byte_key_kind(r->first.kind);
-  if (completion_key && (r->background_completion_requires_wait_all ||
-                         r->background_completion_bound_file))
+  bool completion_workspace_key =
+      r->background_pending_by_workspace && completion_selector &&
+      completion_selector->kind == SG_EFFECT_COMMAND_CWD_IN_ENV_TREE;
+  if ((completion_key || completion_workspace_key) &&
+      (r->background_completion_requires_wait_all ||
+       r->background_completion_bound_file))
+    return false;
+  if (completion_workspace_key &&
+      (completion_selector->workspace_root_precedence ||
+       completion_selector->relative_environment_root))
     return false;
   if (completion_selector &&
       (r->background_completion_policy ||
-       (!completion_operand && !completion_key &&
+       (!completion_operand && !completion_key && !completion_workspace_key &&
         completion_selector->kind != SG_EFFECT_COMMAND_ARGV_TAIL &&
         !helper_wrapper_file_operand_kind(completion_selector->kind)) ||
        !completion_selector->owner_policy ||
@@ -24569,10 +24577,24 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t background_check_launch_pair(
 
 static bool same_background_completion_selector(const sg_effect_clause_t *a,
                                                 const sg_effect_clause_t *b) {
-  return a == b || (a && b &&
-                    (a->kind == SG_EFFECT_COMMAND_FILE_OPERAND
-                         ? equal_route_selector(a, b)
-                         : same_pipeline_selector(a, b)));
+  if (a == b)
+    return true;
+  if (!a || !b || a->kind != b->kind)
+    return false;
+  if (a->kind == SG_EFFECT_COMMAND_CWD_IN_ENV_TREE)
+    return a->owner_policy == b->owner_policy &&
+           a->workspace_root_requires_command_assignment ==
+               b->workspace_root_requires_command_assignment &&
+           a->path_tail_strict == b->path_tail_strict &&
+           a->maximum_path_tail_depth == b->maximum_path_tail_depth &&
+           equal_operand_bytes(
+               (sg_effect_operand_bytes_t){a->environment_name,
+                                           a->environment_name_length},
+               (sg_effect_operand_bytes_t){b->environment_name,
+                                           b->environment_name_length});
+  return a->kind == SG_EFFECT_COMMAND_FILE_OPERAND
+             ? equal_route_selector(a, b)
+             : same_pipeline_selector(a, b);
 }
 
 /* Background script rules share their parent census and environment
@@ -24741,7 +24763,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
     operand_storage_t storage;
     unsigned fd = 0;
     fact_truth_t scope =
-        helper && helper->kind != SG_EFFECT_COMMAND_FILE_OPERAND
+        helper && helper->kind != SG_EFFECT_COMMAND_FILE_OPERAND &&
+                helper->kind != SG_EFFECT_COMMAND_CWD_IN_ENV_TREE
             ? selected_wrapper_subject_with_fd(node, helper, &storage, subjects,
                                                &error, &fd)
             : memoized_command_test(subjects, node,
@@ -24749,7 +24772,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
                                     &error);
     if (error != SG_OK)
       return error;
-    bool selective = helper && command_byte_key_kind(helper->kind);
+    bool selective =
+        helper && (command_byte_key_kind(helper->kind) ||
+                   helper->kind == SG_EFFECT_COMMAND_CWD_IN_ENV_TREE);
     if (scope == FACT_NO || (!selective && scope != FACT_YES))
       continue;
     if (literal_argument) {
@@ -25149,77 +25174,6 @@ typedef struct {
   bool any_all_possible, any_selective_possible;
 } background_key_reset_grade_t;
 
-/* A finite lexical projection qualifies only those possible keyed cuts,
- * even when other alternatives do not appear in the launch dictionary.
- * An unbounded projection can only clear every count in the proof bound. */
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
-    prepare_background_key_resets(const background_parent_cache_t *parent,
-                                  const shell_dep_graph_t *graph,
-                                  const sg_effect_clause_t *selector,
-                                  route_keys_t *keys,
-                                  command_subject_index_t *subjects,
-                                  uint32_t *visits, uint16_t (*reset_keys)[2],
-                                  background_key_reset_grade_t *grade) {
-  if (!parent->has_completion_cuts)
-    return SG_OK;
-  for (uint16_t at = 0; at < parent->graph.point_count; ++at) {
-    if (++*visits > SG_EFFECT_MAX_VISITS)
-      return SG_ERR_TRUNC;
-    bool first =
-        shell_flow_point_contains(&parent->completion_cuts.edge[0], at);
-    bool second =
-        shell_flow_point_contains(&parent->completion_cuts.edge[1], at);
-    if (!first && !second)
-      continue;
-    operand_storage_t scratch;
-    sg_error_t error = SG_OK;
-    uint8_t owner = parent->graph.points[at].owner;
-    const shell_dep_node_t *node = &graph->nodes[owner];
-    uint16_t labels = classified_command_key(graph, node, selector, keys,
-                                             &scratch, &error, subjects, false);
-    bool possible_only =
-        shell_flow_point_contains(&parent->completion_possible_only, at);
-    if (error == SG_OK && labels == ROUTE_KEY_UNRESOLVED) {
-      possible_only = true;
-      labels = possible_command_cover_keys(graph, node, selector, keys,
-                                           &scratch, &error, subjects, false);
-    }
-    if (error != SG_OK)
-      return error;
-    if (labels == UINT16_MAX) {
-      if (first)
-        shell_flow_point_insert(&grade->all_possible.edge[0], at);
-      if (second)
-        shell_flow_point_insert(&grade->all_possible.edge[1], at);
-      grade->any_all_possible = true;
-      continue;
-    }
-    if (labels && possible_only) {
-      shell_flow_point_insert(&grade->selective_possible_only, at);
-      grade->any_selective_possible = true;
-    }
-    reset_keys[at][0] = first ? labels : 0u;
-    reset_keys[at][1] = second ? labels : 0u;
-  }
-  return SG_OK;
-}
-
-/* Equal policy bodies receive the same transaction-local label universe.
- * Thresholds, completion classes and barrier cuts consume it independently. */
-static SHELL_NONNULL(1, 2) bool same_pending_key_projection(
-    const sg_effect_clause_t *a, const sg_effect_clause_t *b) {
-  return a->peer_policy == b->peer_policy &&
-         a->background_key_require_source_literal ==
-             b->background_key_require_source_literal &&
-         a->helper_key_argument == b->helper_key_argument &&
-         equal_operand_bytes(
-             (sg_effect_operand_bytes_t){a->argument_marker,
-                                         a->argument_marker_length},
-             (sg_effect_operand_bytes_t){b->argument_marker,
-                                         b->argument_marker_length}) &&
-         same_argv_property(a, b);
-}
-
 /* Use the parent launch journal and the existing workspace membership
  * predicate. Count known canonical roots individually; an opaque winning
  * value can name any root, while a known absent or outside workspace is
@@ -25231,7 +25185,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 7, 8, 9) uint16_t
                                      background_workspace_scope_t *scope,
                                      route_keys_t *keys, uint8_t owner,
                                      uint32_t *visits, sg_error_t *error,
-                                     bool *proved) {
+                                     bool *proved, bool create) {
   env_prefix_index_t *environment = scope->environment;
   *proved = false;
   if (!scope->names_ready) {
@@ -25280,9 +25234,17 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 7, 8, 9) uint16_t
       certain = false;
     if (match == FACT_NO)
       continue;
-    uint8_t label = route_key_label(keys, value.data, (uint16_t)value.length);
-    if (!label)
-      return UINT16_MAX;
+    uint8_t label =
+        create ? route_key_label(keys, value.data, (uint16_t)value.length)
+               : route_key_lookup(keys, value.data, (uint16_t)value.length);
+    if (!label) {
+      if (create)
+        return UINT16_MAX;
+      /* An untracked, different workspace cannot reset a charged lane.
+       * If it competes with a charged one that reset is only possible. */
+      certain = false;
+      continue;
+    }
     if (label == (uint8_t)packed || label == packed >> 8)
       continue;
     if (packed >> 8)
@@ -25291,6 +25253,89 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 7, 8, 9) uint16_t
   }
   *proved = certain && packed && packed <= UINT8_MAX;
   return packed;
+}
+
+/* A finite lexical projection qualifies only those possible keyed cuts,
+ * even when other alternatives do not appear in the launch dictionary.
+ * An unbounded projection can only clear every count in the proof bound. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
+    prepare_background_key_resets(background_parent_cache_t *parent,
+                                  const shell_dep_graph_t *graph,
+                                  const sg_effect_clause_t *selector,
+                                  route_keys_t *keys,
+                                  command_subject_index_t *subjects,
+                                  env_prefix_index_t *environment,
+                                  uint32_t *visits, uint16_t (*reset_keys)[2],
+                                  background_key_reset_grade_t *grade) {
+  if (!parent->has_completion_cuts)
+    return SG_OK;
+  background_workspace_scope_t workspace = {.flow = {.graph = graph},
+                                            .environment = environment};
+  for (uint16_t at = 0; at < parent->graph.point_count; ++at) {
+    if (++*visits > SG_EFFECT_MAX_VISITS)
+      return SG_ERR_TRUNC;
+    bool first =
+        shell_flow_point_contains(&parent->completion_cuts.edge[0], at);
+    bool second =
+        shell_flow_point_contains(&parent->completion_cuts.edge[1], at);
+    if (!first && !second)
+      continue;
+    sg_error_t error = SG_OK;
+    uint8_t owner = parent->graph.points[at].owner;
+    const shell_dep_node_t *node = &graph->nodes[owner];
+    bool possible_only =
+        shell_flow_point_contains(&parent->completion_possible_only, at);
+    uint16_t labels;
+    if (selector->kind == SG_EFFECT_COMMAND_CWD_IN_ENV_TREE) {
+      bool proved = false;
+      labels = project_background_workspace_key(graph, selector, parent,
+                                                &workspace, keys, owner, visits,
+                                                &error, &proved, false);
+      possible_only |= !proved;
+    } else {
+      operand_storage_t scratch;
+      labels = classified_command_key(graph, node, selector, keys, &scratch,
+                                      &error, subjects, false);
+      if (error == SG_OK && labels == ROUTE_KEY_UNRESOLVED) {
+        possible_only = true;
+        labels = possible_command_cover_keys(graph, node, selector, keys,
+                                             &scratch, &error, subjects, false);
+      }
+    }
+    if (error != SG_OK)
+      return error;
+    if (labels == UINT16_MAX) {
+      if (first)
+        shell_flow_point_insert(&grade->all_possible.edge[0], at);
+      if (second)
+        shell_flow_point_insert(&grade->all_possible.edge[1], at);
+      grade->any_all_possible = true;
+      continue;
+    }
+    if (labels && possible_only) {
+      shell_flow_point_insert(&grade->selective_possible_only, at);
+      grade->any_selective_possible = true;
+    }
+    reset_keys[at][0] = first ? labels : 0u;
+    reset_keys[at][1] = second ? labels : 0u;
+  }
+  return SG_OK;
+}
+
+/* Equal policy bodies receive the same transaction-local label universe.
+ * Thresholds, completion classes and barrier cuts consume it independently. */
+static SHELL_NONNULL(1, 2) bool same_pending_key_projection(
+    const sg_effect_clause_t *a, const sg_effect_clause_t *b) {
+  return a->peer_policy == b->peer_policy &&
+         a->background_key_require_source_literal ==
+             b->background_key_require_source_literal &&
+         a->helper_key_argument == b->helper_key_argument &&
+         equal_operand_bytes(
+             (sg_effect_operand_bytes_t){a->argument_marker,
+                                         a->argument_marker_length},
+             (sg_effect_operand_bytes_t){b->argument_marker,
+                                         b->argument_marker_length}) &&
+         same_argv_property(a, b);
 }
 
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
@@ -25344,7 +25389,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
       bool proved = false;
       packed = modeled ? project_background_workspace_key(
                              graph, selector, parent, &workspace, keys,
-                             (uint8_t)i, visits, &error, &proved)
+                             (uint8_t)i, visits, &error, &proved, true)
                        : UINT16_MAX;
       scope = command == FACT_YES && proved ? FACT_YES : FACT_UNKNOWN;
     } else {
@@ -25431,7 +25476,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
                                          background_pending_witness_t *result) {
   const sg_effect_clause_t *completion =
       step->rule.background_completion_selector;
-  bool selective = completion && command_byte_key_kind(completion->kind);
+  bool selective =
+      completion && (command_byte_key_kind(completion->kind) ||
+                     completion->kind == SG_EFFECT_COMMAND_CWD_IN_ENV_TREE);
   bool cacheable = !selective && !step->rule.join &&
                    !step->rule.background_pending_by_workspace;
   route_keys_t local_keys;
@@ -25483,9 +25530,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
   shell_flow_schedule_t cold;
   if (selective) {
     memset(reset_keys, 0, parent->graph.point_count * sizeof(reset_keys[0]));
-    error =
-        prepare_background_key_resets(parent, graph, completion, &local_keys,
-                                      subjects, visits, reset_keys, &grade);
+    error = prepare_background_key_resets(parent, graph, completion,
+                                          &local_keys, subjects, environment,
+                                          visits, reset_keys, &grade);
     if (error != SG_OK)
       return error;
     ensure_flow_schedule(&parent->graph, &parent->reached, &parent->schedule);

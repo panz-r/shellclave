@@ -3951,7 +3951,10 @@ typedef struct {
   const st_policy_t *background_completion_policy;
   /* Alternative to background_completion_policy: an independently
    * admitted wrapper/helper selector or, for a bound-file cut, a direct
-   * SG_EFFECT_COMMAND_FILE_OPERAND selector. Only the original command's
+   * SG_EFFECT_COMMAND_FILE_OPERAND selector. A workspace pending cap can
+   * choose COMMAND_CWD_IN_ENV_TREE here to complete only its own modeled
+   * workspace, using that selector's independently declared environment
+   * name at the completion invocation. Only the original command's
    * selected raw outcomes certify completion per the same authored contract.
    * Selector data is copied at installation; command policies are borrowed. */
   const sg_effect_clause_t *background_completion_selector;

@@ -35550,7 +35550,7 @@ static void test_background_launch_selection_by_workspace(void) {
 
 static void test_pending_background_budget_by_workspace(void) {
   sg_gate_t *gate = sg_gate_new();
-  CHECK(gate && sg_gate_set_cwd(gate, "/project/nested") == SG_OK);
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *job = command_policy("worker_fixture *");
   st_policy_t *done = command_policy("finish_fixture");
@@ -35576,10 +35576,13 @@ static void test_pending_background_budget_by_workspace(void) {
   limits.capture_launch_env = true;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   const char separate[] = "WORK=/project worker_fixture one & "
-                          "WORK=/project/nested worker_fixture two &";
+                          "WORK=/ worker_fixture two &";
   const char same[] = "WORK=/project worker_fixture one & "
                       "WORK=/project worker_fixture two &";
   check_with_limits(gate, separate, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "WORK=/ worker_fixture one & WORK=/ worker_fixture two &",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check_with_limits(gate, same, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
                     rule.id);
   check_with_limits(gate,
@@ -35593,7 +35596,7 @@ static void test_pending_background_budget_by_workspace(void) {
                     rule.id);
   const char ambiguous[] =
       "if probe_fixture; then export WORK=/project || exit 1; "
-      "else export WORK=/project/nested || exit 1; fi; "
+      "else export WORK=/ || exit 1; fi; "
       "worker_fixture one & WORK=/project worker_fixture two &";
   check_with_limits(gate, ambiguous, &limits, SG_EFFECT_UNKNOWN,
                     SG_VERDICT_DENY, rule.id);
@@ -35614,6 +35617,75 @@ static void test_pending_background_budget_by_workspace(void) {
                     "WORK=/project worker_fixture one & finish_fixture; "
                     "WORK=/project worker_fixture two &",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  const sg_effect_clause_t completion = {
+      .kind = SG_EFFECT_COMMAND_CWD_IN_ENV_TREE,
+      .owner_policy = done,
+      .environment_name = "BARRIER",
+      .environment_name_length = 7u,
+      .workspace_root_requires_command_assignment = true,
+  };
+  rule.background_completion_policy = NULL;
+  rule.background_completion_selector = &completion;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char same_completion[] =
+      "WORK=/project worker_fixture one & BARRIER=/project finish_fixture; "
+      "WORK=/project worker_fixture two &";
+  const char different_completion[] = "WORK=/project worker_fixture one & "
+                                      "BARRIER=/ finish_fixture; "
+                                      "WORK=/project worker_fixture two &";
+  const char unknown_completion[] =
+      "WORK=/project worker_fixture one & BARRIER=\"$unknown\" finish_fixture; "
+      "WORK=/project worker_fixture two &";
+  check_with_limits(gate, same_completion, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, different_completion, &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, unknown_completion, &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "WORK=/project worker_fixture one & "
+                    "WORK=/ worker_fixture two & "
+                    "BARRIER=/project finish_fixture; "
+                    "WORK=/project worker_fixture three & "
+                    "WORK=/ worker_fixture four &",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.background_pending_proof_only = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, unknown_completion, &limits, SG_EFFECT_NO_MATCH, 0,
+                    0);
+  check_with_limits(gate, different_completion, &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, rule.id);
+  rule.background_pending_proof_only = false;
+  rule.background_completion_phases =
+      SG_EFFECT_BACKGROUND_COMPLETION_RAW_SUCCESS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate,
+      "WORK=/project worker_fixture one & "
+      "if BARRIER=/project finish_fixture; then WORK=/project worker_fixture "
+      "two & true; else exit 1; fi",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "WORK=/project worker_fixture one & "
+                    "if BARRIER=/project finish_fixture; then true; else "
+                    "WORK=/project worker_fixture two & true; fi",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  sg_effect_clause_t other_completion = completion;
+  other_completion.environment_name = "ANOTHER";
+  other_completion.environment_name_length = 7u;
+  sg_effect_rule_t paired[] = {rule, rule};
+  paired[1].id++;
+  paired[1].background_completion_selector = &other_completion;
+  CHECK(sg_gate_set_effect_rules(gate, paired, 2) == SG_OK);
+  check_with_limits(gate,
+                    "WORK=/project worker_fixture one & "
+                    "if BARRIER=/project ANOTHER=/ finish_fixture; then "
+                    "WORK=/project worker_fixture two & true; else exit 1; fi",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, paired[1].id);
+  rule.background_pending_by_workspace = false;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.background_pending_by_workspace = true;
+  rule.background_completion_selector = NULL;
+  rule.background_completion_policy = done;
   rule.max_attempts = SHELL_FLOW_MAX_ATTEMPT_LIMIT + 1u;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   rule.background_pending_by_workspace = false;
