@@ -15471,7 +15471,7 @@ static void selective_family_projection_skips_empty_and_dead_owners(void) {
 }
 
 static void selective_family_schedule_excludes_other_exit_components(void) {
-  enum { POINTS = 600, LIVE = 3, OTHER = 4 };
+  enum { POINTS = 599, LIVE = 3, OTHER = 4 };
   shell_flow_graph_t graph = {
       .point_count = POINTS,
       .points = {
@@ -15489,6 +15489,10 @@ static void selective_family_schedule_excludes_other_exit_components(void) {
   const uint16_t end = LIVE;
   shell_flow_reverse_build(&graph, &reverse);
   shell_flow_reverse_index(&graph, &reverse, &end, 1, &live);
+  /* The backing bitmap has padding beyond POINTS. Mark the first bit
+   * outside the graph: it must never become a projected owner. */
+  shell_flow_point_insert(&reached, POINTS);
+  shell_flow_point_insert(&live, POINTS);
   uint16_t offsets[POINTS + 1u] = {0, 0, 2};
   for (unsigned at = LIVE; at <= POINTS; ++at)
     offsets[at] = at <= OTHER ? 4u : 5u;
@@ -15497,6 +15501,8 @@ static void selective_family_schedule_excludes_other_exit_components(void) {
   const uint8_t families[] = {1, 2};
   unsigned tested;
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  size_t live_owners = shellsplit_test_metadata_work(
+      SHELLSPLIT_TEST_WORK_FLOW_FAMILY_LIVE_OWNER);
   size_t activations = shellsplit_test_metadata_work(
       SHELLSPLIT_TEST_WORK_FLOW_COMPONENT_ACTIVATE);
 #endif
@@ -15505,6 +15511,10 @@ static void selective_family_schedule_excludes_other_exit_components(void) {
             2u, false, &live, &tested) < 4u);
   CHECK(tested == 2u);
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  CHECK(shellsplit_test_metadata_work(
+            SHELLSPLIT_TEST_WORK_FLOW_FAMILY_LIVE_OWNER) -
+            live_owners ==
+        LIVE + 1u);
   CHECK(shellsplit_test_metadata_work(
             SHELLSPLIT_TEST_WORK_FLOW_COMPONENT_ACTIVATE) -
             activations <=

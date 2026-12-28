@@ -5246,24 +5246,30 @@ static SHELL_NONNULL(1, 2, 5, 6, 7) void flow_family_projection_prepare(
   out->cuts = resets ? *resets : (shell_flow_edge_cuts_t){0};
   out->reached = *reached;
   out->count = 0;
-  if (live) {
-    unsigned bytes = (graph->point_count + 7u) / 8u;
+  const unsigned bytes = (graph->point_count + 7u) / 8u;
+  const unsigned tail = graph->point_count % 8u;
+  if (live)
     for (unsigned byte = 0; byte < bytes; ++byte)
       out->reached.bits[byte] &= live->bits[byte];
-  }
-  for (uint16_t at = 0; at < graph->point_count; ++at) {
-    if (!shell_flow_point_contains(&out->reached, at))
-      continue;
-    const shell_flow_point_t *point = &graph->points[at];
-    if (live)
-      for (uint8_t e = 0; e < point->successor_count; ++e)
-        if (!shell_flow_point_contains(&out->reached, point->successor[e]))
-          shell_flow_point_insert(&out->cuts.edge[e], at);
-    if (offsets[at] != offsets[at + 1u] ||
-        (point->successor_count && reset_keys[at][0]) ||
-        (point->successor_count > 1u && reset_keys[at][1]))
-      out->owners[out->count++] = at;
-  }
+  for (unsigned byte = 0; byte < bytes; ++byte)
+    for (unsigned bits = flow_live_bits(&out->reached, byte, bytes, tail); bits;
+         bits &= bits - 1u) {
+      uint16_t at = (uint16_t)(byte * 8u + shell_ctz32(bits));
+      ORIGIN_WORK(SHELLSPLIT_TEST_WORK_FLOW_FAMILY_LIVE_OWNER);
+      const shell_flow_point_t *point = &graph->points[at];
+      if (live) {
+        if (point->successor_count &&
+            !shell_flow_point_contains(&out->reached, point->successor[0]))
+          shell_flow_point_insert(&out->cuts.edge[0], at);
+        if (point->successor_count > 1u &&
+            !shell_flow_point_contains(&out->reached, point->successor[1]))
+          shell_flow_point_insert(&out->cuts.edge[1], at);
+      }
+      if (offsets[at] != offsets[at + 1u] ||
+          (point->successor_count && reset_keys[at][0]) ||
+          (point->successor_count > 1u && reset_keys[at][1]))
+        out->owners[out->count++] = at;
+    }
 }
 
 static SHELL_NONNULL(1, 2, 3, 4, 5, 10) uint16_t
@@ -5286,10 +5292,17 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 10) uint16_t
       projected[cursor++] = count;
     ORIGIN_WORK(SHELLSPLIT_TEST_WORK_FLOW_FAMILY_PROJECT_OWNER);
     const shell_flow_point_t *point = &graph->points[at];
-    for (uint8_t e = 0; e < point->successor_count; ++e) {
-      uint16_t selective = reset_keys[at][e];
+    /* The two cut planes are independent. Never walk past the fixed
+     * successor domain based on the stored successor count. */
+    if (point->successor_count) {
+      uint16_t selective = reset_keys[at][0];
       if ((uint8_t)selective == key || (selective >> 8) == key)
-        shell_flow_point_insert(&cut.edge[e], at);
+        shell_flow_point_insert(&cut.edge[0], at);
+    }
+    if (point->successor_count > 1u) {
+      uint16_t selective = reset_keys[at][1];
+      if ((uint8_t)selective == key || (selective >> 8) == key)
+        shell_flow_point_insert(&cut.edge[1], at);
     }
     unsigned amount = 0u;
     for (uint16_t j = offsets[at]; j < offsets[at + 1u]; ++j)
