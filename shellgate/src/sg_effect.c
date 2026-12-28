@@ -16930,35 +16930,23 @@ static SHELL_NONNULL(2) unsigned test_environment_profile_request(
                : 1u << compare_setting_value(request, *test->expected);
   uint8_t slot = canonical_profile_slot(
       model, option + (!request.length ? SETTING_PROFILE_EMPTY : 0u));
-  setting_origin_view_t origin = test->origin;
-  bool alternate = model->spec.setting_named_profile_lexical_path &&
-                   request.length && request.data[0] != '/' &&
-                   origin.node->cmd.cwd_alternate;
-  unsigned outcomes = 0u;
-  for (unsigned j = 0; j <= (unsigned)alternate; ++j) {
-    origin.profile_alternate = j != 0u;
-    bool unresolved = false;
-    const sg_installed_profile_t *row =
-        lookup_requested_profile(model, slot, request, origin, &unresolved);
-    if (!row)
-      return 1u << FACT_UNKNOWN;
-    if (!row->value_length && !(row->flags & SETTING_ROW_PRESENT_EMPTY)) {
-      if (!test->skip_absent || (row->flags & SETTING_ROW_RESET_EXPLICIT))
-        return 1u << FACT_UNKNOWN;
-      outcomes |= ENV_VALUE_MAY_FALL_THROUGH;
-      continue;
-    }
-    sg_effect_operand_bytes_t value = {
-        model->spec.setting_named_profile_values.data + row->value_offset,
-        row->value_length};
-    fact_truth_t grade =
-        test->named_row &&
-                test->named_row != (size_t)(row - model->profiles) + 1u
-            ? FACT_NO
-            : compare_setting_value(value, *test->expected);
-    outcomes |= 1u << grade;
-  }
-  return outcomes;
+  bool unresolved = false;
+  const sg_installed_profile_t *row =
+      lookup_requested_profile(model, slot, request, test->origin, &unresolved);
+  if (!row)
+    return 1u << FACT_UNKNOWN;
+  if (!row->value_length && !(row->flags & SETTING_ROW_PRESENT_EMPTY))
+    return !test->skip_absent || (row->flags & SETTING_ROW_RESET_EXPLICIT)
+               ? 1u << FACT_UNKNOWN
+               : ENV_VALUE_MAY_FALL_THROUGH;
+  sg_effect_operand_bytes_t value = {
+      model->spec.setting_named_profile_values.data + row->value_offset,
+      row->value_length};
+  fact_truth_t grade =
+      test->named_row && test->named_row != (size_t)(row - model->profiles) + 1u
+          ? FACT_NO
+          : compare_setting_value(value, *test->expected);
+  return 1u << grade;
 }
 
 /* SETTING_ABSENT from a helper was issued only after wrapper, shape,
@@ -16992,15 +16980,29 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
     request.origin.profile_helper_directory =
         (sg_effect_operand_bytes_t){directory, length};
   }
-  return reduce_effective_env_winners(
-      ctx, index, owner, visits, error,
-      (effective_env_value_reducer_t){
-          .classify = test_environment_profile_request,
-          .profile_options = index->profile_options,
-          .required_row = index->profile_required_row},
-      &request, index->profile_keeps_empty,
-      (fact_truth_t)index->profile_fallback_grade, NULL,
+  effective_env_value_reducer_t reducer = {
+      .classify = test_environment_profile_request,
+      .profile_options = index->profile_options,
+      .required_row = index->profile_required_row};
+  fact_truth_t fallback = (fact_truth_t)index->profile_fallback_grade;
+  fact_truth_t result = reduce_effective_env_winners(
+      ctx, index, owner, visits, error, reducer, &request,
+      index->profile_keeps_empty, fallback, NULL,
       index->profile_binding_origin);
+  if (*error != SG_OK || result == FACT_UNKNOWN ||
+      !request.model->spec.setting_named_profile_lexical_path ||
+      !node->cmd.cwd_alternate)
+    return result;
+  /* Keep the same CWD lane throughout the precedence chain. The primary
+   * can contribute in one lane and fall through in another; in that case
+   * the backup must be resolved only in the lane where it wins. Environment
+   * value alternatives remain conservative within both lanes. */
+  request.origin.profile_alternate = true;
+  fact_truth_t alternate = reduce_effective_env_winners(
+      ctx, index, owner, visits, error, reducer, &request,
+      index->profile_keeps_empty, fallback, NULL,
+      index->profile_binding_origin);
+  return result == alternate ? result : FACT_UNKNOWN;
 }
 
 static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t

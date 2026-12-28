@@ -46500,6 +46500,33 @@ static void test_environment_selected_configuration_profile(void) {
                     "else cd ./legacy || exit 1; fi; CONFIG=x "
                     "BACKUP=/project/legacy/a transport peer",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  /* CONFIG contributes under team and omits under legacy. BACKUP's
+   * opposite grades must only be read under legacy, where it actually wins. */
+  const char pass[] = "if probe_fixture; then cd ./team || exit 1; "
+                      "else cd ./legacy || exit 1; fi; "
+                      "CONFIG=x BACKUP=y transport peer";
+  const char undeclared[] = "if probe_fixture; then cd ./team || exit 1; "
+                            "else cd ./legacy || exit 1; fi; "
+                            "CONFIG=x BACKUP=unlisted transport peer";
+  sg_effect_operand_bytes_t saved_rows = model.setting_named_profile_values;
+  model.setting_named_profile_values = (sg_effect_operand_bytes_t)OPERAND_TEXT(
+      "8:--config,15:/project/team/x,6:strict,"
+      "8:--config,17:/project/legacy/x,0:,"
+      "8:--config,15:/project/team/y,3:old,"
+      "8:--config,17:/project/legacy/y,6:strict,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, pass, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, undeclared, &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, rule.id);
+  model.setting_named_profile_values = (sg_effect_operand_bytes_t)OPERAND_TEXT(
+      "8:--config,15:/project/team/x,3:old,"
+      "8:--config,17:/project/legacy/x,0:,"
+      "8:--config,15:/project/team/y,6:strict,"
+      "8:--config,17:/project/legacy/y,3:old,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, pass, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    rule.id);
+  model.setting_named_profile_values = saved_rows;
   sg_effect_rule_t inherited = rule;
   inherited.id += 101;
   inherited.first.setting_value_origin =
