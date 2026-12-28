@@ -34,6 +34,7 @@ unsigned sg_test_background_completion_root_probes(void);
 unsigned sg_test_background_completion_owners(void);
 size_t sg_test_open_census_raw_passes(void);
 size_t sg_test_search_list_component_scans(void);
+size_t sg_test_search_list_root_decodes(void);
 size_t sg_test_short_setting_installs(void);
 size_t sg_test_pathname_window_scans(void);
 size_t sg_test_background_raw_censuses(void);

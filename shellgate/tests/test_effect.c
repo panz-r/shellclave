@@ -57523,6 +57523,17 @@ static void test_fixed_toolchain_path_list_with_cwd_alternatives(void) {
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, distinct.id);
   /* One two-component scan in each of the borrowed and source evaluations. */
   CHECK(sg_test_search_list_component_scans() - path_scans == 4u);
+  size_t root_decodes = sg_test_search_list_root_decodes();
+  path_scans = sg_test_search_list_component_scans();
+  check_with_limits(gate,
+                    "TOOL_PATH=/project/tool:/project/vendor worker; "
+                    "TOOL_PATH=/project/tool:/project/vendor worker; "
+                    "TOOL_PATH=/project/vendor:/project/tool worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  /* Decode the policy roots once, despite checking three separate list
+   * declarations in each of the two evaluations. */
+  CHECK(sg_test_search_list_root_decodes() - root_decodes == 2u);
+  CHECK(sg_test_search_list_component_scans() - path_scans == 12u);
   distinct.first.path_list_maximum_components = 0u;
   CHECK(sg_gate_set_effect_rules(gate, &distinct, 1) == SG_ERR_INVALID);
   sg_effect_rule_t forms = cardinality;

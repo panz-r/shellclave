@@ -18567,8 +18567,39 @@ static bool same_projected_search_directory(launch_environment_root_t a,
 }
 
 typedef struct {
+  sg_effect_operand_bytes_t member[EFFECT_PATH_ROOT_LIMIT];
+  size_t count;
+} fixed_env_roots_t;
+
+#ifdef SHELLGATE_TEST_ALLOCATOR
+static _Thread_local size_t test_search_list_root_decodes;
+size_t sg_test_search_list_root_decodes(void) {
+  return test_search_list_root_decodes;
+}
+#endif
+
+/* The authored roots were validated at installation and borrow those
+ * immutable bytes. Decode the frame descriptors once per active step,
+ * not once per candidate command, environment alternative or CWD lane. */
+static SHELL_NONNULL(3) void prepare_fixed_env_roots(
+    sg_effect_kind_t kind, sg_effect_operand_bytes_t spec,
+    fixed_env_roots_t *out) {
+  if (!spec.data) {
+    out->count = 0u;
+  } else if (kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREES) {
+#ifdef SHELLGATE_TEST_ALLOCATOR
+    ++test_search_list_root_decodes;
+#endif
+    out->count = read_framed_path_roots(spec.data, spec.length, out->member);
+  } else {
+    out->member[0] = spec;
+    out->count = 1u;
+  }
+}
+
+typedef struct {
   const sg_effect_clause_t *clause;
-  sg_effect_operand_bytes_t root;
+  const fixed_env_roots_t *roots;
   sg_effect_operand_bytes_t cwd[2];
   sg_effect_operand_bytes_t directory[2];
   uint8_t mask[2];
@@ -18683,18 +18714,12 @@ static SHELL_NONNULL(2) fact_truth_t
   if (test->request[0] == FACT_NO &&
       (!test->alternate || test->request[1] == FACT_NO))
     return FACT_NO;
-  if (!test->root.data)
+  if (!test->roots->count)
     return FACT_UNKNOWN;
   if (!value.length && !clause->path_list_empty_component_is_cwd)
     return FACT_NO;
-  sg_effect_operand_bytes_t roots[EFFECT_PATH_ROOT_LIMIT];
-  size_t count;
-  if (clause->kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREES) {
-    count = read_framed_path_roots(test->root.data, test->root.length, roots);
-  } else {
-    count = 1u;
-    roots[0] = test->root;
-  }
+  const sg_effect_operand_bytes_t *roots = test->roots->member;
+  size_t count = test->roots->count;
   uint8_t all = (uint8_t)((1u << count) - 1u);
   fixed_env_path_lane_t lane[2];
   for (unsigned j = 0; j < lanes; ++j) {
@@ -19486,8 +19511,11 @@ static SHELL_NONNULL(1) fact_truth_t
         clause->path_tail_strict ? LAUNCH_PATH_STRICT_TREE : LAUNCH_PATH_TREE,
         clause->maximum_path_tail_depth);
   if (env_path_list_kind(kind)) {
+    fixed_env_roots_t roots;
+    prepare_fixed_env_roots(
+        kind, (sg_effect_operand_bytes_t){wanted, wanted_length}, &roots);
     fixed_env_path_cover_t cover = {.clause = clause,
-                                    .root = {wanted, wanted_length},
+                                    .roots = &roots,
                                     .mask = {UINT8_MAX},
                                     .request = {FACT_YES}};
     return env_path_list_reduce(bytes, &cover);
@@ -19524,9 +19552,8 @@ static SHELL_NONNULL(2) fact_truth_t
 static SHELL_NONNULL(1, 2, 3, 4) void seed_fixed_path_cover(
     const shell_dep_graph_t *graph, const shell_dep_cmd_t *cmd,
     fixed_env_path_cover_t *test, char directory[2][SG_EFFECT_MAX_PATH + 1u]) {
-  sg_effect_operand_bytes_t roots[EFFECT_PATH_ROOT_LIMIT];
-  size_t count =
-      read_framed_path_roots(test->root.data, test->root.length, roots);
+  const sg_effect_operand_bytes_t *roots = test->roots->member;
+  size_t count = test->roots->count;
   char word[SG_EFFECT_MAX_PATH + 1u];
   size_t word_length;
   fact_truth_t literal =
@@ -19566,14 +19593,14 @@ static SHELL_NONNULL(1, 2, 3, 4) void seed_fixed_path_cover(
 
 /* Alternative launch directories are not interchangeable. Reduce each
  * complete list and directory pairing before joining the verdict. */
-static SHELL_NONNULL(1, 2, 3, 5) fixed_env_path_cover_t
+static SHELL_NONNULL(1, 2, 3, 4, 5) fixed_env_path_cover_t
     prepare_fixed_path_cover(const shell_dep_graph_t *graph,
                              const shell_dep_cmd_t *cmd,
                              const sg_effect_clause_t *clause,
-                             sg_effect_operand_bytes_t root,
+                             const fixed_env_roots_t *roots,
                              char directory[2][SG_EFFECT_MAX_PATH + 1u]) {
   fixed_env_path_cover_t test = {.clause = clause,
-                                 .root = root,
+                                 .roots = roots,
                                  .mask = {UINT8_MAX, UINT8_MAX},
                                  .request = {FACT_YES, FACT_YES}};
   test.alternate = cmd->cwd_alternate && (clause->relative_environment_root ||
@@ -21228,6 +21255,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
   }
   if (error != SG_OK)
     return error;
+  fixed_env_roots_t fixed_roots;
+  if (fixed_list)
+    prepare_fixed_env_roots(c->kind,
+                            (sg_effect_operand_bytes_t){value, value_length},
+                            &fixed_roots);
   const env_inherited_entry_t *inherited = NULL;
   bool effective =
       exact_env_kind(c->kind) && !profile && !c->workspace_root_precedence;
@@ -21523,8 +21555,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
     } else if (fixed_precedence) {
       char directory[2][SG_EFFECT_MAX_PATH + 1u];
       fixed_env_path_cover_t test = prepare_fixed_path_cover(
-          graph, &node->cmd, c,
-          (sg_effect_operand_bytes_t){value, value_length}, directory);
+          graph, &node->cmd, c, &fixed_roots, directory);
       predicate = effective_env_winners_test(
           ctx, index, (uint8_t)i, visits, &error,
           test_fixed_environment_path_cover, &test, true, FACT_NO, NULL);
@@ -21555,8 +21586,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
         wanted = canonical_command_cwd(graph, &node->cmd);
       if (fixed_list) {
         char directory[2][SG_EFFECT_MAX_PATH + 1u];
-        fixed_env_path_cover_t test =
-            prepare_fixed_path_cover(graph, &node->cmd, c, wanted, directory);
+        fixed_env_path_cover_t test = prepare_fixed_path_cover(
+            graph, &node->cmd, c, &fixed_roots, directory);
         predicate = launch_env_values_test(
             &actual, test_fixed_environment_path_cover, &test, FACT_NO);
       } else
