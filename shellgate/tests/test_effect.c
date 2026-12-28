@@ -36269,6 +36269,7 @@ static void test_background_declared_writes_against_setup_reads(void) {
   alternating[2].id += 2u;
   CHECK(sg_gate_set_effect_rules(gate, alternating, 3) == SG_OK);
   size_t exits_built = sg_test_background_exit_projections();
+  size_t roles_tested = sg_test_background_role_owner_tests();
   check_with_limits(gate,
                     "assemble_fixture out & inspect_fixture <other & "
                     "if probe; then true; else false; fi",
@@ -36276,6 +36277,17 @@ static void test_background_declared_writes_against_setup_reads(void) {
   /* Each evaluator builds two exit closures, not a third when switching
    * back to successful completion. */
   CHECK(sg_test_background_exit_projections() - exits_built == 4u);
+  CHECK(sg_test_background_role_owner_tests() - roles_tested == 4u);
+  /* The first exit exposes only one launch cohort. Switching to failure
+   * adds previously unseen owners, but never changes the prior grades. */
+  roles_tested = sg_test_background_role_owner_tests();
+  check_with_limits(
+      gate,
+      "if probe; then assemble_fixture out & inspect_fixture <a & "
+      "true; else assemble_fixture old & inspect_fixture <b & "
+      "false; fi",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_test_background_role_owner_tests() - roles_tested == 8u);
   scoped.route_conflict_exits = SG_EFFECT_CLEANUP_EXIT_TERMINATED;
   CHECK(sg_gate_set_effect_rules(gate, &scoped, 1) == SG_OK);
   check_with_limits(gate,

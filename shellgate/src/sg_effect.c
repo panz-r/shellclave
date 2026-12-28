@@ -24627,6 +24627,7 @@ typedef struct {
   } pending_completion[2];
   bool complete_launch_index, ordered, reverse_indexed;
   shell_flow_owner_set_t enclosing_setup, candidate_launches, reached_launches;
+  shell_flow_owner_set_t checked_roles, possible_writers, possible_readers;
   shell_flow_owner_set_t unjoined_launches, optimistically_unjoined_launches;
 } background_parent_cache_t;
 
@@ -24638,6 +24639,7 @@ static _Thread_local unsigned test_background_parent_order_builds;
 static _Thread_local unsigned test_background_parent_hot_keys;
 static _Thread_local unsigned test_background_parent_censuses;
 static _Thread_local size_t test_background_parent_pair_probes;
+static _Thread_local size_t test_background_role_owner_tests;
 static _Thread_local unsigned test_background_completion_root_probes;
 static _Thread_local unsigned test_background_completion_owners;
 static _Thread_local size_t test_background_raw_censuses;
@@ -24659,6 +24661,10 @@ unsigned sg_test_background_parent_order_builds(void) {
 
 size_t sg_test_background_parent_pair_probes(void) {
   return test_background_parent_pair_probes;
+}
+
+size_t sg_test_background_role_owner_tests(void) {
+  return test_background_role_owner_tests;
 }
 
 unsigned sg_test_background_parent_censuses(void) {
@@ -26741,6 +26747,11 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 9) sg_error_t
   }
   if (!cache->role_checked || cache->writer != writer ||
       cache->reader != reader || cache->role_exits != exits) {
+    if (!cache->role_checked || cache->writer != writer ||
+        cache->reader != reader) {
+      cache->checked_roles = (shell_flow_owner_set_t){0};
+      cache->possible_writers = cache->possible_readers = cache->checked_roles;
+    }
     shell_flow_owner_set_t writers = {0}, readers = {0};
     sg_error_t error = SG_OK;
     for (uint8_t owner = shell_flow_owner_next(&cache->reached_launches, 0);
@@ -26752,14 +26763,26 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 9) sg_error_t
       if (completion_live && !shell_flow_point_contains(
                                  completion_live, cache->launch_point[owner]))
         continue;
-      const shell_dep_node_t *node = &graph->nodes[owner];
-      if (memoized_command_test(subjects, node, writer, &error) != FACT_NO)
+      /* Membership belongs to the owner, not to the selected exit
+       * suffix. As that suffix changes, inspect only newly live owners. */
+      if (!shell_flow_owner_contains(&cache->checked_roles, owner)) {
+        const shell_dep_node_t *node = &graph->nodes[owner];
+#ifdef SHELLGATE_TEST_ALLOCATOR
+        ++test_background_role_owner_tests;
+#endif
+        if (memoized_command_test(subjects, node, writer, &error) != FACT_NO)
+          shell_flow_owner_insert(&cache->possible_writers, owner);
+        if (error == SG_OK && reader && reader != writer &&
+            memoized_command_test(subjects, node, reader, &error) != FACT_NO)
+          shell_flow_owner_insert(&cache->possible_readers, owner);
+        if (error != SG_OK)
+          return error;
+        shell_flow_owner_insert(&cache->checked_roles, owner);
+      }
+      if (shell_flow_owner_contains(&cache->possible_writers, owner))
         shell_flow_owner_insert(&writers, owner);
-      if (error == SG_OK && reader && reader != writer &&
-          memoized_command_test(subjects, node, reader, &error) != FACT_NO)
+      if (shell_flow_owner_contains(&cache->possible_readers, owner))
         shell_flow_owner_insert(&readers, owner);
-      if (error != SG_OK)
-        return error;
     }
     error = background_access_screen(cache, &writers, &readers, visits,
                                      &cache->role_excluded);

@@ -28,6 +28,7 @@ void sg_test_set_background_parent_pair_budget(unsigned budget);
 unsigned sg_test_background_parent_order_builds(void);
 unsigned sg_test_background_parent_censuses(void);
 size_t sg_test_background_parent_pair_probes(void);
+size_t sg_test_background_role_owner_tests(void);
 unsigned sg_test_background_parent_hot_keys(void);
 unsigned sg_test_background_completion_root_probes(void);
 unsigned sg_test_background_completion_owners(void);
