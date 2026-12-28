@@ -3781,10 +3781,12 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
           SG_EFFECT_WORKSPACE_DIRECTORY_HELPER)) ||
        !c->path_tail_common_root ||
        (c->kind != SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST &&
-        c->kind != SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_ENV_PATH_LIST) ||
+        c->kind != SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_ENV_PATH_LIST &&
+        !workspace_traversal_kind(c->kind)) ||
        ((c->path_tail_workspace_directories &
          SG_EFFECT_WORKSPACE_DIRECTORY_HELPER) &&
-        (c->kind != SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_ENV_PATH_LIST ||
+        ((c->kind != SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_ENV_PATH_LIST &&
+          !helper_workspace_traversal_kind(c->kind)) ||
          !c->helper_directory_argument))))
     return false;
   if (c->path_tail_common_root &&
@@ -3793,7 +3795,8 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
       c->kind != SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_TREES &&
       c->kind != SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST &&
       c->kind != SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_ENV_PATH_LIST &&
-      c->kind != SG_EFFECT_AUX_FD_FILES_IN_ENV_PATH_LIST)
+      c->kind != SG_EFFECT_AUX_FD_FILES_IN_ENV_PATH_LIST &&
+      !workspace_traversal_kind(c->kind))
     return false;
   if ((c->path_tail_strict || c->maximum_path_tail_depth) &&
       (c->kind == SG_EFFECT_COMMAND_PATH_TAIL_OUTSIDE_TREES ||
@@ -18709,7 +18712,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 7, 8, 9) fact_truth_t
       batch_workspace_root_t *entry = &declared[j];
       if (entry->result == FACT_NO || entry->validity != FACT_YES)
         continue;
-      if (clause->path_tail_common_root) {
+      if (clause->path_tail_common_root && !traversal) {
         entry->result = batch_workspace_common_root(entry, file, clause);
         active -= entry->result == FACT_NO;
         continue;
@@ -19051,18 +19054,27 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 8, 9) fact_truth_t workspace_tail_values(
       fact_truth_t declared_root = declared_root_at_launch(
           graph, clause, cmd, tail->declared_root, lane, &root_scratch,
           &traversal_root, tail->directory);
+      sg_effect_clause_t root_clause = *clause;
+      root_clause.path_tail_strict = clause->traversal_root_strict;
+      root_clause.maximum_path_tail_depth =
+          clause->maximum_traversal_root_depth;
+      document_key_view_t selected_root = {
+          traversal_root.data,
+          declared_root == FACT_YES ? traversal_root.length : FILE_KEY_UNKNOWN,
+          false};
       for (uint8_t j = 0; j < count; ++j) {
         batch_workspace_root_t *entry = &declared[j];
         if (entry->validity != FACT_YES || entry->result == FACT_NO)
           continue;
-        entry->result =
-            declared_root != FACT_YES
-                ? declared_root
-                : path_in_environment_root_list(
-                      (document_key_view_t){traversal_root.data,
-                                            traversal_root.length, false},
-                      &entry->roots, clause->traversal_root_strict,
-                      clause->maximum_traversal_root_depth);
+        if (clause->path_tail_common_root)
+          entry->result =
+              batch_workspace_common_root(entry, selected_root, &root_clause);
+        else if (declared_root == FACT_YES)
+          entry->result = path_in_environment_root_list(
+              selected_root, &entry->roots, clause->traversal_root_strict,
+              clause->maximum_traversal_root_depth);
+        else
+          entry->result = declared_root;
       }
     }
     if (clause->path_tail_workspace_directories)

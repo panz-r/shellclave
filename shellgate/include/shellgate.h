@@ -2473,9 +2473,11 @@ typedef struct {
 
   /* On positive effective root-list tails with a common root, include
    * the launch directory, the separate declared helper directory, or
-   * both in the same workspace proof. The helper selection requires its
-   * own directory operand. Target depth/strictness still applies only
-   * to path requests and selected files, not these directories. */
+   * both in the same workspace proof. For a traversal tail, the directory
+   * must share the workspace that contains its declared traversal root;
+   * targets must still satisfy their independent traversal-relative check.
+   * The helper selection requires its own directory operand. Target
+   * depth/strictness does not apply to these directories. */
   uint8_t
       path_tail_workspace_directories; /* sg_effect_workspace_directory_scope_t
                                           bits. */
