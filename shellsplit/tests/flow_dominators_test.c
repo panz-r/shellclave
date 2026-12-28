@@ -868,13 +868,45 @@ static void schedule_capacity_root_cycle(void) {
   shell_flow_point_set_t reached;
   shell_flow_forward_index(&graph, 0, &reached);
   shell_flow_schedule_t schedule;
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  size_t masks = shellsplit_test_metadata_work(
+      SHELLSPLIT_TEST_WORK_FLOW_COMPONENT_EDGE_MASK);
+#endif
   shell_flow_schedule_build(&graph, &reached, &schedule);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  CHECK(shellsplit_test_metadata_work(
+            SHELLSPLIT_TEST_WORK_FLOW_COMPONENT_EDGE_MASK) -
+            masks ==
+        graph.point_count);
+#endif
+
   CHECK(!schedule.acyclic);
   const shell_flow_components_t *index = &schedule.components;
   CHECK(index->count == 1 && index->offsets[1] == graph.point_count);
   CHECK(shell_flow_component_is_cyclic(index, 0));
   for (uint16_t v = 0; v < graph.point_count; ++v)
     CHECK(index->component[v] == 0);
+}
+
+static void component_frames_keep_original_cut_ordinals(void) {
+  shell_flow_graph_t graph = {
+      .point_count = 4,
+      .points = {{.successor = {1}, .successor_count = 1},
+                 {.successor = {1, 2}, .successor_count = 2},
+                 {.successor = {2, 3}, .successor_count = 2},
+                 {.successor = {3}, .successor_count = 1}}};
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(&graph, 0, &reached);
+  shell_flow_edge_cuts_t cuts = {0};
+  shell_flow_point_insert(&cuts.edge[0], 1);
+  shell_flow_point_insert(&cuts.edge[1], 2);
+  shell_flow_schedule_t schedule;
+  shell_flow_schedule_build_between_resets(&graph, &reached, &cuts, &schedule);
+  CHECK(!schedule.acyclic && schedule.components.count == 4u);
+  const shell_flow_components_t *c = &schedule.components;
+  CHECK(c->component[1] > c->component[2]);
+  for (uint16_t at = 0; at < graph.point_count; ++at)
+    CHECK(shell_flow_component_is_cyclic(c, c->component[at]) == (at >= 2u));
 }
 
 static void schedule_residual_join(void) {
@@ -16027,6 +16059,7 @@ int main(void) {
   schedule_sparse_label_repeat();
   schedule_capacity_tail_cycle();
   schedule_capacity_root_cycle();
+  component_frames_keep_original_cut_ordinals();
   schedule_residual_join();
   schedule_unreachable_incoming();
   schedule_parallel_edges();

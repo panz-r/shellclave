@@ -1864,6 +1864,21 @@ void shell_flow_order_build(const shell_flow_graph_t *graph,
   out->count = out->acyclic ? prefix : 0;
 }
 
+enum { FLOW_COMPONENT_EDGES = 3u, FLOW_COMPONENT_SELF = 4u };
+
+/* Cache the retained original edge ordinals in each DFS frame. The
+ * mask needs one byte, just like the former next-edge cursor. */
+static inline SHELL_NONNULL(1) uint8_t
+    flow_component_edge_mask(const shell_flow_graph_t *graph, uint16_t at,
+                             const shell_flow_edge_cuts_t *cuts) {
+  shell_flow_adjacency_t next = flow_retained_outgoing(graph, at, cuts);
+  ORIGIN_WORK(SHELLSPLIT_TEST_WORK_FLOW_COMPONENT_EDGE_MASK);
+  if (!next.count)
+    return 0;
+  unsigned first = (unsigned)(next.points - graph->points[at].successor);
+  return (uint8_t)(((1u << next.count) - 1u) << first);
+}
+
 /* The DFS stack holds unfinished edge scans; live holds points discovered
  * but not yet assigned to a component. A DFS frame can finish before its
  * point leaves live. Off-tree edges use the target's discovery rank only
@@ -1877,17 +1892,21 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) void flow_component_search(
   uint8_t edge[SHELL_FLOW_MAX_POINTS];
   uint16_t depth = 1, live_count = 1;
   stack[0] = live[0] = root;
-  edge[0] = 0;
+  edge[0] = flow_component_edge_mask(graph, root, cuts);
   discovery[root] = low[root] = ++*serial;
   while (depth) {
     uint16_t frame = depth - 1u, from = stack[frame];
-    shell_flow_adjacency_t next = flow_retained_outgoing(graph, from, cuts);
-    if (edge[frame] < next.count) {
-      uint16_t to = next.points[edge[frame]++];
+    unsigned remaining = edge[frame] & FLOW_COMPONENT_EDGES;
+    if (remaining) {
+      unsigned ordinal = shell_ctz32(remaining);
+      uint16_t to = graph->points[from].successor[ordinal];
+      edge[frame] &= (uint8_t)~(1u << ordinal);
+      if (to == from)
+        edge[frame] |= FLOW_COMPONENT_SELF;
       if (!discovery[to]) {
         discovery[to] = low[to] = ++*serial;
         live[live_count++] = to;
-        edge[depth] = 0;
+        edge[depth] = flow_component_edge_mask(graph, to, cuts);
         stack[depth++] = to;
       } else if (out->component[to] == SHELL_FLOW_NO_POINT &&
                  discovery[to] < low[from]) {
@@ -1904,11 +1923,7 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) void flow_component_search(
         out->points[(*members)++] = v;
       } while (v != from);
       unsigned size = *members - out->offsets[out->count];
-      bool cyclic = size > 1u;
-      if (!cyclic)
-        for (uint16_t e = 0; e < next.count; ++e)
-          cyclic |= next.points[e] == from;
-      if (cyclic)
+      if (size > 1u || (edge[frame] & FLOW_COMPONENT_SELF))
         shell_flow_point_insert(&out->cyclic, out->count);
       out->offsets[++out->count] = *members;
     }
