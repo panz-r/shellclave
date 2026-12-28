@@ -26218,6 +26218,32 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
   return SG_OK;
 }
 
+/* Preserve the per-family visit guard and first-witness order while the
+ * shared interval kernel reuses a retained schedule inside this prefix. */
+static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 11, 12) sg_error_t
+    effect_selective_family_intervals(
+        const shell_flow_graph_t *flow, const shell_flow_point_set_t *reached,
+        const shell_flow_edge_cuts_t *cuts, const uint16_t (*key_cuts)[2],
+        const uint16_t *offsets, const uint8_t *labels, const uint8_t *weights,
+        const shell_flow_key_partition_t *partition, uint8_t limit,
+        const shell_flow_point_set_t *live, uint32_t *visits,
+        uint16_t *witness) {
+  if (!partition->selective_count)
+    return SG_OK;
+  uint32_t cost = 7u * flow->point_count + offsets[flow->point_count];
+  unsigned allowed = (SG_EFFECT_MAX_VISITS - *visits) / cost;
+  if (allowed > partition->selective_count)
+    allowed = partition->selective_count;
+  unsigned tested;
+  *witness = shell_flow_sparse_family_interval_limit_batch(
+      flow, reached, cuts, key_cuts, offsets, labels, weights,
+      partition->selective, allowed, limit, partition->wildcard, live, &tested);
+  *visits += cost * tested;
+  return *witness != SHELL_FLOW_NO_POINT || tested == partition->selective_count
+             ? SG_OK
+             : SG_ERR_TRUNC;
+}
+
 /* Most families in a cyclic graph have no selective cuts. Keep the
  * packed SCC sweep for them, including the anonymous wildcard lane;
  * build a separate retained schedule only for an observed, cut family. */
@@ -26253,18 +26279,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 9, 10) sg_error_t
     if (*witness != SHELL_FLOW_NO_POINT)
       return SG_OK;
   }
-  for (unsigned i = 0; i < partition.selective_count; ++i) {
-    uint32_t cost = 7u * points + offsets[points];
-    if (cost > SG_EFFECT_MAX_VISITS - *visits)
-      return SG_ERR_TRUNC;
-    *visits += cost;
-    *witness = shell_flow_sparse_key_family_interval_limit(
-        &parent->graph, &parent->reached, all_cuts, key_cuts, offsets, labels,
-        partition.selective[i], limit, partition.wildcard, live);
-    if (*witness != SHELL_FLOW_NO_POINT)
-      break;
-  }
-  return SG_OK;
+  return effect_selective_family_intervals(
+      &parent->graph, &parent->reached, all_cuts, key_cuts, offsets, labels,
+      NULL, &partition, limit, live, visits, witness);
 }
 
 /* A finite ambiguous identity contributes each possible key at most once
@@ -28920,16 +28937,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 8, 9) sg_error_t
     if (partition.any_packed)
       observation = shell_flow_sparse_weighted_key_attempt_limit_on_schedule(
           flow, schedule, cuts, offsets, packed, weights, limit);
-    for (unsigned j = 0;
-         observation == SHELL_FLOW_NO_POINT && j < partition.selective_count;
-         ++j) {
-      uint32_t cost = 7u * flow->point_count + used;
-      if (cost > SG_EFFECT_MAX_VISITS - *visits)
-        return SG_ERR_TRUNC;
-      *visits += cost;
-      observation = shell_flow_sparse_weighted_family_interval_limit(
-          flow, reached, cuts, key_cuts, offsets, labels, weights,
-          partition.selective[j], limit, partition.wildcard, NULL);
+    if (observation == SHELL_FLOW_NO_POINT) {
+      sg_error_t error = effect_selective_family_intervals(
+          flow, reached, cuts, key_cuts, offsets, labels, weights, &partition,
+          limit, NULL, visits, &observation);
+      if (error != SG_OK)
+        return error;
     }
   }
   *edge = observation == SHELL_FLOW_NO_POINT
