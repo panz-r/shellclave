@@ -175,8 +175,8 @@ static SHELL_NONNULL(1) bool expand_pathname_literal_span(const char *text,
  * patterns. The shared fragment walk owns all expansion boundaries. The
  * resolver's evidence must still classify the entire single source word,
  * not infer a class from one of its pieces or from the resolved spelling. */
-static SHELL_NONNULL(1) bool expand_pathname_named_fragments(const char *word,
-                                                             size_t length) {
+static SHELL_NONNULL(1) bool expand_pathname_scalar_fragments(const char *word,
+                                                              size_t length) {
   shell_word_fragment_scan_t scan = {0};
   shell_word_fragment_view_t fragment;
   size_t end = 0;
@@ -185,9 +185,9 @@ static SHELL_NONNULL(1) bool expand_pathname_named_fragments(const char *word,
     size_t name_length;
     if (fragment.quote || fragment.kind != SHELL_WORD_FRAGMENT_PARAMETER ||
         !expand_pathname_literal_span(word + end, fragment.start - end) ||
-        !shell_word_bare_named_parameter(word + fragment.start,
-                                         fragment.after - fragment.start, &name,
-                                         &name_length))
+        !shell_source_word_parameter_name(word + fragment.start,
+                                          fragment.after - fragment.start,
+                                          &name, &name_length))
       return false;
     end = fragment.after;
   }
@@ -313,7 +313,8 @@ shell_expand_resolve(const shell_dep_expand_request_t *request, void *context) {
         (!shell_source_word_has_glob(request->word, request->word_length) &&
          !shell_source_word_has_parameter_value_glob(request->word,
                                                      request->word_length) &&
-         !expand_pathname_named_fragments(request->word, request->word_length)))
+         !expand_pathname_scalar_fragments(request->word,
+                                           request->word_length)))
       goto rejected;
     switch (status) {
     case SHELL_EXPAND_RESOLVED_PATHNAME_ERASED:

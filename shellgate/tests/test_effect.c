@@ -54463,10 +54463,32 @@ static void test_glob_evidence_from_unquoted_parameter(void) {
   fields.spelling = "\"$prefix\"$PATTERN";
   CHECK(sg_gate_evaluate(gate, dynamic_prefix, sizeof dynamic_prefix - 1u,
                          buffer, bytes, &result) == SG_ERR_EXPAND);
-  static const char unsupported[] = "collect_fixture -- ${PATTERN}$1/end";
+  const char positional_glob[] = "collect_fixture -- ${PATTERN}$1/end";
+  model.source_spelling = (sg_effect_operand_bytes_t)OPERAND_TEXT(
+      "16:${PATTERN}$1/end,5:${10},2:$1,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   fields.spelling = "${PATTERN}$1/end";
+  fields.fields = "9:a.fixture,";
+  check_source_fields(gate, positional_glob, buffer, bytes, SG_EFFECT_NO_MATCH,
+                      0);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_UNMATCHED;
+  check_source_fields(gate, positional_glob, buffer, bytes, SG_EFFECT_MATCH,
+                      rule.id);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+  fields.spelling = "${10}";
+  check_source_fields(gate, "collect_fixture -- ${10}", buffer, bytes,
+                      SG_EFFECT_NO_MATCH, 0);
+  fields.spelling = "$1";
+  check_source_fields(gate, "collect_fixture -- $1", buffer, bytes,
+                      SG_EFFECT_NO_MATCH, 0);
+  static const char unsupported[] = "collect_fixture -- ${PATTERN}$@/end";
+  fields.spelling = "${PATTERN}$@/end";
   CHECK(sg_gate_evaluate(gate, unsupported, sizeof unsupported - 1u, buffer,
                          bytes, &result) == SG_ERR_EXPAND);
+  const char quoted_positional[] = "collect_fixture -- \"$1\"";
+  fields.spelling = "\"$1\"";
+  CHECK(sg_gate_evaluate(gate, quoted_positional, sizeof quoted_positional - 1u,
+                         buffer, bytes, &result) == SG_ERR_EXPAND);
   model.source_spelling =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("21:${PATTERN:-*.fixture},");
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
