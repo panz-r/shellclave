@@ -36682,6 +36682,32 @@ static void test_declared_background_completion_boundary(void) {
   invalid.background_completion_policy = NULL;
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
   free(buffer);
+  add_command_pattern(commands, "finish_jobs_fixture --all target");
+  add_command_pattern(completion, "finish_jobs_fixture --all target");
+  sg_effect_rule_t masked = rule;
+  masked.background_completion_literal_argv = UINT64_C(1) << 2;
+  CHECK(sg_gate_set_effect_rules(gate, &masked, 1) == SG_OK);
+  check(gate,
+        "emit_fixture a & if finish_jobs_fixture --all target; then "
+        "read_fixture a & fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(
+      gate,
+      "emit_fixture a & if finish_jobs_fixture --all; then read_fixture a & fi",
+      SG_EFFECT_MATCH, SG_VERDICT_DENY, masked.id);
+  const char expanded_scope[] =
+      "emit_fixture a & if finish_jobs_fixture --all \"$MODE\"; then "
+      "read_fixture a & fi";
+  argument.fields = "6:target,";
+  bytes = sg_gate_evaluate_size_hint(sizeof expanded_scope);
+  buffer = malloc(bytes);
+  CHECK(buffer);
+  check_source_fields(gate, expanded_scope, buffer, bytes, SG_EFFECT_MATCH,
+                      masked.id);
+  free(buffer);
+  argument.fields = "5:--all,";
+  masked.background_completion_literal_argv |= UINT64_C(1);
+  CHECK(sg_gate_set_effect_rules(gate, &masked, 1) == SG_ERR_INVALID);
   add_command_pattern(commands, "cd *");
   add_command_pattern(commands, "exit 1");
   sg_effect_rule_t scoped = rule;

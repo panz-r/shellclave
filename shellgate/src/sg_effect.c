@@ -5221,9 +5221,11 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
        (!completion_operand &&
         !helper_wrapper_file_operand_kind(completion_selector->kind))))
     return false;
-  if (r->background_completion_literal_argument &&
-      (!completion ||
-       r->background_completion_literal_argument >= SHELL_DEP_MAX_TOKENS))
+  if ((r->background_completion_literal_argv & UINT64_C(1)) ||
+      ((r->background_completion_literal_argv ||
+        r->background_completion_literal_argument) &&
+       (!completion ||
+        r->background_completion_literal_argument >= SHELL_DEP_MAX_TOKENS)))
     return false;
   if (r->background_completion_requires_wait_all &&
       (!completion || (r->background_completion_phases &&
@@ -6751,6 +6753,15 @@ static SHELL_NONNULL(1) bool selective_pending_projection(
                    command_byte_key_kind(completion->kind);
 }
 
+/* Both input forms compile to the same selection; callers use validated
+ * rules and do not key caches on the spelling of an equivalent contract. */
+static SHELL_NONNULL(1) uint64_t
+    background_completion_literal_mask(const sg_effect_rule_t *rule) {
+  unsigned field = rule->background_completion_literal_argument;
+  return rule->background_completion_literal_argv |
+         (field ? UINT64_C(1) << field : 0u);
+}
+
 static SHELL_NONNULL(1, 2) bool same_selective_pending_projection(
     const sg_effect_rule_t *a, const sg_effect_rule_t *b) {
   if (!selective_pending_projection(b) || a->join != b->join ||
@@ -6773,8 +6784,8 @@ static SHELL_NONNULL(1, 2) bool same_selective_pending_projection(
          a->background_pending_proof_only == b->background_pending_proof_only &&
          a->attempt_exits == b->attempt_exits &&
          a->background_completion_phases == b->background_completion_phases &&
-         a->background_completion_literal_argument ==
-             b->background_completion_literal_argument &&
+         background_completion_literal_mask(a) ==
+             background_completion_literal_mask(b) &&
          equal_operand_bytes(a->background_completion_cwd_trees,
                              b->background_completion_cwd_trees) &&
          equal_operand_bytes(a->background_completion_workspace_name,
@@ -12713,6 +12724,27 @@ static SHELL_NONNULL(4) bool setting_source_literal(
     shell_command_field_cursor_t *cursor) {
   return !required || source_literal_at_cursor(origin.node, origin.arguments,
                                                position, cursor) == FACT_YES;
+}
+
+/* Visit the declared argument positions in increasing order with one
+ * source cursor. Missing evidence is a possible selection, never a
+ * proved reset. An exactly located nonliteral occurrence is outside
+ * the authored contract even if it supplies the same bytes. */
+static SHELL_NONNULL(1) fact_truth_t
+    literal_argv_fields(const shell_dep_node_t *node,
+                        const shell_command_arguments_t *arguments,
+                        uint64_t mask) {
+  shell_command_field_cursor_t cursor = shell_command_field_cursor();
+  fact_truth_t result = FACT_YES;
+  for (; mask; mask &= mask - 1u) {
+    fact_truth_t grade =
+        source_literal_at_cursor(node, arguments, shell_ctz64(mask), &cursor);
+    if (grade == FACT_NO)
+      return FACT_NO;
+    if (grade == FACT_UNKNOWN)
+      result = FACT_UNKNOWN;
+  }
+  return result;
 }
 
 /* The admitted shape declares the option grammar and precedence. Scan
@@ -22762,7 +22794,8 @@ typedef struct {
   uint8_t completion_tree_scope;
   bool completion_workspace_precedence, completion_workspace_local;
   bool completion_requires_wait_all;
-  uint8_t completion_phases, completion_literal_argument;
+  uint64_t completion_literal_argv;
+  uint8_t completion_phases;
   bool checked, available, all_excluded, role_checked, role_excluded;
   uint8_t candidates; /* Count capped at two; UINT8_MAX until examined. */
   uint8_t join_exits, pending_exits;
@@ -22939,7 +22972,8 @@ typedef struct {
   sg_effect_operand_bytes_t completion_file;
   fact_truth_t conflict;
   uint32_t first, second;
-  uint8_t captures, completion_phases, completion_literal_argument;
+  uint64_t completion_literal_argv;
+  uint8_t captures, completion_phases;
   bool uses_parent, completion_bound_file, completion_file_tree;
   uint8_t completion_tree_scope;
   bool completion_workspace_precedence, completion_workspace_local;
@@ -24626,7 +24660,8 @@ static SHELL_NONNULL(1, 3, 4) sg_error_t
   cache->completion_cwd_trees = (sg_effect_operand_bytes_t){0};
   cache->completion_workspace_name = (sg_effect_operand_bytes_t){0};
   cache->completion_file = (sg_effect_operand_bytes_t){0};
-  cache->completion_phases = cache->completion_literal_argument = 0;
+  cache->completion_phases = 0u;
+  cache->completion_literal_argv = 0u;
   cache->has_completion_cuts = cache->completion_bound_file =
       cache->completion_file_tree = false;
   cache->completion_tree_scope = BACKGROUND_TREE_NONE;
@@ -24799,7 +24834,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
     const shell_dep_graph_t *graph, background_parent_cache_t *parent,
     command_subject_index_t *subjects, uint32_t *visits,
     env_prefix_index_t *environment, const st_policy_t *policy,
-    const sg_effect_clause_t *helper, uint8_t phases, uint8_t literal_argument,
+    const sg_effect_clause_t *helper, uint8_t phases, uint64_t literal_argv,
     sg_effect_operand_bytes_t cwd_trees,
     sg_effect_operand_bytes_t workspace_name,
     sg_effect_operand_bytes_t completion_file, bool completion_bound_file,
@@ -24811,7 +24846,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
       same_background_completion_selector(parent->completion_selector,
                                           helper) &&
       parent->completion_phases == phases &&
-      parent->completion_literal_argument == literal_argument &&
+      parent->completion_literal_argv == literal_argv &&
       equal_operand_bytes(parent->completion_cwd_trees, cwd_trees) &&
       equal_operand_bytes(parent->completion_workspace_name, workspace_name) &&
       equal_operand_bytes(parent->completion_file, completion_file) &&
@@ -24825,7 +24860,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
   parent->completion_policy = policy;
   parent->completion_selector = helper;
   parent->completion_phases = phases;
-  parent->completion_literal_argument = literal_argument;
+  parent->completion_literal_argv = literal_argv;
   parent->completion_cwd_trees = cwd_trees;
   parent->completion_workspace_name = workspace_name;
   parent->completion_file = completion_file;
@@ -24886,9 +24921,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
                                 background_workspace_key_selector(helper));
     if (scope == FACT_NO || (!selective && scope != FACT_YES))
       continue;
-    if (literal_argument) {
-      fact_truth_t literal = source_literal_argv_field(
-          node, subjects->arguments, literal_argument);
+    if (literal_argv) {
+      if (node->cmd.token_count > SG_EFFECT_MAX_VISITS - *visits)
+        return SG_ERR_TRUNC;
+      *visits += node->cmd.token_count;
+      fact_truth_t literal =
+          literal_argv_fields(node, subjects->arguments, literal_argv);
       if (literal == FACT_NO || (!selective && literal != FACT_YES))
         continue;
       if (literal == FACT_UNKNOWN)
@@ -24946,7 +24984,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
       graph, parent, subjects, visits, environment,
       rule->background_completion_policy, rule->background_completion_selector,
       rule->background_completion_phases,
-      rule->background_completion_literal_argument,
+      background_completion_literal_mask(rule),
       rule->background_completion_cwd_trees,
       rule->background_completion_workspace_name,
       rule->background_completion_file, rule->background_completion_bound_file,
@@ -26381,7 +26419,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
               : (sg_effect_operand_bytes_t){0};
   sg_effect_operand_bytes_t completion_file =
       has_cut ? parent->completion_file : (sg_effect_operand_bytes_t){0};
-  uint8_t literal_argument = has_cut ? parent->completion_literal_argument : 0;
+  uint64_t literal_argv = has_cut ? parent->completion_literal_argv : 0u;
   bool bound_file = has_cut && parent->completion_bound_file;
   bool file_tree = has_cut && parent->completion_file_tree;
   bool workspace_precedence =
@@ -26395,7 +26433,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
       same_background_completion_selector(memo->completion_selector,
                                           completion_selector) &&
       memo->completion_phases == phases &&
-      memo->completion_literal_argument == literal_argument &&
+      memo->completion_literal_argv == literal_argv &&
       equal_operand_bytes(memo->completion_cwd_trees, completion_cwd) &&
       equal_operand_bytes(memo->completion_workspace_name,
                           completion_workspace) &&
@@ -26477,7 +26515,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
       .completion_workspace_local = workspace_local,
       .completion_requires_wait_all = wait_all,
       .completion_phases = phases,
-      .completion_literal_argument = literal_argument,
+      .completion_literal_argv = literal_argv,
       .captures = captures,
       .uses_parent = parent != NULL};
   sg_error_t error = SG_OK;
@@ -28413,27 +28451,6 @@ static SHELL_NONNULL(1, 2, 3, 4) uint16_t
   return UINT16_MAX;
 }
 
-/* Visit the declared argument positions in increasing order with one
- * source cursor. Missing evidence is a possible checkpoint, never a
- * proved reset. An exactly located nonliteral occurrence is outside
- * the authored contract even if it supplies the same bytes. */
-static SHELL_NONNULL(1) fact_truth_t
-    checkpoint_literal_words(const shell_dep_node_t *node,
-                             const shell_command_arguments_t *arguments,
-                             uint64_t mask) {
-  shell_command_field_cursor_t cursor = shell_command_field_cursor();
-  fact_truth_t result = FACT_YES;
-  for (; mask; mask &= mask - 1u) {
-    fact_truth_t grade =
-        source_literal_at_cursor(node, arguments, shell_ctz64(mask), &cursor);
-    if (grade == FACT_NO)
-      return FACT_NO;
-    if (grade == FACT_UNKNOWN)
-      result = FACT_UNKNOWN;
-  }
-  return result;
-}
-
 /* A possible checkpoint is omitted from the upper-bound history, since
  * there may be no reset. Include it in a lower-bound history, so an
  * uncertain command can never cause a spurious proved excess. */
@@ -28491,7 +28508,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8, 9, 11) sg_error_t
           return SG_ERR_TRUNC;
         *visits += node->cmd.token_count;
         fact_truth_t literal =
-            checkpoint_literal_words(node, subjects->arguments, literal_argv);
+            literal_argv_fields(node, subjects->arguments, literal_argv);
         if (literal < subject)
           subject = literal;
       }

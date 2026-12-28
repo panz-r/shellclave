@@ -4108,6 +4108,11 @@ typedef struct {
    * across directory alternatives is unknown. This does not claim lock
    * acquisition or a wrapper's effective runtime CWD. */
   bool command_keys_at_invocation_cwd;
+  /* Require a source-literal field at every selected logical argv
+   * position of the same completion invocation. Bit zero is reserved.
+   * If specified, background_completion_literal_argument adds one position.
+   * A missing or opaque field cannot certify a completion cut. */
+  uint64_t background_completion_literal_argv;
 } sg_effect_rule_t;
 
 #define SG_EFFECT_MAX_ATTEMPTS 8u
