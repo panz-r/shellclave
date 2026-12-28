@@ -47618,6 +47618,24 @@ static void test_opaque_config_short_clusters(void) {
                  .environment_precedence_length = sizeof("PROFILE") - 1u},
   };
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  sg_effect_operand_model_t compiled_model = model;
+  char switches[] = "2:-q,6:strict,";
+  compiled_model.setting_marker_values =
+      (sg_effect_operand_bytes_t){switches, sizeof switches - 1u};
+  compiled_model.setting_fallback_markers =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("2:-R,");
+  sg_effect_rule_t compiled_rule = rule;
+  compiled_rule.first.operand_model = &compiled_model;
+  size_t installs = sg_test_short_setting_installs();
+  CHECK(sg_gate_set_effect_rules(gate, &compiled_rule, 1) == SG_OK);
+  CHECK(sg_test_short_setting_installs() == installs + 1u);
+  switches[3] = 'z'; /* Evaluation owns the originally installed grammar. */
+  check(gate, "PROFILE=old transport -Rq", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "PROFILE=old transport -qR", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "PROFILE=old transport -Lq", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  CHECK(sg_test_short_setting_installs() == installs + 1u);
   model.setting_opaque_short_attached_optional = true;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "transport -C -pstrict", SG_EFFECT_NO_MATCH, 0, 0);

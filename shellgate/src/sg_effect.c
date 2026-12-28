@@ -62,12 +62,20 @@ typedef struct {
   uint16_t offset, length;
 } sg_installed_setting_field_t;
 
+typedef struct {
+  uint64_t value_bits[4];
+  uint64_t row_bits[2]; /* ASCII marker actions and opaque-option slots. */
+  bool has_markers;
+  uint16_t rows[];
+} sg_installed_short_grammar_t;
+
 /* Public declarations remain caller-owned inputs. An installed model's
  * first member is the retained copy and the trailer holds compiled flags. */
 typedef struct {
   sg_effect_operand_model_t spec;
   const sg_installed_profile_t *profiles;
   const sg_installed_setting_field_t *setting_fields;
+  const sg_installed_short_grammar_t *short_grammar;
   uint8_t setting_counts[SETTING_GROUP_COUNT];
   uint32_t opaque_modes, profile_aliases;
   uint8_t profile_count, pathname_profile_resets;
@@ -7362,11 +7370,24 @@ static SHELL_NONNULL(1, 2) void compile_named_profiles(
   }
 }
 
+/* A NULL arena measures a validated clustered grammar. Publication uses
+ * the same compilation on the retained copy and advances the aligned pool. */
+static SHELL_NONNULL(1) size_t
+    compile_short_setting_grammar(const sg_effect_clause_t *clause,
+                                  char *arena);
+
+_Static_assert(_Alignof(sg_effect_clause_t) >=
+                       _Alignof(sg_installed_short_grammar_t) &&
+                   _Alignof(sg_installed_short_grammar_t) >=
+                       _Alignof(sg_installed_profile_t),
+               "short grammar arena alignment");
+
 /* Bounded individually by clause validation; aggregation checks overflow
  * against the plan byte count before allocation. */
-static SHELL_NONNULL(1, 2, 3, 4) size_t
+static SHELL_NONNULL(1, 2, 3, 4, 5) size_t
     compiled_clause_bytes(const sg_effect_clause_t *clause, size_t *models,
-                          size_t *profiles, size_t *settings) {
+                          size_t *profiles, size_t *settings,
+                          size_t *short_bytes) {
   size_t text =
       numeric_argv_bounds(clause->kind) || soft_limit_kind(clause->kind)
           ? 0
@@ -7382,7 +7403,9 @@ static SHELL_NONNULL(1, 2, 3, 4) size_t
   *profiles += named;
   size_t fields = setting_fields_count(clause);
   *settings += fields;
-  return text + sizeof(sg_installed_operand_model_t) +
+  size_t short_grammar = compile_short_setting_grammar(clause, NULL);
+  *short_bytes += short_grammar;
+  return text + sizeof(sg_installed_operand_model_t) + short_grammar +
          named * sizeof(sg_installed_profile_t) +
          fields * sizeof(sg_installed_setting_field_t) +
          operand_text_bytes(clause->operand_model);
@@ -7390,10 +7413,11 @@ static SHELL_NONNULL(1, 2, 3, 4) size_t
 
 /* Copy one validated clause into the immutable plan's shared pools. The
  * command policies remain borrowed; all declarative text is plan-owned. */
-static SHELL_NONNULL(1, 2, 3, 4, 5) void compile_clause(
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6) void compile_clause(
     sg_effect_clause_t *c, sg_installed_operand_model_t **next_model,
     sg_installed_profile_t **next_profile,
-    sg_installed_setting_field_t **next_setting, char **next_text) {
+    sg_installed_setting_field_t **next_setting, char **next_short,
+    char **next_text) {
   copy_operand_bytes(&c->executable_root_suffix, next_text);
   copy_operand_bytes(&c->helper_binding_descriptor_prefix, next_text);
   copy_operand_bytes(&c->traversal_root_allowed_expansions, next_text);
@@ -7431,6 +7455,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void compile_clause(
     compile_named_profiles(installed, next_profile);
     c->operand_model = model;
     compile_setting_fields(c, installed, next_setting);
+    size_t short_size = compile_short_setting_grammar(c, *next_short);
+    installed->short_grammar =
+        short_size ? (const sg_installed_short_grammar_t *)*next_short : NULL;
+    *next_short += short_size;
   }
   if (!numeric_argv_bounds(c->kind) && c->path) {
     memcpy(*next_text, c->path, c->path_length);
@@ -7525,7 +7553,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     return SG_ERR_INVALID;
   size_t bytes = sizeof(sg_effect_plan_t) + count * sizeof(sg_effect_step_t);
   size_t models = 0, extra_clauses = 0, profiles = 0, settings = 0;
-  size_t pipe_rows = 0;
+  size_t pipe_rows = 0, short_bytes = 0;
   for (size_t i = 0; i < count; ++i) {
     uint8_t rows = 0;
     if (!valid_rule(&rules[i], &rows) ||
@@ -7538,32 +7566,33 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
            option_key_kind(rules[i].first.kind))))
       return SG_ERR_INVALID;
     pipe_rows += rows;
-    size_t n =
-        compiled_clause_bytes(&rules[i].first, &models, &profiles, &settings) +
-        rules[i].pipe_environment_classes.length +
-        rules[i].pipe_environment_pairs.length +
-        rules[i].background_completion_cwd_trees.length +
-        rules[i].background_completion_workspace_name.length +
-        rules[i].background_completion_file.length +
-        rules[i].pathname_budget_checkpoint_workspace_prefix.length +
-        rows * sizeof(sg_pipe_compat_entry_t);
+    size_t n = compiled_clause_bytes(&rules[i].first, &models, &profiles,
+                                     &settings, &short_bytes) +
+               rules[i].pipe_environment_classes.length +
+               rules[i].pipe_environment_pairs.length +
+               rules[i].background_completion_cwd_trees.length +
+               rules[i].background_completion_workspace_name.length +
+               rules[i].background_completion_file.length +
+               rules[i].pathname_budget_checkpoint_workspace_prefix.length +
+               rows * sizeof(sg_pipe_compat_entry_t);
     sg_effect_clause_t second = rules[i].second;
     if (cleanup_shares_exact_path(&rules[i])) {
       second.path = NULL;
       second.path_length = 0;
     }
-    n += compiled_clause_bytes(&second, &models, &profiles, &settings);
+    n += compiled_clause_bytes(&second, &models, &profiles, &settings,
+                               &short_bytes);
     if (rules[i].invalidator) {
       ++extra_clauses;
       n += sizeof(sg_effect_clause_t) +
            compiled_clause_bytes(rules[i].invalidator, &models, &profiles,
-                                 &settings);
+                                 &settings, &short_bytes);
     }
     if (rules[i].background_completion_selector) {
       ++extra_clauses;
       n += sizeof(sg_effect_clause_t) +
            compiled_clause_bytes(rules[i].background_completion_selector,
-                                 &models, &profiles, &settings);
+                                 &models, &profiles, &settings, &short_bytes);
     }
     if (n > SIZE_MAX - bytes)
       return SG_ERR_INVALID;
@@ -7589,8 +7618,9 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
   sg_installed_operand_model_t *model =
       (sg_installed_operand_model_t *)(plan->steps + count);
   sg_effect_clause_t *extra = (sg_effect_clause_t *)(model + models);
+  char *short_grammar = (char *)(extra + extra_clauses);
   sg_installed_profile_t *profile =
-      (sg_installed_profile_t *)(extra + extra_clauses);
+      (sg_installed_profile_t *)(short_grammar + short_bytes);
   sg_installed_setting_field_t *setting =
       (sg_installed_setting_field_t *)(profile + profiles);
   sg_pipe_compat_entry_t *pipe_compat =
@@ -7889,7 +7919,8 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
         step->env_profile_lengths[1] =
             compiled_environment_name_length(&step->rule.second);
     }
-    compile_clause(&step->rule.first, &model, &profile, &setting, &paths);
+    compile_clause(&step->rule.first, &model, &profile, &setting,
+                   &short_grammar, &paths);
     copy_operand_bytes(&step->rule.pipe_environment_classes, &paths);
     copy_operand_bytes(&step->rule.pipe_environment_pairs, &paths);
     copy_operand_bytes(&step->rule.background_completion_cwd_trees, &paths);
@@ -7904,20 +7935,22 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
        * cleanup forms can borrow the one installed key from the selector. */
       step->rule.second.path = NULL;
       step->rule.second.path_length = 0;
-      compile_clause(&step->rule.second, &model, &profile, &setting, &paths);
+      compile_clause(&step->rule.second, &model, &profile, &setting,
+                     &short_grammar, &paths);
       step->rule.second.path = step->rule.first.path;
       step->rule.second.path_length = step->rule.first.path_length;
     } else {
-      compile_clause(&step->rule.second, &model, &profile, &setting, &paths);
+      compile_clause(&step->rule.second, &model, &profile, &setting,
+                     &short_grammar, &paths);
     }
     if (step->rule.background_completion_selector) {
       *extra = *step->rule.background_completion_selector;
-      compile_clause(extra, &model, &profile, &setting, &paths);
+      compile_clause(extra, &model, &profile, &setting, &short_grammar, &paths);
       step->rule.background_completion_selector = extra++;
     }
     if (step->rule.invalidator) {
       *extra = *step->rule.invalidator;
-      compile_clause(extra, &model, &profile, &setting, &paths);
+      compile_clause(extra, &model, &profile, &setting, &short_grammar, &paths);
       /* A fixed freshness consumer provides an exact path. A pre-open
        * verifier's first clause instead scopes a set of lexical paths: the
        * invalidator must keep its own path-free operand projection. */
@@ -13484,11 +13517,138 @@ typedef struct {
 } setting_selection_t;
 
 static SHELL_NONNULL(1) bool add_short_setting_marker(
-    uint8_t *actions, sg_effect_operand_bytes_t marker, unsigned action) {
+    uint16_t *controls, sg_effect_operand_bytes_t marker, unsigned action) {
   if (!valid_short_setting_option(marker))
     return false;
-  actions[(unsigned char)marker.data[1]] = (uint8_t)action;
+  unsigned code = (unsigned char)marker.data[1];
+  controls[code] = (uint16_t)((controls[code] & 0xff00u) | action);
   return true;
+}
+
+static SHELL_NONNULL(1) bool setting_primary_is_short(
+    const sg_effect_clause_t *clause) {
+  return clause->kind == SG_EFFECT_COMMAND_LAST_SHORT_OPTION_IN_SET ||
+         (clause->kind == SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE &&
+          valid_short_setting_option(clause->operand_model->operand_prefix));
+}
+
+static SHELL_NONNULL(1) sg_effect_operand_bytes_t
+    short_setting_option(const sg_effect_clause_t *clause) {
+  return setting_primary_is_short(clause)
+             ? clause->operand_model->operand_prefix
+         : mixed_named_option_kind(clause->kind)
+             ? clause->operand_model->setting_short_alias
+             : (sg_effect_operand_bytes_t){0};
+}
+
+#ifdef SHELLGATE_TEST_ALLOCATOR
+static _Thread_local size_t test_short_setting_installs;
+size_t sg_test_short_setting_installs(void) {
+  return test_short_setting_installs;
+}
+#endif
+
+/* Construct the per-byte grammar only when installing clustered setting
+ * rules. Keep the four value-member words and rank-indexed known actions;
+ * no per-plan 128-byte lookup table for either role is required. */
+static SHELL_NONNULL(1) size_t
+    compile_short_setting_grammar(const sg_effect_clause_t *source,
+                                  char *arena) {
+  if (!setting_grammar_kind(source->kind))
+    return 0u;
+  sg_effect_clause_t inner_clause;
+  sg_effect_operand_model_t inner;
+  const sg_effect_clause_t *clause = source;
+  if (helper_last_setting_kind(source->kind)) {
+    inner = normalized_helper_setting(source->operand_model);
+    inner_clause = *source;
+    inner_clause.kind = helper_setting_projection_kind(source);
+    inner_clause.operand_model = &inner;
+    clause = &inner_clause;
+  } else if (source->kind == SG_EFFECT_COMMAND_OPTION_KEY) {
+    inner_clause = *source;
+    inner_clause.kind = option_key_direct_grammar(source->operand_model);
+    clause = &inner_clause;
+  }
+  const sg_effect_operand_model_t *model = clause->operand_model;
+  if (!model->window_short_option_clusters)
+    return 0u;
+  uint64_t values[4] = {0}, occupied[2] = {0};
+  uint16_t controls[128] = {0};
+  bool marks = false;
+  add_window_short_option(values, short_setting_option(clause));
+  if (clause->kind == SG_EFFECT_COMMAND_LAST_MARKER_IS) {
+    marks |= add_short_setting_marker(controls, model->operand_prefix,
+                                      SETTING_SHORT_ACCEPT);
+    marks |= add_short_setting_marker(controls, model->rejecting_marker,
+                                      SETTING_SHORT_REJECT);
+  } else if (clause->kind == SG_EFFECT_COMMAND_MARKER_ABSENT) {
+    marks |= add_short_setting_marker(controls, model->operand_prefix,
+                                      SETTING_SHORT_REJECT);
+  }
+  sg_effect_operand_bytes_t groups[SETTING_GROUP_COUNT];
+  setting_groups(clause, groups);
+  for (unsigned group = SETTING_SKIP; group <= SETTING_VALUE_FLAG; ++group) {
+    shell_netstring_iter_t iter;
+    shell_netstring_iter_init(&iter, groups[group].data, groups[group].length);
+    shell_netstring_view_t field;
+    for (unsigned j = 0;
+         shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK; ++j) {
+      sg_effect_operand_bytes_t word = {(const char *)field.payload,
+                                        field.payload_length};
+      if (group == SETTING_SKIP || group == SETTING_OPAQUE_OPTION) {
+        add_window_short_option(values, word);
+        if (group == SETTING_OPAQUE_OPTION && valid_short_setting_option(word))
+          controls[(unsigned char)word.data[1]] |= (uint16_t)((j + 1u) << 8);
+      } else if (group <= SETTING_OPAQUE_RESET) {
+        marks |= add_short_setting_marker(
+            controls, word, SETTING_SHORT_RESET + group - SETTING_RESET);
+      } else if (group == SETTING_OPAQUE_FLAG) {
+        marks |= add_short_setting_marker(controls, word,
+                                          SETTING_PROFILE_FLAG + j + 1u);
+      } else if (!(j & 1u)) {
+        marks |= add_short_setting_marker(controls, word,
+                                          SETTING_SHORT_EXPLICIT + j / 2u);
+      }
+    }
+  }
+  sg_installed_short_grammar_t *compiled =
+      (sg_installed_short_grammar_t *)arena;
+  unsigned rows = 0u;
+  for (unsigned code = 0; code < sizeof controls / sizeof *controls; ++code)
+    if (controls[code]) {
+      occupied[code / 64u] |= UINT64_C(1) << (code % 64u);
+      if (compiled)
+        compiled->rows[rows] = controls[code];
+      ++rows;
+    }
+  if (compiled) {
+    memcpy(compiled->value_bits, values, sizeof values);
+    memcpy(compiled->row_bits, occupied, sizeof occupied);
+    compiled->has_markers = marks;
+#ifdef SHELLGATE_TEST_ALLOCATOR
+    ++test_short_setting_installs;
+#endif
+  }
+  size_t bytes = sizeof(*compiled) + rows * sizeof controls[0];
+  const size_t alignment = _Alignof(sg_installed_short_grammar_t);
+  return (bytes + alignment - 1u) & ~(alignment - 1u);
+}
+
+static inline SHELL_NONNULL(1) uint16_t
+    installed_short_control(const sg_installed_short_grammar_t *grammar,
+                            unsigned code) {
+  if (code >= 128u)
+    return 0u;
+  unsigned word = code / 64u;
+  uint64_t bit = UINT64_C(1) << (code % 64u);
+  uint64_t flags = grammar->row_bits[word];
+  if (!(flags & bit))
+    return 0u;
+  unsigned rank = shell_popcount64(flags & (bit - 1u));
+  if (word)
+    rank += shell_popcount64(grammar->row_bits[0]);
+  return grammar->rows[rank];
 }
 
 /* An unproved selection still owns the explicit layer. In particular it
@@ -13756,10 +13916,7 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
   bool whole_marker = clause->kind == SG_EFFECT_COMMAND_LAST_MARKER_IS;
   bool absent_marker = clause->kind == SG_EFFECT_COMMAND_MARKER_ABSENT;
   bool hybrid = mixed_named_option_kind(clause->kind);
-  bool short_value =
-      clause->kind == SG_EFFECT_COMMAND_LAST_SHORT_OPTION_IN_SET ||
-      (clause->kind == SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE &&
-       valid_short_setting_option(prefix));
+  bool short_value = setting_primary_is_short(clause);
   bool separate_value = short_value || hybrid ||
                         clause->kind == SG_EFFECT_COMMAND_LAST_OPTION_VALUE_IS;
   bool skip_value = false;
@@ -13774,52 +13931,10 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
   bool expect_value = false;
   bool empty_is_value = clause->operand_model->setting_empty_is_value;
   sg_effect_operand_bytes_t rejecting = clause->operand_model->rejecting_marker;
-  sg_effect_operand_bytes_t short_option =
-      short_value ? prefix
-      : hybrid    ? clause->operand_model->setting_short_alias
-                  : (sg_effect_operand_bytes_t){0};
+  sg_effect_operand_bytes_t short_option = short_setting_option(clause);
   sg_effect_operand_bytes_t stop = clause->operand_model->setting_stop_marker;
   bool stop_at_operand = clause->operand_model->setting_stop_at_operand;
-  bool clusters = clause->operand_model->window_short_option_clusters;
-  uint64_t short_values[4] = {0};
-  uint8_t short_opaque[128] = {0};
-  uint8_t short_markers[128] = {0};
-  bool has_short_markers = false;
-  if (clusters) {
-    installed_setting_group_t extra = groups[SETTING_SKIP];
-    for (size_t i = 0; i < extra.count; ++i)
-      add_window_short_option(short_values, setting_group_field(extra, i));
-    add_window_short_option(short_values, short_option);
-    installed_setting_group_t option_names = groups[SETTING_OPAQUE_OPTION];
-    for (size_t i = 0; i < option_names.count; ++i) {
-      sg_effect_operand_bytes_t name = setting_group_field(option_names, i);
-      if (add_window_short_option(short_values, name)) {
-        short_opaque[(unsigned char)name.data[1]] = (uint8_t)(i + 1u);
-      }
-    }
-    if (whole_marker) {
-      has_short_markers |=
-          add_short_setting_marker(short_markers, prefix, SETTING_SHORT_ACCEPT);
-      has_short_markers |= add_short_setting_marker(short_markers, rejecting,
-                                                    SETTING_SHORT_REJECT);
-    } else if (absent_marker) {
-      has_short_markers |=
-          add_short_setting_marker(short_markers, prefix, SETTING_SHORT_REJECT);
-    }
-    for (unsigned group = SETTING_RESET; group <= SETTING_OPAQUE_RESET; ++group)
-      for (size_t j = 0; j < groups[group].count; ++j)
-        has_short_markers |= add_short_setting_marker(
-            short_markers, setting_group_field(groups[group], j),
-            SETTING_SHORT_RESET + group - SETTING_RESET);
-    for (size_t j = 0; j < groups[SETTING_OPAQUE_FLAG].count; ++j)
-      has_short_markers |= add_short_setting_marker(
-          short_markers, setting_group_field(groups[SETTING_OPAQUE_FLAG], j),
-          SETTING_PROFILE_FLAG + j + 1u);
-    for (size_t i = 0; i < marker_count; ++i)
-      has_short_markers |= add_short_setting_marker(
-          short_markers, setting_group_field(marker_values, 2u * i),
-          SETTING_SHORT_EXPLICIT + i);
-  }
+  const sg_installed_short_grammar_t *short_grammar = installed->short_grammar;
   shell_netstring_iter_t iter;
   shell_netstring_iter_init(&iter, frames, length);
   setting_selection_t selection = {.last = absent_marker ? SETTING_MATCH
@@ -13939,20 +14054,21 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
       continue;
     }
     opaque_option_selection_t option = {0};
-    if (clusters && !expect_value && field.payload_length > 1u &&
+    if (short_grammar && !expect_value && field.payload_length > 1u &&
         field.payload[0] == '-' && field.payload[1] != '-') {
       /* Only bytes before the first value-taking member are flags. Its
        * inline suffix and any consumed next field never take part. */
-      size_t offset = window_short_cluster_value_offset(short_values, &field);
-      if (has_short_markers) {
+      size_t offset =
+          window_short_cluster_value_offset(short_grammar->value_bits, &field);
+      if (short_grammar->has_markers) {
         size_t end = offset ? offset - 1u : field.payload_length;
         for (size_t i = 1; i < end; ++i) {
-          unsigned code = field.payload[i];
-          if (code >= sizeof short_markers || !short_markers[code])
+          unsigned action =
+              (uint8_t)installed_short_control(short_grammar, field.payload[i]);
+          if (!action)
             continue;
           if (absent_marker)
             return SETTING_MISMATCH;
-          unsigned action = short_markers[code];
           if ((action < SETTING_SHORT_ACCEPT ||
                action > SETTING_PROFILE_FLAG) &&
               !setting_source_literal(origin, position, literal_controls,
@@ -13975,9 +14091,10 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
       }
       if (offset) {
         unsigned code = field.payload[offset - 1u];
-        if (code < sizeof short_opaque && short_opaque[code]) {
+        uint8_t opaque_slot = installed_short_control(short_grammar, code) >> 8;
+        if (opaque_slot) {
           bool attached = offset < field.payload_length;
-          size_t slot = (size_t)short_opaque[code] - 1u;
+          size_t slot = opaque_slot - 1u;
           option = (opaque_option_selection_t){
               .form = opaque_value_form(opaque_mode_at(opaque_modes, slot),
                                         attached),
@@ -14006,9 +14123,9 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
           }
           continue;
         }
-      } else if (field.payload_length == 2u && has_short_markers &&
-                 field.payload[1] < sizeof short_markers &&
-                 short_markers[field.payload[1]]) {
+      } else if (field.payload_length == 2u && short_grammar->has_markers &&
+                 (uint8_t)installed_short_control(short_grammar,
+                                                  field.payload[1])) {
         continue;
       }
     }
