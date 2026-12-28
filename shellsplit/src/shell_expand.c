@@ -256,6 +256,26 @@ static SHELL_NONNULL(1, 2) bool expand_pathname_operand_reference(
           expand_pathname_scalar_selection(part, width, depth, false));
 }
 
+/* Keep literal extended-pattern framing inside an attested parameter
+ * operand. Use the shared Bash boundary; do not extend the scalar operand
+ * grammar to dynamic fragments inside a group. In pattern substitution,
+ * Bash's replacement delimiter remains a separate lexical restriction. */
+static SHELL_NONNULL(1, 5) bool expand_pathname_literal_pattern_group(
+    const char *text, size_t end, size_t cursor, bool slash_terminates,
+    size_t *after) {
+  size_t stop;
+  if (!shell_source_skip_literal_extglob(text, end, cursor, &stop) ||
+      !shell_source_work_charge(stop - cursor))
+    return false;
+  for (size_t j = cursor; j < stop; ++j) {
+    unsigned char byte = (unsigned char)text[j];
+    if (!byte || strchr("$`<>&;", byte) || (slash_terminates && byte == '/'))
+      return false;
+  }
+  *after = stop;
+  return true;
+}
+
 /* A scalar matcher consumes its pattern; replacement data can introduce
  * new pattern bytes into the outer word. Either may read an ordinary scalar.
  * An unquoted ampersand in replacement data can replay the matched bytes
@@ -273,6 +293,12 @@ static SHELL_NONNULL(1, 7) bool expand_pathname_scalar_operand(
       size_t after;
       if (!shell_source_skip_complete_quoted_text(text, end, cursor, (char)byte,
                                                   &after))
+        return false;
+      cursor = after;
+    } else if (shell_source_extglob_open(text, end, cursor, NULL)) {
+      size_t after;
+      if (!expand_pathname_literal_pattern_group(text, end, cursor,
+                                                 slash_terminates, &after))
         return false;
       cursor = after;
     } else if (byte == '$') {

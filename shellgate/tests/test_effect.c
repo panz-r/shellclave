@@ -57652,6 +57652,9 @@ static void test_glob_evidence_from_unquoted_parameter(void) {
       "${PATTERN%%end}",
       "${PATTERN#pre*[0-9]}",
       "${PATTERN%%.backup?}",
+      "${PATTERN#@(old|new)}",
+      "${PATTERN##@(old|@(new|backup))}",
+      "${PATTERN#@(old/tree|new/tree)}",
       "${PATTERN^^[p]}",
       "${PATTERN#$REMOVE}",
       "${PATTERN#\"${REMOVE}\"}",
@@ -57685,6 +57688,8 @@ static void test_glob_evidence_from_unquoted_parameter(void) {
   static const char *const replacement_requests[] = {
       "${PATTERN/pre/}",
       "${PATTERN//pre/}",
+      "${PATTERN/#@(old|new)/}",
+      "${PATTERN//@(old|new)/fresh}",
       "${PATTERN/#pre/}",
       "${PATTERN/%end/}",
       "${PATTERN/old\\/sub/new/root}",
@@ -57732,6 +57737,8 @@ static void test_glob_evidence_from_unquoted_parameter(void) {
   CHECK(sg_gate_evaluate(gate, list_replacement, sizeof list_replacement - 1u,
                          buffer, bytes, &result) == SG_ERR_EXPAND);
   const char *const rejected_operands[] = {
+      "${PATTERN#@(old|$UNRESOLVED)}",
+      "${PATTERN/#@(old/tree|new/tree)/}",
       "${PATTERN#${REMOVE:=pre}}",
       "${PATTERN/pre/${X:-\"$@\"}}",
       "${PATTERN/pre/${X:-${Y:-${Z:-prefix}}}}",
