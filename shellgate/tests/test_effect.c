@@ -23368,6 +23368,51 @@ static void test_live_file_binding_route_budgets(void) {
                     "exec <a || exit 1; relay_fixture -- log_fixture a; "
                     "relay_fixture -- log_fixture a",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_effect_rule_t aux = {
+      .id = rule.id,
+      .action = SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS,
+      .outcome = SG_VERDICT_DENY,
+      .max_attempts = 1u,
+      .first = {.kind = SG_EFFECT_COMMAND_AUX_FILE_IN_TREE,
+                .owner_policy = owner,
+                .path = "/project/logs",
+                .path_length = sizeof "/project/logs" - 1u,
+                .auxiliary_descriptor = 4u,
+                .auxiliary_open_modes = 1u << SHELL_DEP_PATH_OPEN_READ},
+  };
+  limits.capture_launch_fds = true;
+  limits.capture_launch_fd_covers = true;
+  CHECK(sg_gate_set_effect_rules(gate, &aux, 1) == SG_OK);
+  const char one[] = "if probe; then exec 4<logs/a || exit 1; "
+                     "else exec 4<logs/b || exit 1; fi; audit_fixture";
+  const char repeated[] =
+      "if probe; then exec 4<logs/a || exit 1; "
+      "else exec 4<logs/b || exit 1; fi; audit_fixture; audit_fixture";
+  check_with_limits(gate, one, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, repeated, &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+                    aux.id);
+  aux.action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
+  CHECK(sg_gate_set_effect_rules(gate, &aux, 1) == SG_OK);
+  check_with_limits(gate, one, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, repeated, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    aux.id);
+  check_with_limits(gate,
+                    "if probe; then exec 4<logs/a || exit 1; "
+                    "else exec 4<outside || exit 1; fi; "
+                    "audit_fixture; audit_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  aux.action = SG_EFFECT_REQUIRE_BOUNDED_ATTEMPTS;
+  CHECK(sg_gate_set_effect_rules(gate, &aux, 1) == SG_OK);
+  check_with_limits(gate,
+                    "if probe; then exec 4<logs/a || exit 1; "
+                    "else exec 4<logs/b || exit 1; fi; "
+                    "audit_fixture; audit_fixture 4<logs/c",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then exec 4<logs/a || exit 1; "
+                    "else exec 4<logs/b || exit 1; fi; "
+                    "audit_fixture; audit_fixture 4<logs/b",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, aux.id);
   sg_gate_free(gate);
   st_policy_free(wrapper);
   st_policy_free(helper);

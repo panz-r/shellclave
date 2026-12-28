@@ -27807,8 +27807,9 @@ static SHELL_NONNULL(1, 3, 4, 5) fact_truth_t
                                  const sg_effect_clause_t *scope,
                                  command_subject_index_t *subjects);
 
-static SHELL_NONNULL(1, 2) bool has_retained_binding_choices(
-    const shell_dep_node_t *node, const sg_effect_clause_t *selector);
+static SHELL_NONNULL(1, 2, 3) bool has_retained_binding_choices(
+    const shell_dep_graph_t *graph, const shell_dep_node_t *node,
+    const sg_effect_clause_t *selector);
 
 static SHELL_NONNULL(1, 2, 3) bool retained_binding_path_cover_available(
     const shell_dep_graph_t *graph, const shell_dep_node_t *node,
@@ -28505,7 +28506,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
               : 0;
       const sg_effect_clause_t *budget_scope =
           binding && flow && !verify_bindings &&
-                  (has_retained_binding_choices(node, operand) ||
+                  (has_retained_binding_choices(graph, node, operand) ||
                    (optional_documents && optional_documents != UINT16_MAX))
               ? (cwd_union ? clause : scope)
               : NULL;
@@ -30759,11 +30760,19 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) fact_truth_t
 /* A finite alternative grade can establish a scope-wide upper bound even
  * without phase ordering. The low and high bytes are distinct lexical keys;
  * zero means excluded and UINT16_MAX marks a genuinely opaque binding. */
-static SHELL_NONNULL(1, 2) uint16_t
-    retained_binding_alternatives(const shell_dep_cmd_t *cmd,
+static SHELL_NONNULL(1, 2, 3) uint16_t
+    retained_binding_alternatives(const shell_dep_graph_t *graph,
+                                  const shell_dep_cmd_t *cmd,
                                   const sg_effect_clause_t *selector) {
-  if (auxiliary_route_binding_kind(selector->kind))
-    return 0; /* The current auxiliary capture has no finite union. */
+  if (auxiliary_route_binding_kind(selector->kind)) {
+    unsigned slot = selector->auxiliary_descriptor - SHELL_DEP_LAUNCH_FD_FIRST;
+    uint16_t cover = shell_dep_auxiliary_launch_cover(cmd, slot);
+    return cover != SHELL_DEP_LAUNCH_FILE_NONE && (cover >> 8) &&
+                   select_auxiliary_file(graph, cover, selector, slot) ==
+                       FACT_YES
+               ? cover
+               : 0u;
+  }
   return launch_input_binding_kind(selector->kind)
              ? whole_launch_stdin_pair(cmd)
              : whole_launch_output_pair(cmd, selector->output_descriptor - 1u);
@@ -30942,15 +30951,16 @@ static SHELL_NONNULL(1, 3, 4, 5, 6) uint16_t
 
 /* Keep single-key proofs on their usual fast path. Switch to the
  * shared sparse stream only on reached, retained binding alternatives. */
-static SHELL_NONNULL(1, 2) bool has_retained_binding_choices(
-    const shell_dep_node_t *node, const sg_effect_clause_t *selector) {
+static SHELL_NONNULL(1, 2, 3) bool has_retained_binding_choices(
+    const shell_dep_graph_t *graph, const shell_dep_node_t *node,
+    const sg_effect_clause_t *selector) {
   if (node->type != SHELL_NODE_CMD)
     return false;
   uint16_t choices =
       helper_wrapper_file_operand_kind(selector->kind)
           ? retained_helper_binding_documents(&node->cmd, selector)
       : route_binding_kind(selector->kind)
-          ? retained_binding_alternatives(&node->cmd, selector)
+          ? retained_binding_alternatives(graph, &node->cmd, selector)
           : 0;
   return choices && choices != UINT16_MAX;
 }
@@ -30964,7 +30974,7 @@ static SHELL_NONNULL(1, 2, 3) bool retained_binding_path_cover_available(
   if (node->type == SHELL_NODE_CMD &&
       selector->helper_binding_descriptor_argument)
     return true;
-  if (has_retained_binding_choices(node, selector))
+  if (has_retained_binding_choices(graph, node, selector))
     return true;
   if (node->type != SHELL_NODE_CMD || !route_binding_kind(selector->kind))
     return false;
@@ -31089,7 +31099,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) uint16_t finite_binding_keys(
     route_keys_t *keys, command_subject_index_t *subjects, sg_error_t *error,
     bool create, bool aggregate, bool prove_all, uint16_t optional_documents) {
   const shell_dep_cmd_t *cmd = &node->cmd;
-  uint16_t pack = retained_binding_alternatives(cmd, selector);
+  uint16_t pack = retained_binding_alternatives(graph, cmd, selector);
   if (!prove_all && (!pack || pack == UINT16_MAX))
     pack = optional_documents;
   if (!pack)
