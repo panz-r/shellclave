@@ -2158,6 +2158,11 @@ typedef struct {
    * an admitted profile also clears the preceding explicit choice. Later
    * explicit values still obey the configured precedence. An unproved
    * occurrence of such a selector cannot preserve the earlier choice.
+   * Prefix a zero-contribution row with '~' (or '!~' after the explicit
+   * reset prefix) to clear the prior configuration layer even in overlay
+   * mode. A plain zero-contribution row remains a no-op in overlay mode.
+   * A reset row selected through typed environment fallback is not an
+   * omission that may expose the next profile.
    * An undeclared profile remains opaque. Short flags in
    * admitted clusters are evaluated in order. This does not inspect any file.
    */

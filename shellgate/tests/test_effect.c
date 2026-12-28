@@ -47628,6 +47628,26 @@ static void test_named_profile_can_reset_prior_explicit_setting(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "transport --config=keep --profile=strict --config=clear",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  model.setting_named_profile_values = (sg_effect_operand_bytes_t)OPERAND_TEXT(
+      "8:--config,4:keep,3:old,9:~--config,5:clean,0:,"
+      "10:!~--config,5:clear,0:,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "PROFILE=strict transport --config=keep --config=clean",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "PROFILE=old transport --profile=strict --config=clean",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "PROFILE=old transport --profile=strict --config=clear",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "PROFILE=strict transport --config=keep -C clear",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "PROFILE=strict transport --config=clean --config=keep",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  model.setting_named_profile_values =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("9:~--config,5:clean,6:strict,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  model.setting_named_profile_values = (sg_effect_operand_bytes_t)OPERAND_TEXT(
+      "9:!--config,5:reset,3:old,8:--config,4:keep,3:old,"
+      "9:!--config,5:clear,0:,");
   model.setting_named_profile_require_literal = true;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   glob_fields_fixture_t fields = {.spelling = "\"$SELECTOR\"",

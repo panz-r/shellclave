@@ -2139,7 +2139,11 @@ static bool valid_opaque_grammar_overrides(sg_effect_operand_bytes_t options,
   return true;
 }
 
-enum { SETTING_ROW_PRESENT_EMPTY = 1u, SETTING_ROW_RESET_EXPLICIT = 2u };
+enum {
+  SETTING_ROW_PRESENT_EMPTY = 1u,
+  SETTING_ROW_RESET_EXPLICIT = 2u,
+  SETTING_ROW_RESET_PROFILE = 4u,
+};
 
 typedef struct {
   sg_effect_operand_bytes_t option, profile, value;
@@ -2161,6 +2165,11 @@ static SHELL_NONNULL(1, 2) bool read_setting_profile(
     ++entry->option.data;
     --entry->option.length;
     entry->flags |= SETTING_ROW_RESET_EXPLICIT;
+  }
+  if (entry->option.length && entry->option.data[0] == '~') {
+    ++entry->option.data;
+    --entry->option.length;
+    entry->flags |= SETTING_ROW_RESET_PROFILE;
   }
   if (entry->option.length && entry->option.data[0] == '=') {
     ++entry->option.data;
@@ -2292,7 +2301,9 @@ static SHELL_NONNULL(1) bool valid_setting_named_profiles(
     setting_profile_value_t *row = &table[count];
     if (!read_setting_profile(&iter, row) ||
         ((row->flags & SETTING_ROW_PRESENT_EMPTY) &&
-         (!model->setting_empty_is_value || row->value.length)))
+         (!model->setting_empty_is_value || row->value.length)) ||
+        ((row->flags & SETTING_ROW_RESET_PROFILE) &&
+         (row->value.length || (row->flags & SETTING_ROW_PRESENT_EMPTY))))
       return false;
     uint8_t slot = setting_profile_slot(model, row);
     if (!slot ||
@@ -13523,7 +13534,8 @@ static SHELL_NONNULL(1, 2) bool select_named_profile(
                                                    : SETTING_UNPROVED);
   bool absent =
       value.data && !value.length && !(flags & SETTING_ROW_PRESENT_EMPTY);
-  if (absent && model->spec.setting_named_profiles_overlay)
+  if (absent && model->spec.setting_named_profiles_overlay &&
+      !(flags & SETTING_ROW_RESET_PROFILE))
     return true;
   selection->opaque = !absent;
   selection->opaque_wins =
@@ -17627,7 +17639,8 @@ static SHELL_NONNULL(2) unsigned test_environment_profile_request(
   if (!row)
     return 1u << FACT_UNKNOWN;
   if (!row->value_length && !(row->flags & SETTING_ROW_PRESENT_EMPTY))
-    return !test->skip_absent || (row->flags & SETTING_ROW_RESET_EXPLICIT)
+    return !test->skip_absent || (row->flags & (SETTING_ROW_RESET_EXPLICIT |
+                                                SETTING_ROW_RESET_PROFILE))
                ? 1u << FACT_UNKNOWN
                : ENV_VALUE_MAY_FALL_THROUGH;
   sg_effect_operand_bytes_t value = {
