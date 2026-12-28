@@ -7887,6 +7887,60 @@ static void fixed_builtin_skips(void) {
   }
 }
 
+/* A second arrival through a common suffix cannot improve a disjoint
+ * role query. The charged frontier is independent of that duplicate
+ * provenance, but must still distinguish a cut from a valid reverse hit. */
+static void parent_disjoint_cohorts_prune_origin_work(void) {
+  shell_flow_graph_t graph = {
+      .point_count = 7,
+      .points = {
+          {.kind = SHELL_FLOW_ENTRY, .successor_count = 2, .successor = {1, 2}},
+          {.kind = SHELL_FLOW_ROUTE, .successor_count = 2, .successor = {3, 4}},
+          {.kind = SHELL_FLOW_ASYNC_LAUNCH, .owner = 4},
+          {.kind = SHELL_FLOW_ASYNC_LAUNCH,
+           .owner = 2,
+           .successor_count = 1,
+           .successor = {5}},
+          {.kind = SHELL_FLOW_ASYNC_LAUNCH,
+           .owner = 3,
+           .successor_count = 1,
+           .successor = {5}},
+          {.kind = SHELL_FLOW_ROUTE, .successor_count = 1, .successor = {6}},
+          {.kind = SHELL_FLOW_EXIT_SUCCESS},
+      }};
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(&graph, 0, &reached);
+  shell_flow_owner_set_t from = {0}, to = {0};
+  uint16_t launches[SHELL_DEP_MAX_NODES];
+  launches[2] = 3;
+  launches[3] = 4;
+  launches[4] = 2;
+  shell_flow_owner_insert(&from, 2);
+  shell_flow_owner_insert(&from, 3);
+  shell_flow_owner_insert(&to, 4);
+  uint8_t witness[2] = {135, 136};
+  uint32_t allowance = 8;
+  CHECK(shell_flow_parent_distinct_route_search_indexed(
+            &graph, &reached, &from, &to, launches, NULL, &allowance,
+            witness) == SHELL_FLOW_PAIR_ABSENT);
+  CHECK(!allowance && witness[0] == 135 && witness[1] == 136);
+  graph.points[2].successor_count = 1;
+  graph.points[2].successor[0] = 3;
+  shell_flow_forward_index(&graph, 0, &reached);
+  allowance = 9;
+  CHECK(shell_flow_parent_distinct_route_search_indexed(
+            &graph, &reached, &from, &to, launches, NULL, &allowance,
+            witness) == SHELL_FLOW_PAIR_FOUND);
+  CHECK(!allowance && witness[0] == 4 && witness[1] == 2);
+  shell_flow_edge_cuts_t cuts = {0};
+  shell_flow_point_insert(&cuts.edge[0], 2);
+  allowance = 8;
+  CHECK(shell_flow_parent_distinct_route_search_indexed(
+            &graph, &reached, &from, &to, launches, &cuts, &allowance,
+            witness) == SHELL_FLOW_PAIR_ABSENT);
+  CHECK(!allowance && witness[0] == 4 && witness[1] == 2);
+}
+
 /* Validate the distinct-owner query against simple all-pairs closures.
  * The entry forks across owners 2 and 3. One arm can repeat owner 2;
  * they join at owner 4, then can traverse owner 5 or a common exit.
@@ -16518,6 +16572,7 @@ int main(void) {
   parent_async_launch_inherits_export_snapshot();
   parent_async_launch_continuation();
   parent_distinct_owner_routes();
+  parent_disjoint_cohorts_prune_origin_work();
   fixed_return_boundary();
   fixed_return_preserves_setup();
   many_standalone_descriptor_setups();

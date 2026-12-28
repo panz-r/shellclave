@@ -1631,11 +1631,14 @@ bool shell_flow_parent_may_share_access_route_indexed(
 
 /* Two real sources suffice: a target can exclude only its own owner.
  * An omitted third source cannot change whether a distinct witness exists,
- * and successors receive both retained sources. No reachability matrix. */
+ * and successors receive both retained sources. When the source and
+ * target roles are disjoint, the first source works for every target, so
+ * no merge needs a second arrival. No reachability matrix. */
 typedef struct {
   uint16_t pending[SHELL_FLOW_MAX_POINTS], count;
   uint8_t origins[SHELL_FLOW_MAX_POINTS][2];
   shell_flow_point_set_t seeded, first_sent;
+  bool keep_second;
 } parent_distinct_walk_t;
 
 /* Each launch point is seeded once, before propagation begins. */
@@ -1655,7 +1658,7 @@ static SHELL_NONNULL(1) void parent_enqueue_origin(parent_distinct_walk_t *walk,
     parent_seed_origin(walk, at, origin);
     return;
   }
-  if (pair[0] == origin || pair[1] != SHELL_FLOW_NO_OWNER)
+  if (pair[0] == origin || pair[1] != SHELL_FLOW_NO_OWNER || !walk->keep_second)
     return;
   pair[1] = origin;
   /* The first arrival enqueues the point. A second arrival joins its
@@ -1674,16 +1677,18 @@ static inline bool parent_route_spend(uint32_t *remaining) {
   return true;
 }
 
-static SHELL_NONNULL(1, 2, 3, 4, 8) shell_flow_pair_search_t
+static SHELL_NONNULL(1, 2, 3, 4, 9) shell_flow_pair_search_t
     parent_distinct_in_order(const shell_flow_graph_t *graph,
                              const shell_flow_point_set_t *reached,
                              const shell_flow_owner_set_t *starts,
                              const shell_flow_owner_set_t *targets,
                              const uint16_t *launch_points,
                              const shell_flow_edge_cuts_t *cuts,
-                             uint32_t *remaining, uint8_t witness[2]) {
+                             bool overlapping_roles, uint32_t *remaining,
+                             uint8_t witness[2]) {
   parent_distinct_walk_t walk;
   walk.count = 0;
+  walk.keep_second = overlapping_roles;
   memset(walk.seeded.bits, 0, (graph->point_count + 7u) / 8u);
   memset(walk.first_sent.bits, 0, (graph->point_count + 7u) / 8u);
   if (launch_points) {
@@ -1753,12 +1758,23 @@ static SHELL_NONNULL(1, 2, 3, 4, 8) shell_flow_pair_search_t
                                  const uint16_t *launch_points,
                                  const shell_flow_edge_cuts_t *cuts,
                                  uint32_t *remaining, uint8_t witness[2]) {
-  shell_flow_pair_search_t result = parent_distinct_in_order(
-      graph, reached, first, second, launch_points, cuts, remaining, witness);
-  if (result != SHELL_FLOW_PAIR_ABSENT || first == second)
+  unsigned first_bits = 0, second_bits = 0, shared = 0, different = 0;
+  for (size_t j = 0; j < sizeof first->bits; ++j) {
+    unsigned a = first->bits[j], b = second->bits[j];
+    first_bits |= a;
+    second_bits |= b;
+    shared |= a & b;
+    different |= a ^ b;
+  }
+  if (!first_bits || !second_bits)
+    return SHELL_FLOW_PAIR_ABSENT;
+  shell_flow_pair_search_t result =
+      parent_distinct_in_order(graph, reached, first, second, launch_points,
+                               cuts, shared != 0u, remaining, witness);
+  if (result != SHELL_FLOW_PAIR_ABSENT || !different)
     return result;
   return parent_distinct_in_order(graph, reached, second, first, launch_points,
-                                  cuts, remaining, witness);
+                                  cuts, shared != 0u, remaining, witness);
 }
 
 bool shell_flow_parent_distinct_route_witness_cut(
