@@ -36978,6 +36978,11 @@ static void test_pending_background_budget_between_join_barriers(void) {
   CHECK(sg_gate_set_effect_rules(gate, limits, REPEATED_LIMITS) == SG_OK);
   check(gate, qualified, SG_EFFECT_MATCH, SG_VERDICT_DENY,
         limits[REPEATED_LIMITS - 1u].id);
+  limits[REPEATED_LIMITS - 1u].attempt_exits =
+      SG_EFFECT_CLEANUP_EXIT_SUCCESS | SG_EFFECT_CLEANUP_EXIT_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, limits, REPEATED_LIMITS) == SG_OK);
+  check(gate, qualified, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        limits[REPEATED_LIMITS - 1u].id);
   limits[0].attempt_exits = SG_EFFECT_CLEANUP_EXIT_TERMINATED;
   CHECK(sg_gate_set_effect_rules(gate, limits, 1) == SG_OK);
   check(gate, qualified, SG_EFFECT_NO_MATCH, 0, 0);

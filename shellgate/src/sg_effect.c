@@ -22311,10 +22311,9 @@ typedef struct {
   shell_flow_reverse_t reverse;
   shell_flow_point_set_t uncut, last_cuts, last_bypass, exit_points;
   shell_flow_dominators_t completion;
-  uint8_t singleton_misses, exit_mask;
+  uint8_t singleton_misses, exit_mask, uncut_exits;
   uint16_t roots[3], root_count;
-  bool uncut_ready, last_cut_ready, reverse_ready, completion_ready,
-      exits_ready;
+  bool last_cut_ready, reverse_ready, completion_ready, exits_ready;
 } cleanup_flow_index_t;
 
 /* A memo stores the result of an exact pair, not the policy verdict.
@@ -22416,8 +22415,7 @@ static SHELL_NONNULL(1) bool select_cleanup_exits(cleanup_flow_index_t *index,
   if (index->exit_mask == mask)
     return false;
   index->exit_mask = mask;
-  index->exits_ready = index->uncut_ready = index->last_cut_ready =
-      index->completion_ready = false;
+  index->exits_ready = index->last_cut_ready = index->completion_ready = false;
   index->singleton_misses = 0;
   return true;
 }
@@ -22431,14 +22429,27 @@ static SHELL_NONNULL(1, 2) void ensure_cleanup_reverse(
   }
 }
 
+/* A widening exit selection preserves the old closed set. Shrinking or
+ * exchanging exits must start fresh: a member can reach several classes
+ * without a unique owner. Keep only the last set, not a table per mask. */
+static SHELL_NONNULL(1, 2, 3, 7) void project_exit_closure(
+    const shell_flow_graph_t *flow, const shell_flow_reverse_t *reverse,
+    const uint16_t *roots, uint16_t count, uint8_t previous, uint8_t selected,
+    shell_flow_point_set_t *out) {
+  if (previous && !(previous & ~selected))
+    shell_flow_reverse_extend(flow, reverse, roots, count, out);
+  else
+    shell_flow_reverse_index(flow, reverse, roots, count, out);
+}
+
 /* Shared uncut completion closure for both route budgets and cleanup. */
 static SHELL_NONNULL(1, 2) const shell_flow_point_set_t *cleanup_uncut(
     const shell_flow_graph_t *flow, cleanup_flow_index_t *index) {
   ensure_cleanup_reverse(flow, index);
-  if (!index->uncut_ready) {
-    shell_flow_reverse_index(flow, &index->reverse, index->roots,
-                             index->root_count, &index->uncut);
-    index->uncut_ready = true;
+  if (index->uncut_exits != index->exit_mask) {
+    project_exit_closure(flow, &index->reverse, index->roots, index->root_count,
+                         index->uncut_exits, index->exit_mask, &index->uncut);
+    index->uncut_exits = index->exit_mask;
   }
   return &index->uncut;
 }
@@ -25861,8 +25872,9 @@ static SHELL_NONNULL(1, 3, 4) sg_error_t
       return error;
     uint16_t roots[3];
     uint16_t count = select_flow_exit_roots(&parent->graph, exits, roots);
-    shell_flow_reverse_index(&parent->graph, &parent->reverse, roots, count,
-                             &parent->pending_completion);
+    project_exit_closure(&parent->graph, &parent->reverse, roots, count,
+                         parent->pending_exits, exits,
+                         &parent->pending_completion);
     parent->pending_exits = exits;
   }
   *live = &parent->pending_completion;
@@ -33640,7 +33652,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 10, 11) sg_error_t
   cleanup_index.exit_mask = SG_EFFECT_CLEANUP_EXIT_ALL;
   cleanup_index.exits_ready = false;
   cleanup_index.singleton_misses = 0;
-  cleanup_index.uncut_ready = false;
+  cleanup_index.uncut_exits = 0u;
   cleanup_index.reverse_ready = false;
   cleanup_index.last_cut_ready = false;
   cleanup_index.completion_ready = false;
