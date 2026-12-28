@@ -5474,10 +5474,12 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
     return false;
   }
   /* Relative opens use the reached setup census. A metadata prerequisite
-   * also joins the selected occurrence's resolved lexical identity. */
+   * also joins the selected occurrence's resolved lexical identity.
+   * Pipeline predicates consume the setup census without a file join. */
   if (r->first.setup_path_at_open_cwd &&
       direct_open_scope_kind(r->first.kind) && r->action != SG_EFFECT_DENY_IF &&
       r->action != SG_EFFECT_RESTRICT_ON_MATCH &&
+      !pipeline_setup_open_rule(r) && !prior_pipeline_rule(r) &&
       !(prior_return_action(r->action) &&
         file_observation_kind(r->second.kind)))
     return false;
