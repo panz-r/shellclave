@@ -18213,12 +18213,10 @@ typedef struct {
   fact_truth_t valid;
 } launch_environment_root_t;
 
-/* A relative declaration is eligible only when its invocation supplies a
- * proved canonical anchor. Retain two spans rather than joining a path or
- * resolving any runtime aliases. */
+/* Validate the common component once. A canonical relative tail keeps
+ * the symbolic anchor until the consumer selects its launch lane. */
 static launch_environment_root_t
-project_environment_root(sg_effect_operand_bytes_t root,
-                         sg_effect_operand_bytes_t cwd, bool relative_enabled) {
+parse_environment_root(sg_effect_operand_bytes_t root, bool relative_enabled) {
   if (valid_path_components(root.data, root.length, true))
     return (launch_environment_root_t){.base = root, .valid = FACT_YES};
   if (!relative_enabled || !root.length || root.data[0] == '/' ||
@@ -18229,8 +18227,24 @@ project_environment_root(sg_effect_operand_bytes_t root,
     tail = (sg_effect_operand_bytes_t){0};
   else if (root.length > 2 && root.data[0] == '.' && root.data[1] == '/')
     tail = (sg_effect_operand_bytes_t){root.data + 2, root.length - 2u};
-  return (launch_environment_root_t){cwd, tail,
-                                     cwd.data ? FACT_YES : FACT_UNKNOWN};
+  return (launch_environment_root_t){.relative = tail, .valid = FACT_UNKNOWN};
+}
+
+static launch_environment_root_t
+anchor_environment_root(launch_environment_root_t root,
+                        sg_effect_operand_bytes_t cwd) {
+  if (root.valid == FACT_UNKNOWN && cwd.data) {
+    root.base = cwd;
+    root.valid = FACT_YES;
+  }
+  return root;
+}
+
+static launch_environment_root_t
+project_environment_root(sg_effect_operand_bytes_t root,
+                         sg_effect_operand_bytes_t cwd, bool relative_enabled) {
+  return anchor_environment_root(parse_environment_root(root, relative_enabled),
+                                 cwd);
 }
 
 /* Both spans were validated as canonical. Compare at the anchor boundary
