@@ -28,6 +28,7 @@ void sg_test_set_background_parent_pair_budget(unsigned budget);
 unsigned sg_test_background_parent_order_builds(void);
 unsigned sg_test_background_parent_censuses(void);
 unsigned sg_test_background_parent_hot_keys(void);
+unsigned sg_test_background_completion_root_probes(void);
 void sg_test_set_background_parent_witness_limit(unsigned limit);
 void sg_test_set_aggregate_path_field_limit(unsigned limit);
 /* Count hits on operation-local exact invocation frames, not policy matches. */

@@ -22947,11 +22947,13 @@ static _Thread_local uint32_t test_background_parent_pair_budget;
 static _Thread_local unsigned test_background_parent_order_builds;
 static _Thread_local unsigned test_background_parent_hot_keys;
 static _Thread_local unsigned test_background_parent_censuses;
+static _Thread_local unsigned test_background_completion_root_probes;
 
 void sg_test_set_background_parent_pair_budget(unsigned budget) {
   test_background_parent_pair_budget = budget;
   test_background_parent_order_builds = test_background_parent_hot_keys = 0;
   test_background_parent_censuses = 0;
+  test_background_completion_root_probes = 0;
 }
 
 unsigned sg_test_background_parent_order_builds(void) {
@@ -22964,6 +22966,10 @@ unsigned sg_test_background_parent_censuses(void) {
 
 unsigned sg_test_background_parent_hot_keys(void) {
   return test_background_parent_hot_keys;
+}
+
+unsigned sg_test_background_completion_root_probes(void) {
+  return test_background_completion_root_probes;
 }
 #endif
 
@@ -23147,6 +23153,8 @@ typedef struct {
   uint8_t label;
 } background_hot_key_t;
 
+enum { BACKGROUND_SMALL_COMPLETION_ROOTS = 4 };
+
 /* Sparse key-to-return incidences for the two cut grades. A raw point
  * has one certain key and up to two extra possible keys. Both masks
  * borrow the original parent CFG and are materialized only for a query. */
@@ -23156,6 +23164,7 @@ typedef struct {
   uint16_t next[SHELL_FLOW_MAX_POINTS];
   uint16_t possible_next[2u * SHELL_FLOW_MAX_POINTS];
   uint16_t slot_by_label[SHELL_DEP_MAX_NODES];
+  uint8_t small_roots[BACKGROUND_SMALL_COMPLETION_ROOTS], root_count;
   shell_flow_edge_cuts_t cuts, optimistic;
   uint8_t loaded_key;
   bool loaded_any_cut, loaded_possible;
@@ -23474,6 +23483,41 @@ static SHELL_NONNULL(1) bool background_fixed_completion_covers(
                                       : label == paths->completion_file_label;
 }
 
+/* A few authored roots need no hash work at all, even for a deep key.
+ * Above that bound, reuse the interner for exact lexical ancestors. */
+static SHELL_NONNULL(1, 2) void background_collect_tree_completion_cuts(
+    const background_paths_t *paths, background_bound_completion_t *bound,
+    uint8_t label) {
+  const route_key_slot_t *slot =
+      &paths->keys.slots[bound->slot_by_label[label - 1u]];
+  const char *path = paths->keys.bytes + slot->offset;
+  if (bound->root_count <= BACKGROUND_SMALL_COMPLETION_ROOTS) {
+    for (unsigned j = 0; j < bound->root_count; ++j) {
+      uint8_t root_label = bound->small_roots[j];
+      const route_key_slot_t *root =
+          &paths->keys.slots[bound->slot_by_label[root_label - 1u]];
+#ifdef SHELLGATE_TEST_ALLOCATOR
+      ++test_background_completion_root_probes;
+#endif
+      if (root->length < slot->length &&
+          path_in_lexical_tree(path, slot->length,
+                               paths->keys.bytes + root->offset, root->length))
+        background_collect_completion_cuts(bound, &paths->parent->graph,
+                                           root_label);
+    }
+    return;
+  }
+  for (uint16_t width = 1u; width < slot->length; ++width)
+    if (width == 1u || path[width] == '/') {
+#ifdef SHELLGATE_TEST_ALLOCATOR
+      ++test_background_completion_root_probes;
+#endif
+      background_collect_completion_cuts(
+          bound, &paths->parent->graph,
+          route_key_lookup(&paths->keys, path, width));
+    }
+}
+
 /* A fixed lexical completion contract uses the same labels as the
  * access comparison. Label zero is deliberately unkeyed. */
 static SHELL_NONNULL(1) const shell_flow_edge_cuts_t *background_cuts_for(
@@ -23489,20 +23533,10 @@ static SHELL_NONNULL(1) const shell_flow_edge_cuts_t *background_cuts_for(
       bound->cuts = (shell_flow_edge_cuts_t){0};
       bound->optimistic = (shell_flow_edge_cuts_t){0};
       bound->loaded_any_cut = bound->loaded_possible = false;
-      if (parent->completion_tree_scope) {
-        const route_key_slot_t *slot =
-            &paths->keys.slots[bound->slot_by_label[label - 1u]];
-        const char *path = paths->keys.bytes + slot->offset;
-        /* Lexical ancestors only, not a byte-prefix wildcard or an
-         * exact-key match. Reuse the key table and sparse incidence. */
-        for (uint16_t width = 1u; width < slot->length; ++width)
-          if (width == 1u || path[width] == '/')
-            background_collect_completion_cuts(
-                bound, &parent->graph,
-                route_key_lookup(&paths->keys, path, width));
-      } else {
+      if (parent->completion_tree_scope)
+        background_collect_tree_completion_cuts(paths, bound, label);
+      else
         background_collect_completion_cuts(bound, &parent->graph, label);
-      }
       if (bound->loaded_possible)
         for (unsigned j = 0; j < 2; ++j)
           shell_flow_point_union(&parent->graph, &bound->optimistic.edge[j],
@@ -26679,6 +26713,17 @@ static SHELL_NONNULL(1) background_completion_cover_t
  * the parent analysis, using the existing retained-binding projection.
  * Sharing the access interner keeps matching lexical and leaves missing
  * and multi-key bindings uncut. */
+static SHELL_NONNULL(1) void background_completion_add_root(
+    background_bound_completion_t *bound, uint8_t label) {
+  unsigned n = bound->root_count;
+  if (n > BACKGROUND_SMALL_COMPLETION_ROOTS || bound->head[label - 1u] ||
+      bound->possible_head[label - 1u])
+    return;
+  if (n < BACKGROUND_SMALL_COMPLETION_ROOTS)
+    bound->small_roots[n] = label;
+  bound->root_count = (uint8_t)(n + 1u);
+}
+
 static SHELL_NONNULL(1, 2, 3) sg_error_t
     prepare_background_bound_completion(background_paths_t *paths,
                                         command_subject_index_t *subjects,
@@ -26690,7 +26735,7 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
   *paths->visits += count;
   memset(bound->head, 0, sizeof bound->head);
   memset(bound->possible_head, 0, sizeof bound->possible_head);
-  bound->loaded_key = 0;
+  bound->loaded_key = bound->root_count = 0;
   if (parent->completion_tree_scope)
     paths->keys.slot_by_label = bound->slot_by_label;
   paths->bound_completion = bound;
@@ -26764,6 +26809,7 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
       label = owners[owner].certain;
     }
     if (label && certain_phase) {
+      background_completion_add_root(bound, (uint8_t)label);
       bound->next[at] = bound->head[label - 1u];
       bound->head[label - 1u] = at + 1u;
     }
@@ -26773,6 +26819,7 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
         if (!key || (certain_phase && key == label))
           continue;
         uint16_t incidence = 2u * at + k;
+        background_completion_add_root(bound, key);
         bound->possible_next[incidence] = bound->possible_head[key - 1u];
         bound->possible_head[key - 1u] = incidence + 1u;
       }

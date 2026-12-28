@@ -37139,6 +37139,13 @@ static void test_declared_background_completion_boundary(void) {
       "emit_fixture inside/a & if cd ./inside && finish_jobs_fixture; "
       "then read_fixture /project/inside/a & fi";
   check(gate, cwd_join, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_test_set_background_parent_pair_budget(0);
+  check(gate,
+        "emit_fixture inside/one/two/three/four/five/a & "
+        "if cd ./inside && finish_jobs_fixture; then "
+        "read_fixture /project/inside/one/two/three/four/five/a & fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_test_background_completion_root_probes() == 2u);
   check(gate,
         "emit_fixture outside/a & if cd ./inside && finish_jobs_fixture; "
         "then read_fixture /project/outside/a & fi",
