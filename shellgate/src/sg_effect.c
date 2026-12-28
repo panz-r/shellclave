@@ -19092,15 +19092,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
         node->cmd.effective_exec_environment == SHELL_DEP_EXEC_ENV_CLEARED;
     if (c->kind == SG_EFFECT_COMMAND_ENV_ABSENT && cleared)
       continue;
-    /* These predicates require a value in the launched program, not the
-     * context used by Bash to select its executable. */
+    /* Binding a list to an executable word, or constraining how that word
+     * was selected, does not move the environment check to exec setup.
+     * Only the explicit setup projection can precede a cleared child. */
+    bool executable_roots = executable_environment_roots_kind(c->kind);
     bool missing_launch_value =
-        cleared &&
-        (c->kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_LITERAL || profile ||
-         cwd_path_list ||
-         (fixed_list && !c->path_list_at_exec_setup &&
-          !c->path_list_binds_executable && !c->executable_request_wrappers &&
-          !c->executable_standard_path_request));
+        cleared && (c->kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_LITERAL ||
+                    profile || cwd_path_list || executable_roots ||
+                    (fixed_list && !c->path_list_at_exec_setup));
     fact_truth_t scope = FACT_YES;
     uint32_t edge = UINT32_MAX;
     uint32_t peer = UINT32_MAX;
@@ -19128,7 +19127,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
         continue;
     }
     bool executable_choices =
-        node->cmd.cwd_alternate && executable_environment_roots_kind(c->kind);
+        !missing_launch_value && node->cmd.cwd_alternate && executable_roots;
     if (executable_choices || env_workspace_tail_kind(c->kind)) {
       fact_truth_t violation;
       if (executable_choices) {
@@ -19219,7 +19218,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
       if (command_workspace_cwd_paths(graph, &node->cmd, &path, &second_path) &&
           node->cmd.cwd_alternate)
         other_path = &second_path;
-    } else if (executable_environment_roots_kind(c->kind)) {
+    } else if (executable_roots && !missing_launch_value) {
       size_t length;
       fact_truth_t request = executable_request_identity(
           graph, &node->cmd, false, c, scratch.bytes, &length);

@@ -51685,8 +51685,12 @@ static void test_executable_request_under_effective_root(void) {
   add_command_pattern(owner, "./bin/../worker");
   add_command_pattern(owner, "./worker");
   add_command_pattern(owner, "worker");
+  add_command_pattern(owner, "exec -c ./bin/worker");
+  add_command_pattern(owner, "exec ./bin/worker");
   st_policy_t *commands = command_policy("export *");
   add_command_pattern(commands, "cd *");
+  add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "exit 1");
   CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   sg_effect_rule_t rule = {
@@ -51716,6 +51720,16 @@ static void test_executable_request_under_effective_root(void) {
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 60137);
   check_with_limits(gate, "TOOL_ROOT=/project ./bin/../worker", &limits,
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60137);
+  check_with_limits(gate, "export TOOL_ROOT=/project/bin && exec ./bin/worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export TOOL_ROOT=/project/bin && exec -c ./bin/worker",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "export TOOL_ROOT=/project && "
+                    "if probe; then cd a || exit 1; "
+                    "else cd b || exit 1; fi; exec -c ./bin/worker",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   rule.action = SG_EFFECT_DENY_IF;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate, "./bin/worker", &limits, SG_EFFECT_NO_MATCH, 0, 0);
@@ -51731,6 +51745,8 @@ static void test_executable_request_under_effective_root(void) {
   check_with_limits(
       gate, "export TOOL_ROOT=/project/bin/worker && cd ./bin && ./worker",
       &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "TOOL_ROOT=/project/bin/worker exec -c ./bin/worker",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   rule.first.relative_environment_root = true;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate, "TOOL_ROOT=./bin/worker ./bin/worker", &limits,
@@ -53486,6 +53502,7 @@ test_exec_setup_search_cover_keeps_request_and_path_in_one_root(void) {
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *owner = command_policy("exec -c *");
   add_command_pattern(owner, "exec -a * -c *");
+  add_command_pattern(owner, "exec *");
   st_policy_t *setup = command_policy("cd *");
   add_command_pattern(setup, "export *");
   CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
@@ -53539,6 +53556,44 @@ test_exec_setup_search_cover_keeps_request_and_path_in_one_root(void) {
                     "export TOOL_PATH=/project/vendor/bin && exec -c "
                     "/project/tools/bin/worker",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  /* Entry-export and local assignment evidence belong to setup only.
+   * Authorization for a lexical request or a wrapper is not a switch. */
+  rule.first.environment_assignment = roots;
+  rule.first.environment_assignment_length = sizeof roots - 1u;
+  const char *entry_request = "export PATH=/project/tools/bin && "
+                              "exec -c /project/tools/bin/worker";
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, entry_request, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.path_list_at_exec_setup = false;
+  rule.first.path_list_exec_accepts_entry_export = false;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, entry_request, &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "PATH=/project/tools/bin exec -c "
+                    "/project/tools/bin/worker",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "PATH=/project/tools/bin exec /project/tools/bin/worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+
+  rule.first.path_tail_common_root = false;
+  rule.first.path_list_binds_executable = false;
+  rule.first.path_list_includes_executable_directory = false;
+  rule.first.path_list_executable_directory_position = 0u;
+  rule.first.executable_request_wrappers = 1u << SHELL_DEP_COMMAND_EXEC;
+  rule.first.path_list_executable_request =
+      SG_EFFECT_PATH_LIST_REQUEST_EXPLICIT;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, entry_request, &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "PATH=/project/tools/bin exec -c "
+                    "/project/tools/bin/worker",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "PATH=/project/tools/bin exec /project/tools/bin/worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(setup);
   st_policy_free(owner);

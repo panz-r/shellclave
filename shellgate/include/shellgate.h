@@ -2470,7 +2470,8 @@ typedef struct {
   /* On an unscoped fixed ENV_PATH_LIST_IN_TREES common-root rule, require
    * the selected explicit executable request to be a strict lexical
    * descendant of the same approved root as the whole list on that lane.
-   * This neither performs command lookup nor binds executable identity. */
+   * The list is still a launch value unless path_list_at_exec_setup is
+   * selected. This neither performs lookup nor binds executable identity. */
   bool path_list_binds_executable;
   /* For a fixed ENV_PATH_LIST rule, check a setting before a certified
    * exec replacement, even when -c clears the child. A common-root list
