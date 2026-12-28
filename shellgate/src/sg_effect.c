@@ -3586,6 +3586,9 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
   if (!valid_traversal_request_form(c->traversal_root_request_form) ||
       !valid_traversal_request_form(c->traversal_target_request_form))
     return false;
+  if (c->traversal_requires_distinct_targets &&
+      c->kind != SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT)
+    return false;
   if ((requires_traversal_root_origin(c) || c->traversal_target_request_form ||
        c->maximum_traversal_root_depth || c->minimum_traversal_root_depth ||
        c->minimum_traversal_target_depth || c->traversal_root_strict) &&
@@ -5086,6 +5089,12 @@ static SHELL_NONNULL(1) unsigned setting_environment_rows(
 
 static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
                                            uint8_t *pipe_rows) {
+  if ((r->first.traversal_requires_distinct_targets &&
+       ((r->action != SG_EFFECT_REQUIRE && r->action != SG_EFFECT_DENY_IF) ||
+        !unary_effect_rule(r))) ||
+      r->second.traversal_requires_distinct_targets ||
+      (r->invalidator && r->invalidator->traversal_requires_distinct_targets))
+    return false;
   bool setup_lifecycle = r->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT ||
                          r->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED;
   if ((direct_open_scope_kind(r->first.kind) &&
@@ -15715,36 +15724,11 @@ static SHELL_NONNULL(1, 2, 3, 6, 7) fact_truth_t declared_root_at_launch(
   return helper_declared_root_grade(clause, *root);
 }
 
-/* An admitted path pair and target suffix use one lexical relation. A
- * definite out-of-root target is still a violation when a different target
- * is unproved; the latter cannot make the suffix safe. */
 static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t helper_targets_below_root(
     const shell_dep_graph_t *graph, const sg_effect_clause_t *clause,
     sg_effect_operand_bytes_t root, const shell_netstring_view_t *first,
     const unsigned char *end, size_t remaining,
-    sg_effect_operand_bytes_t prefix, helper_path_lane_t lane) {
-  fact_truth_t root_grade = helper_declared_root_grade(clause, root);
-  if (root_grade != FACT_YES || !remaining)
-    return root_grade;
-  shell_netstring_iter_t iter;
-  shell_netstring_iter_init(&iter, first->record,
-                            (size_t)(end - first->record));
-  fact_truth_t result = FACT_YES;
-  shell_netstring_view_t field;
-  while (remaining-- &&
-         shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK) {
-    effect_file_key_t key;
-    sg_effect_operand_bytes_t target =
-        helper_file_lane_field(graph, clause, &field, prefix, lane, &key);
-    fact_truth_t member =
-        helper_declared_target_grade(root_grade, root, target, clause);
-    if (member == FACT_NO)
-      return FACT_NO;
-    if (member == FACT_UNKNOWN)
-      result = FACT_UNKNOWN;
-  }
-  return result;
-}
+    sg_effect_operand_bytes_t prefix, helper_path_lane_t lane);
 
 /* Both operands of this declared helper relation belong to one invocation
  * directory lane. Unrelated launches do not share this guarantee. */
@@ -16891,6 +16875,8 @@ static SHELL_NONNULL(1, 2) bool same_pathname_window_contract(
          a->minimum_traversal_root_depth == b->minimum_traversal_root_depth &&
          a->minimum_traversal_target_depth ==
              b->minimum_traversal_target_depth &&
+         a->traversal_requires_distinct_targets ==
+             b->traversal_requires_distinct_targets &&
          a->maximum_path_tail_depth == b->maximum_path_tail_depth;
 }
 
@@ -25651,6 +25637,63 @@ static SHELL_NONNULL(1, 2) uint8_t
                      uint16_t length) {
   return keys->count ? keys->slots[route_key_slot(keys, bytes, length)].label
                      : 0;
+}
+
+/* An admitted path pair and target suffix use one lexical relation. A
+ * definite out-of-root target is still a violation when a different target
+ * is unproved; the latter cannot make the suffix safe. */
+static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t project_helper_targets_below_root(
+    const shell_dep_graph_t *graph, const sg_effect_clause_t *clause,
+    sg_effect_operand_bytes_t root, const shell_netstring_view_t *first,
+    const unsigned char *end, size_t remaining,
+    sg_effect_operand_bytes_t prefix, helper_path_lane_t lane,
+    route_keys_t *unique) {
+  fact_truth_t root_grade = helper_declared_root_grade(clause, root);
+  if (root_grade != FACT_YES || !remaining)
+    return root_grade;
+  shell_netstring_iter_t iter;
+  shell_netstring_iter_init(&iter, first->record,
+                            (size_t)(end - first->record));
+  fact_truth_t result = FACT_YES;
+  shell_netstring_view_t field;
+  while (remaining-- &&
+         shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK) {
+    effect_file_key_t key;
+    sg_effect_operand_bytes_t target =
+        helper_file_lane_field(graph, clause, &field, prefix, lane, &key);
+    fact_truth_t member =
+        helper_declared_target_grade(root_grade, root, target, clause);
+    if (member == FACT_NO)
+      return FACT_NO;
+    if (member == FACT_UNKNOWN)
+      result = FACT_UNKNOWN;
+    else if (unique) {
+      uint8_t prior = unique->count;
+      uint8_t label =
+          route_key_label(unique, target.data, (uint16_t)target.length);
+      if (label && label <= prior)
+        return FACT_NO;
+      if (!label)
+        result = FACT_UNKNOWN;
+    }
+  }
+  return result;
+}
+
+/* Only the opted-in branch needs an invocation-scoped lexical interner.
+ * Never compare a label across different launch directory lanes. */
+static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t helper_targets_below_root(
+    const shell_dep_graph_t *graph, const sg_effect_clause_t *clause,
+    sg_effect_operand_bytes_t root, const shell_netstring_view_t *first,
+    const unsigned char *end, size_t remaining,
+    sg_effect_operand_bytes_t prefix, helper_path_lane_t lane) {
+  if (!clause->traversal_requires_distinct_targets || remaining < 2u)
+    return project_helper_targets_below_root(graph, clause, root, first, end,
+                                             remaining, prefix, lane, NULL);
+  route_keys_t keys;
+  route_keys_init(&keys);
+  return project_helper_targets_below_root(graph, clause, root, first, end,
+                                           remaining, prefix, lane, &keys);
 }
 
 /* Zero is a known nonmatch. An unresolved byte or file identity cannot

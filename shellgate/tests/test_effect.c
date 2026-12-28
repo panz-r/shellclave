@@ -44962,6 +44962,42 @@ static void test_helper_declared_staged_replacement(void) {
         "delegate_fixture -- publish_fixture --root=/project/stage "
         "--target=/project/stage/a --target=relative",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60272);
+  sg_effect_rule_t distinct_targets = rule;
+  distinct_targets.id += 210u;
+  distinct_targets.first.traversal_requires_distinct_targets = true;
+  CHECK(sg_gate_set_effect_rules(gate, &distinct_targets, 1) == SG_OK);
+  check(gate,
+        "delegate_fixture -- publish_fixture --root=/project/stage "
+        "--target=/project/stage/a --target=/project/stage/sub/b",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "delegate_fixture -- publish_fixture --root=/project/stage "
+        "--target=/project/stage/a --target=/project/stage/a",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, distinct_targets.id);
+  check(gate,
+        "delegate_fixture -- publish_fixture --root=/project/stage "
+        "--target=/project/stage/a --target=relative",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, distinct_targets.id);
+  sg_effect_operand_model_t relative_targets = prefixed;
+  relative_targets.helper_file_relative_to_invocation = true;
+  distinct_targets.first.operand_model = &relative_targets;
+  CHECK(sg_gate_set_effect_rules(gate, &distinct_targets, 1) == SG_OK);
+  check(gate,
+        "delegate_fixture -- publish_fixture --root=/project/stage "
+        "--target=stage/a --target=/project/stage/a",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, distinct_targets.id);
+  distinct_targets.first.operand_model = &prefixed;
+  distinct_targets.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &distinct_targets, 1) == SG_OK);
+  check(gate,
+        "delegate_fixture -- publish_fixture --root=/project/stage "
+        "--target=/project/stage/a --target=/project/stage/a",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, distinct_targets.id);
+  check(gate,
+        "delegate_fixture -- publish_fixture --root=/project/stage "
+        "--target=/project/stage/a --target=relative",
+        SG_EFFECT_NO_MATCH, 0, 0);
+
   rule.action = SG_EFFECT_DENY_IF;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate,
