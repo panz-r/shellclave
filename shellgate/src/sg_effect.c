@@ -2577,6 +2577,13 @@ static bool setting_environment_origin(uint8_t origin) {
          origin == SG_EFFECT_SETTING_ORIGIN_INHERITED_ENVIRONMENT;
 }
 
+static SHELL_NONNULL(1) bool pathname_window_has_field_contract(
+    const sg_effect_clause_t *clause) {
+  return clause->path_tail_requires_no_glob_fallback ||
+         clause->path_tail_minimum_pathname_matches ||
+         clause->path_tail_pathname_cap_kind;
+}
+
 static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     const sg_effect_clause_t *c, const sg_effect_operand_model_t *model,
     bool option_key) {
@@ -3578,8 +3585,7 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
        c->count_only_pathname_matches || c->count_only_pathname_fallbacks ||
        c->count_only_literal_fields ||
        c->operand_model->literal_fallback.length ||
-       c->path_tail_requires_no_glob_fallback ||
-       c->path_tail_pathname_cap_kind))
+       pathname_window_has_field_contract(c)))
     return false;
   if (c->count_only_pathname_fallbacks &&
       (!(workspace_traversal_kind(c->kind) ||
@@ -3691,10 +3697,9 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
   if (c->path_tail_requires_pathname_matches &&
       !c->path_tail_requires_no_glob_fallback)
     return false;
-  if (c->path_tail_minimum_pathname_matches &&
-      (!c->path_tail_requires_no_glob_fallback ||
-       (c->path_tail_allow_empty && !c->path_tail_empty_requires_glob_erasure &&
-        !c->path_tail_empty_requires_no_source_words)))
+  if (c->path_tail_minimum_pathname_matches && c->path_tail_allow_empty &&
+      !c->path_tail_empty_requires_glob_erasure &&
+      !c->path_tail_empty_requires_no_source_words)
     return false;
   if (c->path_tail_pathname_cap_kind >
           SG_EFFECT_PATHNAME_WINDOW_CAP_LITERAL_FIELDS ||
@@ -3706,10 +3711,9 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
            SG_EFFECT_PATHNAME_WINDOW_CAP_MATCHES &&
        c->path_tail_pathname_cap < c->path_tail_minimum_pathname_matches))
     return false;
-  if ((c->path_tail_requires_no_glob_fallback ||
+  if ((pathname_window_has_field_contract(c) ||
        c->path_tail_empty_requires_glob_erasure ||
-       c->path_tail_empty_requires_no_source_words ||
-       c->path_tail_pathname_cap_kind) &&
+       c->path_tail_empty_requires_no_source_words) &&
       !workspace_traversal_kind(c->kind) && !scoped_path_tail_kind(c->kind) &&
       !helper_file_tail_kind(c->kind) &&
       c->kind != SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT)
@@ -5066,9 +5070,7 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
        !(directory_budget && workspace_traversal_kind(r->second.kind))) ||
       (r->invalidator && requires_traversal_root_origin(r->invalidator)))
     return false;
-  if (((r->first.path_tail_requires_no_glob_fallback ||
-        r->first.path_tail_pathname_cap_kind) &&
-       !unary_path &&
+  if ((pathname_window_has_field_contract(&r->first) && !unary_path &&
        !(directory_budget && workspace_traversal_kind(r->first.kind))) ||
       (r->first.kind == SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT &&
        r->first.path_tail_allow_empty && !unary_path) ||
@@ -5078,11 +5080,9 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
        r->invalidator->kind ==
            SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_ROOT &&
        r->invalidator->path_tail_allow_empty) ||
-      ((r->second.path_tail_requires_no_glob_fallback ||
-        r->second.path_tail_pathname_cap_kind) &&
+      (pathname_window_has_field_contract(&r->second) &&
        !(directory_budget && workspace_traversal_kind(r->second.kind))) ||
-      (r->invalidator && (r->invalidator->path_tail_requires_no_glob_fallback ||
-                          r->invalidator->path_tail_pathname_cap_kind)))
+      (r->invalidator && pathname_window_has_field_contract(r->invalidator)))
     return false;
   /* Only observers backed by the shared pathname window may treat its
    * explicitly admitted empty span as no requests. A missing grammar
@@ -14300,8 +14300,7 @@ static SHELL_NONNULL(1, 2) fact_truth_t
                          const shell_dep_node_t *node,
                          const shell_command_arguments_t *arguments,
                          size_t first, size_t fields, size_t width) {
-  if (fields ? !(clause->path_tail_requires_no_glob_fallback ||
-                 clause->path_tail_pathname_cap_kind)
+  if (fields ? !pathname_window_has_field_contract(clause)
              : !(clause->path_tail_empty_requires_glob_erasure ||
                  clause->path_tail_empty_requires_no_source_words))
     return FACT_YES;
@@ -20209,8 +20208,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 7) fact_truth_t
       !workspace_traversal_kind(clause->kind))
     return FACT_YES;
   fact_truth_t origin =
-      tail.remaining && (clause->path_tail_requires_no_glob_fallback ||
-                         clause->path_tail_pathname_cap_kind)
+      tail.remaining && pathname_window_has_field_contract(clause)
           ? tail.target_origin
           : FACT_YES;
   if (requires_traversal_root_origin(clause))
@@ -30063,13 +30061,12 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
         stream->unproved = OPEN_STREAM_INVOKE | owner;
         return SG_OK; /* An unresolved suffix can contain several attempts. */
       }
-      if (workspace && (tail.disproved_launch_origin ||
-                        (requires_traversal_root_origin(operand) &&
-                         tail.root_origin != FACT_YES) ||
-                        (tail.remaining &&
-                         (operand->path_tail_requires_no_glob_fallback ||
-                          operand->path_tail_pathname_cap_kind) &&
-                         tail.target_origin != FACT_YES))) {
+      if (workspace &&
+          (tail.disproved_launch_origin ||
+           (requires_traversal_root_origin(operand) &&
+            tail.root_origin != FACT_YES) ||
+           (tail.remaining && pathname_window_has_field_contract(operand) &&
+            tail.target_origin != FACT_YES))) {
         /* A lower-bound query cannot count an unqualified window. An
          * upper-bound query cannot silently drop the same invocation. */
         if (proof_only)

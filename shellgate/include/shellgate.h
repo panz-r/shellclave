@@ -2583,10 +2583,11 @@ typedef struct {
    * selected window do not count. */
   bool path_tail_requires_all_erasures_certified;
   /* Minimum number of certified actual pathname matches in the selected
-   * nonempty window. Zero disables this check. Requires no_glob_fallback:
-   * literal siblings may count as paths but do not contribute to this
-   * minimum. Positions outside the window do not count. If empty windows
-   * are admitted, they must instead have certified pathname erasure. */
+   * nonempty window. Zero disables this check. Literal siblings and
+   * retained patterns do not contribute to the minimum. Independently
+   * require no fallback, or cap fallbacks, if the policy forbids them.
+   * Positions outside the window do not count. Empty windows must be
+   * separately admitted by certified erasure or no source words. */
   uint16_t path_tail_minimum_pathname_matches;
   /* Cap one class of fields in the same declared nonempty window, or count
    * source words that erased or contributed a pathname match there. A zero

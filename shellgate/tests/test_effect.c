@@ -32604,6 +32604,20 @@ static void test_wide_pathname_run_respects_declared_footer(void) {
   rule.first.path_footer_fields = 0u; /* whole census proves one literal */
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_source_fields(gate, source, buffer, bytes, SG_EFFECT_MATCH, rule.id);
+  rule.first.path_tail_pathname_cap_kind = SG_EFFECT_PATHNAME_WINDOW_CAP_NONE;
+  rule.first.path_tail_minimum_pathname_matches = 16u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, source, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  rule.first.path_footer_fields = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, source, buffer, bytes, SG_EFFECT_UNKNOWN, rule.id);
+  fields.pathname_match_run_length = 16u;
+  fields.pathname_fallback_suffix_length = 1u;
+  fields.pathname_match_count = fields.pathname_unmatched_count = 0u;
+  check_source_fields(gate, source, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  rule.first.path_tail_minimum_pathname_matches = 17u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, source, buffer, bytes, SG_EFFECT_MATCH, rule.id);
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(shape);
