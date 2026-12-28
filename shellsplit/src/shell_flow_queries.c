@@ -2993,11 +2993,26 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
     memset(table, 0, sizeof table);
   bool cwd_name = (length == 3 && !memcmp(name, "PWD", 3)) ||
                   (length == 6 && !memcmp(name, "OLDPWD", 6));
+  if (exact)
+    for (unsigned j = 0; j < SHELL_DEP_MAX_NODES; ++j)
+      exact->alternatives[j] = SHELL_FLOW_ENV_UNKNOWN;
+  else
+    memset(launch, SHELL_FLOW_ENV_UNKNOWN, SHELL_DEP_MAX_NODES);
   uint8_t actions[SHELL_DEP_MAX_NODES] = {0};
   uint8_t export_operand[SHELL_DEP_MAX_NODES];
   for (uint16_t i = 0; i < commands->invocation_count; ++i) {
     uint8_t owner = graph->points[commands->invocation[i]].owner;
     const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
+    if (cmd->effective_exec_environment == SHELL_DEP_EXEC_ENV_CLEARED) {
+      /* A replacement starts with no exported entries even if there were
+       * no assignments to the queried name (and therefore no flow work).
+       * The empty child environment is not a shell-state transfer. */
+      if (exact)
+        exact->alternatives[owner] = SHELL_FLOW_ENV_ABSENT;
+      else
+        launch[owner] = SHELL_FLOW_ENV_ABSENT;
+      continue;
+    }
     uint16_t effect = cmd->status_env;
     /* Neither the admitted pipeline invocation nor termination of a
      * bounded child shell transfers an export change into the parent. */
@@ -3030,11 +3045,6 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
     }
   }
 
-  if (exact)
-    for (unsigned j = 0; j < SHELL_DEP_MAX_NODES; ++j)
-      exact->alternatives[j] = SHELL_FLOW_ENV_UNKNOWN;
-  else
-    memset(launch, SHELL_FLOW_ENV_UNKNOWN, SHELL_DEP_MAX_NODES);
   bool generates = false;
   for (uint16_t i = 0; i < commands->success_count; ++i) {
     uint8_t owner = graph->points[commands->success[i]].owner;
@@ -3078,6 +3088,8 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
      * but does not establish that the wait will succeed. A preserving exec
      * supplies the replaced process with the same incoming exported state.
      * This is independent of whether the replacement can be started. */
+    if (cmd->effective_exec_environment == SHELL_DEP_EXEC_ENV_CLEARED)
+      continue;
     if (cmd->status_env == SHELL_DEP_ENV_EXTERNAL ||
         cmd->status_env == SHELL_DEP_ENV_EXPORT_REPORT ||
         cmd->effective_exec_environment == SHELL_DEP_EXEC_ENV_PRESERVED ||

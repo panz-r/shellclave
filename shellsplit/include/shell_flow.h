@@ -1231,7 +1231,9 @@ typedef struct {
  * A non-NULL order must be a complete acyclic order of the entry closure.
  * out is separate storage and is replaced; there is no heap allocation.
  * Definite results apply to modeled external launches and certified
- * current-shell export observations, excluding temporary assignments. */
+ * current-shell export observations, excluding temporary assignments.
+ * A certified exec -c replacement has an empty launch environment;
+ * this is not the environment used to look up its target. */
 void shell_flow_env_index_build(const shell_dep_graph_t *dep,
                                 const shell_flow_graph_t *graph,
                                 const shell_flow_command_index_t *commands,

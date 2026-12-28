@@ -11993,7 +11993,12 @@ static shell_flow_env_presence_t last_export(const char *source,
   CHECK(owner->token_lens[head] == 5 &&
         !memcmp(owner->tokens[head], "build", 5));
   CHECK(owner->status_env == SHELL_DEP_ENV_EXTERNAL ||
-        owner->effective_exec_environment == SHELL_DEP_EXEC_ENV_PRESERVED);
+        owner->effective_exec_environment != SHELL_DEP_EXEC_ENV_UNPROVED);
+  shell_flow_env_value_index_t exact;
+  shell_flow_env_value_index_build(&graph, &flow, &phases, &schedule, name,
+                                   strlen(name), &exact);
+  CHECK(shell_flow_env_value_presence(&exact, flow.points[at].owner) ==
+        worklist.launch[flow.points[at].owner]);
   return (shell_flow_env_presence_t)worklist.launch[flow.points[at].owner];
 }
 
@@ -12404,6 +12409,9 @@ static void wrapped_mask_redirect_failure(void) {
 }
 
 static void searched_launch_environment(void) {
+  CHECK(last_export("exec -c build", "TRACK") == SHELL_FLOW_ENV_ABSENT);
+  CHECK(last_export("export TRACK=demo && exec -c build", "TRACK") ==
+        SHELL_FLOW_ENV_ABSENT);
   CHECK(last_export("export TRACK=demo && exec build", "TRACK") ==
         SHELL_FLOW_ENV_PRESENT);
   CHECK(last_export("unset -v TRACK && exec -a -c build", "TRACK") ==
