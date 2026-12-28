@@ -3932,6 +3932,9 @@ typedef struct {
    * than across all admitted launches. Use COMMAND_CWD_IN_ENV_TREE or
    * COMMAND_CWD_IN_ENV_PATH_LIST with workspace_root_position to select
    * one explicit list entry. Other list entries are not substitutes.
+   * Either selector may use the declared environment precedence order.
+   * Only absence lets a later name win; opaque values stay possible.
+   * The command-local-only flag is available for a single name.
    * Each covered launch CWD must be in that workspace for a proved
    * launch. Ambiguous workspaces contribute only possible counts. Cap
    * 1..8; a whole-launch completion still resets every workspace. */

@@ -4765,7 +4765,8 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   if (r->background_pending_by_workspace &&
       (r->action != SG_EFFECT_REQUIRE_BACKGROUND_PENDING_LIMIT ||
        !background_workspace_key_selector(&r->first) ||
-       r->first.workspace_root_precedence ||
+       (r->first.workspace_root_precedence &&
+        r->first.workspace_root_requires_command_assignment) ||
        r->first.relative_environment_root || !unary_effect_rule(r) ||
        r->max_attempts > SHELL_FLOW_MAX_ATTEMPT_LIMIT))
     return false;
@@ -5132,7 +5133,8 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
        r->background_completion_bound_file))
     return false;
   if (completion_workspace_key &&
-      (completion_selector->workspace_root_precedence ||
+      ((completion_selector->workspace_root_precedence &&
+        completion_selector->workspace_root_requires_command_assignment) ||
        completion_selector->relative_environment_root))
     return false;
   if (completion_selector &&
@@ -7363,6 +7365,18 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
             1u << (step->pipeline_query & SG_PIPE_SETUP);
     } else {
       step->route_query = (uint8_t)compiled_route_query(&step->rule);
+    }
+    if (step->rule.background_pending_by_workspace &&
+        step->rule.background_completion_selector &&
+        step->rule.background_completion_selector->workspace_root_precedence) {
+      const sg_effect_clause_t *completion =
+          step->rule.background_completion_selector;
+      sg_effect_operand_bytes_t names[ENV_PREFIX_WIDTH];
+      size_t count =
+          split_env_profile(completion->environment_precedence,
+                            completion->environment_precedence_length, names);
+      if (count > plan->env_cache_width)
+        plan->env_cache_width = (uint8_t)count;
     }
     step->env_profile_count = 0;
     if (step->flow_queries & SG_FLOW_PIPE_FAILURE) {
@@ -24592,6 +24606,7 @@ static bool same_background_completion_selector(const sg_effect_clause_t *a,
     return a->owner_policy == b->owner_policy &&
            a->workspace_root_requires_command_assignment ==
                b->workspace_root_requires_command_assignment &&
+           a->workspace_root_precedence == b->workspace_root_precedence &&
            a->workspace_root_position == b->workspace_root_position &&
            a->path_tail_strict == b->path_tail_strict &&
            a->maximum_path_tail_depth == b->maximum_path_tail_depth &&
@@ -24599,7 +24614,12 @@ static bool same_background_completion_selector(const sg_effect_clause_t *a,
                (sg_effect_operand_bytes_t){a->environment_name,
                                            a->environment_name_length},
                (sg_effect_operand_bytes_t){b->environment_name,
-                                           b->environment_name_length});
+                                           b->environment_name_length}) &&
+           equal_operand_bytes(
+               (sg_effect_operand_bytes_t){a->environment_precedence,
+                                           a->environment_precedence_length},
+               (sg_effect_operand_bytes_t){b->environment_precedence,
+                                           b->environment_precedence_length});
   return a->kind == SG_EFFECT_COMMAND_FILE_OPERAND
              ? equal_route_selector(a, b)
              : same_pipeline_selector(a, b);
@@ -25181,10 +25201,78 @@ typedef struct {
   bool any_all_possible, any_selective_possible;
 } background_key_reset_grade_t;
 
-/* Use the parent launch journal and the existing workspace membership
- * predicate. Count known canonical roots individually; an opaque winning
- * value can name any root, while a known absent or outside workspace is
- * not admitted. No per-workspace control graph is constructed. */
+typedef struct {
+  const sg_effect_clause_t *selector;
+  route_keys_t *keys;
+  document_key_view_t cwd, alternate;
+  uint16_t packed;
+  bool known_cwd, has_alternate, create, certain;
+} background_workspace_key_projection_t;
+
+/* A value is consumed in the same row that produced it; no per-owner
+ * path snapshots are needed. A known missing slot does not let a lower
+ * row win. Its grade is deliberately separate from name precedence. */
+static SHELL_NONNULL(2) fact_truth_t
+    collect_background_workspace_key(sg_effect_operand_bytes_t value,
+                                     const void *context) {
+  background_workspace_key_projection_t *const *slot = context;
+  background_workspace_key_projection_t *projection = *slot;
+  const sg_effect_clause_t *selector = projection->selector;
+  const bool list = selector->kind == SG_EFFECT_COMMAND_CWD_IN_ENV_PATH_LIST;
+  enum launch_path_relation mode =
+      selector->path_tail_strict ? LAUNCH_PATH_STRICT_TREE : LAUNCH_PATH_TREE;
+  launch_environment_root_list_t roots;
+  fact_truth_t shape = project_selected_workspace_roots(
+      value, (sg_effect_operand_bytes_t){0}, false, list, &roots,
+      selector->workspace_root_position);
+  if (shape == FACT_UNKNOWN)
+    return FACT_UNKNOWN;
+  if (shape == FACT_NO || !roots.count) {
+    projection->certain = false;
+    return FACT_YES;
+  }
+  launch_environment_root_t root = roots.members[0];
+  fact_truth_t match =
+      projection->known_cwd
+          ? launch_path_in_environment_scope(projection->cwd, root, mode,
+                                             selector->maximum_path_tail_depth)
+          : FACT_UNKNOWN;
+  if (projection->known_cwd && projection->has_alternate &&
+      launch_path_in_environment_scope(projection->alternate, root, mode,
+                                       selector->maximum_path_tail_depth) !=
+          match)
+    match = FACT_UNKNOWN;
+  if (match != FACT_YES)
+    projection->certain = false;
+  if (match == FACT_NO)
+    return FACT_YES;
+  uint8_t label = projection->create
+                      ? route_key_label(projection->keys, root.base.data,
+                                        (uint16_t)root.base.length)
+                      : route_key_lookup(projection->keys, root.base.data,
+                                         (uint16_t)root.base.length);
+  if (!label) {
+    if (projection->create)
+      return FACT_UNKNOWN;
+    /* An untracked, different workspace cannot reset a charged lane.
+     * If it competes with a charged one that reset is only possible. */
+    projection->certain = false;
+    return FACT_YES;
+  }
+  if (label == (uint8_t)projection->packed || label == projection->packed >> 8)
+    return FACT_YES;
+  if (projection->packed >> 8)
+    return FACT_UNKNOWN;
+  projection->packed =
+      projection->packed
+          ? (uint16_t)(projection->packed | (uint16_t)(label << 8))
+          : label;
+  return FACT_YES;
+}
+
+/* Use the parent launch journal and existing ordered environment value
+ * analysis. An opaque winner can name any root, while a known absent or
+ * outside workspace is not admitted. No per-workspace CFG is built. */
 static SHELL_NONNULL(1, 2, 3, 4, 5, 7, 8, 9) uint16_t
     project_background_workspace_key(const shell_dep_graph_t *graph,
                                      const sg_effect_clause_t *selector,
@@ -25203,74 +25291,51 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 7, 8, 9) uint16_t
     scope->names_ready = true;
   }
   const shell_dep_doc_t *local = environment->latest[0][owner];
+  bool precedence = selector->workspace_root_precedence;
   if (!local && selector->workspace_root_requires_command_assignment)
     return 0u;
-  if (!local) {
+  if (precedence || !local) {
     *error = prepare_background_environment(parent, &scope->flow, environment,
                                             visits);
-    if (*error == SG_OK)
+    if (*error == SG_OK && !precedence)
       *error = prepare_env_row(&scope->flow, environment, 0u, visits);
     if (*error != SG_OK)
       return 0u;
   }
-  char storage[SG_EFFECT_MAX_OPERAND_TEXT];
-  shell_flow_env_alternatives_t values = launch_env_alternatives(
-      local, environment->active_inherited[0], owner, storage);
-  if (values.opaque_value)
-    return UINT16_MAX;
   const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
-  document_key_view_t cwd = {0}, alternate = {0};
-  bool known_cwd = command_workspace_cwd_paths(graph, cmd, &cwd, &alternate);
-  bool list = selector->kind == SG_EFFECT_COMMAND_CWD_IN_ENV_PATH_LIST;
-  enum launch_path_relation mode =
-      selector->path_tail_strict ? LAUNCH_PATH_STRICT_TREE : LAUNCH_PATH_TREE;
-  bool certain = !values.may_be_absent;
-  uint16_t packed = 0u;
-  for (uint8_t j = 0; j < values.count; ++j) {
-    shell_flow_env_literal_t value = values.literals[j];
-    launch_environment_root_list_t roots;
-    fact_truth_t shape = project_selected_workspace_roots(
-        (sg_effect_operand_bytes_t){value.data, value.length},
-        (sg_effect_operand_bytes_t){0}, false, list, &roots,
-        selector->workspace_root_position);
-    if (shape == FACT_UNKNOWN)
+  background_workspace_key_projection_t projection = {
+      .selector = selector,
+      .keys = keys,
+      .has_alternate = cmd->cwd_alternate != 0u,
+      .create = create,
+      .certain = true};
+  projection.known_cwd = command_workspace_cwd_paths(
+      graph, cmd, &projection.cwd, &projection.alternate);
+  background_workspace_key_projection_t *slot = &projection;
+  bool absent = false;
+  if (precedence) {
+    fact_truth_t resolved = effective_env_winners_test(
+        &scope->flow, environment, owner, visits, error,
+        collect_background_workspace_key, &slot, true, FACT_YES, &absent);
+    if (resolved != FACT_YES)
       return UINT16_MAX;
-    if (shape == FACT_NO || !roots.count) {
-      certain = false;
-      continue;
-    }
-    launch_environment_root_t root = roots.members[0];
-    fact_truth_t match =
-        known_cwd ? launch_path_in_environment_scope(
-                        cwd, root, mode, selector->maximum_path_tail_depth)
-                  : FACT_UNKNOWN;
-    if (known_cwd && cmd->cwd_alternate &&
-        launch_path_in_environment_scope(
-            alternate, root, mode, selector->maximum_path_tail_depth) != match)
-      match = FACT_UNKNOWN;
-    if (match != FACT_YES)
-      certain = false;
-    if (match == FACT_NO)
-      continue;
-    uint8_t label = create ? route_key_label(keys, root.base.data,
-                                             (uint16_t)root.base.length)
-                           : route_key_lookup(keys, root.base.data,
-                                              (uint16_t)root.base.length);
-    if (!label) {
-      if (create)
+  } else {
+    char storage[SG_EFFECT_MAX_OPERAND_TEXT];
+    shell_flow_env_alternatives_t values = launch_env_alternatives(
+        local, environment->active_inherited[0], owner, storage);
+    if (values.opaque_value)
+      return UINT16_MAX;
+    for (uint8_t j = 0; j < values.count; ++j) {
+      shell_flow_env_literal_t value = values.literals[j];
+      if (collect_background_workspace_key(
+              (sg_effect_operand_bytes_t){value.data, value.length}, &slot) !=
+          FACT_YES)
         return UINT16_MAX;
-      /* An untracked, different workspace cannot reset a charged lane.
-       * If it competes with a charged one that reset is only possible. */
-      certain = false;
-      continue;
     }
-    if (label == (uint8_t)packed || label == packed >> 8)
-      continue;
-    if (packed >> 8)
-      return UINT16_MAX;
-    packed = packed ? (uint16_t)(packed | (uint16_t)(label << 8)) : label;
+    absent = values.may_be_absent;
   }
-  *proved = certain && packed && packed <= UINT8_MAX;
+  uint16_t packed = projection.packed;
+  *proved = !absent && projection.certain && packed && packed <= UINT8_MAX;
   return packed;
 }
 

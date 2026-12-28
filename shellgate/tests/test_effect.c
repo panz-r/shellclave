@@ -35556,6 +35556,7 @@ static void test_pending_background_budget_by_workspace(void) {
   st_policy_t *done = command_policy("finish_fixture");
   st_policy_t *flow = command_policy("probe_fixture");
   add_command_pattern(flow, "export *");
+  add_command_pattern(flow, "unset * * * *");
   add_command_pattern(flow, "exit 1");
   add_command_pattern(flow, "true");
   CHECK(sg_gate_add_policy_borrowed(gate, job, SG_VERDICT_ALLOW) == SG_OK);
@@ -35739,6 +35740,54 @@ static void test_pending_background_budget_by_workspace(void) {
   rule.background_completion_selector = NULL;
   rule.background_completion_phases = 0u;
   rule.first.workspace_root_position = 0u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_CWD_IN_ENV_TREE,
+      .owner_policy = job,
+      .workspace_root_precedence = true,
+      .environment_precedence = "PRIMARY:BACKUP",
+      .environment_precedence_length = sizeof "PRIMARY:BACKUP" - 1u,
+  };
+  other_completion = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_CWD_IN_ENV_TREE,
+      .owner_policy = done,
+      .workspace_root_precedence = true,
+      .environment_precedence = "CUT:ALT",
+      .environment_precedence_length = sizeof "CUT:ALT" - 1u,
+  };
+  rule.background_completion_selector = &other_completion;
+  rule.background_completion_phases =
+      SG_EFFECT_BACKGROUND_COMPLETION_ANY_RETURN;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "unset PRIMARY BACKUP CUT ALT || exit 1; "
+                    "BACKUP=/project worker_fixture one & "
+                    "ALT=/project finish_fixture; "
+                    "PRIMARY=/project worker_fixture two &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "unset PRIMARY BACKUP CUT ALT || exit 1; "
+                    "BACKUP=/project worker_fixture one & "
+                    "CUT= ALT=/project finish_fixture; "
+                    "PRIMARY=/project worker_fixture two &",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "unset PRIMARY BACKUP CUT ALT || exit 1; "
+                    "BACKUP=/project worker_fixture one & "
+                    "CUT=\"$unknown\" ALT=/project finish_fixture; "
+                    "PRIMARY=/project worker_fixture two &",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "unset PRIMARY BACKUP CUT ALT || exit 1; "
+                    "PRIMARY=/ BACKUP=/project worker_fixture one & "
+                    "PRIMARY=/project worker_fixture two &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "unset PRIMARY BACKUP CUT ALT || exit 1; "
+                    "PRIMARY= BACKUP=/project worker_fixture one & "
+                    "PRIMARY=/project worker_fixture two &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.workspace_root_requires_command_assignment = true;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(flow);
