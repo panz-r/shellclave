@@ -5060,7 +5060,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 12, 14) uint16_t
     return SHELL_FLOW_NO_POINT;
   shell_flow_edge_cuts_t cut = resets ? *resets : (shell_flow_edge_cuts_t){0};
   uint16_t projected[SHELL_FLOW_MAX_POINTS + 1u];
-  uint16_t count = 0, cursor = 0;
+  uint16_t count = 0, cursor = 0, only = SHELL_FLOW_NO_POINT;
   for (uint16_t i = 0; i < owner_count; ++i) {
     const uint16_t at = owners[i];
     while (cursor <= at)
@@ -5083,28 +5083,56 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 12, 14) uint16_t
           break;
         }
       }
+    if (amount)
+      only = count ? graph->point_count : at;
     count += (uint16_t)amount;
   }
   if (!count)
     return SHELL_FLOW_NO_POINT;
-  while (cursor <= graph->point_count)
-    projected[cursor++] = count;
   size_t bytes = (graph->point_count + 7u) / 8u;
-  if (!memo->known ||
-      memcmp(cut.edge[0].bits, memo->cuts.edge[0].bits, bytes) ||
-      memcmp(cut.edge[1].bits, memo->cuts.edge[1].bits, bytes)) {
-    shell_flow_schedule_build_between_resets(graph, reached, &cut,
-                                             &memo->schedule);
-    memo->cuts = cut;
-    memo->known = true;
-    ORIGIN_WORK(SHELLSPLIT_TEST_WORK_FLOW_FAMILY_SCHEDULE);
+  bool reused = memo->known &&
+                !memcmp(cut.edge[0].bits, memo->cuts.edge[0].bits, bytes) &&
+                !memcmp(cut.edge[1].bits, memo->cuts.edge[1].bits, bytes);
+  uint16_t witness;
+  if (only < graph->point_count) {
+    /* A sole observation owner can exceed its interval budget on the
+     * first visit, or by returning along a nonempty retained walk. On a
+     * cyclic walk the first observation is the established SCC witness.
+     * Do not evict a reusable multi-owner schedule for this query. */
+    if (reused && !memo->schedule.acyclic &&
+        shell_flow_component_is_cyclic(
+            &memo->schedule.components,
+            memo->schedule.components.component[only]))
+      witness = 0;
+    else if (!reused &&
+             shell_flow_reaches_after_edge_cut(graph, only, only, &cut))
+      witness = 0;
+    else if (count > limit)
+      witness = limit;
+    else
+      return SHELL_FLOW_NO_POINT;
+  } else {
+    while (cursor <= graph->point_count)
+      projected[cursor++] = count;
+    if (!reused) {
+      shell_flow_schedule_build_between_resets(graph, reached, &cut,
+                                               &memo->schedule);
+      memo->cuts = cut;
+      memo->known = true;
+      ORIGIN_WORK(SHELLSPLIT_TEST_WORK_FLOW_FAMILY_SCHEDULE);
+    }
+    witness = sparse_total_attempt_limit(graph, &memo->schedule, projected,
+                                         limit, completion_live, &cut, NULL);
   }
-  uint16_t witness = sparse_total_attempt_limit(
-      graph, &memo->schedule, projected, limit, completion_live, &cut, NULL);
+
   if (witness != SHELL_FLOW_NO_POINT) {
     /* Map the compact rank back without a second per-observation array.
      * Equal offsets identify empty points, never an observation owner. */
     uint16_t lo = 0u, hi = graph->point_count;
+    if (only < hi) {
+      lo = only;
+      hi = (uint16_t)(only + 1u);
+    }
     while (lo + 1u < hi) {
       uint16_t mid = (uint16_t)(lo + (hi - lo) / 2u);
       if (projected[mid] <= witness)
@@ -5112,7 +5140,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 12, 14) uint16_t
       else
         hi = mid;
     }
-    uint16_t rank = witness - projected[lo];
+    uint16_t rank =
+        only < graph->point_count ? witness : witness - projected[lo];
     for (uint16_t j = offsets[lo]; j < offsets[lo + 1u]; ++j)
       if (flow_key_family_contains(keys[j], key, include_unresolved)) {
         unsigned weight = weights ? weights[j] : 1u;

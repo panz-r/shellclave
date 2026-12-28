@@ -15226,10 +15226,11 @@ static void selective_family_batches_share_only_topology(void) {
   shell_flow_point_set_t reached;
   shell_flow_forward_index(&graph, 0, &reached);
   /* Families 1 and 2 have identical cuts on the back edge. Family 3
-   * can re-enter; its first excess must not inherit either prior cut. */
+   * has only one observation owner and can re-enter; its first excess
+   * must not inherit either prior cut or build a second full schedule. */
   const uint16_t key_cuts[][2] = {{0}, {0}, {0x0201u}, {0}};
-  const uint16_t offsets[] = {0, 1, 2, 3, 3};
-  const uint8_t keys[] = {1, 2, 3};
+  const uint16_t offsets[] = {0, 2, 4, 5, 5};
+  const uint8_t keys[] = {1, 2, 1, 2, 3};
   const uint8_t families[] = {1, 2, 3, 2};
   unsigned tested;
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
@@ -15238,22 +15239,22 @@ static void selective_family_batches_share_only_topology(void) {
 #endif
   CHECK(shell_flow_sparse_family_interval_limit_batch(
             &graph, &reached, NULL, key_cuts, offsets, keys, NULL, families, 4,
-            1, false, NULL, &tested) == 2);
+            2, false, NULL, &tested) == 4);
   CHECK(tested == 3);
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   CHECK(
       shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_FLOW_FAMILY_SCHEDULE) -
           builds ==
-      2);
+      1);
   builds =
       shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_FLOW_FAMILY_SCHEDULE);
 #endif
-  const uint8_t weights[] = {1, 2, 1};
+  const uint8_t weights[] = {1, 3, 1, 1, 1};
   /* Equal cuts don't combine their histories: the second family crosses
    * at its own original observation, and the third isn't visited. */
   CHECK(shell_flow_sparse_family_interval_limit_batch(
             &graph, &reached, NULL, key_cuts, offsets, keys, weights, families,
-            4, 1, false, NULL, &tested) == 1);
+            4, 2, false, NULL, &tested) == 1);
   CHECK(tested == 2);
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
   CHECK(
@@ -15263,8 +15264,39 @@ static void selective_family_batches_share_only_topology(void) {
 #endif
   CHECK(shell_flow_sparse_family_interval_limit_batch(
             &graph, &reached, NULL, key_cuts, offsets, keys, NULL, families, 2,
-            1, false, NULL, &tested) == SHELL_FLOW_NO_POINT);
+            2, false, NULL, &tested) == SHELL_FLOW_NO_POINT);
   CHECK(tested == 2);
+}
+
+static void single_family_owner_uses_cut_revisit_or_local_rank(void) {
+  shell_flow_graph_t graph = {.point_count = 3,
+                              .points = {
+                                  {.successor = {1, 2}, .successor_count = 2},
+                                  {.successor = {0}, .successor_count = 1},
+                              }};
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(&graph, 0, &reached);
+  const uint16_t offsets[] = {0, 3, 3, 3};
+  const uint8_t keys[] = {1, 2, 1};
+  const uint8_t weights[] = {0, 4, 3};
+  const uint16_t key_cuts[][2] = {{0}, {1}, {0}};
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  size_t builds =
+      shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_FLOW_FAMILY_SCHEDULE);
+#endif
+  CHECK(shell_flow_sparse_weighted_family_interval_limit(
+            &graph, &reached, NULL, key_cuts, offsets, keys, weights, 1u, 2u,
+            false, NULL) == 2u);
+  CHECK(shell_flow_sparse_weighted_family_interval_limit(
+            &graph, &reached, NULL, key_cuts, offsets, keys, weights, 1u, 3u,
+            false, NULL) == SHELL_FLOW_NO_POINT);
+  CHECK(shell_flow_sparse_weighted_family_interval_limit(
+            &graph, &reached, NULL, key_cuts, offsets, keys, weights, 2u, 4u,
+            false, NULL) == 1u);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  CHECK(shellsplit_test_metadata_work(
+            SHELLSPLIT_TEST_WORK_FLOW_FAMILY_SCHEDULE) == builds);
+#endif
 }
 
 static void selective_family_projection_skips_empty_and_dead_owners(void) {
@@ -16192,6 +16224,7 @@ static void sparse_prior_oracle(void) {
 
 int main(void) {
   selective_family_batches_share_only_topology();
+  single_family_owner_uses_cut_revisit_or_local_rank();
   selective_family_projection_skips_empty_and_dead_owners();
   selective_partition_skips_bounded_uncut_families();
   reverse_closure_widens_without_rescanning_its_members();
