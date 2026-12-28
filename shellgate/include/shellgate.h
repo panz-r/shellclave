@@ -1805,6 +1805,12 @@ typedef enum {
   SG_EFFECT_SETTING_ORIGIN_EXPLICIT_OR_ENVIRONMENT,
   SG_EFFECT_SETTING_ORIGIN_EXPLICIT_OR_LOCAL_ENVIRONMENT,
   SG_EFFECT_SETTING_ORIGIN_EXPLICIT_OR_INHERITED_ENVIRONMENT,
+  /* Layered rules only: admit a declared named argv profile, or the
+   * eligible environment winner if no setting is selected. An explicit
+   * value cannot qualify merely by spelling the same effective bytes. */
+  SG_EFFECT_SETTING_ORIGIN_NAMED_OR_ENVIRONMENT,
+  SG_EFFECT_SETTING_ORIGIN_NAMED_OR_LOCAL_ENVIRONMENT,
+  SG_EFFECT_SETTING_ORIGIN_NAMED_OR_INHERITED_ENVIRONMENT,
 } sg_effect_setting_origin_t;
 
 typedef enum {
