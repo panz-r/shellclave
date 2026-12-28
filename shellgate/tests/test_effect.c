@@ -27807,6 +27807,32 @@ static void test_path_attempts_are_bounded_by_lexical_workspace(void) {
         "if checkpoint_fixture \"$name\" green; then "
         "ROOTS=/shared:blue publish_fixture blue/b; true; else false; fi",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  char directory_prefix[] = "--root=";
+  rule.pathname_budget_checkpoint_workspace_prefix =
+      (sg_effect_operand_bytes_t){directory_prefix,
+                                  sizeof directory_prefix - 1u};
+  const char prefixed_checkpoint[] =
+      "ROOTS=/shared:blue publish_fixture blue/a; "
+      "if checkpoint_fixture --root=./blue green; then "
+      "ROOTS=/shared:blue publish_fixture blue/b; true; else false; fi";
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  directory_prefix[2] = 'x'; /* The installed grammar owns its bytes. */
+  check(gate, prefixed_checkpoint, SG_EFFECT_NO_MATCH, 0, 0);
+  directory_prefix[2] = 'r';
+  check(gate, operand_checkpoint, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_effect_rule_t prefixes[] = {rule, rule};
+  prefixes[1].id++;
+  prefixes[1].pathname_budget_checkpoint_workspace_prefix =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("--workspace=");
+  CHECK(sg_gate_set_effect_rules(gate, prefixes, 2) == SG_OK);
+  check(gate, prefixed_checkpoint, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        prefixes[1].id);
+  rule.action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, operand_checkpoint, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS;
+  rule.pathname_budget_checkpoint_workspace_prefix =
+      (sg_effect_operand_bytes_t){0};
   rule.pathname_budget_checkpoint_workspace_argument = 0u;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   rule.pathname_budget_checkpoint_workspace_require_source_literal = false;

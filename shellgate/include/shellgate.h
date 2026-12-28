@@ -4042,6 +4042,11 @@ typedef struct {
    * unproved slot cannot clear an upper-bound history. */
   uint8_t pathname_budget_checkpoint_workspace_argument;
   bool pathname_budget_checkpoint_workspace_require_source_literal;
+  /* Optional exact leading bytes on that argv field, such as --workspace=.
+   * Only the remaining nonempty lexical path can reset a workspace.
+   * The argument and its prefix belong to the independently admitted
+   * checkpoint invocation, not the command whose count is reset. */
+  sg_effect_operand_bytes_t pathname_budget_checkpoint_workspace_prefix;
   /* Optional for a pipe equality or precedence policy. A sequence of up to four
    * netstrings, each containing one to eight netstring values. Empty is
    * permitted when at least one endpoint uses a KEEP_EMPTY precedence profile.
