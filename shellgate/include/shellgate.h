@@ -2496,6 +2496,14 @@ typedef struct {
    * explicit executable checks; this does not assert runtime lookup. */
   uint8_t path_list_executable_directory_position;
 
+  /* For a fixed environment search-list policy admitting relative entries,
+   * explicitly interpret a zero-width component as the modeled launch CWD,
+   * including an assigned empty value (one component). Components keep their
+   * original position and must meet the same root, order and depth checks.
+   * An absent variable does not contribute a component. This is a declared
+   * list grammar and does not attest executable lookup. */
+  bool path_list_empty_component_is_cwd;
+
   /* On ENV_PATH_LIST_IN_TREES instead of path_tail_common_root:
    * classify each requested directory by its first containing approved
    * tree. Require the resulting indices to be nondecreasing. Overlapping

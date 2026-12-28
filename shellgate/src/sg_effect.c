@@ -3712,6 +3712,9 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
       (c->kind != SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREES ||
        c->path_tail_common_root))
     return false;
+  if (c->path_list_empty_component_is_cwd &&
+      (!fixed_env_path_list_kind(c->kind) || !c->relative_environment_root))
+    return false;
   if (c->path_list_executable_directory_position &&
       !c->path_list_includes_executable_directory)
     return false;
@@ -17217,7 +17220,7 @@ static SHELL_NONNULL(2) fact_truth_t
     return FACT_NO;
   if (!root)
     return FACT_UNKNOWN;
-  if (!value.length)
+  if (!value.length && !clause->path_list_empty_component_is_cwd)
     return FACT_NO;
   sg_effect_operand_bytes_t roots[EFFECT_PATH_ROOT_LIMIT];
   size_t count = 0;
@@ -17238,8 +17241,12 @@ static SHELL_NONNULL(2) fact_truth_t
   for (size_t i = 0; i <= value.length; ++i) {
     if (i < value.length && value.data[i] != ':')
       continue;
-    const char *entry = value.data + start;
     size_t length = i - start;
+    const char *entry = length ? value.data + start : "";
+    if (!length && clause->path_list_empty_component_is_cwd) {
+      entry = ".";
+      length = 1u;
+    }
     start = i + 1u;
     ++position;
     if (length && entry[0] != '/' &&
