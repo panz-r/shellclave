@@ -4564,7 +4564,9 @@ static bool temporal_path_tail_kind(sg_effect_kind_t kind) {
 
 static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
                                            uint8_t *pipe_rows) {
-  if (r->environment_fallback_profile_option && !layered_setting_rule(r))
+  if ((r->environment_fallback_profile_option && !layered_setting_rule(r)) ||
+      (r->environment_fallback_profile_skip_absent &&
+       !r->environment_fallback_profile_option))
     return false;
   if ((r->pathname_budget_checkpoint_phases &&
        (!r->pathname_budget_checkpoint ||
@@ -10691,7 +10693,8 @@ typedef struct {
   setting_test_t expected_profile;
   const sg_effect_clause_t *profile_clause;
   uint8_t profile_option;
-  bool profile_keeps_empty, profile_test_ready, profile_requires_local;
+  bool profile_keeps_empty, profile_test_ready, profile_requires_local,
+      profile_skip_absent;
   uint8_t profile_fallback_grade; /* fact_truth_t */
   uint8_t profile_comparison[SHELL_DEP_MAX_NODES];
   /* Names borrow installed clause bytes. These exact graph facts only
@@ -16327,15 +16330,27 @@ static SHELL_NONNULL(4) shell_flow_env_alternatives_t
 typedef fact_truth_t (*effective_env_value_test_t)(
     sg_effect_operand_bytes_t value, const void *context);
 
+/* Most environment values have one grade. A mapped value can also
+ * leave the setting absent in some represented worlds (e.g. CWD variants
+ * of the same relative configuration request). Do not merge absence into
+ * Unknown before testing the lower-priority source. */
+enum { ENV_VALUE_MAY_FALL_THROUGH = 1u << 3 };
+typedef struct {
+  effective_env_value_test_t test;
+  unsigned (*classify)(sg_effect_operand_bytes_t, const void *);
+} effective_env_value_reducer_t;
+
 /* Reduce each potentially winning value before the next row reuses its
  * bytes. An opaque winner cannot authorize a fallback on the same route.
  * Bindings across names are independently widened, never coalesced. */
-static inline SHELL_NONNULL(1, 2, 4, 5, 6, 7) fact_truth_t
-    effective_env_winners_with_origin(
-        const env_flow_context_t *ctx, env_prefix_index_t *index, uint8_t owner,
-        uint32_t *visits, sg_error_t *error, effective_env_value_test_t test,
-        const void *test_context, bool keeps_empty, fact_truth_t fallback_grade,
-        bool *may_fallback, bool command_local_only) {
+static inline SHELL_NONNULL(1, 2, 4, 5, 7) fact_truth_t
+    reduce_effective_env_winners(const env_flow_context_t *ctx,
+                                 env_prefix_index_t *index, uint8_t owner,
+                                 uint32_t *visits, sg_error_t *error,
+                                 effective_env_value_reducer_t reducer,
+                                 const void *test_context, bool keeps_empty,
+                                 fact_truth_t fallback_grade,
+                                 bool *may_fallback, bool command_local_only) {
   char storage[SG_EFFECT_MAX_OPERAND_TEXT];
   bool fallback = true;
   unsigned grades = 0;
@@ -16357,14 +16372,15 @@ static inline SHELL_NONNULL(1, 2, 4, 5, 6, 7) fact_truth_t
         fallback = true;
         continue;
       }
-      fact_truth_t result =
-          command_local_only && !local
-              ? FACT_NO
-              : test((sg_effect_operand_bytes_t){value.data, value.length},
-                     test_context);
-      if (result == FACT_UNKNOWN)
+      sg_effect_operand_bytes_t bytes = {value.data, value.length};
+      unsigned possible = command_local_only && !local ? 1u << FACT_NO
+                          : reducer.classify
+                              ? reducer.classify(bytes, test_context)
+                              : 1u << reducer.test(bytes, test_context);
+      if (possible & (1u << FACT_UNKNOWN))
         return FACT_UNKNOWN;
-      grades |= 1u << result;
+      fallback |= (possible & ENV_VALUE_MAY_FALL_THROUGH) != 0;
+      grades |= possible & ~(unsigned)ENV_VALUE_MAY_FALL_THROUGH;
       if (grades == ((1u << FACT_YES) | (1u << FACT_NO)))
         return FACT_UNKNOWN;
     }
@@ -16376,6 +16392,18 @@ static inline SHELL_NONNULL(1, 2, 4, 5, 6, 7) fact_truth_t
   return grades == (1u << FACT_YES)  ? FACT_YES
          : grades == (1u << FACT_NO) ? FACT_NO
                                      : FACT_UNKNOWN;
+}
+
+static inline SHELL_NONNULL(1, 2, 4, 5, 6, 7) fact_truth_t
+    effective_env_winners_with_origin(
+        const env_flow_context_t *ctx, env_prefix_index_t *index, uint8_t owner,
+        uint32_t *visits, sg_error_t *error, effective_env_value_test_t test,
+        const void *test_context, bool keeps_empty, fact_truth_t fallback_grade,
+        bool *may_fallback, bool command_local_only) {
+  return reduce_effective_env_winners(
+      ctx, index, owner, visits, error,
+      (effective_env_value_reducer_t){.test = test}, test_context, keeps_empty,
+      fallback_grade, may_fallback, command_local_only);
 }
 
 static inline SHELL_NONNULL(1, 2, 4, 5, 6, 7) fact_truth_t
@@ -16401,13 +16429,13 @@ typedef struct {
   const setting_test_t *expected;
   setting_origin_view_t origin;
   uint8_t slot;
+  bool skip_absent;
 } environment_profile_request_t;
 
 /* The environment reducer chooses the name first. Selecting an unlisted
  * profile is unknown, not evidence that a lower-priority source wins. */
-static SHELL_NONNULL(2) fact_truth_t
-    test_environment_profile_request(sg_effect_operand_bytes_t request,
-                                     const void *context) {
+static SHELL_NONNULL(2) unsigned test_environment_profile_request(
+    sg_effect_operand_bytes_t request, const void *context) {
   const environment_profile_request_t *test = context;
   const sg_installed_operand_model_t *model = test->model;
   uint8_t slot = canonical_profile_slot(
@@ -16416,24 +16444,27 @@ static SHELL_NONNULL(2) fact_truth_t
   bool alternate = model->spec.setting_named_profile_lexical_path &&
                    request.length && request.data[0] != '/' &&
                    origin.node->cmd.cwd_alternate;
-  fact_truth_t first = FACT_UNKNOWN;
+  unsigned outcomes = 0u;
   for (unsigned j = 0; j <= (unsigned)alternate; ++j) {
     origin.profile_alternate = j != 0u;
     bool unresolved = false;
     const sg_installed_profile_t *row =
         lookup_requested_profile(model, slot, request, origin, &unresolved);
-    if (!row ||
-        (!row->value_length && !(row->flags & SETTING_ROW_PRESENT_EMPTY)))
-      return FACT_UNKNOWN;
+    if (!row)
+      return 1u << FACT_UNKNOWN;
+    if (!row->value_length && !(row->flags & SETTING_ROW_PRESENT_EMPTY)) {
+      if (!test->skip_absent || (row->flags & SETTING_ROW_RESET_EXPLICIT))
+        return 1u << FACT_UNKNOWN;
+      outcomes |= ENV_VALUE_MAY_FALL_THROUGH;
+      continue;
+    }
     sg_effect_operand_bytes_t value = {
         model->spec.setting_named_profile_values.data + row->value_offset,
         row->value_length};
     fact_truth_t grade = compare_setting_value(value, *test->expected);
-    if (grade == FACT_UNKNOWN || (j && grade != first))
-      return FACT_UNKNOWN;
-    first = grade;
+    outcomes |= 1u << grade;
   }
-  return first;
+  return outcomes;
 }
 
 /* SETTING_ABSENT from a helper was issued only after wrapper, shape,
@@ -16452,7 +16483,8 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
       .origin = {.node = node,
                  .graph = ctx->graph,
                  .profile_in_helper = helper_last_setting_kind(clause->kind)},
-      .slot = index->profile_option};
+      .slot = index->profile_option,
+      .skip_absent = index->profile_skip_absent};
   char directory[SG_EFFECT_MAX_PATH + 1u];
   if (helper_pathname_setting(clause) && clause->helper_directory_argument) {
     size_t position = clause->helper_directory_argument, length;
@@ -16466,8 +16498,10 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
     request.origin.profile_helper_directory =
         (sg_effect_operand_bytes_t){directory, length};
   }
-  return effective_env_winners_with_origin(
-      ctx, index, owner, visits, error, test_environment_profile_request,
+  return reduce_effective_env_winners(
+      ctx, index, owner, visits, error,
+      (effective_env_value_reducer_t){.classify =
+                                          test_environment_profile_request},
       &request, index->profile_keeps_empty,
       (fact_truth_t)index->profile_fallback_grade, NULL,
       index->profile_requires_local);
@@ -16501,7 +16535,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 6) sg_error_t prepare_effective_profile(
   const sg_effect_clause_t *clause = option ? &step->rule.first : NULL;
   const sg_effect_clause_t *prior =
       index->profile_test_ready ? index->profile_clause : NULL;
+  bool skip_absent = step->rule.environment_fallback_profile_skip_absent;
   if (!index->profile_test_ready || index->profile_option != option ||
+      index->profile_skip_absent != skip_absent ||
       (clause && prior != clause &&
        (!prior || prior->kind != clause->kind ||
         !same_helper_directory_contract(prior, clause) ||
@@ -16514,6 +16550,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 6) sg_error_t prepare_effective_profile(
     index->profile_option = option;
     index->profile_clause = clause;
     index->profile_keeps_empty = keep_empty;
+    index->profile_skip_absent = skip_absent;
     index->profile_fallback_grade = (uint8_t)fallback_grade;
     index->profile_requires_local = requires_local;
     index->expected_profile = expected;

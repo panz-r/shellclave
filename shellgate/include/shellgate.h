@@ -3899,6 +3899,10 @@ typedef struct {
    * valueless profile stays unknown and does not skip to another name.
    * An explicit KEEP_EMPTY value uses the empty-operand row. */
   uint8_t environment_fallback_profile_option;
+  /* Permit a declared environment-selected profile that contributes no
+   * value to fall through to the next name/default. An opaque profile,
+   * explicit reset, or present empty setting is never an omission. */
+  bool environment_fallback_profile_skip_absent;
 
   /* On pipe-key compatibility, compare directory requests after lexical
    * normalization rather than opaque bytes or a relation table. Relative

@@ -44933,6 +44933,7 @@ static void test_environment_selected_configuration_profile(void) {
       .setting_opaque_value_options =
           OPERAND_TEXT("8:--config,11:--alternate,"),
       .setting_named_profile_lexical_path = true,
+      .setting_empty_is_value = true,
       .setting_named_profile_values =
           OPERAND_TEXT("8:--config,25:/project/team/profile.cfg,6:strict,"
                        "8:--config,27:/project/legacy/profile.cfg,3:old,"
@@ -44995,6 +44996,44 @@ static void test_environment_selected_configuration_profile(void) {
   CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
   check(gate, "CONFIG=team/profile.cfg transport peer", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, rules[1].id);
+  model.setting_named_profile_values = (sg_effect_operand_bytes_t)OPERAND_TEXT(
+      "8:--config,15:/project/team/a,6:strict,"
+      "8:--config,17:/project/legacy/a,3:old,"
+      "8:--config,15:/project/team/n,0:,"
+      "9:!--config,15:/project/team/r,0:,"
+      "9:=--config,15:/project/team/p,0:,"
+      "8:--config,15:/project/team/x,6:strict,"
+      "8:--config,17:/project/legacy/x,0:,");
+  rule.environment_fallback_profile_skip_absent = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char omission[] = "CONFIG=team/n BACKUP=team/a transport peer";
+  check(gate, omission, SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "CONFIG=team/n BACKUP=legacy/a transport peer", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "CONFIG=team/r BACKUP=team/a transport peer", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "CONFIG=team/p BACKUP=team/a transport peer", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "CONFIG=unknown BACKUP=team/a transport peer", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "if probe_fixture; then cd ./team || exit 1; "
+                    "else cd ./legacy || exit 1; fi; CONFIG=x "
+                    "BACKUP=/project/team/a transport peer",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe_fixture; then cd ./team || exit 1; "
+                    "else cd ./legacy || exit 1; fi; CONFIG=x "
+                    "BACKUP=/project/legacy/a transport peer",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_effect_rule_t omission_rules[] = {rule, rule};
+  omission_rules[1].id++;
+  omission_rules[1].environment_fallback_profile_skip_absent = false;
+  CHECK(sg_gate_set_effect_rules(gate, omission_rules, 2) == SG_OK);
+  check(gate, omission, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        omission_rules[1].id);
+  omission_rules[0].environment_fallback_profile_option = 0u;
+  CHECK(sg_gate_set_effect_rules(gate, omission_rules, 1) == SG_ERR_INVALID);
   rule.environment_fallback_profile_option = 3u;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   rule.environment_fallback_profile_option = 1u;
