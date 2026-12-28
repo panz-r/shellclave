@@ -54219,6 +54219,8 @@ static void test_exec_setup_path_lists_do_not_borrow_child_environment(void) {
   add_command_pattern(owner, "exec -c /project/tools/worker");
   add_command_pattern(owner, "exec -a * -c *");
   add_command_pattern(owner, "command -p exec -a * -c *");
+  add_command_pattern(owner, "exec -a * worker");
+  add_command_pattern(owner, "command -p exec -lc worker");
   CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
   sg_effect_rule_t rules[] = {
       {.id = 50831,
@@ -54281,6 +54283,24 @@ static void test_exec_setup_path_lists_do_not_borrow_child_environment(void) {
   check_with_limits(gate,
                     "PATH=/project/tools/bin exec -a worker -c ./tools/worker",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[0].id);
+  rules[0].first.path_list_exec_environment = SHELL_DEP_EXEC_ENV_CLEARED;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check_with_limits(gate, "PATH=/project/tools/bin exec -c worker", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "PATH=/project/tools/bin exec -a -c worker", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[0].id);
+  check_with_limits(gate, "PATH=/project/tools/bin command -p exec -lc worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "PATH=/project/tools/bin exec -a label worker",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[0].id);
+  rules[0].first.path_list_exec_environment = SHELL_DEP_EXEC_ENV_PRESERVED;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check_with_limits(gate, "PATH=/project/tools/bin exec -a -c worker", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "PATH=/project/tools/bin exec -c worker", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[0].id);
+  rules[0].first.path_list_at_exec_setup = false;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(owner);
 }

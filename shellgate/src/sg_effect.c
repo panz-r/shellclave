@@ -3737,6 +3737,9 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
        c->path_list_exec_requires_entry_export) &&
       !c->path_list_at_exec_setup)
     return false;
+  if (c->path_list_exec_environment > SHELL_DEP_EXEC_ENV_CLEARED ||
+      (c->path_list_exec_environment && !c->path_list_at_exec_setup))
+    return false;
   if (c->path_list_exec_accepts_entry_export &&
       c->path_list_exec_requires_entry_export)
     return false;
@@ -19392,6 +19395,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
           : node->cmd.effective_exec_environment == SHELL_DEP_EXEC_ENV_UNPROVED
               ? FACT_UNKNOWN
               : FACT_YES;
+    if (lookup == FACT_YES && c->path_list_exec_environment &&
+        node->cmd.effective_exec_environment != c->path_list_exec_environment)
+      lookup = FACT_NO;
     if (c->path_list_executable_request && lookup != FACT_NO) {
       fact_truth_t form = path_list_executable_form(
           &node->cmd, c->path_list_executable_request);

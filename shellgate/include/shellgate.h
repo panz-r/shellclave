@@ -2480,6 +2480,11 @@ typedef struct {
    * may also bind the explicit request or its directory to that setup
    * value. This does not resolve or attest the target. */
   bool path_list_at_exec_setup;
+  /* Optional shell_dep_exec_environment_t requirement for the certified
+   * replacement. Zero leaves the child environment form unconstrained.
+   * This compares Bash's clear/preserve request, not the target's actual
+   * subsequent environment or execution. */
+  uint8_t path_list_exec_environment;
   /* Admit a proved incoming export when there is no explicit local setting.
    * The command's own assignment, even opaque, shadows the incoming export. */
   bool path_list_exec_accepts_entry_export;
