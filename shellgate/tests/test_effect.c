@@ -36816,11 +36816,34 @@ static void test_declared_background_completion_boundary(void) {
         "else cd ./right || exit 1; fi; "
         "if finish_jobs_fixture; then read_fixture /project/a & fi",
         SG_EFFECT_NO_MATCH, 0, 0);
-  check(gate,
-        "emit_fixture /project/a & if probe; then cd ./left || exit 1; "
-        "else cd ./other || exit 1; fi; "
-        "if finish_jobs_fixture; then read_fixture /project/a & fi",
-        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  const char partial_scope[] =
+      "emit_fixture /project/a & if probe; then cd ./left || exit 1; "
+      "else cd ./other || exit 1; fi; "
+      "if finish_jobs_fixture; then read_fixture /project/a & fi";
+  check(gate, partial_scope, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, scoped.id);
+  both[0] = both[1] = scoped;
+  both[0].background_conflict_proof_only = true;
+  both[0].outcome = SG_VERDICT_DENY_ESCALATE;
+  both[1].id++;
+  CHECK(sg_gate_set_effect_rules(gate, both, 2) == SG_OK);
+  check(gate, partial_scope, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, both[1].id);
+  check(gate, "emit_fixture a & read_fixture a &", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY_ESCALATE, both[0].id);
+  const char dense_partial_scope[] =
+      "if probe; then emit_fixture /project/a & "
+      "elif probe; then emit_fixture /project/a & "
+      "elif probe; then emit_fixture /project/a & "
+      "elif probe; then emit_fixture /project/a & "
+      "elif probe; then emit_fixture /project/a & "
+      "elif probe; then emit_fixture /project/a & "
+      "elif probe; then emit_fixture /project/a & "
+      "else emit_fixture /project/a & fi; "
+      "if probe; then cd ./left || exit 1; else cd ./other || exit 1; fi; "
+      "if finish_jobs_fixture; then read_fixture /project/a & fi";
+  sg_test_set_background_parent_pair_budget(0);
+  check(gate, dense_partial_scope, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        both[1].id);
+  CHECK(sg_test_background_parent_hot_keys() > 0u);
   invalid = scoped;
   invalid.background_completion_cwd_trees =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("6:./left,");
@@ -36862,7 +36885,7 @@ static void test_declared_background_completion_boundary(void) {
   check(gate,
         "emit_fixture a & if relay_fixture -- \"$WHICH\"; then read_fixture a "
         "& fi",
-        SG_EFFECT_MATCH, SG_VERDICT_DENY, wrapped.id);
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, wrapped.id);
   check(
       gate,
       "emit_fixture a & relay_fixture -- join_fixture <input; read_fixture a &",
@@ -36952,7 +36975,7 @@ static void test_declared_background_completion_boundary(void) {
   check_with_limits(gate, rooted_join, &limits, SG_EFFECT_NO_MATCH, 0, 0);
   CHECK(sg_test_background_parent_censuses() == 0);
   workspace[0] = 'J';
-  check_with_limits(gate, guarded, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+  check_with_limits(gate, guarded, &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
                     rooted.id);
   check_with_limits(
       gate,
@@ -36973,14 +36996,14 @@ static void test_declared_background_completion_boundary(void) {
       "if probe; then export JOB_ROOT=/project || exit 1; "
       "else export JOB_ROOT=/outside || exit 1; fi; emit_fixture a & "
       "if finish_jobs_fixture; then read_fixture a & fi",
-      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rooted.id);
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rooted.id);
   both[0] = both[1] = rooted;
   both[0].outcome = SG_VERDICT_DENY_ESCALATE;
   both[1].id++;
   both[1].background_completion_workspace_name =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("OTHER_ROOT");
   CHECK(sg_gate_set_effect_rules(gate, both, 2) == SG_OK);
-  check_with_limits(gate, rooted_join, &limits, SG_EFFECT_MATCH,
+  check_with_limits(gate, rooted_join, &limits, SG_EFFECT_UNKNOWN,
                     SG_VERDICT_DENY, both[1].id);
   invalid = rooted;
   invalid.background_completion_workspace_name =

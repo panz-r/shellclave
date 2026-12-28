@@ -22766,16 +22766,23 @@ typedef struct {
 } background_reset_schedule_t;
 
 typedef struct {
+  shell_flow_point_set_t forward, reverse;
+  uint8_t owner, cut_key;
+  bool forward_ready, reverse_ready;
+} background_pair_index_t;
+
+typedef struct {
   shell_flow_graph_t graph;
   shell_flow_reverse_t reverse;
-  shell_flow_point_set_t reached, owner_forward, owner_reverse;
+  shell_flow_point_set_t reached;
+  background_pair_index_t pair;
   background_reset_schedule_t *reset_schedule;
   flow_schedule_cache_t schedule;
   shell_flow_command_index_t commands;
   bool commands_ready;
   uint16_t launch_point[SHELL_DEP_MAX_NODES];
   uint16_t launch_dag_rank[SHELL_DEP_MAX_NODES];
-  uint8_t anchor_owner, cold_walks;
+  uint8_t cold_walks;
   const st_policy_t *writer, *reader, *completion_policy;
   const sg_effect_clause_t *completion_selector;
   sg_effect_operand_bytes_t completion_cwd_trees, completion_workspace_name;
@@ -22784,7 +22791,6 @@ typedef struct {
   uint8_t completion_fd[SHELL_DEP_MAX_NODES];
   shell_flow_edge_cuts_t completion_cuts;
   shell_flow_point_set_t completion_possible_only;
-  uint8_t anchor_cut_key;
   bool has_completion_cuts, has_possible_completion;
   bool completion_bound_file, completion_file_tree;
   uint8_t completion_tree_scope;
@@ -22799,7 +22805,6 @@ typedef struct {
   shell_flow_point_set_t unjoined_completion, optimistically_unjoined;
   shell_flow_point_set_t pending_completion;
   bool complete_launch_index, ordered, reverse_indexed;
-  bool owner_forward_ready, owner_reverse_ready;
   shell_flow_owner_set_t enclosing_setup;
 } background_parent_cache_t;
 
@@ -22866,15 +22871,14 @@ static SHELL_NONNULL(1) void background_parent_order(
 /* Query exactly one direction of the chosen anchor's closure. A depleted
  * analysis budget cannot supply an exclusion. The first backward walk owns
  * the charge for building its reusable incoming adjacency. */
-static SHELL_NONNULL(1, 5) fact_truth_t
+static SHELL_NONNULL(1, 2, 6) fact_truth_t
     background_parent_direction(background_parent_cache_t *cache,
-                                uint16_t anchor, uint16_t target, bool forward,
-                                uint32_t *visits, uint32_t limit,
+                                background_pair_index_t *pair, uint16_t anchor,
+                                uint16_t target, bool forward, uint32_t *visits,
+                                uint32_t limit,
                                 const shell_flow_edge_cuts_t *cuts) {
-  bool *ready =
-      forward ? &cache->owner_forward_ready : &cache->owner_reverse_ready;
-  shell_flow_point_set_t *set =
-      forward ? &cache->owner_forward : &cache->owner_reverse;
+  bool *ready = forward ? &pair->forward_ready : &pair->reverse_ready;
+  shell_flow_point_set_t *set = forward ? &pair->forward : &pair->reverse;
   if (!*ready) {
     unsigned points = cache->graph.point_count;
     unsigned cost = points * (forward || cache->reverse_indexed ? 1u : 2u);
@@ -22912,10 +22916,10 @@ static SHELL_NONNULL(1, 5) fact_truth_t
  * one direction. Equal reached components establish both directions
  * immediately unless cut edges split them. The uncut component order
  * is still a valid direction bound for any filtered path. */
-static SHELL_NONNULL(1, 4) fact_truth_t
-    background_parent_pair(background_parent_cache_t *cache, uint8_t a,
-                           uint8_t b, uint32_t *visits,
-                           const shell_flow_edge_cuts_t *cuts,
+static SHELL_NONNULL(1, 2, 5) fact_truth_t
+    background_parent_pair(background_parent_cache_t *cache,
+                           background_pair_index_t *pair, uint8_t a, uint8_t b,
+                           uint32_t *visits, const shell_flow_edge_cuts_t *cuts,
                            uint8_t cut_key) {
   uint16_t first = cache->launch_point[a], second = cache->launch_point[b];
   if (first == SHELL_FLOW_NO_POINT || second == SHELL_FLOW_NO_POINT)
@@ -22932,10 +22936,10 @@ static SHELL_NONNULL(1, 4) fact_truth_t
     *visits += points;
     background_parent_order(cache);
   }
-  if (cache->anchor_owner != a || cache->anchor_cut_key != cut_key) {
-    cache->anchor_cut_key = cut_key;
-    cache->anchor_owner = a;
-    cache->owner_forward_ready = cache->owner_reverse_ready = false;
+  if (pair->owner != a || pair->cut_key != cut_key) {
+    pair->cut_key = cut_key;
+    pair->owner = a;
+    pair->forward_ready = pair->reverse_ready = false;
   }
   if (cache->ordered) {
     const shell_flow_schedule_t *schedule = &cache->schedule.value;
@@ -22948,16 +22952,17 @@ static SHELL_NONNULL(1, 4) fact_truth_t
       other = schedule->components.component[second];
     }
     if (c != other)
-      return background_parent_direction(cache, first, second, c > other,
+      return background_parent_direction(cache, pair, first, second, c > other,
                                          visits, limit, cuts);
     if (!cuts)
       return FACT_YES;
   }
-  fact_truth_t fwd = background_parent_direction(cache, first, second, true,
-                                                 visits, limit, cuts);
-  return fwd == FACT_NO ? background_parent_direction(
-                              cache, first, second, false, visits, limit, cuts)
-                        : fwd;
+  fact_truth_t fwd = background_parent_direction(cache, pair, first, second,
+                                                 true, visits, limit, cuts);
+  return fwd == FACT_NO
+             ? background_parent_direction(cache, pair, first, second, false,
+                                           visits, limit, cuts)
+             : fwd;
 }
 
 typedef struct {
@@ -23027,6 +23032,8 @@ typedef struct {
   background_bound_completion_t *bound_completion;
   uint8_t possible_owner[SHELL_DEP_MAX_NODES];
   uint8_t certain_owner[SHELL_DEP_MAX_NODES];
+  const shell_flow_edge_cuts_t *optimistic_cuts;
+  background_pair_index_t optimistic_pair;
   background_parent_cache_t *parent;
   background_access_cohorts_t *cohorts;
   uint32_t *visits;
@@ -23408,10 +23415,17 @@ static SHELL_NONNULL(4, 5) fact_truth_t
     uint8_t cut_key;
     const shell_flow_edge_cuts_t *cuts =
         background_cuts_for(paths, label, &cut_key);
-    fact_truth_t pair = background_parent_pair(paths->parent, owner, other,
-                                               paths->visits, cuts, cut_key);
+    fact_truth_t pair =
+        background_parent_pair(paths->parent, &paths->parent->pair, owner,
+                               other, paths->visits, cuts, cut_key);
     if (pair == FACT_NO)
       continue;
+    if (pair == FACT_YES && certain && witness->certain &&
+        paths->optimistic_cuts &&
+        background_parent_pair(paths->parent, &paths->optimistic_pair, owner,
+                               other, paths->visits, paths->optimistic_cuts,
+                               0u) != FACT_YES)
+      pair = FACT_UNKNOWN;
     if (pair == FACT_YES && certain && witness->certain) {
       memo->first = other;
       memo->second = owner;
@@ -23451,7 +23465,7 @@ static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
     background_hot_query(background_paths_t *paths,
                          const shell_flow_owner_set_t *writers,
                          const shell_flow_owner_set_t *other, uint32_t limit,
-                         uint8_t witness[2], uint8_t label) {
+                         uint8_t witness[2], uint8_t label, bool optimistic) {
   const background_parent_cache_t *parent = paths->parent;
   unsigned cost = parent->graph.point_count * (writers == other ? 2u : 4u);
   if (*paths->visits >= limit || cost > limit - *paths->visits)
@@ -23459,7 +23473,9 @@ static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
   *paths->visits += cost;
   uint8_t cut_key;
   const shell_flow_edge_cuts_t *cuts =
-      background_cuts_for(paths, label, &cut_key);
+      optimistic && paths->optimistic_cuts
+          ? paths->optimistic_cuts
+          : background_cuts_for(paths, label, &cut_key);
   return shell_flow_parent_distinct_route_witness_cut(
              &parent->graph, &parent->reached, writers, other, cuts, witness)
              ? FACT_YES
@@ -23476,12 +23492,13 @@ static SHELL_NONNULL(1, 2) sg_error_t
   for (unsigned i = 0; i < paths->hot_count; ++i) {
     const background_hot_key_t *hot = &paths->hot[i];
     uint8_t witness[2];
-    fact_truth_t match = background_hot_query(
-        paths, &hot->writers[1], &hot->writers[1], limit, witness, hot->label);
+    fact_truth_t match =
+        background_hot_query(paths, &hot->writers[1], &hot->writers[1], limit,
+                             witness, hot->label, true);
     if (match != FACT_YES && hot->has_certain_readers) {
       fact_truth_t cross =
           background_hot_query(paths, &hot->writers[1], &hot->readers[1], limit,
-                               witness, hot->label);
+                               witness, hot->label, true);
       if (cross > match)
         match = cross;
     }
@@ -23494,10 +23511,10 @@ static SHELL_NONNULL(1, 2) sg_error_t
     if (memo->conflict != FACT_NO)
       continue;
     match = background_hot_query(paths, &hot->writers[0], &hot->writers[0],
-                                 limit, witness, hot->label);
+                                 limit, witness, hot->label, false);
     if (match == FACT_NO && hot->has_readers)
       match = background_hot_query(paths, &hot->writers[0], &hot->readers[0],
-                                   limit, witness, hot->label);
+                                   limit, witness, hot->label, false);
     if (match == FACT_YES) {
       background_open_unproved(memo, witness[1], witness[0]);
     } else if (match == FACT_UNKNOWN) {
@@ -24650,8 +24667,7 @@ static SHELL_NONNULL(1, 3, 4) sg_error_t
       cache->complete_launch_index = false;
       break;
     }
-  cache->anchor_owner = SHELL_FLOW_NO_OWNER;
-  cache->anchor_cut_key = 0;
+  cache->pair.owner = SHELL_FLOW_NO_OWNER;
   cache->completion_policy = NULL;
   cache->completion_selector = NULL;
   cache->completion_cwd_trees = (sg_effect_operand_bytes_t){0};
@@ -24673,7 +24689,7 @@ static SHELL_NONNULL(1, 3, 4) sg_error_t
       cache->schedule.cold_route_misses = 0;
   cache->commands_ready = false;
   cache->ordered = cache->reverse_indexed = false;
-  cache->owner_forward_ready = cache->owner_reverse_ready = false;
+  cache->pair.forward_ready = cache->pair.reverse_ready = false;
   cache->all_excluded =
       !shell_flow_parent_may_launch_pair(&cache->graph, &cache->reached);
   cache->join_ready = false;
@@ -24877,7 +24893,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
   parent->completion_possible_only = (shell_flow_point_set_t){0};
   parent->has_possible_completion = false;
   parent->has_completion_cuts = false;
-  parent->owner_forward_ready = parent->owner_reverse_ready = false;
+  parent->pair.forward_ready = parent->pair.reverse_ready = false;
   if ((!policy && !helper) || !parent->complete_launch_index)
     goto qualify_reuse;
   if (parent->graph.point_count > SG_EFFECT_MAX_VISITS - *visits)
@@ -26404,7 +26420,7 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
   if (parent->completion_tree_scope)
     paths->keys.slot_by_label = bound->slot_by_label;
   paths->bound_completion = bound;
-  parent->anchor_owner = SHELL_FLOW_NO_OWNER;
+  parent->pair.owner = SHELL_FLOW_NO_OWNER;
   env_flow_context_t env_context = {.graph = subjects->graph};
   const sg_effect_clause_t workspace_scope =
       background_workspace_clause(parent->completion_workspace_name,
@@ -26480,7 +26496,13 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
     command_subject_index_t *subjects, uint32_t *visits,
     background_output_memo_t *memo, background_parent_cache_t *parent,
     env_prefix_index_t *environment) {
-  bool has_cut = parent && parent->has_completion_cuts;
+  /* A possible global join can cut either lexical access. Do not
+   * assume that an unproved key-specific join covers an arbitrary file. */
+  bool possible_global = parent && parent->has_possible_completion &&
+                         !parent->completion_file.length &&
+                         !parent->completion_bound_file &&
+                         !parent->completion_tree_scope;
+  bool has_cut = parent && (parent->has_completion_cuts || possible_global);
   const st_policy_t *completion = has_cut ? parent->completion_policy : NULL;
   const sg_effect_clause_t *completion_selector =
       has_cut ? parent->completion_selector : NULL;
@@ -26523,6 +26545,13 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
        (memo->reader && reader && equal_route_selector(memo->reader, reader))))
     return SG_OK;
   background_paths_t paths;
+  shell_flow_edge_cuts_t optimistic_cuts;
+  paths.optimistic_cuts = NULL;
+  if (possible_global) {
+    background_assume_possible_completions(parent, &optimistic_cuts);
+    paths.optimistic_cuts = &optimistic_cuts;
+    paths.optimistic_pair.owner = SHELL_FLOW_NO_OWNER;
+  }
   paths.parent = parent;
   paths.bound_completion = NULL;
   background_access_cohorts_t cohorts = {0};
