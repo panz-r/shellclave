@@ -2628,6 +2628,11 @@ typedef struct {
    * entries and authored empty components use their own launch CWD lane.
    * Copied on install; does not assert filesystem identity or lookup. */
   sg_effect_operand_bytes_t path_list_directory_suffix;
+  /* Fixed search lists can additionally assign different canonical directory
+   * suffixes to the first eight positions. Each frame is one position; an
+   * empty frame leaves that slot unconstrained. A nonempty frame requires
+   * the corresponding component to exist. Copied on install. */
+  sg_effect_operand_bytes_t path_list_position_directory_suffixes;
   /* On unary scoped pathname tails with a declared path_window_marker, or
    * with a separately admitted helper_data_marker,
    * permit exactly zero targets in the located data window of an admitted

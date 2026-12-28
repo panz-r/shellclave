@@ -2712,6 +2712,39 @@ static SHELL_NONNULL(1) unsigned path_list_required_position(
   return 0u;
 }
 
+/* Frames are immutable in an installed plan. When decoding checked
+ * frames, keep zero-width rows as position gaps instead of collapsing them. */
+static unsigned
+decode_path_list_position_suffixes(sg_effect_operand_bytes_t spec,
+                                   sg_effect_operand_bytes_t *out) {
+  if (!spec.length)
+    return spec.data ? UINT_MAX : 0u;
+  if (!spec.data)
+    return UINT_MAX;
+  unsigned index = 0u, last = 0u;
+  shell_netstring_iter_t iter;
+  shell_netstring_iter_init(&iter, spec.data, spec.length);
+  shell_netstring_view_t field;
+  shell_netstring_status_t status;
+  while ((status = shell_netstring_iter_next(&iter, &field)) ==
+         SHELL_NETSTRING_OK) {
+    if (index == EFFECT_PATH_ROOT_LIMIT)
+      return UINT_MAX;
+    sg_effect_operand_bytes_t role = {(const char *)field.payload,
+                                      field.payload_length};
+    if (role.length) {
+      if (!valid_relative_setup_path(role.data, role.length) ||
+          (role.length == 1u && role.data[0] == '.'))
+        return UINT_MAX;
+      last = index + 1u;
+    }
+    if (out)
+      out[index] = role;
+    ++index;
+  }
+  return status == SHELL_NETSTRING_DONE && last ? last : UINT_MAX;
+}
+
 static SHELL_NONNULL(1) bool traversal_needs_target_keys(
     const sg_effect_clause_t *clause) {
   return clause->traversal_requires_distinct_targets ||
@@ -4035,6 +4068,13 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
       (!fixed_env_path_list_kind(c->kind) ||
        !valid_relative_setup_path(list_suffix.data, list_suffix.length) ||
        (list_suffix.length == 1u && list_suffix.data[0] == '.')))
+    return false;
+  unsigned suffix_position = decode_path_list_position_suffixes(
+      c->path_list_position_directory_suffixes, NULL);
+  if (suffix_position && (suffix_position > EFFECT_PATH_ROOT_LIMIT ||
+                          !fixed_env_path_list_kind(c->kind) ||
+                          (c->path_list_maximum_components &&
+                           suffix_position > c->path_list_maximum_components)))
     return false;
   unsigned last_position = path_list_required_position(c);
   if (last_position && (c->kind != SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREES ||
@@ -5491,6 +5531,7 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
        (batch_invocation_verification(r) ||
         original_open_verification_scope(r)));
   if (r->second.path_list_directory_suffix.length ||
+      r->second.path_list_position_directory_suffixes.length ||
       path_list_required_position(&r->second) ||
       r->second.path_list_required_roots ||
       r->second.path_list_minimum_components ||
@@ -5502,6 +5543,7 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       r->second.path_list_required_empty_slots ||
       (r->invalidator &&
        (r->invalidator->path_list_directory_suffix.length ||
+        r->invalidator->path_list_position_directory_suffixes.length ||
         path_list_required_position(r->invalidator) ||
         r->invalidator->path_list_required_roots ||
         r->invalidator->path_list_minimum_components ||
@@ -7683,6 +7725,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) size_t
           : clause->path_length;
   text += clause->executable_root_suffix.length;
   text += clause->path_list_directory_suffix.length;
+  text += clause->path_list_position_directory_suffixes.length;
   text += clause->helper_binding_descriptor_prefix.length;
   text += clause->traversal_root_allowed_expansions.length;
   text += clause->traversal_excluded_subtrees.length;
@@ -7712,6 +7755,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) void compile_clause(
     char **next_text) {
   copy_operand_bytes(&c->executable_root_suffix, next_text);
   copy_operand_bytes(&c->path_list_directory_suffix, next_text);
+  copy_operand_bytes(&c->path_list_position_directory_suffixes, next_text);
   copy_operand_bytes(&c->helper_binding_descriptor_prefix, next_text);
   copy_operand_bytes(&c->traversal_root_allowed_expansions, next_text);
   copy_operand_bytes(&c->traversal_excluded_subtrees, next_text);
@@ -18991,6 +19035,8 @@ static bool same_projected_search_directory(launch_environment_root_t a,
 typedef struct {
   sg_effect_operand_bytes_t member[EFFECT_PATH_ROOT_LIMIT];
   size_t count;
+  sg_effect_operand_bytes_t suffix[EFFECT_PATH_ROOT_LIMIT];
+  size_t last_suffix;
 } fixed_env_roots_t;
 
 #ifdef SHELLGATE_TEST_ALLOCATOR
@@ -19004,11 +19050,13 @@ size_t sg_test_search_list_root_decodes(void) {
  * immutable bytes. Decode the frame descriptors once per active step,
  * not once per candidate command, environment alternative or CWD lane. */
 static SHELL_NONNULL(3) void prepare_fixed_env_roots(
-    sg_effect_kind_t kind, sg_effect_operand_bytes_t spec,
+    const sg_effect_clause_t *clause, sg_effect_operand_bytes_t spec,
     fixed_env_roots_t *out) {
+  out->last_suffix = decode_path_list_position_suffixes(
+      clause->path_list_position_directory_suffixes, out->suffix);
   if (!spec.data) {
     out->count = 0u;
-  } else if (kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREES) {
+  } else if (clause->kind == SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREES) {
 #ifdef SHELLGATE_TEST_ALLOCATOR
     ++test_search_list_root_decodes;
 #endif
@@ -19043,8 +19091,10 @@ typedef struct {
 static fact_truth_t search_directory_suffix(launch_environment_root_t root,
                                             sg_effect_operand_bytes_t suffix) {
   if (root.relative.length >= suffix.length)
-    return canonical_component_suffix(root.relative, suffix) ? FACT_YES
-                                                             : FACT_NO;
+    return equal_operand_bytes(root.relative, suffix) ||
+                   canonical_component_suffix(root.relative, suffix)
+               ? FACT_YES
+               : FACT_NO;
   if (root.relative.length) {
     if (!canonical_component_suffix(suffix, root.relative))
       return FACT_NO;
@@ -19062,9 +19112,14 @@ static SHELL_NONNULL(1, 2, 3) void advance_fixed_path_lane(
   const sg_effect_clause_t *clause = test->clause;
   launch_environment_root_t anchored =
       anchor_environment_root(component, test->cwd[role]);
-  if (clause->path_list_directory_suffix.length) {
-    fact_truth_t suffix =
-        search_directory_suffix(anchored, clause->path_list_directory_suffix);
+  sg_effect_operand_bytes_t suffixes[2] = {
+      clause->path_list_directory_suffix,
+      position <= test->roots->last_suffix ? test->roots->suffix[position - 1u]
+                                           : (sg_effect_operand_bytes_t){0}};
+  for (unsigned j = 0; j < 2; ++j) {
+    if (!suffixes[j].length)
+      continue;
+    fact_truth_t suffix = search_directory_suffix(anchored, suffixes[j]);
     if (suffix == FACT_NO) {
       lane->verdict = FACT_NO;
       return;
@@ -19236,7 +19291,8 @@ static SHELL_NONNULL(2) fact_truth_t
   }
   if (pending_forms || pending_empty ||
       position < clause->path_list_minimum_components ||
-      position < path_list_required_position(clause))
+      position < path_list_required_position(clause) ||
+      position < test->roots->last_suffix)
     return FACT_NO;
   unsigned wanted = clause->path_list_executable_directory_position;
   fact_truth_t first = finish_fixed_path_lane(&lane[0], position, wanted);
@@ -19975,7 +20031,7 @@ static SHELL_NONNULL(1) fact_truth_t
   if (env_path_list_kind(kind)) {
     fixed_env_roots_t roots;
     prepare_fixed_env_roots(
-        kind, (sg_effect_operand_bytes_t){wanted, wanted_length}, &roots);
+        clause, (sg_effect_operand_bytes_t){wanted, wanted_length}, &roots);
     fixed_env_path_cover_t cover = {.clause = clause,
                                     .roots = &roots,
                                     .mask = {UINT8_MAX},
@@ -21952,8 +22008,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
     return error;
   fixed_env_roots_t fixed_roots;
   if (fixed_list)
-    prepare_fixed_env_roots(c->kind,
-                            (sg_effect_operand_bytes_t){value, value_length},
+    prepare_fixed_env_roots(c, (sg_effect_operand_bytes_t){value, value_length},
                             &fixed_roots);
   const env_inherited_entry_t *inherited = NULL;
   bool effective =
