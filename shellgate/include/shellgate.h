@@ -4332,6 +4332,10 @@ typedef struct {
    * the key's relative component depth in each possible root. Zero is
    * unbounded. A deeper key retains its uncut route in that root. */
   uint16_t background_completion_file_tree_maximum_depth;
+  /* Require at least this many components below each admitted root.
+   * Zero retains the strict-descendant default. A nearer administrative
+   * path does not borrow a deeper completion contract. */
+  uint16_t background_completion_file_tree_minimum_depth;
   /* Scope each admitted completion to known keys strictly below that
    * invocation's covered absolute working directory. Every covered
    * directory must contain the key. Unresolved or disjoint directories

@@ -5701,11 +5701,15 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
        r->background_completion_at_cwd_tree))
     return false;
   if ((r->background_completion_file_tree && !completion_file.length) ||
-      (r->background_completion_file_tree_maximum_depth &&
+      ((r->background_completion_file_tree_maximum_depth ||
+        r->background_completion_file_tree_minimum_depth) &&
        !r->background_completion_file_tree &&
        !r->background_completion_at_cwd_tree &&
        !r->background_completion_at_workspace_tree &&
-       !r->background_completion_bound_subtree))
+       !r->background_completion_bound_subtree) ||
+      (r->background_completion_file_tree_maximum_depth &&
+       r->background_completion_file_tree_minimum_depth >
+           r->background_completion_file_tree_maximum_depth))
     return false;
   /* Bound-subtree qualification shares the same proved pathname
    * candidates as exact bound-file completion, including retained opens. */
@@ -25381,7 +25385,7 @@ typedef struct {
   uint16_t used;
   uint8_t count;
   sg_effect_operand_bytes_t scope_root;
-  uint16_t scope_maximum_depth;
+  uint16_t scope_maximum_depth, scope_minimum_depth;
   uint64_t scope_keys[ROUTE_KEY_PLANES];
   /* An optional borrowed reverse map, fed by the same label insertion. */
   uint16_t *slot_by_label;
@@ -25390,7 +25394,7 @@ typedef struct {
 static SHELL_NONNULL(1) void route_keys_init(route_keys_t *keys) {
   keys->used = keys->count = 0;
   keys->scope_root = (sg_effect_operand_bytes_t){0};
-  keys->scope_maximum_depth = 0u;
+  keys->scope_maximum_depth = keys->scope_minimum_depth = 0u;
   keys->slot_by_label = NULL;
 }
 
@@ -25432,7 +25436,9 @@ static SHELL_NONNULL(1, 2) uint8_t
       file_tree_membership(bytes, len, false, keys->scope_root.data,
                            keys->scope_root.length, true) == FACT_YES &&
       relative_target_depth_allowed(bytes, len, keys->scope_root.length,
-                                    keys->scope_maximum_depth)) {
+                                    keys->scope_maximum_depth) &&
+      relative_target_depth_at_least(bytes, len, keys->scope_root.length,
+                                     keys->scope_minimum_depth)) {
     unsigned bit = label - 1u;
     keys->scope_keys[bit / 64u] |= UINT64_C(1) << (bit % 64u);
   }
@@ -25854,7 +25860,8 @@ typedef struct {
   uint8_t captures, completion_phases;
   bool uses_parent, completion_bound_file, completion_file_tree;
   uint8_t completion_tree_scope;
-  uint16_t completion_file_tree_maximum_depth;
+  uint16_t completion_file_tree_maximum_depth,
+      completion_file_tree_minimum_depth;
   bool completion_workspace_precedence;
   uint8_t completion_workspace_origin; /* enum env_binding_origin */
   uint8_t completion_workspace_rows;
@@ -25913,7 +25920,7 @@ typedef struct {
   uint16_t possible_next[2u * SHELL_FLOW_MAX_POINTS];
   uint16_t slot_by_label[SHELL_DEP_MAX_NODES];
   uint16_t *certain_depth; /* Optional residual depth per projected raw port. */
-  unsigned maximum_depth;
+  unsigned maximum_depth, minimum_depth;
   shell_flow_edge_cuts_t
       *wide_possible; /* Only for bounded workspace covers. */
   bool has_wide_possible;
@@ -26220,7 +26227,7 @@ static SHELL_NONNULL(1) void background_hot_insert(background_hot_key_t *hot,
 static SHELL_NONNULL(1, 2, 5) void background_collect_completion_cuts(
     background_bound_completion_t *bound, const shell_flow_graph_t *flow,
     uint8_t label, unsigned depth, background_cut_cell_t *cell) {
-  if (!label)
+  if (!label || depth < bound->minimum_depth)
     return;
   bool within_depth = !bound->maximum_depth || depth <= bound->maximum_depth;
   for (uint16_t link = within_depth ? bound->head[label - 1u] : 0u; link;) {
@@ -26281,30 +26288,37 @@ static SHELL_NONNULL(1, 2, 4) void background_collect_tree_completion_cuts(
                                 paths->keys.bytes + root->offset, root->length))
         continue;
       unsigned depth = 0u;
-      if (bound->maximum_depth) {
+      if (bound->minimum_depth || bound->maximum_depth) {
+        unsigned stop =
+            bound->maximum_depth ? bound->maximum_depth : bound->minimum_depth;
         size_t offset = root->length + (root->length != 1u);
-        depth = (unsigned)bounded_suffix_depth(
-            path + offset, slot->length - offset, bound->maximum_depth);
+        depth = (unsigned)bounded_suffix_depth(path + offset,
+                                               slot->length - offset, stop);
       }
       background_collect_completion_cuts(bound, &paths->parent->graph,
                                          root_label, depth, cell);
     }
     return;
   }
-  if (bound->maximum_depth) {
-    /* Only the nearest bounded ancestors can contribute. Walk backward
+  if (bound->minimum_depth || bound->maximum_depth) {
+    /* Only eligible ancestor depths can contribute. Walk backward
      * once, without re-counting the suffix for every interned root. */
     unsigned depth = 1u;
     for (uint16_t at = slot->length; at-- > 0u;)
       if (path[at] == '/') {
+        if (depth++ < bound->minimum_depth)
+          continue;
         uint16_t width = at ? at : 1u;
+        if (width == slot->length)
+          continue; /* "/" has no strict ancestor, including itself. */
 #ifdef SHELLGATE_TEST_ALLOCATOR
         ++test_background_completion_root_probes;
 #endif
         background_collect_completion_cuts(
             bound, &paths->parent->graph,
-            route_key_lookup(&paths->keys, path, width), depth, cell);
-        if (++depth > bound->maximum_depth && !bound->has_relaxed_possible)
+            route_key_lookup(&paths->keys, path, width), depth - 1u, cell);
+        if (bound->maximum_depth && depth > bound->maximum_depth &&
+            !bound->has_relaxed_possible)
           break;
       }
     return;
@@ -30237,7 +30251,8 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
     command_subject_index_t *subjects, uint32_t *visits,
     background_output_memo_t *memo, background_parent_cache_t *parent,
     env_prefix_index_t *environment, uint8_t exits,
-    const shell_flow_point_set_t *completion_live, uint16_t maximum_depth) {
+    const shell_flow_point_set_t *completion_live, uint16_t maximum_depth,
+    uint16_t minimum_depth) {
   /* A global or fixed lexical contract has one possible cut mask.
    * For a fixed scope, only a matching key will use that mask. */
   bool possible_fixed = parent && parent->has_possible_completion &&
@@ -30266,6 +30281,9 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
   uint16_t tree_depth = has_cut && (file_tree || parent->completion_tree_scope)
                             ? maximum_depth
                             : 0u;
+  uint16_t tree_minimum =
+      has_cut && (file_tree || parent->completion_tree_scope) ? minimum_depth
+                                                              : 0u;
   bool workspace_precedence =
       has_cut && parent->completion_workspace_precedence;
   uint8_t workspace_origin =
@@ -30287,6 +30305,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
       memo->completion_bound_file == bound_file &&
       memo->completion_file_tree == file_tree &&
       memo->completion_file_tree_maximum_depth == tree_depth &&
+      memo->completion_file_tree_minimum_depth == tree_minimum &&
       memo->completion_tree_scope == tree_scope &&
       memo->completion_workspace_precedence == workspace_precedence &&
       memo->completion_workspace_origin == workspace_origin &&
@@ -30332,6 +30351,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
   if (file_tree) {
     paths.keys.scope_root = completion_file;
     paths.keys.scope_maximum_depth = tree_depth;
+    paths.keys.scope_minimum_depth = tree_minimum;
     memset(paths.keys.scope_keys, 0, sizeof paths.keys.scope_keys);
   }
   paths.witness_count = paths.hot_count = paths.completion_file_label = 0;
@@ -30341,6 +30361,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
   background_bound_completion_t bound;
   if (bound_file || tree_scope) {
     bound.maximum_depth = tree_scope ? tree_depth : 0u;
+    bound.minimum_depth = tree_scope ? tree_minimum : 0u;
     bound.certain_depth = bound.maximum_depth ? completion_depth : NULL;
     bound.wide_possible = tree_scope == BACKGROUND_TREE_WORKSPACE && tree_depth
                               ? &wide_workspace_cuts
@@ -30383,6 +30404,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
       .completion_bound_file = bound_file,
       .completion_file_tree = file_tree,
       .completion_file_tree_maximum_depth = tree_depth,
+      .completion_file_tree_minimum_depth = tree_minimum,
       .completion_tree_scope = tree_scope,
       .completion_workspace_precedence = workspace_precedence,
       .completion_workspace_origin = workspace_origin,
@@ -37741,7 +37763,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
       error = background_output_conflict(
           graph, &step->rule.first, reader, captures, &subjects, &visits,
           &background_outputs, parent, &env_prefix, exits, suffix,
-          step->rule.background_completion_file_tree_maximum_depth);
+          step->rule.background_completion_file_tree_maximum_depth,
+          step->rule.background_completion_file_tree_minimum_depth);
       if (error != SG_OK)
         return error;
       fact_truth_t conflict = background_outputs.conflict;

@@ -40046,6 +40046,21 @@ static void test_declared_background_completion_boundary(void) {
   bounded_tree.background_completion_file_tree = false;
   CHECK(sg_gate_set_effect_rules(gate, &bounded_tree, 1) == SG_ERR_INVALID);
 
+  sg_effect_rule_t depth_band = tree_cut;
+  depth_band.background_completion_file =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("/project/inside");
+  depth_band.background_completion_file_tree_minimum_depth = 2u;
+  depth_band.background_completion_file_tree_maximum_depth = 2u;
+  CHECK(sg_gate_set_effect_rules(gate, &depth_band, 1) == SG_OK);
+  check(gate, descendant, SG_EFFECT_MATCH, SG_VERDICT_DENY, depth_band.id);
+  check(gate, deeper, SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "emit_fixture inside/one/two/a & if finish_jobs_fixture; "
+        "then read_fixture inside/one/two/a & fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, depth_band.id);
+  depth_band.background_completion_file_tree_minimum_depth = 3u;
+  CHECK(sg_gate_set_effect_rules(gate, &depth_band, 1) == SG_ERR_INVALID);
+
   sg_effect_rule_t cwd_cut = rule;
   cwd_cut.background_completion_literal_argument = 0u;
   cwd_cut.background_completion_at_cwd_tree = true;
@@ -40118,6 +40133,16 @@ static void test_declared_background_completion_boundary(void) {
   bounded_cwd.background_completion_file_tree_maximum_depth = 2u;
   CHECK(sg_gate_set_effect_rules(gate, &bounded_cwd, 1) == SG_OK);
   check(gate, nested_join, SG_EFFECT_NO_MATCH, 0, 0);
+
+  sg_effect_rule_t deeper_cwd = cwd_cut;
+  deeper_cwd.background_completion_file_tree_minimum_depth = 2u;
+  CHECK(sg_gate_set_effect_rules(gate, &deeper_cwd, 1) == SG_OK);
+  check(gate, cwd_join, SG_EFFECT_MATCH, SG_VERDICT_DENY, deeper_cwd.id);
+  check(gate, nested_join, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, deeper_cwd.id);
+  check(gate,
+        "emit_fixture inside/deep/a & if cd ./inside && finish_jobs_fixture; "
+        "then read_fixture /project/inside/deep/a & fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
 
   sg_effect_rule_t workspace_cut = cwd_cut;
   workspace_cut.background_completion_at_cwd_tree = false;
