@@ -4647,7 +4647,11 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
          ~SG_EFFECT_BACKGROUND_COMPLETION_ANY_RETURN))) ||
       (r->pathname_budget_checkpoint &&
        r->action != SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS &&
-       r->action != SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED))
+       r->action != SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED &&
+       r->action != SG_EFFECT_DENY_IF_DISTINCT_PATH_TARGETS_EXCEED &&
+       !(distinct_target_cap(r->action) &&
+         (setup_path_selector_kind(r->first.kind) ||
+          r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL))))
     return false;
   if (r->pathname_budget_checkpoint_per_workspace &&
       (!r->pathname_budget_checkpoint || !r->pathname_budget_per_workspace))
@@ -28341,6 +28345,27 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8, 9, 10) sg_error_t
       edge);
 }
 
+static SHELL_NONNULL(1, 2, 3, 4) uint16_t
+    cached_sparse_distinct_edge(const shell_flow_graph_t *flow,
+                                const shell_flow_point_set_t *reached,
+                                flow_schedule_cache_t *schedule,
+                                open_route_index_t *memo, uint8_t cap) {
+  if (memo->stream.keys.count > cap) {
+    unsigned slot = cap - 1u, bit = 1u << slot;
+    if (!(memo->distinct_known & bit)) {
+      ensure_flow_schedule(flow, reached, schedule);
+      uint16_t at = shell_flow_sparse_distinct_limit(
+          flow, &schedule->value, SHELL_FLOW_ENTRY_ID, memo->stream.offsets,
+          memo->stream.labels, cap);
+      memo->distinct_conflicts[slot] =
+          at == SHELL_FLOW_NO_POINT ? UINT16_MAX : memo->stream.edges[at];
+      memo->distinct_known |= (uint8_t)bit;
+    }
+    return memo->distinct_conflicts[slot];
+  }
+  return UINT16_MAX;
+}
+
 /* A possible checkpoint is omitted from the upper-bound history, since
  * there may be no reset. Include it in a lower-bound history, so an
  * uncertain command can never cause a spurious proved excess. */
@@ -28397,9 +28422,17 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8, 9, 11) sg_error_t
       }
     }
   }
-  uint8_t limit = (uint8_t)step->rule.max_attempts;
+  uint8_t implicit = distinct_target_cap(step->rule.action);
+  uint8_t limit = implicit ? implicit : (uint8_t)step->rule.max_attempts;
   bool per_workspace = step->rule.pathname_budget_per_workspace;
+  bool distinct =
+      implicit ||
+      step->rule.action == SG_EFFECT_DENY_IF_DISTINCT_PATH_TARGETS_EXCEED;
   if (!checkpoint->has_cuts) {
+    if (distinct) {
+      *edge = cached_sparse_distinct_edge(flow, reached, schedule, memo, limit);
+      return SG_OK;
+    }
     if (per_workspace)
       return workspace_attempt_edge(flow, reached, schedule, memo, limit,
                                     visits, edge);
@@ -28436,6 +28469,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8, 9, 11) sg_error_t
           limit, visits, &checkpoint->edge);
       if (error != SG_OK)
         return error;
+    } else if (distinct) {
+      uint16_t witness = shell_flow_sparse_distinct_limit_on_schedule(
+          flow, &retained, SHELL_FLOW_ENTRY_ID, &checkpoint->cuts,
+          memo->stream.offsets, memo->stream.labels, limit);
+      checkpoint->edge = witness == SHELL_FLOW_NO_POINT
+                             ? UINT16_MAX
+                             : memo->stream.edges[witness];
     } else {
       uint16_t witness = shell_flow_sparse_total_attempt_limit_on_schedule(
           flow, &retained, &checkpoint->cuts, memo->stream.offsets, limit,
@@ -28451,27 +28491,6 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8, 9, 11) sg_error_t
   }
   *edge = checkpoint->edge;
   return SG_OK;
-}
-
-static SHELL_NONNULL(1, 2, 3, 4) uint16_t
-    cached_sparse_distinct_edge(const shell_flow_graph_t *flow,
-                                const shell_flow_point_set_t *reached,
-                                flow_schedule_cache_t *schedule,
-                                open_route_index_t *memo, uint8_t cap) {
-  if (memo->stream.keys.count > cap) {
-    unsigned slot = cap - 1u, bit = 1u << slot;
-    if (!(memo->distinct_known & bit)) {
-      ensure_flow_schedule(flow, reached, schedule);
-      uint16_t at = shell_flow_sparse_distinct_limit(
-          flow, &schedule->value, SHELL_FLOW_ENTRY_ID, memo->stream.offsets,
-          memo->stream.labels, cap);
-      memo->distinct_conflicts[slot] =
-          at == SHELL_FLOW_NO_POINT ? UINT16_MAX : memo->stream.edges[at];
-      memo->distinct_known |= (uint8_t)bit;
-    }
-    return memo->distinct_conflicts[slot];
-  }
-  return UINT16_MAX;
 }
 
 /* Return the selected captured open that crosses the modeled bound.
@@ -28555,14 +28574,14 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
     uint8_t cap = explicit_distinct_key_cap(step->rule.action)
                       ? (uint8_t)step->rule.max_attempts
                       : distinct_target_cap(step->rule.action);
-    if (cap)
-      edge = cached_sparse_distinct_edge(flow, reached, schedule, memo, cap);
-    else if (step->rule.pathname_budget_checkpoint) {
+    if (step->rule.pathname_budget_checkpoint) {
       error = checkpoint_open_attempt_edge(step, flow, reached, schedule, memo,
                                            subjects, completion_live, visits,
                                            &edge, proof_only, &workspace);
       if (error != SG_OK)
         return error;
+    } else if (cap) {
+      edge = cached_sparse_distinct_edge(flow, reached, schedule, memo, cap);
     } else if (step->rule.pathname_budget_per_workspace) {
       error = workspace_attempt_edge(flow, reached, schedule, memo,
                                      (uint8_t)step->rule.max_attempts, visits,

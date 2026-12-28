@@ -26672,6 +26672,32 @@ static void test_path_attempts_between_admitted_checkpoints(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   rule.pathname_budget_checkpoint = NULL;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.action = SG_EFFECT_DENY_IF_DISTINCT_PATH_TARGETS_EXCEED;
+  rule.budget_exits = 0u;
+  rule.pathname_budget_checkpoint = checkpoint;
+  rule.pathname_budget_checkpoint_phases =
+      SG_EFFECT_BACKGROUND_COMPLETION_RAW_SUCCESS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, success, SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, failure, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "prune_fixture a; prune_fixture ./a", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "prune_fixture a; prune_fixture b", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, uncertain, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.budget_exits = SG_EFFECT_CLEANUP_EXIT_SUCCESS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "prune_fixture a b; checkpoint_fixture named; true",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "prune_fixture a b; checkpoint_fixture named; false",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_REQUIRE_SINGLE_FILE_TARGET;
+  rule.max_attempts = 0u;
+  rule.budget_exits = 0u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, success, SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, failure, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, uncertain, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "prune_fixture a; prune_fixture ./a", SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(checkpoint);
   st_policy_free(flow);

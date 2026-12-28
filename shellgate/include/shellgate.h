@@ -3860,8 +3860,9 @@ typedef struct {
    * verification for that key can restore the proof. */
   bool invalidator_requires_success;
   uint8_t command_budget_phase; /* sg_effect_command_budget_phase_t */
-  /* Total pathname attempt budgets may reset the count on ordinary raw
-   * returns of a separately admitted synchronous checkpoint command.
+  /* Total pathname attempt budgets and distinct pathname stream
+   * caps may reset their history on ordinary raw returns of a separately
+   * admitted synchronous checkpoint command.
    * Select SG_EFFECT_BACKGROUND_COMPLETION_RAW_* bits; zero defaults to
    * success. A compound status, failed setup, pipeline member or
    * isolated/background return supplies no checkpoint. Count resets on
