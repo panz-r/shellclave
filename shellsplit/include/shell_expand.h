@@ -75,17 +75,17 @@ typedef enum {
    * syntax, including a supported unquoted parameter's value operand.
    * Matching patterns and error-message operands do not supply glob
    * syntax to the enclosing word. A composition of unquoted ordinary named or
-   * positional parameters and inert or fully quoted literal spans is also
-   * eligible. The application certifies this exact expansion at every reaching
-   * state under the effective pathname-expansion options. MATCHES requires only
-   * nonempty NUL-free matched paths and at least one result. UNMATCHED requires
-   * one retained nonempty NUL-free fallback field and no matches. MIXED
-   * certifies that all fields are nonempty NUL-free, that at least one matched
-   * a pathname and at least one retained an unmatched pattern, for every
-   * reaching state of this same occurrence. It does not identify which field is
-   * which. For incomplete provenance use ordinary RESOLVED or UNRESOLVED. This
-   * never establishes file identity, containment, or safety of the matched
-   * paths. */
+   * positional parameters with inert literals or quote-protected scalars
+   * and literals is also eligible. The application certifies this exact
+   * expansion at every reaching state under the effective pathname-expansion
+   * options. MATCHES requires only nonempty NUL-free matched paths and at least
+   * one result. UNMATCHED requires one retained nonempty NUL-free fallback
+   * field and no matches. MIXED certifies that all fields are nonempty
+   * NUL-free, that at least one matched a pathname and at least one retained an
+   * unmatched pattern, for every reaching state of this same occurrence. It
+   * does not identify which field is which. For incomplete provenance use
+   * ordinary RESOLVED or UNRESOLVED. This never establishes file identity,
+   * containment, or safety of the matched paths. */
   SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES = 2,
   SHELL_EXPAND_RESOLVED_PATHNAME_UNMATCHED = 3,
   SHELL_EXPAND_RESOLVED_PATHNAME_MIXED = 4,

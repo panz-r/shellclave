@@ -54460,9 +54460,24 @@ static void test_glob_evidence_from_unquoted_parameter(void) {
                       rule.id);
   fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
   static const char dynamic_prefix[] = "collect_fixture -- \"$prefix\"$PATTERN";
+  model.source_spelling =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("17:\"$prefix\"$PATTERN,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   fields.spelling = "\"$prefix\"$PATTERN";
-  CHECK(sg_gate_evaluate(gate, dynamic_prefix, sizeof dynamic_prefix - 1u,
-                         buffer, bytes, &result) == SG_ERR_EXPAND);
+  fields.fields = "7:prefix*,";
+  check_source_fields(gate, dynamic_prefix, buffer, bytes, SG_EFFECT_NO_MATCH,
+                      0);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_UNMATCHED;
+  check_source_fields(gate, dynamic_prefix, buffer, bytes, SG_EFFECT_MATCH,
+                      rule.id);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED;
+  check_source_fields(gate, dynamic_prefix, buffer, bytes, SG_EFFECT_UNKNOWN,
+                      rule.id);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+  static const char list_prefix[] = "collect_fixture -- \"$@\"$PATTERN";
+  fields.spelling = "\"$@\"$PATTERN";
+  CHECK(sg_gate_evaluate(gate, list_prefix, sizeof list_prefix - 1u, buffer,
+                         bytes, &result) == SG_ERR_EXPAND);
   const char positional_glob[] = "collect_fixture -- ${PATTERN}$1/end";
   model.source_spelling = (sg_effect_operand_bytes_t)OPERAND_TEXT(
       "16:${PATTERN}$1/end,5:${10},2:$1,");

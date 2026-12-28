@@ -148,50 +148,56 @@ static bool expand_pathname_inert_byte(unsigned char byte) {
   return shell_ascii_alnum(byte) || (byte && strchr("_./:-+@%", byte));
 }
 
-/* Literal intervals are deliberately narrower than the shell grammar:
- * protect whole quoted literals, but don't admit another active expansion.
- * The outer fragment scan separately rejects dynamic fragments in quotes. */
-static SHELL_NONNULL(1) bool expand_pathname_literal_span(const char *text,
-                                                          size_t length) {
-  size_t position = 0;
-  while (position < length) {
-    unsigned char byte = (unsigned char)text[position];
+/* Scan each inert gap once. A quoted span can extend over several
+ * fragments; the fragment cursor independently validates what is active
+ * inside it. The literal cursor then skips that entire protected span. */
+static SHELL_NONNULL(1, 4) bool expand_pathname_literal_prefix(const char *text,
+                                                               size_t length,
+                                                               size_t limit,
+                                                               size_t *cursor) {
+  while (*cursor < limit) {
+    unsigned char byte = (unsigned char)text[*cursor];
     if (byte == '\'' || byte == '"') {
       size_t after;
-      if (!shell_source_skip_complete_quoted_text(text, length, position,
+      if (!shell_source_skip_complete_quoted_text(text, length, *cursor,
                                                   (char)byte, &after))
         return false;
-      position = after;
+      *cursor = after;
     } else {
       if (!expand_pathname_inert_byte(byte) || !shell_source_work_charge(1))
         return false;
-      ++position;
+      ++*cursor;
     }
   }
   return true;
 }
 
-/* A composition of ordinary unquoted scalar occurrences can introduce
- * patterns. The shared fragment walk owns all expansion boundaries. The
- * resolver's evidence must still classify the entire single source word,
- * not infer a class from one of its pieces or from the resolved spelling. */
+/* Ordinary scalars may be joined with quote-protected ordinary scalars
+ * or literals. At least one unquoted reference can introduce a pattern;
+ * caller evidence classifies the entire word at every reaching state. */
 static SHELL_NONNULL(1) bool expand_pathname_scalar_fragments(const char *word,
                                                               size_t length) {
   shell_word_fragment_scan_t scan = {0};
   shell_word_fragment_view_t fragment;
-  size_t end = 0;
+  size_t cursor = 0;
+  bool unquoted = false;
   while (shell_source_next_word_fragment(word, length, &scan, &fragment)) {
     const char *name;
     size_t name_length;
-    if (fragment.quote || fragment.kind != SHELL_WORD_FRAGMENT_PARAMETER ||
-        !expand_pathname_literal_span(word + end, fragment.start - end) ||
+    if (fragment.kind != SHELL_WORD_FRAGMENT_PARAMETER ||
+        !expand_pathname_literal_prefix(word, length, fragment.start,
+                                        &cursor) ||
         !shell_source_word_parameter_name(word + fragment.start,
                                           fragment.after - fragment.start,
                                           &name, &name_length))
       return false;
-    end = fragment.after;
+    if (!fragment.quote) {
+      cursor = fragment.after;
+      unquoted = true;
+    }
   }
-  return end && expand_pathname_literal_span(word + end, length - end);
+  return unquoted && scan.position == length && !scan.quote &&
+         expand_pathname_literal_prefix(word, length, length, &cursor);
 }
 
 /* Quoted fragments may be joined with inert literal bytes without
