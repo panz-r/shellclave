@@ -51625,6 +51625,31 @@ static void test_explicit_executable_request_under_effective_root_list(void) {
                     "TOOL_ROOTS=local:/project/release/bin "
                     "/project/release/bin/tool",
                     &depth_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_effect_rule_t zero = rule;
+  zero.id += 101;
+  zero.first.path_list_empty_component_is_cwd = true;
+  CHECK(sg_gate_set_effect_rules(gate, &zero, 1) == SG_OK);
+  check_with_limits(gate, "cd ./release/bin && TOOL_ROOTS= ./bin/tool",
+                    &depth_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, zero.id);
+  check_with_limits(gate,
+                    "cd ./release/bin && TOOL_ROOTS= /project/release/bin/tool",
+                    &depth_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd ./release/bin && TOOL_ROOTS=:bad/../local "
+                    "/project/release/bin/tool",
+                    &depth_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, zero.id);
+  check_with_limits(gate,
+                    "cd /left || cd /right || cd /third || exit 1; "
+                    "TOOL_ROOTS=:/project/release/bin "
+                    "/project/release/bin/tool",
+                    &depth_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, zero.id);
+  zero.first.executable_environment_root_position = 2u;
+  CHECK(sg_gate_set_effect_rules(gate, &zero, 1) == SG_OK);
+  check_with_limits(gate,
+                    "cd /left || cd /right || cd /third || exit 1; "
+                    "TOOL_ROOTS=:/project/release/bin "
+                    "/project/release/bin/tool",
+                    &depth_limits, SG_EFFECT_NO_MATCH, 0, 0);
   rule.first.relative_environment_root = false;
   rule.first.executable_environment_root_position = 0;
   rule.first.maximum_path_tail_depth = 0;
@@ -52496,6 +52521,23 @@ static void test_helper_executable_under_effective_toolchain(void) {
                     "TOOLS=native DEFAULT_TOOLS=/away "
                     "wrap_cli -- native/cc task",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t zero = rule;
+  zero.id += 101;
+  zero.first.path_list_empty_component_is_cwd = true;
+  zero.first.executable_environment_root_position = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &zero, 1) == SG_OK);
+  check_with_limits(gate,
+                    "cd /project/left || cd /project/right || exit 1; "
+                    "TOOLS= DEFAULT_TOOLS=/away wrap_cli -- native/cc task",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "TOOLS=:/native wrap_cli -- /native/cc task", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, zero.id);
+  zero.first.executable_environment_root_position = 2u;
+  CHECK(sg_gate_set_effect_rules(gate, &zero, 1) == SG_OK);
+  check_with_limits(gate, "TOOLS=:/native wrap_cli -- /native/cc task", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "TOOLS=:/native:x/../y wrap_cli -- /native/cc task",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, zero.id);
   rule.first.executable_root_suffix =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("native/cc");
   rule.first.maximum_path_tail_depth = 1u;

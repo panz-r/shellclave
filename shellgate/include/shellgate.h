@@ -2496,9 +2496,10 @@ typedef struct {
    * explicit executable checks; this does not assert runtime lookup. */
   uint8_t path_list_executable_directory_position;
 
-  /* For a fixed environment search-list policy admitting relative entries,
-   * explicitly interpret a zero-width component as the modeled launch CWD,
-   * including an assigned empty value (one component). Components keep their
+  /* On fixed environment search lists and executable-request environment
+   * lists admitting relative entries, interpret a zero-width component as the
+   * modeled launch CWD, or the declared helper anchor when selected. An
+   * assigned empty value supplies one component. Components keep their
    * original position and must meet the same root, order and depth checks.
    * An absent variable does not contribute a component. This is a declared
    * list grammar and does not attest executable lookup. */

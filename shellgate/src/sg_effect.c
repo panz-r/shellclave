@@ -3713,7 +3713,10 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
        c->path_tail_common_root))
     return false;
   if (c->path_list_empty_component_is_cwd &&
-      (!fixed_env_path_list_kind(c->kind) || !c->relative_environment_root))
+      ((!fixed_env_path_list_kind(c->kind) &&
+        c->kind != SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IN_ENV_PATH_LIST &&
+        c->kind != SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IN_ENV_PATH_LIST) ||
+       !c->relative_environment_root))
     return false;
   if (c->path_list_executable_directory_position &&
       !c->path_list_includes_executable_directory)
@@ -15456,6 +15459,8 @@ static SHELL_NONNULL(1, 2) bool same_pathname_window_contract(
                              b->executable_root_suffix) &&
          a->executable_environment_root_position ==
              b->executable_environment_root_position &&
+         a->path_list_empty_component_is_cwd ==
+             b->path_list_empty_component_is_cwd &&
          a->workspace_root_requires_command_assignment ==
              b->workspace_root_requires_command_assignment &&
          a->workspace_root_requires_inherited_export ==
@@ -17208,6 +17213,22 @@ static fact_truth_t launch_path_in_environment_scope(
     document_key_view_t path, launch_environment_root_t root,
     enum launch_path_relation relation, unsigned maximum_depth);
 
+/* Keep empty components and position for every consumer of this colon
+ * grammar. Only an explicitly authored search-list contract maps the empty
+ * component to the same lexical request as ".". No filesystem is consulted. */
+static SHELL_NONNULL(2) sg_effect_operand_bytes_t
+    next_colon_component(sg_effect_operand_bytes_t list, size_t *next,
+                         bool empty_is_cwd) {
+  size_t start = *next, end = start;
+  while (end < list.length && list.data[end] != ':')
+    ++end;
+  *next = end + 1u;
+  if (end == start)
+    return empty_is_cwd ? (sg_effect_operand_bytes_t){".", 1u}
+                        : (sg_effect_operand_bytes_t){"", 0u};
+  return (sg_effect_operand_bytes_t){list.data + start, end - start};
+}
+
 /* Root declarations are already framed and bounded by installation. A
  * path-list entry is checked against the union, with segment boundaries. */
 static SHELL_NONNULL(2) fact_truth_t
@@ -17228,7 +17249,6 @@ static SHELL_NONNULL(2) fact_truth_t
     count = read_framed_path_roots(root, root_length, roots);
   else
     roots[count++] = (sg_effect_operand_bytes_t){root, root_length};
-  size_t start = 0;
   const uint8_t all = (uint8_t)((1u << count) - 1u);
   uint8_t common = all & seed;
   size_t prior_root = 0, position = 0;
@@ -17238,16 +17258,11 @@ static SHELL_NONNULL(2) fact_truth_t
   uint8_t represented = 0;
   bool seen_request_dir = !request_dir.length;
   fact_truth_t verdict = request;
-  for (size_t i = 0; i <= value.length; ++i) {
-    if (i < value.length && value.data[i] != ':')
-      continue;
-    size_t length = i - start;
-    const char *entry = length ? value.data + start : "";
-    if (!length && clause->path_list_empty_component_is_cwd) {
-      entry = ".";
-      length = 1u;
-    }
-    start = i + 1u;
+  for (size_t next = 0; next <= value.length;) {
+    sg_effect_operand_bytes_t component = next_colon_component(
+        value, &next, clause->path_list_empty_component_is_cwd);
+    const char *entry = component.data;
+    size_t length = component.length;
     ++position;
     if (length && entry[0] != '/' &&
         clause->kind == SG_EFFECT_COMMAND_ENV_WORKSPACE_PATH_LIST) {
@@ -17255,9 +17270,8 @@ static SHELL_NONNULL(2) fact_truth_t
         return FACT_NO;
       continue;
     }
-    launch_environment_root_t anchored =
-        project_environment_root((sg_effect_operand_bytes_t){entry, length},
-                                 cwd, clause->relative_environment_root);
+    launch_environment_root_t anchored = project_environment_root(
+        component, cwd, clause->relative_environment_root);
     if (anchored.valid == FACT_NO)
       return FACT_NO;
     if (anchored.valid == FACT_UNKNOWN) {
@@ -17360,22 +17374,12 @@ static SHELL_NONNULL(1, 2) sg_effect_operand_bytes_t
              : (sg_effect_operand_bytes_t){0};
 }
 
-/* Both executable and file policies use the same colon entry grammar.
- * Empty entries remain explicit; they are not markers for the launch CWD. */
 static SHELL_NONNULL(3) launch_environment_root_t
     next_environment_root(sg_effect_operand_bytes_t list,
                           sg_effect_operand_bytes_t cwd, size_t *next,
-                          bool relative_enabled) {
-  size_t start = *next;
-  size_t end = start;
-  while (end < list.length && list.data[end] != ':')
-    ++end;
-  *next = end + 1u;
-  return end == start
-             ? (launch_environment_root_t){.valid = FACT_NO}
-             : project_environment_root(
-                   (sg_effect_operand_bytes_t){list.data + start, end - start},
-                   cwd, relative_enabled);
+                          bool relative_enabled, bool empty_is_cwd) {
+  return project_environment_root(
+      next_colon_component(list, next, empty_is_cwd), cwd, relative_enabled);
 }
 
 static SHELL_NONNULL(3) fact_truth_t
@@ -17408,7 +17412,8 @@ static SHELL_NONNULL(4) fact_truth_t
   size_t position = 0;
   for (size_t next = 0; next <= roots.length;) {
     launch_environment_root_t root = next_environment_root(
-        roots, cwd, &next, clause->relative_environment_root);
+        roots, cwd, &next, clause->relative_environment_root,
+        clause->path_list_empty_component_is_cwd);
     if (root.valid == FACT_NO)
       return FACT_NO;
     /* Grammar is global, but an unselected relative root needs no
@@ -17434,10 +17439,11 @@ typedef struct {
 /* Compile each possible launch value once. A malformed root invalidates
  * that value even when an earlier root covers a target. An unsupported
  * list length cannot prove a policy result. */
-static SHELL_NONNULL(5) fact_truth_t
+static SHELL_NONNULL(6) fact_truth_t
     project_environment_root_list(sg_effect_operand_bytes_t bytes,
                                   sg_effect_operand_bytes_t cwd,
                                   bool relative_enabled, bool list,
+                                  bool empty_is_cwd,
                                   launch_environment_root_list_t *roots) {
   roots->count = 0;
   if (!list) {
@@ -17447,8 +17453,8 @@ static SHELL_NONNULL(5) fact_truth_t
   }
   fact_truth_t valid = FACT_YES;
   for (size_t next = 0; next <= bytes.length;) {
-    launch_environment_root_t root =
-        next_environment_root(bytes, cwd, &next, relative_enabled);
+    launch_environment_root_t root = next_environment_root(
+        bytes, cwd, &next, relative_enabled, empty_is_cwd);
     if (root.valid == FACT_NO)
       return FACT_NO;
     if (roots->count == EFFECT_PATH_ROOT_LIMIT) {
@@ -17484,14 +17490,13 @@ static SHELL_NONNULL(2) fact_truth_t
   return proof;
 }
 
-static SHELL_NONNULL(5) fact_truth_t
-    project_selected_workspace_roots(sg_effect_operand_bytes_t bytes,
-                                     sg_effect_operand_bytes_t cwd,
-                                     bool relative, bool lists,
-                                     launch_environment_root_list_t *roots,
-                                     uint8_t position) {
-  fact_truth_t grade =
-      project_environment_root_list(bytes, cwd, relative, lists, roots);
+static SHELL_NONNULL(3, 5) fact_truth_t project_selected_workspace_roots(
+    sg_effect_operand_bytes_t bytes, sg_effect_operand_bytes_t cwd,
+    const sg_effect_clause_t *clause, bool lists,
+    launch_environment_root_list_t *roots, uint8_t position) {
+  fact_truth_t grade = project_environment_root_list(
+      bytes, cwd, clause->relative_environment_root, lists,
+      clause->path_list_empty_component_is_cwd, roots);
   if (!position || grade == FACT_NO || !roots->count)
     return grade;
   if (position > roots->count) {
@@ -17548,8 +17553,7 @@ static SHELL_NONNULL(5) fact_truth_t launch_paths_in_environment_roots(
     const sg_effect_clause_t *clause, bool list) {
   launch_environment_root_list_t roots;
   fact_truth_t valid = project_selected_workspace_roots(
-      bytes, cwd, clause->relative_environment_root, list, &roots,
-      clause->workspace_root_position);
+      bytes, cwd, clause, list, &roots, clause->workspace_root_position);
   if (valid != FACT_YES)
     return valid;
   fact_truth_t proof = path_in_environment_root_list(
@@ -17641,8 +17645,8 @@ static SHELL_NONNULL(2) fact_truth_t
       test->clause->kind == SG_EFFECT_AUX_FD_FILES_OUTSIDE_ENV_PATH_LIST;
   for (unsigned lane = 0; lane < test->cwd_count; ++lane) {
     grade[lane] = project_selected_workspace_roots(
-        value, test->cwd[lane], test->clause->relative_environment_root, true,
-        &roots[lane], test->clause->workspace_root_position);
+        value, test->cwd[lane], test->clause, true, &roots[lane],
+        test->clause->workspace_root_position);
     if (grade[lane] == FACT_YES && roots[lane].count) {
       known_roots |= 1u << lane;
       if (common) {
@@ -17807,7 +17811,7 @@ static SHELL_NONNULL(1) fact_truth_t
     launch_environment_root_list_t roots;
     if (project_environment_root_list(bytes, cwd,
                                       clause->relative_environment_root, true,
-                                      &roots) != FACT_YES)
+                                      false, &roots) != FACT_YES)
       return FACT_UNKNOWN;
     fact_truth_t membership =
         path_in_environment_root_list(path, &roots, false, 0);
@@ -18438,12 +18442,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 7, 8, 9) fact_truth_t
                                      : FACT_UNKNOWN;
 }
 
-static SHELL_NONNULL(1) void prepare_batch_workspace_root(
+static SHELL_NONNULL(1, 4) void prepare_batch_workspace_root(
     batch_workspace_root_t *entry, sg_effect_operand_bytes_t bytes,
-    sg_effect_operand_bytes_t cwd, bool relative_enabled, bool lists,
+    sg_effect_operand_bytes_t cwd, const sg_effect_clause_t *clause, bool lists,
     uint8_t position) {
-  entry->validity = project_selected_workspace_roots(
-      bytes, cwd, relative_enabled, lists, &entry->roots, position);
+  entry->validity = project_selected_workspace_roots(bytes, cwd, clause, lists,
+                                                     &entry->roots, position);
   entry->result = entry->validity == FACT_YES && !entry->roots.count
                       ? FACT_NO
                       : entry->validity;
@@ -18721,7 +18725,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 8, 9) fact_truth_t workspace_tail_values(
                                 ? clause->executable_environment_root_position
                                 : clause->workspace_root_position;
     for (uint8_t j = 0; j < count; ++j)
-      prepare_batch_workspace_root(&declared[j], roots[j], cwd, relative, lists,
+      prepare_batch_workspace_root(&declared[j], roots[j], cwd, clause, lists,
                                    root_position);
     sg_effect_operand_bytes_t traversal_root = {0};
     effect_file_key_t root_scratch;
@@ -24963,7 +24967,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
                            : canonical_command_cwd(graph, cmd);
     for (uint8_t j = 0; j < winners->count; ++j) {
       scope->validity[lane][j] = project_selected_workspace_roots(
-          winners->values[j], cwd, selector->relative_environment_root,
+          winners->values[j], cwd, selector,
           workspace_tail_root_list(selector->kind), &scope->roots[lane][j],
           selector->workspace_root_position);
     }
@@ -26006,9 +26010,9 @@ static SHELL_NONNULL(2) fact_truth_t
             ? (sg_effect_operand_bytes_t){cwd.path, cwd.length}
             : (sg_effect_operand_bytes_t){0};
     launch_environment_root_list_t roots;
-    fact_truth_t shape = project_selected_workspace_roots(
-        value, anchor, selector->relative_environment_root, list, &roots,
-        selector->workspace_root_position);
+    fact_truth_t shape =
+        project_selected_workspace_roots(value, anchor, selector, list, &roots,
+                                         selector->workspace_root_position);
     if (shape == FACT_UNKNOWN)
       return FACT_UNKNOWN;
     if (shape == FACT_NO || !roots.count) {
