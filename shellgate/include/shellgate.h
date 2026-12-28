@@ -4270,6 +4270,13 @@ typedef struct {
    * setup phase. Requires output-open capture on retained graphs. This is
    * lexical and does not infer actual writes or runtime identity. */
   bool metadata_reset_on_output;
+  /* Optional original mode mask (1u << SHELL_DEP_PATH_OPEN_*) and
+   * original descriptor number plus one. With either selector, the reset
+   * is scoped to the matching explicit pathname setup opens, including
+   * opens subsequently closed or overwritten. A surviving output route
+   * alone is not an original open. Zero leaves that dimension unrestricted. */
+  uint8_t metadata_reset_output_modes;
+  uint32_t metadata_reset_output_descriptor_plus_one;
   /* Equal/different same-invocation command keys only. Interpret each
    * selected key as an absolute lexical pathname after stripping authored
    * prefixes/suffixes. Relative keys are unknown by default. Parent

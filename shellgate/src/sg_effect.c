@@ -5334,6 +5334,13 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
         (!r->second.operand_model ||
          !r->second.operand_model->helper_file_relative_to_invocation))))
     return false;
+  if ((r->metadata_reset_output_modes ||
+       r->metadata_reset_output_descriptor_plus_one) &&
+      (!r->metadata_reset_on_output ||
+       (r->metadata_reset_output_modes &
+        ~(OPEN_BUDGET_WRITE | OPEN_BUDGET_RDWR)) ||
+       r->metadata_reset_output_descriptor_plus_one > SHELL_DEP_FD_MAX + 1u))
+    return false;
   if (r->metadata_reset_on_output &&
       (!file_observation_kind(r->second.kind) ||
        (r->first.kind != SG_EFFECT_COMMAND_FILE_OPERAND &&
@@ -22590,6 +22597,8 @@ typedef struct {
   const sg_effect_clause_t *path;
   const sg_effect_clause_t *test, *invalidator;
   uint8_t outcomes;
+  uint8_t reset_output_modes;
+  uint32_t reset_output_fd;
   bool index_ready, reset_captured, reset_requires_success;
   uint32_t scope_document; /* UINT32_MAX for a rule-authored absolute path. */
   /* Projected operand storage is local to the observation. Retain one
@@ -22737,6 +22746,8 @@ typedef struct {
   const shell_flow_command_index_t *phases;
   command_subject_index_t *subjects;
   bool requires_success;
+  uint8_t output_modes;
+  uint32_t output_fd;
 } metadata_reset_query_t;
 
 /* Share the original-file census and lexical document keys with the
@@ -22763,7 +22774,9 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8, 9, 10) sg_error_t
     *visits += graph->edge_count;
     index_setup_opens(graph, query->phases, outputs);
   }
-  uint16_t count = (uint16_t)(outputs->count + outputs->other_count);
+  bool original_only = query->output_modes || query->output_fd;
+  uint16_t count =
+      (uint16_t)(outputs->count + (original_only ? 0u : outputs->other_count));
   unsigned charge =
       count + query->phases->setup_count + query->phases->invocation_count;
   if (charge > SG_EFFECT_MAX_VISITS - *visits)
@@ -22773,6 +22786,12 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8, 9, 10) sg_error_t
   for (uint16_t j = 0; j < count; ++j) {
     const shell_dep_edge_t *edge =
         &graph->edges[indexed_file_output(outputs, j)];
+    if (original_only &&
+        (original_open_mode_grade(graph->nodes[edge->to].doc.path_open_mode,
+                                  query->output_modes) == FACT_NO ||
+         original_open_descriptor_grade(edge->source_fd, query->output_fd) ==
+             FACT_NO))
+      continue;
     uint8_t phase = freshness_output_phase(query->phases, edge, true);
     if (phase == SHELL_FLOW_SETUP_UNREACHED)
       continue;
@@ -23038,6 +23057,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9, 10, 13) sg_error_t
       memo->invalidator == reset->selector &&
       memo->reset_captured == (reset->outputs != NULL) &&
       memo->reset_requires_success == reset->requires_success &&
+      memo->reset_output_modes == reset->output_modes &&
+      memo->reset_output_fd == reset->output_fd &&
       (projected ? memo->operand_key_length == scratch.length &&
                        !memcmp(memo->operand_key, scratch.bytes, scratch.length)
                  : memo->operand_key_length == 0 &&
@@ -23186,6 +23207,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9, 10, 13) sg_error_t
   memo->invalidator = reset->selector;
   memo->reset_captured = reset->outputs != NULL;
   memo->reset_requires_success = reset->requires_success;
+  memo->reset_output_modes = reset->output_modes;
+  memo->reset_output_fd = reset->output_fd;
   memo->scope_document = scope_document;
   memo->operand_key_length = projected ? scratch.length : 0;
   if (projected)
@@ -23413,7 +23436,9 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 10, 12) sg_error_t
       .outputs = step->rule.metadata_reset_on_output ? opens : NULL,
       .phases = phases,
       .subjects = subjects,
-      .requires_success = step->rule.invalidator_requires_success};
+      .requires_success = step->rule.invalidator_requires_success,
+      .output_modes = step->rule.metadata_reset_output_modes,
+      .output_fd = step->rule.metadata_reset_output_descriptor_plus_one};
   bool cut_ready = false;
   operand_storage_t storage;
   for (uint16_t i = 0; i < count; ++i) {
@@ -23516,7 +23541,9 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11, 13) sg_error_t
       .outputs = step->rule.metadata_reset_on_output ? opens : NULL,
       .phases = phases,
       .subjects = subjects,
-      .requires_success = step->rule.invalidator_requires_success};
+      .requires_success = step->rule.invalidator_requires_success,
+      .output_modes = step->rule.metadata_reset_output_modes,
+      .output_fd = step->rule.metadata_reset_output_descriptor_plus_one};
   setup_open_span_t span =
       setup_open_target_span(graph, target, phases, opens, input);
   uint16_t setup_point[SHELL_DEP_MAX_NODES];

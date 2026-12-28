@@ -62773,6 +62773,33 @@ static void test_declared_mutation_expires_prior_metadata(void) {
       gate, "[[ -f a ]] && { true >a; [[ -f a ]] && consume_fixture a; }",
       &explicit_limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, guarded, &explicit_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t truncate_stdout = rule;
+  truncate_stdout.metadata_reset_output_modes = 1u
+                                                << SHELL_DEP_PATH_OPEN_TRUNCATE;
+  truncate_stdout.metadata_reset_output_descriptor_plus_one = 2u; /* stdout */
+  CHECK(sg_gate_set_effect_rules(gate, &truncate_stdout, 1) == SG_OK);
+  const char append[] = "[[ -f a ]] && { true >>a; consume_fixture a; }";
+  check_with_limits(gate, append, &explicit_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "[[ -f a ]] && { true 2>a; consume_fixture a; }",
+                    &explicit_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "[[ -f a ]] && { true >a 1>&-; consume_fixture a; }",
+                    &explicit_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+                    truncate_stdout.id);
+  check_with_limits(gate, "[[ -f a ]] && consume_fixture a 1>a",
+                    &explicit_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+                    truncate_stdout.id);
+  check_with_limits(gate, "[[ -f a ]] && consume_fixture a 2>a",
+                    &explicit_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t output_filters[] = {truncate_stdout, rule};
+  output_filters[1].id++;
+  CHECK(sg_gate_set_effect_rules(gate, output_filters, 2) == SG_OK);
+  check_with_limits(gate, append, &explicit_limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, output_filters[1].id);
+  truncate_stdout.metadata_reset_output_modes = 1u << SHELL_DEP_PATH_OPEN_READ;
+  CHECK(sg_gate_set_effect_rules(gate, &truncate_stdout, 1) == SG_ERR_INVALID);
+  truncate_stdout.metadata_reset_output_modes = 0u;
+  truncate_stdout.metadata_reset_on_output = false;
+  CHECK(sg_gate_set_effect_rules(gate, &truncate_stdout, 1) == SG_ERR_INVALID);
   st_policy_t *batch = command_policy("rewrite_batch -- * *");
   CHECK(sg_gate_add_policy_borrowed(gate, batch, SG_VERDICT_ALLOW) == SG_OK);
   const sg_effect_operand_model_t batch_model = {
