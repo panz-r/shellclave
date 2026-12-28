@@ -9207,6 +9207,81 @@ static SHELL_NONNULL(1, 4) fact_truth_t
   return grades == (1u << FACT_YES) ? FACT_YES : FACT_NO;
 }
 
+/* A finite descriptor cover contributes one candidate pathname on each
+ * modeled route. Enumerate at most 2^7 assignments for the seven tracked
+ * slots, with no route correlation inferred from equal sets. This fast
+ * path is applicable only if all selected alternatives are classified. */
+static SHELL_NONNULL(1, 2, 3, 4, 5) bool finite_auxiliary_file_span(
+    const shell_dep_graph_t *graph, const shell_dep_cmd_t *cmd,
+    const sg_effect_clause_t *selector, document_key_context_t *keys,
+    launch_file_slot_span_t *span) {
+  _Static_assert(2u * SHELL_DEP_LAUNCH_FD_COUNT <= 16u,
+                 "two lexical identities per tracked descriptor");
+  uint8_t documents[2u * SHELL_DEP_LAUNCH_FD_COUNT], used = 0;
+  uint16_t choices[SHELL_DEP_LAUNCH_FD_COUNT][2], fixed = 0;
+  unsigned variable = 0;
+  bool offered_cover = false;
+  for (unsigned slot = 0; slot < SHELL_DEP_LAUNCH_FD_COUNT; ++slot) {
+    uint16_t cover = shell_dep_auxiliary_launch_cover(cmd, slot);
+    fact_truth_t mode = select_auxiliary_file(graph, cover, selector, slot);
+    if (mode == FACT_NO)
+      continue;
+    if (mode != FACT_YES)
+      return false;
+    offered_cover |= (cover >> 8) != 0;
+    uint16_t labels[2] = {0, 0};
+    unsigned members = 0;
+    for (; cover; cover >>= 8) {
+      uint8_t document = (uint8_t)cover;
+      effect_file_key_t scratch;
+      document_key_view_t file =
+          retained_document_key(graph, document - 1u, keys, &scratch);
+      if (file.length == FILE_KEY_UNKNOWN || file.parent)
+        return false;
+      fact_truth_t scope = selector->path
+                               ? test_file_identity(file.path, file.length,
+                                                    file.parent, selector)
+                               : FACT_YES;
+      if (scope == FACT_UNKNOWN)
+        return false;
+      if (scope == FACT_NO) {
+        ++members;
+        continue;
+      }
+      uint8_t label = 0;
+      while (label < used &&
+             lexical_launch_pair_distinct(graph, documents[label], document,
+                                          keys, NULL) != FACT_NO)
+        ++label;
+      if (label == used)
+        documents[used++] = document;
+      labels[members++] = (uint16_t)(1u << label);
+    }
+    if (members == 1 || labels[0] == labels[1])
+      fixed |= labels[0];
+    else {
+      choices[variable][0] = labels[0];
+      choices[variable++][1] = labels[1];
+    }
+  }
+  if (!offered_cover)
+    return false;
+  *span = (launch_file_slot_span_t){SHELL_DEP_LAUNCH_FD_COUNT, 0u};
+  for (unsigned assignment = 0; assignment < (1u << variable); ++assignment) {
+    uint16_t selected = fixed;
+    for (unsigned j = 0; j < variable; ++j)
+      selected |= choices[j][(assignment >> j) & 1u];
+    uint8_t count = 0;
+    for (; selected; selected &= (uint16_t)(selected - 1u))
+      ++count;
+    if (count < span->lower)
+      span->lower = count;
+    if (count > span->upper)
+      span->upper = count;
+  }
+  return true;
+}
+
 /* Known selected identities contribute once to both bounds. A possible
  * mode on a known identity contributes only once to the upper bound; a
  * later certain slot can promote that identity into the lower bound. */
@@ -9215,6 +9290,16 @@ static SHELL_NONNULL(1, 2, 3, 4) launch_file_slot_span_t
                                  const shell_dep_cmd_t *cmd,
                                  const sg_effect_clause_t *selector,
                                  document_key_context_t *keys) {
+  /* Ordinary singleton slots use the original linear-space shortcut. */
+  for (unsigned slot = 0; slot < SHELL_DEP_LAUNCH_FD_COUNT; ++slot) {
+    uint16_t cover = shell_dep_auxiliary_launch_cover(cmd, slot);
+    if (cover == SHELL_DEP_LAUNCH_FILE_NONE || !(cover >> 8))
+      continue;
+    launch_file_slot_span_t precise;
+    if (finite_auxiliary_file_span(graph, cmd, selector, keys, &precise))
+      return precise;
+    break;
+  }
   launch_file_slot_span_t span = {0};
   uint8_t documents[SHELL_DEP_LAUNCH_FD_COUNT], used = 0;
   unsigned certain = 0;

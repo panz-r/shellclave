@@ -19593,6 +19593,33 @@ static void test_auxiliary_file_slot_count_is_route_bounded(void) {
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 60185);
   check_with_limits(gate, "worker_fixture 3<input 4<sub/../input", &limits,
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60185);
+  limits.capture_launch_fd_covers = true;
+  const char one_file[] = "if probe; then exec 3<private/a || exit 1; "
+                          "else exec 3<private/b || exit 1; fi; worker_fixture";
+  check_with_limits(gate, one_file, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  const char partly_equal[] =
+      "if probe; then exec 3<private/a || exit 1; "
+      "else exec 3<private/b || exit 1; fi; worker_fixture 4<private/a";
+  check_with_limits(gate, partly_equal, &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, rule.id);
+  const char disjoint[] =
+      "if probe; then exec 3<private/a || exit 1; "
+      "else exec 3<private/b || exit 1; fi; worker_fixture 4<private/c";
+  check_with_limits(gate, disjoint, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    rule.id);
+  rule.first.minimum_auxiliary_files = rule.first.maximum_auxiliary_files = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, disjoint, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, one_file, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    rule.id);
+  rule.first.minimum_auxiliary_files = rule.first.maximum_auxiliary_files = 1;
+  rule.first.path = "/project/private";
+  rule.first.path_length = sizeof("/project/private") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char optional_scope[] =
+      "if probe; then exec 3<private/a || exit 1; "
+      "else exec 3<public/b || exit 1; fi; worker_fixture 4<private/a";
+  check_with_limits(gate, optional_scope, &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(commands);
   st_policy_free(worker);

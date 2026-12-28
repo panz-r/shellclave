@@ -1254,8 +1254,10 @@ typedef enum {
   SG_EFFECT_COMMAND_FILE_TAIL_IS_ENV_PATH,
   /* Like AUX_FD_FILE_COUNT but count distinct canonical lexical paths,
    * not live slots. Aliased slots or separately opened identical paths
-   * count once. Unresolved slots/modes can increase the upper bound; no
-   * equality of filesystem objects is inferred. */
+   * count once. Covered slots contribute at most one candidate each;
+   * alternate bindings from separate slots are not assumed correlated.
+   * Unresolved slots/modes can increase the upper bound; no equality of
+   * filesystem objects is inferred. */
   SG_EFFECT_AUX_FD_DISTINCT_FILE_COUNT,
   /* A single modeled auxiliary pathname binding in a canonical lexical
    * tree. Select fd 3–9 and optionally the original open modes. The
