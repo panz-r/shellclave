@@ -2662,6 +2662,7 @@ static SHELL_NONNULL(1) bool pathname_window_has_field_contract(
     const sg_effect_clause_t *clause) {
   return clause->path_tail_requires_no_glob_fallback ||
          clause->path_tail_minimum_pathname_matches ||
+         clause->path_tail_requires_literal_or_pathname_match ||
          clause->path_tail_minimum_matching_words ||
          clause->path_tail_minimum_resolved_pathname_words ||
          clause->path_tail_requires_each_allowed_expansion ||
@@ -3936,6 +3937,10 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
   }
   if (c->path_tail_requires_pathname_matches &&
       !c->path_tail_requires_no_glob_fallback)
+    return false;
+  if (c->path_tail_requires_literal_or_pathname_match &&
+      (!c->path_tail_requires_no_glob_fallback ||
+       c->path_tail_requires_pathname_matches))
     return false;
   if ((c->path_tail_minimum_pathname_matches ||
        c->path_tail_minimum_matching_words) &&
@@ -17003,6 +17008,8 @@ static SHELL_NONNULL(1, 2) bool same_pathname_window_contract(
              b->path_tail_minimum_pathname_matches &&
          a->path_tail_minimum_matching_words ==
              b->path_tail_minimum_matching_words &&
+         a->path_tail_requires_literal_or_pathname_match ==
+             b->path_tail_requires_literal_or_pathname_match &&
          a->path_tail_minimum_resolved_pathname_words ==
              b->path_tail_minimum_resolved_pathname_words &&
          a->path_tail_requires_each_allowed_expansion ==
@@ -17931,7 +17938,9 @@ static SHELL_NONNULL(1, 2) fact_truth_t
       if (clause->path_tail_requires_no_glob_fallback) {
         fact_truth_t proof = traversal_target_origin(
             value, low - field, high - low,
-            clause->path_tail_requires_pathname_matches);
+            clause->path_tail_requires_pathname_matches ||
+                (clause->path_tail_requires_literal_or_pathname_match &&
+                 !admitted_static_source_word(value)));
         if (proof == FACT_NO)
           return FACT_NO;
         if (proof < result)

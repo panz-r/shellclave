@@ -2670,6 +2670,11 @@ typedef struct {
    * match. A known literal or fallback inside the target window fails;
    * a sibling literal outside it is not part of this proof. */
   bool path_tail_requires_pathname_matches;
+  /* Admit a nonempty target only when its source is a static literal or
+   * the selected field is a certified pathname match. A resolved scalar
+   * or a literal sibling produced by a dynamic word is not a source
+   * literal. Unclassified output remains unknown. */
+  bool path_tail_requires_literal_or_pathname_match;
   /* Also require every zero-field expansion in the selected window to
    * carry an exact pathname-erasure certificate, even when other words
    * still supply targets. Requires no_glob_fallback and, if allowing an

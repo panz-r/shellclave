@@ -33604,6 +33604,31 @@ static void test_fixed_pathname_tails_require_glob_evidence(void) {
     fields.pathname_match_mask = fields.pathname_match_count = 0u;
     matches.first.path_tail_requires_no_glob_fallback = false;
     CHECK(sg_gate_set_effect_rules(gate, &matches, 1) == SG_ERR_INVALID);
+    sg_effect_rule_t mixed_origins = rule;
+    mixed_origins.id += 101u;
+    mixed_origins.first.path_tail_requires_literal_or_pathname_match = true;
+    CHECK(sg_gate_set_effect_rules(gate, &mixed_origins, 1) == SG_OK);
+    fields.fields = "16:/jobs/in.fixture,17:/jobs/out.fixture,";
+    fields.pathname_evidence =
+        SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES_WITH_LITERALS;
+    fields.pathname_match_count = 1u;
+    fields.pathname_match_mask = 1u;
+    check_source_fields(gate, script[j], buffer, size, SG_EFFECT_MATCH,
+                        mixed_origins.id);
+    fields.pathname_match_mask = 0u;
+    fields.pathname_match_count = 0u;
+    fields.fields = "16:/jobs/in.fixture,";
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+    check_source_fields(gate, one_erased[j], buffer, size, SG_EFFECT_NO_MATCH,
+                        0);
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED;
+    check_source_fields(gate, one_erased[j], buffer, size, SG_EFFECT_UNKNOWN,
+                        mixed_origins.id);
+    mixed_origins.first.path_tail_requires_pathname_matches = true;
+    CHECK(sg_gate_set_effect_rules(gate, &mixed_origins, 1) == SG_ERR_INVALID);
+    fields.fields = "16:/jobs/in.fixture,17:/jobs/out.fixture,";
+    fields.pathname_evidence =
+        SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES_WITH_LITERALS;
     sg_effect_rule_t enough = rule;
     enough.first.path_tail_empty_requires_glob_erasure = false;
     enough.first.path_tail_allow_empty = false;
