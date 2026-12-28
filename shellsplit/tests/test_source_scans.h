@@ -203,6 +203,7 @@ typedef enum {
   SHELLSPLIT_TEST_WORK_ORIGIN_WORD_SCAN,
   SHELLSPLIT_TEST_WORK_ORIGIN_HISTORY_SEARCH,
   SHELLSPLIT_TEST_WORK_FLOW_COMPONENT_ACTIVATE,
+  SHELLSPLIT_TEST_WORK_FLOW_FORWARD_VISIT,
   SHELLSPLIT_TEST_WORK_COUNT
 } shellsplit_test_metadata_kind_t;
 void shellsplit_test_metadata_charge(shellsplit_test_metadata_kind_t kind);

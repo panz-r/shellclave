@@ -7902,6 +7902,69 @@ static void parent_distinct_owner_routes(void) {
   }
 }
 
+static void parent_overlap_stops_before_unrelated_tail(void) {
+  shell_flow_graph_t graph = {
+      .point_count = 132,
+      .points = {
+          {.kind = SHELL_FLOW_ENTRY, .successor_count = 1, .successor = {1}},
+          {.kind = SHELL_FLOW_ASYNC_LAUNCH,
+           .owner = 4,
+           .successor_count = 1,
+           .successor = {2}},
+          {.kind = SHELL_FLOW_ASYNC_LAUNCH,
+           .owner = 5,
+           .successor_count = 1,
+           .successor = {3}}}};
+  for (uint16_t at = 3; at + 1u < graph.point_count; ++at)
+    graph.points[at] =
+        (shell_flow_point_t){.successor_count = 1, .successor = {at + 1u}};
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(&graph, 0, &reached);
+  shell_flow_owner_set_t writers = {0}, readers = {0};
+  shell_flow_owner_insert(&writers, 4);
+  shell_flow_owner_insert(&readers, 5);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  CHECK(shell_flow_parent_may_share_access_route(&graph, &reached, &writers,
+                                                 &readers));
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  CHECK(shellsplit_test_metadata_work(
+            SHELLSPLIT_TEST_WORK_FLOW_FORWARD_VISIT) == 0);
+#endif
+  uint8_t witness[2] = {0};
+  CHECK(shell_flow_parent_access_witness(&graph, &reached, &writers, &readers,
+                                         witness));
+  CHECK(witness[0] == 4 && witness[1] == 5);
+
+  /* Only the reader-to-writer direction of the query can witness this pair. */
+  shell_flow_owner_set_t other = writers;
+  writers = readers;
+  readers = other;
+  CHECK(shell_flow_parent_may_share_access_route(&graph, &reached, &writers,
+                                                 &readers));
+  CHECK(shell_flow_parent_access_witness(&graph, &reached, &writers, &readers,
+                                         witness));
+  CHECK(witness[0] == 4 && witness[1] == 5);
+
+  /* From writer 4, reach reader 5 through one non-launch point.
+   * Neither the target nor its unrelated tail should expand. */
+  graph.points[1].successor[0] = 131;
+  graph.points[130].successor_count = 0;
+  graph.points[131] =
+      (shell_flow_point_t){.successor_count = 1, .successor = {2}};
+  shell_flow_forward_index(&graph, 0, &reached);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  CHECK(shell_flow_parent_may_share_access_route(&graph, &reached, &readers,
+                                                 &writers));
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  CHECK(shellsplit_test_metadata_work(
+            SHELLSPLIT_TEST_WORK_FLOW_FORWARD_VISIT) == 2);
+#endif
+}
+
 static void parent_async_launch_inherits_export_snapshot(void) {
   static shell_dep_graph_t dep;
   shell_flow_graph_t graph;
@@ -15773,6 +15836,7 @@ int main(void) {
   umask_certificate_boundary();
   fixed_builtin_skips();
   fixed_return_omissions();
+  parent_overlap_stops_before_unrelated_tail();
   parent_async_launch_inherits_export_snapshot();
   parent_async_launch_continuation();
   parent_distinct_owner_routes();
