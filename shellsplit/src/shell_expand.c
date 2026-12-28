@@ -236,9 +236,13 @@ static SHELL_NONNULL(1) bool expand_pathname_scalar_fragments(
     size_t name_length;
     const char *part = word + fragment.start;
     size_t width = fragment.after - fragment.start;
+    if (!expand_pathname_literal_prefix(word, length, fragment.start, &cursor))
+      return false;
+    if (fragment.kind == SHELL_WORD_FRAGMENT_ANSI_C) {
+      cursor = fragment.after;
+      continue;
+    }
     if (fragment.kind != SHELL_WORD_FRAGMENT_PARAMETER ||
-        !expand_pathname_literal_prefix(word, length, fragment.start,
-                                        &cursor) ||
         (!shell_source_word_parameter_name(part, width, &name, &name_length) &&
          (!allow_selection || !expand_pathname_scalar_selection(part, width))))
       return false;
@@ -278,6 +282,13 @@ static SHELL_NONNULL(1) bool expand_pathname_quotes_cover_word(const char *word,
                                                   (char)byte, &after))
         return false;
       protected |= byte == '\"';
+      position = after;
+    } else if (byte == '$') {
+      size_t after;
+      if (!shell_source_skip_complete_ansi_c_quote(word, length, position,
+                                                   &after))
+        return false;
+      protected = true;
       position = after;
     } else if (!expand_pathname_literal_byte(word, length, &position)) {
       return false;
