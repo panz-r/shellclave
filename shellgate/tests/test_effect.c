@@ -52860,7 +52860,7 @@ static void test_explicit_executable_request_under_effective_root_list(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate,
                     "cd /left || cd /right || cd /third || exit 1; "
-                    "TOOL_ROOTS=local:/project/release/bin "
+                    "TOOL_ROOTS=bin:/project/release/bin "
                     "/project/release/bin/tool",
                     &depth_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_effect_rule_t anchored_suffix = rule;
@@ -52871,7 +52871,7 @@ static void test_explicit_executable_request_under_effective_root_list(void) {
   CHECK(sg_gate_set_effect_rules(gate, &anchored_suffix, 1) == SG_OK);
   check_with_limits(gate,
                     "cd /left || cd /right || cd /third || exit 1; "
-                    "TOOL_ROOTS=local:/project/release/bin "
+                    "TOOL_ROOTS=bin:/project/release/bin "
                     "/project/release/bin/tool",
                     &depth_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
                     anchored_suffix.id);
@@ -52880,7 +52880,7 @@ static void test_explicit_executable_request_under_effective_root_list(void) {
   CHECK(sg_gate_set_effect_rules(gate, &anchored_suffix, 1) == SG_OK);
   check_with_limits(gate,
                     "cd /left || cd /right || cd /third || exit 1; "
-                    "TOOL_ROOTS=local:/project/release/bin "
+                    "TOOL_ROOTS=bin:/project/release/bin "
                     "/project/release/bin/tool",
                     &depth_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
                     anchored_suffix.id);
@@ -52890,7 +52890,24 @@ static void test_explicit_executable_request_under_effective_root_list(void) {
   CHECK(sg_gate_set_effect_rules(gate, &anchored_suffix, 1) == SG_OK);
   check_with_limits(gate,
                     "cd /left || cd /right || cd /third || exit 1; "
-                    "TOOL_ROOTS=local:/project/release/bin "
+                    "TOOL_ROOTS=bin:/project/release/bin "
+                    "/project/release/bin/tool",
+                    &depth_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    anchored_suffix.id);
+  anchored_suffix.first.maximum_path_tail_depth = 0u;
+  CHECK(sg_gate_set_effect_rules(gate, &anchored_suffix, 1) == SG_OK);
+  check_with_limits(gate,
+                    "cd /left || cd /right || cd /third || exit 1; "
+                    "TOOL_ROOTS=release:/project/release/bin "
+                    "/project/release/bin/tool",
+                    &depth_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+                    anchored_suffix.id);
+  anchored_suffix.first.executable_root_suffix =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("tool");
+  CHECK(sg_gate_set_effect_rules(gate, &anchored_suffix, 1) == SG_OK);
+  check_with_limits(gate,
+                    "cd /left || cd /right || cd /third || exit 1; "
+                    "TOOL_ROOTS=release:/project/release/bin "
                     "/project/release/bin/tool",
                     &depth_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
                     anchored_suffix.id);
@@ -53752,14 +53769,14 @@ static void test_helper_executable_under_effective_toolchain(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate,
                     "cd /left || cd /right || cd /third || exit 1; "
-                    "TOOLS=local:/native wrap_cli -- /native/cc task",
+                    "TOOLS=native:/native wrap_cli -- /native/cc task",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   rule.first.executable_root_suffix =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("toolchain/cc");
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate,
                     "cd /left || cd /right || cd /third || exit 1; "
-                    "TOOLS=local:/native wrap_cli -- /native/cc task",
+                    "TOOLS=native:/native wrap_cli -- /native/cc task",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   rule.first.executable_root_suffix = (sg_effect_operand_bytes_t){0};
   rule.first.relative_environment_root = false;
@@ -54155,13 +54172,13 @@ static void test_workspace_union_uses_known_root_with_unanchored_peer(void) {
   limits.capture_launch_env = true;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate,
-                    "cd \"$unknown\"; ROOTS=./other:/project/a "
+                    "cd \"$unknown\"; ROOTS=./b:/project/a "
                     "clean_paths -- /project/a/one /project/a/two",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate,
-                    "cd \"$unknown\"; ROOTS=./other:/project/a "
+                    "cd \"$unknown\"; ROOTS=./b:/project/a "
                     "clean_paths -- /project/a/one /project/b/two",
-                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check_with_limits(gate,
                     "cd \"$unknown\"; ROOTS=./other:/project/a:../invalid "
                     "clean_paths -- /project/a/one /project/a/two",
@@ -54169,9 +54186,20 @@ static void test_workspace_union_uses_known_root_with_unanchored_peer(void) {
   rule.first.workspace_root_position = 1u;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate,
-                    "cd \"$unknown\"; ROOTS=./other:/project/a "
+                    "cd \"$unknown\"; ROOTS=./a:/project/a "
                     "clean_paths -- /project/a/one /project/a/two",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "cd \"$unknown\"; ROOTS=./ject/a:/project/a "
+                    "clean_paths -- /project/a/one /project/a/two",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.maximum_path_tail_depth = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "cd \"$unknown\"; ROOTS=./a:/project/a "
+                    "clean_paths -- /project/a/nested/one /project/a/two",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.maximum_path_tail_depth = 0u;
   rule.first.workspace_root_position = 2u;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate,

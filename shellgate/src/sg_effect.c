@@ -17452,14 +17452,13 @@ project_environment_root(sg_effect_operand_bytes_t root,
   if (!relative_enabled || !root.length || root.data[0] == '/' ||
       !canonical_workspace_path_entry(root.data, root.length))
     return (launch_environment_root_t){.valid = FACT_NO};
-  if (!cwd.data)
-    return (launch_environment_root_t){.valid = FACT_UNKNOWN};
   sg_effect_operand_bytes_t tail = root;
   if (root.length == 1 && root.data[0] == '.')
     tail = (sg_effect_operand_bytes_t){0};
   else if (root.length > 2 && root.data[0] == '.' && root.data[1] == '/')
     tail = (sg_effect_operand_bytes_t){root.data + 2, root.length - 2u};
-  return (launch_environment_root_t){cwd, tail, FACT_YES};
+  return (launch_environment_root_t){cwd, tail,
+                                     cwd.data ? FACT_YES : FACT_UNKNOWN};
 }
 
 /* Both spans were validated as canonical. Compare at the anchor boundary
@@ -17641,11 +17640,41 @@ static SHELL_NONNULL(2) fact_truth_t
                                                                  : FACT_NO;
 }
 
+/* A canonical relative tail must occur as complete components in any
+ * compatible absolute request. A possible occurrence is not evidence that
+ * the shell's unknown CWD supplies its prefix. */
+static fact_truth_t unanchored_tail_membership(
+    document_key_view_t path, sg_effect_operand_bytes_t relative,
+    enum launch_path_relation relation, unsigned maximum_depth) {
+  if (!relative.length || path.length == FILE_KEY_UNKNOWN || path.parent ||
+      !path.length || path.path[0] != '/')
+    return FACT_UNKNOWN;
+  for (size_t first = 1u; first + relative.length <= path.length;) {
+    size_t end = first + relative.length;
+    bool exact = end == path.length;
+    bool boundary = exact || path.path[end] == '/';
+    if (boundary && (relation != LAUNCH_PATH_EXACT || exact) &&
+        (relation != LAUNCH_PATH_STRICT_TREE || !exact) &&
+        !memcmp(path.path + first, relative.data, relative.length) &&
+        relative_target_depth_allowed(path.path, path.length, end,
+                                      maximum_depth))
+      return FACT_UNKNOWN;
+    const char *separator = memchr(path.path + first, '/', path.length - first);
+    if (!separator)
+      break;
+    first = (size_t)(separator - path.path) + 1u;
+  }
+  return FACT_NO;
+}
+
 static fact_truth_t launch_path_in_environment_scope(
     document_key_view_t path, launch_environment_root_t root,
     enum launch_path_relation relation, unsigned maximum_depth) {
-  if (root.valid != FACT_YES)
-    return root.valid;
+  if (root.valid == FACT_UNKNOWN)
+    return unanchored_tail_membership(path, root.relative, relation,
+                                      maximum_depth);
+  if (root.valid == FACT_NO)
+    return FACT_NO;
   if (path.length == FILE_KEY_UNKNOWN)
     return FACT_UNKNOWN;
   bool relative = root.relative.length != 0;
@@ -17710,12 +17739,23 @@ static SHELL_NONNULL(3) fact_truth_t
     if (depth &&
         bounded_suffix_depth(suffix.data, suffix.length, depth) > depth)
       return FACT_NO;
-    if (request.length != FILE_KEY_UNKNOWN && !request.parent &&
-        (request.length <= suffix.length ||
-         request.path[request.length - suffix.length - 1u] != '/' ||
-         memcmp(request.path + request.length - suffix.length, suffix.data,
-                suffix.length)))
-      return FACT_NO;
+    if (request.length != FILE_KEY_UNKNOWN && !request.parent) {
+      if (request.length <= suffix.length)
+        return FACT_NO;
+      size_t separator = request.length - suffix.length - 1u;
+      if (request.path[separator] != '/' ||
+          memcmp(request.path + separator + 1u, suffix.data, suffix.length))
+        return FACT_NO;
+      /* An exact suffix pins the only possible root boundary. A relative
+       * declaration merely occurring elsewhere in the request cannot
+       * satisfy that boundary, even if the CWD is unresolved. */
+      document_key_view_t required_root = {request.path,
+                                           separator ? separator : 1u, false};
+      if (root.valid == FACT_UNKNOWN &&
+          unanchored_tail_membership(required_root, root.relative,
+                                     LAUNCH_PATH_EXACT, 0u) == FACT_NO)
+        return FACT_NO;
+    }
     return FACT_UNKNOWN;
   }
   size_t root_length = root.base.length;
