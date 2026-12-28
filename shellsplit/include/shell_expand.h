@@ -76,8 +76,9 @@ typedef enum {
    * Matching patterns and error-message operands do not supply glob
    * syntax to the enclosing word. A composition of unquoted ordinary named or
    * positional parameters with inert literals or quote-protected scalars
-   * and literals is also eligible. A scalar with a nonmutating inert
-   * default is still eligible through its selected-value branch. A whole
+   * and literals is also eligible, including a leading tilde directory
+   * prefix. A scalar with an admitted nonmutating default, alternate,
+   * literal trim/replacement or bounded literal slice is eligible too. A whole
    * unquoted positional list is eligible, not a quoted or embedded list.
    * The application certifies this exact
    * expansion at every reaching state under the effective pathname-expansion

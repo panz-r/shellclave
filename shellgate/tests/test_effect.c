@@ -55474,6 +55474,26 @@ static void test_glob_evidence_from_unquoted_parameter(void) {
   rule.first.kind = SG_EFFECT_COMMAND_SOURCE_TAIL_NO_GLOB_FALLBACK;
   rule.first.source_require_pathname_evidence = true;
   rule.first.count_only_pathname_matches = false;
+  const char tilde_glob[] = "collect_fixture -- ~/data/$PATTERN";
+  model.source_spelling =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("15:~/data/$PATTERN,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  fields.spelling = "~/data/$PATTERN";
+  fields.fields = "20:/home/data/a.fixture,";
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+  check_source_fields(gate, tilde_glob, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED;
+  check_source_fields(gate, tilde_glob, buffer, bytes, SG_EFFECT_UNKNOWN,
+                      rule.id);
+  fields.fields = "20:/home/data/*.fixture,";
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_UNMATCHED;
+  check_source_fields(gate, tilde_glob, buffer, bytes, SG_EFFECT_MATCH,
+                      rule.id);
+  const char protected_tilde[] = "collect_fixture -- ~/data/\"$PATTERN\"";
+  fields.spelling = "~/data/\"$PATTERN\"";
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+  CHECK(sg_gate_evaluate(gate, protected_tilde, sizeof protected_tilde - 1u,
+                         buffer, bytes, &result) == SG_ERR_EXPAND);
   static const char *const trim_requests[] = {
       "${PATTERN#pre}",
       "${PATTERN##pre}",

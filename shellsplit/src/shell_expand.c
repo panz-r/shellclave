@@ -304,14 +304,38 @@ static SHELL_NONNULL(1) bool expand_pathname_scalar_selection(const char *text,
                                           op == '+');
 }
 
+/* Leading home and directory prefixes are separate from pattern-bearing
+ * bytes. Only recognize an ordinary unquoted prefix ending in slash here;
+ * the resolver, not this lexical gate, determines its expanded bytes. */
+static SHELL_NONNULL(1) size_t
+    expand_pathname_tilde_affix(const char *word, size_t length) {
+  size_t end = 1u;
+  if (end < length && (word[end] == '+' || word[end] == '-')) {
+    ++end;
+  } else {
+    while (end < length) {
+      unsigned char byte = (unsigned char)word[end];
+      if (!shell_ascii_alnum(byte) && byte != '_' && byte != '-')
+        break;
+      if (!shell_source_work_charge(1))
+        return 0;
+      ++end;
+    }
+  }
+  return end < length && word[end] == '/' && shell_source_work_charge(2) ? end
+                                                                         : 0;
+}
+
 /* Ordinary scalars may be joined with quote-protected ordinary scalars
  * or literals. At least one unquoted reference can introduce a pattern;
  * caller evidence classifies the entire word at every reaching state. */
 static SHELL_NONNULL(1) bool expand_pathname_scalar_fragments(
     const char *word, size_t length, bool allow_selection, bool need_unquoted) {
-  shell_word_fragment_scan_t scan = {0};
+  size_t cursor = allow_selection && length && word[0] == '~'
+                      ? expand_pathname_tilde_affix(word, length)
+                      : 0;
+  shell_word_fragment_scan_t scan = {.position = cursor};
   shell_word_fragment_view_t fragment;
-  size_t cursor = 0;
   bool unquoted = false;
   while (shell_source_next_word_fragment(word, length, &scan, &fragment)) {
     const char *name;
