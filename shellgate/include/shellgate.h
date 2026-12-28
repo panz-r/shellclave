@@ -2649,6 +2649,14 @@ typedef struct {
    * Incompatible with match-only counting, a literal_fallback list,
    * or a traversal window that excludes retained fallbacks. */
   bool count_only_pathname_fallbacks;
+  /* Unary workspace traversal route budgets: count source words erased by
+   * pathname expansion, including those in an admitted empty target window.
+   * Each erased word is one occurrence, not a path or a filesystem effect.
+   * Lower bounds use certified erasures only, while an uncertified zero-field
+   * word is possible. Only the invocation's declared root determines
+   * workspace scope. Incompatible with field metrics, path deduplication
+   * and separate target-path scope. */
+  bool count_only_pathname_erasures;
   /* NO_GLOB_FALLBACK selectors only, instead of literal_fallback. A
    * selected nonempty contribution must be certified as pathname matches,
    * ordinary literal fields, or their mixture with no retained unmatched

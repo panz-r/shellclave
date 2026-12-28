@@ -3439,6 +3439,13 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
         c->kind != SG_EFFECT_COMMAND_HELPER_TAIL_NO_GLOB_FALLBACK) ||
        !c->operand_model || c->operand_model->literal_fallback.length))
     return false;
+  if (c->count_only_pathname_erasures &&
+      (!workspace_traversal_kind(c->kind) || !c->operand_model ||
+       c->count_only_pathname_matches || c->count_only_pathname_fallbacks ||
+       c->operand_model->literal_fallback.length ||
+       c->path_tail_requires_no_glob_fallback ||
+       c->path_tail_pathname_cap_kind))
+    return false;
   if (c->count_only_pathname_fallbacks &&
       (!(workspace_traversal_kind(c->kind) ||
          helper_field_cardinality(c->kind) ||
@@ -4573,6 +4580,12 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
        r->invalidator->pipe_receiver_descriptor))
     return false;
   bool directory_budget = scoped_path_total_rule(r);
+  if ((r->first.count_only_pathname_erasures &&
+       (!directory_budget || !unary_effect_rule(r) ||
+        r->distinct_invocation_paths)) ||
+      r->second.count_only_pathname_erasures ||
+      (r->invalidator && r->invalidator->count_only_pathname_erasures))
+    return false;
   const sg_effect_clause_t *counted[] = {&r->first, &r->second, r->invalidator};
   for (unsigned j = 0; j < sizeof counted / sizeof *counted; ++j) {
     const sg_effect_clause_t *role = counted[j];
@@ -13229,7 +13242,8 @@ static SHELL_NONNULL(1, 2) fact_truth_t
     traversal_window_origin(const sg_effect_clause_t *clause,
                             const shell_dep_node_t *node,
                             const shell_command_arguments_t *arguments,
-                            size_t first, size_t fields);
+                            size_t first, size_t fields,
+                            source_field_count_t *erasures);
 
 /* The window selector already proved the exact field span. Its optional
  * source contract is independent of lexical containment of those fields. */
@@ -13244,7 +13258,8 @@ static SHELL_NONNULL(1, 2) fact_truth_t
                  clause->path_tail_empty_requires_no_source_words))
     return FACT_YES;
   return traversal_window_origin(clause, node, arguments, first,
-                                 fields == SIZE_MAX ? width - first : fields);
+                                 fields == SIZE_MAX ? width - first : fields,
+                                 NULL);
 }
 
 /* Root declarations are fixed logical slots in a proved invocation,
@@ -15691,7 +15706,10 @@ static SHELL_NONNULL(1, 2) fact_truth_t
     traversal_window_origin(const sg_effect_clause_t *clause,
                             const shell_dep_node_t *node,
                             const shell_command_arguments_t *arguments,
-                            size_t first, size_t fields) {
+                            size_t first, size_t fields,
+                            source_field_count_t *erasures) {
+  if (erasures)
+    *erasures = (source_field_count_t){0, 0};
   sg_effect_operand_bytes_t allowed =
       clause->operand_model->pathname_window_allowed_expansions;
   const setting_test_t spellings = {.kind = SETTING_SET, .bytes = allowed};
@@ -15714,8 +15732,8 @@ static SHELL_NONNULL(1, 2) fact_truth_t
   source_field_count_t matched = {0, 0}, capped = {0, 0};
   for (uint32_t token = 1u;
        token < node->cmd.token_count &&
-       (field < end ||
-        ((!fields || all_erasures || cap_erasures) && field == end));
+       (field < end || ((!fields || all_erasures || cap_erasures || erasures) &&
+                        field == end));
        ++token) {
     const shell_dep_word_value_t *value =
         shell_command_argument_value(node, arguments, token);
@@ -15725,6 +15743,10 @@ static SHELL_NONNULL(1, 2) fact_truth_t
         return FACT_NO;
       bool certified =
           value && value->pathname_evidence == SHELL_WORD_PATHNAME_ERASED;
+      if (erasures) {
+        ++erasures->upper;
+        erasures->lower += certified;
+      }
       if (cap_erasures) {
         ++capped.upper; /* An uncertified erasure may have another cause. */
         capped.lower += certified;
@@ -15737,7 +15759,7 @@ static SHELL_NONNULL(1, 2) fact_truth_t
                 spellings) != FACT_YES)
           return FACT_NO;
         saw_erasure = true;
-        if (!fields && !all_erasures && !cap_erasures)
+        if (!fields && !all_erasures && !cap_erasures && !erasures)
           return FACT_YES;
       } else if (all_erasures)
         result = FACT_UNKNOWN;
@@ -22288,6 +22310,7 @@ static SHELL_NONNULL(1,
            a->count_only_pathname_matches == b->count_only_pathname_matches &&
            a->count_only_pathname_fallbacks ==
                b->count_only_pathname_fallbacks &&
+           a->count_only_pathname_erasures == b->count_only_pathname_erasures &&
            equal_operand_model(a->operand_model, b->operand_model) &&
            equal_operand_bytes(
                (sg_effect_operand_bytes_t){a->environment_precedence,
@@ -23327,6 +23350,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
         if (!pathname_opening_proved(selector, node, subjects->arguments,
                                      start))
           return FACT_UNKNOWN;
+        if (field_start)
+          *field_start = start;
         fact_truth_t origin = pathname_tail_origin(
             selector, node, subjects->arguments, start, 0, cursor.fields);
         *tail = traversal ? (path_tail_t){.declared_root = root,
@@ -23346,6 +23371,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
                                 start, &fields, node, subjects->arguments)) ||
         (!fields && !empty))
       return FACT_UNKNOWN;
+    if (selector->count_only_pathname_erasures && fields == SIZE_MAX)
+      fields = cursor.fields - start;
     fact_truth_t origin = pathname_tail_origin(
         selector, node, subjects->arguments, start, fields, cursor.fields);
     path_tail_init(tail, &field, available);
@@ -23388,6 +23415,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
         if (!pathname_opening_proved(selector, node, subjects->arguments,
                                      index))
           return FACT_UNKNOWN;
+        if (field_start)
+          *field_start = index;
         fact_truth_t origin = pathname_tail_origin(
             selector, node, subjects->arguments, index, 0, cursor.fields);
         *tail =
@@ -23408,6 +23437,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
     if (located != FACT_YES) {
       if (located == FACT_NO && empty_suffix && index == cursor.fields &&
           pathname_opening_proved(selector, node, subjects->arguments, index)) {
+        if (field_start)
+          *field_start = index;
         fact_truth_t origin = pathname_tail_origin(
             selector, node, subjects->arguments, index, 0, cursor.fields);
         *tail = (path_tail_t){0};
@@ -23427,6 +23458,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
                              &fields, node, subjects->arguments) ||
       (!fields && !empty))
     return FACT_UNKNOWN;
+  if (selector->count_only_pathname_erasures && fields == SIZE_MAX)
+    fields = cursor.fields - index;
   fact_truth_t origin = pathname_tail_origin(
       selector, node, subjects->arguments, index, fields, cursor.fields);
   path_tail_init(tail, &field, length);
@@ -26366,7 +26399,8 @@ static SHELL_NONNULL(1, 2, 6, 7, 11) sg_error_t
                             bool distinct, distinct_lane_tally_t *summary,
                             const sg_effect_clause_t *workspace_selector,
                             const workspace_owner_roots_t *workspace,
-                            const pathname_count_cursor_t *matches) {
+                            const pathname_count_cursor_t *matches,
+                            const source_field_count_t *erasures) {
   sg_effect_operand_bytes_t roots[EFFECT_PATH_ROOT_LIMIT];
   size_t root_count = 0;
   bool traversal =
@@ -26430,7 +26464,14 @@ static SHELL_NONNULL(1, 2, 6, 7, 11) sg_error_t
       pathname_word_quota_t quota = {0};
       shell_dep_doc_t doc;
       fact_truth_t field;
-      while (world_root != FACT_NO &&
+      if (erasures && world_root != FACT_NO) {
+        size_t count = proof_only
+                           ? (world_root == FACT_YES ? erasures->lower : 0u)
+                           : erasures->upper;
+        tally.complete = count <= field_limit;
+        tally.count = tally.examined = tally.complete ? count : field_limit;
+      }
+      while (!erasures && world_root != FACT_NO &&
              (field = path_tail_next(&remaining, cmd, &doc)) != FACT_NO) {
         if (tally.examined == field_limit) {
           tally.complete = false;
@@ -26906,6 +26947,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
       }
       path_tail_t tail;
       size_t field_start = 0;
+      bool erasures_only = operand->count_only_pathname_erasures;
       bool filter_pathname_fields = multiple &&
                                     workspace_traversal_kind(operand->kind) &&
                                     (operand->count_only_pathname_matches ||
@@ -26916,11 +26958,11 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
       document_key_view_t view = {.path = scratch.bytes,
                                   .length = FILE_KEY_UNKNOWN};
       fact_truth_t match =
-          multiple
-              ? select_file_tail(node, operand, &storage, subjects, argv, &tail,
-                                 &error,
-                                 filter_pathname_fields ? &field_start : NULL,
-                                 PATH_TAIL_REQUIRE_PEER)
+          multiple ? select_file_tail(
+                         node, operand, &storage, subjects, argv, &tail, &error,
+                         filter_pathname_fields || erasures_only ? &field_start
+                                                                 : NULL,
+                         PATH_TAIL_REQUIRE_PEER)
           : binding ? bound_route_view(graph, owner, operand, subjects, &error,
                                        &scratch, &view)
                     : selected_file_operand(graph, owner, operand, &storage,
@@ -26956,7 +26998,21 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
                     (node->cmd.cwd_alternate || cwd_union)))) {
         workspace_tail_winners_t winners;
         workspace_owner_roots_t scope_view;
-        if (workspace && tail.remaining) {
+        source_field_count_t erasures;
+        if (erasures_only) {
+          if (tail.disproved_launch_origin)
+            continue;
+          if (!field_visits ||
+              node->cmd.token_count > SG_EFFECT_MAX_VISITS - *field_visits)
+            return SG_ERR_TRUNC;
+          *field_visits += node->cmd.token_count;
+          traversal_window_origin(operand, node, subjects->arguments,
+                                  field_start, tail.remaining, &erasures);
+          if (!(proof_only ? erasures.lower : erasures.upper))
+            continue;
+        }
+        bool scope_needed = workspace && (tail.remaining || erasures_only);
+        if (scope_needed) {
           error = prepare_workspace_owner_roots(
               &workspace->context, node, operand, workspace->index, &winners,
               &scope_view, workspace->visits);
@@ -26975,9 +27031,9 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
             graph, &node->cmd, clause == operand ? NULL : clause,
             helper_paths ? operand : NULL, tail, &stream->keys, field_visits,
             field_limit - fields, proof_only, distinct_invocation_paths, &tally,
-            workspace ? operand : NULL,
-            workspace && tail.remaining ? &scope_view : NULL,
-            filter_pathname_fields && tail.remaining ? &matches : NULL);
+            workspace ? operand : NULL, scope_needed ? &scope_view : NULL,
+            filter_pathname_fields && tail.remaining ? &matches : NULL,
+            erasures_only ? &erasures : NULL);
         if (error != SG_OK)
           return error;
         if (!proof_only && !tally.complete) {

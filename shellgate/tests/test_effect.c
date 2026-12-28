@@ -30399,6 +30399,130 @@ static void test_traversal_root_requires_single_certified_match(void) {
   st_policy_free(prune);
 }
 
+static void test_erased_pathname_words_count_on_traversal_routes(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_GLOBS) == SG_OK);
+  st_policy_t *prune = command_policy("prune_fixture * --data");
+  add_command_pattern(prune, "prune_fixture * --data *");
+  add_command_pattern(prune, "prune_fixture * --data * *");
+  st_policy_t *wrapper = command_policy("relay_fixture * -- * * *");
+  add_command_pattern(wrapper, "relay_fixture * -- * * * *");
+  st_policy_t *probe = command_policy("probe_fixture");
+  CHECK(sg_gate_add_policy_borrowed(gate, prune, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, probe, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t direct = {
+      .shape_policy = prune,
+      .command = OPERAND_TEXT("prune_fixture"),
+      .argument = 1u,
+      .path_window_marker = OPERAND_TEXT("--data"),
+  };
+  const sg_effect_operand_model_t helper = {
+      .shape_policy = wrapper,
+      .command = OPERAND_TEXT("relay_fixture"),
+      .argument = 1u,
+      .helper_window_marker = OPERAND_TEXT("--"),
+      .helper_data_marker = OPERAND_TEXT("--data"),
+  };
+  sg_effect_rule_t rule = {
+      .id = 62873,
+      .action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED,
+      .outcome = SG_VERDICT_DENY,
+      .max_attempts = 1u,
+      .first = {.kind = SG_EFFECT_COMMAND_TARGET_TAIL_BELOW_WORKSPACE,
+                .owner_policy = prune,
+                .operand_model = &direct,
+                .environment_name = "ROOTS",
+                .environment_name_length = 5u,
+                .path_tail_allow_empty = true,
+                .count_only_pathname_erasures = true},
+  };
+  glob_fields_fixture_t fields = {
+      .spelling = "/jobs/stage/*.fixture",
+      .distinct_word_offset = SIZE_MAX,
+      .pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_ERASED,
+  };
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_fixture_glob, &fields) ==
+        SG_OK);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  size_t bytes = sg_gate_evaluate_size_hint(512);
+  char *buffer = malloc(bytes);
+  CHECK(buffer);
+  const char twice[] =
+      "ROOTS=/jobs prune_fixture /jobs/stage --data /jobs/stage/*.fixture; "
+      "ROOTS=/jobs prune_fixture /jobs/stage --data /jobs/stage/*.fixture";
+  check_source_fields(gate, twice, buffer, bytes, SG_EFFECT_MATCH, rule.id);
+  check_source_fields(
+      gate,
+      "if probe_fixture; then ROOTS=/jobs prune_fixture /jobs/stage --data "
+      "/jobs/stage/*.fixture; else ROOTS=/jobs prune_fixture /jobs/stage "
+      "--data /jobs/stage/*.fixture; fi",
+      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(
+      gate,
+      "ROOTS=/jobs prune_fixture /jobs/stage --data /jobs/stage/*.fixture; "
+      "ROOTS=/elsewhere prune_fixture /jobs/stage --data /jobs/stage/*.fixture",
+      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(
+      gate,
+      "ROOTS=/jobs prune_fixture /jobs/stage /jobs/stage/*.fixture "
+      "--data /jobs/stage/*.fixture",
+      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(
+      gate,
+      "ROOTS=/jobs prune_fixture /jobs/stage --data /jobs/stage/*.fixture "
+      "/jobs/stage/literal /jobs/stage/*.fixture",
+      buffer, bytes, SG_EFFECT_MATCH, rule.id);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED;
+  check_source_fields(gate, twice, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  rule.action = SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(gate, twice, buffer, bytes, SG_EFFECT_UNKNOWN, rule.id);
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+  fields.fields = "13:/jobs/stage/a,";
+  check_source_fields(gate, twice, buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  rule.action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
+  sg_effect_rule_t paired[] = {rule, rule};
+  paired[0].first.count_only_pathname_erasures = false;
+  paired[1].id++;
+  CHECK(sg_gate_set_effect_rules(gate, paired, 2) == SG_OK);
+  fields.fields = NULL;
+  fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_ERASED;
+  check_source_fields(gate, twice, buffer, bytes, SG_EFFECT_MATCH,
+                      paired[1].id);
+
+  rule.first.kind = SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_WORKSPACE;
+  rule.first.owner_policy = wrapper;
+  rule.first.peer_policy = prune;
+  rule.first.operand_model = &helper;
+  rule.first.helper_path_argument = 1u;
+  rule.first.helper_second_path_argument = 2u;
+  rule.first.helper_directory_argument = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(
+      gate,
+      "ROOTS=/jobs relay_fixture /jobs -- prune_fixture stage --data "
+      "/jobs/stage/*.fixture /jobs/stage/*.fixture",
+      buffer, bytes, SG_EFFECT_MATCH, rule.id);
+  rule.first.path_footer_fields = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_source_fields(
+      gate,
+      "ROOTS=/jobs relay_fixture /jobs -- prune_fixture stage --data "
+      "/jobs/stage/*.fixture footer /jobs/stage/*.fixture",
+      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  rule.distinct_invocation_paths = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  free(buffer);
+  sg_gate_free(gate);
+  st_policy_free(probe);
+  st_policy_free(wrapper);
+  st_policy_free(prune);
+}
+
 static void test_helper_traversal_erasure_guard(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -57123,6 +57247,7 @@ int main(void) {
   test_direct_traversal_root_in_workspace();
   test_direct_traversal_erasure_guard();
   test_traversal_root_requires_single_certified_match();
+  test_erased_pathname_words_count_on_traversal_routes();
   test_helper_traversal_erasure_guard();
   test_total_attempts_in_workspace_alternatives();
   test_attempt_budget_at_declared_helper_directory();
