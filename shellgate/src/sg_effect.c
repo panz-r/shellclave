@@ -5601,14 +5601,21 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       !scoped_path_total_rule(r) && !helper_binding_total_rule(r) &&
       !route_binding_kind(r->first.kind))
     return false;
-  if (r->invalidator_requires_success &&
-      (!r->invalidator ||
-       !(prior_return_action(r->action) ||
-         r->action == SG_EFFECT_REQUIRE_FRESH_KEY) ||
-       !command_byte_key_kind(r->first.kind) ||
-       !command_byte_key_kind(r->second.kind) ||
-       !command_byte_key_kind(r->invalidator->kind)))
-    return false;
+  if (r->invalidator_requires_success) {
+    if (!r->invalidator)
+      return false;
+    bool keyed = (prior_return_action(r->action) ||
+                  r->action == SG_EFFECT_REQUIRE_FRESH_KEY) &&
+                 command_byte_key_kind(r->first.kind) &&
+                 command_byte_key_kind(r->second.kind) &&
+                 command_byte_key_kind(r->invalidator->kind);
+    bool metadata = prior_return_action(r->action) &&
+                    file_observation_kind(r->second.kind) &&
+                    (r->invalidator->kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
+                     r->invalidator->kind == SG_EFFECT_COMMAND_FILE_TAIL);
+    if (!keyed && !metadata)
+      return false;
+  }
   if (r->invalidator) {
     const sg_effect_clause_t *c = r->invalidator;
     bool file =
@@ -22583,7 +22590,7 @@ typedef struct {
   const sg_effect_clause_t *path;
   const sg_effect_clause_t *test, *invalidator;
   uint8_t outcomes;
-  bool index_ready, reset_captured;
+  bool index_ready, reset_captured, reset_requires_success;
   uint32_t scope_document; /* UINT32_MAX for a rule-authored absolute path. */
   /* Projected operand storage is local to the observation. Retain one
    * canonical key beside its cut, not borrowed pointers into that storage. */
@@ -22711,10 +22718,25 @@ static SHELL_NONNULL(1, 2) uint8_t
 }
 
 typedef struct {
+  const uint16_t *points;
+  uint16_t count;
+} command_phase_span_t;
+
+static SHELL_NONNULL(1) command_phase_span_t
+    invocation_or_success_span(const shell_flow_command_index_t *commands,
+                               bool requires_success) {
+  return requires_success ? (command_phase_span_t){commands->success,
+                                                   commands->success_count}
+                          : (command_phase_span_t){commands->invocation,
+                                                   commands->invocation_count};
+}
+
+typedef struct {
   const sg_effect_clause_t *selector; /* Optional path-free invalidator. */
   setup_open_index_t *outputs; /* Non-NULL requests captured output resets. */
   const shell_flow_command_index_t *phases;
   command_subject_index_t *subjects;
+  bool requires_success;
 } metadata_reset_query_t;
 
 /* Share the original-file census and lexical document keys with the
@@ -22950,7 +22972,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 7, 8, 9, 10) sg_error_t
   }
   if (!query->selector)
     return SG_OK;
-  unsigned charge = graph->node_count + query->phases->invocation_count;
+  command_phase_span_t resets =
+      invocation_or_success_span(query->phases, query->requires_success);
+  unsigned charge = graph->node_count + resets.count;
   if (charge > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
   *visits += charge;
@@ -22977,8 +23001,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 7, 8, 9, 10) sg_error_t
     if (head != SHELL_FLOW_NO_OWNER)
       shell_flow_owner_insert(concurrent, head);
   }
-  shell_flow_project_owners(flow, query->phases->invocation,
-                            query->phases->invocation_count, &writers, roots);
+  shell_flow_project_owners(flow, resets.points, resets.count, &writers, roots);
   return SG_OK;
 }
 
@@ -23014,6 +23037,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9, 10, 13) sg_error_t
       memo->scope_document == scope_document &&
       memo->invalidator == reset->selector &&
       memo->reset_captured == (reset->outputs != NULL) &&
+      memo->reset_requires_success == reset->requires_success &&
       (projected ? memo->operand_key_length == scratch.length &&
                        !memcmp(memo->operand_key, scratch.bytes, scratch.length)
                  : memo->operand_key_length == 0 &&
@@ -23161,6 +23185,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 9, 10, 13) sg_error_t
   memo->path = path;
   memo->invalidator = reset->selector;
   memo->reset_captured = reset->outputs != NULL;
+  memo->reset_requires_success = reset->requires_success;
   memo->scope_document = scope_document;
   memo->operand_key_length = projected ? scratch.length : 0;
   if (projected)
@@ -23384,8 +23409,11 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 10, 12) sg_error_t
   const sg_effect_clause_t *target = &step->rule.first;
   uint16_t count = flow ? phases->invocation_count : graph->node_count;
   const metadata_reset_query_t reset = {
-      step->rule.invalidator,
-      step->rule.metadata_reset_on_output ? opens : NULL, phases, subjects};
+      .selector = step->rule.invalidator,
+      .outputs = step->rule.metadata_reset_on_output ? opens : NULL,
+      .phases = phases,
+      .subjects = subjects,
+      .requires_success = step->rule.invalidator_requires_success};
   bool cut_ready = false;
   operand_storage_t storage;
   for (uint16_t i = 0; i < count; ++i) {
@@ -23484,8 +23512,11 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11, 13) sg_error_t
   bool by_occurrence = target->setup_path_at_open_cwd ||
                        scope_path_match(target) != SG_EFFECT_PATH_EXACT;
   const metadata_reset_query_t reset = {
-      step->rule.invalidator,
-      step->rule.metadata_reset_on_output ? opens : NULL, phases, subjects};
+      .selector = step->rule.invalidator,
+      .outputs = step->rule.metadata_reset_on_output ? opens : NULL,
+      .phases = phases,
+      .subjects = subjects,
+      .requires_success = step->rule.invalidator_requires_success};
   setup_open_span_t span =
       setup_open_target_span(graph, target, phases, opens, input);
   uint16_t setup_point[SHELL_DEP_MAX_NODES];
@@ -23920,20 +23951,6 @@ typedef struct {
   uint8_t owner, returns;
   bool requires_success;
 } keyed_cleanup_memo_t;
-
-typedef struct {
-  const uint16_t *points;
-  uint16_t count;
-} command_phase_span_t;
-
-static SHELL_NONNULL(1) command_phase_span_t
-    invocation_or_success_span(const shell_flow_command_index_t *commands,
-                               bool requires_success) {
-  return requires_success ? (command_phase_span_t){commands->success,
-                                                   commands->success_count}
-                          : (command_phase_span_t){commands->invocation,
-                                                   commands->invocation_count};
-}
 
 typedef struct {
   const shell_flow_command_index_t *commands;

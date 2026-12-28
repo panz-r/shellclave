@@ -62710,6 +62710,26 @@ static void test_declared_mutation_expires_prior_metadata(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "replace_fixture a | [[ -f a ]]; [[ -f a ]] && consume_fixture a",
         SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t raw_success_reset = rule;
+  raw_success_reset.invalidator_requires_success = true;
+  CHECK(sg_gate_set_effect_rules(gate, &raw_success_reset, 1) == SG_OK);
+  const char raw_failure[] =
+      "[[ -f a ]] && { replace_fixture a || consume_fixture a; }";
+  check(gate, raw_failure, SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "[[ -f a ]] && { ! replace_fixture a && consume_fixture a; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "[[ -f a ]] && { replace_fixture a && consume_fixture a; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, raw_success_reset.id);
+  check(gate, "[[ -f a ]] && { ! replace_fixture a || consume_fixture a; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, raw_success_reset.id);
+  sg_effect_rule_t grades[] = {raw_success_reset, rule};
+  grades[1].id++;
+  CHECK(sg_gate_set_effect_rules(gate, grades, 2) == SG_OK);
+  check(gate, raw_failure, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, grades[1].id);
+  raw_success_reset.invalidator = NULL;
+  CHECK(sg_gate_set_effect_rules(gate, &raw_success_reset, 1) ==
+        SG_ERR_INVALID);
+
   const sg_effect_clause_t unary = rule.second;
   rule.second = (sg_effect_clause_t){
       .kind = SG_EFFECT_FILE_COMPARISON_RESULT,

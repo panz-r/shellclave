@@ -4008,11 +4008,11 @@ typedef struct {
    * one unresolved key contributes to each key's possible count; it does
    * not make an otherwise short route exceed the cap on its own.
    * Completion filters still apply separately. */
-  /* For keyed freshness and keyed prior-return rules, the separately
-   * declared invalidator may change its resource only on raw success.
-   * Inversion or list recovery is not success of this command. Producer
-   * attempts still invalidate freshness at invocation. Same-return
-   * verification for that key can restore the proof. */
+  /* For keyed freshness or prior-return rules, and declared argv
+   * invalidators of a prior file-metadata observation, the author can
+   * assert a mutation only on raw success. Inversion or list recovery
+   * is not success of this command. Producer attempts and separately
+   * captured pathname opens still invalidate at invocation or setup. */
   bool invalidator_requires_success;
   uint8_t command_budget_phase; /* sg_effect_command_budget_phase_t */
   /* Total pathname attempt budgets and distinct pathname stream
