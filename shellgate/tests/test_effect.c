@@ -32241,6 +32241,24 @@ static void test_direct_traversal_erasure_guard(void) {
   spelling_form.first.traversal_root_request_form =
       SG_EFFECT_PATH_LIST_REQUEST_BARE;
   CHECK(sg_gate_set_effect_rules(gate, &spelling_form, 1) == SG_ERR_INVALID);
+  sg_effect_rule_t target_form = depth;
+  target_form.first.traversal_target_request_form =
+      SG_EFFECT_PATH_LIST_REQUEST_RELATIVE;
+  CHECK(sg_gate_set_effect_rules(gate, &target_form, 1) == SG_OK);
+  check_source_fields(gate,
+                      "WORK_ROOTS=./jobs prune_fixture --root=jobs/stage/deep "
+                      "-- jobs/stage/deep/a jobs/stage/deep/b",
+                      buffer, size, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate,
+                      "WORK_ROOTS=./jobs prune_fixture --root=jobs/stage/deep "
+                      "-- jobs/stage/deep/a /project/jobs/stage/deep/b",
+                      buffer, size, SG_EFFECT_MATCH, target_form.id);
+  check_source_fields(
+      gate, "WORK_ROOTS=./jobs prune_fixture --root=jobs/stage/deep --", buffer,
+      size, SG_EFFECT_NO_MATCH, 0);
+  target_form.action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
+  target_form.max_attempts = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &target_form, 1) == SG_ERR_INVALID);
   depth.action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
   depth.max_attempts = 1u;
   CHECK(sg_gate_set_effect_rules(gate, &depth, 1) == SG_OK);
@@ -32972,6 +32990,19 @@ static void test_helper_traversal_erasure_guard(void) {
       "relay_fixture --directory jobs -- "
       "prune_fixture --root=stage/deep --data --target=stage/deep/a/b",
       buffer, size, SG_EFFECT_MATCH, rule.id);
+  paired.first.traversal_target_request_form =
+      SG_EFFECT_PATH_LIST_REQUEST_ABSOLUTE;
+  CHECK(sg_gate_set_effect_rules(gate, &paired, 1) == SG_OK);
+  check_source_fields(gate,
+                      "relay_fixture --directory jobs -- "
+                      "prune_fixture --root=/project/jobs/stage/deep --data "
+                      "--target=/project/jobs/stage/deep/a/b",
+                      buffer, size, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate,
+                      "relay_fixture --directory jobs -- "
+                      "prune_fixture --root=/project/jobs/stage/deep --data "
+                      "--target=stage/deep/a/b",
+                      buffer, size, SG_EFFECT_MATCH, rule.id);
   paired.first.path = NULL;
   paired.first.path_length = 0;
   CHECK(sg_gate_set_effect_rules(gate, &paired, 1) == SG_ERR_INVALID);

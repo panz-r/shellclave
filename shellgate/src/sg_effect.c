@@ -2650,6 +2650,11 @@ static bool setting_named_row_allowed(unsigned rows, size_t one_based) {
   return !rows || (one_based && (rows & (1u << (one_based - 1u))));
 }
 
+static bool valid_traversal_request_form(uint8_t form) {
+  return !form || form == SG_EFFECT_PATH_LIST_REQUEST_ABSOLUTE ||
+         form == SG_EFFECT_PATH_LIST_REQUEST_RELATIVE;
+}
+
 static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     const sg_effect_clause_t *c, const sg_effect_operand_model_t *model,
     bool option_key) {
@@ -3519,13 +3524,12 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
       (!c->traversal_root_requires_single_pathname_match ||
        !valid_setting_set(root_expansions)))
     return false;
-  if (c->traversal_root_request_form &&
-      c->traversal_root_request_form != SG_EFFECT_PATH_LIST_REQUEST_ABSOLUTE &&
-      c->traversal_root_request_form != SG_EFFECT_PATH_LIST_REQUEST_RELATIVE)
+  if (!valid_traversal_request_form(c->traversal_root_request_form) ||
+      !valid_traversal_request_form(c->traversal_target_request_form))
     return false;
-  if ((requires_traversal_root_origin(c) || c->maximum_traversal_root_depth ||
-       c->minimum_traversal_root_depth || c->minimum_traversal_target_depth ||
-       c->traversal_root_strict) &&
+  if ((requires_traversal_root_origin(c) || c->traversal_target_request_form ||
+       c->maximum_traversal_root_depth || c->minimum_traversal_root_depth ||
+       c->minimum_traversal_target_depth || c->traversal_root_strict) &&
       !workspace_traversal_kind(c->kind) && !helper_root_target_kind(c->kind))
     return false;
   if ((c->maximum_traversal_root_depth || c->minimum_traversal_root_depth ||
@@ -5229,6 +5233,10 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   if ((r->first.auxiliary_operand_open_origin && !unary_path) ||
       r->second.auxiliary_operand_open_origin ||
       (r->invalidator && r->invalidator->auxiliary_operand_open_origin))
+    return false;
+  if ((r->first.traversal_target_request_form && !unary_path) ||
+      r->second.traversal_target_request_form ||
+      (r->invalidator && r->invalidator->traversal_target_request_form))
     return false;
   if ((requires_traversal_root_origin(&r->first) && !unary_path &&
        !(directory_budget && workspace_traversal_kind(r->first.kind))) ||
@@ -14753,6 +14761,55 @@ helper_path_operand(sg_effect_operand_bytes_t bytes,
                                      bytes.length - prefix.length};
 }
 
+static fact_truth_t traversal_request_form(sg_effect_operand_bytes_t bytes,
+                                           sg_effect_operand_bytes_t prefix,
+                                           uint8_t form) {
+  if (!form)
+    return FACT_YES;
+  bytes = helper_path_operand(bytes, prefix);
+  if (!bytes.data || memchr(bytes.data, 0, bytes.length))
+    return FACT_UNKNOWN;
+  return (bytes.data[0] == '/') ==
+                 (form == SG_EFFECT_PATH_LIST_REQUEST_ABSOLUTE)
+             ? FACT_YES
+             : FACT_NO;
+}
+
+/* This is a property of the exact selected window, independent of the
+ * working-directory alternatives used by the containment proof. */
+static SHELL_NONNULL(1, 2) fact_truth_t
+    traversal_target_window_form(const sg_effect_clause_t *clause,
+                                 const shell_netstring_view_t *first,
+                                 size_t length, size_t count) {
+  uint8_t form = clause->traversal_target_request_form;
+  if (!form || !count)
+    return FACT_YES;
+  const sg_effect_operand_model_t *model = clause->operand_model;
+  sg_effect_operand_bytes_t prefix =
+      clause->kind == SG_EFFECT_COMMAND_TARGET_TAIL_BELOW_WORKSPACE
+          ? model->traversal_target_prefix
+      : model->helper_second_path_prefix.length
+          ? model->helper_second_path_prefix
+          : model->helper_path_prefix;
+  shell_netstring_iter_t rest;
+  shell_netstring_iter_init(&rest, first->record + first->record_length,
+                            length - first->record_length);
+  shell_netstring_view_t field = *first;
+  fact_truth_t result = FACT_YES;
+  do {
+    fact_truth_t grade = traversal_request_form(
+        (sg_effect_operand_bytes_t){(const char *)field.payload,
+                                    field.payload_length},
+        prefix, form);
+    if (grade == FACT_NO)
+      return FACT_NO;
+    if (grade == FACT_UNKNOWN)
+      result = FACT_UNKNOWN;
+  } while (--count &&
+           shell_netstring_iter_next(&rest, &field) == SHELL_NETSTRING_OK);
+  return result;
+}
+
 /* Root declarations are fixed logical slots in a proved invocation,
  * never the operand immediately preceding a delimiter by coincidence. */
 static SHELL_NONNULL(1, 2) fact_truth_t
@@ -14765,13 +14822,10 @@ static SHELL_NONNULL(1, 2) fact_truth_t
         clause->kind == SG_EFFECT_COMMAND_TARGET_TAIL_BELOW_WORKSPACE
             ? clause->operand_model->traversal_root_prefix
             : clause->operand_model->helper_path_prefix;
-    spelling = helper_path_operand(spelling, prefix);
-    if (!spelling.data || memchr(spelling.data, 0, spelling.length))
-      return FACT_UNKNOWN;
-    bool absolute = spelling.data[0] == '/';
-    if (absolute != (clause->traversal_root_request_form ==
-                     SG_EFFECT_PATH_LIST_REQUEST_ABSOLUTE))
-      return FACT_NO;
+    fact_truth_t form = traversal_request_form(
+        spelling, prefix, clause->traversal_root_request_form);
+    if (form != FACT_YES)
+      return form;
   }
   if (clause->traversal_root_requires_single_pathname_match) {
     shell_command_field_cursor_t cursor = shell_command_field_cursor();
@@ -16116,6 +16170,11 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t helper_argument_test(
             head_index + clause->helper_path_argument,
             (sg_effect_operand_bytes_t){(const char *)field.payload,
                                         field.payload_length}));
+    if (target_count && clause->traversal_target_request_form)
+      origin = combine_path_tail_truth(
+          origin, traversal_target_window_form(clause, &other,
+                                               (size_t)(end - other.record),
+                                               target_count));
     if (origin == FACT_NO)
       return FACT_NO;
     const shell_dep_cmd_t *cmd = &node->cmd;
@@ -16592,6 +16651,7 @@ static SHELL_NONNULL(1, 2) bool same_pathname_window_contract(
          equal_operand_bytes(a->traversal_root_allowed_expansions,
                              b->traversal_root_allowed_expansions) &&
          a->traversal_root_request_form == b->traversal_root_request_form &&
+         a->traversal_target_request_form == b->traversal_target_request_form &&
          a->traversal_root_strict == b->traversal_root_strict &&
          a->maximum_traversal_root_depth == b->maximum_traversal_root_depth &&
          a->minimum_traversal_root_depth == b->minimum_traversal_root_depth &&
@@ -20908,7 +20968,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 7) fact_truth_t
       !workspace_traversal_kind(clause->kind))
     return FACT_YES;
   fact_truth_t origin =
-      tail.remaining && pathname_window_has_field_contract(clause)
+      tail.remaining && (pathname_window_has_field_contract(clause) ||
+                         clause->traversal_target_request_form)
           ? tail.target_origin
           : FACT_YES;
   if (requires_traversal_root_origin(clause))
@@ -26431,7 +26492,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
     fact_truth_t origin = measure_selected_pathname_tail(
         selector, node, subjects->arguments, start, fields, cursor.fields, tail,
         field_visits, error);
-    tail->target_origin = origin;
+    tail->target_origin = combine_path_tail_truth(
+        origin,
+        traversal_target_window_form(selector, &field, available, fields));
     tail->remaining = fields;
     tail->declared_root = root;
     tail->root_origin = root_origin;
@@ -26525,7 +26588,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
   if (selector->kind == SG_EFFECT_COMMAND_TARGET_TAIL_BELOW_WORKSPACE)
     tail->prefix = model->traversal_target_prefix;
   tail->remaining = fields;
-  tail->target_origin = origin;
+  tail->target_origin = combine_path_tail_truth(
+      origin, traversal_target_window_form(selector, &field, length, fields));
   return fields ? FACT_YES : record_empty_pathname_origin(origin, tail);
 }
 

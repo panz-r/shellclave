@@ -2940,6 +2940,10 @@ typedef struct {
    * includes a single directory component. Equal normalized targets do
    * not establish this origin. Zero leaves the request form unconstrained. */
   uint8_t traversal_root_request_form; /* SG_EFFECT_PATH_LIST_REQUEST_* */
+  /* On unary traversal rules, qualify every selected target request before
+   * lexical normalization. The authored target prefix is not part of the
+   * pathname. A proved empty window has no target to qualify. */
+  uint8_t traversal_target_request_form; /* SG_EFFECT_PATH_LIST_REQUEST_* */
   /* On declared traversal policies only: independently bound the root
    * declaration relative to its containing approved root or workspace.
    * Zero places no root-depth bound. Target depth is measured from the
