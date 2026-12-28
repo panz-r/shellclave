@@ -3704,6 +3704,11 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
   if (c->path_list_includes_executable_directory &&
       !c->path_list_binds_executable)
     return false;
+  if (c->path_list_at_exec_setup &&
+      (!fixed_env_path_list_kind(c->kind) || c->path_list_binds_executable ||
+       c->workspace_root_precedence || c->executable_standard_path_request ||
+       c->executable_request_wrappers))
+    return false;
   if (c->path_list_binds_executable &&
       (c->kind != SG_EFFECT_COMMAND_ENV_PATH_LIST_IN_TREES ||
        !c->path_tail_common_root))
@@ -4953,6 +4958,10 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
         original_open_verification_scope(r)));
   if (r->second.path_list_required_roots ||
       (r->invalidator && r->invalidator->path_list_required_roots))
+    return false;
+  if ((r->first.path_list_at_exec_setup && !unary_effect_rule(r)) ||
+      r->second.path_list_at_exec_setup ||
+      (r->invalidator && r->invalidator->path_list_at_exec_setup))
     return false;
   if ((r->first.path_list_binds_executable && !unary_effect_rule(r)) ||
       r->second.path_list_binds_executable ||
@@ -10895,6 +10904,7 @@ typedef struct {
   const shell_flow_graph_t *active_flow;
   const env_inherited_entry_t *active_inherited[ENV_PREFIX_WIDTH];
   bool exact_environment;
+  bool include_exec_setup;
   bool presence_ready;
   uint8_t cache_width, cold_profile_names, inherited_lru[ENV_PREFIX_WIDTH];
   shell_flow_owner_set_t presence;
@@ -10919,16 +10929,18 @@ static SHELL_NONNULL(1, 2, 3) const char *compiled_env_profile(
 /* A single graph census collects the rightmost explicit assignment per
  * requested name and owner. Preserve the logical cost on a warm cache. */
 static SHELL_NONNULL(1, 2, 4, 5) sg_error_t
-    index_env_profile(const shell_dep_graph_t *graph,
-                      const sg_effect_operand_bytes_t *names, size_t count,
-                      env_prefix_index_t *index, uint32_t *visits) {
+    index_env_profile_project(const shell_dep_graph_t *graph,
+                              const sg_effect_operand_bytes_t *names,
+                              size_t count, env_prefix_index_t *index,
+                              uint32_t *visits, bool include_exec_setup) {
   /* Each edge can require one comparison per declared profile name.
    * The same logical charge applies when the projection is already warm. */
   uint32_t charge = (uint32_t)(graph->edge_count * count);
   if (charge > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
   *visits += charge;
-  if (index->count && index->count == count) {
+  if (index->count && index->count == count &&
+      index->include_exec_setup == include_exec_setup) {
     size_t same = 0;
     for (; same < count; ++same)
       if (index->names[same].length != names[same].length ||
@@ -10942,7 +10954,9 @@ static SHELL_NONNULL(1, 2, 4, 5) sg_error_t
   for (uint32_t i = 0; i < graph->edge_count; ++i) {
     const shell_dep_edge_t *edge = &graph->edges[i];
     if (edge->type != SHELL_EDGE_ENV ||
-        edge->flags != SHELL_DEP_EDGE_FLAG_ENV_PREFIX)
+        (edge->flags != SHELL_DEP_EDGE_FLAG_ENV_PREFIX &&
+         !(include_exec_setup &&
+           edge->flags == SHELL_DEP_EDGE_FLAG_ENV_EXEC_SETUP)))
       continue;
     const shell_dep_doc_t *doc = &graph->nodes[edge->from].doc;
     for (size_t j = 0; j < count; ++j) {
@@ -10957,6 +10971,7 @@ static SHELL_NONNULL(1, 2, 4, 5) sg_error_t
   }
   memcpy(index->names, names, count * sizeof(*names));
   index->count = count;
+  index->include_exec_setup = include_exec_setup;
   index->pipe_orders[0] = index->pipe_orders[1] = 0;
   memset(index->active_inherited, 0, sizeof index->active_inherited);
   index->profile_test_ready = false;
@@ -10964,6 +10979,13 @@ static SHELL_NONNULL(1, 2, 4, 5) sg_error_t
   index->agreement_ready = false;
   index->expected_profile = (setting_test_t){0};
   return SG_OK;
+}
+
+static SHELL_NONNULL(1, 2, 4, 5) sg_error_t
+    index_env_profile(const shell_dep_graph_t *graph,
+                      const sg_effect_operand_bytes_t *names, size_t count,
+                      env_prefix_index_t *index, uint32_t *visits) {
+  return index_env_profile_project(graph, names, count, index, visits, false);
 }
 
 static SHELL_NONNULL(1, 2, 4, 5) sg_error_t
@@ -18814,7 +18836,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
       value = name + name_length + 1u;
       value_length = c->environment_assignment_length - name_length - 1u;
     }
-    error = index_env_prefixes(graph, name, name_length, index, visits);
+    sg_effect_operand_bytes_t one = {name, name_length};
+    error = index_env_profile_project(graph, &one, 1, index, visits,
+                                      c->path_list_at_exec_setup);
   }
   if (error != SG_OK)
     return error;
@@ -18854,11 +18878,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
     /* These predicates require a value in the launched program, not the
      * context used by Bash to select its executable. */
     bool missing_launch_value =
-        cleared && (c->kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_LITERAL ||
-                    profile || cwd_path_list ||
-                    (fixed_list && !c->path_list_binds_executable &&
-                     !c->executable_request_wrappers &&
-                     !c->executable_standard_path_request));
+        cleared &&
+        (c->kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_LITERAL || profile ||
+         cwd_path_list ||
+         (fixed_list && !c->path_list_at_exec_setup &&
+          !c->path_list_binds_executable && !c->executable_request_wrappers &&
+          !c->executable_standard_path_request));
     fact_truth_t scope = FACT_YES;
     uint32_t edge = UINT32_MAX;
     uint32_t peer = UINT32_MAX;
@@ -18925,10 +18950,18 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
                                    c->executable_standard_path_request)
                               ? executable_request_mode(&node->cmd, c)
                               : FACT_YES;
-    bool need_row = lookup != FACT_NO && !missing_launch_value &&
-                    !missing_local_root && !presence_only &&
-                    (need_absence || effective) && flow && !inherited &&
-                    (report || !index->latest[0][i]);
+    if (c->path_list_at_exec_setup)
+      lookup =
+          !node->cmd.effective_command_known ? FACT_UNKNOWN
+          : node->cmd.effective_command_wrapper != SHELL_DEP_COMMAND_EXEC
+              ? FACT_NO
+          : node->cmd.effective_exec_environment == SHELL_DEP_EXEC_ENV_UNPROVED
+              ? FACT_UNKNOWN
+              : FACT_YES;
+    bool need_row = lookup != FACT_NO && !c->path_list_at_exec_setup &&
+                    !missing_launch_value && !missing_local_root &&
+                    !presence_only && (need_absence || effective) && flow &&
+                    !inherited && (report || !index->latest[0][i]);
     document_key_view_t path = {.length = FILE_KEY_UNKNOWN};
     document_key_view_t second_path;
     const document_key_view_t *other_path = NULL;
