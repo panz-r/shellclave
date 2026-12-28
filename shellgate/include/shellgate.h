@@ -2633,7 +2633,9 @@ typedef struct {
    * nothing about a new inode, child use or the effects of setup. */
   bool helper_binding_require_local_open;
   /* sg_effect_aux_open_origin_t for helper standard or auxiliary pathname
-   * bindings, including keyed prior-return roles. ELSEWHERE requires a
+   * bindings, including keyed prior-return roles, or a file-only
+   * HELPER_WRAPPER_STDIO_FILE_IN_TREE. Retained graphs need the
+   * corresponding original-open capture. ELSEWHERE requires a
    * pre-opened capability from another represented setup; AT_COMMAND
    * requires the wrapper's own open. Mutually exclusive with
    * helper_binding_require_local_open. */

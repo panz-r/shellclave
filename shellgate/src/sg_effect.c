@@ -841,7 +841,7 @@ static SHELL_NONNULL(1) uint8_t
     launch_scope_open_captures(const sg_effect_clause_t *clause) {
   sg_effect_kind_t kind = clause->kind;
   if (kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_FILE_IN_TREE &&
-      clause->scope_path_at_command_cwd)
+      (clause->scope_path_at_command_cwd || clause->helper_binding_open_origin))
     return clause->wrapper_route_descriptor ? SG_CAPTURE_OUTPUT_OPENS
                                             : SG_CAPTURE_INPUT_OPENS;
   if (kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_IS_FILE)
@@ -3441,7 +3441,9 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
       c->kind != SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_IS_FILE)
     return false;
   if (c->helper_binding_open_origin &&
-      !helper_wrapper_file_operand_kind(c->kind))
+      !helper_wrapper_file_operand_kind(c->kind) &&
+      (c->kind != SG_EFFECT_COMMAND_HELPER_WRAPPER_STDIO_FILE_IN_TREE ||
+       c->allowed_wrapper_nonfile_routes))
     return false;
   if (c->pipe_option_key_named_profile &&
       (!option_key || !c->operand_model ||
@@ -14730,9 +14732,12 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t helper_argument_test(
       binding.output_descriptor = (uint16_t)fd;
       binding.required_output_file_modes = (uint16_t)modes;
     }
-    return property_test(subjects->graph, &binding,
-                         (uint32_t)(node - subjects->graph->nodes),
-                         subjects->document_keys);
+    fact_truth_t scope = property_test(
+        subjects->graph, &binding, (uint32_t)(node - subjects->graph->nodes),
+        subjects->document_keys);
+    fact_truth_t origin = binding_file_open_origin(
+        &node->cmd, fd, helper_binding_open_origin(clause));
+    return scope < origin ? scope : origin;
   }
   if (clause->kind == SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_LACKS_FILE_IN_TREE) {
     sg_effect_clause_t binding = *clause;
@@ -15433,6 +15438,7 @@ static SHELL_NONNULL(1,
            a->allowed_wrapper_routes == b->allowed_wrapper_routes &&
            a->allowed_wrapper_nonfile_routes ==
                b->allowed_wrapper_nonfile_routes &&
+           helper_binding_open_origin(a) == helper_binding_open_origin(b) &&
            a->launch_root_union == b->launch_root_union &&
            a->scope_path_at_command_cwd == b->scope_path_at_command_cwd &&
            equal_operand_bytes(

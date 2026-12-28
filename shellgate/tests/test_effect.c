@@ -42408,6 +42408,35 @@ static void test_admitted_helper_constrains_wrapper_stdio_file(void) {
                     "delegate_fixture -- publish_fixture artifact <job/in "
                     "2>>outsider/log",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[1].id);
+  sg_effect_rule_t preopened = rules[1];
+  preopened.id += 101;
+  preopened.first.helper_binding_open_origin = SG_EFFECT_AUX_OPEN_ELSEWHERE;
+  limits.capture_output_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, &preopened, 1) == SG_OK);
+  check_with_limits(gate,
+                    "( delegate_fixture -- publish_fixture artifact ) "
+                    "2>>job/log",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "delegate_fixture -- publish_fixture artifact 3>>job/log "
+                    "2>&3",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, preopened.id);
+  check_with_limits(gate,
+                    "( delegate_fixture -- publish_fixture artifact ) "
+                    "2>>outsider/log",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, preopened.id);
+  sg_effect_rule_t both_origins[] = {preopened, preopened};
+  both_origins[1].id++;
+  both_origins[1].first.helper_binding_open_origin =
+      SG_EFFECT_AUX_OPEN_AT_COMMAND;
+  CHECK(sg_gate_set_effect_rules(gate, both_origins, 2) == SG_OK);
+  check_with_limits(gate,
+                    "( delegate_fixture -- publish_fixture artifact ) "
+                    "2>>job/log",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    both_origins[1].id);
+  preopened.first.allowed_wrapper_nonfile_routes = SHELL_DEP_LAUNCH_WRITE_PIPE;
+  CHECK(sg_gate_set_effect_rules(gate, &preopened, 1) == SG_ERR_INVALID);
   rules[1].action = SG_EFFECT_DENY_IF;
   CHECK(sg_gate_set_effect_rules(gate, &rules[1], 1) == SG_OK);
   check_with_limits(gate,
