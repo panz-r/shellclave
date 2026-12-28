@@ -4624,8 +4624,7 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       (!directory_budget || !unary_effect_rule(r) ||
        !r->first.workspace_root_position ||
        !workspace_path_set_role(&r->first) || r->distinct_invocation_paths ||
-       r->pathname_budget_checkpoint || !r->max_attempts ||
-       r->max_attempts > SHELL_FLOW_MAX_ATTEMPT_LIMIT))
+       !r->max_attempts || r->max_attempts > SHELL_FLOW_MAX_ATTEMPT_LIMIT))
     return false;
   const sg_effect_clause_t *counted[] = {&r->first, &r->second, r->invalidator};
   for (unsigned j = 0; j < sizeof counted / sizeof *counted; ++j) {
@@ -26760,7 +26759,8 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
   bool aggregate = per_workspace || mode == OPEN_STREAM_TOTAL ||
                    mode == OPEN_STREAM_PROVED_TOTAL;
   if (per_workspace)
-    memset(stream->workspace_family, 0, graph->node_count);
+    memset(stream->workspace_family, 0,
+           graph->node_count * sizeof stream->workspace_family[0]);
   stream->workspace_intrinsic_count = 0u;
   stream->count = 0;
   stream->unproved = UINT16_MAX;
@@ -27593,6 +27593,71 @@ static SHELL_NONNULL(1, 2, 3, 4) uint16_t cached_open_attempt_edge(
   return edge;
 }
 
+/* The aggregate stream retains the count at each graph point. Supply
+ * weighted labels on the requested schedule, not a graph per root. */
+static SHELL_NONNULL(1, 2, 3) uint16_t
+    workspace_attempt_edge_on_schedule(const shell_flow_graph_t *flow,
+                                       const shell_flow_schedule_t *schedule,
+                                       const open_route_stream_t *stream,
+                                       const shell_flow_edge_cuts_t *cuts,
+                                       uint8_t limit) {
+  uint16_t offsets[SHELL_FLOW_MAX_POINTS + 1u];
+  uint16_t owners[2u * SHELL_FLOW_MAX_POINTS];
+  uint8_t weights[2u * SHELL_FLOW_MAX_POINTS],
+      labels[2u * SHELL_FLOW_MAX_POINTS];
+  uint16_t used = 0;
+  for (uint16_t at = 0; at < flow->point_count; ++at) {
+    offsets[at] = used;
+    if (stream->offsets[at + 1u] == stream->offsets[at])
+      continue;
+    uint8_t owner = flow->points[at].owner;
+    for (unsigned j = 0; j < 2; ++j) {
+      uint16_t entry = stream->workspace_family[owner][j];
+      if (!entry)
+        break;
+      owners[used] = owner;
+      labels[used] = (uint8_t)entry;
+      weights[used++] = (uint8_t)(entry >> 8);
+    }
+  }
+  offsets[flow->point_count] = used;
+  uint16_t observation =
+      shell_flow_sparse_weighted_label_attempt_limit_on_schedule(
+          flow, schedule, cuts, offsets, labels, weights, limit);
+  return observation == SHELL_FLOW_NO_POINT
+             ? UINT16_MAX
+             : OPEN_STREAM_INVOKE | owners[observation];
+}
+
+static SHELL_NONNULL(1, 2, 3, 4, 6, 7) sg_error_t
+    workspace_attempt_edge(const shell_flow_graph_t *flow,
+                           const shell_flow_point_set_t *reached,
+                           flow_schedule_cache_t *schedule,
+                           open_route_index_t *memo, uint8_t limit,
+                           uint32_t *visits, uint16_t *edge) {
+  open_attempt_memo_t *attempts = &memo->attempts;
+  if (attempts->tightest_proved && limit >= attempts->tightest_proved) {
+    *edge = UINT16_MAX;
+    return SG_OK;
+  }
+  unsigned index = limit - 1u;
+  unsigned bit = 1u << index;
+  if (!(attempts->known & bit)) {
+    uint32_t charge = flow->point_count * (3u + limit) * ROUTE_KEY_PLANES;
+    if (charge > SG_EFFECT_MAX_VISITS - *visits)
+      return SG_ERR_TRUNC;
+    *visits += charge;
+    ensure_flow_schedule(flow, reached, schedule);
+    attempts->conflicts[index] = workspace_attempt_edge_on_schedule(
+        flow, &schedule->value, &memo->stream, NULL, limit);
+    attempts->known |= (uint8_t)bit;
+    if (attempts->conflicts[index] == UINT16_MAX)
+      attempts->tightest_proved = limit;
+  }
+  *edge = attempts->conflicts[index];
+  return SG_OK;
+}
+
 /* A possible checkpoint is omitted from the upper-bound history, since
  * there may be no reset. Include it in a lower-bound history, so an
  * uncertain command can never cause a spurious proved excess. */
@@ -27642,7 +27707,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8, 9) sg_error_t
     }
   }
   uint8_t limit = (uint8_t)step->rule.max_attempts;
+  bool per_workspace = step->rule.pathname_budget_per_workspace;
   if (!checkpoint->has_cuts) {
+    if (per_workspace)
+      return workspace_attempt_edge(flow, reached, schedule, memo, limit,
+                                    visits, edge);
     *edge = cached_open_attempt_edge(flow, reached, schedule, memo, limit, true,
                                      completion_live);
     return SG_OK;
@@ -27652,20 +27721,27 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8, 9) sg_error_t
     return SG_OK;
   }
   if (checkpoint->result_cap != limit) {
-    uint32_t charge = flow->point_count * 7u;
+    uint32_t charge =
+        flow->point_count *
+        (7u + (per_workspace ? (3u + limit) * ROUTE_KEY_PLANES : 0u));
     if (charge > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
     *visits += charge;
     shell_flow_schedule_t retained;
     shell_flow_schedule_build_between_resets(flow, reached, &checkpoint->cuts,
                                              &retained);
-    uint16_t witness = shell_flow_sparse_total_attempt_limit_on_schedule(
-        flow, &retained, &checkpoint->cuts, memo->stream.offsets, limit,
-        completion_live);
-    checkpoint->edge =
-        witness == SHELL_FLOW_NO_POINT
-            ? UINT16_MAX
-            : aggregate_open_witness(flow, &memo->stream, witness);
+    if (per_workspace) {
+      checkpoint->edge = workspace_attempt_edge_on_schedule(
+          flow, &retained, &memo->stream, &checkpoint->cuts, limit);
+    } else {
+      uint16_t witness = shell_flow_sparse_total_attempt_limit_on_schedule(
+          flow, &retained, &checkpoint->cuts, memo->stream.offsets, limit,
+          completion_live);
+      checkpoint->edge =
+          witness == SHELL_FLOW_NO_POINT
+              ? UINT16_MAX
+              : aggregate_open_witness(flow, &memo->stream, witness);
+    }
     checkpoint->result_cap = limit;
     if (checkpoint->edge == UINT16_MAX)
       checkpoint->smallest_passing = limit;
@@ -27693,53 +27769,6 @@ static SHELL_NONNULL(1, 2, 3, 4) uint16_t
     return memo->distinct_conflicts[slot];
   }
   return UINT16_MAX;
-}
-
-/* The existing aggregate stream retains the count at each graph point.
- * Supply one weighted label per owning workspace instead of expanding
- * that count into a second stream or building a graph per root. */
-static SHELL_NONNULL(1, 2, 3, 4) uint16_t
-    cached_workspace_attempt_edge(const shell_flow_graph_t *flow,
-                                  const shell_flow_point_set_t *reached,
-                                  flow_schedule_cache_t *schedule,
-                                  open_route_index_t *memo, uint8_t limit) {
-  open_attempt_memo_t *attempts = &memo->attempts;
-  if (attempts->tightest_proved && limit >= attempts->tightest_proved)
-    return UINT16_MAX;
-  unsigned index = limit - 1u;
-  unsigned bit = 1u << index;
-  if (!(attempts->known & bit)) {
-    uint16_t offsets[SHELL_FLOW_MAX_POINTS + 1u];
-    uint16_t owners[2u * SHELL_FLOW_MAX_POINTS];
-    uint8_t weights[2u * SHELL_FLOW_MAX_POINTS],
-        labels[2u * SHELL_FLOW_MAX_POINTS];
-    uint16_t used = 0;
-    for (uint16_t at = 0; at < flow->point_count; ++at) {
-      offsets[at] = used;
-      if (memo->stream.offsets[at + 1u] == memo->stream.offsets[at])
-        continue;
-      uint8_t owner = flow->points[at].owner;
-      for (unsigned j = 0; j < 2; ++j) {
-        uint16_t entry = memo->stream.workspace_family[owner][j];
-        if (!entry)
-          break;
-        owners[used] = owner;
-        labels[used] = (uint8_t)entry;
-        weights[used++] = (uint8_t)(entry >> 8);
-      }
-    }
-    offsets[flow->point_count] = used;
-    ensure_flow_schedule(flow, reached, schedule);
-    uint16_t observation = shell_flow_sparse_weighted_label_attempt_limit(
-        flow, &schedule->value, offsets, labels, weights, limit);
-    attempts->conflicts[index] = observation == SHELL_FLOW_NO_POINT
-                                     ? UINT16_MAX
-                                     : OPEN_STREAM_INVOKE | owners[observation];
-    attempts->known |= (uint8_t)bit;
-    if (observation == SHELL_FLOW_NO_POINT)
-      attempts->tightest_proved = limit;
-  }
-  return attempts->conflicts[index];
 }
 
 /* Return the selected captured open that crosses the modeled bound.
@@ -27825,18 +27854,16 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11, 12) sg_error_t
                       : distinct_target_cap(step->rule.action);
     if (cap)
       edge = cached_sparse_distinct_edge(flow, reached, schedule, memo, cap);
-    else if (step->rule.pathname_budget_per_workspace) {
-      unsigned cost =
-          flow->point_count * (3u + step->rule.max_attempts) * ROUTE_KEY_PLANES;
-      if (cost > SG_EFFECT_MAX_VISITS - *visits)
-        return SG_ERR_TRUNC;
-      *visits += cost;
-      edge = cached_workspace_attempt_edge(flow, reached, schedule, memo,
-                                           (uint8_t)step->rule.max_attempts);
-    } else if (step->rule.pathname_budget_checkpoint) {
+    else if (step->rule.pathname_budget_checkpoint) {
       error = checkpoint_open_attempt_edge(step, flow, reached, schedule, memo,
                                            subjects, completion_live, visits,
                                            &edge, proof_only);
+      if (error != SG_OK)
+        return error;
+    } else if (step->rule.pathname_budget_per_workspace) {
+      error = workspace_attempt_edge(flow, reached, schedule, memo,
+                                     (uint8_t)step->rule.max_attempts, visits,
+                                     &edge);
       if (error != SG_OK)
         return error;
     } else {

@@ -26798,9 +26798,51 @@ static void test_path_attempts_are_bounded_by_lexical_workspace(void) {
   rule.max_attempts = SG_EFFECT_MAX_TOTAL_ATTEMPTS;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   rule.max_attempts = 1u;
-  rule.pathname_budget_checkpoint = flow;
-  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  st_policy_t *checkpoint = command_policy("checkpoint_fixture named");
+  add_command_pattern(flow, "checkpoint_fixture *");
+  rule.pathname_budget_checkpoint = checkpoint;
+  rule.action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char success[] =
+      "ROOTS=/shared:blue publish_fixture blue/a; "
+      "if checkpoint_fixture named; then "
+      "ROOTS=/shared:blue publish_fixture blue/b; true; else false; fi";
+  const char failure[] = "ROOTS=/shared:blue publish_fixture blue/a; "
+                         "if checkpoint_fixture named; then false; else "
+                         "ROOTS=/shared:blue publish_fixture blue/b; true; fi";
+  check(gate, success, SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, failure, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "ROOTS=/shared:blue publish_fixture blue/a; "
+        "ROOTS=/shared:green publish_fixture green/a; "
+        "if checkpoint_fixture named; then "
+        "ROOTS=/shared:blue publish_fixture blue/b; "
+        "ROOTS=/shared:green publish_fixture green/b; true; else false; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, separate, SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "ROOTS=/shared:blue publish_fixture blue/a; "
+        "ROOTS=/shared:blue publish_fixture blue/b; "
+        "checkpoint_fixture named; true",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "ROOTS=/shared:blue publish_fixture blue/a; "
+        "ROOTS=/shared:blue publish_fixture blue/b; "
+        "checkpoint_fixture named; false",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  const char uncertain_checkpoint[] =
+      "ROOTS=/shared:blue publish_fixture blue/a; "
+      "if checkpoint_fixture \"$name\"; then "
+      "ROOTS=/shared:blue publish_fixture blue/b; true; else false; fi";
+  check(gate, uncertain_checkpoint, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, uncertain_checkpoint, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, success, SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, failure, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
+  st_policy_free(checkpoint);
   st_policy_free(flow);
   st_policy_free(owner);
 }

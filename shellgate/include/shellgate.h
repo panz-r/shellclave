@@ -3859,7 +3859,8 @@ typedef struct {
    * from different invocations requires one identified root. One invocation
    * alone can prove excess if it exceeds the bound for every represented
    * selected root. These roots do not identify runtime filesystem objects.
-   * Incompatible with checkpoint resets and per-invocation path dedup. */
+   * A checkpoint resets all workspace counts. Incompatible with
+   * per-invocation path dedup. */
   bool pathname_budget_per_workspace;
   /* Optional for a pipe equality or precedence policy. A sequence of up to four
    * netstrings, each containing one to eight netstring values. Empty is
