@@ -14258,6 +14258,33 @@ static SHELL_NONNULL(1) bool dep_function_declaration_report(
   return function;
 }
 
+/* A literal function-namespace command does not touch an identically
+ * named scalar. Only admit complete known options and identifier operands;
+ * no function definition, lookup result or function-body effect is proved. */
+static SHELL_NONNULL(1, 3) bool dep_function_attribute_form(
+    const dep_token_list_t *tokens, uint32_t command, const char *allowed) {
+  bool options = true;
+  uint32_t flags = 0;
+  for (uint32_t i = command + 1u; i < tokens->count; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    const dep_token_t *word = &tokens->tokens[i];
+    if (options && dep_token_static_equals(word, "--")) {
+      options = false;
+      continue;
+    }
+    uint32_t next = options ? dep_static_short_flags(word, allowed) : 0u;
+    if (next) {
+      flags |= next;
+      continue;
+    }
+    options = false;
+    if (!dep_declaration_query_name(word))
+      return false;
+  }
+  return (flags & (UINT32_C(1) << ('f' - 'a'))) != 0;
+}
+
 /* An operand-free unset never changes a binding. The two mutually
  * exclusive namespaces still produce Bash's usage failure with no names. */
 static SHELL_NONNULL(1) uint8_t
@@ -14444,8 +14471,13 @@ static SHELL_NONNULL(1, 2, 4) uint8_t dep_static_builtin_argv_return(
         dep_shift_decimal_status(tokens, command, true));
   if (dep_token_static_equals(target, "wait"))
     return dep_wait_return(tokens, command);
-  if (dep_token_static_equals(target, "unset"))
-    return dep_empty_unset_return(tokens, command);
+  if (dep_token_static_equals(target, "unset")) {
+    uint8_t empty = dep_empty_unset_return(tokens, command);
+    return empty != SHELL_DEP_RETURN_UNPROVED ? empty
+           : dep_function_attribute_form(tokens, command, "f")
+               ? SHELL_DEP_RETURN_EITHER
+               : SHELL_DEP_RETURN_UNPROVED;
+  }
   /* Only an operand-free export listing has that effect role.
    * Named variable reports and function-definition reports can emit, but
    * they neither enumerate the environment nor establish export reads. */
@@ -14457,6 +14489,13 @@ static SHELL_NONNULL(1, 2, 4) uint8_t dep_static_builtin_argv_return(
     *export_listing = true;
     return SHELL_DEP_RETURN_EITHER;
   }
+  /* Function exports and function readonly attributes are separate
+   * from scalar export state and from an exported-variable listing. */
+  if ((dep_token_static_equals(target, "export") &&
+       dep_function_attribute_form(tokens, command, "fnp")) ||
+      (dep_token_static_equals(target, "readonly") &&
+       dep_function_attribute_form(tokens, command, "fp")))
+    return SHELL_DEP_RETURN_EITHER;
   if (dep_token_static_equals(target, "readonly") &&
       dep_declaration_report(tokens, command))
     return SHELL_DEP_RETURN_EITHER;

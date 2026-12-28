@@ -33608,6 +33608,7 @@ static void test_protected_export_report_name(void) {
   add_command_pattern(listing, "declare -x");
   add_command_pattern(listing, "typeset -px --");
   add_command_pattern(listing, "builtin declare -xp");
+  add_command_pattern(listing, "export -pf");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
   sg_effect_rule_t rule = {
       .id = 60165,
@@ -33655,6 +33656,8 @@ static void test_protected_export_report_name(void) {
   check_with_limits(gate, "export LEAF=fixture && declare -g -xp -- >public",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60165);
   check_with_limits(gate, "export LEAF=fixture && declare -gp >public", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "export LEAF=fixture && export -pf >public", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
   /* A retained graph can recognize the listing without collecting export
    * state. Missing evidence is not absence of a command or protected name. */
@@ -49393,6 +49396,18 @@ static void test_declared_setting_environment_fallback(void) {
   check_with_limits(gate,
                     "export PRIMARY=off && declare -gp && verify_layered peer",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "export PRIMARY=off && builtin unset -f PRIMARY && "
+                    "verify_layered peer",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "export PRIMARY=off && { export -nf -- PRIMARY; "
+                    "verify_layered peer; }",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "export PRIMARY=on && { readonly -fp -- PRIMARY; "
+                    "verify_layered peer; }",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "declare -x PRIMARY=on && verify_layered peer",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(

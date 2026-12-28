@@ -12844,6 +12844,16 @@ static void env_redirection_and_inversion(void) {
 }
 
 static void env_opaque_state_boundaries(void) {
+  CHECK(last_export("export TRACK=demo && command unset -f -- TRACK && build",
+                    "TRACK") == SHELL_FLOW_ENV_PRESENT);
+  CHECK(last_export("export TRACK=demo && { export -p -f TRACK; build; }",
+                    "TRACK") == SHELL_FLOW_ENV_PRESENT);
+  CHECK(last_export("unset TRACK && { readonly -f TRACK; build; }", "TRACK") ==
+        SHELL_FLOW_ENV_ABSENT);
+  CHECK(last_export("export TRACK=demo && unset -fv TRACK; build", "TRACK") ==
+        SHELL_FLOW_ENV_UNKNOWN);
+  CHECK(last_export("export TRACK=demo && export -f TRACK=other; build",
+                    "TRACK") == SHELL_FLOW_ENV_UNKNOWN);
   CHECK(last_export("export TRACK=demo && export -n TRACK OTHER; build",
                     "TRACK") == SHELL_FLOW_ENV_UNKNOWN);
   CHECK(last_export("unset -v TRACK && printf '%n' TRACK && build", "TRACK") ==
