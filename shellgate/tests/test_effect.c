@@ -36143,6 +36143,33 @@ static void test_keyed_background_budget_between_joins(void) {
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, dual[1].id);
   check(gate, "worker_fixture blue & worker_fixture blue &", SG_EFFECT_MATCH,
         SG_VERDICT_DENY_ESCALATE, dual[0].id);
+  st_policy_t *external_done = command_policy("finish_jobs_fixture");
+  add_command_pattern(flow, "cd *");
+  add_command_pattern(flow, "exit 1");
+  CHECK(sg_gate_add_policy_borrowed(gate, external_done, SG_VERDICT_ALLOW) ==
+        SG_OK);
+  sg_effect_rule_t global = rule;
+  global.background_completion_policy = external_done;
+  global.background_completion_requires_wait_all = false;
+  global.background_completion_cwd_trees =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("13:/project/left,");
+  const char mixed_cwd[] =
+      "worker_fixture blue & if probe_fixture; then cd ./left || exit 1; "
+      "else cd ./right || exit 1; fi; if finish_jobs_fixture; then "
+      "worker_fixture blue & fi";
+  CHECK(sg_gate_set_effect_rules(gate, &global, 1) == SG_OK);
+  check(gate, mixed_cwd, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, global.id);
+  check(gate,
+        "worker_fixture blue & cd ./right || exit 1; if finish_jobs_fixture; "
+        "then worker_fixture blue & fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, global.id);
+  check(gate,
+        "worker_fixture blue & cd ./right || exit 1; if finish_jobs_fixture; "
+        "then worker_fixture green & fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  global.background_pending_proof_only = true;
+  CHECK(sg_gate_set_effect_rules(gate, &global, 1) == SG_OK);
+  check(gate, mixed_cwd, SG_EFFECT_NO_MATCH, 0, 0);
   enum { KEY_REPEATS = 64 };
   sg_effect_rule_t *repeats = malloc(KEY_REPEATS * sizeof(*repeats));
   CHECK(repeats);
@@ -36418,6 +36445,7 @@ static void test_keyed_background_budget_between_joins(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(flow);
+  st_policy_free(external_done);
   st_policy_free(done);
   st_policy_free(finish);
   st_policy_free(job);

@@ -25832,11 +25832,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
   uint8_t labels[2u * SHELL_DEP_MAX_NODES], owners[2u * SHELL_DEP_MAX_NODES];
   uint16_t points = parent->graph.point_count;
   uint8_t limit = (uint8_t)step->rule.max_attempts;
+  bool possible_global = !selective && parent->has_possible_completion;
   bool possible = (census->conditional || grade.any_all_possible ||
-                   grade.any_selective_possible) &&
+                   grade.any_selective_possible || possible_global) &&
                   !step->rule.background_pending_proof_only;
   for (unsigned pass = 0; pass <= (unsigned)possible; ++pass) {
-    uint32_t charge = points * (3u + limit) * ROUTE_KEY_PLANES;
+    uint32_t charge = points * ((3u + limit) * ROUTE_KEY_PLANES +
+                                (!pass && possible_global ? 7u : 0u));
     if (charge > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
     *visits += charge;
@@ -25879,6 +25881,15 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
           visits, &witness);
       if (error != SG_OK)
         return error;
+    } else if (!pass && possible_global) {
+      shell_flow_edge_cuts_t optimistic_cuts;
+      shell_flow_schedule_t optimistic;
+      background_assume_possible_completions(parent, &optimistic_cuts);
+      shell_flow_schedule_build_between_resets(&parent->graph, &parent->reached,
+                                               &optimistic_cuts, &optimistic);
+      witness = shell_flow_sparse_key_attempt_limit_with_reset_schedule(
+          &parent->graph, &optimistic, &optimistic_cuts, offsets, labels,
+          limit);
     } else {
       witness = shell_flow_sparse_key_attempt_limit_with_reset_schedule(
           &parent->graph, schedule, resets, offsets, labels, limit);
