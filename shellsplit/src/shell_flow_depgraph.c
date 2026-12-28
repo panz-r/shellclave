@@ -86,6 +86,23 @@ static SHELL_NONNULL(1) bool control_file_owner(const shell_dep_node_t *node) {
   return node->type == SHELL_NODE_GROUP && node->group.status_file_redirections;
 }
 
+/* A retained prefix precedes argv and has no expansion or append effect. */
+static SHELL_NONNULL(1, 2) bool control_literal_command_prefix(
+    const shell_dep_node_t *from, const shell_dep_cmd_t *owner) {
+  if (!owner->token_count || !owner->tokens[0])
+    return false;
+  uintptr_t start = (uintptr_t)from->doc.name;
+  uintptr_t value = (uintptr_t)from->doc.value;
+  uintptr_t command = (uintptr_t)owner->tokens[0];
+  if (!value || start >= value || value > command ||
+      from->doc.value_len > command - value)
+    return false;
+  char bytes[256];
+  size_t decoded;
+  return shell_dep_doc_write_literal_prefix(&from->doc, bytes, sizeof bytes,
+                                            &decoded);
+}
+
 /* Literal temporary CDPATH, HOME and OLDPWD are inputs to cd, not export
  * transfers. No expression effects or other temporary names are admitted
  * by this exception. PWD/OLDPWD remain owned by the cd stage. */
@@ -104,16 +121,7 @@ static SHELL_NONNULL(1,
         shell_dep_doc_env_name_equals(&from->doc, "OLDPWD",
                                       sizeof("OLDPWD") - 1u)))
     return false;
-  uintptr_t start = (uintptr_t)from->doc.name;
-  uintptr_t value = (uintptr_t)from->doc.value;
-  uintptr_t command = (uintptr_t)owner->tokens[0];
-  if (!value || start >= value || value > command ||
-      from->doc.value_len > command - value)
-    return false;
-  char bytes[256];
-  size_t decoded;
-  return shell_dep_doc_write_literal_prefix(&from->doc, bytes, sizeof bytes,
-                                            &decoded);
+  return control_literal_command_prefix(from, owner);
 }
 
 /* Only the producer certifies setup; an edge alone cannot distinguish
@@ -557,7 +565,12 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
     if (e->type == SHELL_EDGE_ENV && !e->flags &&
         from->type == SHELL_NODE_DOC && from->doc.kind == SHELL_DOC_ENVVAR &&
         to->type == SHELL_NODE_CMD && stage[e->to] == CONTROL_STAGE &&
-        control_cd_prefix(from, &to->cmd))
+        (control_cd_prefix(from, &to->cmd) ||
+         /* A literal exec -c prefix is setup before replacement, not an
+          * exported value after clearing. Keep it on its own CFG stage. */
+         (to->cmd.effective_exec_environment == SHELL_DEP_EXEC_ENV_CLEARED &&
+          to->cmd.status_shell_exit == SHELL_DEP_SHELL_EXIT_MAY &&
+          control_literal_command_prefix(from, &to->cmd))))
       continue;
     /* A certified export operand owns its assignment document.
      * It is a dependency, not an additional control-flow stage. */
