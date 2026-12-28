@@ -27990,8 +27990,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
   return SG_OK;
 }
 
-/* Preserve the per-family visit guard and first-witness order while the
- * shared interval kernel reuses a retained schedule inside this prefix. */
+/* The shared kernel owns work accounting, including reuse of retained
+ * topology. Exhaustion is not a negative finding. */
 static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 11, 12) sg_error_t
     effect_selective_family_intervals(
         const shell_flow_graph_t *flow, const shell_flow_point_set_t *reached,
@@ -28002,18 +28002,14 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 11, 12) sg_error_t
         uint16_t *witness) {
   if (!partition->selective_count)
     return SG_OK;
-  uint32_t cost = 7u * flow->point_count + offsets[flow->point_count];
-  unsigned allowed = (SG_EFFECT_MAX_VISITS - *visits) / cost;
-  if (allowed > partition->selective_count)
-    allowed = partition->selective_count;
-  unsigned tested;
-  *witness = shell_flow_sparse_family_interval_limit_batch(
+  uint32_t available = SG_EFFECT_MAX_VISITS - *visits;
+  uint32_t remaining = available;
+  bool complete = shell_flow_sparse_family_interval_limit_metered(
       flow, reached, cuts, key_cuts, offsets, labels, weights,
-      partition->selective, allowed, limit, partition->wildcard, live, &tested);
-  *visits += cost * tested;
-  return *witness != SHELL_FLOW_NO_POINT || tested == partition->selective_count
-             ? SG_OK
-             : SG_ERR_TRUNC;
+      partition->selective, partition->selective_count, limit,
+      partition->wildcard, live, &remaining, witness);
+  *visits += available - remaining;
+  return complete ? SG_OK : SG_ERR_TRUNC;
 }
 
 /* Most families in a cyclic graph have no selective cuts. Keep the
