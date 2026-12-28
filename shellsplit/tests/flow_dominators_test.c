@@ -12555,7 +12555,8 @@ static void wrapped_env_dynamic_boundary(void) {
   CHECK(wrapper_env_fact("command \"$builtin\" TRACK=demo", true) == 0);
   CHECK(wrapper_env_fact("export TRACK=demo OTHER=$value", true) == 0);
   CHECK(wrapper_env_fact("export TRACK=demo OTHER+=x", true) == 0);
-  CHECK(wrapper_env_fact("export TRACK=demo PATH=bin", true) == 0);
+  CHECK(wrapper_env_fact("export TRACK=demo PATH=$candidate", true) == 0);
+  CHECK(wrapper_env_fact("export TRACK=demo IFS=:", true) == 0);
   CHECK(wrapper_env_fact("export -n TRACK -p", true) == 0);
   CHECK(wrapper_env_fact("unset -v TRACK \"$name\"", true) == 0);
 }
@@ -12579,7 +12580,11 @@ static void wrapped_env_bounded_forms(void) {
   CHECK(wrapper_env_fact("command unset -- TRACK", true) ==
         SHELL_DEP_ENV_UNSET);
   CHECK(wrapper_env_fact("command unset -- -v TRACK", true) == 0);
-  CHECK(wrapper_env_fact("command export PATH=bin", true) == 0);
+  CHECK(wrapper_env_fact("command export PATH=bin", true) ==
+        SHELL_DEP_ENV_EXPORT);
+  CHECK(wrapper_env_fact("export TRACK=demo PATH=bin", true) ==
+        SHELL_DEP_ENV_EXPORT);
+  CHECK(wrapper_env_fact("builtin unset -v PATH", true) == SHELL_DEP_ENV_UNSET);
   CHECK(wrapper_env_fact("export A=x B=x C=x D=x", true) ==
         SHELL_DEP_ENV_EXPORT);
   CHECK(wrapper_env_fact("export A=x B=x C=x D=x E=x", true) == 0);

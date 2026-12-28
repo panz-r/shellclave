@@ -54274,6 +54274,10 @@ static void test_launch_path_environment_tree(void) {
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *owner = command_policy("worker");
   CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *control = command_policy("export *");
+  add_command_pattern(control, "export -n PATH");
+  add_command_pattern(control, "unset -v PATH");
+  CHECK(sg_gate_add_policy_borrowed(gate, control, SG_VERDICT_ALLOW) == SG_OK);
   sg_effect_rule_t rule = {
       .id = 4915,
       .outcome = SG_VERDICT_DENY,
@@ -54312,7 +54316,18 @@ static void test_launch_path_environment_tree(void) {
   check_with_limits(gate, "export PATH=/toolchain/bin && PATH=$x worker",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4915);
   check_with_limits(gate, "export PATH=/toolchain/bin && worker", &limits,
-                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4915);
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "export PATH=/outside && worker", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "export PATH=/toolchain/bin; worker", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "export PATH=$value && worker", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "unset -v PATH && worker", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "export PATH=/toolchain/bin && export -n PATH && worker",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   rule.action = SG_EFFECT_DENY_IF;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate, "worker", &limits, SG_EFFECT_NO_MATCH, 0, 0);
@@ -54331,6 +54346,7 @@ static void test_launch_path_environment_tree(void) {
                     "export TOOL_PATH=/toolchain/bin && TOOL_PATH=$x worker",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4915);
   sg_gate_free(gate);
+  st_policy_free(control);
   st_policy_free(owner);
 }
 

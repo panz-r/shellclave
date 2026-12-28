@@ -95,8 +95,9 @@ typedef struct {
  * if/elif and brace lists over sequence, && and ||. A certified ordinary
  * case permits alternative bodies and an independent empty-success outcome.
  * With launch-environment capture enabled, a certified list of up to
- * four ordinary scalar assignments or removals can execute through a
- * resolved command or builtin wrapper. These are current-shell
+ * four scalar assignments or removals can execute through a resolved
+ * command or builtin wrapper. PATH participates only as an exported
+ * binding, not as a proof of command search. These are current-shell
  * transfers, not modeled external wrappers. A failed transfer does not
  * establish exact state; a setup failure never runs the builtin.
  * Resolved umask invocations with a retained mutation fact may use the

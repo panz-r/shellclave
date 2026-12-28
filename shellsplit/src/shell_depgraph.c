@@ -15389,8 +15389,10 @@ static SHELL_NONNULL(1) bool dep_validation_external_return(
 static SHELL_NONNULL(1) bool dep_loop_plain_scalar_name_allowed(
     const char *name, size_t length);
 
-/* Return the raw ordinary identifier width. Only export-attribute
- * operations may accept a literal initialization after that identifier. */
+/* Return the identifier width for an emitted environment binding. PATH is
+ * admissible here because only export membership and its literal bytes are
+ * transferred. This does not certify scalar lowering, hash invalidation,
+ * or selection of an executable on a later Bash search. */
 static SHELL_NONNULL(1) uint16_t
     dep_environment_operand_length(const shell_dep_cmd_t *cmd, uint32_t index,
                                    bool with_value) {
@@ -15401,7 +15403,8 @@ static SHELL_NONNULL(1) uint16_t
   size_t name = shell_source_prefix_identifier_end(word, end, 0);
   if (!name || name > SHELL_DEP_ENV_LENGTH_BITS || memchr(word, '\\', name) ||
       (name == 1 && word[0] == '_') ||
-      !dep_loop_plain_scalar_name_allowed(word, name))
+      (!(name == 4u && !memcmp(word, "PATH", 4u)) &&
+       !dep_loop_plain_scalar_name_allowed(word, name)))
     return 0;
   if (name != end && (!with_value || word[name] != '=' ||
                       shell_source_word_has_dynamic_syntax_in_context(
