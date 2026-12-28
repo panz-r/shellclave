@@ -15149,6 +15149,46 @@ static void selective_family_batches_share_only_topology(void) {
   CHECK(tested == 2);
 }
 
+static void reverse_closure_widens_without_rescanning_its_members(void) {
+  shell_flow_graph_t graph = {.point_count = 8,
+                              .points = {
+                                  {.successor = {1}, .successor_count = 1},
+                                  {.successor = {2, 4}, .successor_count = 2},
+                                  {.successor = {1, 3}, .successor_count = 2},
+                                  {.successor_count = 0},
+                                  {.successor = {5}, .successor_count = 1},
+                                  {.successor = {6}, .successor_count = 1},
+                                  {.successor_count = 0},
+                                  {.successor = {7}, .successor_count = 1},
+                              }};
+  shell_flow_reverse_t index;
+  shell_flow_reverse_build(&graph, &index);
+  const uint16_t roots[] = {3, 6, 6};
+  shell_flow_point_set_t incremental, fresh;
+  shell_flow_reverse_index(&graph, &index, roots, 1, &incremental);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  size_t visits = shellsplit_test_metadata_work(
+      SHELLSPLIT_TEST_WORK_FLOW_REVERSE_CLOSE_VISIT);
+#endif
+  shell_flow_reverse_extend(&graph, &index, roots, 3, &incremental);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  CHECK(shellsplit_test_metadata_work(
+            SHELLSPLIT_TEST_WORK_FLOW_REVERSE_CLOSE_VISIT) -
+            visits ==
+        3u);
+  visits = shellsplit_test_metadata_work(
+      SHELLSPLIT_TEST_WORK_FLOW_REVERSE_CLOSE_VISIT);
+#endif
+  shell_flow_reverse_extend(&graph, &index, roots, 3, &incremental);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  CHECK(shellsplit_test_metadata_work(
+            SHELLSPLIT_TEST_WORK_FLOW_REVERSE_CLOSE_VISIT) == visits);
+#endif
+  shell_flow_reverse_index(&graph, &index, roots, 3, &fresh);
+  CHECK(shell_flow_point_sets_equal(&graph, &incremental, &fresh));
+  CHECK(!shell_flow_point_contains(&incremental, 7));
+}
+
 static void selective_partition_skips_bounded_uncut_families(void) {
   shell_flow_graph_t graph = {.point_count = 4,
                               .points = {
@@ -15962,6 +16002,7 @@ static void sparse_prior_oracle(void) {
 int main(void) {
   selective_family_batches_share_only_topology();
   selective_partition_skips_bounded_uncut_families();
+  reverse_closure_widens_without_rescanning_its_members();
   bounded_occurrence_product_oracle();
   sparse_occurrence_second_bank();
   sparse_distinct_product_oracle();

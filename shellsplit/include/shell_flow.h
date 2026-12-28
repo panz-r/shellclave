@@ -1570,6 +1570,17 @@ void shell_flow_reverse_index(const shell_flow_graph_t *graph,
                               shell_flow_point_set_t *out)
     SHELL_NONNULL(1, 2, 3, 5);
 
+/* Extend an existing backward closure on the same unchanged uncut graph
+ * and reverse index by additional roots. closed must be empty or a complete
+ * uncut backward closure, not a cut query or an arbitrary point set.
+ * Existing members are not revisited; new membership is their union with
+ * the backward closure of the supplied roots. */
+void shell_flow_reverse_extend(const shell_flow_graph_t *graph,
+                               const shell_flow_reverse_t *index,
+                               const uint16_t *roots, uint16_t root_count,
+                               shell_flow_point_set_t *closed)
+    SHELL_NONNULL(1, 2, 3, 5);
+
 /* Find any observation whose own nonzero label can reach an exit without
  * passing a point stopping that label. Both arrays have point_count entries
  * in 0..label_count (at most UINT8_MAX); zero means no observation/stop.
