@@ -16430,6 +16430,30 @@ TEST(validation_rejects_assignment_after_unrelated_argv) {
   pass_count++;
 }
 
+TEST(exec_replacement_retains_temporary_environment) {
+  shell_dep_graph_t graph;
+  const char *scripts[] = {
+      "TOKEN=hello exec worker",
+      "TOKEN=hello command exec -a -c worker",
+      "TOKEN=hello exec printf hello",
+      "TOKEN=hello builtin exec -c worker",
+      "TOKEN=hello exec -a \"$alias\" worker",
+  };
+  for (size_t i = 0; i < sizeof scripts / sizeof *scripts; ++i) {
+    ASSERT(parse(scripts[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    uint32_t edge = round4_edge(&graph, SHELL_EDGE_ENV);
+    ASSERT(edge != UINT32_MAX);
+    ASSERT(graph.edges[edge].flags ==
+           (i < 3 ? SHELL_DEP_EDGE_FLAG_ENV_PREFIX : 0));
+    if (i >= 3) {
+      graph.edges[edge].flags = SHELL_DEP_EDGE_FLAG_ENV_PREFIX;
+      ASSERT(!shell_dep_graph_validate(&graph).valid);
+    }
+  }
+  pass_count++;
+}
+
 TEST(validation_rejects_static_expansion_uncertainty) {
   shell_dep_graph_t graph;
   const char *sources[] = {"[[ x ]]", "[[ -e a ]]", "[[ -t 1 ]]",
@@ -18358,7 +18382,7 @@ TEST(validation_rejects_partial_export_assignment) {
 TEST(validation_rejects_concealed_nonexport_assignment) {
   shell_dep_graph_t graph;
   static const char *const sources[] = {
-      "x=1 echo x=123", "x=1 command echo x=123", "x=1 exec echo x=123"};
+      "x=1 echo x=123", "x=1 command echo x=123", "x=1 exec -c echo x=123"};
   for (size_t i = 0; i < sizeof(sources) / sizeof(sources[0]); ++i) {
     ASSERT(parse(sources[i], &graph) == SHELL_DEP_OK);
     uint32_t edge = round4_edge(&graph, SHELL_EDGE_ENV);
@@ -42842,6 +42866,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_foreign_terminal_parameter_read);
   RUN(validation_rejects_foreign_case_parameter_read);
   RUN(validation_rejects_assignment_after_unrelated_argv);
+  RUN(exec_replacement_retains_temporary_environment);
   RUN(validation_rejects_static_expansion_uncertainty);
   RUN(validation_rejects_proved_numeric_coverage_barrier);
   RUN(validation_rejects_truncated_foreground_background_connector);

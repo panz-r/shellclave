@@ -4462,6 +4462,16 @@ static SHELL_NONNULL(2) bool dep_external_prefix_target(
          !shell_source_word_is_builtin(target, length);
 }
 
+/* Bash exec always requests an executable, even when the name also denotes a
+ * builtin. A temporary prefix reaches that program only if exec kept it. */
+static SHELL_NONNULL(2) bool dep_launch_prefix_target(
+    shell_dep_command_wrapper_t wrapper, const char *target, size_t length,
+    uint8_t exec_environment) {
+  return wrapper == SHELL_DEP_COMMAND_EXEC
+             ? exec_environment == SHELL_DEP_EXEC_ENV_PRESERVED
+             : dep_external_prefix_target(wrapper, target, length);
+}
+
 static bool add_doc_envvar(shell_dep_graph_t *g, uint32_t max_nodes,
                            uint32_t max_edges, const char *name,
                            uint32_t name_len, const char *value,
@@ -38552,9 +38562,13 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
             assignment_active && !depth &&
             range->kind == SHELL_COMMAND_SIMPLE &&
             argv_presence == DEP_ARGV_PRESENT && effective_builtin &&
-            dep_external_prefix_target(effective_wrapper,
-                                       effective_builtin->start,
-                                       effective_builtin->len);
+            (exec_analysis.kind == DEP_EXEC_REPLACE
+                 ? dep_launch_prefix_target(
+                       SHELL_DEP_COMMAND_EXEC, exec_analysis.target.start,
+                       exec_analysis.target.len, exec_analysis.environment)
+                 : dep_external_prefix_target(effective_wrapper,
+                                              effective_builtin->start,
+                                              effective_builtin->len));
         if (!add_doc_envvar(
                 out, max_nodes, max_edges, tok->start, assignment.name_end,
                 tok->start + assignment.equals + 1,
@@ -57197,10 +57211,11 @@ dep_validate_graph(const shell_dep_graph_t *g) {
              owner->effective_command_token < owner->token_count &&
              name < value && value <= command &&
              doc->value_len <= command - value &&
-             dep_external_prefix_target(
+             dep_launch_prefix_target(
                  owner->effective_command_wrapper,
                  owner->tokens[owner->effective_command_token],
-                 owner->token_lens[owner->effective_command_token]) &&
+                 owner->token_lens[owner->effective_command_token],
+                 owner->effective_exec_environment) &&
              shell_source_parse_scalar_assignment_word(
                  doc->name, (size_t)(value - name) + doc->value_len, &prefix) &&
              prefix.name_end == doc->name_len &&

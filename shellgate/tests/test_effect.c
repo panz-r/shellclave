@@ -52522,6 +52522,12 @@ static void test_exec_replacement_clears_launch_environment(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   for (size_t i = 0; i < sizeof cleared / sizeof *cleared; ++i)
     check_with_limits(gate, cleared[i], &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "TOKEN=secret exec worker", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "TOKEN=secret exec -a -c worker", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "TOKEN=secret exec -ac worker", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check_with_limits(gate, "TOKEN=secret worker", &limits, SG_EFFECT_MATCH,
                     SG_VERDICT_DENY, rule.id);
   rule.first.kind = SG_EFFECT_COMMAND_ENV_EFFECTIVE_LITERAL;
@@ -52529,6 +52535,8 @@ static void test_exec_replacement_clears_launch_environment(void) {
   rule.first.environment_assignment_length = sizeof("TOKEN=on") - 1u;
   rule.action = SG_EFFECT_REQUIRE;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "TOKEN=on exec worker", &limits, SG_EFFECT_NO_MATCH,
+                    0, 0);
   check_with_limits(gate, "TOKEN=on exec -c worker", &limits, SG_EFFECT_MATCH,
                     SG_VERDICT_DENY, rule.id);
   check_with_limits(gate, "export TOKEN=on && exec -c worker", &limits,
@@ -52539,6 +52547,8 @@ static void test_exec_replacement_clears_launch_environment(void) {
   rule.first.environment_precedence_length =
       sizeof("TOKEN:DEFAULT_TOKEN=on") - 1u;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "TOKEN=on exec worker", &limits, SG_EFFECT_NO_MATCH,
+                    0, 0);
   check_with_limits(gate, "TOKEN=on DEFAULT_TOKEN=on exec -c worker", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
 
@@ -52549,6 +52559,8 @@ static void test_exec_replacement_clears_launch_environment(void) {
       .environment_assignment_length = sizeof("TOKEN=/approved") - 1u,
   };
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "TOKEN=/approved/bin exec worker", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "TOKEN=/approved/bin exec -c worker", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);

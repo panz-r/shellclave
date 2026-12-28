@@ -436,9 +436,10 @@ typedef enum {
    * recursive value. */
   SHELL_DEP_EDGE_FLAG_ENV_READ = 1 << 23,
   /* An active explicit prefix on a statically identified external command,
-   * direct or selected by Bash command. On launch it assigns the named
-   * environment entry. It does not record inherited exports or prove launch or
-   * value. */
+   * direct, selected by Bash command, or replacing the shell through a
+   * certified environment-preserving exec. On launch it assigns the named
+   * environment entry. It does not record inherited exports or prove the
+   * launch or value. */
   SHELL_DEP_EDGE_FLAG_ENV_PREFIX = UINT32_C(1) << 25,
   /* The redirection open this edge records must succeed for a safe run: a
    * later descriptor use depends on it. An application must check or provide
