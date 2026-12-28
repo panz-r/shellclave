@@ -6531,6 +6531,29 @@ static void test_pipe_effective_option_keys(void) {
         "IN_CODEC=packed ingest_fixture --stdin",
         SG_EFFECT_NO_MATCH, 0, 0);
 
+  const char either_layout[] =
+      "if cd ./team; then cd .; fi; OUT_LAYOUT=./managed.cfg "
+      "render_fixture --stdout | IN_CODEC=portable ingest_fixture --stdin";
+  check(gate, either_layout, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        typed_profile.id);
+  typed_profile.pipe_environment_pairs =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT(
+          "7:compact,8:portable,6:packed,8:portable,");
+  CHECK(sg_gate_set_effect_rules(gate, &typed_profile, 1) == SG_OK);
+  check(gate, either_layout, SG_EFFECT_NO_MATCH, 0, 0);
+  typed_profile.pipe_environment_pairs =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("7:compact,8:portable,");
+  CHECK(sg_gate_set_effect_rules(gate, &typed_profile, 1) == SG_OK);
+  check(gate, either_layout, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        typed_profile.id);
+  typed_profile.action = SG_EFFECT_DENY_IF_PIPE_KEYS_INCOMPATIBLE;
+  CHECK(sg_gate_set_effect_rules(gate, &typed_profile, 1) == SG_OK);
+  check(gate, either_layout, SG_EFFECT_NO_MATCH, 0, 0);
+  typed_profile.pipe_environment_pairs = (sg_effect_operand_bytes_t){0};
+  CHECK(sg_gate_set_effect_rules(gate, &typed_profile, 1) == SG_OK);
+  check(gate, either_layout, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        typed_profile.id);
+
   sg_effect_rule_t profile_only = rule;
   profile_only.id += 50u;
   profile_only.first.setting_value_origin =

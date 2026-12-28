@@ -32806,9 +32806,9 @@ static SHELL_NONNULL(1, 3) bool pipe_environment_profile_key_at_lane(
   return true;
 }
 
-/* A pathname may name different profiles on the two admitted launch
- * lanes. Accept a byte key only if both lanes project the same key. */
-static SHELL_NONNULL(1, 2, 4, 5) bool pipe_environment_profile_key(
+/* Keep the finite distinct key alternatives of a fully admitted
+ * pathname request. Unresolved lanes never become absent alternatives. */
+static SHELL_NONNULL(1, 2, 4, 5) unsigned pipe_environment_profile_keys(
     const sg_effect_clause_t *clause, const shell_dep_node_t *node,
     sg_effect_operand_bytes_t request, command_subject_index_t *subjects,
     sg_effect_operand_bytes_t *key) {
@@ -32820,14 +32820,13 @@ static SHELL_NONNULL(1, 2, 4, 5) bool pipe_environment_profile_key(
   char directory[SG_EFFECT_MAX_PATH + 1u];
   if (!setting_profile_directory_origin(clause, &origin, directory) ||
       !pipe_environment_profile_key_at_lane(clause, request, key, origin))
-    return false;
+    return 0u;
   if (!cwd_read || !node->cmd.cwd_alternate)
-    return true;
+    return 1u;
   origin.profile_alternate = true;
-  sg_effect_operand_bytes_t other;
-  return pipe_environment_profile_key_at_lane(clause, request, &other,
-                                              origin) &&
-         equal_operand_bytes(*key, other);
+  if (!pipe_environment_profile_key_at_lane(clause, request, key + 1u, origin))
+    return 0u;
+  return equal_operand_bytes(key[0], key[1]) ? 1u : 2u;
 }
 
 static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
@@ -32840,7 +32839,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
 #endif
   operand_storage_t storage[2];
   unsigned char argv[2][EFFECT_ARGV_CAPACITY];
-  sg_effect_operand_bytes_t values[2];
+  sg_effect_operand_bytes_t values[2][2];
+  unsigned widths[2] = {1u, 1u};
   const sg_effect_clause_t *selector[] = {&rule->first, &rule->second};
   for (unsigned role = 0; role < 2; ++role) {
     const sg_effect_clause_t *endpoint = selector[role];
@@ -32848,7 +32848,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
     if (option_key_kind(endpoint->kind)) {
       setting_evidence_t selected =
           selected_option_key(node, endpoint, &storage[role], error, subjects,
-                              argv[role], &values[role]);
+                              argv[role], &values[role][0]);
       if (*error != SG_OK)
         return FACT_UNKNOWN;
       if (selected == SETTING_MATCH)
@@ -32858,7 +32858,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
     } else if (!pipe_setting_role(endpoint->kind)) {
       fact_truth_t grade =
           selected_declared_route_bytes(node, endpoint, &storage[role], error,
-                                        subjects, argv[role], &values[role]);
+                                        subjects, argv[role], &values[role][0]);
       if (*error != SG_OK || grade != FACT_YES)
         return FACT_UNKNOWN;
       continue;
@@ -32869,15 +32869,31 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
                                                     sizeof(storage[role].data),
                                                     &length))
       return FACT_UNKNOWN;
-    values[role] = (sg_effect_operand_bytes_t){storage[role].data, length};
-    if (endpoint->pipe_option_key_environment_profile &&
-        !pipe_environment_profile_key(endpoint, node, values[role], subjects,
-                                      &values[role]))
-      return FACT_UNKNOWN;
+    values[role][0] = (sg_effect_operand_bytes_t){storage[role].data, length};
+    if (endpoint->pipe_option_key_environment_profile) {
+      widths[role] = pipe_environment_profile_keys(
+          endpoint, node, values[role][0], subjects, values[role]);
+      if (!widths[role])
+        return FACT_UNKNOWN;
+    }
   }
-  return rule->pipe_key_lexical_directory
-             ? pipe_lexical_directories(subjects->graph, owner, values)
-             : pipe_values_compatible(values[0], values[1], index);
+  /* Connected endpoints may have independent possible CWDs. Use the
+   * complete small product, never a zip by ordinal or a probable lane. */
+  unsigned grades = 0u;
+  for (unsigned left = 0; left < widths[0]; ++left)
+    for (unsigned right = 0; right < widths[1]; ++right) {
+      const sg_effect_operand_bytes_t pair[2] = {values[0][left],
+                                                 values[1][right]};
+      fact_truth_t grade =
+          rule->pipe_key_lexical_directory
+              ? pipe_lexical_directories(subjects->graph, owner, pair)
+              : pipe_values_compatible(pair[0], pair[1], index);
+      /* A mixed or unresolved grade can never become certain afterward. */
+      grades |= 1u << grade;
+      if (grade == FACT_UNKNOWN || (grades & (grades - 1u)))
+        return FACT_UNKNOWN;
+    }
+  return resolve_route_grades(grades);
 }
 
 /* Exact projection still requires one identity. For a finite may-reset
