@@ -2627,7 +2627,8 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
     return false;
   if (model->data_window_offset) {
     bool marker =
-        c->kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX
+        (c->kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX ||
+         c->kind == SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL)
             ? c->argument_marker_length != 0
         : scalar_window
             ? model->data_window_marker.length != 0
@@ -3642,7 +3643,8 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
        c->operand_model->path_window_end_marker.length ||
        c->operand_model->path_window_require_literal_markers)) {
     const sg_effect_operand_model_t *model = c->operand_model;
-    bool helper = pathname_helper_window(c->kind);
+    bool helper = pathname_helper_window(c->kind) ||
+                  c->kind == SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL;
     bool direct = scoped_path_tail_kind(c->kind) ||
                   (env_workspace_tail_kind(c->kind) &&
                    !helper_workspace_selector_kind(c->kind)) ||
@@ -3651,6 +3653,8 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
     bool marked = helper ? model->helper_data_marker.length != 0
                   : source_field_bounds(c->kind)
                       ? model->data_window_marker.length != 0
+                  : c->kind == SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL
+                      ? c->argument_marker_length != 0
                       : direct && model->path_window_marker.length;
     if ((c->path_footer_fields && model->path_window_end_marker.length) ||
         (model->path_window_require_literal_markers &&
@@ -4576,19 +4580,37 @@ static bool origin_data_position_rule(const sg_effect_rule_t *rule) {
           (helper && placement == SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL));
 }
 
-/* The permission proof and source proof must address one admitted helper.
- * Ignore only the independent helper-local window used to grade placement. */
+/* A helper setting's stop rule belongs to its inner argv only. A
+ * wrapper can still use a positional metadata field before its marker. */
+static SHELL_NONNULL(1) bool wrapper_stops_at_operand(
+    const sg_effect_clause_t *clause) {
+  return !helper_last_setting_kind(clause->kind) &&
+         clause->operand_model->setting_stop_at_operand;
+}
+
+/* Joined proofs must select the same admitted helper, not just match the
+ * same policies. Compare the effective outer scanner; inner grammar may
+ * differ when the two clauses inspect different aspects of that argv. */
 static SHELL_NONNULL(1, 2) bool same_outer_helper_window(
-    const sg_effect_operand_model_t *a, const sg_effect_operand_model_t *b) {
-  return a->argument == b->argument && a->from_end == b->from_end &&
+    const sg_effect_clause_t *first, const sg_effect_clause_t *second) {
+  const sg_effect_operand_model_t *a = first->operand_model;
+  const sg_effect_operand_model_t *b = second->operand_model;
+  if (a->argument != b->argument || a->from_end != b->from_end ||
+      !equal_operand_bytes(a->helper_window_marker, b->helper_window_marker) ||
+      !equal_operand_bytes(a->operand_prefix, b->operand_prefix) ||
+      !equal_operand_bytes(a->no_file, b->no_file))
+    return false;
+  if (!a->helper_window_marker.length)
+    return true; /* Fixed positions do not run the option scanner. */
+  bool stops = wrapper_stops_at_operand(first);
+  return stops == wrapper_stops_at_operand(second) &&
+         (!stops || a->window_positional_data == b->window_positional_data) &&
          a->window_short_option_clusters == b->window_short_option_clusters &&
          a->window_stop_at_double_dash == b->window_stop_at_double_dash &&
-         equal_operand_bytes(a->helper_window_marker,
-                             b->helper_window_marker) &&
          equal_operand_bytes(a->window_value_options,
                              b->window_value_options) &&
-         equal_operand_bytes(a->operand_prefix, b->operand_prefix) &&
-         equal_operand_bytes(a->no_file, b->no_file);
+         equal_operand_bytes(a->setting_option, b->setting_option) &&
+         equal_operand_bytes(a->setting_short_alias, b->setting_short_alias);
 }
 
 static bool scoped_origin_rule(const sg_effect_rule_t *rule) {
@@ -6066,7 +6088,7 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
              r->first.helper_value_argument ==
                  r->second.helper_marked_field_argument &&
              !origin->helper_data_marker.length &&
-             same_outer_helper_window(origin, window);
+             same_outer_helper_window(&r->first, &r->second);
     return origin->from_end == r->second.marked_field_from_end &&
            !origin->data_window_marker.length &&
            origin->argument == r->second.marked_field_argument;
@@ -6130,8 +6152,7 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
            (r->first.peer_policy == r->second.peer_policy &&
             equal_operand_bytes(r->first.operand_model->command,
                                 r->second.operand_model->command) &&
-            same_outer_helper_window(r->first.operand_model,
-                                     r->second.operand_model));
+            same_outer_helper_window(&r->first, &r->second));
   }
   if (origin_binding_scope_rule(r))
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
@@ -13859,8 +13880,11 @@ static SHELL_NONNULL(1, 2) bool pathname_opening_proved(
     const shell_command_arguments_t *arguments, size_t index) {
   if (!clause->operand_model->path_window_require_literal_markers)
     return true;
-  size_t offset = pathname_helper_window(clause->kind)
+  size_t offset = (pathname_helper_window(clause->kind) ||
+                   clause->kind == SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL)
                       ? clause->operand_model->helper_data_window_offset
+                  : clause->kind == SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL
+                      ? clause->operand_model->data_window_offset
                       : 0u;
   return index > offset &&
          source_literal_argv_field(node, arguments, index - offset - 1u) ==
@@ -13932,7 +13956,7 @@ static fact_truth_t combine_path_tail_truth(fact_truth_t origin,
 /* Locate the boundary in the already admitted exact frame before any
  * pathname joins. In particular, an absent required terminal cannot make
  * earlier bytes into evidence of an out-of-scope request. */
-static SHELL_NONNULL(1, 2, 6, 7) bool pathname_window_count(
+static SHELL_NONNULL(1, 2, 6, 7) bool declared_window_count(
     const sg_effect_clause_t *clause, const shell_netstring_view_t *first,
     size_t length, size_t width, size_t index, size_t *fields,
     const shell_dep_node_t *node, const shell_command_arguments_t *arguments) {
@@ -13962,6 +13986,19 @@ static SHELL_NONNULL(1, 2, 6, 7) bool pathname_window_count(
     ++count;
   }
   return false;
+}
+
+/* A data placement may have a separate trailer grammar. An absent or
+ * unproved terminal cannot turn the rest of the argv into admitted data. */
+static SHELL_NONNULL(1, 2, 6) fact_truth_t marked_field_placement(
+    const sg_effect_clause_t *clause, const shell_netstring_view_t *first,
+    size_t length, size_t width, size_t start, const shell_dep_node_t *node,
+    const shell_command_arguments_t *arguments, size_t target) {
+  size_t count;
+  if (!declared_window_count(clause, first, length, width, start, &count, node,
+                             arguments))
+    return FACT_UNKNOWN;
+  return target >= start && target - start < count ? FACT_YES : FACT_NO;
 }
 
 static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
@@ -14145,7 +14182,7 @@ static SHELL_NONNULL(1, 6, 7) bool locate_source_data_span(
     return pathname_opening_proved(clause, node, arguments, start);
   size_t fields;
   if (!first ||
-      !pathname_window_count(clause, first, (size_t)(end - first->record),
+      !declared_window_count(clause, first, (size_t)(end - first->record),
                              width, start, &fields, node, arguments))
     return false;
   data->end = start + fields;
@@ -14235,7 +14272,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 6) fact_truth_t setting_wrapper_window_tail(
     const effect_argv_cursor_t *cursor, shell_netstring_view_t *field,
     setting_origin_view_t origin, size_t *field_index) {
   sg_effect_operand_model_t wrapper = *clause->operand_model;
-  wrapper.setting_stop_at_operand = false;
+  wrapper.setting_stop_at_operand = wrapper_stops_at_operand(clause);
   fact_truth_t scope = option_window_tail(
       &wrapper, argv, cursor, field, wrapper.helper_window_marker, field_index);
   if (scope == FACT_YES && clause->helper_setting_require_literal_boundary &&
@@ -15045,7 +15082,10 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t helper_argument_test(
       size_t target = logical_operand_slot(argv_fields - head_index,
                                            clause->helper_marked_field_argument,
                                            clause->marked_field_from_end);
-      return target && target >= index ? FACT_YES : FACT_NO;
+      return marked_field_placement(
+          clause, &field, tail_length - (size_t)(field.record - head->record),
+          argv_fields, head_index + index, node, subjects->arguments,
+          head_index + target);
     }
     return framed_prefix_test(
         field.record, tail_length - (size_t)(field.record - head->record),
@@ -15206,7 +15246,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t helper_argument_test(
     const unsigned char *end = head->record + tail_length;
     size_t target_count = empty_end ? 0u : 1u;
     if (root_tail && !empty_end &&
-        !pathname_window_count(clause, &other, (size_t)(end - other.record),
+        !declared_window_count(clause, &other, (size_t)(end - other.record),
                                argv_fields, head_index + path_index,
                                &target_count, node, subjects->arguments))
       return FACT_UNKNOWN;
@@ -15267,7 +15307,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t helper_argument_test(
   }
   size_t remaining;
   size_t tail = tail_length - (size_t)(field.record - head->record);
-  if (!pathname_window_count(clause, &field, tail, argv_fields,
+  if (!declared_window_count(clause, &field, tail, argv_fields,
                              head_index + path_index, &remaining, node,
                              subjects->arguments))
     return FACT_UNKNOWN;
@@ -15444,14 +15484,20 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
         size_t target =
             logical_operand_slot(cursor.fields, clause->marked_field_argument,
                                  clause->marked_field_from_end);
-        if (target < index)
-          proof = FACT_NO;
+        const unsigned char *end = argv + cursor.used;
+        size_t skip = model->data_window_offset;
+        if (advance_data_window_field(end, skip, &first) != FACT_YES)
+          proof = FACT_UNKNOWN;
+        else
+          proof = marked_field_placement(
+              clause, &first, (size_t)(end - first.record), cursor.fields,
+              index + skip, node, subjects->arguments, target);
       }
       if (marked_path) {
         if (proof == FACT_YES) {
           size_t length = cursor.used - (size_t)(first.record - argv);
           size_t fields;
-          if (!pathname_window_count(clause, &first, length, cursor.fields,
+          if (!declared_window_count(clause, &first, length, cursor.fields,
                                      index, &fields, node, subjects->arguments))
             proof = FACT_UNKNOWN;
           else {
@@ -15517,7 +15563,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
       size_t tail = cursor.used - (size_t)(field.record - argv);
       if (workspace) {
         size_t fields;
-        if (pathname_window_count(clause, &field, tail, cursor.fields, index,
+        if (declared_window_count(clause, &field, tail, cursor.fields, index,
                                   &fields, node, subjects->arguments) &&
             fields)
           proof = workspace_tail_test(subjects->graph, &node->cmd, &root,
@@ -15531,7 +15577,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
                     : FACT_NO;
       else if (scoped_path_tail_kind(clause->kind)) {
         size_t fields;
-        if (pathname_window_count(clause, &field, tail, cursor.fields, index,
+        if (declared_window_count(clause, &field, tail, cursor.fields, index,
                                   &fields, node, subjects->arguments) &&
             fields) {
           fact_truth_t origin = pathname_tail_origin(
@@ -24499,7 +24545,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
       *field_start = start;
     size_t fields = 1u, available = cursor.used - (size_t)(field.record - argv);
     if ((!single &&
-         !pathname_window_count(selector, &field, available, cursor.fields,
+         !declared_window_count(selector, &field, available, cursor.fields,
                                 start, &fields, node, subjects->arguments)) ||
         (!fields && !empty))
       return FACT_UNKNOWN;
@@ -24586,7 +24632,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t select_file_tail(
   if (field_start)
     *field_start = index;
   size_t length = cursor.used - (size_t)(field.record - argv), fields;
-  if (!pathname_window_count(selector, &field, length, cursor.fields, index,
+  if (!declared_window_count(selector, &field, length, cursor.fields, index,
                              &fields, node, subjects->arguments) ||
       (!fields && !empty))
     return FACT_UNKNOWN;

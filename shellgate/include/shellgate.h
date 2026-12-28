@@ -1922,7 +1922,8 @@ typedef struct {
    * member can admit it. A missing separate value stays unknown. */
   bool setting_empty_is_value;
   union {
-    /* Scalar data-window selectors only; zero selects the first field.
+    /* Scalar data-window selectors and marked argument placement. Zero
+     * starts at the first field; an offset skips a declared header.
      * Delimiter-looking fields inside the data window do not restart it. */
     uint8_t data_window_offset;
     /* Helper origin, typed value, key, provenance and data-tail selectors:
@@ -1941,8 +1942,8 @@ typedef struct {
      * after the helper key's prefix. The remaining key must be nonempty. */
     sg_effect_operand_bytes_t helper_key_suffix;
   };
-  /* A marked pathname or source-evidence tail may end at an exact field
-   * after its declared
+  /* A marked pathname or source-evidence tail, or a marked single-field
+   * data placement, may end at an exact field after its declared
    * direct or independently admitted helper data marker. The terminating
    * field is not a pathname and later fields belong to the separate
    * admitted grammar. A missing terminator is unproved. Use instead of a

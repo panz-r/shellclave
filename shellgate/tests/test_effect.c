@@ -33206,6 +33206,10 @@ resolve_origin_fixture(const shell_expand_word_request_t *request,
     *argv = "";
   if (n == sizeof("$PAIR") - 1u && !memcmp(word, "$PAIR", n))
     *argv = "4:left,5:right,";
+  if (n == sizeof("$END_MARKER") - 1u && !memcmp(word, "$END_MARKER", n))
+    *argv = "5:--end,";
+  if (n == sizeof("$DATA_MARKER") - 1u && !memcmp(word, "$DATA_MARKER", n))
+    *argv = "6:--data,";
   *length = strlen(*argv);
   return SHELL_EXPAND_RESOLVED;
 }
@@ -42321,6 +42325,41 @@ static void test_protected_argument_requires_same_field_data_placement(void) {
       bytes, SG_EFFECT_NO_MATCH, 0);
   rule.second.marked_field_argument = 1u;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  source.argument = rule.second.marked_field_argument = 0;
+  sg_effect_operand_model_t closed = window;
+  closed.path_window_end_marker =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("--end");
+  closed.path_window_require_literal_markers = true;
+  sg_effect_rule_t bounded[] = {rule, rule};
+  bounded[1].id += 1000;
+  bounded[1].second.operand_model = &closed;
+  CHECK(sg_gate_set_effect_rules(gate, bounded, 2) == SG_OK);
+  check_source_fields(gate,
+                      "archive_fixture --label -- -- --end \"$PRIVATE_LABEL\"",
+                      buffer, bytes, SG_EFFECT_MATCH, bounded[1].id);
+  check_source_fields(gate,
+                      "archive_fixture --label -- -- member \"$PRIVATE_LABEL\"",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(
+      gate, "archive_fixture --label -- -- $END_MARKER \"$PRIVATE_LABEL\"",
+      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  /* A declared header immediately after the opening marker is not data.
+   * A weaker window with the same markers cannot certify this placement. */
+  source.argument = 1u;
+  bounded[0] = bounded[1];
+  bounded[0].id = rule.id;
+  bounded[0].second.marked_field_argument = 1u;
+  bounded[1].second.marked_field_argument = 1u;
+  sg_effect_operand_model_t with_header = closed;
+  with_header.data_window_offset = 1u;
+  bounded[1].second.operand_model = &with_header;
+  CHECK(sg_gate_set_effect_rules(gate, bounded, 2) == SG_OK);
+  check_source_fields(gate,
+                      "archive_fixture --label -- -- \"$PRIVATE_LABEL\" --end",
+                      buffer, bytes, SG_EFFECT_MATCH, bounded[1].id);
+  check_source_fields(
+      gate, "archive_fixture --label -- -- header \"$PRIVATE_LABEL\" --end",
+      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(owner);
@@ -42433,6 +42472,57 @@ test_protected_helper_argument_requires_same_field_data_placement(void) {
                       "delegate_fixture -- archive_fixture --label --data tag "
                       "\"$PRIVATE_LABEL\" --data member",
                       buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  end_rules[1].first.helper_value_argument = 0;
+  end_rules[1].second.helper_marked_field_argument = 0;
+  window.path_window_end_marker =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("--end");
+  window.path_window_require_literal_markers = true;
+  CHECK(sg_gate_set_effect_rules(gate, end_rules + 1, 1) == SG_OK);
+  check_source_fields(gate,
+                      "delegate_fixture -- archive_fixture --label --data "
+                      "--data --end \"$PRIVATE_LABEL\"",
+                      buffer, bytes, SG_EFFECT_MATCH, end_rules[1].id);
+  check_source_fields(gate,
+                      "delegate_fixture -- archive_fixture --label --data "
+                      "--data member \"$PRIVATE_LABEL\"",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate,
+                      "delegate_fixture -- archive_fixture --label --data "
+                      "$DATA_MARKER --end \"$PRIVATE_LABEL\"",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate,
+                      "delegate_fixture -- archive_fixture --label --data "
+                      "--data $END_MARKER \"$PRIVATE_LABEL\"",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  end_rules[1].first.helper_value_argument = 1;
+  end_rules[1].second.helper_marked_field_argument = 1;
+  CHECK(sg_gate_set_effect_rules(gate, end_rules + 1, 1) == SG_OK);
+  check_source_fields(gate,
+                      "delegate_fixture -- archive_fixture --label --data "
+                      "--data \"$PRIVATE_LABEL\" --end",
+                      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  /* A named wrapper option (or its short alias) can consume an identical
+   * delimiter earlier in argv, changing which helper both proofs inspect. */
+  source.setting_option = (sg_effect_operand_bytes_t)OPERAND_TEXT("--outer");
+  CHECK(sg_gate_set_effect_rules(gate, end_rules + 1, 1) == SG_ERR_INVALID);
+  window.setting_option = source.setting_option;
+  source.setting_short_alias = (sg_effect_operand_bytes_t)OPERAND_TEXT("-O");
+  CHECK(sg_gate_set_effect_rules(gate, end_rules + 1, 1) == SG_ERR_INVALID);
+  window.setting_short_alias = source.setting_short_alias;
+  end_rules[1].first.helper_value_argument = 0;
+  end_rules[1].second.helper_marked_field_argument = 0;
+  add_command_pattern(owner, "delegate_fixture * * * * * * * * *");
+  CHECK(sg_gate_set_effect_rules(gate, end_rules + 1, 1) == SG_OK);
+  check_source_fields(
+      gate,
+      "delegate_fixture --outer -- -- archive_fixture --label --data "
+      "--data --end \"$PRIVATE_LABEL\"",
+      buffer, bytes, SG_EFFECT_MATCH, end_rules[1].id);
+  check_source_fields(
+      gate,
+      "delegate_fixture -O -- -- archive_fixture --label --data "
+      "--data --end \"$PRIVATE_LABEL\"",
+      buffer, bytes, SG_EFFECT_MATCH, end_rules[1].id);
   free(buffer);
   sg_gate_free(gate);
   st_policy_free(owner);
