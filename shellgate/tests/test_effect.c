@@ -11637,6 +11637,49 @@ static void test_entry_positional_forwarding(void) {
   st_policy_free(head);
 }
 
+static void test_public_observation_count_must_not_depend_on_branch(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  st_policy_t *tick = command_policy("public_tick");
+  sg_effect_rule_t rule = {
+      .id = 60657,
+      .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = tick},
+      .action = SG_EFFECT_REQUIRE_INVARIANT_INVOCATION_COUNT,
+      .outcome = SG_VERDICT_DENY,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "if eligibility_probe; then award; fi; public_tick",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "if eligibility_probe; then award; public_tick; fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "if [[ $eligible == yes ]]; then award; fi; public_tick",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "if probe; then public_tick; else public_tick; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "if probe; then public_tick; public_tick; else public_tick; fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "if probe; then exit 0; fi; public_tick", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "public_tick; if probe; then exit 0; fi", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "public_tick | archive", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "other | archive", SG_EFFECT_NO_MATCH, 0, 0);
+  st_policy_t *award = command_policy("award");
+  sg_effect_rule_t rows[] = {rule, rule};
+  rows[1].first.owner_policy = award;
+  rows[1].id++;
+  CHECK(sg_gate_set_effect_rules(gate, rows, 2) == SG_OK);
+  check(gate, "if eligibility_probe; then award; fi; public_tick",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rows[1].id);
+  sg_gate_free(gate);
+  st_policy_free(award);
+  st_policy_free(tick);
+}
+
 static void test_cartesian_tuples_require_each_field_admitted(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -70440,6 +70483,7 @@ int main(void) {
   test_label_bounds_actual_argv_bytes();
   test_final_newline_loss_through_capture_replay();
   test_cartesian_tuples_require_each_field_admitted();
+  test_public_observation_count_must_not_depend_on_branch();
   test_accounting_before_process_handoff();
   test_prior_success();
   test_umask_policy();

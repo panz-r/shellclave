@@ -4289,6 +4289,13 @@ typedef enum {
    * or infer the external command's behavior. */
   SG_EFFECT_REQUIRE_EACH_ARGUMENT_ADMITTED,
 
+  /* Require one invariant count of selected COMMAND invocations over the
+   * complete modeled walks to any normal or terminated exit. Selection
+   * uses the full argv policy. Unmodeled candidates or different possible
+   * counts are unproved. This compares counts, not event identity/order,
+   * status, timing, infinite paths or general information flow. */
+  SG_EFFECT_REQUIRE_INVARIANT_INVOCATION_COUNT,
+
   /* A COMMAND_HELPER_KEY labels a wrapper invocation for the same
    * route-local distinct-byte-key caps. Do not mix keys from exclusive
    * alternatives or treat several calls with one key as distinct. */

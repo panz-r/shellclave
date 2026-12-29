@@ -6580,6 +6580,9 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       !(prior_return_action(r->action) &&
         file_observation_kind(r->second.kind)))
     return false;
+  if (r->action == SG_EFFECT_REQUIRE_INVARIANT_INVOCATION_COUNT)
+    return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
+           !r->invalidator && unary_effect_rule(r) && valid_clause(&r->first);
   if (r->action == SG_EFFECT_REQUIRE_PRIOR_EXACT_STATUS ||
       r->action == SG_EFFECT_REQUIRE_WAIT_LAUNCH_SOURCE ||
       r->action == SG_EFFECT_REQUIRE_COMPLETE_PRINTF_CYCLES ||
@@ -7621,6 +7624,8 @@ static SHELL_NONNULL(1) bool unary_cwd_match_rule(
 /* A step is immutable after installation. Choose its analysis queries
  * once; evaluating the policy still builds each needed index lazily. */
 static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
+  if (rule->action == SG_EFFECT_REQUIRE_INVARIANT_INVOCATION_COUNT)
+    return SG_FLOW_UNARY_COMMAND;
   if (rule->action == SG_EFFECT_REQUIRE_APPROVED_LITERAL_PATH_WORD ||
       rule->action == SG_EFFECT_REQUIRE_EACH_ARGUMENT_ADMITTED)
     return SG_FLOW_UNARY_COMMAND;
@@ -27586,6 +27591,91 @@ typedef struct {
   uint8_t byte;
 } prior_exact_status_memo_t;
 
+typedef struct {
+  const st_policy_t *policy;
+  uint8_t witness;
+  bool unproved;
+} invariant_count_memo_t;
+
+/* A count invariant is a property of the selected observation projection,
+ * not general equality of public traces or a proof of noninterference.
+ * Join lower and upper evidence over the same reached invocation census. */
+static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t
+    eval_invariant_invocations(const sg_effect_step_t *step,
+                               const shell_dep_graph_t *graph,
+                               const shell_flow_graph_t *flow,
+                               const shell_flow_point_set_t *reached,
+                               const shell_flow_command_index_t *commands,
+                               flow_schedule_cache_t *schedule,
+                               command_subject_index_t *subjects,
+                               invariant_count_memo_t *memo, uint32_t *visits,
+                               sg_effect_result_t *best, int *rank) {
+  const st_policy_t *policy = step->rule.first.owner_policy;
+  if (memo->policy != policy) {
+    memo->policy = policy;
+    memo->witness = SHELL_FLOW_NO_OWNER;
+    memo->unproved = false;
+    unsigned charge = graph->node_count + (flow ? 4u * flow->point_count : 0u);
+    if (charge > SG_EFFECT_MAX_VISITS - *visits)
+      return SG_ERR_TRUNC;
+    *visits += charge;
+    for (uint32_t owner = 0; owner < graph->node_count; ++owner) {
+      const shell_dep_node_t *node = &graph->nodes[owner];
+      if (node->type != SHELL_NODE_CMD ||
+          node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count ||
+          (commands &&
+           shell_flow_command_invocation_status(commands, (uint8_t)owner) !=
+               SHELL_FLOW_INVOCATION_UNMODELED))
+        continue;
+      sg_error_t error = SG_OK;
+      fact_truth_t subject =
+          memoized_command_test(subjects, node, policy, &error);
+      if (error != SG_OK)
+        return error;
+      if (subject != FACT_NO) {
+        memo->witness = (uint8_t)owner;
+        memo->unproved = true;
+        break;
+      }
+    }
+    if (!memo->unproved && flow) {
+      shell_flow_point_set_t must = {0}, may = {0}, exits = {0};
+      for (uint16_t i = 0; i < commands->invocation_count; ++i) {
+        uint16_t at = commands->invocation[i];
+        uint8_t owner = flow->points[at].owner;
+        sg_error_t error = SG_OK;
+        fact_truth_t subject = memoized_command_test(
+            subjects, &graph->nodes[owner], policy, &error);
+        if (error != SG_OK)
+          return error;
+        if (subject != FACT_NO) {
+          shell_flow_point_insert(&may, at);
+          if (memo->witness == SHELL_FLOW_NO_OWNER)
+            memo->witness = owner;
+        }
+        if (subject == FACT_YES)
+          shell_flow_point_insert(&must, at);
+      }
+      if (memo->witness != SHELL_FLOW_NO_OWNER) {
+        uint16_t roots[3];
+        unsigned count_roots = shell_flow_completion_roots(flow, roots);
+        for (unsigned j = 0; j < count_roots; ++j)
+          shell_flow_point_insert(&exits, roots[j]);
+        ensure_flow_schedule(flow, reached, schedule);
+        shell_flow_visit_count_range_t count;
+        shell_flow_visit_count_range(flow, SHELL_FLOW_ENTRY_ID,
+                                     &schedule->value, &must, &may, &exits,
+                                     &count);
+        memo->unproved = !count.reached || count.minimum != count.maximum;
+      }
+    }
+  }
+  if (memo->unproved)
+    consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX,
+             memo->witness, UINT32_MAX);
+  return SG_OK;
+}
+
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t eval_prior_exact_status(
     const sg_effect_step_t *step, const shell_dep_graph_t *graph,
     const shell_flow_graph_t *flow, shell_flow_reverse_t *reverse,
@@ -41028,6 +41118,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
   traces.replace = 0;
   prior_success_results_t results = {0};
   prior_exact_status_memo_t exact_status = {0};
+  invariant_count_memo_t invariant_count = {0};
   prior_file_test_memo_t prior_file_test = {0};
   bool model_checked = false, modeled = false;
   bool launch_environment_checked = false, launch_environment_modeled = false;
@@ -41326,6 +41417,15 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
       error =
           eval_each_argument(step, graph, commands_indexed ? &commands : NULL,
                              arguments, &each_argument, &visits, &best, &rank);
+      if (error != SG_OK)
+        return error;
+      continue;
+    }
+    if (step->rule.action == SG_EFFECT_REQUIRE_INVARIANT_INVOCATION_COUNT) {
+      error = eval_invariant_invocations(
+          step, graph, modeled ? &flow : NULL, modeled ? &reached : NULL,
+          commands_indexed ? &commands : NULL, &schedule, &subjects,
+          &invariant_count, &visits, &best, &rank);
       if (error != SG_OK)
         return error;
       continue;
