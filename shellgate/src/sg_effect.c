@@ -3940,6 +3940,13 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
        helper_directory_kind(c->kind)) &&
       !c->helper_directory_argument)
     return false;
+  bool selected_directory_field =
+      c->helper_directory_argument == SG_EFFECT_HELPER_DIRECTORY_OPTION_FIELD;
+  if (selected_directory_field &&
+      ((!split.length &&
+        !c->helper_directory_prefix_requires_independent_option) ||
+       helper_pathname_setting(c)))
+    return false;
   if (c->helper_directory_argument &&
       ((!helper_file_tail_kind(c->kind) &&
         c->kind != SG_EFFECT_COMMAND_HELPER_FILE_IN_TREE &&
@@ -3951,7 +3958,8 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
         !helper_pathname_setting(c) && !helper_executable_key(c) &&
         !c->pipe_key_uses_helper_directory &&
         c->kind != SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE) ||
-       c->helper_directory_argument >= SHELL_DEP_MAX_TOKENS ||
+       (!selected_directory_field &&
+        c->helper_directory_argument >= SHELL_DEP_MAX_TOKENS) ||
        !c->operand_model ||
        c->operand_model->helper_file_relative_to_invocation ||
        (c->scope_path_at_command_cwd &&
@@ -14522,12 +14530,13 @@ static SHELL_NONNULL(1, 4) size_t
                              sg_effect_operand_bytes_t directory,
                              char combined[2u * SG_EFFECT_MAX_PATH + 2u]);
 
-static SHELL_NONNULL(1, 2, 3) sg_effect_operand_bytes_t
+static SHELL_NONNULL(1, 2, 3, 6) sg_effect_operand_bytes_t
     helper_declared_directory_operand(const sg_effect_clause_t *clause,
                                       const unsigned char *argv,
                                       const shell_netstring_view_t *head,
                                       size_t head_index,
-                                      shell_netstring_view_t *projection);
+                                      shell_netstring_view_t *projection,
+                                      size_t *field_position);
 
 #ifdef SHELLGATE_TEST_ALLOCATOR
 static _Thread_local size_t test_profile_path_projections;
@@ -15523,8 +15532,8 @@ static SHELL_NONNULL(1) fact_truth_t
 static SHELL_NONNULL(1, 2) fact_truth_t
     helper_directory_source(const sg_effect_clause_t *clause,
                             const shell_dep_node_t *node,
-                            const shell_command_arguments_t *arguments) {
-  size_t position = clause->helper_directory_argument;
+                            const shell_command_arguments_t *arguments,
+                            size_t position) {
   if (clause->helper_directory_split_option.length) {
     fact_truth_t marker =
         source_literal_argv_field(node, arguments, position - 1u);
@@ -16598,11 +16607,12 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
         !clause->operand_model->helper_file_relative_to_invocation;
   if ((profile_path || origin.key_helper_directory) &&
       clause->helper_directory_argument) {
+    size_t position;
     sg_effect_operand_bytes_t directory = helper_declared_directory_operand(
-        clause, argv, head, origin.first, NULL);
+        clause, argv, head, origin.first, NULL, &position);
     if (!directory.data ||
-        helper_directory_source(clause, origin.node, origin.arguments) !=
-            FACT_YES) {
+        helper_directory_source(clause, origin.node, origin.arguments,
+                                position) != FACT_YES) {
       if (profile_path)
         return SETTING_UNPROVED;
     } else {
@@ -16853,16 +16863,19 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
 /* Read the directory only before the independently admitted helper head.
  * The environment and fixed-tree consumers share this projection. An
  * optional record view borrows the same framed argv on success. */
-static SHELL_NONNULL(1, 2, 3) sg_effect_operand_bytes_t
+static SHELL_NONNULL(1, 2, 3, 6) sg_effect_operand_bytes_t
     helper_declared_directory_operand(const sg_effect_clause_t *clause,
                                       const unsigned char *argv,
                                       const shell_netstring_view_t *head,
                                       size_t head_index,
-                                      shell_netstring_view_t *projection) {
+                                      shell_netstring_view_t *projection,
+                                      size_t *field_position) {
   size_t position = clause->helper_directory_argument;
+  *field_position = position;
+  bool selected = position == SG_EFFECT_HELPER_DIRECTORY_OPTION_FIELD;
   shell_netstring_view_t field;
   size_t outer_length = (size_t)(head->record - argv);
-  if (!position || position >= head_index)
+  if (!position || (!selected && position >= head_index))
     return (sg_effect_operand_bytes_t){0};
   sg_effect_operand_bytes_t split = clause->helper_directory_split_option;
   bool attached = clause->helper_directory_prefix_requires_independent_option;
@@ -16882,8 +16895,9 @@ static SHELL_NONNULL(1, 2, 3) sg_effect_operand_bytes_t
         scan_option_window(
             model, start.record, outer_length - (size_t)(start.record - argv),
             model->argument, &field, marker, &index, mode) != FACT_YES ||
-        index != position)
+        (!selected && index != position))
       return (sg_effect_operand_bytes_t){0};
+    position = index;
   } else if (!framed_operand_view((const char *)argv, outer_length, position,
                                   &field, NULL)) {
     return (sg_effect_operand_bytes_t){0};
@@ -16905,6 +16919,7 @@ static SHELL_NONNULL(1, 2, 3) sg_effect_operand_bytes_t
     return (sg_effect_operand_bytes_t){0};
   if (projection)
     *projection = field;
+  *field_position = position;
   return path;
 }
 
@@ -17034,14 +17049,15 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t helper_argument_test(
     return origin_tail_proof(node, selected.source_token, clause, subjects,
                              error, prove_nonliteral, selected.source_field);
   }
-  sg_effect_operand_bytes_t directory =
-      helper_declared_directory_operand(clause, argv, head, head_index, NULL);
+  size_t directory_position;
+  sg_effect_operand_bytes_t directory = helper_declared_directory_operand(
+      clause, argv, head, head_index, NULL, &directory_position);
   if (!directory.data &&
       (clause->helper_directory_argument ||
        clause->kind == SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE))
     return FACT_UNKNOWN;
-  fact_truth_t directory_origin =
-      helper_directory_source(clause, node, subjects->arguments);
+  fact_truth_t directory_origin = helper_directory_source(
+      clause, node, subjects->arguments, directory_position);
   if (directory_origin != FACT_YES)
     return directory_origin;
   if (clause->kind == SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE)
@@ -28438,13 +28454,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
                  ? FACT_NO
                  : FACT_UNKNOWN;
     shell_netstring_view_t directory_field;
+    size_t directory_position;
     sg_effect_operand_bytes_t directory = helper_declared_directory_operand(
-        selector, argv, &head, index, &directory_field);
+        selector, argv, &head, index, &directory_field, &directory_position);
     if (!directory.data && (selector->helper_directory_argument ||
                             helper_workspace_directory_kind(selector->kind)))
       return FACT_UNKNOWN;
-    fact_truth_t directory_origin =
-        helper_directory_source(selector, node, subjects->arguments);
+    fact_truth_t directory_origin = helper_directory_source(
+        selector, node, subjects->arguments, directory_position);
     if (selector->path_tail_workspace_include_helper_executable &&
         selector->helper_executable_require_source_literal)
       directory_origin = combine_path_tail_truth(
@@ -34703,11 +34720,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
     if (!length || !memchr(path, '/', length))
       return FACT_UNKNOWN; /* Never treat a bare name as an explicit path. */
     if (selector->helper_directory_argument) {
-      directory = helper_declared_directory_operand(selector, argv, &head,
-                                                    position, NULL);
+      size_t directory_position;
+      directory = helper_declared_directory_operand(
+          selector, argv, &head, position, NULL, &directory_position);
       if (!directory.data ||
-          helper_directory_source(selector, node, subjects->arguments) !=
-              FACT_YES)
+          helper_directory_source(selector, node, subjects->arguments,
+                                  directory_position) != FACT_YES)
         return FACT_UNKNOWN;
     }
     if (path[0] != '/' && directory.data) {

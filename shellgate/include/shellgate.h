@@ -1839,6 +1839,8 @@ typedef enum {
   SG_EFFECT_WORKSPACE_DIRECTORY_HELPER = 2u,
 } sg_effect_workspace_directory_scope_t;
 
+enum { SG_EFFECT_HELPER_DIRECTORY_OPTION_FIELD = UINT8_MAX };
+
 /* A policy-supplied interpretation of one operand. The caller must
  * choose a shape policy that matches only argv forms for which this
  * interpretation is correct, and bind actual executables separately.
@@ -2886,7 +2888,11 @@ typedef struct {
    * declared in policy or read from the wrapper environment still use
    * the wrapper's own CWD. Mutually
    * exclusive with helper_file_relative_to_invocation. This is lexical
-   * evidence, not proof of runtime behavior or executable lookup. */
+   * evidence, not proof of runtime behavior or executable lookup.
+   * For a split or independently parsed attached option, use
+   * SG_EFFECT_HELPER_DIRECTORY_OPTION_FIELD to select its actual resolved
+   * field instead of a fixed index. Pathname-profile selectors still use
+   * an explicit index so fallback can revisit that same field. */
   uint8_t helper_directory_argument;
   /* Optional exact attached option prefix on the independently declared
    * directory field, such as "--cwd=". The remaining bytes provide the

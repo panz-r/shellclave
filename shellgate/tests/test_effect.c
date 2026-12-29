@@ -39242,6 +39242,7 @@ static void test_pending_background_uses_admitted_helper_directory(void) {
   add_command_pattern(wrapper,
                       "relay_fixture --directory * --directory * -- *");
   add_command_pattern(wrapper, "relay_fixture --directory * --tag * -- *");
+  add_command_pattern(wrapper, "relay_fixture --tag * * -- *");
   add_command_pattern(wrapper, "relay_fixture * -- *");
   add_command_pattern(wrapper, "relay_fixture --directory * * -- *");
   st_policy_t *job = command_policy("build_fixture");
@@ -39542,6 +39543,33 @@ static void test_pending_background_uses_admitted_helper_directory(void) {
       "ROOTS=. relay_fixture --directory old --directory=jobs -- build_fixture",
       &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, split.id);
   split.first.helper_directory_prefix_requires_literal = false;
+  CHECK(sg_gate_set_effect_rules(gate, &split, 1) == SG_ERR_INVALID);
+  split.first.helper_directory_prefix_requires_literal = true;
+  split.first.helper_directory_argument =
+      SG_EFFECT_HELPER_DIRECTORY_OPTION_FIELD;
+  CHECK(sg_gate_set_effect_rules(gate, &split, 1) == SG_OK);
+  check_with_limits(gate,
+                    "ROOTS=. relay_fixture --directory=jobs -- build_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "ROOTS=. relay_fixture --tag data --directory=jobs -- build_fixture",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, payload_only, &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, split.id);
+  split.first.helper_directory_prefix = (sg_effect_operand_bytes_t){0};
+  split.first.helper_directory_prefix_requires_literal = false;
+  split.first.helper_directory_prefix_requires_independent_option = false;
+  split.first.helper_directory_split_option =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("--directory");
+  split.first.helper_directory_split_option_uses_last = true;
+  CHECK(sg_gate_set_effect_rules(gate, &split, 1) == SG_OK);
+  check_with_limits(gate, duplicated, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "ROOTS=. relay_fixture --directory jobs -- build_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  split.first.helper_directory_split_option = (sg_effect_operand_bytes_t){0};
+  split.first.helper_directory_split_option_uses_last = false;
   CHECK(sg_gate_set_effect_rules(gate, &split, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(requested);
