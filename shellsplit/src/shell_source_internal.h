@@ -8988,7 +8988,8 @@ typedef enum {
   SHELL_WAIT_WORD_OPERAND,
   SHELL_WAIT_WORD_END_OPTIONS,
   SHELL_WAIT_WORD_FLAGS,
-  SHELL_WAIT_WORD_RESULT_TARGET,
+  SHELL_WAIT_WORD_RESULT_NEXT,
+  SHELL_WAIT_WORD_RESULT_ATTACHED,
   SHELL_WAIT_WORD_USAGE_ERROR,
 } shell_wait_word_kind_t;
 
@@ -9022,7 +9023,7 @@ static inline SHELL_NONNULL(2) bool shell_wait_word_byte(unsigned char byte,
       break;
     case 'p':
       /* The remainder, if any, is the target, not more option letters. */
-      scan->word.kind = SHELL_WAIT_WORD_RESULT_TARGET;
+      scan->word.kind = SHELL_WAIT_WORD_RESULT_NEXT;
       break;
     case 'n':
       scan->word.flags |= SHELL_WAIT_NEXT;
@@ -9035,6 +9036,8 @@ static inline SHELL_NONNULL(2) bool shell_wait_word_byte(unsigned char byte,
       scan->word.kind = SHELL_WAIT_WORD_USAGE_ERROR;
       break;
     }
+  } else if (scan->word.kind == SHELL_WAIT_WORD_RESULT_NEXT) {
+    scan->word.kind = SHELL_WAIT_WORD_RESULT_ATTACHED;
   } else if (scan->word.kind == SHELL_WAIT_WORD_END_OPTIONS) {
     scan->word.kind = SHELL_WAIT_WORD_USAGE_ERROR;
   }

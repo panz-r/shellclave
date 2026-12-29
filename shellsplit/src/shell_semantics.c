@@ -693,6 +693,7 @@ typedef struct {
   shell_builtin_unset_t unset;
   bool wait_builtin;
   bool wait_options;
+  bool wait_result_pending;
   bool registry_report;
   shell_builtin_registry_query_t registry;
   bool test_builtin;
@@ -788,6 +789,7 @@ static SHELL_NONNULL(1, 3, 4) bool semantic_set_builtin_target(
   state->unset.options = true;
   state->wait_builtin = kind == SHELL_SOURCE_BUILTIN_WAIT;
   state->wait_options = state->wait_builtin;
+  state->wait_result_pending = false;
   state->test_builtin =
       kind == SHELL_SOURCE_BUILTIN_TEST || kind == SHELL_SOURCE_BUILTIN_BRACKET;
   state->test.bracket = kind == SHELL_SOURCE_BUILTIN_BRACKET;
@@ -1796,6 +1798,10 @@ semantic_command_step(semantic_command_task_t *command,
       continue;
     }
     if (builtin.wait_builtin) {
+      /* Redirections do not use up an argv position. Only a following
+       * argument can complete this otherwise non-writing usage error. */
+      if (builtin.wait_result_pending)
+        SEMANTIC_COMMAND_DONE(true);
       if (builtin.wait_options) {
         if (semantic_word_has_dynamic_syntax(input, input_length, &token,
                                              semantic_word_end)) {
@@ -1813,7 +1819,11 @@ semantic_command_step(semantic_command_task_t *command,
             shell_wait_option_word(input + token.position,
                                    semantic_word_end - token.position)
                 .kind;
-        if (option == SHELL_WAIT_WORD_RESULT_TARGET ||
+        if (option == SHELL_WAIT_WORD_RESULT_NEXT) {
+          builtin.wait_result_pending = true;
+          continue;
+        }
+        if (option == SHELL_WAIT_WORD_RESULT_ATTACHED ||
             option == SHELL_WAIT_WORD_DYNAMIC)
           SEMANTIC_COMMAND_DONE(true);
         if (option == SHELL_WAIT_WORD_FLAGS)

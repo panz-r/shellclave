@@ -7455,6 +7455,8 @@ tokenizer_test_current_shell_metaprogramming_semantic_contract(void) {
       "wait -p fd",
       "wait -n -p fd",
       "wait -pz",
+      "wait -np >report target",
+      "wait -np --",
       "wait \"$wait_options\"",
       /* Arithmetic expansion executes in the current shell. Only a static
        * numeric expression is modeled: Bash may recursively evaluate a
@@ -7555,6 +7557,8 @@ tokenizer_test_current_shell_metaprogramming_semantic_contract(void) {
       "printf -v 3 ignored",
       "read -r value",
       "wait -n",
+      "wait -p",
+      "command wait -np >report",
       /* Bash stops at a letter that is no option, or at a word that is not
        * an option, and never reaches a later -p. */
       "wait -z -p fd",

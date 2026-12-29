@@ -14704,7 +14704,12 @@ static SHELL_NONNULL(1) uint8_t
         continue;
       case SHELL_WAIT_WORD_USAGE_ERROR:
         return SHELL_DEP_RETURN_FAILURE;
-      case SHELL_WAIT_WORD_RESULT_TARGET:
+      case SHELL_WAIT_WORD_RESULT_NEXT:
+        for (++i; i < tokens->count; ++i)
+          if (!dep_skip_nonargument(tokens, &i))
+            return SHELL_DEP_RETURN_UNPROVED;
+        return SHELL_DEP_RETURN_FAILURE;
+      case SHELL_WAIT_WORD_RESULT_ATTACHED:
         return SHELL_DEP_RETURN_UNPROVED;
       default:
         break;

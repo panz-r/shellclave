@@ -20,6 +20,10 @@ if builtin wait --pack 2>/dev/null; then exit 92; else rc=$?; fi
 z=stale
 wait -pz
 [[ ! -v z ]] || exit 94
+if wait -np 2>/dev/null >/dev/null; then exit 95; else rc=$?; fi
+[[ $rc == 2 && $winner == stale ]] || exit 96
+if wait -np -- 2>/dev/null; then exit 97; else rc=$?; fi
+[[ $rc == 1 && $winner == stale ]] || exit 98
 ]=]
   RESULT_VARIABLE status ERROR_VARIABLE diagnostic TIMEOUT 5)
 if(NOT "${status}" STREQUAL "0" OR NOT "${diagnostic}" STREQUAL "")
