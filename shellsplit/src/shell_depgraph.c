@@ -19322,6 +19322,9 @@ static bool dep_prune_unfed_endpoints(shell_dep_graph_t *graph,
             (uint16_t)(remap[current->cmd.launch_stdin_file - 1u] + 1u);
       current->cmd.launch_stdin_alternatives =
           dep_remap_launch_pair(current->cmd.launch_stdin_alternatives, remap);
+      if (current->cmd.read_input_origin_document)
+        current->cmd.read_input_origin_document =
+            (uint8_t)(remap[current->cmd.read_input_origin_document - 1u] + 1u);
       if (current->cmd.launch_stdin_origin_document)
         current->cmd.launch_stdin_origin_document =
             (uint8_t)(remap[current->cmd.launch_stdin_origin_document - 1u] +
@@ -21303,6 +21306,35 @@ static SHELL_NONNULL(1) bool dep_read_status_consumed(
   return false;
 }
 
+static const shell_dep_node_t *
+dep_launch_route_document(const shell_dep_graph_t *graph,
+                          const shell_dep_edge_t *original_edges,
+                          uint32_t original_count, dep_fd_route_t route);
+
+static SHELL_NONNULL(1) uint8_t
+    dep_launch_stdin_document_kind(const shell_dep_doc_t *doc);
+
+/* Read publication already visits the actual selected FD and the
+ * success/assignment outcomes. Preserve their existing bounded observations
+ * instead of reconstructing them later from argv or a byte-flow edge. */
+static SHELL_NONNULL(1, 2) uint8_t
+    dep_read_document_origin(const shell_dep_graph_t *graph,
+                             const dep_route_workspace_t *workspace,
+                             dep_fd_route_t route) {
+  if (route.kind != DEP_ROUTE_DOC)
+    return 0;
+  const shell_dep_node_t *node = dep_launch_route_document(
+      graph, workspace->original_edges, workspace->original_edge_count, route);
+  if (!node)
+    return 0;
+  uint8_t kind = dep_launch_stdin_document_kind(&node->doc);
+  return kind == SHELL_DEP_LAUNCH_STDIN_FILE ||
+                 (kind == SHELL_DEP_LAUNCH_STDIN_DOCUMENT &&
+                  (node->doc.flags & SHELL_DEP_DOC_FLAG_HEREDOC_LITERAL))
+             ? (uint8_t)(node - graph->nodes + 1u)
+             : 0;
+}
+
 /* Emit read's selected input through the same deferred resources as ordinary
  * body I/O. A captured allocation keeps its argument's name even when redirects
  * subsequently reassign that variable. An empty scalar leaves a literal FD,
@@ -21325,6 +21357,8 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7, 8) bool dep_publish_read_inputs(
              .read;
     if (!plan->active)
       continue;
+    uint8_t outcomes = 0, origin = 0;
+    bool different = false;
     dep_route_iterator_t iterator =
         dep_route_iterator(&workspace->owner_route_state[owner]);
     uint32_t root;
@@ -21336,6 +21370,14 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7, 8) bool dep_publish_read_inputs(
                             workspace->read_frontiers);
       if (result.exhausted)
         return false;
+      if (result.status & DEP_STATUS_MAY_SUCCEED)
+        outcomes |= SHELL_DEP_READ_SUCCESS;
+      if (result.assigned_failure)
+        outcomes |= SHELL_DEP_READ_ASSIGNED_FAILURE;
+      if (result.unassigned_failure)
+        outcomes |= SHELL_DEP_READ_UNASSIGNED_FAILURE;
+      if (result.unsupported || result.descriptor_missing || result.shell_error)
+        outcomes |= SHELL_DEP_READ_UNPROVED;
       DEP_TRACE(SHELLSPLIT_TRACE_READ,
                 (result.descriptor_missing ? 1u : 0u) |
                     (result.shell_error ? 2u : 0u) |
@@ -21365,6 +21407,11 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7, 8) bool dep_publish_read_inputs(
               route.kind == DEP_ROUTE_ABSENT ||
               route.kind == DEP_ROUTE_UNAVAILABLE)
             continue;
+          if (!different) {
+            uint8_t found = dep_read_document_origin(graph, workspace, route);
+            different = !found || (origin && origin != found);
+            origin = found;
+          }
           if (dep_route_foreign(route, streams->depth))
             retained = dep_record_fd_import_use(streams, owner, display,
                                                 DEP_FD_ACCESS_READ, route);
@@ -21445,6 +21492,9 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7, 8) bool dep_publish_read_inputs(
         }
       }
     }
+    graph->nodes[owner].cmd.read_outcomes = outcomes;
+    if (!different && !(outcomes & SHELL_DEP_READ_UNPROVED))
+      graph->nodes[owner].cmd.read_input_origin_document = origin;
   }
   return true;
 }
@@ -24050,6 +24100,7 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
       node->cmd.status_background_path_reads = 0;
       node->cmd.status_async_atom = false;
       node->cmd.execution_excluded = false;
+      node->cmd.read_input_origin_document = node->cmd.read_outcomes = 0;
       node->cmd.status_last_job_capture = false;
       node->cmd.status_redirect_only = false;
       node->cmd.status_shell_exit = SHELL_DEP_SHELL_EXIT_NONE;
@@ -38843,6 +38894,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     node->cmd.pipe_stdout_target = UINT32_MAX;
     node->cmd.stdout_no_modeled_pipe = false;
     node->cmd.execution_excluded = false;
+    node->cmd.read_input_origin_document = node->cmd.read_outcomes = 0;
     node->cmd.cwd_offset = *range_cwd_offset;
     node->cmd.group_depth = range->group_depth;
     node->cmd.group_kinds = range->group_kinds;
@@ -38897,6 +38949,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       node->cmd.status_background_path_reads = 0;
       node->cmd.status_async_atom = false;
       node->cmd.execution_excluded = false;
+      node->cmd.read_input_origin_document = node->cmd.read_outcomes = 0;
       node->cmd.status_last_job_capture = false;
       node->cmd.status_redirect_only = false;
       uint32_t marker = document_range->start;
@@ -41128,6 +41181,7 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
       node->cmd.status_background_path_reads = 0;
       node->cmd.status_async_atom = false;
       node->cmd.execution_excluded = false;
+      node->cmd.read_input_origin_document = node->cmd.read_outcomes = 0;
       node->cmd.status_last_job_capture = false;
       node->cmd.status_umask = SHELL_DEP_UMASK_NONE;
       node->cmd.status_soft_limit = (shell_dep_soft_limit_transfer_t){0};
@@ -56796,6 +56850,19 @@ dep_validate_graph(const shell_dep_graph_t *g) {
           break;
         }
       }
+      uint8_t read_origin = n->cmd.read_input_origin_document;
+      if ((n->cmd.read_outcomes & ~SHELL_DEP_READ_ALL) ||
+          (n->cmd.read_outcomes && (n->cmd.execution_excluded ||
+                                    n->cmd.kind != SHELL_COMMAND_SIMPLE)) ||
+          (read_origin &&
+           (!n->cmd.read_outcomes ||
+            n->cmd.read_outcomes & SHELL_DEP_READ_UNPROVED ||
+            read_origin > g->node_count ||
+            g->nodes[read_origin - 1u].type != SHELL_NODE_DOC ||
+            (g->nodes[read_origin - 1u].doc.kind != SHELL_DOC_FILE &&
+             g->nodes[read_origin - 1u].doc.kind != SHELL_DOC_HEREDOC))))
+        dep_validation_error(
+            &r, "CMD node %u: inconsistent read input evidence", i);
       if (n->cmd.execution_excluded &&
           (n->cmd.stdout_no_modeled_pipe ||
            n->cmd.pipe_stdout_source != UINT32_MAX ||

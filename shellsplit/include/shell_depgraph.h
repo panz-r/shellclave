@@ -1213,6 +1213,14 @@ typedef struct {
    * Zero means unavailable capture. These grades are independent of
    * lexical equality: the same path can have different modes. */
   uint8_t launch_output_modes[2];
+  /* For a modeled Bash read, common original document of its feasible
+   * selected input routes (biased by one). This may be an auxiliary FD,
+   * distinct from launch_stdin_origin_document. No identity for mixed,
+   * inherited, or unproved sources, and no assertion that bytes arrived. */
+  uint8_t read_input_origin_document;
+  /* Independent raw outcomes for the selected builtin read, not the
+   * aggregate list status or whether an assigned value is nonempty. */
+  uint8_t read_outcomes;
   /* Union of modeled post-setup fd-0 bindings for these launches. Zero
    * means unavailable capture, not a closed descriptor. This does not certify
    * that the command launches, reads fd 0, or cannot open a terminal itself. */
@@ -1249,6 +1257,14 @@ typedef struct {
   /* Whether the executed command reads its standard input as shell code. */
   shell_dep_stdin_code_t stdin_code;
 } shell_dep_cmd_t;
+
+enum {
+  SHELL_DEP_READ_SUCCESS = 1u << 0,
+  SHELL_DEP_READ_ASSIGNED_FAILURE = 1u << 1,
+  SHELL_DEP_READ_UNASSIGNED_FAILURE = 1u << 2,
+  SHELL_DEP_READ_UNPROVED = 1u << 3,
+  SHELL_DEP_READ_ALL = (1u << 4) - 1u,
+};
 
 /* Select the same provenance record specifically for a literal heredoc.
  * A pathname request is never an assertion about its eventual bytes. */

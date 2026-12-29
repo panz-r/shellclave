@@ -19896,6 +19896,37 @@ static void round10_append(shell_dep_graph_t *graph, shell_dep_edge_type_t type,
                          .dir = SHELL_DIR_FORWARD};
 }
 
+TEST(read_publication_distinguishes_failure_assignment_and_selected_origin) {
+  static const struct {
+    const char *script;
+    unsigned command;
+    const char *file;
+  } cases[] = {
+      {"read -r item <queue", 0, "queue"},
+      {"{ read -r item; }; cat", 0, NULL},
+      {"{ read -r item; } <queue", 0, "queue"},
+      {"exec 3<queue || exit; read -r -u3 item <unrelated", 2, "queue"},
+  };
+  for (unsigned j = 0; j < sizeof cases / sizeof cases[0]; ++j) {
+    shell_dep_graph_t graph;
+    ASSERT(parse(cases[j].script, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int owner = find_nth_cmd(&graph, cases[j].command);
+    ASSERT(owner >= 0);
+    shell_dep_cmd_t *reader = &graph.nodes[owner].cmd;
+    ASSERT(reader->read_outcomes & SHELL_DEP_READ_SUCCESS);
+    ASSERT(reader->read_outcomes & SHELL_DEP_READ_ASSIGNED_FAILURE);
+    ASSERT(!(reader->read_outcomes & SHELL_DEP_READ_UNPROVED));
+    if (cases[j].file) {
+      int doc = find_file_doc(&graph, cases[j].file);
+      ASSERT(doc >= 0 && reader->read_input_origin_document == doc + 1);
+    } else {
+      ASSERT(!reader->read_input_origin_document);
+    }
+  }
+  pass_count++;
+}
+
 TEST(scoped_control_publishes_only_definite_excluded_execution) {
   static const struct {
     const char *script;
@@ -42589,6 +42620,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_missing_local_pipe_binding);
   RUN(known_pipe_exclusion_is_not_missing_pipe_evidence);
   RUN(scoped_control_publishes_only_definite_excluded_execution);
+  RUN(read_publication_distinguishes_failure_assignment_and_selected_origin);
   RUN(validation_rejects_wrong_side_of_local_pipe);
   RUN(validation_rejects_list_neighbor_pipe_flow);
   RUN(validation_rejects_descriptor_exec_pipe_flow);
