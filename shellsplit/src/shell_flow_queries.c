@@ -2736,6 +2736,62 @@ static inline SHELL_NONNULL(1) uint16_t
                                      : SHELL_FLOW_NO_POINT;
 }
 
+static SHELL_NONNULL(1, 2, 4) void flow_aux_alias_step(
+    const shell_flow_graph_t *graph, const shell_flow_aux_edit_index_t *edits,
+    uint16_t at, uint16_t *incoming, flow_scheduled_work_t *work) {
+  uint16_t after = incoming[at];
+  if (!after)
+    return;
+  const shell_flow_point_t *point = &graph->points[at];
+  if ((after & SHELL_FLOW_AUX_ALIAS_MASK) &&
+      (point->kind == SHELL_FLOW_FILE_SETUP ||
+       point->kind == SHELL_FLOW_RETURN_SUCCESS)) {
+    shell_flow_aux_edit_t edit = shell_flow_aux_edit(edits, point->owner);
+    if (point->kind == SHELL_FLOW_FILE_SETUP) {
+      if (!edit.kind)
+        after |= SHELL_FLOW_AUX_ALIASES_UNKNOWN;
+    } else if (edit.kind) {
+      unsigned source = 1u << (edit.source_fd - 3u);
+      if (edit.kind == SHELL_DEP_AUX_EDIT_CLOSE)
+        after &= (uint16_t)~source;
+      else {
+        unsigned dest = 1u << (edit.target_fd - 3u);
+        unsigned copy = (after & source) ? dest : 0u;
+        unsigned kill =
+            dest | (edit.kind == SHELL_DEP_AUX_EDIT_MOVE ? source : 0u);
+        after = (uint16_t)((after & ~kill) | copy);
+      }
+    }
+  }
+  shell_flow_adjacency_t next = shell_flow_outgoing(graph, at);
+  for (uint16_t j = 0; j < next.count; ++j) {
+    uint16_t to = next.points[j];
+    if ((incoming[to] & after) == after)
+      continue;
+    incoming[to] |= after;
+    if (work)
+      flow_scheduled_queue(work, to);
+  }
+}
+
+void shell_flow_parent_aux_aliases(const shell_flow_graph_t *graph,
+                                   const shell_flow_schedule_t *schedule,
+                                   const shell_flow_aux_edit_index_t *edits,
+                                   uint16_t start, uint8_t fd, uint16_t *out) {
+  memset(out, 0, graph->point_count * sizeof(*out));
+  out[start] = (uint16_t)(SHELL_FLOW_AUX_ALIAS_REACHED | (1u << (fd - 3u)));
+  if (schedule->acyclic) {
+    for (uint16_t j = 0; j < schedule->order.count; ++j)
+      flow_aux_alias_step(graph, edits, schedule->order.points[j], out, NULL);
+  } else {
+    flow_scheduled_work_t work;
+    flow_scheduled_work_start(&work, graph->point_count, start,
+                              &schedule->components);
+    for (uint16_t at; (at = flow_scheduled_next(&work)) != SHELL_FLOW_NO_POINT;)
+      flow_aux_alias_step(graph, edits, at, out, &work);
+  }
+}
+
 static SHELL_NONNULL(1, 3, 4) void flow_barrier_origin_step(
     const shell_flow_graph_t *graph, uint16_t at,
     const shell_flow_point_set_t *barriers, uint16_t *origins,

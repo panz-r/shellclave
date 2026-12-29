@@ -898,6 +898,28 @@ shell_flow_aux_edit_t
 shell_flow_aux_edit(const shell_flow_aux_edit_index_t *index, uint8_t owner)
     SHELL_NONNULL(1);
 
+enum {
+  SHELL_FLOW_AUX_ALIAS_MASK = 0x7f, /* Bit (fd - 3), for fd 3..9. */
+  SHELL_FLOW_AUX_ALIASES_UNKNOWN = 1u << 7,
+  SHELL_FLOW_AUX_ALIAS_REACHED = 1u << 8,
+};
+
+/* Query possible aliases of one open description in the current parent.
+ * At start, assume it is held on the supplied fd (3..9) immediately before
+ * the point. Requires a valid entry-reached start, the parent graph's full
+ * entry schedule and the edit index for the corresponding depgraph.
+ * For each point, write the incoming union of possible recognized aliases,
+ * separately marking unknown setup effects and whether reached from start.
+ * This never asserts that another open description does not refer to the
+ * same file, and does not model any child's independently held descriptor.
+ * out is disjoint storage for graph->point_count words. O(points + edges)
+ * for a DAG; cyclic points can grow only by the fixed number of state bits. */
+void shell_flow_parent_aux_aliases(const shell_flow_graph_t *graph,
+                                   const shell_flow_schedule_t *schedule,
+                                   const shell_flow_aux_edit_index_t *edits,
+                                   uint16_t start, uint8_t fd, uint16_t *out)
+    SHELL_NONNULL(1, 2, 3, 6);
+
 /* Return the first reached invocation owner at or after start, or NO_OWNER.
  * start is in 0..SHELL_DEP_MAX_NODES (the upper bound is past the end).
  * This enumerates in dependency owner order, not CFG point order, without

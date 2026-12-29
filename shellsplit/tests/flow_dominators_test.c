@@ -8791,6 +8791,33 @@ static void persistent_edits_require_their_original_descriptor_edges(void) {
   CHECK(false);
 }
 
+static void parent_aliases_distinguish_successful_copy_move_and_close(void) {
+  static shell_dep_graph_t dep;
+  static shell_flow_graph_t flow;
+  shell_flow_aux_edit_index_t edits;
+  shell_flow_point_set_t reached;
+  shell_flow_schedule_t schedule;
+  uint16_t state[SHELL_FLOW_MAX_POINTS];
+  const char source[] = "exec 3>w && exec 4>&3 && exec 6>&4- && "
+                        "exec 3>&- && exec 6>&- && wait -f";
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        NULL, &dep) == SHELL_DEP_OK);
+  CHECK(shell_flow_parent_graph_build(&dep, &flow));
+  shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_schedule_build(&flow, &reached, &schedule);
+  shell_flow_aux_edit_index_build(&dep, &edits);
+  shell_flow_command_index_t commands;
+  shell_flow_command_index_build(&flow, &reached, &commands);
+  CHECK(commands.success_count == 6u && commands.invocation_count == 6u);
+  uint16_t start = commands.success[0];
+  shell_flow_parent_aux_aliases(&flow, &schedule, &edits, start, 3u, state);
+  unsigned before[] = {1u, 1u, 3u, 9u, 8u};
+  for (unsigned j = 0; j < 5u; ++j)
+    CHECK(state[commands.success[j]] ==
+          (SHELL_FLOW_AUX_ALIAS_REACHED | before[j]));
+  CHECK(state[commands.invocation[5]] == SHELL_FLOW_AUX_ALIAS_REACHED);
+}
+
 static void saved_decimal_capture_is_a_successful_store_not_a_command(void) {
   const char source[] = "[[ inv42 =~ inv([0123456789]+) ]]; "
                         "if saved=${BASH_REMATCH[1]}; then bill \"$saved\"; fi";
@@ -20378,6 +20405,7 @@ int main(void) {
   single_persistent_aux_move_retains_its_paired_source_close();
   persistent_aux_edit_certifies_only_a_sole_parent_operation();
   persistent_edits_require_their_original_descriptor_edges();
+  parent_aliases_distinguish_successful_copy_move_and_close();
   saved_decimal_capture_is_a_successful_store_not_a_command();
   optind_restart_has_its_own_successful_store_point();
   numeric_shift_routes();
