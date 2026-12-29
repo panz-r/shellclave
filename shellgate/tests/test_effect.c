@@ -36890,6 +36890,8 @@ static void test_helper_traversal_uses_admitted_directory_workspace(void) {
   st_policy_t *owner = command_policy("relay_fixture --directory * -- * * *");
   st_policy_t *helper = command_policy("prune_fixture * *");
   st_policy_t *flow = command_policy("cd *");
+  add_command_pattern(flow, "export *");
+  add_command_pattern(flow, "producer_fixture");
   add_command_pattern(flow, "exit 1");
   add_command_pattern(flow, "checkpoint_fixture named");
   st_policy_t *checkpoint = command_policy("checkpoint_fixture named");
@@ -36940,6 +36942,24 @@ static void test_helper_traversal_uses_admitted_directory_workspace(void) {
         "cd \"$unknown\" || exit 1; ROOTS=/project:. relay_fixture "
         "--directory jobs -- prune_fixture --root=stage --target=stage/item",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  check_with_limits(gate,
+                    "export ROOTS=/project:. && producer_fixture | "
+                    "relay_fixture --directory jobs -- "
+                    "prune_fixture --root=stage --target=stage/item",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export ROOTS=/project:. && producer_fixture | "
+                    "relay_fixture --directory jobs -- "
+                    "prune_fixture --root=/project/stage "
+                    "--target=/project/stage/item",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "export ROOTS=/project:. && producer_fixture | "
+                    "relay_fixture --directory $dir -- "
+                    "prune_fixture --root=stage --target=stage/item",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   rule.action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
   rule.max_attempts = 1u;
   rule.pathname_budget_per_workspace = true;

@@ -320,13 +320,12 @@ static bool env_path_list_kind(sg_effect_kind_t kind) {
 static SHELL_NONNULL(1) bool launch_environment_only_clause(
     const sg_effect_clause_t *clause) {
   sg_effect_kind_t kind = clause->kind;
-  bool lexical_window =
-      (helper_workspace_executable_kind(kind) ||
-       helper_workspace_directory_kind(kind) ||
-       kind == SG_EFFECT_COMMAND_TARGET_TAIL_BELOW_WORKSPACE) &&
-      !clause->path_tail_include_auxiliary_files &&
-      !clause->path_tail_workspace_stdio &&
-      !clause->path_tail_workspace_setup_modes;
+  bool lexical_window = (helper_workspace_executable_kind(kind) ||
+                         helper_workspace_directory_kind(kind) ||
+                         workspace_traversal_kind(kind)) &&
+                        !clause->path_tail_include_auxiliary_files &&
+                        !clause->path_tail_workspace_stdio &&
+                        !clause->path_tail_workspace_setup_modes;
   return lexical_window || kind == SG_EFFECT_COMMAND_ENV_ABSENT ||
          kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_LITERAL ||
          effective_env_profile_kind(kind) || env_workspace_cwd_kind(kind) ||
