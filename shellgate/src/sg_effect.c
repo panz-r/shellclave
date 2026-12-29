@@ -18294,6 +18294,7 @@ typedef struct {
   /* Latest positive environment scope, reusing the underlying stream index.
    * Edge+1 names a witness; the high bit means only possible membership. */
   const st_policy_t *environment_peer;
+  const shell_flow_command_index_t *environment_reachable;
   uint16_t environment_edge[SHELL_DEP_MAX_NODES];
   uint8_t environment_lane;
   bool environment_ready, environment_reverse;
@@ -23077,15 +23078,24 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 7) fact_truth_t
     path = FACT_UNKNOWN;
   return combine_path_tail_truth(origin, path);
 }
+/* A launch-only view establishes possible launch, not a raw invocation.
+ * Drop only owners the view actually proves unreachable. */
+static SHELL_NONNULL(1) bool environment_launch_excluded(
+    const shell_flow_command_index_t *reachable,
+    const shell_flow_pipeline_launch_index_t *cohorts, uint8_t owner) {
+  return shell_flow_command_invocation_status(reachable, owner) ==
+             SHELL_FLOW_INVOCATION_UNREACHED ||
+         (cohorts && shell_flow_owner_contains(&cohorts->anchored, owner) &&
+          !shell_flow_owner_contains(&cohorts->possible, owner));
+}
+
 /* Each candidate consumes one visit even when its peer proof is cached.
  * Select at most one witness per source, upgrading possible to certain.
  * Missing edges do not invent a peer or assert that bytes were emitted. */
-static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t
-    prepare_environment_pipe(const env_flow_context_t *ctx,
-                             const sg_effect_clause_t *scope,
-                             pipe_endpoint_index_t *pipes,
-                             command_subject_index_t *subjects,
-                             uint32_t *visits) {
+static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_environment_pipe(
+    const env_flow_context_t *ctx, const sg_effect_clause_t *scope,
+    pipe_endpoint_index_t *pipes, command_subject_index_t *subjects,
+    uint32_t *visits, const shell_flow_pipeline_launch_index_t *cohorts) {
   const shell_dep_graph_t *graph = ctx->graph;
   pipe_endpoint_prepare(graph, pipes);
   bool reverse = scope->kind == SG_EFFECT_COMMAND_STDIN_PIPE_FROM;
@@ -23096,9 +23106,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t
   *visits += count;
   if (pipes->environment_ready &&
       pipes->environment_peer == scope->peer_policy &&
+      pipes->environment_reachable == ctx->reachable &&
       pipes->environment_lane == lane && pipes->environment_reverse == reverse)
     return SG_OK;
   pipes->environment_peer = scope->peer_policy;
+  pipes->environment_reachable = ctx->reachable;
   pipes->environment_ready = true;
   pipes->environment_lane = lane;
   pipes->environment_reverse = reverse;
@@ -23111,12 +23123,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t
     uint32_t other = reverse ? edge->from : edge->to;
     uint16_t *old = &pipes->environment_edge[owner];
     if ((*old && !(*old & ENV_PIPE_SCOPE_UNKNOWN)) ||
-        (ctx->reachable && (shell_flow_command_invocation_status(
-                                ctx->reachable, (uint8_t)edge->to) ==
-                                SHELL_FLOW_INVOCATION_UNREACHED ||
-                            shell_flow_command_invocation_status(
-                                ctx->reachable, (uint8_t)edge->from) ==
-                                SHELL_FLOW_INVOCATION_UNREACHED)))
+        (ctx->reachable && (environment_launch_excluded(ctx->reachable, cohorts,
+                                                        (uint8_t)owner) ||
+                            environment_launch_excluded(ctx->reachable, cohorts,
+                                                        (uint8_t)other))))
       continue;
     sg_error_t error = SG_OK;
     fact_truth_t peer = memoized_command_test(subjects, &graph->nodes[other],
@@ -23157,17 +23167,6 @@ static SHELL_NONNULL(1, 2, 3, 4) bool command_workspace_cwd_paths(
   return true;
 }
 
-/* A launch-only view establishes possible launch, not a raw invocation.
- * Drop only owners the view actually proves unreachable. */
-static SHELL_NONNULL(1, 2) bool cohort_launch_excluded(
-    const shell_flow_command_index_t *reachable,
-    const shell_flow_pipeline_launch_index_t *cohorts, uint8_t owner) {
-  return shell_flow_command_invocation_status(reachable, owner) ==
-             SHELL_FLOW_INVOCATION_UNREACHED ||
-         (shell_flow_owner_contains(&cohorts->anchored, owner) &&
-          !shell_flow_owner_contains(&cohorts->possible, owner));
-}
-
 /* A NULL owner index retains every represented command candidate. */
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
     eval_required_env(const sg_effect_step_t *step,
@@ -23204,7 +23203,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
   shell_flow_owner_set_t selected = {0};
   if (pipe_scope) {
     error = prepare_environment_pipe(ctx, &step->rule.second, pipes, subjects,
-                                     visits);
+                                     visits, cohorts);
     if (error != SG_OK)
       return error;
   }
@@ -23277,7 +23276,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
       return SG_ERR_TRUNC;
     if (i == EFFECT_OWNER_END)
       break;
-    if (cohorts && cohort_launch_excluded(reachable, cohorts, (uint8_t)i))
+    if (cohorts && environment_launch_excluded(reachable, cohorts, (uint8_t)i))
       continue;
     const shell_dep_node_t *node = &graph->nodes[i];
     if (node->type != SHELL_NODE_CMD ||
@@ -23676,7 +23675,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
     if (owner == EFFECT_OWNER_END)
       return SG_OK;
     if (cohorts &&
-        cohort_launch_excluded(ctx->reachable, cohorts, (uint8_t)owner))
+        environment_launch_excluded(ctx->reachable, cohorts, (uint8_t)owner))
       continue;
     const shell_dep_node_t *node = &graph->nodes[owner];
     if (node->type != SHELL_NODE_CMD ||
@@ -40476,7 +40475,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
                                     &schedule};
       const shell_flow_pipeline_launch_index_t *cohorts = NULL;
       bool launch_only = (launch_environment_only_kind(step->rule.first.kind) &&
-                          step->rule.second.kind == SG_EFFECT_NONE) ||
+                          (step->rule.second.kind == SG_EFFECT_NONE ||
+                           environment_pipe_kind(step->rule.second.kind))) ||
                          ((queries & SG_FLOW_DECLARED_SETTING) &&
                           declared_setting_kind(step->rule.first.kind) &&
                           layered_setting_rule(&step->rule));
