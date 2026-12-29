@@ -4442,11 +4442,12 @@ typedef struct {
    * Values are the selected literal prefixes, not runtime collation semantics.
    */
   sg_effect_operand_bytes_t pipe_environment_pairs;
-  /* Ordered pipe environment compatibility only. Opt both endpoints into
-   * the modeled launch export state when that endpoint has no local value
-   * for a precedence name. A local assignment replaces the inherited
-   * value for that name, even if opaque or empty. Retained graphs need
-   * capture_launch_env. Missing coverage remains unknown. */
+  /* Ordered pipe environment compatibility or a standard pipe key with
+   * raw environment fallback. Opt into the modeled export state for names
+   * without a local assignment. An explicit selected option takes priority;
+   * an opaque option or local setting cannot borrow a lower value. Typed
+   * environment profiles still use explicit-prefix evaluation. Retained
+   * graphs need capture_launch_env. Missing coverage remains unknown. */
   bool pipe_environment_include_inherited;
   /* Layered setting rules: interpret a winning environment value as a
    * profile operand of this one-based authored opaque option, rather than

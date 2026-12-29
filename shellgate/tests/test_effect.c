@@ -6376,6 +6376,36 @@ static void test_pipe_effective_option_keys(void) {
   check(gate, "render_fixture --layout=compact >out | ingest_fixture -Cpacked",
         SG_EFFECT_NO_MATCH, 0, 0);
 
+  sg_effect_rule_t inherited_option = rule;
+  inherited_option.id += 106u;
+  inherited_option.first.environment_precedence = "OUT_LAYOUT";
+  inherited_option.first.environment_precedence_length =
+      sizeof "OUT_LAYOUT" - 1u;
+  inherited_option.pipe_environment_include_inherited = true;
+  CHECK(sg_gate_set_effect_rules(gate, &inherited_option, 1) == SG_OK);
+  shell_dep_limits_t inherited_limits = SHELL_DEP_LIMITS_DEFAULT;
+  inherited_limits.capture_launch_env = true;
+  check_with_limits(gate,
+                    "export OUT_LAYOUT=compact || exit 1; "
+                    "render_fixture --stdout | ingest_fixture -Ccompact",
+                    &inherited_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export OUT_LAYOUT=packed || exit 1; "
+                    "render_fixture --stdout | ingest_fixture -Ccompact",
+                    &inherited_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    inherited_option.id);
+  check_with_limits(
+      gate,
+      "export OUT_LAYOUT=packed || exit 1; "
+      "render_fixture --layout=compact | ingest_fixture -Ccompact",
+      &inherited_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "export OUT_LAYOUT=compact || exit 1; "
+      "render_fixture --config=unknown | ingest_fixture -Ccompact",
+      &inherited_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+      inherited_option.id);
+
   enum { REPEATED_KEYS = 1024 };
   sg_effect_rule_t *repeated = malloc(REPEATED_KEYS * sizeof *repeated);
   CHECK(repeated);

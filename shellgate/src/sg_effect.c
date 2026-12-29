@@ -5457,9 +5457,35 @@ static SHELL_NONNULL(1) unsigned setting_environment_rows(
              : rule->setting_allowed_environment_rows;
 }
 
+/* Only rules with a represented environment endpoint gain a fallback.
+ * Typed fallback grammars and retained descriptor receivers remain in
+ * their explicit-prefix mode until they carry equivalent launch evidence. */
+static SHELL_NONNULL(1) bool pipe_key_raw_inherited_rule(
+    const sg_effect_rule_t *rule) {
+  if (!pipe_key_action(rule->action) || rule->second.pipe_receiver_descriptor)
+    return false;
+  const sg_effect_clause_t *roles[] = {&rule->first, &rule->second};
+  bool any = false;
+  for (unsigned j = 0; j < 2; ++j) {
+    const sg_effect_clause_t *role = roles[j];
+    if (!pipe_key_env_profile(role).length)
+      continue;
+    any = true;
+    if (role->pipe_option_key_environment_profile ||
+        role->pipe_option_key_named_profile || setting_named_rows(role))
+      return false;
+    for (size_t i = 0;
+         i < sizeof role->pipe_option_key_environment_profile_by_name; ++i)
+      if (role->pipe_option_key_environment_profile_by_name[i])
+        return false;
+  }
+  return any;
+}
+
 static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
                                            uint8_t *pipe_rows) {
-  if (r->pipe_environment_include_inherited && !pipe_env_precedence_rule(r))
+  if (r->pipe_environment_include_inherited && !pipe_env_precedence_rule(r) &&
+      !pipe_key_raw_inherited_rule(r))
     return false;
   if ((traversal_unary_targets(&r->first) &&
        ((r->action != SG_EFFECT_REQUIRE && r->action != SG_EFFECT_DENY_IF) ||
@@ -8618,15 +8644,21 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     if (step->flow_queries & SG_FLOW_PIPE_FAILURE) {
       step->pipeline_repeat = 0;
     } else if (pipe_key_action(step->rule.action)) {
-      sg_effect_operand_bytes_t names[ENV_PREFIX_WIDTH];
+      sg_effect_operand_bytes_t names[2][ENV_PREFIX_WIDTH];
       size_t left =
-          pipe_key_env_names(pipe_key_env_profile(&step->rule.first), names);
+          pipe_key_env_names(pipe_key_env_profile(&step->rule.first), names[0]);
       for (size_t j = 0; j < left; ++j)
-        step->pipe_profile_lengths[j] = (uint16_t)names[j].length;
-      size_t right =
-          pipe_key_env_names(pipe_key_env_profile(&step->rule.second), names);
+        step->pipe_profile_lengths[j] = (uint16_t)names[0][j].length;
+      size_t right = pipe_key_env_names(
+          pipe_key_env_profile(&step->rule.second), names[1]);
       for (size_t j = 0; j < right; ++j)
-        step->pipe_profile_lengths[left + j] = (uint16_t)names[j].length;
+        step->pipe_profile_lengths[left + j] = (uint16_t)names[1][j].length;
+      if (pipe_inherited) {
+        size_t distinct =
+            distinct_pipe_profile_names(names[0], left, names[1], right);
+        if (distinct > plan->env_cache_width)
+          plan->env_cache_width = (uint8_t)distinct;
+      }
       step->env_profile_count = (uint8_t)(left | (right << 4u));
     } else if (layered || env_profile_kind(step->rule.first.kind) ||
                pipe_env_precedence_rule(&step->rule) ||
@@ -23924,6 +23956,43 @@ static SHELL_NONNULL(2) fact_truth_t
   return FACT_YES;
 }
 
+/* Both operand fallbacks and raw environment profiles ask the same
+ * launch index, retaining the role's authored precedence and empty mode. */
+static SHELL_NONNULL(1, 2, 5, 6, 7) bool collect_pipe_role_exports(
+    const env_flow_context_t *ctx, env_prefix_index_t *index, uint8_t owner,
+    unsigned role, uint32_t *visits, sg_error_t *error,
+    pipe_export_values_t *out) {
+  out->count = 0;
+  pipe_export_values_t *slot = out;
+  uint16_t order = index->pipe_orders[role];
+  if (!(order & ~PIPE_ENV_KEEP_EMPTY))
+    return false;
+  fact_truth_t grade = reduce_effective_env_winners(
+      ctx, index, owner, visits, error,
+      (effective_env_value_reducer_t){.test = collect_pipe_exports,
+                                      .row_order =
+                                          order & ~PIPE_ENV_KEEP_EMPTY},
+      &slot, (order & PIPE_ENV_KEEP_EMPTY) != 0u, FACT_UNKNOWN, NULL,
+      ENV_BINDING_ANY);
+  return *error == SG_OK && grade == FACT_YES && out->count;
+}
+
+/* Return only an exact fallback key; the caller owns its argument
+ * storage. A failed projection never exposes a lower-precedence key. */
+static SHELL_NONNULL(1, 2, 5, 6, 7, 8) bool pipe_exact_export_key(
+    const env_flow_context_t *ctx, env_prefix_index_t *index, uint8_t owner,
+    unsigned role, uint32_t *visits, sg_error_t *error,
+    operand_storage_t *storage, sg_effect_operand_bytes_t *key) {
+  pipe_export_values_t exports;
+  if (!collect_pipe_role_exports(ctx, index, owner, role, visits, error,
+                                 &exports) ||
+      exports.count != 1u)
+    return false;
+  memcpy(storage->data, exports.bytes[0], exports.length[0]);
+  *key = (sg_effect_operand_bytes_t){storage->data, exports.length[0]};
+  return true;
+}
+
 /* An admitted positive byte edge inside the launch-environment graph
  * connects two certified cohort members in one source scope. Equal
  * name precedence, empty handling and no endpoint-local override mean
@@ -23953,20 +24022,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
                                   sg_error_t *error) {
   pipe_export_values_t values[2];
   bool shared = pipe_shared_export_selection(ctx, index, owner);
-  for (unsigned role = 0; role < (shared ? 1u : 2u); ++role) {
-    values[role].count = 0;
-    pipe_export_values_t *slot = &values[role];
-    uint16_t order = index->pipe_orders[role];
-    fact_truth_t grade = reduce_effective_env_winners(
-        ctx, index, (uint8_t)owner[role], visits, error,
-        (effective_env_value_reducer_t){.test = collect_pipe_exports,
-                                        .row_order =
-                                            order & ~PIPE_ENV_KEEP_EMPTY},
-        &slot, (order & PIPE_ENV_KEEP_EMPTY) != 0u, FACT_UNKNOWN, NULL,
-        ENV_BINDING_ANY);
-    if (*error != SG_OK || grade != FACT_YES || !slot->count)
+  for (unsigned role = 0; role < (shared ? 1u : 2u); ++role)
+    if (!collect_pipe_role_exports(ctx, index, (uint8_t)owner[role], role,
+                                   visits, error, &values[role]))
       return FACT_UNKNOWN;
-  }
   fact_truth_t proof = FACT_UNKNOWN;
   for (uint8_t i = 0; i < values[0].count; ++i) {
     const pipe_export_values_t *right = &values[!shared];
@@ -24167,11 +24226,11 @@ static SHELL_NONNULL(1, 2, 3, 4) sg_error_t
   return SG_OK;
 }
 
-static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
     pipe_key_compatibility(const sg_effect_rule_t *rule, const uint32_t *owner,
                            env_prefix_index_t *index,
-                           command_subject_index_t *subjects,
-                           sg_error_t *error);
+                           command_subject_index_t *subjects, sg_error_t *error,
+                           const env_flow_context_t *context, uint32_t *visits);
 
 typedef struct {
   sg_effect_operand_bytes_t expected[2];
@@ -24315,8 +24374,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) sg_error_t
     }
     fact_truth_t proof = FACT_YES;
     if (keys && !index->pipe_key_group) {
-      proof =
-          pipe_key_compatibility(&step->rule, owner, index, subjects, &error);
+      proof = pipe_key_compatibility(&step->rule, owner, index, subjects,
+                                     &error, context, visits);
       if (error != SG_OK)
         return error;
     } else if (agreement) {
@@ -24327,14 +24386,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) sg_error_t
       }
       uint8_t memo = index->agreement[i];
       if (!memo) {
-        if (step->rule.pipe_environment_include_inherited) {
-          proof = pipe_export_values_compatible(context, index, owner, visits,
-                                                &error);
+        if (keys) {
+          proof = pipe_key_compatibility(&step->rule, owner, index, subjects,
+                                         &error, context, visits);
           if (error != SG_OK)
             return error;
-        } else if (keys) {
-          proof = pipe_key_compatibility(&step->rule, owner, index, subjects,
-                                         &error);
+        } else if (step->rule.pipe_environment_include_inherited) {
+          proof = pipe_export_values_compatible(context, index, owner, visits,
+                                                &error);
           if (error != SG_OK)
             return error;
         } else {
@@ -35278,11 +35337,12 @@ static SHELL_NONNULL(1) uint8_t
   return 0u;
 }
 
-static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
     pipe_key_compatibility(const sg_effect_rule_t *rule, const uint32_t *owner,
                            env_prefix_index_t *index,
-                           command_subject_index_t *subjects,
-                           sg_error_t *error) {
+                           command_subject_index_t *subjects, sg_error_t *error,
+                           const env_flow_context_t *context,
+                           uint32_t *visits) {
 #ifdef SHELLGATE_TEST_ALLOCATOR
   ++test_pipe_key_projections;
 #endif
@@ -35317,6 +35377,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
           selected_declared_route_bytes(node, endpoint, &storage[role], error,
                                         subjects, argv[role], &values[role][0]);
       if (*error != SG_OK || grade != FACT_YES)
+        return FACT_UNKNOWN;
+      continue;
+    }
+    if (rule->pipe_environment_include_inherited) {
+      if (!pipe_exact_export_key(context, index, (uint8_t)owner[role], role,
+                                 visits, error, &storage[role],
+                                 &values[role][0]))
         return FACT_UNKNOWN;
       continue;
     }
