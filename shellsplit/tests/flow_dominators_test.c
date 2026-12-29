@@ -8458,7 +8458,8 @@ static void concurrent_pipeline_launch_inherits_one_export_snapshot(void) {
   }
   CHECK(anchored == 4u && possible == 2u);
   const char quoted_argument[] =
-      "export TRACK=first && producer \"$PAYLOAD\" | consumer \"${OTHER}\"";
+      "export TRACK=first && producer --arg=\"$PAYLOAD\" | "
+      "consumer \"${OTHER}\".tmp \"$SECOND\"";
   CHECK(shellsplit_test_dep_graph_parse(quoted_argument,
                                         sizeof quoted_argument - 1u, "/project",
                                         &limits, &dep) == SHELL_DEP_OK);

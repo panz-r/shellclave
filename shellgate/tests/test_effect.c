@@ -33045,6 +33045,10 @@ static void test_direct_traversal_erasure_guard(void) {
   add_command_pattern(owner, "prune_fixture * -- *");
   add_command_pattern(owner, "prune_fixture * -- * * *");
   CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *pipeline_setup = command_policy("producer_fixture");
+  add_command_pattern(pipeline_setup, "export *");
+  CHECK(sg_gate_add_policy_borrowed(gate, pipeline_setup, SG_VERDICT_ALLOW) ==
+        SG_OK);
   const sg_effect_operand_model_t model = {
       .shape_policy = owner,
       .command = OPERAND_TEXT("prune_fixture"),
@@ -33328,6 +33332,15 @@ static void test_direct_traversal_erasure_guard(void) {
                       "WORK_ROOTS=./jobs prune_fixture --root=jobs/stage -- "
                       "--target=\"$TARGET\"",
                       buffer, size, SG_EFFECT_NO_MATCH, 0);
+  const char controlled_pipeline[] =
+      "export WORK_ROOTS=./jobs && producer_fixture | "
+      "prune_fixture --root=jobs/stage -- --target=\"$TARGET\"";
+  check_source_fields(gate, controlled_pipeline, buffer, size,
+                      SG_EFFECT_NO_MATCH, 0);
+  fields.fields = "21:--target=jobs/aside/a,";
+  check_source_fields(gate, controlled_pipeline, buffer, size, SG_EFFECT_MATCH,
+                      target_control.id);
+  fields.fields = "21:--target=jobs/stage/a,";
   fields.spelling = "\"$TARGET\"";
   check_source_fields(
       gate, "WORK_ROOTS=./jobs prune_fixture --root=jobs/stage -- \"$TARGET\"",
@@ -33532,6 +33545,7 @@ static void test_direct_traversal_erasure_guard(void) {
   check_source_fields(gate, glob, buffer, size, SG_EFFECT_MATCH, unexpanded.id);
   free(buffer);
   sg_gate_free(gate);
+  st_policy_free(pipeline_setup);
   st_policy_free(owner);
 }
 

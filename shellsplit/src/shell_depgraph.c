@@ -15437,6 +15437,35 @@ static SHELL_NONNULL(1) bool dep_pipeline_quoted_scalar(const char *text,
          !shell_ascii_digit((unsigned char)name[0]);
 }
 
+/* Literal option and data affixes can share the one field with a
+ * quote-protected read. Do not admit text that could introduce another
+ * expansion, list element, pathname pattern, or shell operation. */
+static SHELL_NONNULL(1) bool dep_pipeline_quoted_scalar_affixes(
+    const char *text, size_t length) {
+  bool saw_scalar = false;
+  size_t position = 0;
+  while (position < length) {
+    SHELL_SOURCE_WORD_SCAN(1);
+    if (shell_source_work_exhausted())
+      return false;
+    unsigned char byte = (unsigned char)text[position];
+    if (byte == '"') {
+      size_t after;
+      if (!shell_source_skip_complete_quoted_text(text, length, position, '"',
+                                                  &after) ||
+          !dep_pipeline_quoted_scalar(text + position, after - position))
+        return false;
+      saw_scalar = true;
+      position = after;
+    } else {
+      if (!(shell_ascii_alnum(byte) || shell_ascii_in("_.-/:=+,@%", byte)))
+        return false;
+      ++position;
+    }
+  }
+  return saw_scalar;
+}
+
 static SHELL_NONNULL(1) bool dep_pipeline_readonly_arguments(
     const shell_dep_cmd_t *cmd) {
   for (uint32_t i = cmd->effective_command_token + 1u; i < cmd->token_count;
@@ -15446,7 +15475,7 @@ static SHELL_NONNULL(1) bool dep_pipeline_readonly_arguments(
     if (!word || !length ||
         (shell_source_word_has_dynamic_syntax_in_context(
              word, length, SHELL_SOURCE_WORD_ARGUMENT) &&
-         !dep_pipeline_quoted_scalar(word, length)))
+         !dep_pipeline_quoted_scalar_affixes(word, length)))
       return false;
   }
   return true;
