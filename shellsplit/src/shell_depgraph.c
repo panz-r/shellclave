@@ -34168,13 +34168,17 @@ void shell_dep_capture_relay_index_build(const shell_dep_graph_t *graph,
   *out = (shell_dep_capture_relay_index_t){0};
   if (graph->status != SHELL_DEP_STATUS_OK || graph->sair_source)
     return;
+  bool env_setup[SHELL_DEP_MAX_NODES] = {0};
   for (uint32_t i = 0; i < graph->edge_count; ++i) {
     const shell_dep_edge_t *edge = &graph->edges[i];
-    if (edge->type == SHELL_EDGE_ENV && !edge->flags &&
+    if (edge->type == SHELL_EDGE_ENV &&
         graph->nodes[edge->from].type == SHELL_NODE_DOC &&
         graph->nodes[edge->from].doc.kind == SHELL_DOC_ENVVAR) {
-      uint8_t *document = &out->assignment[edge->to];
-      *document = *document ? UINT8_MAX : (uint8_t)(edge->from + 1u);
+      env_setup[edge->to] = true;
+      if (!edge->flags) {
+        uint8_t *document = &out->assignment[edge->to];
+        *document = *document ? UINT8_MAX : (uint8_t)(edge->from + 1u);
+      }
     }
     if (edge->type == SHELL_EDGE_SEQ || edge->type == SHELL_EDGE_AND ||
         edge->type == SHELL_EDGE_OR || edge->type == SHELL_EDGE_BACKGROUND) {
@@ -34182,6 +34186,32 @@ void shell_dep_capture_relay_index_build(const shell_dep_graph_t *graph,
       *next = !*next && edge->type == SHELL_EDGE_SEQ ? (uint8_t)(edge->to + 1u)
                                                      : UINT8_MAX;
     }
+  }
+  /* Compress only proved passive, top-level ordinary successors in
+   * increasing source order. No nested scopes, callback, prefix setup,
+   * status-sensitive connector, or argv operand lies on a skipped step. */
+  for (uint32_t i = graph->node_count; i-- > 0u;) {
+    uint8_t next = out->next[i];
+    if (!next || next == UINT8_MAX || next - 1u <= i)
+      continue;
+    uint8_t j = (uint8_t)(next - 1u);
+    const shell_dep_node_t *node = &graph->nodes[j];
+    if (env_setup[j] || node->type != SHELL_NODE_CMD ||
+        node->execution_ordinal || node->cmd.kind != SHELL_COMMAND_SIMPLE ||
+        node->cmd.group_depth || node->cmd.backgrounded ||
+        node->cmd.has_redirections || node->cmd.status_pipeline ||
+        node->cmd.pipeline_negated ||
+        node->cmd.pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
+        node->cmd.effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT ||
+        node->cmd.effective_command_token || node->cmd.token_count != 1u ||
+        node->cmd.status_builtin_return != SHELL_DEP_RETURN_SUCCESS ||
+        !node->cmd.effective_command_known || !out->next[j] ||
+        out->next[j] == UINT8_MAX || out->next[j] - 1u <= j)
+      continue;
+    dep_token_t head = {node->cmd.tokens[0], node->cmd.token_lens[0]};
+    if (dep_token_static_equals(&head, ":") ||
+        dep_token_static_equals(&head, "true"))
+      out->next[i] = out->next[j];
   }
 }
 

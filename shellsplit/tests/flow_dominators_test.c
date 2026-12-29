@@ -4545,6 +4545,12 @@ static void capture_replay_counts_loss_and_literal_replacement(void) {
       {"printf '%s%s\\n' hdr \"$(printf 'row\\n\\n')\"", 2, 1, 0, 3, true},
       {"printf '%s%s\\n' \"$hdr\" \"$(printf 'row\\n\\n')\"", 0, 0, 0, 0,
        false},
+      {"v=$(printf 'row\\n'); :; true; :; printf '%s' \"$v\"", 1, 0, 0, 3,
+       true},
+      {"v=$(printf 'row\\n'); v=other :; printf '%s' \"$v\"", 0, 0, 0, 0,
+       false},
+      {"v=$(printf 'row\\n'); : >file; printf '%s' \"$v\"", 0, 0, 0, 0, false},
+      {"v=$(printf 'row\\n'); true && printf '%s' \"$v\"", 0, 0, 0, 0, false},
   };
   for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
     const char *source = cases[t].script;

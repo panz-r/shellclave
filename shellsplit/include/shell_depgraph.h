@@ -3604,11 +3604,11 @@ typedef struct {
  * quoted captured field. The capture must be the last supplied bare %s
  * operand of one complete cycle. Earlier fields are literal prefix data;
  * after the capture the format can emit only LF bytes. Also accept an unchanged
- * whole scalar received through a sole assignment and its immediate ordinary
- * sequence successor. Reject collectors, pathname captures, process
- * substitutions, and composed data words. On true this identifies the replay
- * request and suffix, not whether it runs or reaches any file. Out is unchanged
- * on false. */
+ * whole scalar received through a sole assignment and its next ordinary
+ * sequence successor after any proved top-level passive : or true stages.
+ * Reject collectors, pathname captures, process substitutions, and composed
+ * data words. On true this identifies the replay request and suffix, not
+ * whether it runs or reaches any file. Out is unchanged on false. */
 bool shell_dep_printf_capture_replay(
     const shell_dep_graph_t *graph,
     const shell_dep_capture_relay_index_t *index, uint32_t edge_id,
