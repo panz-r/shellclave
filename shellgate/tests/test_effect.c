@@ -11971,6 +11971,68 @@ test_catalogue_protects_only_reached_prior_retention_dependencies(void) {
   st_policy_free(prune);
 }
 
+static void test_declared_flush_protocol_checks_each_durable_cut(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *scope = command_policy("store *");
+  add_command_pattern(scope, "publish_ref *");
+  add_command_pattern(scope, "flush *");
+  st_policy_t *store = command_policy("store data");
+  st_policy_t *publish = command_policy("publish_ref data");
+  st_policy_t *flush_data = command_policy("flush data");
+  st_policy_t *flush_ref = command_policy("flush ref");
+  uint64_t rows[4][16], missing_payload = 0;
+  for (unsigned state = 0; state < 16; ++state) {
+    rows[0][state] = UINT64_C(1) << (state | 1u);
+    rows[1][state] = UINT64_C(1) << (state | 4u);
+    rows[2][state] = UINT64_C(1) << (state | ((state & 1u) ? 2u : 0u));
+    rows[3][state] = UINT64_C(1) << (state | ((state & 4u) ? 8u : 0u));
+    if ((state & 8u) && !(state & 2u))
+      missing_payload |= UINT64_C(1) << state;
+  }
+  sg_effect_protocol_event_t events[] = {
+      {store, rows[0], SG_EFFECT_PROTOCOL_INVOCATION},
+      {publish, rows[1], SG_EFFECT_PROTOCOL_INVOCATION},
+      {flush_data, rows[2], SG_EFFECT_PROTOCOL_INVOCATION},
+      {flush_ref, rows[3], SG_EFFECT_PROTOCOL_INVOCATION},
+  };
+  sg_effect_rule_t rule = {
+      .id = 60680,
+      .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = scope},
+      .action = SG_EFFECT_REQUIRE_PROTOCOL_INVARIANT,
+      .outcome = SG_VERDICT_DENY,
+      .protocol = {.events = events,
+                   .initial = 1,
+                   .forbidden = missing_payload,
+                   .state_count = 16,
+                   .event_count = 4},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "store data; flush data; publish_ref data; flush ref",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "store data; publish_ref data; flush ref; flush data",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "flush data; store data; publish_ref data; flush ref",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "store data; publish_ref data", SG_EFFECT_NO_MATCH, 0, 0);
+  events[2].phase = SG_EFFECT_PROTOCOL_RAW_SUCCESS;
+  events[3].phase = SG_EFFECT_PROTOCOL_RAW_SUCCESS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "store data; flush data && publish_ref data && flush ref",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "store data; flush data; publish_ref data; flush ref",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "store data; flush data <missing || publish_ref data; flush ref",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(flush_ref);
+  st_policy_free(flush_data);
+  st_policy_free(publish);
+  st_policy_free(store);
+  st_policy_free(scope);
+}
+
 static void test_declared_protocol_checks_intermediate_weight_totals(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -11983,7 +12045,9 @@ static void test_declared_protocol_checks_intermediate_weight_totals(void) {
   /* States: (100, 0), (80, 0), (80, 20), (100, 20). */
   uint64_t rows[][4] = {{4, 4, 4, 4}, {2, 2, 4, 4}, {8, 4, 4, 8}};
   sg_effect_protocol_event_t events[] = {
-      {both, rows[0]}, {blue, rows[1]}, {green, rows[2]}};
+      {both, rows[0], SG_EFFECT_PROTOCOL_DEFAULT_PHASE},
+      {blue, rows[1], SG_EFFECT_PROTOCOL_DEFAULT_PHASE},
+      {green, rows[2], SG_EFFECT_PROTOCOL_DEFAULT_PHASE}};
   sg_effect_rule_t rule = {
       .id = 60674,
       .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = scope},
@@ -70985,6 +71049,7 @@ int main(void) {
   test_acknowledgment_requires_success_for_every_pending_offset();
   test_catalogue_protects_transitive_backup_dependencies();
   test_declared_protocol_checks_intermediate_weight_totals();
+  test_declared_flush_protocol_checks_each_durable_cut();
   test_catalogue_protects_only_reached_prior_retention_dependencies();
   test_final_newline_loss_through_capture_replay();
   test_cartesian_tuples_require_each_field_admitted();

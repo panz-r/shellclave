@@ -4438,9 +4438,18 @@ typedef struct {
   uint8_t count;  /* 1..64 */
 } sg_effect_retention_catalogue_t;
 
+typedef enum {
+  SG_EFFECT_PROTOCOL_DEFAULT_PHASE,
+  SG_EFFECT_PROTOCOL_INVOCATION,
+  SG_EFFECT_PROTOCOL_RAW_SUCCESS,
+  SG_EFFECT_PROTOCOL_RAW_FAILURE,
+} sg_effect_protocol_phase_t;
+
 typedef struct {
   const st_policy_t *selector; /* Borrowed immutable command policy. */
   const uint64_t *next; /* One nonempty possible-state mask per input state. */
+  /* Default inherits the protocol-wide phase, otherwise use this phase. */
+  sg_effect_protocol_phase_t phase;
 } sg_effect_protocol_event_t;
 
 typedef struct {

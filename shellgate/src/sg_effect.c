@@ -5640,6 +5640,13 @@ static bool valid_retention_catalogue(sg_effect_retention_catalogue_t table) {
   return shell_netstring_iter_next(&iter, &extra) == SHELL_NETSTRING_DONE;
 }
 
+static sg_effect_protocol_phase_t
+protocol_phase(sg_effect_protocol_phase_t phase, bool raw_success) {
+  return phase != SG_EFFECT_PROTOCOL_DEFAULT_PHASE ? phase
+         : raw_success ? SG_EFFECT_PROTOCOL_RAW_SUCCESS
+                       : SG_EFFECT_PROTOCOL_INVOCATION;
+}
+
 static bool valid_protocol(sg_effect_protocol_t protocol) {
   if (!protocol.events || !protocol.state_count || protocol.state_count > 64u ||
       !protocol.event_count || protocol.event_count > 32u ||
@@ -5651,7 +5658,8 @@ static bool valid_protocol(sg_effect_protocol_t protocol) {
     return false;
   for (unsigned i = 0; i < protocol.event_count; ++i) {
     const sg_effect_protocol_event_t *event = &protocol.events[i];
-    if (!event->selector || !event->next)
+    if (!event->selector || !event->next ||
+        (unsigned)event->phase > SG_EFFECT_PROTOCOL_RAW_FAILURE)
       return false;
     for (unsigned j = 0; j < i; ++j)
       if (event->selector == protocol.events[j].selector)
@@ -8713,7 +8721,9 @@ static SHELL_NONNULL(1, 2, 3) void compile_protocol(
   protocol->events = *events;
   for (unsigned i = 0; i < protocol->event_count; ++i) {
     size_t count = protocol->state_count;
-    **events = (sg_effect_protocol_event_t){input[i].selector, *rows};
+    **events = input[i];
+    (*events)->next = *rows;
+    (*events)->phase = protocol_phase(input[i].phase, protocol->raw_success);
     memcpy(*rows, input[i].next, count * sizeof **rows);
     *rows += count;
     ++*events;
@@ -28025,7 +28035,7 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t eval_protocol_invariant(
     return SG_ERR_TRUNC;
   *visits += graph->node_count;
   const sg_effect_protocol_t spec = step->rule.protocol;
-  const uint64_t *by_owner[SHELL_DEP_MAX_NODES] = {0};
+  const sg_effect_protocol_event_t *by_owner[SHELL_DEP_MAX_NODES] = {0};
   uint8_t witness = SHELL_FLOW_NO_OWNER;
   bool any = false;
   for (uint32_t owner = 0; owner < graph->node_count; ++owner) {
@@ -28061,7 +28071,7 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t eval_protocol_invariant(
       witness = (uint8_t)owner;
       break;
     }
-    const uint64_t *selected = NULL;
+    const sg_effect_protocol_event_t *selected = NULL;
     bool ambiguous = false;
     for (unsigned i = 0; i < spec.event_count; ++i) {
       if (*visits >= SG_EFFECT_MAX_VISITS)
@@ -28077,7 +28087,7 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t eval_protocol_invariant(
         ambiguous = true;
         break;
       }
-      selected = spec.events[i].next;
+      selected = &spec.events[i];
     }
     if (!selected || ambiguous) {
       witness = (uint8_t)owner;
@@ -28093,14 +28103,21 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t eval_protocol_invariant(
       return SG_ERR_TRUNC;
     *visits += charge;
     const uint64_t *transitions[SHELL_FLOW_MAX_POINTS] = {0};
-    const uint16_t *points =
-        spec.raw_success ? commands->success : commands->invocation;
-    uint16_t count =
-        spec.raw_success ? commands->success_count : commands->invocation_count;
-    for (uint16_t j = 0; j < count; ++j) {
-      uint16_t at = points[j];
-      transitions[at] = by_owner[flow->points[at].owner];
-    }
+    const uint16_t *lanes[] = {commands->invocation, commands->success,
+                               commands->failure};
+    const uint16_t counts[] = {commands->invocation_count,
+                               commands->success_count,
+                               commands->failure_count};
+    for (unsigned lane = 0; lane < 3; ++lane)
+      for (uint16_t j = 0; j < counts[lane]; ++j) {
+        uint16_t at = lanes[lane][j];
+        const sg_effect_protocol_event_t *event =
+            by_owner[flow->points[at].owner];
+        if (!event)
+          continue;
+        if (event->phase == lane + SG_EFFECT_PROTOCOL_INVOCATION)
+          transitions[at] = event->next;
+      }
     uint16_t at =
         shell_flow_state_violation(flow, &schedule->value, SHELL_FLOW_ENTRY_ID,
                                    spec.initial, spec.forbidden, transitions);
