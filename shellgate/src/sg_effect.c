@@ -34760,6 +34760,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
   if (!multiple_barriers)
     memset(barrier.single, 0, flow->point_count);
   uint64_t available[ROUTE_KEY_PLANES] = {0};
+  uint64_t observed[ROUTE_KEY_PLANES] = {0};
+  shell_flow_point_set_t barrier_phases = {0};
   for (unsigned k = 0; k < 2; ++k) {
     if (!(returns & (1u << k)))
       continue;
@@ -34767,6 +34769,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
       uint16_t point = points[k][j];
       uint8_t owner = flow->points[point].owner;
       if (multiple_barriers) {
+        shell_flow_point_insert(&barrier_phases, point);
         for (unsigned lane = 0; lane < ROUTE_KEY_PLANES; ++lane)
           available[lane] |= barrier.tail[lane][owner];
       } else {
@@ -34783,7 +34786,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
    * return establishes this key anywhere, no traversal can discharge it. */
   for (uint16_t j = 0; j < stream->count; ++j) {
     unsigned bit = stream->labels[j] - 1u;
-    if (!(available[bit / 64u] & (UINT64_C(1) << (bit % 64u)))) {
+    uint64_t observed_bit = UINT64_C(1) << (bit % 64u);
+    observed[bit / 64u] |= observed_bit;
+    if (!(available[bit / 64u] & observed_bit)) {
       *edge_out = stream->edges[j];
       return SG_OK;
     }
@@ -34846,7 +34851,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
   uint64_t seeds[SHELL_FLOW_MAX_POINTS];
   memset(seeds, 0, flow->point_count * sizeof(*seeds));
   for (unsigned base = 1; base <= stream->keys.count; base += 64u) {
-    uint64_t all = shell_flow_label_plane(base, stream->keys.count);
+    unsigned lane = (base - 1u) / 64u;
+    uint64_t all = observed[lane];
+    if (!all)
+      continue;
     if (base != 1 && (invalidator || freshness_outputs))
       memset(seeds, 0, flow->point_count * sizeof(*seeds));
     if (invalidator) {
@@ -34860,6 +34868,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
             : shell_flow_owner_contains(&opaque_reset, flow->points[at].owner)
                 ? all
                 : reset.tail[(base - 1u) / 64u][flow->points[at].owner];
+        changed &= all;
         /* At invocation the declared mutation and input use can happen
          * in either order. An earlier setup open is already complete. */
         if (invocation && freshness_outputs)
@@ -34869,7 +34878,6 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
       }
     }
     if (freshness_outputs) {
-      unsigned lane = (base - 1u) / 64u;
       for (uint16_t k = 0; k < commands->setup_count; ++k) {
         uint16_t at = commands->setup[k];
         seeds[at] |= writes[lane][flow->points[at].owner] & all;
@@ -34886,29 +34894,22 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
             : shell_flow_owner_contains(&opaque_producer, owner)
                 ? all
                 : attempts.tail[lane][owner];
+        changed &= all;
         if (invocation)
           seeds[at] |= changed;
         else
           route_seed_after(flow, at, seeds, changed);
       }
     }
-    seeds[SHELL_FLOW_ENTRY_ID] |= all;
+    if (invalidator || freshness_outputs)
+      seeds[SHELL_FLOW_ENTRY_ID] |= all;
+    else
+      seeds[SHELL_FLOW_ENTRY_ID] = all;
     uint16_t j;
     if (multiple_barriers) {
-      uint64_t masks[SHELL_FLOW_MAX_POINTS];
-      unsigned lane = (base - 1u) / 64u;
-      memset(masks, 0, flow->point_count * sizeof(*masks));
-      for (unsigned k = 0; k < 2; ++k) {
-        if (!(returns & (1u << k)))
-          continue;
-        for (uint16_t p = 0; p < counts[k]; ++p) {
-          uint16_t point = points[k][p];
-          masks[point] = barrier.tail[lane][flow->points[point].owner];
-        }
-      }
-      j = shell_flow_sparse_mask_barrier(flow, &schedule->value, seeds,
-                                         stream->offsets, stream->labels, masks,
-                                         (uint8_t)base);
+      j = shell_flow_sparse_owner_mask_barrier(
+          flow, &schedule->value, seeds, stream->offsets, stream->labels,
+          &barrier_phases, barrier.tail[lane], (uint8_t)base);
     } else {
       j = shell_flow_sparse_label_barrier(flow, &schedule->value, seeds,
                                           stream->offsets, stream->labels,
