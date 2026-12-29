@@ -3595,6 +3595,46 @@ static void path_words_keep_process_capability_origin(void) {
   }
 }
 
+static void literal_printf_extent_keeps_the_final_newline_run(void) {
+  static shell_dep_graph_t dep;
+  static const struct {
+    const char *script;
+    size_t bytes, final_lf;
+    bool covered;
+  } cases[] = {
+      {"printf 'row\\n\\n' >fixture", 5, 2, true},
+      {"printf 'ro\\nw\\n'", 5, 1, true},
+      {"printf -- '-%%\\n'", 3, 1, true},
+      {"printf 'row\\r\\n\\t'", 6, 0, true},
+      {"builtin printf 'row\\n'", 4, 1, true},
+      {"printf ''", 0, 0, true},
+      {"printf 'éé\\n'", 5, 1, true},
+      {"printf '%s\\n' row", 0, 0, false},
+      {"printf ~", 0, 0, false},
+      {"printf '%s\\n'", 0, 0, false},
+      {"printf '%n'", 0, 0, false},
+      {"printf '%b' 'row\\n'", 0, 0, false},
+      {"printf 'row\\000'", 0, 0, false},
+      {"printf \"$format\"", 0, 0, false},
+      {"printf -v v 'row\\n'", 0, 0, false},
+      {"/usr/bin/printf 'row\\n'", 0, 0, false},
+  };
+  for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
+    const char *source = cases[t].script;
+    CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    shell_dep_text_extent_t extent = {99, 99};
+    if (shell_dep_printf_literal_extent(&dep, 0, &extent) != cases[t].covered) {
+      fprintf(stderr, "literal extent coverage mismatch: %s\n", source);
+      CHECK(false);
+    }
+    CHECK(extent.bytes == (cases[t].covered ? cases[t].bytes : 99));
+    CHECK(extent.trailing_newlines ==
+          (cases[t].covered ? cases[t].final_lf : 99));
+  }
+}
+
 static void printf_string_cycle_counts_supplied_fields(void) {
   static shell_dep_graph_t dep;
   static const struct {
@@ -18860,6 +18900,7 @@ int main(void) {
   parent_last_job_capture_stage();
   parent_saved_job_wait_owner();
   printf_string_cycle_counts_supplied_fields();
+  literal_printf_extent_keeps_the_final_newline_run();
   path_words_keep_process_capability_origin();
   launch_literal_heredoc();
   launch_stdin_original_file();

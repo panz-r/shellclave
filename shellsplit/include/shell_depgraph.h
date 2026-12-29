@@ -3468,6 +3468,20 @@ bool shell_dep_wait_named_job_request(const shell_dep_cmd_t *cmd,
     SHELL_NONNULL(1, 2, 3);
 
 typedef struct {
+  size_t bytes;
+  size_t trailing_newlines;
+} shell_dep_text_extent_t;
+
+/* Conditional stdout extent for a covered format-only Bash printf with
+ * literal text, %% and simple escapes. No inferred output for external
+ * commands, %s with operands, variable formats, NUL or unresolved escapes.
+ * The summary says nothing about whether an invocation or write succeeds. */
+bool shell_dep_printf_literal_extent(const shell_dep_graph_t *graph,
+                                     uint32_t owner,
+                                     shell_dep_text_extent_t *out)
+    SHELL_NONNULL(1, 3);
+
+typedef struct {
   uint32_t fields;   /* Bare %s conversions per repeatable format cycle. */
   uint32_t supplied; /* Exactly one effective field per counted operand. */
   uint32_t missing;  /* In the last cycle, including an initial empty call. */

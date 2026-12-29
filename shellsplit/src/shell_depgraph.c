@@ -32777,7 +32777,71 @@ typedef struct {
   bool leading_dash, only_dashes;
   bool other_conversion;
   size_t string_fields;
+  shell_dep_text_extent_t *literal_extent;
 } dep_printf_format_t;
+
+static SHELL_NONNULL(1) void dep_text_extent_append(
+    shell_dep_text_extent_t *text, unsigned char byte) {
+  ++text->bytes;
+  text->trailing_newlines = byte == '\n' ? text->trailing_newlines + 1u : 0u;
+}
+
+/* Observe bytes only for the literal subset of the existing formatter
+ * state machine. Unimplemented conversions/escapes discard the summary
+ * but never change the normal format admission rules. */
+static SHELL_NONNULL(1) bool dep_printf_literal_byte(
+    shell_dep_text_extent_t *text, dep_printf_state_t previous,
+    unsigned char byte) {
+  switch (previous) {
+  case DEP_PRINTF_TEXT:
+    if (!byte)
+      return false;
+    if (byte == '\\' || byte == '%')
+      return true;
+    break;
+  case DEP_PRINTF_PERCENT:
+    if (byte != '%')
+      return false;
+    break;
+  case DEP_PRINTF_ESCAPE:
+    switch (byte) {
+    case 'a':
+      byte = '\a';
+      break;
+    case 'b':
+      byte = '\b';
+      break;
+    case 'e':
+    case 'E':
+      byte = 27u;
+      break;
+    case 'f':
+      byte = '\f';
+      break;
+    case 'n':
+      byte = '\n';
+      break;
+    case 'r':
+      byte = '\r';
+      break;
+    case 't':
+      byte = '\t';
+      break;
+    case 'v':
+      byte = '\v';
+      break;
+    case '\\':
+      break;
+    default:
+      return false;
+    }
+    break;
+  default:
+    return false;
+  }
+  dep_text_extent_append(text, byte);
+  return true;
+}
 
 static SHELL_NONNULL(3) bool dep_loop_printf_format_byte(unsigned char byte,
                                                          size_t position,
@@ -32795,6 +32859,9 @@ static SHELL_NONNULL(3) bool dep_loop_printf_format_byte(unsigned char byte,
     else if (byte != '%')
       format->other_conversion = true;
   }
+  if (format->literal_extent &&
+      !dep_printf_literal_byte(format->literal_extent, format->state, byte))
+    return false;
   return dep_loop_printf_byte(byte, &format->state, &format->field,
                               &format->escape_left, &format->modifier);
 }
@@ -32807,8 +32874,8 @@ typedef enum {
 
 static SHELL_NONNULL(1) dep_printf_format_kind_t
     dep_printf_format_scan(const dep_token_t *word, bool after_options,
-                           uint32_t *fields) {
-  dep_printf_format_t format = {.only_dashes = true};
+                           uint32_t *fields, shell_dep_text_extent_t *extent) {
+  dep_printf_format_t format = {.only_dashes = true, .literal_extent = extent};
   size_t decoded;
   if (!shell_word_visit_static_value(word->start, word->len,
                                      dep_loop_printf_format_byte, &format,
@@ -32835,7 +32902,7 @@ static SHELL_NONNULL(1) dep_printf_format_kind_t
 
 static SHELL_NONNULL(1) dep_printf_format_kind_t
     dep_loop_printf_format(const dep_token_t *word, bool after_options) {
-  return dep_printf_format_scan(word, after_options, NULL);
+  return dep_printf_format_scan(word, after_options, NULL, NULL);
 }
 
 static SHELL_NONNULL(2) bool dep_path_word_byte(unsigned char byte,
@@ -32890,42 +32957,74 @@ shell_dep_command_path_word_origin(const shell_dep_graph_t *graph,
   return dep_path_word_origin(&word);
 }
 
-bool shell_dep_printf_string_cycle(const shell_dep_graph_t *graph,
-                                   uint32_t owner,
-                                   shell_dep_printf_string_cycle_t *out) {
+static SHELL_NONNULL(1, 3, 4) const shell_dep_cmd_t *dep_printf_request(
+    const shell_dep_graph_t *graph, uint32_t owner, uint32_t *format,
+    bool *after_options) {
   /* Direct pipe topology can be available even when the complete pipeline
    * has no raw-return certificate. Require the complete ordinary argv
    * inventory instead of borrowing an unrelated status proof. */
   if (graph->status != SHELL_DEP_STATUS_OK || graph->sair_source ||
       owner >= graph->node_count)
-    return false;
+    return NULL;
   const shell_dep_node_t *node = &graph->nodes[owner];
   if (node->type != SHELL_NODE_CMD || node->execution_ordinal)
-    return false;
+    return NULL;
   const shell_dep_cmd_t *cmd = &node->cmd;
   if (!cmd->effective_command_known ||
       !dep_builtin_return_wrapper(cmd->effective_command_wrapper) ||
       cmd->kind != SHELL_COMMAND_SIMPLE ||
       cmd->token_count >= SHELL_DEP_MAX_TOKENS)
-    return false;
+    return NULL;
   uint32_t first = cmd->effective_command_token;
   if (first >= cmd->token_count ||
       !dep_token_static_equals(
           &(dep_token_t){cmd->tokens[first], cmd->token_lens[first]}, "printf"))
+    return NULL;
+  if (++first == cmd->token_count)
+    return NULL;
+  const dep_token_t word = {cmd->tokens[first], cmd->token_lens[first]};
+  *after_options = dep_token_static_equals(&word, "--");
+  first += *after_options;
+  if (first == cmd->token_count)
+    return NULL;
+  *format = first;
+  return cmd;
+}
+
+bool shell_dep_printf_literal_extent(const shell_dep_graph_t *graph,
+                                     uint32_t owner,
+                                     shell_dep_text_extent_t *out) {
+  uint32_t at;
+  bool after_options;
+  const shell_dep_cmd_t *cmd =
+      dep_printf_request(graph, owner, &at, &after_options);
+  if (!cmd || at + 1u != cmd->token_count)
+    return false;
+  dep_token_t format = {cmd->tokens[at], cmd->token_lens[at]};
+  if (shell_source_argument_has_dynamic_syntax(format.start, format.len))
+    return false;
+  shell_dep_text_extent_t literal = {0};
+  if (dep_printf_format_scan(&format, after_options, NULL, &literal) !=
+      DEP_PRINTF_DATA_FORMAT)
+    return false;
+  *out = literal;
+  return true;
+}
+
+bool shell_dep_printf_string_cycle(const shell_dep_graph_t *graph,
+                                   uint32_t owner,
+                                   shell_dep_printf_string_cycle_t *out) {
+  uint32_t first;
+  bool after_options;
+  const shell_dep_cmd_t *cmd =
+      dep_printf_request(graph, owner, &first, &after_options);
+  if (!cmd)
     return false;
   uint32_t fields = 0;
-  if (++first == cmd->token_count)
-    return false;
   dep_token_t format = {cmd->tokens[first], cmd->token_lens[first]};
-  dep_printf_format_kind_t kind =
-      dep_printf_format_scan(&format, false, &fields);
-  if (kind == DEP_PRINTF_END_OPTIONS) {
-    if (++first == cmd->token_count)
-      return false;
-    format = (dep_token_t){cmd->tokens[first], cmd->token_lens[first]};
-    kind = dep_printf_format_scan(&format, true, &fields);
-  }
-  if (kind != DEP_PRINTF_DATA_FORMAT || !fields)
+  if (dep_printf_format_scan(&format, after_options, &fields, NULL) !=
+          DEP_PRINTF_DATA_FORMAT ||
+      !fields)
     return false;
   unsigned supplied = cmd->token_count - first - 1u;
   for (uint32_t i = first + 1u; i < cmd->token_count; ++i) {
