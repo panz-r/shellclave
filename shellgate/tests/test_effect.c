@@ -14053,6 +14053,55 @@ static void test_label_bounds_actual_argv_bytes(void) {
   st_policy_free(label);
 }
 
+static void
+test_byte_policy_respects_attested_character_guard_reachability(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  st_policy_t *label = command_policy("label *");
+  sg_effect_operand_model_t model = {
+      .shape_policy = label,
+      .command = OPERAND_TEXT("label"),
+      .argument = 1u,
+  };
+  sg_effect_rule_t rule = {
+      .id = 60710u,
+      .first = {.kind = SG_EFFECT_COMMAND_ARG_BYTE_COUNT,
+                .owner_policy = label,
+                .operand_model = &model,
+                .maximum_operand_bytes = 3u},
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+  };
+  static const char source[] = "value=éé; [[ ${#value} -le 3 ]] && label 'éé'";
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, source, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.entry_character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  CHECK(sg_gate_set_entry_character_mode(
+            gate, SHELL_DEP_ENTRY_CHARACTERS_C_POSIX) == SG_OK);
+  CHECK(sg_gate_set_entry_character_mode(
+            gate, (shell_dep_entry_character_mode_t)255) == SG_ERR_INVALID);
+  check_with_limits(gate, source, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  /* A borrowed graph with no locale premise keeps the conservative route. */
+  CHECK(shell_dep_graph_parse(source, sizeof source - 1u, "/project", NULL,
+                              &graph) == SHELL_DEP_OK);
+  sg_effect_result_t borrowed;
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &borrowed) ==
+        SG_OK);
+  CHECK(borrowed.status == SG_EFFECT_MATCH && borrowed.rule_id == rule.id);
+
+  CHECK(sg_gate_set_entry_character_mode(
+            gate, SHELL_DEP_ENTRY_CHARACTERS_UTF8) == SG_OK);
+  limits.entry_character_mode = SHELL_DEP_ENTRY_CHARACTERS_UTF8;
+  check_with_limits(gate, source, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    rule.id);
+  sg_gate_free(gate);
+  st_policy_free(label);
+}
+
 static void test_raw_record_operand_excludes_actual_delimiter(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -72979,6 +73028,7 @@ int main(void) {
   test_seek_input_requires_admitted_literal_path_word();
   test_raw_record_operand_excludes_actual_delimiter();
   test_label_bounds_actual_argv_bytes();
+  test_byte_policy_respects_attested_character_guard_reachability();
   test_ordered_copy_requires_intact_source();
   test_manifest_checks_prior_multiplicity_at_each_checkpoint();
   test_explicit_option_batches_require_successful_cursor_reset();

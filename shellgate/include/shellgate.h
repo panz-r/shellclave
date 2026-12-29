@@ -6013,6 +6013,11 @@ sg_error_t sg_gate_set_entry_editor_options(sg_gate_t *gate, uint8_t lanes)
  * Does not enable Bash options or overwrite an unchanged supplied graph. */
 void sg_gate_set_entry_fixed_errexit(sg_gate_t *gate, bool enabled)
     SHELL_NONNULL(1);
+/* Raw-source evaluation only: certify an executor-enforced LC_ALL character
+ * mode. EITHER clears the premise. Does not change Bash or host locale and
+ * never overrides the mode of a supplied dependency graph. */
+sg_error_t sg_gate_set_entry_character_mode(
+    sg_gate_t *gate, shell_dep_entry_character_mode_t mode) SHELL_NONNULL(1);
 sg_error_t sg_gate_set_reject_mask(sg_gate_t *gate, uint32_t mask)
     SHELL_NONNULL(1);
 sg_error_t sg_gate_set_stop_mode(sg_gate_t *gate, sg_stop_mode_t mode)
