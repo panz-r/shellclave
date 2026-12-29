@@ -68765,6 +68765,50 @@ test_aggregate_launch_selects_admitted_helpers_and_passive_members(void) {
   st_policy_free(helper);
 }
 
+static void test_passive_aggregate_guard_qualifies_background_launch(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~(SHELL_FEAT_CONDITIONALS |
+                                            SHELL_FEAT_ARITH |
+                                            SHELL_FEAT_BACKGROUND)) == SG_OK);
+  st_policy_t *worker = command_policy("worker");
+  sg_effect_rule_t rule = {
+      .id = 61155,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS,
+      .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = worker},
+      .second = {.kind = SG_EFFECT_PIPE_CONDITIONAL_BODY},
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "peer | proceed | [[ a == a ]] || exit 0; worker &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "peer | proceed | [[ a == b ]]; worker &", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "! peer | proceed | [[ a == b ]] || exit 0; worker &",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "peer | proceed | true || exit 0; worker &", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_REQUIRE_PRIOR_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "peer | proceed | [[ a == b ]]; worker &", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS;
+  rule.second.kind = SG_EFFECT_PIPE_ARITHMETIC_BODY;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "peer | proceed | [[ a == a ]] || exit 0; worker &",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "peer | proceed | (( 1 )) || exit 0; worker &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "peer | proceed | (( 0 )); worker &", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(worker);
+}
+
 static void test_pipeline_open_obligations_follow_original_cwd(void) {
   st_policy_t *commands;
   sg_gate_t *gate = pipeline_failure_gate(&commands);
@@ -69439,6 +69483,7 @@ int main(void) {
   test_aggregate_prior_success_qualifies_background_launch();
   test_foreground_normal_pipeline_status_with_background_launch();
   test_aggregate_launch_selects_admitted_helpers_and_passive_members();
+  test_passive_aggregate_guard_qualifies_background_launch();
   test_background_helper_launch_uses_its_effective_workspace();
   test_background_launch_environment_uses_launch_snapshot();
   test_pipeline_launch_resource_limit_uses_parent_state();

@@ -5472,7 +5472,7 @@ static SHELL_NONNULL(1) bool aggregate_launch_prior_rule(
   return prior_return_action(rule->action) &&
          !rule->pipeline_completion_phase &&
          rule->first.kind == SG_EFFECT_COMMAND &&
-         rule->second.kind == SG_EFFECT_COMMAND_PIPELINE_COMPLETION;
+         prior_pipeline_role_kind(rule->second.kind);
 }
 
 static SHELL_NONNULL(1) bool prior_helper_file_rule(const sg_effect_rule_t *r) {
