@@ -11518,6 +11518,41 @@ static void test_configurable_attempt_limit(void) {
   st_policy_free(commands);
 }
 
+static void test_literal_recipe_input_prefix(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_HEREDOC) == SG_OK);
+  st_policy_t *compiler = command_policy("compile_recipe");
+  CHECK(sg_gate_add_policy_borrowed(gate, compiler, SG_VERDICT_ALLOW) == SG_OK);
+  char prefix[] = "all:\n\t";
+  sg_effect_rule_t rule = {
+      .id = 60649,
+      .first = {.kind = SG_EFFECT_COMMAND_LITERAL_STDIN_PREFIX,
+                .owner_policy = compiler,
+                .literal_stdin_prefix = {prefix, sizeof prefix - 1u}},
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  prefix[0] = 'x'; /* Compiled rule owns the literal prefix bytes. */
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_stdin = true;
+  check_with_limits(gate, "compile_recipe <<'END'\nall:\n\trun_task\nEND\n",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "compile_recipe <<-'END'\nall:\n\trun_task\nEND\n",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "compile_recipe <<'END'\nall:\nEND\n", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "compile_recipe <<END\nall:\n\t$task\nEND\n", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "compile_recipe <<'END' <other\nall:\n\trun\nEND\n",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(compiler);
+}
+
 static void test_entry_positional_forwarding(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -70017,6 +70052,7 @@ int main(void) {
   test_proved_distinct_helper_key_lower_bound();
   test_configurable_attempt_limit();
   test_keyed_verification_reset();
+  test_literal_recipe_input_prefix();
   test_entry_positional_forwarding();
   test_absent_status_is_not_generic_failure();
   test_accounting_before_process_handoff();

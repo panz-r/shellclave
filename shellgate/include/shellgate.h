@@ -1789,6 +1789,11 @@ typedef enum {
    * head field, not the unresolved argv suffix. Full command authorization
    * is separate. A joined scalar cannot meet this universal requirement. */
   SG_EFFECT_COMMAND_ENTRY_POSITIONALS,
+  /* REQUIRE a declared byte prefix of the single literal heredoc bound
+   * to the selected command's stdin. Inspect logical bytes, including <<-
+   * tab stripping, not physical source indentation. Unknown or replaced
+   * input cannot establish the property; no actual read is asserted. */
+  SG_EFFECT_COMMAND_LITERAL_STDIN_PREFIX,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -3399,6 +3404,9 @@ typedef struct {
     /* Optional 1u << SHELL_DEP_PATH_OPEN_* mask for fd 3–9 only. */
     uint16_t workspace_auxiliary_open_modes;
   };
+  /* Nonempty raw bytes for COMMAND_LITERAL_STDIN_PREFIX, copied at install.
+   * May contain line breaks and tabs; comparison is byte-exact. */
+  sg_effect_operand_bytes_t literal_stdin_prefix;
 } sg_effect_clause_t;
 
 typedef enum {

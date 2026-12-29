@@ -3816,6 +3816,9 @@ static SHELL_NONNULL(1) unsigned helper_binding_open_origin(
 /* For a pipe option key, validate the corresponding last-option grammar
  * without requiring the value predicate that the pipe comparison replaces. */
 static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
+  if ((c->literal_stdin_prefix.data || c->literal_stdin_prefix.length) &&
+      c->kind != SG_EFFECT_COMMAND_LITERAL_STDIN_PREFIX)
+    return false;
   if (c->auxiliary_operand_open_origin &&
       ((c->kind != SG_EFFECT_AUX_FD_FILE_IS_OPERAND &&
         c->kind != SG_EFFECT_COMMAND_DESCRIPTOR_FILE_IN_OPERAND_TREE &&
@@ -4787,6 +4790,10 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
   }
   if (cwd_kind(c->kind))
     return c->path && valid_path(c->path, c->path_length);
+  if (c->kind == SG_EFFECT_COMMAND_LITERAL_STDIN_PREFIX)
+    return c->owner_policy && !c->path && !c->path_length && !c->peer_policy &&
+           c->literal_stdin_prefix.data && c->literal_stdin_prefix.length &&
+           c->literal_stdin_prefix.length <= SG_EFFECT_MAX_PATH;
   if (c->kind == SG_EFFECT_PROCESS_HANDOFF ||
       c->kind == SG_EFFECT_COMMAND_ENTRY_POSITIONALS)
     return c->owner_policy && !c->path && !c->path_length && !c->peer_policy;
@@ -6552,6 +6559,11 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
            r->second.kind == SG_EFFECT_COMMAND && r->second.owner_policy &&
            !r->join && !r->invalidator && valid_clause(&r->first) &&
            valid_clause(&r->second);
+  if (r->first.kind == SG_EFFECT_COMMAND_LITERAL_STDIN_PREFIX ||
+      r->second.kind == SG_EFFECT_COMMAND_LITERAL_STDIN_PREFIX)
+    return r->first.kind == SG_EFFECT_COMMAND_LITERAL_STDIN_PREFIX &&
+           r->action == SG_EFFECT_REQUIRE && !r->invalidator &&
+           unary_effect_rule(r) && valid_clause(&r->first);
   if (r->first.kind == SG_EFFECT_COMMAND_ENTRY_POSITIONALS ||
       r->second.kind == SG_EFFECT_COMMAND_ENTRY_POSITIONALS)
     return r->first.kind == SG_EFFECT_COMMAND_ENTRY_POSITIONALS &&
@@ -7569,7 +7581,8 @@ static SHELL_NONNULL(1) bool unary_cwd_match_rule(
 /* A step is immutable after installation. Choose its analysis queries
  * once; evaluating the policy still builds each needed index lazily. */
 static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
-  if (rule->first.kind == SG_EFFECT_COMMAND_ENTRY_POSITIONALS)
+  if (rule->first.kind == SG_EFFECT_COMMAND_ENTRY_POSITIONALS ||
+      rule->first.kind == SG_EFFECT_COMMAND_LITERAL_STDIN_PREFIX)
     return SG_FLOW_UNARY_COMMAND;
   if (whole_background_action(rule->action))
     return 0; /* Workspace selection must use the parent continuation. */
@@ -8283,6 +8296,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) size_t
   text += clause->traversal_root_allowed_expansions.length;
   text += clause->traversal_excluded_subtrees.length;
   text += clause->traversal_allowed_subtrees.length;
+  text += clause->literal_stdin_prefix.length;
   if (!clause->operand_model)
     return text;
   ++*models;
@@ -8318,6 +8332,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) void compile_clause(
   copy_operand_bytes(&c->traversal_root_allowed_expansions, next_text);
   copy_operand_bytes(&c->traversal_excluded_subtrees, next_text);
   copy_operand_bytes(&c->traversal_allowed_subtrees, next_text);
+  copy_operand_bytes(&c->literal_stdin_prefix, next_text);
   if (c->operand_model) {
     sg_installed_operand_model_t *installed = (*next_model)++;
     sg_effect_operand_model_t *model = &installed->spec;
@@ -8608,6 +8623,8 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
                                     : SG_CAPTURE_LAUNCH_STDIN;
     }
     plan->launch_captures |= rule_launch_scope_open_captures(&step->rule);
+    if (step->rule.first.kind == SG_EFFECT_COMMAND_LITERAL_STDIN_PREFIX)
+      plan->launch_captures |= SG_CAPTURE_LAUNCH_STDIN;
     if (step->rule.first.kind ==
         SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_LACKS_FILE_IN_TREE)
       plan->launch_captures |= SG_CAPTURE_LAUNCH_AUX;
@@ -13569,6 +13586,91 @@ static SHELL_NONNULL(1, 2, 5, 6, 7) sg_error_t eval_entry_positionals(
         owner == origin && tail == SHELL_POSITIONAL_WORD_JOINED ? FACT_NO
                                                                 : FACT_UNKNOWN;
     fact_truth_t violation = requirement_violation(subject, predicate);
+    consider(best, rank, step, violation, UINT32_MAX, UINT32_MAX, owner,
+             UINT32_MAX);
+    if (violation == FACT_YES)
+      return SG_OK;
+  }
+}
+
+typedef struct {
+  sg_effect_operand_bytes_t prefix;
+  size_t seen;
+  bool mismatch;
+} literal_input_prefix_match_t;
+
+static bool literal_input_prefix_visit(const char *data, size_t length,
+                                       void *context) {
+  literal_input_prefix_match_t *match = context;
+  size_t left = match->prefix.length - match->seen;
+  size_t count = length < left ? length : left;
+  if (memcmp(data, (const char *)match->prefix.data + match->seen, count)) {
+    match->mismatch = true;
+    return false;
+  }
+  match->seen += count;
+  return match->seen < match->prefix.length;
+}
+
+typedef struct {
+  sg_effect_operand_bytes_t prefix;
+  uint8_t result[SHELL_DEP_MAX_NODES];
+} literal_input_prefix_memo_t;
+
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t eval_literal_stdin_prefix(
+    const sg_effect_step_t *step, const shell_dep_graph_t *graph,
+    const shell_flow_command_index_t *phases, command_subject_index_t *subjects,
+    literal_input_prefix_memo_t *memo, uint32_t *visits,
+    sg_effect_result_t *best, int *rank) {
+  sg_effect_operand_bytes_t prefix = step->rule.first.literal_stdin_prefix;
+  if (!equal_operand_bytes(memo->prefix, prefix)) {
+    memo->prefix = prefix;
+    memset(memo->result, 0, graph->node_count);
+  }
+  uint32_t next = 0;
+  for (;;) {
+    uint32_t owner =
+        next_effect_owner(phases, graph->node_count, &next, visits);
+    if (owner == EFFECT_OWNER_LIMIT)
+      return SG_ERR_TRUNC;
+    if (owner == EFFECT_OWNER_END)
+      return SG_OK;
+    const shell_dep_node_t *node = &graph->nodes[owner];
+    if (node->type != SHELL_NODE_CMD ||
+        node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
+      continue;
+    sg_error_t error = SG_OK;
+    fact_truth_t subject = memoized_command_test(
+        subjects, node, step->rule.first.owner_policy, &error);
+    if (error != SG_OK)
+      return error;
+    if (subject == FACT_NO)
+      continue;
+    fact_truth_t met = FACT_UNKNOWN;
+    uint8_t document = phases ? shell_dep_launch_literal_stdin(&node->cmd) : 0u;
+    if (document) {
+      uint8_t *saved = &memo->result[document - 1u];
+      if (!*saved) {
+        const shell_dep_doc_t *doc = &graph->nodes[document - 1u].doc;
+        if (doc->value_len < prefix.length) {
+          met = FACT_NO;
+        } else {
+          if (doc->value_len > SG_EFFECT_MAX_VISITS - *visits)
+            return SG_ERR_TRUNC;
+          *visits += doc->value_len;
+          literal_input_prefix_match_t state = {.prefix = prefix};
+          bool exhausted = shell_dep_doc_visit_content(
+              doc, literal_input_prefix_visit, &state);
+          met = state.mismatch || exhausted   ? FACT_NO
+                : state.seen == prefix.length ? FACT_YES
+                                              : FACT_UNKNOWN;
+        }
+        *saved = 1u + met;
+      } else {
+        met = (fact_truth_t)(*saved - 1u);
+      }
+    }
+    fact_truth_t violation = requirement_violation(subject, met);
     consider(best, rank, step, violation, UINT32_MAX, UINT32_MAX, owner,
              UINT32_MAX);
     if (violation == FACT_YES)
@@ -40358,6 +40460,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
   file_join.kind = SG_EFFECT_NONE;
   effect_incidence_t incidence;
   incidence.ready = false;
+  literal_input_prefix_memo_t literal_stdin_memo = {0};
   shell_flow_path_setup_index_t path_order;
   bool path_order_ready = false;
   sg_effect_result_t best = {.status = SG_EFFECT_NO_MATCH};
@@ -41211,6 +41314,14 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
       continue;
     }
     if (queries & (SG_FLOW_UNARY_COMMAND | SG_FLOW_SETUP_LIMIT)) {
+      if (step->rule.first.kind == SG_EFFECT_COMMAND_LITERAL_STDIN_PREFIX) {
+        error = eval_literal_stdin_prefix(
+            step, graph, modeled ? &commands : NULL, &subjects,
+            &literal_stdin_memo, &visits, &best, &rank);
+        if (error != SG_OK)
+          return error;
+        continue;
+      }
       if (step->rule.first.kind == SG_EFFECT_COMMAND_ENTRY_POSITIONALS) {
         error = eval_entry_positionals(step, graph, modeled ? &flow : NULL,
                                        modeled ? &commands : NULL, &visits,
