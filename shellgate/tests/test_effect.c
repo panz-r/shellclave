@@ -35484,6 +35484,72 @@ static void test_background_declared_helper_paths(void) {
   st_policy_free(wrapper);
 }
 
+static void test_traversal_root_uses_launch_workspace(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("prune_fixture * *");
+  st_policy_t *flow = command_policy("cd *");
+  add_command_pattern(flow, "exit 1");
+  add_command_pattern(flow, "probe_fixture");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, flow, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("prune_fixture"),
+      .argument = 1u,
+  };
+  sg_effect_rule_t rule = {
+      .id = 62780,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_TARGET_TAIL_BELOW_WORKSPACE,
+                .owner_policy = owner,
+                .operand_model = &model,
+                .environment_name = "ROOTS",
+                .environment_name_length = 5u,
+                .workspace_cwd_most_specific_root = true,
+                .traversal_root_strict = true},
+  };
+  const char outside[] =
+      "cd /project/jobs || exit 1; ROOTS=/project:/project/jobs "
+      "prune_fixture /project/staging /project/staging/item";
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, outside, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "cd /project/jobs || exit 1; ROOTS=/project:/project/jobs "
+        "prune_fixture /project/jobs /project/jobs/item",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "cd /project/jobs || exit 1; ROOTS=/project/jobs:/project "
+        "prune_fixture /project/jobs/stage /project/jobs/stage/item",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "if probe_fixture; then cd /project/jobs || exit 1; fi; "
+        "ROOTS=/project:/project/jobs "
+        "prune_fixture /project/staging /project/staging/item",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  const char twice[] =
+      "cd /project/jobs || exit 1; ROOTS=/project:/project/jobs "
+      "prune_fixture /project/jobs/stage /project/jobs/stage/a; "
+      "ROOTS=/project/jobs:/project "
+      "prune_fixture /project/jobs/stage /project/jobs/stage/b";
+  rule.action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
+  rule.max_attempts = 1u;
+  rule.pathname_budget_per_workspace = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, twice, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "cd /project/jobs || exit 1; ROOTS=/project:/project/jobs "
+        "prune_fixture /project/staging /project/staging/a; "
+        "ROOTS=/project:/project/jobs "
+        "prune_fixture /project/staging /project/staging/b",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(flow);
+  st_policy_free(owner);
+}
+
 static void test_direct_traversal_root_in_workspace(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -66609,6 +66675,7 @@ int main(void) {
   test_helper_budget_retains_incomplete_alternate_lane();
   test_helper_traversal_root_in_workspace();
   test_direct_traversal_root_in_workspace();
+  test_traversal_root_uses_launch_workspace();
   test_direct_traversal_erasure_guard();
   test_traversal_root_requires_single_certified_match();
   test_erased_pathname_words_count_on_traversal_routes();

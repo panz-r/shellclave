@@ -4374,8 +4374,10 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
     return false;
   if (c->workspace_cwd_most_specific_root &&
       ((c->kind != SG_EFFECT_COMMAND_CWD_IN_ENV_PATH_LIST &&
-        c->kind != SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST) ||
-       c->workspace_root_position))
+        c->kind != SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST &&
+        c->kind != SG_EFFECT_COMMAND_TARGET_TAIL_BELOW_WORKSPACE) ||
+       c->workspace_root_position ||
+       c->path_tail_common_most_specific_workspace))
     return false;
   if (c->workspace_root_precedence && !env_workspace_kind(c->kind) &&
       !fixed_env_path_list_kind(c->kind))
@@ -20060,6 +20062,36 @@ static SHELL_NONNULL(2) workspace_root_masks_t
   return mask;
 }
 
+/* Replace the effective root list with the one owner of the launch
+ * directory. Callers still grade each target independently against that
+ * one root; a differently scoped target cannot pick a different owner. */
+static SHELL_NONNULL(1, 3) fact_truth_t
+    narrow_workspace_to_launch(launch_environment_root_list_t *roots,
+                               sg_effect_operand_bytes_t launch,
+                               uint32_t *visits) {
+  if (!roots->count)
+    return FACT_YES;
+  if (!launch.data)
+    return FACT_UNKNOWN;
+  if (roots->count > SG_EFFECT_MAX_VISITS - *visits) {
+    *visits = SG_EFFECT_MAX_VISITS + 1u;
+    return FACT_UNKNOWN;
+  }
+  *visits += roots->count;
+  workspace_root_masks_t ownership = most_specific_workspace_path(
+      (document_key_view_t){launch.data, launch.length, false}, roots,
+      (uint8_t)((1u << roots->count) - 1u), false, false, 0u, 0u);
+  if (ownership.proved) {
+    roots->members[0] = roots->members[shell_ctz32(ownership.proved)];
+    roots->count = 1u;
+  } else if (ownership.possible) {
+    return FACT_UNKNOWN;
+  } else {
+    roots->count = 0u;
+  }
+  return FACT_YES;
+}
+
 static SHELL_NONNULL(2, 3) workspace_root_masks_t
     workspace_path_root_masks(document_key_view_t file,
                               const launch_environment_root_list_t *roots,
@@ -21511,17 +21543,23 @@ static SHELL_NONNULL(1, 2, 3, 4, 7, 8, 9) fact_truth_t
                                      : FACT_UNKNOWN;
 }
 
-static SHELL_NONNULL(1, 4) void prepare_batch_workspace_root(
+static SHELL_NONNULL(1, 5, 8) void prepare_batch_workspace_root(
     batch_workspace_root_t *entry, sg_effect_operand_bytes_t bytes,
-    sg_effect_operand_bytes_t cwd, const sg_effect_clause_t *clause, bool lists,
-    uint8_t position) {
+    sg_effect_operand_bytes_t cwd, sg_effect_operand_bytes_t launch,
+    const sg_effect_clause_t *clause, bool lists, uint8_t position,
+    uint32_t *visits) {
   entry->validity = project_selected_workspace_roots(bytes, cwd, clause, lists,
                                                      &entry->roots, position);
   /* A complete list may contain individually unanchored relative roots.
    * Keep those roots possible, but let a retained absolute root itself
    * witness the whole conjunction. A truncated list has no root rows. */
-  if (entry->validity == FACT_UNKNOWN && entry->roots.count)
+  if (clause->workspace_cwd_most_specific_root) {
+    if (entry->validity == FACT_YES)
+      entry->validity =
+          narrow_workspace_to_launch(&entry->roots, launch, visits);
+  } else if (entry->validity == FACT_UNKNOWN && entry->roots.count) {
     entry->validity = FACT_YES;
+  }
   entry->result = entry->validity == FACT_YES && !entry->roots.count
                       ? FACT_NO
                       : entry->validity;
@@ -21972,6 +22010,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 8, 9) fact_truth_t
    * documents in each wrapper lane. */
   bool alternate = cmd->cwd_alternate &&
                    (aux || clause->relative_environment_root ||
+                    clause->workspace_cwd_most_specific_root ||
                     !tail->directory.data || tail->directory.data[0] != '/' ||
                     (clause->path_tail_workspace_directories &
                      SG_EFFECT_WORKSPACE_DIRECTORY_LAUNCH));
@@ -22009,9 +22048,19 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 8, 9) fact_truth_t
     uint8_t root_position = helper_workspace_executable_kind(clause->kind)
                                 ? clause->executable_environment_root_position
                                 : clause->workspace_root_position;
-    for (uint8_t j = 0; j < count; ++j)
-      prepare_batch_workspace_root(&declared[j], roots[j], cwd, clause, lists,
-                                   root_position);
+    sg_effect_operand_bytes_t launch = {0};
+    if (clause->workspace_cwd_most_specific_root)
+      launch = offset == UINT32_MAX
+                   ? canonical_command_cwd(graph, cmd)
+                   : canonical_workspace_lane_cwd(graph, offset);
+    for (uint8_t j = 0; j < count; ++j) {
+      prepare_batch_workspace_root(&declared[j], roots[j], cwd, launch, clause,
+                                   lists, root_position, visits);
+      if (*visits > SG_EFFECT_MAX_VISITS) {
+        *error = SG_ERR_TRUNC;
+        return FACT_UNKNOWN;
+      }
+    }
     sg_effect_operand_bytes_t traversal_root = {0};
     bool traversal_symbolic = false;
     effect_file_key_t root_scratch;
@@ -28627,24 +28676,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
         sg_effect_operand_bytes_t launch =
             offset == UINT32_MAX ? canonical_command_cwd(graph, cmd)
                                  : canonical_workspace_lane_cwd(graph, offset);
-        if (!launch.data)
-          shape = FACT_UNKNOWN;
-        else {
-          if (roots->count > SG_EFFECT_MAX_VISITS - *visits)
-            return SG_ERR_TRUNC;
-          *visits += roots->count;
-          workspace_root_masks_t ownership = most_specific_workspace_path(
-              (document_key_view_t){launch.data, launch.length, false}, roots,
-              (uint8_t)((1u << roots->count) - 1u), false, false, 0u, 0u);
-          if (ownership.proved) {
-            roots->members[0] = roots->members[shell_ctz32(ownership.proved)];
-            roots->count = 1u;
-          } else if (ownership.possible) {
-            shape = FACT_UNKNOWN;
-          } else {
-            roots->count = 0u;
-          }
-        }
+        shape = narrow_workspace_to_launch(roots, launch, visits);
+        if (*visits > SG_EFFECT_MAX_VISITS)
+          return SG_ERR_TRUNC;
       }
       scope->validity[lane][j] = shape;
     }

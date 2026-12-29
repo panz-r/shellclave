@@ -2499,11 +2499,12 @@ typedef struct {
    * rather than a fixed slot or an existential match. Background pending
    * budgets and qualified completion selectors can use this root as their
    * key. A direct FILE_TAIL_IN_ENV_PATH_LIST per-workspace pathname budget
-   * may also choose its invocation/checkpoint key by CWD. For the latter,
-   * strictness and depth constrain targets, not the CWD used to choose. */
-  /* For CWD_IN_ENV_PATH_LIST strictness and depth apply after choosing the
-   * root. Equal-depth candidates retain authored order; unknown CWD is not
-   * evidence. */
+   * may also choose its invocation/checkpoint key by CWD. A direct
+   * TARGET_TAIL_BELOW_WORKSPACE can require the declared traversal root
+   * to use the launch's workspace rather than selecting its own.
+   * For these tails depth and strictness constrain the path roles, not
+   * the CWD used to choose. Equal-depth roots keep authored order;
+   * an unrepresented CWD cannot prove ownership. */
   bool workspace_cwd_most_specific_root;
   /* For ARG_IN_MARKED_TAIL, HELPER_ARG_IN_MARKED_TAIL and single-field
    * helper origin guards, count the selected final argument from the
