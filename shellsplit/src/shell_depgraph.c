@@ -17143,9 +17143,10 @@ static SHELL_NONNULL(1, 2, 3) void dep_status_pipeline_event(
   uint8_t completed =
       cmd->pipeline_negated ? shell_status_invert(stage) : stage;
   /* A passive local predicate owns aggregate truth but no launch or
-   * parent-shell change. Keep that status without serializing siblings. */
+   * parent-shell change. Its independently certified local descriptor
+   * setup can add failure without creating an ordered setup phase. */
   bool passive = cmd->kind != SHELL_COMMAND_SIMPLE && local && !invokes &&
-                 !cmd->has_redirections && !setup;
+                 (!cmd->has_redirections || setup);
   bool external_launch = external && (!cmd->has_redirections || setup) &&
                          raw == SHELL_STATUS_EITHER;
   /* A source-certified fixed Bash stage is local to its pipeline.
@@ -56023,8 +56024,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
             : n->cmd.kind == SHELL_COMMAND_SIMPLE
                 ? !dep_foreground_observation(&n->cmd) ||
                       !dep_validation_external_return(&n->cmd)
-                : n->cmd.has_redirections ||
-                      !shell_flow_local_status(&n->cmd))))
+                : !shell_flow_local_status(&n->cmd))))
         dep_validation_error(&r, "CMD node %u: invalid pipeline launch cohort",
                              i);
       if (n->cmd.status_pipeline > SHELL_DEP_PIPE_STATUS_EITHER ||

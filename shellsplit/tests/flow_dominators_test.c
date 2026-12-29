@@ -8538,6 +8538,53 @@ static void concurrent_pipeline_launch_inherits_one_export_snapshot(void) {
             unproved_fixed_setup, sizeof unproved_fixed_setup - 1u, "/project",
             &limits, &dep) == SHELL_DEP_OK);
   CHECK(!shell_flow_launch_environment_graph_build(&dep, &graph));
+  const char *const passive_setup[] = {
+      "export TRACK=first && [[ a == a ]] <fixture | producer | peer",
+      "export TRACK=first && producer | (( 1 )) <fixture | peer",
+      "export TRACK=first && producer | peer | [[ a == a ]] 2>diagnostics",
+  };
+  for (size_t i = 0; i < sizeof passive_setup / sizeof *passive_setup; ++i) {
+    const char *script = passive_setup[i];
+    CHECK(shellsplit_test_dep_graph_parse(script, strlen(script), "/project",
+                                          &limits, &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    CHECK(!shell_flow_graph_build(&dep, &graph));
+    CHECK(shell_flow_launch_environment_graph_build(&dep, &graph));
+    shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_command_index_build(&graph, &reached, &commands);
+    shell_flow_env_value_index_build(&dep, &graph, &commands, NULL, "TRACK", 5,
+                                     &environment);
+    CHECK(commands.setup_count == 0u);
+    passive_count = external_count = 0u;
+    for (uint8_t owner = 0; owner < dep.node_count; ++owner) {
+      const shell_dep_node_t *node = &dep.nodes[owner];
+      if (node->type != SHELL_NODE_CMD ||
+          !node->cmd.status_pipeline_launch_cohort)
+        continue;
+      const char *value;
+      size_t width;
+      bool known =
+          shell_flow_env_known_value(&environment, owner, &value, &width);
+      CHECK(shell_flow_command_invocation_status(&commands, owner) ==
+            SHELL_FLOW_INVOCATION_UNMODELED);
+      if (node->cmd.kind != SHELL_COMMAND_SIMPLE) {
+        CHECK(node->cmd.status_file_redirections && !known);
+        if (i == 2u)
+          CHECK(node->cmd.status_pipeline == SHELL_DEP_PIPE_STATUS_EITHER);
+        ++passive_count;
+      } else {
+        CHECK(known && width == 5 && !memcmp(value, "first", width));
+        ++external_count;
+      }
+    }
+    CHECK(passive_count == 1u && external_count == 2u);
+  }
+  const char unproved_passive_setup[] =
+      "[[ a == a ]] <$fixture | producer | peer";
+  CHECK(shellsplit_test_dep_graph_parse(
+            unproved_passive_setup, sizeof unproved_passive_setup - 1u,
+            "/project", &limits, &dep) == SHELL_DEP_OK);
+  CHECK(!shell_flow_launch_environment_graph_build(&dep, &graph));
   const char captured[] =
       "export TRACK=first && producer 2>&1 >log | consumer 3<&0 <input";
   CHECK(shellsplit_test_dep_graph_parse(captured, sizeof captured - 1u,
