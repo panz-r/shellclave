@@ -186,6 +186,45 @@ static SHELL_NONNULL(1) bool dep_doc_content_valid(const shell_dep_doc_t *doc) {
             SHELL_DEP_DOC_FLAG_IMPLICIT)) == 0;
 }
 
+/* Only validated metadata enters this walk. Split at physical lines
+ * solely when a leading-tab operation was authored; borrowed chunks
+ * contain all the other bytes, including CR and the final LF. */
+static SHELL_NONNULL(1, 2) bool dep_visit_content(
+    const shell_dep_doc_t *doc, shell_dep_doc_content_visitor_t visitor,
+    void *context) {
+  size_t end = doc->value_len;
+  if (!end)
+    return true;
+  if (!(doc->flags & SHELL_DEP_DOC_FLAG_HEREDOC_STRIP_TABS))
+    return visitor(doc->value, end, context);
+  size_t offset = 0;
+  while (offset < end) {
+    while (offset < end && doc->value[offset] == '\t')
+      ++offset;
+    if (offset == end)
+      break;
+    const char *line = doc->value + offset;
+    const char *lf = memchr(line, '\n', end - offset);
+    size_t bytes = lf ? (size_t)(lf - line) + 1u : end - offset;
+    if (!visitor(line, bytes, context))
+      return false;
+    offset += bytes;
+  }
+  return true;
+}
+
+bool shell_dep_doc_visit_content(const shell_dep_doc_t *doc,
+                                 shell_dep_doc_content_visitor_t visitor,
+                                 void *context) {
+  return dep_doc_content_valid(doc) && dep_visit_content(doc, visitor, context);
+}
+
+static bool dep_count_content(const char *data, size_t length, void *context) {
+  (void)data;
+  *(size_t *)context += length;
+  return true;
+}
+
 bool shell_dep_doc_content_length(const shell_dep_doc_t *doc,
                                   size_t *content_length) {
   *content_length = 0;
@@ -195,41 +234,27 @@ bool shell_dep_doc_content_length(const shell_dep_doc_t *doc,
     *content_length = doc->value_len;
     return true;
   }
+  return dep_visit_content(doc, dep_count_content, content_length);
+}
 
-  size_t total = 0;
-  bool line_start = true;
-  for (uint32_t i = 0; i < doc->value_len; i++) {
-    char c = doc->value[i];
-    if (line_start && c == '\t')
-      continue;
-    total++;
-    line_start = c == '\n';
-  }
-  *content_length = total;
+static bool dep_copy_content(const char *data, size_t length, void *context) {
+  char **cursor = context;
+  memcpy(*cursor, data, length);
+  *cursor += length;
   return true;
 }
 
 bool shell_dep_doc_write_content(const shell_dep_doc_t *doc, char *destination,
                                  size_t destination_size, size_t *written) {
   *written = 0;
-  if (!dep_doc_content_valid(doc))
-    return false;
-  size_t needed = 0;
+  size_t needed;
   if (!shell_dep_doc_content_length(doc, &needed) ||
       (needed != 0 && !destination) || destination_size < needed)
     return false;
-
-  size_t out = 0;
-  bool line_start = true;
-  for (uint32_t i = 0; i < doc->value_len; i++) {
-    char c = doc->value[i];
-    if ((doc->flags & SHELL_DEP_DOC_FLAG_HEREDOC_STRIP_TABS) && line_start &&
-        c == '\t')
-      continue;
-    destination[out++] = c;
-    line_start = c == '\n';
-  }
-  *written = out;
+  char *cursor = destination;
+  if (!dep_visit_content(doc, dep_copy_content, &cursor))
+    return false;
+  *written = needed;
   return true;
 }
 

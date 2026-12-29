@@ -3434,6 +3434,18 @@ const char *shell_dep_edge_type_name(shell_dep_edge_type_t type);
 const char *shell_dep_node_type_name(shell_dep_node_type_t type);
 const char *shell_dep_doc_kind_name(shell_dep_doc_kind_t kind);
 
+typedef bool (*shell_dep_doc_content_visitor_t)(const char *bytes,
+                                                size_t length, void *context);
+
+/* Visit contiguous nonempty spans of the logical value in order, without
+ * copying. Spans borrow the original document. Literal heredocs are exact
+ * with the declared leading-tab transformation; expandable documents are
+ * still only source templates. No visit for empty content. False means
+ * invalid document metadata or the callback stopped the walk. */
+bool shell_dep_doc_visit_content(const shell_dep_doc_t *doc,
+                                 shell_dep_doc_content_visitor_t visitor,
+                                 void *context) SHELL_NONNULL(1, 2);
+
 /** Measure document content without allocating. Heredoc spans include every
  * body byte before the closing delimiter line, including the final LF when
  * present. For a literal heredoc this is its exact payload; `<<-` removes

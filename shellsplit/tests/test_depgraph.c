@@ -5196,6 +5196,22 @@ TEST(file_argument_positions) {
 
 /* --- HEREDOCS AND HERESTRINGS --- */
 
+typedef struct {
+  char body[32];
+  size_t written, visits;
+  bool stop;
+} logical_document_sample_t;
+
+static bool sample_logical_content(const char *data, size_t length, void *ctx) {
+  logical_document_sample_t *sample = ctx;
+  if (!length || length > sizeof sample->body - sample->written)
+    return false;
+  memcpy(sample->body + sample->written, data, length);
+  sample->written += length;
+  ++sample->visits;
+  return !sample->stop;
+}
+
 TEST(document_content_api_error_contract) {
   size_t length = SIZE_MAX;
   size_t written = SIZE_MAX;
@@ -5232,6 +5248,31 @@ TEST(document_content_api_error_contract) {
                                      &written) &&
          written == length);
   ASSERT_STRN_EQ(output, (uint32_t)written, "one\ntwo\nthree");
+  /* All logical consumers see the same tab, CR and newline behavior. */
+  static const char recipe[] = "\tall:\r\n\t\tbuild\tresult\n\t\n\t";
+  stripped.value = recipe;
+  stripped.value_len = sizeof recipe - 1u;
+  logical_document_sample_t sample = {0};
+  ASSERT(
+      shell_dep_doc_visit_content(&stripped, sample_logical_content, &sample));
+  ASSERT(sample.visits == 3);
+  ASSERT_STRN_EQ(sample.body, (uint32_t)sample.written,
+                 "all:\r\nbuild\tresult\n\n");
+  ASSERT(shell_dep_doc_content_length(&stripped, &length) &&
+         sample.written == length);
+  ASSERT(
+      shell_dep_doc_write_content(&stripped, output, sizeof output, &written) &&
+      written == sample.written && !memcmp(output, sample.body, written));
+  sample = (logical_document_sample_t){.stop = true};
+  ASSERT(!shell_dep_doc_visit_content(&stripped, sample_logical_content,
+                                      &sample) &&
+         sample.visits == 1);
+  ASSERT(!shell_dep_doc_visit_content(&malformed_value, sample_logical_content,
+                                      &sample) &&
+         sample.visits == 1);
+  ASSERT(shell_dep_doc_visit_content(&empty, sample_logical_content, &sample) &&
+         sample.visits == 1);
+
   pass_count++;
 }
 
