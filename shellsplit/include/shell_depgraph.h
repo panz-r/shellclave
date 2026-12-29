@@ -3694,6 +3694,17 @@ bool shell_dep_doc_visit_content(const shell_dep_doc_t *doc,
                                  shell_dep_doc_content_visitor_t visitor,
                                  void *context) SHELL_NONNULL(1, 2);
 
+/** Visit exact supplied bytes of a literal inline input. A quoted heredoc
+ * uses its logical tab-stripped content. A literal here-string contributes
+ * its decoded word and one additional LF, even for an empty word. Other
+ * documents, expansions, malformed source, or a stopped visitor return
+ * false; previously visited bytes must then be discarded. Chunks are
+ * usable only during the callback. This is setup payload, not a cursor or
+ * proof that a command read the data. */
+bool shell_dep_doc_visit_literal_input(const shell_dep_doc_t *doc,
+                                       shell_dep_doc_content_visitor_t visitor,
+                                       void *context) SHELL_NONNULL(1, 2);
+
 /** Measure document content without allocating. Heredoc spans include every
  * body byte before the closing delimiter line, including the final LF when
  * present. For a literal heredoc this is its exact payload; `<<-` removes

@@ -219,6 +219,45 @@ bool shell_dep_doc_visit_content(const shell_dep_doc_t *doc,
   return dep_doc_content_valid(doc) && dep_visit_content(doc, visitor, context);
 }
 
+/* The setup and byte-observation layers use the same literal boundary. */
+static bool dep_inline_input_literal(shell_dep_doc_kind_t kind, uint8_t flags,
+                                     const char *value, uint32_t length) {
+  return !(flags & SHELL_DEP_DOC_FLAG_EXPANSION_FAILED) &&
+         ((kind == SHELL_DOC_HEREDOC &&
+           (flags & SHELL_DEP_DOC_FLAG_HEREDOC_LITERAL)) ||
+          (kind == SHELL_DOC_HERESTRING && value && length &&
+           !shell_source_word_has_dynamic_syntax_in_context(
+               value, length, SHELL_SOURCE_WORD_HERESTRING)));
+}
+
+typedef struct {
+  shell_dep_doc_content_visitor_t visitor;
+  void *context;
+} dep_literal_input_visit_t;
+
+static SHELL_NONNULL(2) bool dep_literal_input_byte(unsigned char byte,
+                                                    void *context) {
+  dep_literal_input_visit_t *visit = context;
+  char value = (char)byte;
+  return byte && visit->visitor(&value, 1, visit->context);
+}
+
+bool shell_dep_doc_visit_literal_input(const shell_dep_doc_t *doc,
+                                       shell_dep_doc_content_visitor_t visitor,
+                                       void *context) {
+  if (!dep_doc_content_valid(doc) ||
+      !dep_inline_input_literal(doc->kind, doc->flags, doc->value,
+                                doc->value_len))
+    return false;
+  if (doc->kind == SHELL_DOC_HEREDOC)
+    return dep_visit_content(doc, visitor, context);
+  dep_literal_input_visit_t visit = {visitor, context};
+  return shell_source_visit_static_word_in_context(
+             doc->value, doc->value_len, dep_literal_input_byte, &visit,
+             SHELL_SOURCE_WORD_HERESTRING) &&
+         visitor("\n", 1, context);
+}
+
 static bool dep_count_content(const char *data, size_t length, void *context) {
   (void)data;
   *(size_t *)context += length;
@@ -7680,11 +7719,7 @@ static SHELL_NONNULL(1) bool dep_status_document_setup(
     return false;
   /* A quoted delimiter certifies even an empty body, represented by a
    * NULL value. Here-strings retain their original word spelling. */
-  bool literal = (kind == SHELL_DOC_HEREDOC &&
-                  (flags & SHELL_DEP_DOC_FLAG_HEREDOC_LITERAL)) ||
-                 (kind == SHELL_DOC_HERESTRING && length &&
-                  !shell_source_word_has_dynamic_syntax_in_context(
-                      value, length, SHELL_SOURCE_WORD_HERESTRING));
+  bool literal = dep_inline_input_literal(kind, flags, value, length);
   if (literal)
     dep_status_record_file_bindings(files, DEP_REDIRECT_IN,
                                     dep_status_file_binding(fd));
@@ -21562,7 +21597,9 @@ static SHELL_NONNULL(1, 2) uint8_t
   uint8_t kind = dep_launch_stdin_document_kind(&node->doc);
   return kind == SHELL_DEP_LAUNCH_STDIN_FILE ||
                  (kind == SHELL_DEP_LAUNCH_STDIN_DOCUMENT &&
-                  (node->doc.flags & SHELL_DEP_DOC_FLAG_HEREDOC_LITERAL))
+                  dep_inline_input_literal(node->doc.kind, node->doc.flags,
+                                           node->doc.value,
+                                           node->doc.value_len))
              ? (uint8_t)(node - graph->nodes + 1u)
              : 0;
 }
@@ -57167,7 +57204,11 @@ dep_validate_graph(const shell_dep_graph_t *g) {
             read_origin > g->node_count ||
             g->nodes[read_origin - 1u].type != SHELL_NODE_DOC ||
             (g->nodes[read_origin - 1u].doc.kind != SHELL_DOC_FILE &&
-             g->nodes[read_origin - 1u].doc.kind != SHELL_DOC_HEREDOC))))
+             !dep_inline_input_literal(
+                 g->nodes[read_origin - 1u].doc.kind,
+                 g->nodes[read_origin - 1u].doc.flags,
+                 g->nodes[read_origin - 1u].doc.value,
+                 g->nodes[read_origin - 1u].doc.value_len)))))
         dep_validation_error(
             &r, "CMD node %u: inconsistent read input evidence", i);
       if (n->cmd.execution_excluded &&

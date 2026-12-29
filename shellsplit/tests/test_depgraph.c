@@ -19940,6 +19940,39 @@ TEST(read_publication_distinguishes_failure_assignment_and_selected_origin) {
   pass_count++;
 }
 
+TEST(read_retains_literal_inline_payload_and_its_original_open) {
+  static const struct {
+    const char *source, *expected;
+  } cases[] = {
+      {"IFS= read -r line <<< ''", "\n"},
+      {"read -r line <<< 'ab cd'", "ab cd\n"},
+      {"read -r line <<< $'x\\ny\\n'", "x\ny\n\n"},
+      {"read -r line <<-'END'\n\tone\n\t\ttwo\nEND", "one\ntwo\n"},
+      {"read -r line <<'END'\nEND", ""},
+      {"read -r line <<< \"$value\"", NULL},
+  };
+  for (size_t j = 0; j < sizeof cases / sizeof *cases; ++j) {
+    shell_dep_graph_t graph;
+    ASSERT(parse(cases[j].source, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int owner = find_nth_cmd(&graph, 0);
+    ASSERT(owner >= 0);
+    uint8_t origin = graph.nodes[owner].cmd.read_input_origin_document;
+    if (!cases[j].expected) {
+      ASSERT(!origin);
+      continue;
+    }
+    ASSERT(origin && origin <= graph.node_count);
+    ASSERT(graph.nodes[origin - 1u].type == SHELL_NODE_DOC);
+    logical_document_sample_t sample = {0};
+    ASSERT(shell_dep_doc_visit_literal_input(&graph.nodes[origin - 1u].doc,
+                                             sample_logical_content, &sample));
+    ASSERT(sample.written == strlen(cases[j].expected));
+    ASSERT(!memcmp(sample.body, cases[j].expected, sample.written));
+  }
+  pass_count++;
+}
+
 TEST(read_target_proof_excludes_split_or_restored_destinations) {
   static const char *scripts[] = {
       "read -r <queue",
@@ -42656,6 +42689,7 @@ int main(int argc, char **argv) {
   RUN(known_pipe_exclusion_is_not_missing_pipe_evidence);
   RUN(scoped_control_publishes_only_definite_excluded_execution);
   RUN(read_publication_distinguishes_failure_assignment_and_selected_origin);
+  RUN(read_retains_literal_inline_payload_and_its_original_open);
   RUN(read_target_proof_excludes_split_or_restored_destinations);
   RUN(validation_rejects_wrong_side_of_local_pipe);
   RUN(validation_rejects_list_neighbor_pipe_flow);
