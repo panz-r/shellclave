@@ -7,6 +7,18 @@
 #include <stdint.h>
 #include <string.h>
 
+shell_positional_word_t shell_expand_positional_word(const char *text,
+                                                     size_t length) {
+  switch (shell_word_special_reference(text, length, "@*", true)) {
+  case '@':
+    return SHELL_POSITIONAL_WORD_VECTOR;
+  case '*':
+    return SHELL_POSITIONAL_WORD_JOINED;
+  default:
+    return SHELL_POSITIONAL_WORD_OTHER;
+  }
+}
+
 #define SHELL_EXPAND_CAPACITY                                                  \
   (SHELL_DEP_MAX_NODES * SHELL_DEP_MAX_TOKENS + SHELL_DEP_MAX_EDGES)
 
@@ -437,13 +449,11 @@ static SHELL_NONNULL(1) bool expand_pathname_positional_list(const char *text,
                                                              unsigned depth) {
   if (!depth)
     return false;
-  if (length == 2u)
-    return text[0] == '$' && (text[1] == '@' || text[1] == '*');
-  if (length < 4u || text[0] != '$' || text[1] != '{' ||
-      (text[2] != '@' && text[2] != '*') || text[length - 1u] != '}')
+  if (length <= 4u)
+    return shell_word_special_reference(text, length, "@*", false) != 0;
+  if (text[0] != '$' || text[1] != '{' || (text[2] != '@' && text[2] != '*') ||
+      text[length - 1u] != '}')
     return false;
-  if (length == 4u)
-    return true;
   unsigned char op = (unsigned char)text[3];
   if (expand_pathname_pattern_operator(op))
     return expand_pathname_pattern_transform(text, length - 1u, 4u, op,

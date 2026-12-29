@@ -248,6 +248,22 @@ bool shell_word_whole_computed_argument(const char *text, size_t length) {
                                           &kind) == SHELL_SOURCE_SCAN_DONE;
 }
 
+unsigned char shell_word_special_reference(const char *text, size_t length,
+                                           const char *names, bool quoted) {
+  if (quoted) {
+    if (length < 2u || text[0] != '"' || text[length - 1u] != '"')
+      return 0;
+    ++text;
+    length -= 2u;
+  }
+  unsigned char name = 0;
+  if (length == 2u && text[0] == '$')
+    name = (unsigned char)text[1];
+  else if (length == 4u && text[0] == '$' && text[1] == '{' && text[3] == '}')
+    name = (unsigned char)text[2];
+  return name && strchr(names, name) ? name : 0;
+}
+
 bool shell_word_bare_named_parameter(const char *text, size_t length,
                                      const char **name, size_t *name_length) {
   return named_parameter_fragment(text, length, name, name_length);

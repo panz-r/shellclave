@@ -8731,9 +8731,33 @@ static int run_literal_env_prefixes(void) {
   }
   return 0;
 }
+static void positional_word_boundaries(void) {
+  static const struct {
+    const char *source;
+    shell_positional_word_t kind;
+  } cases[] = {
+      {"\"$@\"", SHELL_POSITIONAL_WORD_VECTOR},
+      {"\"${@}\"", SHELL_POSITIONAL_WORD_VECTOR},
+      {"\"$*\"", SHELL_POSITIONAL_WORD_JOINED},
+      {"\"${*}\"", SHELL_POSITIONAL_WORD_JOINED},
+      {"$@", SHELL_POSITIONAL_WORD_OTHER},
+      {"'$@'", SHELL_POSITIONAL_WORD_OTHER},
+      {"\"\\$@\"", SHELL_POSITIONAL_WORD_OTHER},
+      {"prefix\"$@\"", SHELL_POSITIONAL_WORD_OTHER},
+      {"\"$@\"suffix", SHELL_POSITIONAL_WORD_OTHER},
+      {"\"${@:1}\"", SHELL_POSITIONAL_WORD_OTHER},
+      {"\"${other[@]}\"", SHELL_POSITIONAL_WORD_OTHER},
+      {"\"$@\"\"$@\"", SHELL_POSITIONAL_WORD_OTHER},
+      {"\"$?\"", SHELL_POSITIONAL_WORD_OTHER},
+  };
+  for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i)
+    CHECK(shell_expand_positional_word(
+              cases[i].source, strlen(cases[i].source)) == cases[i].kind);
+}
 #undef CHECK
 
 int main(int argc, char **argv) {
+  positional_word_boundaries();
   int status = 0;
   status |= run_semantics(argc, argv);
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS

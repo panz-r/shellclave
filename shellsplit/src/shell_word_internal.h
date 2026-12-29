@@ -94,6 +94,14 @@ bool shell_word_visit_static_argument(const char *text, size_t length,
                                       void *context, size_t *decoded_length)
     SHELL_NONNULL(1, 5);
 
+/* Decode one complete contiguous one-byte parameter spelling ($x or
+ * ${x}) of a name in the supplied NUL-terminated alphabet. Zero is none.
+ * With quoted=true, require one surrounding double-quote pair; otherwise
+ * the supplied span is the unquoted fragment. This is source syntax only. */
+unsigned char shell_word_special_reference(const char *text, size_t length,
+                                           const char *names, bool quoted)
+    SHELL_NONNULL(1, 3);
+
 /* A whole bare or double-quoted word whose only fragment is a command
  * substitution or arithmetic expansion. Inactive quotes, conditional
  * parameter alternatives and composed fragments are not evidence. This

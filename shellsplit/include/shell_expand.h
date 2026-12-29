@@ -9,6 +9,24 @@
 extern "C" {
 #endif
 
+typedef enum {
+  SHELL_POSITIONAL_WORD_OTHER,
+  /* One field per current positional argument, in order, even empty
+   * arguments. Zero arguments produce no fields. */
+  SHELL_POSITIONAL_WORD_VECTOR,
+  /* Exactly one scalar formed by joining current arguments with the first
+   * IFS character, a space if IFS is unset, or no separator if IFS is empty. */
+  SHELL_POSITIONAL_WORD_JOINED,
+} shell_positional_word_t;
+
+/* Classify an isolated whole double-quoted Bash argument: "$@", "${@}",
+ * "$*", or "${*}". This describes the operation, not the argument contents
+ * or whether the current positional frame equals the script's entry frame.
+ * Spellings with affixes, operators or unsupported framing remain OTHER. */
+shell_positional_word_t shell_expand_positional_word(const char *text,
+                                                     size_t length)
+    SHELL_NONNULL(1);
+
 /* Whole-word expansion callbacks receive the exact isolated source spelling
  * and return its final canonical netargv. Neither span need be NUL-terminated;
  * the resolved netargv may contain embedded NUL bytes and is interpreted only

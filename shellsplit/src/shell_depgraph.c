@@ -25829,12 +25829,8 @@ static SHELL_NONNULL(1, 3) void dep_parameter_read(const char *name,
  * selector. Accept only the entire expansion, not even a literal affix. */
 static SHELL_NONNULL(1) bool dep_case_incoming_status(const char *text,
                                                       size_t length) {
-  if (length >= 2 && text[0] == '"' && text[length - 1u] == '"') {
-    ++text;
-    length -= 2u;
-  }
-  return (length == 2 && !memcmp(text, "$?", 2)) ||
-         (length == 4 && !memcmp(text, "${?}", 4));
+  return shell_word_special_reference(text, length, "?", false) ||
+         shell_word_special_reference(text, length, "?", true);
 }
 
 /* Retain the match constant from the tokenizer's existing arm span.
