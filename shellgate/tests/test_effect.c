@@ -5585,6 +5585,20 @@ static void test_launch_environment_absence(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   rule.action = SG_EFFECT_REQUIRE;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  enum { shared_count = 64 };
+  sg_effect_rule_t shared[shared_count];
+  for (unsigned j = 0; j < shared_count; ++j) {
+    shared[j] = rule;
+    shared[j].id += j;
+  }
+  shared[shared_count - 1u].first.environment_name = "OTHER";
+  CHECK(sg_gate_set_effect_rules(gate, shared, shared_count) == SG_OK);
+  size_t builds = sg_test_environment_launch_candidate_builds();
+  check_with_limits(
+      gate, "unset -v TRACK && export OTHER=yes && inspect | build", &limits,
+      SG_EFFECT_MATCH, SG_VERDICT_DENY, shared[shared_count - 1u].id);
+  CHECK(sg_test_environment_launch_candidate_builds() - builds == 2u);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate, "unset -v TRACK && command -- build", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "export TRACK=demo && command -- build", &limits,
