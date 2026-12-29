@@ -12076,6 +12076,62 @@ static void test_entry_positional_forwarding(void) {
   st_policy_free(head);
 }
 
+static void test_wait_result_consumer_requires_the_right_producer(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~(SHELL_FEAT_BACKGROUND |
+                                            SHELL_FEAT_CONDITIONALS)) == SG_OK);
+  st_policy_t *inspect_a = command_policy("inspect A");
+  st_policy_t *inspect_b = command_policy("inspect B");
+  st_policy_t *make_a = command_policy("make A");
+  st_policy_t *make_b = command_policy("make B");
+  sg_effect_rule_t rules[] = {
+      {.id = 606661,
+       .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = inspect_a},
+       .second = {.kind = SG_EFFECT_COMMAND, .owner_policy = make_a},
+       .action = SG_EFFECT_REQUIRE_WAIT_RESULT_SOURCE,
+       .outcome = SG_VERDICT_DENY},
+      {.id = 606662,
+       .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = inspect_b},
+       .second = {.kind = SG_EFFECT_COMMAND, .owner_policy = make_b},
+       .action = SG_EFFECT_REQUIRE_WAIT_RESULT_SOURCE,
+       .outcome = SG_VERDICT_DENY},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  check(gate,
+        "make A & if a=$!; then make B & if b=$!; then "
+        "if [[ $a != \"$b\" ]]; then if wait -fn -p id -- \"$a\" \"$b\"; then "
+        "if [[ $id == \"$a\" ]]; then inspect A; else inspect B; fi; fi; "
+        "fi; fi; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "make A & if a=$!; then make B & if b=$!; then "
+        "if [[ $a != \"$b\" ]]; then if wait -fn -p id -- \"$a\" \"$b\"; then "
+        "if [[ $id == \"$a\" ]]; then inspect A; else inspect A; fi; fi; "
+        "fi; fi; fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[0].id);
+  check(gate,
+        "make A & if a=$!; then make B & if b=$!; then "
+        "if wait -fn -p id -- \"$a\" \"$b\"; then "
+        "if [[ $id == \"$a\" ]]; then inspect A; else inspect B; fi; fi; "
+        "fi; fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rules[0].id);
+  check(gate, "make A & wait -fn -p id -- \"$!\"; inspect A", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rules[0].id);
+  check(gate, "make A & if wait -fn -p id -- \"$!\"; then inspect A; fi; wait",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "make A & wait \"$!\"; if wait -fn -p id -- \"$!\"; then inspect A; fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rules[0].id);
+  sg_gate_free(gate);
+  st_policy_free(inspect_a);
+  st_policy_free(inspect_b);
+  st_policy_free(make_a);
+  st_policy_free(make_b);
+}
+
 static void test_background_outstanding_limit_retires_at_most_one_child(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -71956,6 +72012,7 @@ int main(void) {
   test_async_parent_routes_preserve_declared_counter_keys();
   test_declared_counter_updates_commute_on_shared_routes();
   test_finite_background_updates_compare_both_serializations();
+  test_wait_result_consumer_requires_the_right_producer();
   test_background_outstanding_limit_retires_at_most_one_child();
   test_accounting_before_process_handoff();
   test_prior_success();

@@ -6928,6 +6928,7 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
            !r->invalidator && unary_effect_rule(r) && valid_clause(&r->first);
   if (r->action == SG_EFFECT_REQUIRE_PRIOR_EXACT_STATUS ||
       r->action == SG_EFFECT_REQUIRE_WAIT_LAUNCH_SOURCE ||
+      r->action == SG_EFFECT_REQUIRE_WAIT_RESULT_SOURCE ||
       r->action == SG_EFFECT_REQUIRE_COMPLETE_PRINTF_CYCLES ||
       r->action == SG_EFFECT_REQUIRE_PIPE_PRODUCER_IF_RECEIVER ||
       r->action == SG_EFFECT_REQUIRE_APPROVED_LITERAL_PATH_WORD ||
@@ -33554,6 +33555,159 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
   }
 }
 
+typedef struct {
+  bool checked, available;
+  uint8_t launch[2];
+  uint8_t incoming[SHELL_DEP_MAX_NODES];
+} wait_result_route_memo_t;
+
+static SHELL_NONNULL(1, 2, 3, 4) sg_error_t
+    prepare_wait_result_routes(const shell_dep_graph_t *graph,
+                               background_parent_cache_t *parent,
+                               wait_result_route_memo_t *memo,
+                               uint32_t *visits) {
+  if (memo->checked)
+    return SG_OK;
+  memo->checked = true;
+  sg_error_t error = prepare_background_parent(graph, 1, visits, parent);
+  if (error != SG_OK || !parent->available || !parent->complete_launch_index)
+    return error;
+  error = background_parent_commands(parent, visits);
+  if (error != SG_OK)
+    return error;
+  const shell_flow_graph_t *flow = &parent->graph;
+  const shell_flow_command_index_t *phases = &parent->commands;
+  unsigned charge = 36u * flow->point_count;
+  if (charge > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += charge;
+  uint16_t invocation = SHELL_FLOW_NO_POINT, success = SHELL_FLOW_NO_POINT;
+  unsigned count = 0;
+  for (uint16_t i = 0; i < phases->invocation_count; ++i) {
+    uint16_t at = phases->invocation[i];
+    shell_dep_wait_result_request_t request;
+    if (!shell_dep_wait_parent_result_request(
+            &graph->nodes[flow->points[at].owner].cmd, &request) ||
+        (!request.last_pid && !request.named_count))
+      continue;
+    if (invocation != SHELL_FLOW_NO_POINT)
+      return SG_OK;
+    invocation = at;
+    count = request.last_pid ? 1u : request.named_count;
+  }
+  if (invocation == SHELL_FLOW_NO_POINT || phases->async_launch_count != count)
+    return SG_OK;
+
+  /* A previous selecting wait can change which recorded child is
+   * eligible. A valid barrier after dispatch does not change this cut. */
+  shell_flow_point_set_t ancestors;
+  if (!parent->reverse_indexed) {
+    shell_flow_reverse_build_within(flow, &parent->reached, &parent->reverse);
+    parent->reverse_indexed = true;
+  }
+  shell_flow_reverse_index(flow, &parent->reverse, &invocation, 1, &ancestors);
+  for (uint16_t i = 0; i < phases->invocation_count; ++i) {
+    uint16_t at = phases->invocation[i];
+    if (at == invocation || !shell_flow_point_contains(&ancestors, at))
+      continue;
+    shell_dep_wait_termination_t kind =
+        shell_dep_wait_termination(&graph->nodes[flow->points[at].owner].cmd);
+    if (kind != SHELL_DEP_WAIT_NOT_OWNING && kind != SHELL_DEP_WAIT_REJECTED)
+      return SG_OK;
+  }
+  for (uint16_t i = 0; i < phases->success_count; ++i) {
+    uint16_t at = phases->success[i];
+    if (flow->points[at].owner == flow->points[invocation].owner) {
+      success = at;
+      break;
+    }
+  }
+  if (success == SHELL_FLOW_NO_POINT)
+    return SG_OK;
+  ensure_flow_schedule(flow, &parent->reached, &parent->schedule);
+  shell_flow_wait_result_candidates_t candidates;
+  uint8_t routes[SHELL_FLOW_MAX_POINTS];
+  if (!shell_flow_wait_result_routes(graph, flow, phases,
+                                     &parent->schedule.value, invocation,
+                                     success, &candidates, routes) ||
+      (count == 2u && candidates.owners[0] == candidates.owners[1]))
+    return SG_OK;
+  memcpy(memo->launch, candidates.owners, sizeof memo->launch);
+  memset(memo->incoming, SHELL_FLOW_WAIT_UNQUALIFIED, graph->node_count);
+  for (uint16_t i = 0; i < phases->invocation_count; ++i) {
+    uint16_t at = phases->invocation[i];
+    memo->incoming[flow->points[at].owner] = routes[at];
+  }
+  memo->available = true;
+  return SG_OK;
+}
+
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
+    eval_wait_result_source(const sg_effect_step_t *step,
+                            const shell_dep_graph_t *graph,
+                            background_parent_cache_t *parent,
+                            wait_result_route_memo_t *memo,
+                            command_subject_index_t *subjects, uint32_t *visits,
+                            sg_effect_result_t *best, int *rank) {
+  for (uint32_t owner = 0; owner < graph->node_count; ++owner) {
+    if (++*visits > SG_EFFECT_MAX_VISITS)
+      return SG_ERR_TRUNC;
+    const shell_dep_node_t *node = &graph->nodes[owner];
+    if (node->type != SHELL_NODE_CMD ||
+        node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count ||
+        node->cmd.execution_excluded)
+      continue;
+    /* The wait is the event supplying the dispatch, never a consumer. */
+    if (shell_dep_wait_termination(&node->cmd) != SHELL_DEP_WAIT_NOT_OWNING)
+      continue;
+    sg_error_t error = SG_OK;
+    fact_truth_t subject = memoized_command_test(
+        subjects, node, step->rule.first.owner_policy, &error);
+    if (error != SG_OK)
+      return error;
+    if (subject == FACT_NO)
+      continue;
+    error = prepare_wait_result_routes(graph, parent, memo, visits);
+    if (error != SG_OK)
+      return error;
+    if (parent->available && parent->commands_ready &&
+        shell_flow_command_invocation_status(&parent->commands,
+                                             (uint8_t)owner) ==
+            SHELL_FLOW_INVOCATION_UNREACHED)
+      continue;
+    unsigned incoming =
+        memo->available ? memo->incoming[owner] : SHELL_FLOW_WAIT_UNQUALIFIED;
+    if (!incoming)
+      continue;
+    fact_truth_t met = FACT_UNKNOWN;
+    uint8_t witness = SHELL_FLOW_NO_OWNER;
+    if (!(incoming & SHELL_FLOW_WAIT_UNQUALIFIED)) {
+      unsigned results = 0;
+      for (unsigned k = 0; k < 2; ++k)
+        if (incoming & (1u << k)) {
+          uint8_t launch = memo->launch[k];
+          fact_truth_t accepted =
+              memoized_command_test(subjects, &graph->nodes[launch],
+                                    step->rule.second.owner_policy, &error);
+          if (error != SG_OK)
+            return error;
+          results |= 1u << accepted;
+          if (accepted == FACT_NO && witness == SHELL_FLOW_NO_OWNER)
+            witness = launch;
+        }
+      met = results == (1u << FACT_YES)  ? FACT_YES
+            : results == (1u << FACT_NO) ? FACT_NO
+                                         : FACT_UNKNOWN;
+    }
+    fact_truth_t violation = requirement_violation(subject, met);
+    consider(best, rank, step, violation, UINT32_MAX, UINT32_MAX, owner,
+             witness == SHELL_FLOW_NO_OWNER ? UINT32_MAX : witness);
+    if (violation == FACT_YES)
+      return SG_OK;
+  }
+  return SG_OK;
+}
+
 static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t
     background_access_screen(background_parent_cache_t *cache,
                              const shell_flow_owner_set_t *writers,
@@ -43815,6 +43969,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
                                       .argv_cache = argv_cache};
   background_output_memo_t background_outputs = {0};
   wait_launch_memo_t wait_launch = {0};
+  wait_result_route_memo_t wait_results = {0};
   path_word_memo_t path_word = {0};
   each_argument_memo_t each_argument = {0};
   printf_cycle_memo_t printf_cycle = {0};
@@ -43890,6 +44045,14 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
       error =
           eval_wait_launch_source(step, graph, &background_parent, &wait_launch,
                                   &subjects, &visits, &best, &rank);
+      if (error != SG_OK)
+        return error;
+      continue;
+    }
+    if (step->rule.action == SG_EFFECT_REQUIRE_WAIT_RESULT_SOURCE) {
+      error = eval_wait_result_source(step, graph, &background_parent,
+                                      &wait_results, &subjects, &visits, &best,
+                                      &rank);
       if (error != SG_OK)
         return error;
       continue;

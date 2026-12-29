@@ -4429,6 +4429,15 @@ typedef enum {
    * checkpoint mode trailing work is not checked at shell exit. */
   SG_EFFECT_REQUIRE_EXACT_DISPATCH_IDS,
 
+  /* Require each selected consumer COMMAND to follow a fresh successful
+   * next-job result from an approved producer COMMAND. The bounded proof
+   * uses one selected wait in a closed parent launch cohort, with source
+   * PID captures and passive guards. The rule author supplies the clean
+   * owning-shell context, with no jobs inherited from outside this unit.
+   * This checks dispatch to a declared source, not output bytes, file
+   * contents, elapsed time or whether a wait can succeed. */
+  SG_EFFECT_REQUIRE_WAIT_RESULT_SOURCE,
+
   /* A COMMAND_HELPER_KEY labels a wrapper invocation for the same
    * route-local distinct-byte-key caps. Do not mix keys from exclusive
    * alternatives or treat several calls with one key as distinct. */
