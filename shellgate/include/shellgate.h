@@ -4404,8 +4404,11 @@ typedef struct {
    * from the environment, count separately for each workspace rather
    * than across all admitted launches. Use COMMAND_CWD_IN_ENV_TREE or
    * COMMAND_CWD_IN_ENV_PATH_LIST with workspace_root_position to select
-   * one explicit list entry. Other list entries are not substitutes.
-   * Either selector may use the declared environment precedence order
+   * one explicit list entry. COMMAND_HELPER_DIRECTORY_IN_ENV_PATH_LIST
+   * with an explicit position selects the independently admitted helper
+   * directory instead of the wrapper's CWD, for either launch or completion.
+   * Other list entries are not substitutes. Selectors may use the declared
+   * environment precedence order
    * and may anchor a relative root in its own covered launch directory.
    * Only absence lets a later name win; opaque values stay possible.
    * A launch or a selected completion can require the winner to be

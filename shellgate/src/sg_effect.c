@@ -257,7 +257,9 @@ static SHELL_NONNULL(1) bool background_workspace_key_selector(
   return clause->kind == SG_EFFECT_COMMAND_CWD_IN_ENV_TREE ||
          (clause->kind == SG_EFFECT_COMMAND_CWD_IN_ENV_PATH_LIST &&
           (clause->workspace_root_position ||
-           clause->workspace_cwd_most_specific_root));
+           clause->workspace_cwd_most_specific_root)) ||
+         (helper_workspace_directory_kind(clause->kind) &&
+          clause->workspace_root_position);
 }
 
 /* Positive one-path workspace proofs share the containment reducer.
@@ -4368,6 +4370,7 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
       (c->workspace_root_position > EFFECT_PATH_ROOT_LIMIT ||
        (!workspace_traversal_kind(c->kind) &&
         !env_workspace_single_path_list_kind(c->kind) &&
+        !helper_workspace_directory_kind(c->kind) &&
         c->kind != SG_EFFECT_AUX_FD_FILES_IN_ENV_PATH_LIST &&
         c->kind != SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST &&
         c->kind != SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_ENV_PATH_LIST)))
@@ -5456,6 +5459,8 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       helper_directory_scope || helper_cleanup_tail || helper_verifier_tail ||
       (pipe_key_action(r->action) && helper_pathname_setting(&r->second));
   directory_writer |=
+      (r->background_pending_by_workspace &&
+       helper_workspace_directory_kind(r->first.kind)) ||
       (helper_pathname_setting(&r->first) &&
        (layered_setting_rule(r) || pipe_key_action(r->action))) ||
       scoped_path_creator_cleanup(r) ||
@@ -5505,8 +5510,11 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
        !background_pending_workspace_role(r) ||
        r->max_attempts > SHELL_FLOW_MAX_ATTEMPT_LIMIT))
     return false;
-  bool workspace_background = whole_background_action(r->action) &&
-                              env_workspace_cwd_kind(r->first.kind);
+  bool workspace_background =
+      whole_background_action(r->action) &&
+      (env_workspace_cwd_kind(r->first.kind) ||
+       (r->background_pending_by_workspace &&
+        helper_workspace_directory_kind(r->first.kind)));
   bool workspace_origin_budget = directory_budget && unary_effect_rule(r) &&
                                  workspace_path_set_role(&r->first);
   if ((r->first.workspace_root_requires_command_assignment && !unary_path &&
@@ -6038,7 +6046,9 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
        (r->first.kind != SG_EFFECT_COMMAND && !cwd_kind(r->first.kind) &&
         !env_workspace_cwd_kind(r->first.kind) &&
         r->first.kind != SG_EFFECT_COMMAND_ARGV_TAIL &&
-        !(pending_background && command_byte_key_kind(r->first.kind))) ||
+        !(pending_background && command_byte_key_kind(r->first.kind)) &&
+        !(r->background_pending_by_workspace &&
+          helper_workspace_directory_kind(r->first.kind))) ||
        (pending_background && command_byte_key_kind(r->first.kind) &&
         r->max_attempts > SG_EFFECT_MAX_ATTEMPTS) ||
        (r->first.kind == SG_EFFECT_COMMAND_ARGV_TAIL &&
@@ -6788,6 +6798,9 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   if (helper_wrapper_file_operand_kind(r->first.kind) &&
       binding_key_cap_action(r->action))
     return unary_effect_rule(r);
+  if (r->background_pending_by_workspace &&
+      helper_workspace_directory_kind(r->first.kind))
+    return true; /* Whole-launch validation above. */
   if (destination_kind(r->first.kind) || helper_proof_only_kind(r->first.kind))
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            unary_effect_rule(r);
@@ -7536,6 +7549,10 @@ static SHELL_NONNULL(1, 2) bool same_pending_key_projection(
 static SHELL_NONNULL(1, 2) bool same_pending_workspace_projection(
     const sg_effect_clause_t *a, const sg_effect_clause_t *b) {
   return a->kind == b->kind && a->owner_policy == b->owner_policy &&
+         (!helper_workspace_directory_kind(a->kind) ||
+          (a->peer_policy == b->peer_policy &&
+           same_helper_directory_contract(a, b) &&
+           equal_operand_model(a->operand_model, b->operand_model))) &&
          a->workspace_root_requires_command_assignment ==
              b->workspace_root_requires_command_assignment &&
          a->workspace_root_requires_inherited_export ==
@@ -29988,9 +30005,11 @@ static SHELL_NONNULL(1) uint8_t
 typedef struct {
   const sg_effect_clause_t *selector;
   route_keys_t *keys;
-  document_key_view_t cwd, alternate;
+  document_key_view_t directory[2];
+  sg_effect_operand_bytes_t anchor[2];
   uint16_t packed;
-  bool known_cwd, has_alternate, create, certain;
+  uint8_t lanes;
+  bool create, certain;
 } background_workspace_key_projection_t;
 
 /* A value is consumed in the same row that produced it; no per-owner
@@ -30002,16 +30021,13 @@ static SHELL_NONNULL(2) fact_truth_t
   background_workspace_key_projection_t *const *slot = context;
   background_workspace_key_projection_t *projection = *slot;
   const sg_effect_clause_t *selector = projection->selector;
-  const bool list = selector->kind == SG_EFFECT_COMMAND_CWD_IN_ENV_PATH_LIST;
+  const bool list = selector->kind != SG_EFFECT_COMMAND_CWD_IN_ENV_TREE;
   enum launch_path_relation mode =
       selector->path_tail_strict ? LAUNCH_PATH_STRICT_TREE : LAUNCH_PATH_TREE;
-  unsigned lanes = 1u + (projection->known_cwd && projection->has_alternate);
-  for (unsigned lane = 0; lane < lanes; ++lane) {
-    document_key_view_t cwd = lane ? projection->alternate : projection->cwd;
-    sg_effect_operand_bytes_t anchor =
-        projection->known_cwd
-            ? (sg_effect_operand_bytes_t){cwd.path, cwd.length}
-            : (sg_effect_operand_bytes_t){0};
+  for (unsigned lane = 0; lane < projection->lanes; ++lane) {
+    document_key_view_t cwd = projection->directory[lane];
+    bool known = cwd.length != FILE_KEY_UNKNOWN && !cwd.parent;
+    sg_effect_operand_bytes_t anchor = projection->anchor[lane];
     launch_environment_root_list_t roots;
     fact_truth_t shape =
         project_selected_workspace_roots(value, anchor, selector, list, &roots,
@@ -30025,7 +30041,7 @@ static SHELL_NONNULL(2) fact_truth_t
     unsigned chosen = 0u;
     fact_truth_t match = FACT_UNKNOWN;
     if (selector->workspace_cwd_most_specific_root) {
-      if (!projection->known_cwd)
+      if (!known)
         return FACT_UNKNOWN;
       workspace_root_masks_t ownership = most_specific_workspace_path(
           cwd, &roots, (uint8_t)((1u << roots.count) - 1u), false,
@@ -30038,7 +30054,7 @@ static SHELL_NONNULL(2) fact_truth_t
       } else {
         match = FACT_NO;
       }
-    } else if (projection->known_cwd) {
+    } else if (known) {
       match = launch_path_in_environment_scope(
           cwd, roots.members[0], mode, selector->maximum_path_tail_depth);
     }
@@ -30073,13 +30089,11 @@ static SHELL_NONNULL(2) fact_truth_t
  * analysis. An opaque winner can name any root, while a known absent or
  * outside workspace is not admitted. No per-workspace CFG is built. */
 static SHELL_NONNULL(1, 2, 3, 4, 5, 7, 8, 9) uint16_t
-    project_background_workspace_key(const shell_dep_graph_t *graph,
-                                     const sg_effect_clause_t *selector,
-                                     background_parent_cache_t *parent,
-                                     background_workspace_scope_t *scope,
-                                     route_keys_t *keys, uint8_t owner,
-                                     uint32_t *visits, sg_error_t *error,
-                                     bool *proved, bool create) {
+    project_background_workspace_at(
+        const shell_dep_graph_t *graph, const sg_effect_clause_t *selector,
+        background_parent_cache_t *parent, background_workspace_scope_t *scope,
+        route_keys_t *keys, uint8_t owner, uint32_t *visits, sg_error_t *error,
+        bool *proved, bool create, sg_effect_operand_bytes_t helper) {
   env_prefix_index_t *environment = scope->environment;
   *proved = false;
   if (!scope->names_ready) {
@@ -30106,14 +30120,29 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 7, 8, 9) uint16_t
   if (*error != SG_OK)
     return 0u;
   const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
-  background_workspace_key_projection_t projection = {
-      .selector = selector,
-      .keys = keys,
-      .has_alternate = cmd->cwd_alternate != 0u,
-      .create = create,
-      .certain = true};
-  projection.known_cwd = command_workspace_cwd_paths(
-      graph, cmd, &projection.cwd, &projection.alternate);
+  background_workspace_key_projection_t projection = {.selector = selector,
+                                                      .keys = keys,
+                                                      .lanes = 1u,
+                                                      .create = create,
+                                                      .certain = true};
+  document_key_view_t launch[2] = {{.length = FILE_KEY_UNKNOWN},
+                                   {.length = FILE_KEY_UNKNOWN}};
+  bool known_wrapper =
+      command_workspace_cwd_paths(graph, cmd, &launch[0], &launch[1]);
+  projection.lanes += known_wrapper && !!cmd->cwd_alternate;
+  effect_file_key_t scratch[2];
+  for (unsigned lane = 0; lane < projection.lanes; ++lane) {
+    uint32_t offset = projection.lanes == 1u ? UINT32_MAX
+                      : lane                 ? cmd->cwd_alternate - 1u
+                                             : cmd->cwd_offset;
+    projection.directory[lane] =
+        helper.data ? workspace_helper_directory(graph, cmd, helper, offset,
+                                                 &scratch[lane])
+                    : launch[lane];
+    if (known_wrapper)
+      projection.anchor[lane] =
+          (sg_effect_operand_bytes_t){launch[lane].path, launch[lane].length};
+  }
   background_workspace_key_projection_t *slot = &projection;
   bool absent = false;
   if (precedence) {
@@ -30146,6 +30175,51 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 7, 8, 9) uint16_t
   uint16_t packed = projection.packed;
   *proved = !absent && projection.certain && packed && packed <= UINT8_MAX;
   return packed;
+}
+
+/* Project the independently admitted directory exactly once. An
+ * unadmitted helper cannot borrow the wrapper's CWD or completion cut. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 7, 8, 9, 11) uint16_t
+    project_background_helper_workspace_key(
+        const shell_dep_graph_t *graph, const sg_effect_clause_t *selector,
+        background_parent_cache_t *parent, background_workspace_scope_t *scope,
+        route_keys_t *keys, uint8_t owner, uint32_t *visits, sg_error_t *error,
+        bool *proved, bool create, command_subject_index_t *subjects) {
+  unsigned char argv[EFFECT_ARGV_CAPACITY];
+  operand_storage_t storage;
+  path_tail_t tail;
+  const shell_dep_node_t *node = &graph->nodes[owner];
+  *proved = false;
+  fact_truth_t subject =
+      select_file_tail(node, selector, &storage, subjects, argv, &tail, error,
+                       NULL, NULL, PATH_TAIL_SELECT_PEER);
+  if (*error != SG_OK || subject == FACT_NO)
+    return 0u;
+  shell_dep_doc_t directory;
+  if (subject != FACT_YES ||
+      path_tail_next(&tail, &node->cmd, &directory) != FACT_YES)
+    return UINT16_MAX;
+  if (tail.disproved_launch_origin)
+    return 0u;
+  return project_background_workspace_at(
+      graph, selector, parent, scope, keys, owner, visits, error, proved,
+      create,
+      (sg_effect_operand_bytes_t){directory.value, directory.value_len});
+}
+
+static SHELL_NONNULL(1, 2, 3, 4, 5, 7, 8, 9, 11) uint16_t
+    project_background_workspace_key(
+        const shell_dep_graph_t *graph, const sg_effect_clause_t *selector,
+        background_parent_cache_t *parent, background_workspace_scope_t *scope,
+        route_keys_t *keys, uint8_t owner, uint32_t *visits, sg_error_t *error,
+        bool *proved, bool create, command_subject_index_t *subjects) {
+  return helper_workspace_directory_kind(selector->kind)
+             ? project_background_helper_workspace_key(
+                   graph, selector, parent, scope, keys, owner, visits, error,
+                   proved, create, subjects)
+             : project_background_workspace_at(
+                   graph, selector, parent, scope, keys, owner, visits, error,
+                   proved, create, (sg_effect_operand_bytes_t){0});
 }
 
 static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint16_t
@@ -30218,7 +30292,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
           bool proved = false;
           labels = project_background_workspace_key(
               graph, selector, parent, &workspace, keys, owner, visits, &error,
-              &proved, false);
+              &proved, false, subjects);
           possible_only |= !proved;
         } else if (selector->kind == SG_EFFECT_COMMAND_FILE_OPERAND) {
           /* Grade the complete lexical cover before dictionary lookup.
@@ -30372,10 +30446,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
       if (command == FACT_NO)
         continue;
       bool proved = false;
-      packed = modeled ? project_background_workspace_key(
-                             graph, workspace_key, parent, &workspace, keys,
-                             (uint8_t)i, visits, &error, &proved, true)
-                       : UINT16_MAX;
+      packed = modeled
+                   ? project_background_workspace_key(
+                         graph, workspace_key, parent, &workspace, keys,
+                         (uint8_t)i, visits, &error, &proved, true, subjects)
+                   : UINT16_MAX;
       scope = command == FACT_YES && proved ? FACT_YES : FACT_UNKNOWN;
     } else {
       operand_storage_t scratch;

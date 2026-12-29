@@ -39036,6 +39036,88 @@ static void test_background_launch_selection_by_workspace(void) {
   st_policy_free(job);
 }
 
+static void test_pending_background_uses_admitted_helper_directory(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *wrapper = command_policy("relay_fixture --directory * -- *");
+  st_policy_t *job = command_policy("build_fixture");
+  st_policy_t *done = command_policy("complete_fixture");
+  CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = wrapper,
+      .command = OPERAND_TEXT("relay_fixture"),
+      .argument = 1u,
+      .helper_window_marker = OPERAND_TEXT("--"),
+      .window_value_options = OPERAND_TEXT("11:--directory,"),
+  };
+  sg_effect_rule_t rule = {
+      .id = 62788,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE_BACKGROUND_PENDING_LIMIT,
+      .first = {.kind = SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_ENV_PATH_LIST,
+                .environment_name = "ROOTS",
+                .environment_name_length = 5u,
+                .owner_policy = wrapper,
+                .peer_policy = job,
+                .operand_model = &model,
+                .helper_directory_argument = 2u,
+                .helper_directory_relative_to_wrapper = true,
+                .relative_environment_root = true,
+                .workspace_root_position = 2u},
+      .max_attempts = 1u,
+      .background_pending_by_workspace = true,
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char same[] =
+      "ROOTS=/outside:jobs relay_fixture --directory jobs/run -- "
+      "build_fixture & ROOTS=/outside:/project/jobs "
+      "relay_fixture --directory /project/jobs/next -- build_fixture &";
+  check_with_limits(gate, same, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    rule.id);
+  check_with_limits(gate,
+                    "ROOTS=/outside:jobs relay_fixture --directory jobs -- "
+                    "build_fixture & ROOTS=/outside:other "
+                    "relay_fixture --directory other -- build_fixture &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "ROOTS=/outside:jobs relay_fixture --directory jobs -- "
+                    "build_fixture & ROOTS=/outside:jobs "
+                    "relay_fixture --directory jobs -- not_selected &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "ROOTS=/outside:jobs relay_fixture --directory jobs -- "
+                    "build_fixture & ROOTS=/outside:jobs "
+                    "relay_fixture --directory /project -- build_fixture &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_clause_t completion = rule.first;
+  completion.peer_policy = done;
+  rule.background_completion_selector = &completion;
+  rule.background_completion_phases =
+      SG_EFFECT_BACKGROUND_COMPLETION_ANY_RETURN;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate,
+      "ROOTS=/outside:jobs relay_fixture --directory jobs -- "
+      "build_fixture & ROOTS=/outside:jobs relay_fixture --directory "
+      "jobs -- complete_fixture; ROOTS=/outside:jobs relay_fixture "
+      "--directory jobs -- build_fixture &",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  const char wrong[] =
+      "ROOTS=/outside:jobs relay_fixture --directory jobs -- build_fixture & "
+      "ROOTS=/outside:other relay_fixture --directory other -- "
+      "complete_fixture;"
+      " ROOTS=/outside:jobs relay_fixture --directory jobs -- build_fixture &";
+  check_with_limits(gate, wrong, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    rule.id);
+  sg_gate_free(gate);
+  st_policy_free(done);
+  st_policy_free(job);
+  st_policy_free(wrapper);
+}
+
 static void test_pending_background_budget_by_workspace(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -66835,6 +66917,7 @@ int main(void) {
   test_background_launch_selection_by_admitted_helper();
   test_pending_background_budget_between_join_barriers();
   test_pending_background_budget_by_workspace();
+  test_pending_background_uses_admitted_helper_directory();
   test_keyed_background_budget_between_joins();
   test_declared_background_completion_boundary();
   test_background_finite_stdio_choices();
