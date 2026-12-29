@@ -883,6 +883,12 @@ void shell_flow_aux_edit_index_build(const shell_dep_graph_t *dep,
         !node->cmd.status_persistent_parent_setup)
       continue;
     uint16_t bits = binding[owner];
+    if (node->cmd.status_persistent_single_aux_edit ==
+            SHELL_DEP_AUX_EDIT_PRESERVE &&
+        !bits) {
+      out->packed[owner] = 8u; /* The rebind payload occupies 1..7. */
+      continue;
+    }
     if (!bits || (bits & AMBIGUOUS)) {
       shell_flow_owner_insert(&out->opaque, (uint8_t)owner);
       continue;
@@ -910,6 +916,9 @@ shell_flow_aux_edit_t
 shell_flow_aux_edit(const shell_flow_aux_edit_index_t *index, uint8_t owner) {
   unsigned packed = index->packed[owner];
   shell_dep_aux_edit_kind_t kind = (shell_dep_aux_edit_kind_t)(packed >> 6);
+  if (packed == 8u)
+    return (shell_flow_aux_edit_t){SHELL_DEP_AUX_EDIT_PRESERVE,
+                                   SHELL_DEP_FD_NONE, SHELL_DEP_FD_NONE};
   if (!kind && packed)
     return (shell_flow_aux_edit_t){SHELL_DEP_AUX_EDIT_REBIND, SHELL_DEP_FD_NONE,
                                    packed + 2u};
@@ -2789,7 +2798,8 @@ static SHELL_NONNULL(1, 2, 4) void flow_aux_alias_step(
       after &= (uint16_t)~dest;
       if (origins && shell_flow_owner_contains(&origins->writers, point->owner))
         after |= (uint16_t)dest;
-    } else if (edit.kind && (after & SHELL_FLOW_AUX_ALIAS_MASK)) {
+    } else if (edit.kind && edit.kind != SHELL_DEP_AUX_EDIT_PRESERVE &&
+               (after & SHELL_FLOW_AUX_ALIAS_MASK)) {
       unsigned source = 1u << (edit.source_fd - 3u);
       if (edit.kind == SHELL_DEP_AUX_EDIT_CLOSE)
         after &= (uint16_t)~source;

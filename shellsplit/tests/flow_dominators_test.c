@@ -8722,7 +8722,8 @@ static void persistent_aux_edit_certifies_only_a_sole_parent_operation(void) {
       {"exec 3>writer 4>&3", 0},
       {"exec 3>&- 4>&-", 0},
       {"exec 3>writer; exec 2>&3", 0},
-      {"exec 4>writer; exec 4>&4", 0},
+      {"exec 4>writer; exec 4>&4", SHELL_DEP_AUX_EDIT_PRESERVE},
+      {"exec 4>writer; exec 4>&4-", SHELL_DEP_AUX_EDIT_PRESERVE},
       {"exec 3>writer; (exec 4>&3)", 0},
       {"exec 3>writer; exec 4>&3 &", 0},
       {"exec 3>writer; : 4>&3", 0},
@@ -8984,6 +8985,45 @@ static void parent_writer_seeds_only_successful_selected_pathname_opens(void) {
   CHECK(inspected == (2u | 16u));
   CHECK(state[commands.invocation[commands.invocation_count - 1u]] ==
         (SHELL_FLOW_AUX_ALIAS_REACHED | 2u | 16u));
+}
+
+static void parent_self_move_preserves_open_and_closed_descriptor_tables(void) {
+  static shell_dep_graph_t dep;
+  static shell_flow_graph_t flow;
+  shell_flow_aux_edit_index_t edits;
+  shell_flow_point_set_t reached;
+  shell_flow_schedule_t schedule;
+  uint16_t state[SHELL_FLOW_MAX_POINTS];
+  const char source[] = "exec 3>w && exec 3>&3- && exec 6>&- && "
+                        "exec 6<&6- && wait -f";
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_input_opens = limits.capture_output_opens = true;
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        &limits, &dep) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&dep).valid);
+  CHECK(shell_flow_parent_graph_build(&dep, &flow));
+  shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_schedule_build(&flow, &reached, &schedule);
+  shell_flow_aux_edit_index_build(&dep, &edits);
+  shell_flow_command_index_t commands;
+  shell_flow_command_index_build(&flow, &reached, &commands);
+  shell_flow_aux_writer_origins_t origins = {0};
+  uint8_t writer = flow.points[commands.success[0]].owner;
+  shell_flow_owner_insert(&origins.writers, writer);
+  shell_flow_parent_aux_writers(&flow, &schedule, &edits, &origins, state);
+  unsigned self = 0;
+  for (uint16_t j = 0; j < commands.invocation_count; ++j) {
+    uint16_t at = commands.invocation[j];
+    uint8_t owner = flow.points[at].owner;
+    if (shell_flow_aux_edit(&edits, owner).kind != SHELL_DEP_AUX_EDIT_PRESERVE)
+      continue;
+    ++self;
+    CHECK(commands.setup_status[owner] == SHELL_FLOW_SETUP_UNMODELED);
+    CHECK(state[at] == (SHELL_FLOW_AUX_ALIAS_REACHED | 1u));
+  }
+  CHECK(self == 2u);
+  CHECK(state[commands.invocation[commands.invocation_count - 1u]] ==
+        (SHELL_FLOW_AUX_ALIAS_REACHED | 1u));
 }
 
 static void saved_decimal_capture_is_a_successful_store_not_a_command(void) {
@@ -20578,6 +20618,7 @@ int main(void) {
   parent_aliases_join_same_shell_arms_without_child_mutations();
   successful_parent_rebind_releases_only_the_overwritten_alias();
   parent_writer_seeds_only_successful_selected_pathname_opens();
+  parent_self_move_preserves_open_and_closed_descriptor_tables();
   saved_decimal_capture_is_a_successful_store_not_a_command();
   optind_restart_has_its_own_successful_store_point();
   numeric_shift_routes();

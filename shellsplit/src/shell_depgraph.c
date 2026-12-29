@@ -7654,8 +7654,10 @@ static SHELL_NONNULL(1, 2) shell_dep_aux_edit_kind_t
   if (op.kind == DEP_FD_OP_CLOSE)
     return SHELL_DEP_AUX_EDIT_CLOSE;
   if (!dep_fd_op_copies(op.kind) || op.target_fd < 3u ||
-      !shell_dep_setup_fd(op.target_fd) || op.fd == op.target_fd)
+      !shell_dep_setup_fd(op.target_fd))
     return SHELL_DEP_AUX_EDIT_NONE;
+  if (op.fd == op.target_fd)
+    return SHELL_DEP_AUX_EDIT_PRESERVE;
   return op.kind == DEP_FD_OP_MOVE ? SHELL_DEP_AUX_EDIT_MOVE
                                    : SHELL_DEP_AUX_EDIT_COPY;
 }
@@ -57740,7 +57742,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
                              i);
       if (n->cmd.status_persistent_single_aux_edit &&
           (n->cmd.status_persistent_single_aux_edit >
-               SHELL_DEP_AUX_EDIT_REBIND ||
+               SHELL_DEP_AUX_EDIT_PRESERVE ||
            n->execution_ordinal || n->cmd.status_pipeline ||
            n->cmd.token_count != 1u ||
            n->cmd.effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT ||

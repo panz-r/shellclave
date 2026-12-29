@@ -322,7 +322,9 @@ static SHELL_NONNULL(1) control_stage_t
         .kind = kind,
         .flags =
             (kind == CONTROL_RETURN ? shell_flow_returning_flags(raw) : 0) |
-            ((node->cmd.status_file_redirections ||
+            (((node->cmd.status_file_redirections &&
+               node->cmd.status_persistent_single_aux_edit !=
+                   SHELL_DEP_AUX_EDIT_PRESERVE) ||
               control_incoming_stdin(&node->cmd))
                  ? CONTROL_SETUP
                  : 0) |

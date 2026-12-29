@@ -11787,6 +11787,12 @@ static void test_parent_writer_and_all_aliases_release_before_force_wait(void) {
   limits.capture_input_opens = limits.capture_output_opens = true;
   check_with_limits(gate, "drain & exec 3>channel && exec 3>&- && wait -f",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "drain & exec 3>channel && exec 3>&3- && wait -f",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "drain & exec 3>channel && exec 3>&3- && "
+                    "exec 3>&- && wait -f",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "drain & exec 3>channel && wait -f; exec 3>&-",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check_with_limits(

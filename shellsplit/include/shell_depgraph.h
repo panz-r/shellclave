@@ -875,6 +875,7 @@ typedef enum {
   SHELL_DEP_AUX_EDIT_COPY,
   SHELL_DEP_AUX_EDIT_MOVE,
   SHELL_DEP_AUX_EDIT_REBIND,
+  SHELL_DEP_AUX_EDIT_PRESERVE, /* Copy or move from a literal slot to itself. */
 } shell_dep_aux_edit_kind_t;
 
 typedef struct {
@@ -1124,7 +1125,9 @@ typedef struct {
   bool status_pipeline_launch_cohort : 1;
   /* Exact sole close, copy, move or pathname rebind of literal auxiliary
    * slots by a certified parent exec, including same-shell list arms.
-   * Consult the FD edges for operands; setup can fail before the mutation. */
+   * A sole same-slot copy or move preserves even a closed slot and has no
+   * FD transition. For edits, consult the original FD edges for operands;
+   * setup can fail before their mutation. */
   uint8_t status_persistent_single_aux_edit : 3;
   /* A certified parent redirection setup can install persistent bindings.
    * Temporary numbered redirects and isolated child setup do not set it.
