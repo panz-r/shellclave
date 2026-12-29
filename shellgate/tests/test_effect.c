@@ -39183,6 +39183,32 @@ static void test_pending_background_uses_admitted_helper_directory(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate, child_checkpoint, &limits, SG_EFFECT_MATCH,
                     SG_VERDICT_DENY, rule.id);
+  completion.helper_environment_root_at_declared_directory = true;
+  rule.background_completion_phases =
+      SG_EFFECT_BACKGROUND_COMPLETION_RAW_SUCCESS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate,
+      "ROOTS=. relay_fixture --directory jobs -- build_fixture & "
+      "if ROOTS=. relay_fixture --directory jobs -- complete_fixture; "
+      "then ROOTS=. relay_fixture --directory jobs -- build_fixture & fi",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "ROOTS=. relay_fixture --directory jobs -- build_fixture & "
+      "if ROOTS=. relay_fixture --directory jobs -- complete_fixture; "
+      "then :; else ROOTS=. relay_fixture --directory jobs -- "
+      "build_fixture & fi",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.background_completion_phases =
+      SG_EFFECT_BACKGROUND_COMPLETION_ANY_RETURN;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate,
+      "ROOTS=. relay_fixture --directory jobs -- build_fixture & "
+      "ROOTS=\"$unknown\" relay_fixture --directory jobs -- complete_fixture; "
+      "ROOTS=. relay_fixture --directory jobs -- build_fixture &",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(done);
   st_policy_free(job);

@@ -2101,13 +2101,14 @@ uint16_t shell_flow_sparse_weighted_key_selective_limit_ordered(
 /* Same weighted selective query using an existing phase-qualified owner
  * projection: selected outgoing lanes borrow their source command's key
  * pair, and every other lane has no selective reset. Whole-route resets
- * still apply independently before the per-key transfer. */
+ * still apply independently before the per-key transfer. NULL weights
+ * count each observation once. */
 uint16_t shell_flow_sparse_weighted_owner_key_selective_limit_ordered(
     const shell_flow_graph_t *graph, const shell_flow_order_t *order,
     const shell_flow_edge_cuts_t *resets,
     const shell_flow_edge_cuts_t *selected, const uint16_t *owner_keys,
     const uint16_t *offsets, const uint8_t *keys, const uint8_t *weights,
-    uint8_t limit) SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8);
+    uint8_t limit) SHELL_NONNULL(1, 2, 4, 5, 6, 7);
 
 uint16_t shell_flow_sparse_key_attempt_limit(
     const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,

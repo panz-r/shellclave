@@ -30057,8 +30057,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) uint8_t
                            bool create);
 
 typedef struct {
-  shell_flow_edge_cuts_t all_possible;
+  shell_flow_edge_cuts_t all_possible, selected;
   shell_flow_point_set_t selective_possible_only;
+  uint16_t owner_keys[SHELL_DEP_MAX_NODES];
   bool any_all_possible, any_selective_possible;
 } background_key_reset_grade_t;
 
@@ -30346,20 +30347,18 @@ size_t sg_test_background_key_reset_projections(void) {
 /* A finite lexical projection qualifies only those possible keyed cuts,
  * even when other alternatives do not appear in the launch dictionary.
  * An unbounded projection can only clear every count in the proof bound. */
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
     prepare_background_key_resets(
         background_parent_cache_t *parent, const shell_dep_graph_t *graph,
         const sg_effect_clause_t *selector, route_keys_t *keys,
         command_subject_index_t *subjects, env_prefix_index_t *environment,
-        uint32_t *visits, uint16_t (*reset_keys)[2],
-        background_key_reset_grade_t *grade,
+        uint32_t *visits, background_key_reset_grade_t *grade,
         const shell_flow_point_set_t *completion_live) {
   if (!parent->has_completion_cuts)
     return SG_OK;
   background_workspace_scope_t workspace = {.flow = {.graph = graph},
                                             .environment = environment};
   struct {
-    uint16_t labels;
     bool possible, known;
   } memo[SHELL_DEP_MAX_NODES] = {0};
   unsigned bytes = (parent->graph.point_count + 7u) / 8u;
@@ -30416,11 +30415,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
         }
         if (error != SG_OK)
           return error;
-        memo[owner].labels = labels;
+        grade->owner_keys[owner] = labels;
         memo[owner].possible = possible_only;
         memo[owner].known = true;
       }
-      uint16_t labels = memo[owner].labels;
+      uint16_t labels = grade->owner_keys[owner];
       bool possible_only =
           memo[owner].possible ||
           shell_flow_point_contains(&parent->completion_possible_only, at);
@@ -30436,8 +30435,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
         shell_flow_point_insert(&grade->selective_possible_only, at);
         grade->any_selective_possible = true;
       }
-      reset_keys[at][0] = first ? labels : 0u;
-      reset_keys[at][1] = second ? labels : 0u;
+      if (labels && first)
+        shell_flow_point_insert(&grade->selected.edge[0], at);
+      if (labels && second)
+        shell_flow_point_insert(&grade->selected.edge[1], at);
     }
   }
   return SG_OK;
@@ -30579,10 +30580,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
 
 /* The shared kernel owns work accounting, including reuse of retained
  * topology. Exhaustion is not a negative finding. */
-static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 11, 12) sg_error_t
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 9, 12, 13) sg_error_t
     effect_selective_family_intervals(
         const shell_flow_graph_t *flow, const shell_flow_point_set_t *reached,
-        const shell_flow_edge_cuts_t *cuts, const uint16_t (*key_cuts)[2],
+        const shell_flow_edge_cuts_t *cuts,
+        const shell_flow_edge_cuts_t *selected, const uint16_t *owner_keys,
         const uint16_t *offsets, const uint8_t *labels, const uint8_t *weights,
         const shell_flow_key_partition_t *partition, uint8_t limit,
         const shell_flow_point_set_t *live, uint32_t *visits,
@@ -30591,8 +30593,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 11, 12) sg_error_t
     return SG_OK;
   uint32_t available = SG_EFFECT_MAX_VISITS - *visits;
   uint32_t remaining = available;
-  bool complete = shell_flow_sparse_family_interval_limit_metered(
-      flow, reached, cuts, key_cuts, offsets, labels, weights,
+  bool complete = shell_flow_sparse_owner_family_interval_limit_metered(
+      flow, reached, cuts, selected, owner_keys, offsets, labels, weights,
       partition->selective, partition->selective_count, limit,
       partition->wildcard, live, &remaining, witness);
   *visits += available - remaining;
@@ -30602,11 +30604,12 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8, 11, 12) sg_error_t
 /* Most families in a cyclic graph have no selective cuts. Keep the
  * packed SCC sweep for them, including the anonymous wildcard lane;
  * build a separate retained schedule only for an observed, cut family. */
-static SHELL_NONNULL(1, 2, 4, 5, 6, 9, 10) sg_error_t
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 10, 11) sg_error_t
     background_selective_cyclic_witness(const background_parent_cache_t *parent,
                                         const shell_flow_schedule_t *base,
                                         const shell_flow_edge_cuts_t *all_cuts,
-                                        const uint16_t (*key_cuts)[2],
+                                        const shell_flow_edge_cuts_t *selected,
+                                        const uint16_t *owner_keys,
                                         const uint16_t *offsets,
                                         const uint8_t *labels, uint8_t limit,
                                         const shell_flow_point_set_t *live,
@@ -30614,9 +30617,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 9, 10) sg_error_t
   uint16_t points = parent->graph.point_count;
   uint8_t packed[2u * SHELL_DEP_MAX_NODES];
   shell_flow_key_partition_t partition;
-  shell_flow_partition_selective_keys_for_limit(
-      &parent->graph, &base->components, key_cuts, offsets, labels, NULL, limit,
-      packed, &partition);
+  shell_flow_partition_owner_selective_keys_for_limit(
+      &parent->graph, &base->components, selected, owner_keys, offsets, labels,
+      NULL, limit, packed, &partition);
   if (partition.any_packed) {
     const shell_flow_schedule_t *schedule = base;
     shell_flow_schedule_t filtered;
@@ -30635,8 +30638,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 9, 10) sg_error_t
       return SG_OK;
   }
   return effect_selective_family_intervals(
-      &parent->graph, &parent->reached, all_cuts, key_cuts, offsets, labels,
-      NULL, &partition, limit, live, visits, witness);
+      &parent->graph, &parent->reached, all_cuts, selected, owner_keys, offsets,
+      labels, NULL, &partition, limit, live, visits, witness);
 }
 
 /* A finite ambiguous identity contributes each possible key at most once
@@ -30697,16 +30700,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
                                              subjects, environment, visits);
   if (error != SG_OK)
     return error;
-  uint16_t reset_keys[SHELL_FLOW_MAX_POINTS][2];
   background_key_reset_grade_t grade = {0};
   const shell_flow_edge_cuts_t *resets = NULL;
   const shell_flow_schedule_t *schedule = NULL;
   shell_flow_schedule_t cold;
   if (selective) {
-    memset(reset_keys, 0, parent->graph.point_count * sizeof(reset_keys[0]));
     error = prepare_background_key_resets(parent, graph, completion,
                                           &local_keys, subjects, environment,
-                                          visits, reset_keys, &grade, live);
+                                          visits, &grade, live);
     if (error != SG_OK)
       return error;
     ensure_flow_schedule(&parent->graph, &parent->reached, &parent->schedule);
@@ -30737,12 +30738,16 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
     if (charge > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
     *visits += charge;
+    if (pass && grade.any_selective_possible) {
+      unsigned bytes = (points + 7u) / 8u;
+      for (unsigned lane = 0; lane < 2; ++lane)
+        for (unsigned j = 0; j < bytes; ++j)
+          grade.selected.edge[lane].bits[j] &=
+              (uint8_t)~grade.selective_possible_only.bits[j];
+    }
     uint16_t used = 0;
     for (uint16_t at = 0; at < points; ++at) {
       offsets[at] = used;
-      if (pass && selective &&
-          shell_flow_point_contains(&grade.selective_possible_only, at))
-        reset_keys[at][0] = reset_keys[at][1] = 0u;
       const shell_flow_point_t *point = &parent->graph.points[at];
       if (point->kind != SHELL_FLOW_ASYNC_LAUNCH ||
           (live && !shell_flow_point_contains(live, at)))
@@ -30764,15 +30769,15 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
       continue;
     uint16_t witness = SHELL_FLOW_NO_POINT;
     if (selective && schedule->acyclic) {
-      witness = shell_flow_sparse_key_selective_limit_ordered(
+      witness = shell_flow_sparse_weighted_owner_key_selective_limit_ordered(
           &parent->graph, &schedule->order,
           !pass && grade.any_all_possible ? &grade.all_possible : NULL,
-          (const uint16_t (*)[2])reset_keys, offsets, labels, limit);
+          &grade.selected, grade.owner_keys, offsets, labels, NULL, limit);
     } else if (selective) {
       error = background_selective_cyclic_witness(
           parent, schedule,
           !pass && grade.any_all_possible ? &grade.all_possible : NULL,
-          (const uint16_t (*)[2])reset_keys, offsets, labels, limit, live,
+          &grade.selected, grade.owner_keys, offsets, labels, limit, live,
           visits, &witness);
       if (error != SG_OK)
         return error;
@@ -33469,15 +33474,12 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8, 10, 11) sg_error_t
   if (partition.any_packed)
     *observation = shell_flow_sparse_weighted_key_attempt_limit_on_schedule(
         flow, schedule, cuts, offsets, packed, weights, limit);
-  if (*observation != SHELL_FLOW_NO_POINT || !partition.selective_count)
-    return SG_OK;
-  uint32_t available = SG_EFFECT_MAX_VISITS - *visits, remaining = available;
-  bool complete = shell_flow_sparse_owner_family_interval_limit_metered(
-      flow, reached, cuts, &checkpoint->cuts, checkpoint->workspace_keys,
-      offsets, labels, weights, partition.selective, partition.selective_count,
-      limit, partition.wildcard, NULL, &remaining, observation);
-  *visits += available - remaining;
-  return complete ? SG_OK : SG_ERR_TRUNC;
+  return *observation != SHELL_FLOW_NO_POINT
+             ? SG_OK
+             : effect_selective_family_intervals(
+                   flow, reached, cuts, &checkpoint->cuts,
+                   checkpoint->workspace_keys, offsets, labels, weights,
+                   &partition, limit, NULL, visits, observation);
 }
 
 /* Points borrow the sparse evidence ranges of their respective owners.
