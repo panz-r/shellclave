@@ -7638,6 +7638,23 @@ static SHELL_NONNULL(1, 2, 3, 4) dep_setup_bindings_t
   return affected;
 }
 
+/* A redirection-only exec with one literal auxiliary copy can be
+ * framed without knowing the incoming binding. Its setup can fail, so
+ * this is an attempt certificate, never an inherited open or success. */
+static SHELL_NONNULL(1, 2) bool dep_persistent_single_aux_copy(
+    const char *source, const dep_token_list_t *tokens) {
+  if (tokens->count < 2u ||
+      classify_redirect(&tokens->tokens[1]) != DEP_REDIRECT_DUP)
+    return false;
+  uint32_t token = 1u;
+  dep_fd_op_t copy;
+  return dep_decode_dup_operation(source, tokens, &token, &copy) ==
+             DEP_DUP_PARSED &&
+         token + 1u == tokens->count && copy.kind == DEP_FD_OP_DUP &&
+         copy.fd >= 3u && copy.target_fd >= 3u && shell_dep_setup_fd(copy.fd) &&
+         shell_dep_setup_fd(copy.target_fd) && copy.fd != copy.target_fd;
+}
+
 typedef struct {
   uint32_t read, write;
 } dep_setup_open_counts_t;
@@ -39502,6 +39519,10 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         redirects_fd_zero |= (affected & 1u) != 0;
       }
     }
+    if (!file_redirections && setup_foreground && exec_local_setup &&
+        exec_analysis.persistent_redirects && !has_inline_input &&
+        dep_persistent_single_aux_copy(cmd, tokens))
+      file_redirections = true;
     node->cmd.status_file_redirections =
         setup_foreground && node->cmd.has_redirections && file_redirections &&
         !files.used_provisional_pipe;

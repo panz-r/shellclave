@@ -8626,6 +8626,43 @@ static void saved_capture_source_survives_later_register_replacement(void) {
   }
 }
 
+static void
+single_persistent_aux_copy_has_fallible_setup_before_raw_return(void) {
+  static shell_dep_graph_t dep;
+  const char source[] =
+      "exec 3>writer; exec 4>&3; exec 3>&-; exec 4>&-; wait -f";
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        NULL, &dep) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&dep).valid);
+  uint8_t owner = SHELL_FLOW_NO_OWNER;
+  for (uint32_t j = 0; j < dep.edge_count; ++j) {
+    const shell_dep_edge_t *edge = &dep.edges[j];
+    if (edge->type == SHELL_EDGE_FD_OPEN &&
+        edge->flags == SHELL_DEP_EDGE_FLAG_FD_OPEN_DUP &&
+        edge->source_fd == 3 && edge->target_fd == 4) {
+      CHECK(edge->from == edge->to && owner == SHELL_FLOW_NO_OWNER);
+      owner = (uint8_t)edge->from;
+    }
+  }
+  CHECK(owner != SHELL_FLOW_NO_OWNER);
+  CHECK(dep.nodes[owner].cmd.status_file_redirections);
+  shell_flow_graph_t graph;
+  CHECK(shell_flow_graph_build(&dep, &graph));
+  unsigned setup = 0, success = 0;
+  for (uint16_t at = 0; at < graph.point_count; ++at) {
+    const shell_flow_point_t *point = &graph.points[at];
+    if (point->owner != owner)
+      continue;
+    if (point->kind == SHELL_FLOW_FILE_SETUP) {
+      ++setup;
+      CHECK(point->successor_count == 2u);
+      CHECK(graph.points[point->successor[0]].kind == SHELL_FLOW_INVOKE);
+    }
+    success += point->kind == SHELL_FLOW_RETURN_SUCCESS;
+  }
+  CHECK(setup == 1u && success == 1u);
+}
+
 static void saved_decimal_capture_is_a_successful_store_not_a_command(void) {
   const char source[] = "[[ inv42 =~ inv([0123456789]+) ]]; "
                         "if saved=${BASH_REMATCH[1]}; then bill \"$saved\"; fi";
@@ -20209,6 +20246,7 @@ int main(void) {
   getopts_usage_routes();
   temporary_getopts_setup_is_not_a_persistent_cursor_store();
   saved_capture_source_survives_later_register_replacement();
+  single_persistent_aux_copy_has_fallible_setup_before_raw_return();
   saved_decimal_capture_is_a_successful_store_not_a_command();
   optind_restart_has_its_own_successful_store_point();
   numeric_shift_routes();
