@@ -57417,6 +57417,8 @@ static void test_cwd_within_launch_environment_workspace(void) {
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *owner = command_policy("worker");
   st_policy_t *commands = command_policy("worker");
+  add_command_pattern(commands, "probe");
+  add_command_pattern(commands, "exit 1");
   add_command_pattern(commands, "cd *");
   add_command_pattern(commands, "export *");
   add_command_pattern(commands, "unset * *");
@@ -57458,6 +57460,19 @@ static void test_cwd_within_launch_environment_workspace(void) {
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 60137);
   check_with_limits(gate, "cd /project/jobs; JOB_ROOT=/project/jobs worker",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60137);
+  check_with_limits(gate,
+                    "export JOB_ROOT=/project/jobs && cd ./jobs/build && "
+                    "probe | worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export JOB_ROOT=/project/jobs && cd ./jobs-other && "
+                    "probe | worker",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "export JOB_ROOT=/project/jobs && if probe; then "
+                    "cd ./jobs || exit 1; else cd ./jobs-other || exit 1; "
+                    "fi; probe | worker",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   rule.first.path_tail_strict = true;
   rule.first.maximum_path_tail_depth = 1u;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
@@ -57517,6 +57532,18 @@ static void test_cwd_within_launch_environment_workspace(void) {
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60137);
   check_with_limits(gate,
                     "export JOB_ROOT=/outside && JOB_ROOT=/project worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "unset -v JOB_ROOT && export DEFAULT_ROOT=/project/jobs "
+                    "&& cd ./jobs && probe | worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export JOB_ROOT=/outside DEFAULT_ROOT=/project/jobs "
+                    "&& cd ./jobs && probe | worker",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "export JOB_ROOT=/outside DEFAULT_ROOT=/project/jobs "
+                    "&& cd ./jobs && probe | JOB_ROOT=/project/jobs worker",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   rule.first.environment_precedence = "JOB_ROOT:JOB_ROOT";
   rule.first.environment_precedence_length = sizeof("JOB_ROOT:JOB_ROOT") - 1u;
