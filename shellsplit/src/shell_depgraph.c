@@ -32905,6 +32905,117 @@ static SHELL_NONNULL(1) dep_printf_format_kind_t
   return dep_printf_format_scan(word, after_options, NULL, NULL);
 }
 
+/* A bounded, literal-only Cartesian brace plan. Complex atoms are not
+ * evaluated here. The ordinary source executor's braceexpand precondition
+ * applies, and no shell process or filesystem globbing is involved. */
+enum {
+  DEP_BRACE_PIECES = 24u,
+  DEP_BRACE_SPANS = 64u,
+  DEP_BRACE_FIELDS = 64u,
+  DEP_BRACE_BYTES = 4096u,
+};
+
+typedef struct {
+  uint16_t start, length;
+} dep_brace_span_t;
+
+typedef struct {
+  uint8_t first, count;
+} dep_brace_product_piece_t;
+
+static bool dep_brace_product_byte(unsigned char byte) {
+  return shell_ascii_alnum(byte) || shell_ascii_in("._/:+-", byte);
+}
+
+bool shell_dep_visit_literal_brace_argument(
+    const shell_dep_graph_t *graph, uint32_t owner, uint32_t token,
+    shell_dep_doc_content_visitor_t visit, void *context, size_t *field_count) {
+  if (graph->status != SHELL_DEP_STATUS_OK || graph->sair_source ||
+      owner >= graph->node_count)
+    return false;
+  const shell_dep_node_t *node = &graph->nodes[owner];
+  if (node->type != SHELL_NODE_CMD || node->execution_ordinal ||
+      node->cmd.kind != SHELL_COMMAND_SIMPLE ||
+      !node->cmd.effective_command_known ||
+      token <= node->cmd.effective_command_token ||
+      token >= node->cmd.token_count ||
+      node->cmd.token_count >= SHELL_DEP_MAX_TOKENS)
+    return false;
+  const char *word = node->cmd.tokens[token];
+  size_t len = node->cmd.token_lens[token];
+  if (!len || len > DEP_BRACE_BYTES)
+    return false;
+  dep_brace_span_t spans[DEP_BRACE_SPANS];
+  dep_brace_product_piece_t pieces[DEP_BRACE_PIECES];
+  unsigned span_count = 0, piece_count = 0;
+  size_t fields = 1u;
+  bool expanded = false;
+  for (size_t pos = 0; pos < len;) {
+    if (piece_count == DEP_BRACE_PIECES || span_count == DEP_BRACE_SPANS)
+      return false;
+    unsigned head = span_count;
+    if (word[pos] == '{') {
+      ++pos;
+      for (;;) {
+        size_t start = pos;
+        while (pos < len && dep_brace_product_byte((unsigned char)word[pos]))
+          ++pos;
+        if (start == pos || pos == len || span_count == DEP_BRACE_SPANS)
+          return false;
+        spans[span_count++] =
+            (dep_brace_span_t){(uint16_t)start, (uint16_t)(pos - start)};
+        char delimiter = word[pos++];
+        if (delimiter == '}')
+          break;
+        if (delimiter != ',')
+          return false;
+      }
+      unsigned choices = span_count - head;
+      if (choices < 2u || fields > DEP_BRACE_FIELDS / choices)
+        return false;
+      fields *= choices;
+      expanded = true;
+    } else {
+      size_t start = pos;
+      while (pos < len && dep_brace_product_byte((unsigned char)word[pos]))
+        ++pos;
+      if (start == pos)
+        return false;
+      spans[span_count++] =
+          (dep_brace_span_t){(uint16_t)start, (uint16_t)(pos - start)};
+    }
+    pieces[piece_count++] = (dep_brace_product_piece_t){
+        (uint8_t)head, (uint8_t)(span_count - head)};
+  }
+  if (!expanded)
+    return false;
+  /* Enumerate only after the whole word and work bound are certified.
+   * Each span is a slice of this word; its concatenation fits len. */
+  uint8_t selection[DEP_BRACE_PIECES] = {0};
+  char bytes[DEP_BRACE_BYTES];
+  for (size_t i = 0; i < fields; ++i) {
+    size_t written = 0;
+    for (unsigned j = 0; j < piece_count; ++j) {
+      const dep_brace_span_t *span = &spans[pieces[j].first + selection[j]];
+      memcpy(bytes + written, word + span->start, span->length);
+      written += span->length;
+    }
+    if (!visit(bytes, written, context))
+      return false;
+    /* Bash repeats the rightmost list fastest. No heap or expanded argv
+     * table is needed, and duplicate alternatives remain occurrences. */
+    for (unsigned j = piece_count; j; --j) {
+      unsigned at = j - 1u;
+      if (++selection[at] < pieces[at].count)
+        break;
+      selection[at] = 0;
+    }
+  }
+  if (field_count)
+    *field_count = fields;
+  return true;
+}
+
 static SHELL_NONNULL(2) bool dep_path_word_byte(unsigned char byte,
                                                 void *context) {
   (void)byte;

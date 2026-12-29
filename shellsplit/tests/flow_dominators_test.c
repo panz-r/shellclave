@@ -3595,6 +3595,63 @@ static void path_words_keep_process_capability_origin(void) {
   }
 }
 
+typedef struct {
+  const char *const *expected;
+  size_t seen, count;
+  bool stop;
+} brace_product_expectation_t;
+
+static bool expect_brace_product_field(const char *field, size_t length,
+                                       void *context) {
+  brace_product_expectation_t *test = context;
+  CHECK(test->seen < test->count);
+  const char *wanted = test->expected[test->seen++];
+  CHECK(strlen(wanted) == length && !memcmp(field, wanted, length));
+  return !test->stop;
+}
+
+static void literal_brace_products_keep_each_tuple(void) {
+  static shell_dep_graph_t dep;
+  static const char *const first[] = {"east-small", "east-large", "west-small",
+                                      "west-large"};
+  static const char *const duplicate[] = {"pre-a.x", "pre-a.x", "pre-b.x"};
+  static const struct {
+    const char *script;
+    const char *const *expect;
+    size_t count;
+  } cases[] = {
+      {"provision {east,west}-{small,large}", first, 4},
+      {"provision pre-{a,a,b}.x", duplicate, 3},
+      {"provision '{a,b}-{1,2}'", NULL, 0},
+      {"provision {a,{b,c}}-{1,2}", NULL, 0},
+      {"provision {1..5}", NULL, 0},
+      {"provision {a,}-{1,2}", NULL, 0},
+      {"provision {a,b}-$suffix", NULL, 0},
+      {"provision {a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}", NULL, 0},
+  };
+  for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
+    const char *source = cases[t].script;
+    CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    brace_product_expectation_t product = {.expected = cases[t].expect,
+                                           .count = cases[t].count};
+    size_t fields = 99;
+    CHECK(shell_dep_visit_literal_brace_argument(
+              &dep, 0, 1, expect_brace_product_field, &product, &fields) ==
+          (cases[t].count != 0u));
+    CHECK(product.seen == cases[t].count);
+    CHECK(fields == (cases[t].count ? cases[t].count : 99u));
+    if (cases[t].count) {
+      product.seen = 0;
+      product.stop = true;
+      CHECK(!shell_dep_visit_literal_brace_argument(
+          &dep, 0, 1, expect_brace_product_field, &product, NULL));
+      CHECK(product.seen == 1u);
+    }
+  }
+}
+
 static void capture_replay_counts_loss_and_literal_replacement(void) {
   static shell_dep_graph_t dep;
   static const struct {
@@ -18955,6 +19012,7 @@ int main(void) {
   printf_string_cycle_counts_supplied_fields();
   literal_printf_extent_keeps_the_final_newline_run();
   capture_replay_counts_loss_and_literal_replacement();
+  literal_brace_products_keep_each_tuple();
   path_words_keep_process_capability_origin();
   launch_literal_heredoc();
   launch_stdin_original_file();

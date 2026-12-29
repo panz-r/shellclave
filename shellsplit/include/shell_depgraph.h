@@ -3557,6 +3557,19 @@ const char *shell_dep_doc_kind_name(shell_dep_doc_kind_t kind);
 typedef bool (*shell_dep_doc_content_visitor_t)(const char *bytes,
                                                 size_t length, void *context);
 
+/* Enumerate a bounded literal brace product of one actual source argument,
+ * from a complete ordinary source graph. The executor's default enabled
+ * braceexpand contract applies. Alternatives are simple nonempty ASCII
+ * atoms; quoted, nested, ranged, or otherwise dynamic words are not
+ * handled. Visit in Bash order, once per field including duplicates. An
+ * unsupported shape calls no visitor; a false visitor stops immediately.
+ * On success field_count (if non-NULL) counts occurrences. Borrowed field
+ * bytes expire after callback. No callback executes the script. */
+bool shell_dep_visit_literal_brace_argument(
+    const shell_dep_graph_t *graph, uint32_t owner, uint32_t token,
+    shell_dep_doc_content_visitor_t visit, void *context, size_t *field_count)
+    SHELL_NONNULL(1, 4);
+
 /* Visit contiguous nonempty spans of the logical value in order, without
  * copying. Spans borrow the original document. Literal heredocs are exact
  * with the declared leading-tab transformation; expandable documents are
