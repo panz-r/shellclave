@@ -1203,10 +1203,11 @@ typedef struct {
    * means unavailable capture, not a closed descriptor. This does not certify
    * that the command launches, reads fd 0, or cannot open a terminal itself. */
   uint8_t launch_stdin_routes;
-  /* One-based original literal heredoc document when every captured
-   * read route at fd 0 uses that same occurrence. Zero covers other
-   * inputs, ambiguous bindings and unavailable capture. Neither asserts
-   * successful setup, a launch, nor a byte read. */
+  /* Exact original pathname-open or literal heredoc document, plus one,
+   * when every captured read route at fd 0 uses that same occurrence.
+   * Unlike the lexical FILE representative, distinct opens of the same
+   * spelling never merge here. Zero denotes no unique captured origin.
+   * This is not a process-local FD number, inode or runtime open handle. */
   uint8_t launch_stdin_origin_document;
   /* Relation between modeled write bindings, not observed writes. Also
    * collected for certified builtin emitters; no external launch

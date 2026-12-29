@@ -3376,6 +3376,46 @@ static void launch_literal_heredoc(void) {
   }
 }
 
+static void launch_stdin_original_file(void) {
+  static const struct {
+    const char *script;
+    bool same;
+  } cases[] = {
+      {"worker <data; worker <data", false},
+      {"exec 3<data || exit; worker <&3; worker <&3", true},
+      {"exec 3<data || exit; worker <&3; exec 3<data || exit; worker <&3",
+       false},
+      {"worker <./data; worker <data", false},
+  };
+  static shell_dep_graph_t graph;
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_stdin = true;
+  for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
+    const char *script = cases[t].script;
+    CHECK(shellsplit_test_dep_graph_parse(script, strlen(script), "/project",
+                                          &limits, &graph) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&graph).valid);
+    uint8_t original = 0;
+    unsigned subjects = 0;
+    for (uint32_t owner = 0; owner < graph.node_count; ++owner) {
+      const shell_dep_node_t *node = &graph.nodes[owner];
+      if (node->type != SHELL_NODE_CMD || !node->cmd.token_count ||
+          node->cmd.token_lens[0] != 6 ||
+          memcmp(node->cmd.tokens[0], "worker", 6))
+        continue;
+      CHECK(node->cmd.launch_stdin_routes == SHELL_DEP_LAUNCH_STDIN_FILE);
+      CHECK(node->cmd.launch_stdin_file &&
+            node->cmd.launch_stdin_origin_document);
+      if (subjects++)
+        CHECK((original == node->cmd.launch_stdin_origin_document) ==
+              cases[t].same);
+      else
+        original = node->cmd.launch_stdin_origin_document;
+    }
+    CHECK(subjects == 2);
+  }
+}
+
 static void launch_stdin_basic(void) {
   CHECK(launch_stdin("( worker <input )", false) == 0);
   CHECK(launch_stdin("( worker )", true) == SHELL_DEP_LAUNCH_STDIN_INHERITED);
@@ -18464,6 +18504,7 @@ int main(void) {
   many_mixed_pipelines();
   many_status_pipelines();
   launch_literal_heredoc();
+  launch_stdin_original_file();
   launch_stdin_basic();
   launch_stdin_pipes();
   launch_stdin_alternatives();

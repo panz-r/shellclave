@@ -21736,25 +21736,27 @@ static uint16_t dep_common_launch_document(uint16_t pack) {
   return pack >> 8 ? SHELL_DEP_LAUNCH_FILE_UNKNOWN : pack;
 }
 
-static uint8_t dep_launch_stdin_at_root(
-    const shell_dep_graph_t *graph, const shell_dep_edge_t *edges,
-    uint32_t edge_count, const dep_route_journal_t *journal, uint32_t root,
-    uint8_t *documents, uint16_t *alternatives, uint32_t owner,
-    uint8_t *origins, uint8_t *literal_doc) {
+static uint8_t dep_launch_stdin_at_root(const shell_dep_graph_t *graph,
+                                        const shell_dep_edge_t *edges,
+                                        uint32_t edge_count,
+                                        const dep_route_journal_t *journal,
+                                        uint32_t root, uint8_t *documents,
+                                        uint16_t *alternatives, uint32_t owner,
+                                        uint8_t *origins, uint8_t *origin_doc) {
   dep_route_set_t input = dep_fd_raw_root_fact(root, journal, dep_fd_numeric(0),
                                                DEP_FD_ACCESS_READ);
   uint8_t mask =
       input.truncated || !input.count ? SHELL_DEP_LAUNCH_STDIN_UNKNOWN : 0;
-  uint16_t pair = 0, same_literal = 0;
+  uint16_t pair = 0, same_origin = 0;
   for (uint32_t i = 0; i < input.count; ++i) {
     uint8_t candidate = 0;
     uint8_t mode = dep_launch_stdin_for_route(
         graph, edges, edge_count, input.routes[i], documents, &candidate);
     mask |= mode;
-    if (!i && mode == SHELL_DEP_LAUNCH_STDIN_DOCUMENT)
-      same_literal = candidate;
-    else if (candidate != same_literal)
-      same_literal = 0;
+    if (!i)
+      same_origin = candidate;
+    else if (candidate != same_origin)
+      same_origin = 0;
     if (mode == SHELL_DEP_LAUNCH_STDIN_FILE) {
       pair = dep_add_launch_document(graph, pair, candidate, NULL);
       *origins |= 1u << dep_launch_file_origin(graph, edges, input.routes[i],
@@ -21762,8 +21764,10 @@ static uint8_t dep_launch_stdin_at_root(
     }
   }
   *alternatives = mask & SHELL_DEP_LAUNCH_STDIN_UNKNOWN ? UINT16_MAX : pair;
-  *literal_doc =
-      mask == SHELL_DEP_LAUNCH_STDIN_DOCUMENT ? (uint8_t)same_literal : 0u;
+  *origin_doc = (mask == SHELL_DEP_LAUNCH_STDIN_DOCUMENT ||
+                 mask == SHELL_DEP_LAUNCH_STDIN_FILE)
+                    ? (uint8_t)same_origin
+                    : 0u;
   return mask;
 }
 
@@ -22007,14 +22011,14 @@ static void dep_publish_launch_bindings(
   for (;;) {
     if (stdin_routes) {
       uint16_t alternatives;
-      uint8_t literal_doc;
+      uint8_t origin_doc;
       bool first_root = !cmd->launch_stdin_routes;
       cmd->launch_stdin_routes |= dep_launch_stdin_at_root(
           graph, edges, edge_count, journal, root, documents, &alternatives,
-          owner, &stdio_origins[0], &literal_doc);
+          owner, &stdio_origins[0], &origin_doc);
       if (first_root)
-        cmd->launch_stdin_origin_document = literal_doc;
-      else if (cmd->launch_stdin_origin_document != literal_doc)
+        cmd->launch_stdin_origin_document = origin_doc;
+      else if (cmd->launch_stdin_origin_document != origin_doc)
         cmd->launch_stdin_origin_document = 0;
       cmd->launch_stdin_alternatives = dep_merge_launch_documents(
           graph, cmd->launch_stdin_alternatives, alternatives);
@@ -56102,15 +56106,27 @@ dep_validate_graph(const shell_dep_graph_t *g) {
                      (SHELL_DEP_DOC_FLAG_DYNAMIC_NAME |
                       SHELL_DEP_DOC_FLAG_EXPANSION_FAILED))))
         dep_validation_error(&r, "CMD node %u: inconsistent stdin file", i);
-      uint8_t literal = n->cmd.launch_stdin_origin_document;
-      if (literal &&
-          (n->cmd.launch_stdin_routes != SHELL_DEP_LAUNCH_STDIN_DOCUMENT ||
-           literal > g->node_count ||
-           g->nodes[literal - 1u].type != SHELL_NODE_DOC ||
-           g->nodes[literal - 1u].doc.kind != SHELL_DOC_HEREDOC ||
-           !(g->nodes[literal - 1u].doc.flags &
-             SHELL_DEP_DOC_FLAG_HEREDOC_LITERAL)))
-        dep_validation_error(&r, "CMD node %u: inconsistent literal stdin", i);
+      uint8_t origin = n->cmd.launch_stdin_origin_document;
+      if (origin) {
+        const shell_dep_node_t *document =
+            origin <= g->node_count ? &g->nodes[origin - 1u] : NULL;
+        bool file_origin =
+            n->cmd.launch_stdin_routes == SHELL_DEP_LAUNCH_STDIN_FILE;
+        bool valid_origin =
+            document && document->type == SHELL_NODE_DOC &&
+            (file_origin ? document->doc.kind == SHELL_DOC_FILE &&
+                               !(document->doc.flags &
+                                 (SHELL_DEP_DOC_FLAG_DYNAMIC_NAME |
+                                  SHELL_DEP_DOC_FLAG_EXPANSION_FAILED))
+                         : n->cmd.launch_stdin_routes ==
+                                   SHELL_DEP_LAUNCH_STDIN_DOCUMENT &&
+                               document->doc.kind == SHELL_DOC_HEREDOC &&
+                               (document->doc.flags &
+                                SHELL_DEP_DOC_FLAG_HEREDOC_LITERAL));
+        if (!valid_origin)
+          dep_validation_error(&r, "CMD node %u: inconsistent original stdin",
+                               i);
+      }
       uint16_t read_pair = n->cmd.launch_stdin_alternatives;
       if (read_pair && read_pair != UINT16_MAX &&
           (!(n->cmd.launch_stdin_routes & SHELL_DEP_LAUNCH_STDIN_FILE) ||
