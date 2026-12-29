@@ -4731,6 +4731,28 @@ static bool valid_clause(const sg_effect_clause_t *c) {
   return valid_clause_layout(&grammar, true);
 }
 
+static SHELL_NONNULL(1, 2) bool same_outer_helper_window(
+    const sg_effect_clause_t *first, const sg_effect_clause_t *second);
+
+static SHELL_NONNULL(1) bool background_helper_workspace_scope_rule(
+    const sg_effect_rule_t *rule) {
+  const sg_effect_clause_t *a = &rule->first, *b = &rule->second;
+  if (rule->action != SG_EFFECT_REQUIRE_BACKGROUND_PENDING_LIMIT ||
+      !rule->background_pending_by_workspace ||
+      a->kind != SG_EFFECT_COMMAND_ARGV_TAIL ||
+      !helper_workspace_directory_kind(b->kind) || !a->operand_model ||
+      !b->operand_model ||
+      !equal_operand_bytes(a->operand_model->command,
+                           b->operand_model->command))
+    return false;
+  sg_effect_operand_model_t outer = *a->operand_model;
+  outer.helper_window_marker = (sg_effect_operand_bytes_t){
+      a->argument_marker, a->argument_marker_length};
+  sg_effect_clause_t role = *a;
+  role.operand_model = &outer;
+  return same_outer_helper_window(&role, b);
+}
+
 /* A wrapped background launch may be restricted by a second predicate on
  * that very same parent invocation, not the helper's runtime directory. */
 static SHELL_NONNULL(1) bool background_launch_scope_rule(
@@ -4741,7 +4763,8 @@ static SHELL_NONNULL(1) bool background_launch_scope_rule(
           (rule->action == SG_EFFECT_REQUIRE_BACKGROUND_PENDING_LIMIT &&
            command_byte_key_kind(rule->first.kind))) &&
          (cwd_kind(rule->second.kind) ||
-          env_workspace_cwd_kind(rule->second.kind)) &&
+          env_workspace_cwd_kind(rule->second.kind) ||
+          background_helper_workspace_scope_rule(rule)) &&
          rule->second.owner_policy == rule->first.owner_policy;
 }
 
@@ -5499,6 +5522,7 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       helper_temporal_invalidate_tail(r) || open_workspace_invalidator(r);
   directory_reader |=
       helper_directory_scope || helper_cleanup_tail || helper_verifier_tail ||
+      background_helper_workspace_scope_rule(r) ||
       (pipe_key_action(r->action) && helper_pathname_setting(&r->second));
   directory_writer |=
       (r->background_pending_by_workspace &&
@@ -5578,7 +5602,8 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
        !(r->background_pending_by_workspace &&
          helper_workspace_directory_kind(r->first.kind))) ||
       (r->second.helper_environment_root_at_declared_directory &&
-       !open_scoped_verify_tail(r)) ||
+       !open_scoped_verify_tail(r) &&
+       !background_helper_workspace_scope_rule(r)) ||
       (r->invalidator &&
        r->invalidator->helper_environment_root_at_declared_directory))
     return false;

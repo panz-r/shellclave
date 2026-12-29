@@ -4429,7 +4429,9 @@ typedef struct {
    * origin does not fall through to a lower-priority source.
    * With an ARGV_TAIL wrapper/helper selector and JOIN_OWNER, the
    * second selector supplies this workspace on that same parent launch.
-   * It does not assert the helper's runtime directory or launch status.
+   * When the workspace is the admitted helper's directory, both roles
+   * must select the same wrapper window; each helper policy must admit
+   * the selected argv. This does not assert runtime directory or status.
    * Each covered launch CWD must be in that workspace for a proved
    * launch. Ambiguous workspaces contribute only possible counts. Cap
    * 1..8; a whole-launch completion still resets every workspace. */

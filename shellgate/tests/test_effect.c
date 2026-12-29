@@ -39209,7 +39209,37 @@ static void test_pending_background_uses_admitted_helper_directory(void) {
       "ROOTS=\"$unknown\" relay_fixture --directory jobs -- complete_fixture; "
       "ROOTS=. relay_fixture --directory jobs -- build_fixture &",
       &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  st_policy_t *requested = command_policy("build_fixture");
+  add_command_pattern(requested, "not_selected");
+  sg_effect_rule_t joined = rule;
+  joined.id += 50u;
+  joined.second = rule.first;
+  sg_effect_operand_model_t outer = model;
+  outer.helper_window_marker = (sg_effect_operand_bytes_t){0};
+  joined.first = (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND_ARGV_TAIL,
+                                      .owner_policy = wrapper,
+                                      .peer_policy = requested,
+                                      .operand_model = &outer,
+                                      .argument_marker = "--",
+                                      .argument_marker_length = 2u};
+  joined.join = SG_EFFECT_JOIN_OWNER;
+  CHECK(sg_gate_set_effect_rules(gate, &joined, 1) == SG_OK);
+  check_with_limits(gate,
+                    "ROOTS=. relay_fixture --directory jobs -- build_fixture "
+                    "& ROOTS=. relay_fixture --directory jobs -- "
+                    "not_selected &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "ROOTS=. relay_fixture --directory jobs -- build_fixture "
+                    "& ROOTS=. relay_fixture --directory jobs -- "
+                    "build_fixture &",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, joined.id);
+  check_with_limits(gate, child_checkpoint, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  joined.first.argument_marker = "--helper";
+  joined.first.argument_marker_length = sizeof "--helper" - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &joined, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
+  st_policy_free(requested);
   st_policy_free(done);
   st_policy_free(job);
   st_policy_free(wrapper);
