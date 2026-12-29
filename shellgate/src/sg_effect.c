@@ -3859,6 +3859,10 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
     return false;
   if (c->pipe_key_require_source_literal && !command_byte_key_kind(c->kind))
     return false;
+  if (c->pipe_key_uses_helper_directory &&
+      (!option_key || c->kind != SG_EFFECT_COMMAND_HELPER_LAST_OPTION_IN_SET ||
+       !c->helper_directory_argument))
+    return false;
   if ((c->executable_request_wrappers || c->executable_standard_path_request) &&
       !executable_path_kind(c->kind) &&
       !executable_environment_roots_kind(c->kind) &&
@@ -3898,7 +3902,7 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
          helper_executable_kind(c->kind) ||
          helper_workspace_executable_kind(c->kind) ||
          helper_workspace_tail_kind(c->kind) || helper_pathname_setting(c) ||
-         helper_executable_key(c))))
+         c->pipe_key_uses_helper_directory || helper_executable_key(c))))
     return false;
   if (c->helper_executable_require_source_literal &&
       !helper_executable_kind(c->kind) &&
@@ -3944,6 +3948,7 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
         !helper_path_pair_kind(c->kind) &&
         !helper_wrapper_file_operand_kind(c->kind) &&
         !helper_pathname_setting(c) && !helper_executable_key(c) &&
+        !c->pipe_key_uses_helper_directory &&
         c->kind != SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE) ||
        c->helper_directory_argument >= SHELL_DEP_MAX_TOKENS ||
        !c->operand_model ||
@@ -5634,15 +5639,18 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
                                 workspace_path_set_role(&r->second)));
   bool helper_invalidator_tail =
       helper_temporal_invalidate_tail(r) || open_workspace_invalidator(r);
-  directory_reader |=
-      helper_directory_scope || helper_cleanup_tail || helper_verifier_tail ||
-      background_helper_workspace_scope_rule(r) ||
-      (pipe_key_action(r->action) && helper_pathname_setting(&r->second));
+  directory_reader |= helper_directory_scope || helper_cleanup_tail ||
+                      helper_verifier_tail ||
+                      background_helper_workspace_scope_rule(r) ||
+                      (pipe_key_action(r->action) &&
+                       (helper_pathname_setting(&r->second) ||
+                        r->second.pipe_key_uses_helper_directory));
   directory_writer |=
       (r->background_pending_by_workspace &&
        helper_workspace_directory_kind(r->first.kind)) ||
       (helper_pathname_setting(&r->first) &&
        (layered_setting_rule(r) || pipe_key_action(r->action))) ||
+      (pipe_key_action(r->action) && r->first.pipe_key_uses_helper_directory) ||
       scoped_path_creator_cleanup(r) ||
       (batch_invocation_verification(r) &&
        (helper_attempt_path_kind(r->first.kind) ||
@@ -6017,6 +6025,11 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
        r->pipe_environment_pairs.length ||
        r->first.pipe_option_key_named_profile ||
        r->second.pipe_option_key_named_profile))
+    return false;
+  if (((r->first.pipe_key_uses_helper_directory ||
+        r->second.pipe_key_uses_helper_directory) &&
+       !r->pipe_key_lexical_directory) ||
+      (r->invalidator && r->invalidator->pipe_key_uses_helper_directory))
     return false;
   sg_effect_operand_bytes_t classes = r->pipe_environment_classes;
   if (classes.length) {
@@ -7695,6 +7708,8 @@ static SHELL_NONNULL(1,
          a->setting_value_origin == b->setting_value_origin &&
          setting_named_rows(a) == setting_named_rows(b) &&
          a->pipe_option_key_named_profile == b->pipe_option_key_named_profile &&
+         a->pipe_key_uses_helper_directory ==
+             b->pipe_key_uses_helper_directory &&
          a->pipe_option_key_environment_profile ==
              b->pipe_option_key_environment_profile &&
          !memcmp(a->pipe_option_key_environment_profile_by_name,
@@ -14481,6 +14496,7 @@ typedef struct {
   size_t first;
   const shell_dep_graph_t *graph;
   sg_effect_operand_bytes_t profile_helper_directory;
+  sg_effect_operand_bytes_t *key_helper_directory;
   setting_evidence_t *alternate_evidence;
   bool *profile_cwd_read;
   bool profile_alternate, profile_in_helper;
@@ -16561,16 +16577,23 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
                             const unsigned char *argv,
                             setting_origin_view_t origin,
                             sg_effect_operand_bytes_t *key) {
-  if (helper_pathname_setting(clause)) {
+  bool profile_path = helper_pathname_setting(clause);
+  if (profile_path)
     origin.profile_in_helper =
         !clause->operand_model->helper_file_relative_to_invocation;
-    if (clause->helper_directory_argument) {
-      origin.profile_helper_directory = helper_declared_directory_operand(
-          clause, argv, head, origin.first, NULL);
-      if (!origin.profile_helper_directory.data ||
-          helper_directory_source(clause, origin.node, origin.arguments) !=
-              FACT_YES)
+  if ((profile_path || origin.key_helper_directory) &&
+      clause->helper_directory_argument) {
+    sg_effect_operand_bytes_t directory = helper_declared_directory_operand(
+        clause, argv, head, origin.first, NULL);
+    if (!directory.data ||
+        helper_directory_source(clause, origin.node, origin.arguments) !=
+            FACT_YES) {
+      if (profile_path)
         return SETTING_UNPROVED;
+    } else {
+      origin.profile_helper_directory = directory;
+      if (origin.key_helper_directory)
+        *origin.key_helper_directory = directory;
     }
   }
   ++origin.first; /* The scan begins just after the admitted executable. */
@@ -16850,6 +16873,11 @@ static SHELL_NONNULL(1, 2, 3) sg_effect_operand_bytes_t
                                   &field, NULL)) {
     return (sg_effect_operand_bytes_t){0};
   }
+  sg_effect_operand_bytes_t delimiter =
+      clause->operand_model->helper_window_marker;
+  if (position + 1u == head_index && delimiter.length &&
+      same_operand_word(field.payload, field.payload_length, delimiter))
+    return (sg_effect_operand_bytes_t){0};
   if (field.payload_length > SG_EFFECT_MAX_PATH)
     return (sg_effect_operand_bytes_t){0};
   sg_effect_operand_bytes_t path = helper_path_operand(
@@ -34653,7 +34681,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) setting_evidence_t
                         operand_storage_t *storage, sg_error_t *error,
                         command_subject_index_t *subjects,
                         unsigned char argv[EFFECT_ARGV_CAPACITY],
-                        sg_effect_operand_bytes_t *key) {
+                        sg_effect_operand_bytes_t *key,
+                        sg_effect_operand_bytes_t *key_directory) {
   const sg_effect_operand_model_t *model = clause->operand_model;
   effect_argv_cursor_t cursor = {0};
   if (frame_modeled_argv(node, model, storage, subjects, argv, &cursor) !=
@@ -34662,8 +34691,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) setting_evidence_t
                           subjects, error) != FACT_YES ||
       *error != SG_OK)
     return SETTING_UNPROVED;
-  setting_origin_view_t origin = {
-      .node = node, .arguments = subjects->arguments, .graph = subjects->graph};
+  setting_origin_view_t origin = {.node = node,
+                                  .arguments = subjects->arguments,
+                                  .graph = subjects->graph,
+                                  .key_helper_directory = key_directory};
   return helper_last_setting_kind(clause->kind)
              ? framed_helper_setting(clause, argv, &cursor, error, origin, key)
              : framed_setting_evidence(clause, argv, &cursor, origin, key);
@@ -34672,10 +34703,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) setting_evidence_t
 /* Launch directory lanes describe requests, not runtime aliases. Compare
  * the conservative product across independent endpoints; equally sized
  * covers are not evidence that the two commands observed the same lane. */
-static SHELL_NONNULL(1, 2, 3) fact_truth_t
+static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
     pipe_lexical_directories(const shell_dep_graph_t *graph,
                              const uint32_t *owner,
-                             const sg_effect_operand_bytes_t *values) {
+                             const sg_effect_operand_bytes_t *values,
+                             const sg_effect_operand_bytes_t *helper,
+                             unsigned helper_roles) {
   effect_file_key_t key[2][2];
   unsigned count[2];
   for (unsigned j = 0; j < 2; ++j) {
@@ -34684,15 +34717,31 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
     if (!value.length)
       return FACT_UNKNOWN;
     bool relative = value.data[0] != '/';
-    uint16_t alternate = relative ? cmd->cwd_alternate : 0u;
-    if (relative && !alternate && (!cmd->cwd_known || !cmd->cwd_absolute))
+    bool in_helper = relative && (helper_roles & (1u << j));
+    if (in_helper && !helper[j].data)
+      return FACT_UNKNOWN;
+    bool needs_wrapper_base =
+        relative && (!in_helper || helper[j].data[0] != '/');
+    uint16_t alternate = needs_wrapper_base ? cmd->cwd_alternate : 0u;
+    if (needs_wrapper_base && !alternate &&
+        (!cmd->cwd_known || !cmd->cwd_absolute))
       return FACT_UNKNOWN;
     count[j] = alternate ? 2u : 1u;
-    if (!lexical_operand_key_at(graph, value, relative ? cmd->cwd_offset : 0u,
-                                &key[j][0]) ||
-        (alternate &&
-         !lexical_operand_key_at(graph, value, alternate - 1u, &key[j][1])))
-      return FACT_UNKNOWN;
+    for (unsigned lane = 0; lane < count[j]; ++lane) {
+      uint32_t offset = lane ? alternate - 1u : cmd->cwd_offset;
+      if (in_helper) {
+        helper_path_lane_t base = {.offset = offset,
+                                   .known_absolute = needs_wrapper_base,
+                                   .directory = helper[j]};
+        if (!helper_file_in_declared_directory(graph, value.data, value.length,
+                                               base, &key[j][lane])
+                 .data)
+          return FACT_UNKNOWN;
+      } else if (!lexical_operand_key_at(graph, value, relative ? offset : 0u,
+                                         &key[j][lane])) {
+        return FACT_UNKNOWN;
+      }
+    }
   }
   unsigned grades = 0;
   for (unsigned i = 0; i < count[0]; ++i)
@@ -34795,15 +34844,22 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
   operand_storage_t storage[2];
   unsigned char argv[2][EFFECT_ARGV_CAPACITY];
   sg_effect_operand_bytes_t values[2][2];
+  sg_effect_operand_bytes_t helper_directory[2] = {0};
+  unsigned helper_roles = 0u;
   unsigned widths[2] = {1u, 1u};
   const sg_effect_clause_t *selector[] = {&rule->first, &rule->second};
   for (unsigned role = 0; role < 2; ++role) {
     const sg_effect_clause_t *endpoint = selector[role];
     const shell_dep_node_t *node = &subjects->graph->nodes[owner[role]];
     if (option_key_kind(endpoint->kind)) {
+      sg_effect_operand_bytes_t *directory = NULL;
+      if (endpoint->pipe_key_uses_helper_directory) {
+        helper_roles |= 1u << role;
+        directory = &helper_directory[role];
+      }
       setting_evidence_t selected =
           selected_option_key(node, endpoint, &storage[role], error, subjects,
-                              argv[role], &values[role][0]);
+                              argv[role], &values[role][0], directory);
       if (*error != SG_OK)
         return FACT_UNKNOWN;
       if (selected == SETTING_MATCH)
@@ -34847,7 +34903,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
                                                  values[1][right]};
       fact_truth_t grade =
           rule->pipe_key_lexical_directory
-              ? pipe_lexical_directories(subjects->graph, owner, pair)
+              ? pipe_lexical_directories(subjects->graph, owner, pair,
+                                         helper_directory, helper_roles)
               : pipe_values_compatible(pair[0], pair[1], index);
       /* A mixed or unresolved grade can never become certain afterward. */
       grades |= 1u << grade;

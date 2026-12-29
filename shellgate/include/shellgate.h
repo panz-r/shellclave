@@ -2990,6 +2990,12 @@ typedef struct {
    * profile name. Cannot use lexical-directory comparison.
    * Matching policy labels say nothing about actual configuration files. */
   bool pipe_option_key_named_profile;
+  /* On a lexical-directory pipe comparison, interpret relative setting
+   * keys in this independently admitted helper's declared directory.
+   * Applies to the selected option or its declared environment fallback.
+   * An unproved helper directory gives no relative key. Absolute keys
+   * do not depend on it. No actual chdir or filesystem identity is proved. */
+  bool pipe_key_uses_helper_directory;
   /* Type an option-key endpoint's local environment fallback as a named
    * profile request in this one-based opaque option vocabulary. Decode
    * only the actual precedence winner. Unknown and empty noncontributing
@@ -4450,8 +4456,8 @@ typedef struct {
 
   /* On pipe-key compatibility, compare directory requests after lexical
    * normalization rather than opaque bytes or a relation table. Relative
-   * requests use that endpoint's represented launch CWD; on a helper
-   * selector the author adopts the wrapper's launch directory. Every
+   * requests use that endpoint's represented launch CWD, unless a helper
+   * endpoint explicitly uses its declared helper directory. Every
    * covered pairing must agree. Parent components, empty keys or an
    * unknown relative base supply no proof. No file identity is asserted. */
   bool pipe_key_lexical_directory;

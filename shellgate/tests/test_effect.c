@@ -6302,6 +6302,7 @@ static void test_pipe_effective_option_keys(void) {
   st_policy_t *wrapper = command_policy("launch_fixture -- * *");
   add_command_pattern(wrapper, "launch_fixture -- * * *");
   add_command_pattern(wrapper, "launch_fixture -- * * * *");
+  add_command_pattern(wrapper, "launch_fixture * -- * *");
   st_policy_t *directory_change = command_policy("cd *");
   CHECK(sg_gate_add_policy_borrowed(gate, directory_change, SG_VERDICT_ALLOW) ==
         SG_OK);
@@ -6682,6 +6683,34 @@ static void test_pipe_effective_option_keys(void) {
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_effect_rule_t directory = rule;
   directory.pipe_key_lexical_directory = true;
+  sg_effect_rule_t helper_directory = directory;
+  helper_directory.id += 19u;
+  helper_directory.first.pipe_key_uses_helper_directory = true;
+  helper_directory.first.helper_directory_argument = 1u;
+  helper_directory.first.helper_directory_relative_to_wrapper = true;
+  CHECK(sg_gate_set_effect_rules(gate, &helper_directory, 1) == SG_OK);
+  check(gate,
+        "launch_fixture job -- render_fixture --layout=./work 2>&1 >out | "
+        "ingest_fixture -C/project/job/work 3<&0 <input",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "OUT_LAYOUT=./work launch_fixture /jobs -- render_fixture --stdout "
+        "2>&1 >out | ingest_fixture -C/jobs/work 3<&0 <input",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "launch_fixture /jobs -- render_fixture --layout=./work 2>&1 >out | "
+        "ingest_fixture -C/project/work 3<&0 <input",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, helper_directory.id);
+  check(gate,
+        "launch_fixture -- render_fixture --layout=./work 2>&1 >out | "
+        "ingest_fixture -C/project/work 3<&0 <input",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, helper_directory.id);
+  check(gate,
+        "launch_fixture -- render_fixture --layout=/jobs/work 2>&1 >out | "
+        "ingest_fixture -C/jobs/work 3<&0 <input",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  helper_directory.pipe_key_lexical_directory = false;
+  CHECK(sg_gate_set_effect_rules(gate, &helper_directory, 1) == SG_ERR_INVALID);
   CHECK(sg_gate_set_effect_rules(gate, &directory, 1) == SG_OK);
   check(gate,
         "launch_fixture -- render_fixture --layout=./work// 2>&1 >out | "
