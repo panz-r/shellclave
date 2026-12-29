@@ -5108,6 +5108,13 @@ typedef struct {
    * write per record of no more than maximum_record_bytes. pipe_atomic_bytes
    * is a caller-supplied platform/executor assumption, never a measurement. */
   const st_policy_t *atomic_record_form;
+  /* In closed-cohort mode every potential stdout author for the selected
+   * modeled pipe must have the complete record form or a separate exact
+   * silent assertion. Retained non-stdout edges into the selected stream
+   * are not part of this dialect and cannot pass. Outside this mode an
+   * unrelated command is not assumed to be a record writer. */
+  const st_policy_t *atomic_record_silent_form;
+  bool atomic_record_closed_cohort;
   uint32_t maximum_record_bytes, pipe_atomic_bytes;
   /* EXACT_DISPATCH_IDS only. 1..64 distinct nonempty byte IDs as a
    * strict netstring list. The compiled rule takes a private copy. */

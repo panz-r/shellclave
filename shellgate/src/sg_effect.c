@@ -5760,6 +5760,10 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   if (r->read_recovery_head_only &&
       r->action != SG_EFFECT_REQUIRE_ASSIGNED_READ_RECOVERY)
     return false;
+  if ((r->atomic_record_closed_cohort &&
+       r->action != SG_EFFECT_REQUIRE_ATOMIC_PIPE_RECORDS) ||
+      (r->atomic_record_silent_form && !r->atomic_record_closed_cohort))
+    return false;
   if (r->action == SG_EFFECT_REQUIRE_ATOMIC_PIPE_RECORDS
           ? !r->atomic_record_form || !r->maximum_record_bytes ||
                 !r->pipe_atomic_bytes
@@ -33070,11 +33074,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
   uint16_t pipes[SHELL_DEP_MAX_NODES];
   memset(pipes, 0xff, graph->node_count * sizeof(*pipes));
   bool selected = false;
+  bool closed = step->rule.atomic_record_closed_cohort;
   sg_error_t error = SG_OK;
   for (uint32_t j = 0; j < graph->edge_count; ++j) {
     const shell_dep_edge_t *edge = &graph->edges[j];
     if (edge->type != SHELL_EDGE_PIPE || edge->dir != SHELL_DIR_FORWARD ||
-        edge->source_fd != 1u || edge->target_fd != 0u)
+        (!closed && edge->source_fd != 1u) || edge->target_fd != 0u)
       continue;
     const shell_dep_node_t *reader = &graph->nodes[edge->to];
     if (reader->type != SHELL_NODE_CMD ||
@@ -33087,6 +33092,15 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
       return error;
     if (scope == FACT_NO)
       continue;
+    if (edge->source_fd != 1u) {
+      if (edge->from < graph->node_count &&
+          graph->nodes[edge->from].type == SHELL_NODE_CMD &&
+          graph->nodes[edge->from].cmd.execution_excluded)
+        continue;
+      consider(best, rank, step, FACT_UNKNOWN, j, UINT32_MAX, edge->from,
+               edge->to);
+      return SG_OK;
+    }
     selected = true;
     pipes[edge->from] = (uint16_t)j;
   }
@@ -33120,8 +33134,18 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
              : FACT_UNKNOWN;
     if (error != SG_OK)
       return error;
-    if (scope == FACT_NO)
+    if (scope == FACT_NO && !closed)
       continue;
+    if (closed && scope == FACT_NO && step->rule.atomic_record_silent_form &&
+        argv) {
+      fact_truth_t silent =
+          framed_command_test(node, step->rule.atomic_record_silent_form, argv,
+                              cursor.used, subjects, &error);
+      if (error != SG_OK)
+        return error;
+      if (silent == FACT_YES)
+        continue;
+    }
     fact_truth_t form =
         argv ? framed_command_test(node, step->rule.atomic_record_form, argv,
                                    cursor.used, subjects, &error)
@@ -33132,6 +33156,21 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
         form != FACT_YES ||
         step->rule.maximum_record_bytes > step->rule.pipe_atomic_bytes ||
         !cmd->stdout_pipe_stderr_separate;
+    if (closed && (scope != FACT_YES || unsafe || source == UINT32_MAX)) {
+      uint16_t edge = UINT16_MAX;
+      if (source != UINT32_MAX)
+        edge = pipes[source];
+      else
+        for (uint32_t t = 0; t < graph->node_count; ++t)
+          if (pipes[t] != UINT16_MAX) {
+            edge = pipes[t];
+            break;
+          }
+      consider(best, rank, step, FACT_UNKNOWN,
+               edge != UINT16_MAX ? edge : UINT32_MAX, UINT32_MAX, j,
+               edge != UINT16_MAX ? graph->edges[edge].to : UINT32_MAX);
+      return SG_OK;
+    }
     add_record_writer(source == UINT32_MAX ? &opaque : &writers[source],
                       (uint8_t)j, cmd->backgrounded || source == UINT32_MAX,
                       unsafe);

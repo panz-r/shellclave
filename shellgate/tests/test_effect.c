@@ -12506,7 +12506,26 @@ test_declared_pipe_records_require_single_atomic_write_for_overlap(void) {
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   rule.pipe_atomic_bytes = 0;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  st_policy_t *quiet = command_policy("wait");
+  rule.pipe_atomic_bytes = 24;
+  rule.atomic_record_closed_cohort = true;
+  rule.atomic_record_silent_form = quiet;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "{ emit --whole A & emit --whole B; wait; } | parse_rows",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "{ emit --whole A & stray; wait; } | parse_rows",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "{ emit --whole A & stray >log; wait; } | parse_rows",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "{ emit --whole A & stray 2>&1 >log; wait; } | parse_rows",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "stray | parse_rows", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "stray | other", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.atomic_record_closed_cohort = false;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
+  st_policy_free(quiet);
   st_policy_free(whole);
   st_policy_free(reader);
   st_policy_free(writer);
