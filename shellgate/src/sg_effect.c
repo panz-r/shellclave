@@ -18627,6 +18627,39 @@ static SHELL_NONNULL(1) fact_truth_t
                                         relation ? relation[owner] : 0u);
 }
 
+typedef struct {
+  uint32_t minimum_upper, maximum_lower;
+} launch_limit_extrema_t;
+
+#ifdef SHELLGATE_TEST_ALLOCATOR
+static _Thread_local size_t test_launch_limit_extrema_builds;
+size_t sg_test_launch_limit_extrema_builds(void) {
+  return test_launch_limit_extrema_builds;
+}
+#endif
+
+/* A cheap negative screen for proof-only interval rules. It deliberately
+ * keeps the extrema separate: they need not come from the same owner.
+ * The existing owner walk remains responsible for a definite witness. */
+static SHELL_NONNULL(1) launch_limit_extrema_t
+    launch_limit_extrema(const shell_flow_resource_limit_range_t *rows,
+                         uint32_t count) {
+#ifdef SHELLGATE_TEST_ALLOCATOR
+  ++test_launch_limit_extrema_builds;
+#endif
+  launch_limit_extrema_t out = {.minimum_upper = UINT32_MAX};
+  for (uint32_t j = 0; j < count; ++j) {
+    shell_flow_resource_limit_range_t row = rows[j];
+    if (!row.upper)
+      continue;
+    if (row.upper < out.minimum_upper)
+      out.minimum_upper = row.upper;
+    if (row.lower > out.maximum_lower)
+      out.maximum_lower = row.lower;
+  }
+  return out;
+}
+
 /* Use the original pathname-open census and its setup coverage, not the
  * command's launch-state range. Missing capture cannot pass a strict rule. */
 static SHELL_NONNULL(1, 2, 7, 8, 9, 10, 11, 12, 13) sg_error_t
@@ -40049,6 +40082,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
   uint8_t umask_union_indexed = 0;
   shell_flow_umask_bits_t any_umask[3];
   shell_flow_umask_index_t umask;
+  uint64_t limit_screen_seen = 0, limit_screen_ready = 0;
+  launch_limit_extrema_t limit_screens[2u * SHELL_FLOW_SOFT_LIMIT_COUNT];
   uint32_t limit_indexed = 0, limit_seeds = 0;
   bool limit_seeds_checked = false;
   shell_flow_umask_setup_index_t setup_umask;
@@ -40978,6 +41013,32 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
             limit_indexed |= bit;
           }
           limit_index = step->rule.first.resource_hard_limit ? hard : soft;
+        }
+      }
+      const sg_effect_clause_t *interval = &step->rule.first;
+      if (!setup_limit && limit_index &&
+          step->rule.action == SG_EFFECT_DENY_IF &&
+          !resource_headroom_requested(interval) &&
+          !requested_resource_relation(interval)) {
+        unsigned role =
+            resource +
+            (interval->resource_hard_limit ? SHELL_FLOW_SOFT_LIMIT_COUNT : 0u);
+        uint64_t bit = UINT64_C(1) << role;
+        if ((limit_screen_seen & bit) && !(limit_screen_ready & bit)) {
+          limit_screens[role] =
+              launch_limit_extrema(limit_index, graph->node_count);
+          limit_screen_ready |= bit;
+        }
+        limit_screen_seen |= bit;
+        if (limit_screen_ready & bit) {
+          launch_limit_extrema_t bounds = limit_screens[role];
+          if (bounds.minimum_upper >= interval->minimum_soft_limit + 1u &&
+              bounds.maximum_lower <= interval->maximum_soft_limit + 1u) {
+            if (graph->node_count > SG_EFFECT_MAX_VISITS - visits)
+              return SG_ERR_TRUNC;
+            visits += graph->node_count;
+            continue;
+          }
         }
       }
       bool decided = false;

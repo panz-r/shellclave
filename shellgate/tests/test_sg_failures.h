@@ -59,6 +59,7 @@ bool sg_test_cyclic_reset(bool workspace, uint8_t reset_key, uint16_t *witness)
 size_t sg_test_metadata_reset_projections(void);
 size_t sg_test_pipe_key_edge_walks(void);
 size_t sg_test_pipe_environment_activations(void);
+size_t sg_test_launch_limit_extrema_builds(void);
 size_t sg_test_possible_umask_unions(void);
 size_t sg_test_environment_launch_candidate_builds(void);
 size_t sg_test_background_conflict_scans(void);
