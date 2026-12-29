@@ -51601,6 +51601,23 @@ static void test_declared_named_setting_profiles(void) {
   check(gate, "PROFILE=strict transport --config=compat --clear-config",
         SG_EFFECT_NO_MATCH, 0, 0);
 
+  const char overridden[] =
+      "transport --config=undefined --clear-config --profile=strict";
+  check(gate, overridden, SG_EFFECT_NO_MATCH, 0, 0);
+  model.setting_requires_declared_argv_profiles = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, overridden, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "transport --config=managed --clear-config --profile=strict",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport --profile=strict -- --config=undefined",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  model.setting_first_configuration_wins = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "transport --config=managed -vCundefined", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  model.setting_first_configuration_wins = false;
+  model.setting_requires_declared_argv_profiles = false;
+
   model.setting_named_profile_values = (sg_effect_operand_bytes_t)OPERAND_TEXT(
       "2:-C,7:managed,3:old,8:--config,7:managed,6:strict,"
       "2:-C,8:managed2,6:strict,");

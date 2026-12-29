@@ -1760,6 +1760,8 @@ static SHELL_NONNULL(1) sg_effect_operand_model_t
       .setting_first_explicit_wins = model->setting_first_explicit_wins,
       .setting_first_configuration_wins =
           model->setting_first_configuration_wins,
+      .setting_requires_declared_argv_profiles =
+          model->setting_requires_declared_argv_profiles,
       .setting_opaque_long_attached_optional =
           model->setting_opaque_long_attached_optional,
       .setting_opaque_long_equals_only = model->setting_opaque_long_equals_only,
@@ -3006,6 +3008,11 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
         !setting_supports_state_sources(c->kind)) ||
        (!model->setting_opaque_markers.length &&
         !model->setting_opaque_value_options.length)))
+    return false;
+  if (model->setting_requires_declared_argv_profiles &&
+      ((!helper_last_setting_kind(c->kind) &&
+        !setting_supports_state_sources(c->kind)) ||
+       !model->setting_named_profile_values.length))
     return false;
   if (model->setting_allowed_prefixes && !setting_set_kind(c->kind) &&
       c->kind != SG_EFFECT_COMMAND_HELPER_LAST_OPTION_IN_SET)
@@ -7234,6 +7241,8 @@ static SHELL_NONNULL(1, 2) bool equal_operand_model(
           a->setting_first_explicit_wins == b->setting_first_explicit_wins &&
           a->setting_first_configuration_wins ==
               b->setting_first_configuration_wins &&
+          a->setting_requires_declared_argv_profiles ==
+              b->setting_requires_declared_argv_profiles &&
           a->setting_stop_at_operand == b->setting_stop_at_operand &&
           a->window_positional_data == b->window_positional_data &&
           a->window_stop_at_double_dash == b->window_stop_at_double_dash &&
@@ -14548,6 +14557,9 @@ static SHELL_NONNULL(1, 2) bool select_named_profile(
   bool may_reset = false;
   const sg_installed_profile_t *row = lookup_requested_profile(
       model, canonical, profile, origin, SETTING_ROW_ARGV_SOURCE, &may_reset);
+  if (model->spec.setting_requires_declared_argv_profiles &&
+      (!row || !eligible))
+    return false;
   uint8_t flags = row ? row->flags : 0u;
   sg_effect_operand_bytes_t value = {0};
   uint8_t named_row = 0u;
@@ -14742,9 +14754,10 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
      * A non-option field is still owned by the pending selector. */
     if (pending_profile && optional_profile_next &&
         (status == SHELL_NETSTRING_DONE || stop_marker || option_shaped)) {
-      select_named_profile(&selection, installed, pending_profile,
-                           (sg_effect_operand_bytes_t){0}, pending_literal,
-                           origin);
+      if (!select_named_profile(&selection, installed, pending_profile,
+                                (sg_effect_operand_bytes_t){0}, pending_literal,
+                                origin))
+        return SETTING_UNPROVED;
       pending_profile = 0;
       optional_profile_next = false;
     }
@@ -14865,15 +14878,16 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
               !setting_source_literal(origin, position, literal_controls,
                                       &origin_cursor))
             return SETTING_UNPROVED;
-          if (action > SETTING_PROFILE_FLAG)
-            select_named_profile(
-                &selection, installed, (uint8_t)action,
-                (sg_effect_operand_bytes_t){0},
-                setting_control_source(origin, position, &field, i + 1u,
-                                       &origin_cursor, literal_profiles,
-                                       literal_profile_controls),
-                origin);
-          else
+          if (action > SETTING_PROFILE_FLAG) {
+            if (!select_named_profile(
+                    &selection, installed, (uint8_t)action,
+                    (sg_effect_operand_bytes_t){0},
+                    setting_control_source(origin, position, &field, i + 1u,
+                                           &origin_cursor, literal_profiles,
+                                           literal_profile_controls),
+                    origin))
+              return SETTING_UNPROVED;
+          } else
             apply_setting_marker(
                 &selection, action, marker_values,
                 action < SETTING_SHORT_ACCEPT ||
@@ -14974,12 +14988,14 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
       if (!setting_source_literal(origin, position, literal_controls,
                                   &origin_cursor))
         return SETTING_UNPROVED;
-      select_named_profile(
-          &selection, installed, (uint8_t)(SETTING_PROFILE_FLAG + flag),
-          (sg_effect_operand_bytes_t){0},
-          setting_control_source(origin, position, &field, 0u, &origin_cursor,
-                                 literal_profiles, literal_profile_controls),
-          origin);
+      if (!select_named_profile(
+              &selection, installed, (uint8_t)(SETTING_PROFILE_FLAG + flag),
+              (sg_effect_operand_bytes_t){0},
+              setting_control_source(origin, position, &field, 0u,
+                                     &origin_cursor, literal_profiles,
+                                     literal_profile_controls),
+              origin))
+        return SETTING_UNPROVED;
       continue;
     }
     if (!expect_value) {

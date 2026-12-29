@@ -2271,6 +2271,10 @@ typedef struct {
    * value does not acquire the layer. Explicit and environment precedence
    * are otherwise unchanged. */
   bool setting_first_configuration_wins;
+  /* Require an eligible declared argv profile row for every configuration
+   * request, not just the winning one. A consumed data field is not a request.
+   * Neither precedence nor a later reset certifies an undeclared request. */
+  bool setting_requires_declared_argv_profiles;
   /* Require source-literal fields for selected setting grammar controls:
    * stop boundaries, resets, opaque option selectors and skipped value
    * options. The payload consumed by a skip is not itself a control.
