@@ -11637,6 +11637,49 @@ static void test_entry_positional_forwarding(void) {
   st_policy_free(head);
 }
 
+static void test_wait_source_is_same_shell_launch(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~(SHELL_FEAT_CONDITIONALS |
+                                            SHELL_FEAT_BACKGROUND)) == SG_OK);
+  st_policy_t *wait = command_policy("wait");
+  st_policy_t *producer = command_policy("render project");
+  sg_effect_rule_t rule = {
+      .id = 60649,
+      .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = wait},
+      .second = {.kind = SG_EFFECT_COMMAND, .owner_policy = producer},
+      .action = SG_EFFECT_REQUIRE_WAIT_LAUNCH_SOURCE,
+      .outcome = SG_VERDICT_DENY,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "render project & wait \"$!\"", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "render project & command wait -f -- \"$!\"", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "render other & wait \"$!\"", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "if probe; then render project & fi; wait \"$!\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "render project & wait 12", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "render project & pid=$! && wait -- \"$pid\"", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate,
+        "render project & if pid=$!; then render other & wait -- \"$pid\"; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "render project & pid=$! && ( wait -- \"$pid\" )",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "render project & pid=$! && wait -- \"$other\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "render project & log \"$!\"", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.join = SG_EFFECT_JOIN_OWNER;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(producer);
+  st_policy_free(wait);
+}
+
 static void test_absent_status_is_not_generic_failure(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -70107,6 +70150,7 @@ int main(void) {
   test_literal_recipe_input_prefix();
   test_entry_positional_forwarding();
   test_absent_status_is_not_generic_failure();
+  test_wait_source_is_same_shell_launch();
   test_accounting_before_process_handoff();
   test_prior_success();
   test_umask_policy();

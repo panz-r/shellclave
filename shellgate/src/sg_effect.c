@@ -6555,7 +6555,8 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       !(prior_return_action(r->action) &&
         file_observation_kind(r->second.kind)))
     return false;
-  if (r->action == SG_EFFECT_REQUIRE_PRIOR_EXACT_STATUS)
+  if (r->action == SG_EFFECT_REQUIRE_PRIOR_EXACT_STATUS ||
+      r->action == SG_EFFECT_REQUIRE_WAIT_LAUNCH_SOURCE)
     return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
            r->second.kind == SG_EFFECT_COMMAND && r->second.owner_policy &&
            !r->join && !r->invalidator && valid_clause(&r->first) &&
@@ -13548,8 +13549,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 6) fact_truth_t
  * uses the ordinary argv framing and trie, but never caches the head-only
  * result as full-argv membership or treats it as executable identity. */
 static SHELL_NONNULL(1, 2, 3) fact_truth_t
-    positional_head_policy(const shell_dep_cmd_t *cmd,
-                           const st_policy_t *policy, sg_error_t *error) {
+    request_head_policy(const shell_dep_cmd_t *cmd, const st_policy_t *policy,
+                        sg_error_t *error) {
   if (!cmd->effective_command_known)
     return FACT_UNKNOWN;
   char word[EFFECT_ARGV_CAPACITY];
@@ -13588,8 +13589,8 @@ static SHELL_NONNULL(1, 2, 5, 6, 7) sg_error_t eval_entry_positionals(
     if (owner == origin && tail == SHELL_POSITIONAL_WORD_VECTOR)
       continue;
     sg_error_t error = SG_OK;
-    fact_truth_t subject = positional_head_policy(
-        &node->cmd, step->rule.first.owner_policy, &error);
+    fact_truth_t subject =
+        request_head_policy(&node->cmd, step->rule.first.owner_policy, &error);
     if (error != SG_OK)
       return error;
     fact_truth_t predicate =
@@ -30688,6 +30689,131 @@ static SHELL_NONNULL(1, 3, 4) sg_error_t
   return SG_OK;
 }
 
+/* Share the actual reached parent phases with environment, job and
+ * background lifecycle queries, without triggering unrelated analyses. */
+static SHELL_NONNULL(1, 2) sg_error_t
+    background_parent_commands(background_parent_cache_t *parent,
+                               uint32_t *visits) {
+  if (!parent->commands_ready) {
+    if (parent->graph.point_count > SG_EFFECT_MAX_VISITS - *visits)
+      return SG_ERR_TRUNC;
+    *visits += parent->graph.point_count;
+    shell_flow_command_index_build(&parent->graph, &parent->reached,
+                                   &parent->commands);
+    parent->commands_ready = true;
+#ifdef SHELLGATE_TEST_ALLOCATOR
+    ++test_background_parent_censuses;
+#endif
+  }
+  return SG_OK;
+}
+
+typedef struct {
+  bool direct_ready, saved_ready;
+  sg_effect_operand_bytes_t saved_name;
+  shell_flow_last_job_wait_index_t direct, saved;
+} wait_launch_memo_t;
+
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
+    eval_wait_launch_source(const sg_effect_step_t *step,
+                            const shell_dep_graph_t *graph,
+                            background_parent_cache_t *parent,
+                            wait_launch_memo_t *memo,
+                            command_subject_index_t *subjects, uint32_t *visits,
+                            sg_effect_result_t *best, int *rank) {
+  /* No special argv materialization for the selector. Select over the
+   * effective head; match the producer with the ordinary full-argv trie. */
+  uint32_t next = 0;
+  bool modeled = false;
+  const shell_flow_command_index_t *phases = NULL;
+  while (true) {
+    if (next == graph->node_count)
+      return SG_OK;
+    uint32_t owner = charge_effect_owner(
+        phases ? shell_flow_command_next_possible(phases, (uint8_t)next,
+                                                  (uint8_t)graph->node_count)
+               : next,
+        graph->node_count, &next, visits);
+    if (owner == EFFECT_OWNER_LIMIT)
+      return SG_ERR_TRUNC;
+    if (owner == EFFECT_OWNER_END)
+      return SG_OK;
+    const shell_dep_node_t *node = &graph->nodes[owner];
+    if (node->type != SHELL_NODE_CMD ||
+        node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
+      continue;
+    sg_error_t error = SG_OK;
+    fact_truth_t subject =
+        request_head_policy(&node->cmd, step->rule.first.owner_policy, &error);
+    if (error != SG_OK)
+      return error;
+    if (subject == FACT_NO)
+      continue;
+    if (!modeled) {
+      error = prepare_background_parent(graph, 1, visits, parent);
+      if (error != SG_OK)
+        return error;
+      if (parent->available) {
+        error = background_parent_commands(parent, visits);
+        if (error != SG_OK)
+          return error;
+        phases = &parent->commands;
+      }
+      modeled = true;
+      if (phases &&
+          shell_flow_command_invocation_status(phases, (uint8_t)owner) ==
+              SHELL_FLOW_INVOCATION_UNREACHED)
+        continue;
+    }
+    uint8_t launch = SHELL_FLOW_NO_OWNER;
+    if (phases && subject == FACT_YES) {
+      const char *name = NULL;
+      size_t length = 0;
+      bool direct = shell_dep_wait_last_job_request(&node->cmd);
+      bool saved = !direct &&
+                   shell_dep_wait_named_job_request(&node->cmd, &name, &length);
+      if (direct || saved) {
+        sg_effect_operand_bytes_t requested = {name, length};
+        if (direct ? !memo->direct_ready
+                   : !memo->saved_ready ||
+                         !equal_operand_bytes(memo->saved_name, requested)) {
+          unsigned charge = 12u * parent->graph.point_count;
+          if (charge > SG_EFFECT_MAX_VISITS - *visits)
+            return SG_ERR_TRUNC;
+          *visits += charge;
+          ensure_flow_schedule(&parent->graph, &parent->reached,
+                               &parent->schedule);
+          if (direct) {
+            shell_flow_last_job_wait_index_build(graph, &parent->graph, phases,
+                                                 &parent->schedule.value,
+                                                 &memo->direct);
+            memo->direct_ready = true;
+          } else {
+            shell_flow_saved_job_wait_index_build(graph, &parent->graph, phases,
+                                                  &parent->schedule.value, name,
+                                                  length, &memo->saved);
+            memo->saved_name = requested;
+            memo->saved_ready = true;
+          }
+        }
+        launch = direct ? memo->direct.owner[owner] : memo->saved.owner[owner];
+      }
+    }
+    fact_truth_t met =
+        launch != SHELL_FLOW_NO_OWNER
+            ? memoized_command_test(subjects, &graph->nodes[launch],
+                                    step->rule.second.owner_policy, &error)
+            : FACT_UNKNOWN;
+    if (error != SG_OK)
+      return error;
+    fact_truth_t violation = requirement_violation(subject, met);
+    consider(best, rank, step, violation, UINT32_MAX, UINT32_MAX, owner,
+             launch == SHELL_FLOW_NO_OWNER ? UINT32_MAX : launch);
+    if (violation == FACT_YES)
+      return SG_OK;
+  }
+}
+
 static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t
     background_access_screen(background_parent_cache_t *cache,
                              const shell_flow_owner_set_t *writers,
@@ -30804,17 +30930,9 @@ static SHELL_NONNULL(1, 2, 3, 4) sg_error_t
                                    env_flow_context_t *context,
                                    env_prefix_index_t *environment,
                                    uint32_t *visits) {
-  if (!parent->commands_ready) {
-    if (parent->graph.point_count > SG_EFFECT_MAX_VISITS - *visits)
-      return SG_ERR_TRUNC;
-    *visits += parent->graph.point_count;
-    shell_flow_command_index_build(&parent->graph, &parent->reached,
-                                   &parent->commands);
-    parent->commands_ready = true;
-#ifdef SHELLGATE_TEST_ALLOCATOR
-    ++test_background_parent_censuses;
-#endif
-  }
+  sg_error_t error = background_parent_commands(parent, visits);
+  if (error != SG_OK)
+    return error;
   context->flow = &parent->graph;
   context->reachable = &parent->commands;
   context->reached = &parent->reached;
@@ -40582,6 +40700,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
                                       .document_keys = document_keys,
                                       .argv_cache = argv_cache};
   background_output_memo_t background_outputs = {0};
+  wait_launch_memo_t wait_launch = {0};
   background_parent_cache_t background_parent;
   background_parent.reset_schedule = reset_schedule;
   background_parent.checked = false;
@@ -40632,6 +40751,14 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
     if (step->rank < rank ||
         (step->rank == rank && best.status == SG_EFFECT_MATCH))
       break;
+    if (step->rule.action == SG_EFFECT_REQUIRE_WAIT_LAUNCH_SOURCE) {
+      error =
+          eval_wait_launch_source(step, graph, &background_parent, &wait_launch,
+                                  &subjects, &visits, &best, &rank);
+      if (error != SG_OK)
+        return error;
+      continue;
+    }
     uint16_t queries = step->flow_queries;
     if (queries & SG_FLOW_SCOPED_ORIGIN) {
       bool has_route;

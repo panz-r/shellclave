@@ -4226,6 +4226,14 @@ typedef enum {
    * cannot establish the requirement. This checks static route evidence. */
   SG_EFFECT_REQUIRE_PRIOR_EXACT_STATUS,
 
+  /* Require each selected wait request to have one exact selected async
+   * launch source in the same shell on all modeled incoming routes.
+   * Both clauses are COMMAND. The first trie selects the effective
+   * head alone, since the wait operand is dynamic. The second selects
+   * the complete launch argv. Neither matches runtime child status,
+   * establishes completion, or asserts uniqueness of a runtime PID. */
+  SG_EFFECT_REQUIRE_WAIT_LAUNCH_SOURCE,
+
   /* A COMMAND_HELPER_KEY labels a wrapper invocation for the same
    * route-local distinct-byte-key caps. Do not mix keys from exclusive
    * alternatives or treat several calls with one key as distinct. */
