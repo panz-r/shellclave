@@ -3839,9 +3839,11 @@ static bool open_origin_kind(sg_effect_kind_t kind);
 static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
   if (c->forbidden_operand_byte && c->kind != SG_EFFECT_COMMAND_ARG_NO_BYTE)
     return false;
-  if ((c->printf_assignment_target.data ||
-       c->printf_assignment_target.length) &&
+  if ((c->printf_assignment_target.data || c->printf_assignment_target.length ||
+       c->printf_assignment_limit_bytes || c->printf_assignment_max_bytes) &&
       c->kind != SG_EFFECT_COMMAND_PRINTF_ASSIGNMENT)
+    return false;
+  if (!c->printf_assignment_limit_bytes && c->printf_assignment_max_bytes)
     return false;
   if ((c->literal_stdin_prefix.data || c->literal_stdin_prefix.length) &&
       c->kind != SG_EFFECT_COMMAND_LITERAL_STDIN_PREFIX)
@@ -14545,6 +14547,15 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) sg_error_t
                 !memcmp(assignment.name, target.data, target.length)
             ? FACT_YES
             : FACT_NO;
+    if (met == FACT_YES && step->rule.first.printf_assignment_limit_bytes) {
+      shell_dep_printf_literal_assignment_t rendered;
+      met = !shell_dep_printf_literal_assignment(graph, owner, &rendered)
+                ? FACT_UNKNOWN
+            : rendered.rendered.bytes <=
+                    step->rule.first.printf_assignment_max_bytes
+                ? FACT_YES
+                : FACT_NO;
+    }
     fact_truth_t violation = requirement_violation(subject, met);
     consider(best, rank, step, violation, UINT32_MAX, UINT32_MAX, owner,
              UINT32_MAX);

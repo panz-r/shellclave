@@ -14071,6 +14071,22 @@ test_printf_assignment_destination_is_a_request_not_a_binding(void) {
         SG_VERDICT_DENY, rule.id);
   check(gate, "printf red", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "/usr/bin/printf -v target red", SG_EFFECT_NO_MATCH, 0, 0);
+  expected[0] = 's';
+  rule.first.printf_assignment_limit_bytes = true;
+  rule.first.printf_assignment_max_bytes = 3u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "printf -v scratch 'éx'", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "printf -v scratch 'éé'", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "printf -v scratch '%s' \"$data\"", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "printf -v scratch '%s\\n' ab c", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  rule.first.printf_assignment_max_bytes = 0u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "printf -v scratch '%s'", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "printf -v scratch 'x'", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
   rule.first.printf_assignment_target =
       (sg_effect_operand_bytes_t){"target[0]", 9u};
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);

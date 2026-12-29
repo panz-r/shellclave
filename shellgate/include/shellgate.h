@@ -3443,6 +3443,11 @@ typedef struct {
   sg_effect_operand_bytes_t literal_stdin_prefix;
   /* COMMAND_PRINTF_ASSIGNMENT only: exact ordinary destination spelling. */
   sg_effect_operand_bytes_t printf_assignment_target;
+  /* Optional byte cap on the conditional rendered value, not characters,
+   * assignability or the size of the variable after Bash type conversion.
+   * An enabled zero limit admits only a proved empty rendering. */
+  uint32_t printf_assignment_max_bytes;
+  bool printf_assignment_limit_bytes;
   /* COMMAND_DECIMAL_CAPTURE_ORIGIN only. The exact source regex is copied
    * at install. Select an ordinary one-based argv ordinal after the
    * direct head; preceding operands must each occupy one field. The
