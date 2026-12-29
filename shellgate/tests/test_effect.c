@@ -11919,6 +11919,58 @@ static void test_final_newline_loss_through_capture_replay(void) {
   st_policy_free(producer);
 }
 
+static void
+test_catalogue_protects_only_reached_prior_retention_dependencies(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *prune = command_policy("prune *");
+  st_policy_t *retain = command_policy("retain * *");
+  sg_effect_operand_model_t key = {
+      .shape_policy = prune, .command = OPERAND_TEXT("prune"), .argument = 1};
+  sg_effect_operand_model_t root[] = {{.shape_policy = retain,
+                                       .command = OPERAND_TEXT("retain"),
+                                       .argument = 1},
+                                      {.shape_policy = retain,
+                                       .command = OPERAND_TEXT("retain"),
+                                       .argument = 2}};
+  uint64_t deps[] = {0, 1, 2, 1, 0};
+  sg_effect_rule_t rules[2] = {{
+      .id = 60679,
+      .first = {.kind = SG_EFFECT_COMMAND_KEY,
+                .owner_policy = prune,
+                .operand_model = &key},
+      .second = {.kind = SG_EFFECT_COMMAND_KEY,
+                 .owner_policy = retain,
+                 .operand_model = root},
+      .action = SG_EFFECT_REQUIRE_SAFE_CATALOGUE_PRUNE,
+      .outcome = SG_VERDICT_DENY,
+      .retention_catalogue = {OPERAND_TEXT("1:A,1:B,1:C,1:D,1:E,"), deps, 0, 5},
+  }};
+  rules[1] = rules[0];
+  rules[1].id++;
+  rules[1].second.operand_model = &root[1];
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  check(gate, "retain C D; prune A", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rules[0].id);
+  check(gate, "retain E D; prune A", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rules[1].id);
+  check(gate, "retain C D; prune E", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "prune A; retain C D", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "if probe; then retain C D; else prune A; fi", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "if probe; then retain C D; fi; prune A", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rules[0].id);
+  check(gate, "retain C D || prune A", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "retain C D <input || prune A", SG_EFFECT_NO_MATCH, 0, 0);
+  rules[0].retention_catalogue.roots = 4;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  check(gate, "prune A", SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[0].id);
+  sg_gate_free(gate);
+  st_policy_free(retain);
+  st_policy_free(prune);
+}
+
 static void test_catalogue_protects_transitive_backup_dependencies(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -70871,6 +70923,7 @@ int main(void) {
   test_manifest_checks_prior_multiplicity_at_each_checkpoint();
   test_acknowledgment_requires_success_for_every_pending_offset();
   test_catalogue_protects_transitive_backup_dependencies();
+  test_catalogue_protects_only_reached_prior_retention_dependencies();
   test_final_newline_loss_through_capture_replay();
   test_cartesian_tuples_require_each_field_admitted();
   test_public_observation_count_must_not_depend_on_branch();

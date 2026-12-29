@@ -88,7 +88,10 @@ typedef struct {
 
 typedef struct {
   sg_effect_rule_t rule;
-  const sg_pipe_compat_entry_t *pipe_compat;
+  union {
+    const sg_pipe_compat_entry_t *pipe_compat;
+    const char *retention_closures; /* Dynamic retentions only; packed rows. */
+  };
   int rank;
   uint16_t flow_queries;
   union {
@@ -5611,7 +5614,7 @@ static SHELL_NONNULL(1) bool pipe_key_inherited_rule(
 
 static bool valid_retention_catalogue(sg_effect_retention_catalogue_t table) {
   if (!table.count || table.count > 64u || !table.dependencies ||
-      !table.ids.data || !table.ids.length || !table.roots ||
+      !table.ids.data || !table.ids.length ||
       table.ids.length > 64u * (SG_EFFECT_MAX_OPERAND_TEXT + 5u))
     return false;
   uint64_t range = shell_flow_label_plane(1u, table.count);
@@ -6663,11 +6666,19 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
            valid_clause(&r->second) &&
            !r->first.operand_model->route_key_relative_to_invocation &&
            !r->second.operand_model->route_key_relative_to_invocation;
-  if (r->action == SG_EFFECT_REQUIRE_SAFE_CATALOGUE_PRUNE)
-    return r->first.kind == SG_EFFECT_COMMAND_KEY && !r->invalidator &&
-           unary_effect_rule(r) && valid_clause(&r->first) &&
-           !r->first.operand_model->route_key_relative_to_invocation &&
-           !r->first.operand_model->command_key_from_explicit_executable;
+  if (r->action == SG_EFFECT_REQUIRE_SAFE_CATALOGUE_PRUNE) {
+    if (r->first.kind != SG_EFFECT_COMMAND_KEY || r->join || r->invalidator ||
+        !valid_clause(&r->first) ||
+        r->first.operand_model->route_key_relative_to_invocation ||
+        r->first.operand_model->command_key_from_explicit_executable)
+      return false;
+    if (r->second.kind == SG_EFFECT_NONE)
+      return unary_effect_rule(r) && table.roots;
+    return r->second.kind == SG_EFFECT_COMMAND_KEY &&
+           valid_clause(&r->second) &&
+           !r->second.operand_model->route_key_relative_to_invocation &&
+           !r->second.operand_model->command_key_from_explicit_executable;
+  }
   if (r->action == SG_EFFECT_REQUIRE_HANDLED_PENDING_PREFIX)
     return r->first.kind == SG_EFFECT_COMMAND_KEY &&
            r->second.kind == SG_EFFECT_COMMAND_KEY && !r->join &&
@@ -8637,9 +8648,19 @@ static SHELL_NONNULL(1) uint64_t
   return closure;
 }
 
-static SHELL_NONNULL(1, 2) void compile_retention_catalogue(
-    sg_effect_retention_catalogue_t *table, char **paths) {
+static SHELL_NONNULL(1,
+                     2) void compile_retention_catalogue(sg_effect_step_t *step,
+                                                         char **paths) {
+  sg_effect_retention_catalogue_t *table = &step->rule.retention_catalogue;
   table->roots = catalogue_closure(table->dependencies, table->roots);
+  if (step->rule.second.kind != SG_EFFECT_NONE) {
+    step->retention_closures = *paths;
+    for (unsigned i = 0; i < table->count; ++i) {
+      uint64_t bits = catalogue_closure(table->dependencies, UINT64_C(1) << i);
+      memcpy(*paths, &bits, sizeof bits);
+      *paths += sizeof bits;
+    }
+  }
   table->dependencies = NULL;
   copy_operand_bytes(&table->ids, paths);
 }
@@ -8677,6 +8698,9 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
                rules[i].background_completion_excluded_file_trees.length +
                rules[i].pathname_budget_checkpoint_workspace_prefix.length +
                rules[i].retention_catalogue.ids.length +
+               (rules[i].second.kind != SG_EFFECT_NONE
+                    ? rules[i].retention_catalogue.count * sizeof(uint64_t)
+                    : 0u) +
                rows * sizeof(sg_pipe_compat_entry_t);
     sg_effect_clause_t second = rules[i].second;
     if (cleanup_shares_exact_path(&rules[i])) {
@@ -9066,7 +9090,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
                        &paths);
     compile_pipe_compatibility(step, &pipe_compat);
     if (step->rule.action == SG_EFFECT_REQUIRE_SAFE_CATALOGUE_PRUNE)
-      compile_retention_catalogue(&step->rule.retention_catalogue, &paths);
+      compile_retention_catalogue(step, &paths);
     if (cleanup_shares_exact_path(&step->rule)) {
       /* Installation validates any explicitly repeated key, so all exact
        * cleanup forms can borrow the one installed key from the selector. */
@@ -27986,6 +28010,122 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t
   return SG_OK;
 }
 
+/* Project the invocation and raw-success census into the single shared
+ * mask propagation. A possible root contributes its dependency closure
+ * only along the successor lanes it can reach; no inferred removal. */
+static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t
+    eval_dynamic_catalogue_prune(
+        const sg_effect_step_t *step, const shell_dep_graph_t *graph,
+        const shell_flow_graph_t *flow, const shell_flow_point_set_t *reached,
+        const shell_flow_command_index_t *commands,
+        flow_schedule_cache_t *schedule, command_subject_index_t *subjects,
+        uint32_t *visits, sg_effect_result_t *best, int *rank) {
+  if (graph->node_count > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += graph->node_count;
+  const sg_effect_retention_catalogue_t table = step->rule.retention_catalogue;
+  uint64_t prune[SHELL_DEP_MAX_NODES] = {0}, relevant = 0;
+  uint64_t retained[SHELL_DEP_MAX_NODES] = {0};
+  uint8_t witness = SHELL_FLOW_NO_OWNER;
+  for (uint32_t owner = 0; owner < graph->node_count; ++owner) {
+    shell_flow_invocation_status_t status =
+        commands
+            ? shell_flow_command_invocation_status(commands, (uint8_t)owner)
+            : SHELL_FLOW_INVOCATION_UNMODELED;
+    if (status == SHELL_FLOW_INVOCATION_UNREACHED)
+      continue;
+    operand_storage_t storage;
+    sg_effect_operand_bytes_t key;
+    sg_error_t error = SG_OK;
+    fact_truth_t selected =
+        selected_command_key(&graph->nodes[owner], &step->rule.first, &storage,
+                             &key, &error, subjects, NULL);
+    if (error != SG_OK)
+      return error;
+    if (selected == FACT_NO)
+      continue;
+    uint64_t bit = selected == FACT_YES
+                       ? catalogue_key_bit(table, key, visits, &error)
+                       : 0;
+    if (error != SG_OK)
+      return error;
+    if (bit & table.roots) {
+      consider(best, rank, step, FACT_YES, UINT32_MAX, UINT32_MAX, owner,
+               UINT32_MAX);
+      return SG_OK;
+    }
+    if (status == SHELL_FLOW_INVOCATION_UNMODELED || !bit)
+      witness = (uint8_t)owner;
+    else {
+      prune[owner] = bit;
+      relevant |= bit;
+    }
+  }
+  if (witness != SHELL_FLOW_NO_OWNER || !relevant)
+    goto done;
+
+  /* A possible retention omitted from the flow tier may precede any
+   * prune. Don't mistake missing modeling for an empty initial frontier. */
+  uint64_t from_entry = 0;
+  for (uint32_t owner = 0; owner < graph->node_count; ++owner) {
+    shell_flow_invocation_status_t status =
+        shell_flow_command_invocation_status(commands, (uint8_t)owner);
+    if (status == SHELL_FLOW_INVOCATION_UNREACHED)
+      continue;
+    operand_storage_t storage;
+    sg_effect_operand_bytes_t key;
+    sg_error_t error = SG_OK;
+    fact_truth_t selected =
+        selected_command_key(&graph->nodes[owner], &step->rule.second, &storage,
+                             &key, &error, subjects, NULL);
+    if (error != SG_OK)
+      return error;
+    if (selected == FACT_NO)
+      continue;
+    uint64_t bit = selected == FACT_YES
+                       ? catalogue_key_bit(table, key, visits, &error)
+                       : 0;
+    if (error != SG_OK)
+      return error;
+    uint64_t mask = relevant;
+    if (bit) {
+      unsigned index = (unsigned)shell_ctz64(bit);
+      memcpy(&mask, step->retention_closures + index * sizeof mask,
+             sizeof mask);
+      mask &= relevant;
+    }
+    if (status == SHELL_FLOW_INVOCATION_UNMODELED)
+      from_entry |= mask;
+    else
+      retained[owner] = mask;
+  }
+  ensure_flow_schedule(flow, reached, schedule);
+  uint32_t charge = 3u * flow->point_count *
+                    (schedule->value.acyclic ? 1u : (unsigned)table.count);
+  if (charge > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += charge;
+  uint64_t seeds[SHELL_FLOW_MAX_POINTS] = {[SHELL_FLOW_ENTRY_ID] = from_entry};
+  uint64_t observed[SHELL_FLOW_MAX_POINTS] = {0};
+  for (uint16_t j = 0; j < commands->success_count; ++j) {
+    uint16_t at = commands->success[j];
+    seeds[at] = retained[flow->points[at].owner];
+  }
+  for (uint16_t j = 0; j < commands->invocation_count; ++j) {
+    uint16_t at = commands->invocation[j];
+    observed[at] = prune[flow->points[at].owner];
+  }
+  uint16_t at = shell_flow_mask_barrier_witness(flow, &schedule->value, seeds,
+                                                observed, NULL);
+  if (at != SHELL_FLOW_NO_POINT)
+    witness = flow->points[at].owner;
+done:
+  if (witness != SHELL_FLOW_NO_OWNER)
+    consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, witness,
+             UINT32_MAX);
+  return SG_OK;
+}
+
 /* Credit only an admitted handler's definite raw success. For each
  * acknowledgment, check every still-missing offset with one word mask.
  * Per-offset absence flows independently, so mutually exclusive successes
@@ -42062,9 +42202,15 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
       continue;
     }
     if (step->rule.action == SG_EFFECT_REQUIRE_SAFE_CATALOGUE_PRUNE) {
-      error =
-          eval_catalogue_prune(step, graph, commands_indexed ? &commands : NULL,
-                               &subjects, &visits, &best, &rank);
+      if (step->rule.second.kind != SG_EFFECT_NONE)
+        error = eval_dynamic_catalogue_prune(
+            step, graph, modeled ? &flow : NULL, modeled ? &reached : NULL,
+            commands_indexed ? &commands : NULL, &schedule, &subjects, &visits,
+            &best, &rank);
+      else
+        error = eval_catalogue_prune(step, graph,
+                                     commands_indexed ? &commands : NULL,
+                                     &subjects, &visits, &best, &rank);
       if (error != SG_OK)
         return error;
       continue;

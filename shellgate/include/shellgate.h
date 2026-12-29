@@ -4340,8 +4340,9 @@ typedef enum {
   SG_EFFECT_REQUIRE_HANDLED_PENDING_PREFIX,
 
   /* Require a selected prune key to be a known catalogue ID outside the
-   * transitive closure of all declared retention roots. Protects requested
-   * identities, not physical files or runtime catalogue integrity. */
+   * transitive closure of the declared initial roots and, if a second
+   * COMMAND_KEY selects retentions, those possibly completed before that
+   * prune. Protects requested IDs, not runtime catalogue integrity. */
   SG_EFFECT_REQUIRE_SAFE_CATALOGUE_PRUNE,
 
   /* A COMMAND_HELPER_KEY labels a wrapper invocation for the same
@@ -4427,8 +4428,8 @@ typedef struct {
   /* count masks; bit i denotes an immediate dependency on ids[i].
    * Installation copies the IDs and consumes these masks to compute closure. */
   const uint64_t *dependencies;
-  uint64_t roots;
-  uint8_t count; /* 1..64 */
+  uint64_t roots; /* Initially retained IDs; may be zero. */
+  uint8_t count;  /* 1..64 */
 } sg_effect_retention_catalogue_t;
 
 typedef struct {
