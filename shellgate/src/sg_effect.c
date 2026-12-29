@@ -2773,6 +2773,7 @@ static SHELL_NONNULL(1) bool pathname_window_has_field_contract(
          clause->path_tail_minimum_resolved_pathname_words ||
          clause->path_tail_requires_each_allowed_expansion ||
          clause->path_tail_requires_unique_allowed_expansions ||
+         clause->path_tail_preserves_expansion_order ||
          clause->path_tail_required_matching_expansions ||
          clause->path_tail_required_erased_expansions ||
          clause->path_tail_pathname_cap_kind ||
@@ -4125,7 +4126,8 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
        (c->path_tail_allow_empty && !c->path_tail_empty_requires_glob_erasure)))
     return false;
   if ((c->path_tail_requires_each_allowed_expansion ||
-       c->path_tail_requires_unique_allowed_expansions) &&
+       c->path_tail_requires_unique_allowed_expansions ||
+       c->path_tail_preserves_expansion_order) &&
       (!c->operand_model ||
        !c->operand_model->pathname_window_allowed_expansions.length ||
        (c->path_tail_allow_empty && !c->path_tail_empty_requires_glob_erasure)))
@@ -17652,6 +17654,8 @@ static SHELL_NONNULL(1, 2) bool same_pathname_window_contract(
              b->path_tail_requires_each_allowed_expansion &&
          a->path_tail_requires_unique_allowed_expansions ==
              b->path_tail_requires_unique_allowed_expansions &&
+         a->path_tail_preserves_expansion_order ==
+             b->path_tail_preserves_expansion_order &&
          a->path_tail_required_matching_expansions ==
              b->path_tail_required_matching_expansions &&
          a->path_tail_required_erased_expansions ==
@@ -18520,6 +18524,27 @@ static SHELL_NONNULL(1) void pathname_note_occurrences(
   }
 }
 
+typedef struct {
+  unsigned last_proved, last_possible;
+  bool maybe_reversed;
+} pathname_occurrence_order_t;
+
+static SHELL_NONNULL(1) bool pathname_in_order(
+    pathname_occurrence_order_t *order, unsigned rows, bool proved,
+    bool possible) {
+  if (!rows || !possible)
+    return true;
+  unsigned row = 1u + shell_ctz32(rows);
+  if (proved && row < order->last_proved)
+    return false;
+  order->maybe_reversed |= row < order->last_possible;
+  if (row > order->last_possible)
+    order->last_possible = row;
+  if (proved && row > order->last_proved)
+    order->last_proved = row;
+  return true;
+}
+
 /* With the exact argv already admitted, walk the sorted source spans once.
  * An erased word can prove only its own insertion boundary. */
 static SHELL_NONNULL(1, 2) fact_truth_t
@@ -18558,6 +18583,8 @@ static SHELL_NONNULL(1, 2) fact_truth_t
   if (occurrence_rows)
     memset(row_occurrences, 0, sizeof row_occurrences);
   pathname_spelling_cover_t coverage = {0};
+  pathname_occurrence_order_t order = {0};
+  bool preserve_order = clause->path_tail_preserves_expansion_order;
   bool all_erasures =
       clause->path_tail_requires_all_erasures_certified || spellings.count;
   unsigned minimum_matches =
@@ -18601,14 +18628,17 @@ static SHELL_NONNULL(1, 2) fact_truth_t
         ++erased->upper; /* An uncertified erasure may have another cause. */
         erased->lower += certified;
       }
-      unsigned bits = (certified || row_count || occurrence_rows)
-                          ? pathname_spelling_bits(spellings, source)
-                          : 0u;
+      unsigned bits =
+          (certified || row_count || occurrence_rows || preserve_order)
+              ? pathname_spelling_bits(spellings, source)
+              : 0u;
       if (row_count)
         pathname_note_spelling(&coverage, bits, certified,
                                PATHNAME_SPELLING_ERASED);
       pathname_note_occurrences(row_occurrences, bits & occurrence_rows,
                                 certified, true);
+      if (preserve_order && !pathname_in_order(&order, bits, certified, true))
+        return FACT_NO;
       if (certified) {
         if (spellings.count && !bits)
           return FACT_NO;
@@ -18694,13 +18724,18 @@ static SHELL_NONNULL(1, 2) fact_truth_t
       }
       unsigned occurrence = spelling & occurrence_rows;
       if (cap_kind == SG_EFFECT_PATHNAME_WINDOW_CAP_LITERAL_FIELDS ||
-          cap_kind == SG_EFFECT_PATHNAME_WINDOW_CAP_GLOB_FIELDS || occurrence) {
+          cap_kind == SG_EFFECT_PATHNAME_WINDOW_CAP_GLOB_FIELDS || occurrence ||
+          (preserve_order && spelling)) {
         size_t selected = high - low;
         source_field_count_t local =
             source_window_literal_count(value, low - field, width, selected);
         pathname_note_occurrences(row_occurrences, occurrence,
                                   selected > local.upper,
                                   selected > local.lower);
+        if (preserve_order &&
+            !pathname_in_order(&order, spelling, selected > local.upper,
+                               selected > local.lower))
+          return FACT_NO;
         if (cap_kind == SG_EFFECT_PATHNAME_WINDOW_CAP_GLOB_FIELDS) {
           /* These three classes partition the same window. Complement
            * once, rather than adding bounds whose uncertainties overlap. */
@@ -18734,6 +18769,8 @@ static SHELL_NONNULL(1, 2) fact_truth_t
   if (unique && coverage.repeated)
     return FACT_NO;
   if (unique && coverage.maybe_repeated)
+    result = FACT_UNKNOWN;
+  if (order.maybe_reversed)
     result = FACT_UNKNOWN;
   if (each) {
     unsigned required = (1u << row_count) - 1u;

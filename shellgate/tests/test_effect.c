@@ -34233,6 +34233,29 @@ static void test_fixed_pathname_tails_require_glob_evidence(void) {
     fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_ERASED;
     check_source_fields(gate, both_spellings[j], buffer, size,
                         SG_EFFECT_NO_MATCH, 0);
+    sg_effect_rule_t ordered_spellings = restricted;
+    ordered_spellings.id += 96u;
+    ordered_spellings.first.path_tail_preserves_expansion_order = true;
+    CHECK(sg_gate_set_effect_rules(gate, &ordered_spellings, 1) == SG_OK);
+    check_source_fields(gate, both_spellings[j], buffer, size,
+                        SG_EFFECT_NO_MATCH, 0);
+    const char *reversed_spellings[] = {
+        "prune_fixture --data /jobs/?.fixture /jobs/*.fixture",
+        "relay_fixture -- prune_fixture --data /jobs/?.fixture "
+        "/jobs/*.fixture"};
+    check_source_fields(gate, reversed_spellings[j], buffer, size,
+                        SG_EFFECT_MATCH,
+                        ordered_spellings.id); /* Both certified erased. */
+    fields.fields = "16:/jobs/in.fixture,";
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+    check_source_fields(gate, reversed_spellings[j], buffer, size,
+                        SG_EFFECT_MATCH, ordered_spellings.id);
+    fields.other_evidence = SHELL_EXPAND_RESOLVED;
+    check_source_fields(gate, reversed_spellings[j], buffer, size,
+                        SG_EFFECT_UNKNOWN, ordered_spellings.id);
+    fields.other_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_ERASED;
+    fields.fields = NULL;
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_ERASED;
     /* The compiled spelling rows borrow plan-owned bytes and preserve all
      * row bits when one authored spelling appears more than once. */
     char mutable_rows[] =

@@ -2790,6 +2790,12 @@ typedef struct {
    * produced. May be combined with requires_each to require exactly one
    * of each spelling. A repeat with incomplete evidence remains unknown. */
   bool path_tail_requires_unique_allowed_expansions;
+  /* Require the exact source spellings of certified pathname attempts to
+   * appear in declaration order, including erased words on the window
+   * boundary and any admitted retained fallback. Repeated spellings use
+   * their first declared row. This does not order fields within one word
+   * or give unrelated literal operands a role. */
+  bool path_tail_preserves_expansion_order;
   /* Select authored spelling rows that must produce a pathname match or
    * must erase: bit zero is the first allowed spelling. An erasure cannot
    * supply a match requirement, nor can a match supply an erasure. Masks
