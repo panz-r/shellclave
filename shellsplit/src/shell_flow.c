@@ -18,6 +18,13 @@ typedef struct {
   uint16_t base[SHELL_DEP_MAX_NODES];
 } control_builder_t;
 
+static SHELL_NONNULL(1) void control_set_test_context(
+    shell_flow_graph_t *out, uint32_t owner, bool command,
+    shell_flow_test_context_t context) {
+  unsigned shift = 4u * (owner % 2u) + 2u * command;
+  out->tested_context[owner / 2u] |= (uint8_t)(context << shift);
+}
+
 /* A conditional stage has one bypass point, immediately before its entry.
  * The other incoming status always enters the stage. Sequence stages and
  * list heads need no status router. */
@@ -354,10 +361,13 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
           job.tested_scope ||
           shell_flow_owner_contains(&shape->tested_negation, (uint8_t)i) ||
           (next && control_conditional(shape->connector[next - 1u]));
-      out->tested_context[i / 4u] |=
-          (uint8_t)((tested ? SHELL_FLOW_TEST_CONTEXT_TESTED
-                            : SHELL_FLOW_TEST_CONTEXT_UNTESTED)
-                    << (2u * (i % 4u)));
+      shell_flow_test_context_t context =
+          tested ? SHELL_FLOW_TEST_CONTEXT_TESTED
+                 : SHELL_FLOW_TEST_CONTEXT_UNTESTED;
+      control_set_test_context(out, i, false, context);
+      if (recipe.kind < CONTROL_LIST && recipe.kind != CONTROL_PIPELINE &&
+          recipe.kind != CONTROL_ASYNC_LAUNCH)
+        control_set_test_context(out, i, true, context);
       uint8_t accepts = connector == CONTROL_ON_SUCCESS   ? SHELL_STATUS_SUCCESS
                         : connector == CONTROL_ON_FAILURE ? SHELL_STATUS_FAILURE
                                                           : SHELL_STATUS_EITHER;
@@ -687,13 +697,26 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
   return emitted == shape->stage_count;
 }
 
-shell_flow_test_context_t
-shell_flow_stage_test_context(const shell_flow_graph_t *flow, uint32_t owner) {
+static SHELL_NONNULL(1) shell_flow_test_context_t
+    control_test_context(const shell_flow_graph_t *flow, uint32_t owner,
+                         bool command) {
   if (!flow->point_count || owner >= SHELL_DEP_MAX_NODES)
     return SHELL_FLOW_TEST_CONTEXT_UNKNOWN;
-  return (shell_flow_test_context_t)((flow->tested_context[owner / 4u] >>
-                                      (2u * (owner % 4u))) &
-                                     3u);
+  unsigned shift = 4u * (owner % 2u) + 2u * command;
+  return (
+      shell_flow_test_context_t)((flow->tested_context[owner / 2u] >> shift) &
+                                 3u);
+}
+
+shell_flow_test_context_t
+shell_flow_stage_test_context(const shell_flow_graph_t *flow, uint32_t owner) {
+  return control_test_context(flow, owner, false);
+}
+
+shell_flow_test_context_t
+shell_flow_command_test_context(const shell_flow_graph_t *flow,
+                                uint32_t owner) {
+  return control_test_context(flow, owner, true);
 }
 
 bool shell_flow_program_emit(const control_shape_t *shape,
@@ -839,5 +862,15 @@ bool shell_flow_program_emit(const control_shape_t *shape,
                      SHELL_FLOW_EXIT_FAILURE_ID))
     return false;
   out->point_count = used;
+  for (uint32_t owner = 0; owner < shape->owner_count; ++owner) {
+    uint8_t head = shape->pipeline_head[owner];
+    if (!head)
+      continue;
+    shell_flow_test_context_t context =
+        shell_flow_owner_contains(&shape->pipeline_tail, (uint8_t)owner)
+            ? shell_flow_stage_test_context(out, head - 1u)
+            : SHELL_FLOW_TEST_CONTEXT_TESTED;
+    control_set_test_context(out, owner, true, context);
+  }
   return true;
 }

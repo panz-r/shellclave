@@ -385,7 +385,8 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
           incoming[SHELL_DEP_MAX_NODES] = {0};
   bool has_groups = false;
   bool scoped_state = false;
-  uint8_t pipe_head[SHELL_DEP_MAX_NODES] = {0}, open_pipe = 0;
+  uint8_t *pipe_head = model->pipeline_head;
+  uint8_t open_pipe = 0;
   uint8_t comparisons[SHELL_DEP_MAX_NODES] = {0};
   uint8_t process_reader[SHELL_DEP_MAX_NODES] = {0};
   uint8_t process_writer[SHELL_DEP_MAX_NODES] = {0};
@@ -491,6 +492,7 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
         }
       }
       if (shell_dep_pipeline_tail(pipe)) {
+        shell_flow_owner_insert(&model->pipeline_tail, (uint8_t)i);
         control_stage_t *head = &model->stages[head_id];
         uint8_t body = (uint8_t)(pipe - SHELL_DEP_PIPE_STATUS_MIDDLE);
         if (!invokes && setup && body == SHELL_STATUS_EITHER) {

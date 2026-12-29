@@ -116,6 +116,9 @@ typedef struct {
   shell_flow_owner_set_t tested_negation;
   /* Original owner for a run's separately observable phases, biased by one. */
   uint8_t pipeline_phase_owner[SHELL_DEP_MAX_NODES];
+  /* Source owners of admitted pipeline stages, including passive ones. */
+  uint8_t pipeline_head[SHELL_DEP_MAX_NODES];
+  shell_flow_owner_set_t pipeline_tail;
   uint8_t next[SHELL_DEP_MAX_NODES];
   uint8_t connector[SHELL_DEP_MAX_NODES];
   uint8_t body[SHELL_DEP_MAX_NODES], case_next_body[SHELL_DEP_MAX_NODES];

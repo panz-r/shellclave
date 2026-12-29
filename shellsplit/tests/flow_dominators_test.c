@@ -4446,6 +4446,52 @@ static void tested_context_follows_normalized_lists(void) {
   }
 }
 
+static void tested_context_keeps_pipeline_members_separate(void) {
+  static shell_dep_graph_t dep;
+  static const struct {
+    const char *source;
+    shell_flow_test_context_t aggregate, tail;
+  } cases[] = {
+      {"[[ z == z ]] | [[ a == b ]]", SHELL_FLOW_TEST_CONTEXT_UNTESTED,
+       SHELL_FLOW_TEST_CONTEXT_UNTESTED},
+      {"[[ z == z ]] | [[ a == b ]] && next", SHELL_FLOW_TEST_CONTEXT_TESTED,
+       SHELL_FLOW_TEST_CONTEXT_TESTED},
+      {"! ! [[ z == z ]] | [[ a == b ]]", SHELL_FLOW_TEST_CONTEXT_UNTESTED,
+       SHELL_FLOW_TEST_CONTEXT_UNTESTED},
+      {"! [[ z == z ]] | [[ a == b ]]", SHELL_FLOW_TEST_CONTEXT_TESTED,
+       SHELL_FLOW_TEST_CONTEXT_TESTED},
+      {"if [[ z == z ]] | [[ a == b ]]; then next; fi",
+       SHELL_FLOW_TEST_CONTEXT_TESTED, SHELL_FLOW_TEST_CONTEXT_TESTED},
+  };
+  for (size_t j = 0; j < sizeof cases / sizeof *cases; ++j) {
+    size_t n = strlen(cases[j].source);
+    CHECK(shellsplit_test_dep_graph_parse(cases[j].source, n, "/project", NULL,
+                                          &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    shell_flow_graph_t flow;
+    CHECK(shell_flow_graph_build(&dep, &flow));
+    bool head = false, tail = false;
+    for (uint32_t owner = 0; owner < dep.node_count; ++owner) {
+      if (dep.nodes[owner].type != SHELL_NODE_CMD ||
+          !dep.nodes[owner].cmd.status_pipeline)
+        continue;
+      if (dep.nodes[owner].cmd.status_pipeline == SHELL_DEP_PIPE_STATUS_HEAD) {
+        CHECK(!head && shell_flow_stage_test_context(&flow, owner) ==
+                           cases[j].aggregate);
+        CHECK(shell_flow_command_test_context(&flow, owner) ==
+              SHELL_FLOW_TEST_CONTEXT_TESTED);
+        head = true;
+      } else {
+        CHECK(!tail && shell_flow_stage_test_context(&flow, owner) ==
+                           SHELL_FLOW_TEST_CONTEXT_UNKNOWN);
+        CHECK(shell_flow_command_test_context(&flow, owner) == cases[j].tail);
+        tail = true;
+      }
+    }
+    CHECK(head && tail);
+  }
+}
+
 static void decimal_capture_agreement_keeps_recipe_not_occurrence(void) {
   static shell_dep_graph_t dep;
   static const struct {
@@ -21029,6 +21075,7 @@ int main(void) {
   decimal_capture_origin_tracks_overwrite_clear_and_merge();
   decimal_capture_agreement_keeps_recipe_not_occurrence();
   tested_context_follows_normalized_lists();
+  tested_context_keeps_pipeline_members_separate();
   barrier_origins_split_only_definite_wait_epochs();
   finite_protocol_checks_each_reached_commit();
   plain_scalar_comparison_keeps_both_boolean_routes();

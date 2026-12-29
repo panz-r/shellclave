@@ -108,8 +108,8 @@ static inline SHELL_NONNULL(1) uint8_t
 typedef struct {
   uint16_t point_count;
   shell_flow_point_t points[SHELL_FLOW_MAX_POINTS];
-  /* Packed two-bit Bash result context by original normalized stage owner. */
-  uint8_t tested_context[(SHELL_DEP_MAX_NODES + 3u) / 4u];
+  /* Per-owner nibble: aggregate test context, then command test context. */
+  uint8_t tested_context[(SHELL_DEP_MAX_NODES + 1u) / 2u];
 } shell_flow_graph_t;
 
 typedef enum {
@@ -124,6 +124,14 @@ typedef enum {
  * state, whether errexit aborts, or whether the stage is reached. */
 shell_flow_test_context_t
 shell_flow_stage_test_context(const shell_flow_graph_t *flow, uint32_t owner)
+    SHELL_NONNULL(1);
+
+/* For a source command, distinguish its own tested context from the
+ * surrounding pipeline's aggregate. Under the modeled pipefail-off
+ * contract, upstream members are tested even in an untested pipeline.
+ * An async child, missing lane or unsupported command is unknown. */
+shell_flow_test_context_t
+shell_flow_command_test_context(const shell_flow_graph_t *flow, uint32_t owner)
     SHELL_NONNULL(1);
 
 /* Build a policy-independent, conservative flow graph from an unchanged
