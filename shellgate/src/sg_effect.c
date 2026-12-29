@@ -9384,12 +9384,11 @@ enum { ORIGIN_WORD_SLOTS = SHELL_DEP_MAX_NODES };
 typedef struct {
   shell_word_reference_set_t set;
   uint64_t inherited;
-  uint8_t owner, token, status, checked, literal;
+  uint8_t owner, token, status, checked;
 } origin_word_entry_t;
 
 enum {
   ORIGIN_REFERENCES = 1u,
-  ORIGIN_LITERAL = 2u,
   ORIGIN_JOURNAL_CHECKED = 4u,
   ORIGIN_JOURNAL_PRESENT = 8u,
   ORIGIN_BARE_REFERENCE = 16u,
@@ -13796,23 +13795,6 @@ source_fields_requirement(const shell_dep_node_t *node,
                                        subjects);
 }
 
-typedef struct {
-  const shell_dep_word_value_t *value;
-  bool same;
-} source_literal_comparison_t;
-
-static SHELL_NONNULL(3) bool source_literal_byte(unsigned char byte,
-                                                 size_t offset, void *context) {
-  source_literal_comparison_t *comparison = context;
-  const shell_dep_word_value_t *value = comparison->value;
-  if (offset >= value->first_length ||
-      byte != (unsigned char)value->first[offset]) {
-    comparison->same = false;
-    return false;
-  }
-  return true;
-}
-
 typedef enum {
   SOURCE_REFERENCE_NOT_CLASSIFIED,
   SOURCE_REFERENCE_OTHER,
@@ -14040,17 +14022,6 @@ static SHELL_NONNULL(1, 3, 4, 5) fact_truth_t
                ? FACT_NO
                : FACT_UNKNOWN;
   }
-  if (!(entry->checked & ORIGIN_LITERAL)) {
-    source_literal_comparison_t comparison = {value, true};
-    size_t decoded;
-    entry->literal =
-        shell_word_visit_static_argument(word, word_length, source_literal_byte,
-                                         &comparison, &decoded) &&
-        comparison.same && decoded == value->first_length;
-    entry->checked |= ORIGIN_LITERAL;
-  }
-  if (entry->literal)
-    return FACT_YES;
   if (protected) {
     source_reference_match_t reference = memoized_source_reference(
         entry, word, word_length, clause->protected_parameter,
