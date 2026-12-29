@@ -2374,7 +2374,9 @@ static unsigned test_numeric_range_relation(
                        : SHELL_TEST_FALSE | SHELL_TEST_TRUE;
 }
 
-static SHELL_NONNULL(1, 2, 3, 4) unsigned evaluate(
+/* Only TEST_PRESENT uses lookup and context. Both may be NULL when the
+ * caller has excluded that operation, as in literal return analysis. */
+static SHELL_NONNULL(1, 4) unsigned evaluate(
     const shell_test_program_t *p, shell_test_lookup_t lookup, void *context,
     unsigned *results, uint64_t nonempty,
     const shell_test_abstract_constraint_t *constraints,
@@ -3130,14 +3132,6 @@ unsigned shell_test_evaluate(const shell_test_program_t *program,
   return evaluate(program, lookup, context, results, 0, NULL, NULL);
 }
 
-static unsigned literal_test_lookup(const char *name, size_t length,
-                                    void *context) {
-  (void)name;
-  (void)length;
-  (void)context;
-  return SHELL_TEST_FALSE | SHELL_TEST_TRUE;
-}
-
 /* A unique nonempty metadata primary may be surrounded by negations
  * and Boolean siblings that are neutral on every modeled outcome. All
  * original operations still run; never erase a sibling metadata role.
@@ -3342,10 +3336,8 @@ unsigned shell_test_literal_return(const shell_test_program_t *program,
       return 0;
     }
   }
-  unsigned unused = 0;
   unsigned results[SHELL_DEP_MAX_TOKENS * 2 + 2];
-  unsigned outcome =
-      evaluate(program, literal_test_lookup, &unused, results, 0, NULL, NULL);
+  unsigned outcome = evaluate(program, NULL, NULL, results, 0, NULL, NULL);
   if (!outcome || (outcome & ~(SHELL_TEST_FALSE | SHELL_TEST_TRUE)))
     return 0;
   bool multiple;
