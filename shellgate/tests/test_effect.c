@@ -11637,6 +11637,49 @@ static void test_entry_positional_forwarding(void) {
   st_policy_free(head);
 }
 
+static void test_cartesian_tuples_require_each_field_admitted(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *provision = command_policy("provision");
+  st_policy_t *allowed = command_policy("east-small");
+  add_command_pattern(allowed, "west-large");
+  sg_effect_rule_t rule = {
+      .id = 60656,
+      .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = provision},
+      .second = {.kind = SG_EFFECT_COMMAND, .owner_policy = allowed},
+      .action = SG_EFFECT_REQUIRE_EACH_ARGUMENT_ADMITTED,
+      .outcome = SG_VERDICT_DENY,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "provision east-small west-large", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "provision {east-small,west-large}", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "provision {east,west}-{small,large}", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "provision '{east-small,west-large}'", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "provision \"$target\"", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "provision \"$target\" east-large", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "provision", SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "other {east,west}-{small,large}", SG_EFFECT_NO_MATCH, 0, 0);
+  st_policy_t *expanded = command_policy("east-small");
+  add_command_pattern(expanded, "east-large");
+  add_command_pattern(expanded, "west-small");
+  add_command_pattern(expanded, "west-large");
+  sg_effect_rule_t rows[] = {rule, rule};
+  rows[0].second.owner_policy = expanded;
+  rows[1].id++;
+  CHECK(sg_gate_set_effect_rules(gate, rows, 2) == SG_OK);
+  check(gate, "provision {east,west}-{small,large}", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rows[1].id);
+  sg_gate_free(gate);
+  st_policy_free(expanded);
+  st_policy_free(allowed);
+  st_policy_free(provision);
+}
+
 static void test_final_newline_loss_through_capture_replay(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -70396,6 +70439,7 @@ int main(void) {
   test_raw_record_operand_excludes_actual_delimiter();
   test_label_bounds_actual_argv_bytes();
   test_final_newline_loss_through_capture_replay();
+  test_cartesian_tuples_require_each_field_admitted();
   test_accounting_before_process_handoff();
   test_prior_success();
   test_umask_policy();

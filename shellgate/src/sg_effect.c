@@ -6585,7 +6585,8 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       r->action == SG_EFFECT_REQUIRE_COMPLETE_PRINTF_CYCLES ||
       r->action == SG_EFFECT_REQUIRE_PIPE_PRODUCER_IF_RECEIVER ||
       r->action == SG_EFFECT_REQUIRE_APPROVED_LITERAL_PATH_WORD ||
-      r->action == SG_EFFECT_DENY_IF_CAPTURE_SHORTENS_NEWLINE_RUN)
+      r->action == SG_EFFECT_DENY_IF_CAPTURE_SHORTENS_NEWLINE_RUN ||
+      r->action == SG_EFFECT_REQUIRE_EACH_ARGUMENT_ADMITTED)
     return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
            r->second.kind == SG_EFFECT_COMMAND && r->second.owner_policy &&
            !r->join && !r->invalidator && valid_clause(&r->first) &&
@@ -7620,7 +7621,8 @@ static SHELL_NONNULL(1) bool unary_cwd_match_rule(
 /* A step is immutable after installation. Choose its analysis queries
  * once; evaluating the policy still builds each needed index lazily. */
 static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
-  if (rule->action == SG_EFFECT_REQUIRE_APPROVED_LITERAL_PATH_WORD)
+  if (rule->action == SG_EFFECT_REQUIRE_APPROVED_LITERAL_PATH_WORD ||
+      rule->action == SG_EFFECT_REQUIRE_EACH_ARGUMENT_ADMITTED)
     return SG_FLOW_UNARY_COMMAND;
   if (rule->first.kind == SG_EFFECT_COMMAND_ENTRY_POSITIONALS ||
       rule->first.kind == SG_EFFECT_COMMAND_LITERAL_STDIN_PREFIX)
@@ -13603,6 +13605,147 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
   if (!append_effect_word(argv, &cursor, NULL, word, decoded))
     return FACT_UNKNOWN;
   return match_effect_argv(policy, argv, cursor.used, error);
+}
+
+typedef struct {
+  const st_policy_t *policy;
+  uint32_t *visits;
+  sg_error_t error;
+  fact_truth_t proof;
+  bool any;
+  unsigned char frame[EFFECT_ARGV_CAPACITY];
+} each_argument_test_t;
+
+static bool test_each_argument_field(const char *field, size_t length,
+                                     void *context) {
+  each_argument_test_t *test = context;
+  if (*test->visits >= SG_EFFECT_MAX_VISITS) {
+    test->error = SG_ERR_TRUNC;
+    return false;
+  }
+  ++*test->visits;
+  test->any = true;
+  size_t encoded;
+  if (shell_netstring_write(test->frame, sizeof test->frame, field, length,
+                            &encoded) != SHELL_NETSTRING_OK) {
+    test->proof = FACT_UNKNOWN;
+    return true;
+  }
+  fact_truth_t matched =
+      match_effect_argv(test->policy, test->frame, encoded, &test->error);
+  if (matched < test->proof)
+    test->proof = matched;
+  return matched != FACT_NO && test->error == SG_OK;
+}
+
+typedef struct {
+  const st_policy_t *policy;
+  uint8_t grade[SHELL_DEP_MAX_NODES]; /* Biased grade; zero is untested. */
+} each_argument_memo_t;
+
+/* A resolved expansion can contribute many fields, or none. A restricted
+ * literal brace product is derived only when no authorized exact frame is
+ * already available. Unknown words do not hide a different proved tuple
+ * mismatch, and are not replaced with their literal source spelling. */
+static SHELL_NONNULL(1, 4, 5, 6, 7) fact_truth_t
+    each_argument_proof(const shell_dep_graph_t *graph, uint32_t owner,
+                        const shell_command_arguments_t *arguments,
+                        const st_policy_t *policy, each_argument_memo_t *memo,
+                        uint32_t *visits, sg_error_t *error) {
+  const shell_dep_node_t *node = &graph->nodes[owner];
+  if (!node->cmd.effective_command_known ||
+      graph->status != SHELL_DEP_STATUS_OK)
+    return FACT_UNKNOWN;
+  if (memo->policy != policy) {
+    memo->policy = policy;
+    memset(memo->grade, 0, graph->node_count);
+  }
+  if (memo->grade[owner])
+    return (fact_truth_t)(memo->grade[owner] - 1u);
+  each_argument_test_t test = {
+      .policy = policy, .visits = visits, .proof = FACT_YES, .error = SG_OK};
+  char decoded[EFFECT_ARGV_CAPACITY];
+  for (uint32_t t = node->cmd.effective_command_token + 1u;
+       t < node->cmd.token_count; ++t) {
+    const shell_dep_word_value_t *value =
+        shell_command_argument_value(node, arguments, t);
+    if (value && value->resolved) {
+      shell_netstring_iter_t iter;
+      shell_netstring_iter_init(&iter, value->netargv, value->length);
+      shell_netstring_view_t field;
+      shell_netstring_status_t status;
+      while ((status = shell_netstring_iter_next(&iter, &field)) ==
+             SHELL_NETSTRING_OK)
+        if (!test_each_argument_field((const char *)field.payload,
+                                      field.payload_length, &test))
+          break;
+      if (test.proof == FACT_NO || test.error != SG_OK)
+        break;
+      if (status != SHELL_NETSTRING_DONE)
+        test.proof = FACT_UNKNOWN;
+      continue;
+    }
+    size_t length;
+    if (decode_arg(&node->cmd, t, decoded, sizeof decoded, &length, value)) {
+      if (!test_each_argument_field(decoded, length, &test))
+        break;
+    } else if (!shell_dep_visit_literal_brace_argument(
+                   graph, owner, t, test_each_argument_field, &test, NULL)) {
+      if (test.proof == FACT_NO || test.error != SG_OK)
+        break;
+      test.proof = FACT_UNKNOWN;
+    }
+  }
+  *error = test.error;
+  if (*error != SG_OK)
+    return FACT_UNKNOWN;
+  if (!test.any && test.proof == FACT_YES)
+    test.proof = FACT_NO;
+  memo->grade[owner] = (uint8_t)test.proof + 1u;
+  return test.proof;
+}
+
+static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t
+    eval_each_argument(const sg_effect_step_t *step,
+                       const shell_dep_graph_t *graph,
+                       const shell_flow_command_index_t *phases,
+                       const shell_command_arguments_t *arguments,
+                       each_argument_memo_t *memo, uint32_t *visits,
+                       sg_effect_result_t *best, int *rank) {
+  uint32_t next = 0;
+  while (next < graph->node_count) {
+    uint32_t owner = charge_effect_owner(
+        phases ? shell_flow_command_next_possible(phases, (uint8_t)next,
+                                                  (uint8_t)graph->node_count)
+               : next,
+        graph->node_count, &next, visits);
+    if (owner == EFFECT_OWNER_LIMIT)
+      return SG_ERR_TRUNC;
+    if (owner == EFFECT_OWNER_END)
+      break;
+    const shell_dep_node_t *node = &graph->nodes[owner];
+    if (node->type != SHELL_NODE_CMD ||
+        node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
+      continue;
+    sg_error_t error = SG_OK;
+    fact_truth_t subject =
+        request_head_policy(&node->cmd, step->rule.first.owner_policy, &error);
+    if (error != SG_OK)
+      return error;
+    if (subject == FACT_NO)
+      continue;
+    fact_truth_t proof = each_argument_proof(graph, owner, arguments,
+                                             step->rule.second.owner_policy,
+                                             memo, visits, &error);
+    if (error != SG_OK)
+      return error;
+    fact_truth_t violation = requirement_violation(subject, proof);
+    consider(best, rank, step, violation, UINT32_MAX, UINT32_MAX, owner,
+             UINT32_MAX);
+    if (violation == FACT_YES)
+      return SG_OK;
+  }
+  return SG_OK;
 }
 
 typedef struct {
@@ -40968,6 +41111,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
   background_output_memo_t background_outputs = {0};
   wait_launch_memo_t wait_launch = {0};
   path_word_memo_t path_word = {0};
+  each_argument_memo_t each_argument = {0};
   printf_cycle_memo_t printf_cycle = {0};
   capture_newline_memo_t capture_newlines;
   capture_newlines.ready = false;
@@ -41174,6 +41318,14 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
           step, graph, modeled ? &flow : NULL, modeled ? &reached : NULL,
           modeled ? &commands : NULL, &setup_opens, &subjects, &prior_file_test,
           &visits, &best, &rank, modeled ? &pipeline_status : NULL, &schedule);
+      if (error != SG_OK)
+        return error;
+      continue;
+    }
+    if (step->rule.action == SG_EFFECT_REQUIRE_EACH_ARGUMENT_ADMITTED) {
+      error =
+          eval_each_argument(step, graph, commands_indexed ? &commands : NULL,
+                             arguments, &each_argument, &visits, &best, &rank);
       if (error != SG_OK)
         return error;
       continue;

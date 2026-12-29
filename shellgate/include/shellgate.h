@@ -4281,6 +4281,14 @@ typedef enum {
    */
   SG_EFFECT_DENY_IF_CAPTURE_SHORTENS_NEWLINE_RUN,
 
+  /* Require at least one argument and permit every exact field using a
+   * separate one-field policy. The first COMMAND selects the effective
+   * head; the second COMMAND receives each field alone. Known literal
+   * brace products are enumerated, not zipped. Unknown or absent argument
+   * evidence cannot prove compliance. This does not assign operand roles
+   * or infer the external command's behavior. */
+  SG_EFFECT_REQUIRE_EACH_ARGUMENT_ADMITTED,
+
   /* A COMMAND_HELPER_KEY labels a wrapper invocation for the same
    * route-local distinct-byte-key caps. Do not mix keys from exclusive
    * alternatives or treat several calls with one key as distinct. */
