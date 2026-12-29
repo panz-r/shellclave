@@ -11518,6 +11518,61 @@ static void test_configurable_attempt_limit(void) {
   st_policy_free(commands);
 }
 
+static void test_absent_status_is_not_generic_failure(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(
+            gate, SG_REJECT_MASK_DEFAULT &
+                      ~(SHELL_FEAT_CASE | SHELL_FEAT_CONDITIONALS)) == SG_OK);
+  st_policy_t *commands = command_policy("lookup key");
+  add_command_pattern(commands, "create key");
+  add_command_pattern(commands, "other");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *lookup = command_policy("lookup key");
+  st_policy_t *create = command_policy("create key");
+  sg_effect_rule_t rule = {
+      .id = 60647,
+      .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = create},
+      .second = {.kind = SG_EFFECT_COMMAND, .owner_policy = lookup},
+      .prior_status_byte = 1u,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE_PRIOR_EXACT_STATUS,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "lookup key; case $? in 1) create key;; esac", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "lookup key; case $? in 1) create key;; esac <input >report",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "lookup key; case $? in 1) create key;; esac >report || create key",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "if ! lookup key; then create key; fi", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "lookup key; case $? in 2) create key;; esac", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "lookup key; case $? in 1) other;; esac; create key",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "lookup key; other; case $? in 1) create key;; esac",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "lookup key >report; case $? in 1) create key;; esac",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "! lookup key; case $? in 1) create key;; esac",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  /* Same producer and target but a different authored status is not a
+   * cache hit. The winning rule remains the one whose guard was missing. */
+  sg_effect_rule_t pair[] = {rule, rule};
+  pair[1].id++;
+  pair[1].prior_status_byte = 2u;
+  CHECK(sg_gate_set_effect_rules(gate, pair, 2) == SG_OK);
+  check(gate, "lookup key; case $? in 1) create key;; esac", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, pair[1].id);
+  sg_gate_free(gate);
+  st_policy_free(create);
+  st_policy_free(lookup);
+  st_policy_free(commands);
+}
+
 static void test_accounting_before_process_handoff(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -69912,6 +69967,7 @@ int main(void) {
   test_proved_distinct_helper_key_lower_bound();
   test_configurable_attempt_limit();
   test_keyed_verification_reset();
+  test_absent_status_is_not_generic_failure();
   test_accounting_before_process_handoff();
   test_prior_success();
   test_umask_policy();

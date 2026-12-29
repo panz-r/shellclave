@@ -4197,6 +4197,13 @@ typedef enum {
    * Unresolved identities cannot prove a cap satisfied or identify a job. */
   SG_EFFECT_REQUIRE_BACKGROUND_PENDING_LIMIT,
 
+  /* Before reaching the first COMMAND, require an exact status case edge
+   * for an unmodified return of the separately selected second COMMAND.
+   * The rule author assigns meaning to prior_status_byte (0..255). A Boolean
+   * failure branch, an unrelated command's status, or imprecise control flow
+   * cannot establish the requirement. This checks static route evidence. */
+  SG_EFFECT_REQUIRE_PRIOR_EXACT_STATUS,
+
   /* A COMMAND_HELPER_KEY labels a wrapper invocation for the same
    * route-local distinct-byte-key caps. Do not mix keys from exclusive
    * alternatives or treat several calls with one key as distinct. */
@@ -4746,6 +4753,7 @@ typedef struct {
    * If specified, background_completion_literal_argument adds one position.
    * A missing or opaque field cannot certify a completion cut. */
   uint64_t background_completion_literal_argv;
+  uint8_t prior_status_byte; /* SG_EFFECT_REQUIRE_PRIOR_EXACT_STATUS only. */
 } sg_effect_rule_t;
 
 #define SG_EFFECT_MAX_ATTEMPTS 8u

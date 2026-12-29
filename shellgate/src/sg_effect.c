@@ -5570,6 +5570,8 @@ static SHELL_NONNULL(1) bool pipe_key_inherited_rule(
 
 static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
                                            uint8_t *pipe_rows) {
+  if (r->prior_status_byte && r->action != SG_EFFECT_REQUIRE_PRIOR_EXACT_STATUS)
+    return false;
   if (r->pipe_environment_include_inherited && !pipe_env_precedence_rule(r) &&
       !pipe_key_inherited_rule(r))
     return false;
@@ -6544,6 +6546,11 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       !(prior_return_action(r->action) &&
         file_observation_kind(r->second.kind)))
     return false;
+  if (r->action == SG_EFFECT_REQUIRE_PRIOR_EXACT_STATUS)
+    return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
+           r->second.kind == SG_EFFECT_COMMAND && r->second.owner_policy &&
+           !r->join && !r->invalidator && valid_clause(&r->first) &&
+           valid_clause(&r->second);
   if (r->first.kind == SG_EFFECT_PROCESS_HANDOFF ||
       r->second.kind == SG_EFFECT_PROCESS_HANDOFF)
     return r->first.kind == SG_EFFECT_PROCESS_HANDOFF &&
@@ -7674,6 +7681,8 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
       destination_kind(rule->first.kind))
     return SG_FLOW_UNARY_COMMAND;
   switch (rule->action) {
+  case SG_EFFECT_REQUIRE_PRIOR_EXACT_STATUS:
+    return SG_FLOW_PRIOR;
   case SG_EFFECT_REQUIRE_PRIOR_RETURN:
   case SG_EFFECT_REQUIRE_PRIOR_FAILURE:
   case SG_EFFECT_REQUIRE_PRIOR_SUCCESS:
@@ -26961,6 +26970,84 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8, 10) sg_error_t
   return SG_OK;
 }
 
+typedef struct {
+  const st_policy_t *producer;
+  shell_flow_point_set_t uncovered;
+  uint8_t byte;
+} prior_exact_status_memo_t;
+
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t eval_prior_exact_status(
+    const sg_effect_step_t *step, const shell_dep_graph_t *graph,
+    const shell_flow_graph_t *flow, shell_flow_reverse_t *reverse,
+    bool *reverse_ready, uint32_t *visits, command_subject_index_t *subjects,
+    sg_effect_result_t *best, int *rank, prior_exact_status_memo_t *memo) {
+  prior_success_query_t query = {.step = step,
+                                 .graph = graph,
+                                 .subjects = subjects,
+                                 .witness = SHELL_FLOW_NO_OWNER};
+  if (!flow) {
+    for (uint8_t owner = 0; owner < graph->node_count; ++owner) {
+      const shell_dep_node_t *node = &graph->nodes[owner];
+      if (node->type != SHELL_NODE_CMD ||
+          node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
+        continue;
+      if (++*visits > SG_EFFECT_MAX_VISITS)
+        return SG_ERR_TRUNC;
+      if (prior_success_target(&query, owner) || query.error != SG_OK)
+        break;
+    }
+  } else {
+    const st_policy_t *producer = step->rule.second.owner_policy;
+    uint8_t byte = step->rule.prior_status_byte;
+    unsigned charge = 4u * flow->point_count;
+    if (charge > SG_EFFECT_MAX_VISITS - *visits)
+      return SG_ERR_TRUNC;
+    *visits += charge;
+    if (memo->producer != producer || memo->byte != byte) {
+      if (!*reverse_ready) {
+        if (flow->point_count > SG_EFFECT_MAX_VISITS - *visits)
+          return SG_ERR_TRUNC;
+        *visits += flow->point_count;
+        shell_flow_reverse_build(flow, reverse);
+        *reverse_ready = true;
+      }
+      shell_flow_edge_cuts_t cuts = {0};
+      for (uint16_t at = 0; at < flow->point_count; ++at) {
+        const shell_flow_point_t *point = &flow->points[at];
+        if (point->kind != SHELL_FLOW_STATUS_CASE ||
+            point->case_status_value != byte)
+          continue;
+        uint8_t owner =
+            shell_flow_status_case_producer(graph, flow, reverse, at);
+        if (owner == SHELL_FLOW_NO_OWNER)
+          continue;
+        fact_truth_t source = memoized_command_test(
+            subjects, &graph->nodes[owner], producer, &query.error);
+        if (query.error != SG_OK)
+          return query.error;
+        if (source == FACT_YES)
+          shell_flow_point_insert(&cuts.edge[1], at);
+      }
+      shell_flow_point_set_t roots = {0};
+      shell_flow_point_insert(&roots, SHELL_FLOW_ENTRY_ID);
+      shell_flow_forward_edge_cut_index(flow, &roots, &cuts, &memo->uncovered);
+      memo->producer = producer;
+      memo->byte = byte;
+    }
+    for (uint16_t at = 0; at < flow->point_count; ++at) {
+      const shell_flow_point_t *point = &flow->points[at];
+      if (point->kind == SHELL_FLOW_INVOKE &&
+          shell_flow_point_contains(&memo->uncovered, at) &&
+          (prior_success_target(&query, point->owner) || query.error != SG_OK))
+        break;
+    }
+  }
+  if (query.witness != SHELL_FLOW_NO_OWNER)
+    consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX,
+             query.witness, UINT32_MAX);
+  return query.error;
+}
+
 /* flow and phases are NULL when Shellsplit could not certify the shape.
  * Phases are needed only for a setup-target query. */
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 11, 14) sg_error_t
@@ -40194,6 +40281,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
   traces.entry[0].verifier = traces.entry[1].verifier = NULL;
   traces.replace = 0;
   prior_success_results_t results = {0};
+  prior_exact_status_memo_t exact_status = {0};
   prior_file_test_memo_t prior_file_test = {0};
   bool model_checked = false, modeled = false;
   bool launch_environment_checked = false, launch_environment_modeled = false;
@@ -40460,6 +40548,15 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
       continue;
     }
     if (queries & SG_FLOW_PRIOR) {
+      if (step->rule.action == SG_EFFECT_REQUIRE_PRIOR_EXACT_STATUS) {
+        error = eval_prior_exact_status(step, graph, modeled ? &flow : NULL,
+                                        &cleanup_index.reverse,
+                                        &cleanup_index.reverse_ready, &visits,
+                                        &subjects, &best, &rank, &exact_status);
+        if (error != SG_OK)
+          return error;
+        continue;
+      }
       const shell_flow_reverse_t *pipeline_reverse = NULL;
       if (pipeline_guard && modeled && step->rule.pipeline_completion_phase) {
         if (!cleanup_index.reverse_ready) {
