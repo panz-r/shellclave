@@ -3851,6 +3851,7 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
     return false;
   if ((c->decimal_capture_pattern.data || c->decimal_capture_pattern.length ||
        c->decimal_capture_subject.data || c->decimal_capture_subject.length ||
+       c->decimal_capture_value.data || c->decimal_capture_value.length ||
        c->decimal_capture_argument || c->decimal_capture_slot) &&
       c->kind != SG_EFFECT_COMMAND_DECIMAL_CAPTURE_ORIGIN)
     return false;
@@ -4832,9 +4833,14 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
                              ? !subject.data
                              : subject.data && subject.length <= UINT8_MAX &&
                                    !memchr(subject.data, 0, subject.length);
-    return valid_subject && c->owner_policy && !c->path && !c->path_length &&
-           !c->peer_policy && !c->operand_model && pattern.data &&
-           pattern.length && pattern.length <= 64u &&
+    sg_effect_operand_bytes_t value = c->decimal_capture_value;
+    bool valid_value = !value.length
+                           ? !value.data
+                           : value.data && value.length <= UINT8_MAX &&
+                                 !memchr(value.data, 0, value.length);
+    return valid_subject && valid_value && c->owner_policy && !c->path &&
+           !c->path_length && !c->peer_policy && !c->operand_model &&
+           pattern.data && pattern.length && pattern.length <= 64u &&
            !memchr(pattern.data, 0, pattern.length) &&
            c->decimal_capture_argument &&
            c->decimal_capture_argument < SHELL_DEP_MAX_TOKENS &&
@@ -8775,6 +8781,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) size_t
   text += clause->printf_assignment_target.length;
   text += clause->decimal_capture_pattern.length;
   text += clause->decimal_capture_subject.length;
+  text += clause->decimal_capture_value.length;
   if (!clause->operand_model)
     return text;
   ++*models;
@@ -8814,6 +8821,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) void compile_clause(
   copy_operand_bytes(&c->printf_assignment_target, next_text);
   copy_operand_bytes(&c->decimal_capture_pattern, next_text);
   copy_operand_bytes(&c->decimal_capture_subject, next_text);
+  copy_operand_bytes(&c->decimal_capture_value, next_text);
   if (c->operand_model) {
     sg_installed_operand_model_t *installed = (*next_model)++;
     sg_effect_operand_model_t *model = &installed->spec;
@@ -28970,7 +28978,11 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t
                                               pattern) &&
                           (!clause->decimal_capture_subject.length ||
                            equal_operand_bytes(clause->decimal_capture_subject,
-                                               subject))
+                                               subject)) &&
+                          (!clause->decimal_capture_value.length ||
+                           equal_operand_bytes(
+                               clause->decimal_capture_value,
+                               (sg_effect_operand_bytes_t){value, length}))
                       ? FACT_YES
                       : FACT_NO;
           }

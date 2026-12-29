@@ -13727,6 +13727,51 @@ test_decimal_capture_operand_requires_its_live_declared_pattern(void) {
   st_policy_free(bill);
 }
 
+static void
+test_decimal_capture_value_is_independent_of_producer_identity(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  st_policy_t *bill = command_policy("bill");
+  static const char pattern[] = "inv([024]+)";
+  char claimed[] = "42";
+  sg_effect_rule_t receipt = {
+      .id = 60706u,
+      .first = {.kind = SG_EFFECT_COMMAND_DECIMAL_CAPTURE_ORIGIN,
+                .owner_policy = bill,
+                .decimal_capture_pattern = {pattern, sizeof pattern - 1u},
+                .decimal_capture_argument = 1u,
+                .decimal_capture_slot = 1u,
+                .decimal_capture_value = {claimed, sizeof claimed - 1u}},
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &receipt, 1) == SG_OK);
+  claimed[0] = '2';
+  check(gate,
+        "[[ 'invoice inv42' =~ inv([024]+) ]]; bill \"${BASH_REMATCH[1]}\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "[[ 'invoice inv22' =~ inv([024]+) ]]; bill \"${BASH_REMATCH[1]}\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, receipt.id);
+  check(gate,
+        "[[ inv42 =~ inv([024]+) ]]; if saved=${BASH_REMATCH[1]}; "
+        "then [[ inv22 =~ inv([024]+) ]]; bill \"$saved\"; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "[[ inv22 =~ inv([024]+) ]]; if saved=${BASH_REMATCH[1]}; "
+        "then [[ inv42 =~ inv([024]+) ]]; bill \"$saved\"; fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, receipt.id);
+  check(gate, "[[ inv42 =~ inv([024]+) ]]; bill 42", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, receipt.id);
+  receipt.first.decimal_capture_value.length = 0u;
+  CHECK(sg_gate_set_effect_rules(gate, &receipt, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(bill);
+}
+
 static void test_capture_policy_reuses_two_saved_names_across_large_plan(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -13756,6 +13801,22 @@ static void test_capture_policy_reuses_two_saved_names_across_large_plan(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   /* Two names once per entry point, not a rescan for each installed rule. */
   CHECK(sg_test_decimal_saved_queries() - before == 4u);
+  for (size_t j = 0; j < RULES; ++j) {
+    rules[j].first.owner_policy = commands[0];
+    rules[j].first.decimal_capture_pattern =
+        (sg_effect_operand_bytes_t){"inv([024]+)", sizeof("inv([024]+)") - 1u};
+    rules[j].first.decimal_capture_subject = (sg_effect_operand_bytes_t){
+        "invoice inv42 US", sizeof("invoice inv42 US") - 1u};
+    rules[j].first.decimal_capture_value =
+        (sg_effect_operand_bytes_t){"42", sizeof("42") - 1u};
+  }
+  rules[RULES - 1u].first.decimal_capture_subject = (sg_effect_operand_bytes_t){
+      "another inv42 US", sizeof("another inv42 US") - 1u};
+  CHECK(sg_gate_set_effect_rules(gate, rules, RULES) == SG_OK);
+  check(gate,
+        "[[ 'invoice inv42 US' =~ inv([024]+) ]]; if saved=${BASH_REMATCH[1]}; "
+        "then bill \"$saved\"; fi",
+        SG_EFFECT_MATCH, rules[RULES - 1u].outcome, rules[RULES - 1u].id);
   sg_gate_free(gate);
   free(rules);
   st_policy_free(commands[0]);
@@ -72789,6 +72850,7 @@ int main(void) {
   test_explicit_option_batches_require_successful_cursor_reset();
   test_positional_option_batch_needs_its_own_cursor_restart();
   test_decimal_capture_operand_requires_its_live_declared_pattern();
+  test_decimal_capture_value_is_independent_of_producer_identity();
   test_capture_policy_reuses_two_saved_names_across_large_plan();
   test_acknowledgment_requires_success_for_every_pending_offset();
   test_catalogue_protects_transitive_backup_dependencies();

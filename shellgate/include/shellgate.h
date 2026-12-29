@@ -3461,6 +3461,10 @@ typedef struct {
   /* Optional exact literal subject of that occurrence, copied at install.
    * Another receipt can share the regex without supplying this capture. */
   sg_effect_operand_bytes_t decimal_capture_subject;
+  /* Optional exact value of the selected half-open match slot, copied at
+   * install. This is separate from matching the producer's regex/subject:
+   * the correct receipt may still carry an unapproved region or account. */
+  sg_effect_operand_bytes_t decimal_capture_value;
   uint8_t decimal_capture_argument, decimal_capture_slot;
   /* Nonzero delimiter byte, for COMMAND_ARG_NO_BYTE only. */
   uint8_t forbidden_operand_byte;
