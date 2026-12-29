@@ -10193,8 +10193,18 @@ static void indexed_file_comparison_order_and_polarity(void) {
     shell_flow_file_comparison_operands_t operands;
     shell_flow_file_test_comparison_index_build(&dep, &flow, &reached, &index,
                                                 &operands);
+    shell_flow_file_predicate_index_t conditional;
+    shell_flow_file_comparison_operands_t conditional_operands;
+    shell_flow_file_comparison_index_build(&dep, &flow, &reached, &conditional,
+                                           &conditional_operands);
+    CHECK(!memcmp(&operands, &conditional_operands, sizeof operands));
     unsigned matched = 0;
     for (uint32_t owner = 0; owner < dep.node_count; ++owner) {
+      if (cases[i].builtin)
+        CHECK(conditional.point[owner] == SHELL_FLOW_NO_POINT);
+      else if (dep.nodes[owner].type == SHELL_NODE_CMD &&
+               dep.nodes[owner].cmd.conditional_operand_count == 2)
+        CHECK(conditional.point[owner] == index.point[owner]);
       if (index.point[owner] == SHELL_FLOW_NO_POINT)
         continue;
       ++matched;
