@@ -72,6 +72,7 @@ typedef struct {
     uint8_t case_bodies;
     uint8_t pipeline_kind;
   };
+  uint16_t case_status_literal; /* Nonzero byte plus one. */
 } control_stage_t;
 
 /* The emitter consumes control semantics, not depgraph edge encodings.

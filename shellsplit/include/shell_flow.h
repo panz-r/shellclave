@@ -48,6 +48,10 @@ typedef enum {
    * stage and its only successor is the shared termination sink. It is
    * not a raw success return; a failed exec never visits this point. */
   SHELL_FLOW_PROCESS_HANDOFF,
+  /* A single exact numeric case arm with a nonempty body. Successor 0
+   * represents a different incoming status, successor 1 an equal status.
+   * Neither determines the case's own return status. */
+  SHELL_FLOW_STATUS_CASE,
 } shell_flow_point_kind_t;
 
 typedef struct {
@@ -61,7 +65,10 @@ typedef struct {
    * zero; raw invocation returns keep their dedicated point kinds. A common
    * continuation may share one outgoing edge for both possible outcomes.
    * This is not a numeric exit code or proof that this point is reached. */
-  uint8_t returning_status;
+  union {
+    uint8_t returning_status;
+    uint8_t case_status_value; /* Only at SHELL_FLOW_STATUS_CASE. */
+  };
 } shell_flow_point_t;
 
 /* Return the normalized Boolean result mask for one valid outgoing edge

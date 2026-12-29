@@ -712,6 +712,7 @@ uint16_t shell_flow_setup_completion_point(const shell_flow_graph_t *graph,
   case SHELL_FLOW_PREDICATE:
   case SHELL_FLOW_SCOPE_ENTRY:
   case SHELL_FLOW_SETUP_COMPLETE:
+  case SHELL_FLOW_STATUS_CASE:
     return successor;
   default:
     return SHELL_FLOW_NO_POINT;

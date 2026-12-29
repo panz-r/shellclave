@@ -25837,6 +25837,36 @@ static SHELL_NONNULL(1) bool dep_case_incoming_status(const char *text,
          (length == 4 && !memcmp(text, "${?}", 4));
 }
 
+/* Retain the match constant from the tokenizer's existing arm span.
+ * Leading zeroes, alternatives, quoted spellings, and other patterns are
+ * left to the general case matcher. Bash renders $? as canonical decimal. */
+static SHELL_NONNULL(1, 2, 3) uint16_t
+    dep_single_case_status_literal(const char *source,
+                                   const shell_parse_result_t *parsed,
+                                   const shell_group_t *group) {
+  if (group->case_clause_count != 1)
+    return 0;
+  const shell_case_clause_t *arm =
+      &parsed->case_clauses[group->case_first_clause];
+  size_t pattern = arm->patterns_start, end = arm->body_start;
+  if (pattern >= end || source[pattern] < '0' || source[pattern] > '9')
+    return 0;
+  unsigned status = (unsigned)(source[pattern] - '0');
+  if (status) {
+    for (++pattern;
+         pattern < end && source[pattern] >= '0' && source[pattern] <= '9';
+         ++pattern) {
+      status = status * 10u + (unsigned)(source[pattern] - '0');
+      if (status > UINT8_MAX)
+        return 0;
+    }
+  } else
+    ++pattern;
+  pattern = shell_source_skip_inline_continuations(source, end, pattern);
+  return pattern + 1u == end && source[pattern] == ')' ? (uint16_t)(status + 1u)
+                                                       : 0;
+}
+
 static SHELL_NONNULL(1) bool dep_case_status_scalar(const dep_token_t *word) {
   const char *name;
   size_t length;
@@ -25896,6 +25926,10 @@ static SHELL_NONNULL(1, 2, 4, 5) shell_dep_error_t
                      (!subject && dep_case_status_scalar(word)));
     graph->nodes[owner].group.case_selector_unresolved = eligible && !subject;
     graph->nodes[owner].group.case_reads_incoming_status = incoming;
+    if (incoming)
+      graph->nodes[owner].group.case_status_literal =
+          dep_single_case_status_literal(context->cmd, context->fast,
+                                         &context->fast->groups[group]);
     graph->nodes[owner].group.case_selection_approximate =
         eligible && plan->group[group].choices > 1;
   }
@@ -36604,6 +36638,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     node->group.case_selector_length = group->case_selector_length;
     node->group.case_selector_unresolved = false;
     node->group.case_reads_incoming_status = false;
+    node->group.case_status_literal = 0;
     node->group.case_selection_approximate = false;
     node->group.case_join_imprecise = false;
     node->group.parent =
@@ -56756,6 +56791,9 @@ dep_validate_graph(const shell_dep_graph_t *g) {
             n->group.case_join_imprecise)) ||
           (n->group.case_selection_approximate &&
            !n->group.case_selector_unresolved) ||
+          (n->group.case_status_literal &&
+           (!n->group.case_reads_incoming_status ||
+            n->group.case_status_literal > (uint16_t)UINT8_MAX + 1u)) ||
           (n->group.case_reads_incoming_status &&
            (!n->group.case_selector_unresolved ||
             !dep_case_incoming_status(n->group.case_selector,

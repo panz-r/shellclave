@@ -321,7 +321,8 @@ static SHELL_NONNULL(1) control_stage_t
           (node->group.pipeline_negated ? CONTROL_NEGATED : 0) |
           (node->group.status_case_empty ? CONTROL_EMPTY_CASE : 0) |
           (node->group.status_case_trailing_empty ? CONTROL_TRAILING_EMPTY : 0),
-      .case_bodies = node->group.status_case_body_count};
+      .case_bodies = node->group.status_case_body_count,
+      .case_status_literal = node->group.case_status_literal};
 }
 
 /* An ordinary test invocation retains its already classified metadata edge.

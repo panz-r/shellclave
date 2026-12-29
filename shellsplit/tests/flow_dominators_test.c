@@ -5701,6 +5701,46 @@ static void case_incoming_status_dispatch(void) {
   }
 }
 
+static void exact_incoming_status_edge(void) {
+  static const struct {
+    const char *script;
+    int status;
+  } cases[] = {
+      {"lookup; case $? in 1) create;; esac", 1},
+      {"lookup; case \"${?}\" in (0 ) create;; esac", 0},
+      {"lookup; case $? in 255) create;; esac > trace", 255},
+      {"lookup; case $? in 001) create;; esac", -1},
+      {"lookup; case $? in 256) create;; esac", -1},
+      {"lookup; case $? in 1|2) create;; esac", -1},
+      {"lookup; case $? in 1) :;; 2) create;; esac", -1},
+      {"lookup; case $? in 1) ;; esac", -1},
+  };
+  static shell_dep_graph_t dep;
+  shell_flow_graph_t flow;
+  for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
+    const char *source = cases[t].script;
+    CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    CHECK(shell_flow_graph_build(&dep, &flow));
+    unsigned seen = 0;
+    for (uint16_t id = 0; id < flow.point_count; ++id) {
+      const shell_flow_point_t *point = &flow.points[id];
+      if (point->kind != SHELL_FLOW_STATUS_CASE)
+        continue;
+      ++seen;
+      CHECK(point->case_status_value == cases[t].status);
+      CHECK(point->successor_count == 2);
+      CHECK(point->successor[0] == SHELL_FLOW_EXIT_SUCCESS_ID);
+      const shell_flow_point_t *body = &flow.points[point->successor[1]];
+      CHECK(body->kind == SHELL_FLOW_INVOKE);
+      CHECK(dep.nodes[body->owner].cmd.token_lens[0] == 6);
+      CHECK(!memcmp(dep.nodes[body->owner].cmd.tokens[0], "create", 6));
+    }
+    CHECK(seen == (cases[t].status >= 0));
+  }
+}
+
 static void excluded_case_commands(void) {
   static const char *source =
       "case build in other) if probe; then (skipped); else also_skipped; "
@@ -18369,6 +18409,7 @@ int main(void) {
   nested_ordered_group_setup();
   compact_group_descriptor_setups();
   case_incoming_status_dispatch();
+  exact_incoming_status_edge();
   excluded_case_commands();
   wide_case_routes();
   uncertified_compounds();

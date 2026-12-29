@@ -730,9 +730,16 @@ bool shell_flow_program_emit(const control_shape_t *shape,
       if (setup)
         out->points[used++] = (shell_flow_point_t){
             .owner = (uint8_t)i, .kind = SHELL_FLOW_FILE_SETUP};
+      bool status_case =
+          recipe.kind == CONTROL_CASE && recipe.case_status_literal &&
+          recipe.case_bodies == 1u && (recipe.flags & CONTROL_EMPTY_CASE);
       out->points[used++] = (shell_flow_point_t){
           .owner = (uint8_t)i,
-          .kind = setup ? SHELL_FLOW_SETUP_COMPLETE : SHELL_FLOW_ROUTE};
+          .kind = status_case ? SHELL_FLOW_STATUS_CASE
+                  : setup     ? SHELL_FLOW_SETUP_COMPLETE
+                              : SHELL_FLOW_ROUTE,
+          .case_status_value =
+              status_case ? (uint8_t)(recipe.case_status_literal - 1u) : 0u};
       unsigned outcomes =
           recipe.kind == CONTROL_CASE ? control_case_outcomes(recipe) : 1u;
       /* Each extra route is backed by a distinct nonempty direct body.
