@@ -12058,7 +12058,7 @@ static void expect_scoped_limit(const char *source,
   expect_resource_limits(source, resource, lower, upper, 0, 0);
 }
 
-static void parent_launches_inherit_limits_without_child_phases(void) {
+static void parent_launches_inherit_limits_and_mask_without_child_phases(void) {
   static shell_dep_graph_t dep;
   shell_flow_graph_t flow;
   shell_flow_point_set_t reached;
@@ -12066,6 +12066,8 @@ static void parent_launches_inherit_limits_without_child_phases(void) {
   shell_flow_schedule_t schedule;
   shell_flow_soft_limit_index_t soft, hard, setup, gap;
   uint8_t relation[SHELL_DEP_MAX_NODES];
+  shell_flow_umask_index_t masks;
+  shell_flow_umask_cover_index_t covers;
   const char source[] = "ulimit -t9 && ulimit -St4 || exit 1; "
                         "umask 077; first & "
                         "ulimit -St7 || exit 1; umask 022; second &";
@@ -12092,11 +12094,13 @@ static void parent_launches_inherit_limits_without_child_phases(void) {
   shell_flow_resource_limit_index_build_outputs(
       &dep, &flow, &commands, &schedule, seeds, SHELL_FLOW_SOFT_LIMIT_CPU,
       &outputs);
+  shell_flow_umask_index_build_launches(&dep, &flow, &commands, &schedule,
+                                        &reached, &masks, &covers);
   for (uint16_t j = 0; j < commands.async_launch_count; ++j) {
     uint8_t owner = flow.points[commands.async_launch[j]].owner;
     const shell_dep_cmd_t *cmd = &dep.nodes[owner].cmd;
     bool first = cmd->token_lens[0] == 5 && !memcmp(cmd->tokens[0], "first", 5);
-    unsigned value = first ? 5u : 8u;
+    unsigned value = first ? 5u : 8u, mask = first ? 077u : 022u;
     CHECK(soft.launch[owner].lower == value &&
           soft.launch[owner].upper == value);
     CHECK(hard.launch[owner].lower == 10u && hard.launch[owner].upper == 10u);
@@ -12104,6 +12108,9 @@ static void parent_launches_inherit_limits_without_child_phases(void) {
           gap.launch[owner].upper == 11u - value);
     CHECK(relation[owner] == SHELL_FLOW_RESOURCE_BELOW_HARD);
     CHECK(!setup.launch[owner].upper);
+    CHECK(masks.launch[owner].set == mask);
+    CHECK(covers.launch[owner].first == mask + 1u &&
+          !covers.launch[owner].second);
     CHECK(shell_flow_command_invocation_status(&commands, owner) !=
           SHELL_FLOW_INVOCATION_REACHED);
   }
@@ -12536,7 +12543,7 @@ static void numeric_umask_facts(void) {
   explicit_soft_to_hard_copy_replaces_stale_cap();
   finite_soft_write_raises_proved_hard_minimum();
   pipeline_cohorts_share_parent_resource_limits();
-  parent_launches_inherit_limits_without_child_phases();
+  parent_launches_inherit_limits_and_mask_without_child_phases();
   hard_resource_limits_share_soft_flow();
   hard_cap_narrows_soft_limit_interval();
   expect_scoped_limit("ulimit -S -t 19 && { ( ulimit -S -t 7 ); worker; }",

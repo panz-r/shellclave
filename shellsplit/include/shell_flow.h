@@ -1152,7 +1152,8 @@ void shell_flow_umask_index_build_covered(
     shell_flow_umask_cover_index_t *covers) SHELL_NONNULL(1, 2, 3, 5, 7);
 
 /* Project the same incoming mask of a certified pipeline onto its external
- * members without representing member return or original setup. */
+ * members and certified asynchronous launch atoms, without representing child
+ * return or original setup. */
 void shell_flow_umask_index_build_launches(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
     const shell_flow_command_index_t *commands,

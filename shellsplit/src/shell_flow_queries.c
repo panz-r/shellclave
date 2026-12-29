@@ -2923,6 +2923,12 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_umask_index_build(
                                cover, covers->setup);
   }
   if (cohort_reached) {
+    flow_umask_project(graph, commands->async_launch,
+                       commands->async_launch_count, incoming, out->launch);
+    if (covers)
+      flow_umask_cover_project(graph, commands->async_launch,
+                               commands->async_launch_count, cover,
+                               covers->launch);
     uint16_t cursor = 0;
     for (uint16_t at; (at = flow_next_launch_cohort(dep, graph, &cursor)) !=
                       SHELL_FLOW_NO_POINT;) {
