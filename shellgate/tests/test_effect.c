@@ -68632,6 +68632,46 @@ test_foreground_normal_pipeline_status_with_background_launch(void) {
   st_policy_free(worker);
 }
 
+static void test_many_proof_only_launch_masks_share_one_union(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  st_policy_t *mask = command_policy("umask *");
+  st_policy_t *worker = command_policy("worker");
+  CHECK(sg_gate_add_policy_borrowed(gate, mask, SG_VERDICT_ALLOW) == SG_OK);
+  enum { rules_count = 512 };
+  sg_effect_rule_t rules[rules_count];
+  for (unsigned j = 0; j < rules_count; ++j)
+    rules[j] = (sg_effect_rule_t){
+        .id = 81000u + j,
+        .outcome = SG_VERDICT_DENY,
+        .action = SG_EFFECT_DENY_IF,
+        .first = {.kind = SG_EFFECT_COMMAND_UMASK,
+                  .required_umask = j,
+                  .owner_policy = worker},
+    };
+  rules[0].first.required_umask = 0777u;
+  CHECK(sg_gate_set_effect_rules(gate, rules, rules_count) == SG_OK);
+  shell_dep_limits_t shape = SHELL_DEP_LIMITS_DEFAULT;
+  shape.capture_launch_pipeline = true;
+  size_t before = sg_test_possible_umask_unions();
+  check_with_limits(gate, "umask 777; peer | worker | [[ a == a ]]", &shape,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_test_possible_umask_unions() - before == 2u);
+  rules[rules_count - 1u].first.required_umask = 0777u;
+  rules[rules_count - 1u].first.forbidden_umask = 0400u;
+  rules[rules_count - 1u].first.required_umask &= ~0400u;
+  CHECK(sg_gate_set_effect_rules(gate, rules, rules_count) == SG_OK);
+  before = sg_test_possible_umask_unions();
+  check_with_limits(gate, "umask 777; peer | worker | [[ a == a ]]", &shape,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    rules[rules_count - 1u].id);
+  CHECK(sg_test_possible_umask_unions() - before == 2u);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(mask);
+  st_policy_free(worker);
+}
+
 static void test_pipeline_open_obligations_follow_original_cwd(void) {
   st_policy_t *commands;
   sg_gate_t *gate = pipeline_failure_gate(&commands);
@@ -69301,6 +69341,7 @@ int main(void) {
   test_background_launch_uses_parent_resource_and_mask();
   test_pipeline_aggregate_gates_the_parent_job_budget();
   test_mixed_parent_launch_contracts_use_one_snapshot();
+  test_many_proof_only_launch_masks_share_one_union();
   test_aggregate_prior_success_qualifies_background_launch();
   test_foreground_normal_pipeline_status_with_background_launch();
   test_background_helper_launch_uses_its_effective_workspace();

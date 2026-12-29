@@ -12854,6 +12854,29 @@ static SHELL_NONNULL(1, 2, 4) shell_flow_umask_bits_t
   return any;
 }
 
+#ifdef SHELLGATE_TEST_ALLOCATOR
+static _Thread_local size_t test_possible_umask_unions;
+size_t sg_test_possible_umask_unions(void) {
+  return test_possible_umask_unions;
+}
+#endif
+
+static SHELL_NONNULL(1, 2) shell_flow_umask_bits_t
+    possible_umask_union(const shell_flow_owner_set_t *candidates,
+                         const shell_flow_umask_bits_t *owners) {
+#ifdef SHELLGATE_TEST_ALLOCATOR
+  ++test_possible_umask_unions;
+#endif
+  shell_flow_umask_bits_t any = {0};
+  for (uint8_t owner = shell_flow_owner_next(candidates, 0);
+       owner != SHELL_FLOW_NO_OWNER;
+       owner = shell_flow_owner_next(candidates, (uint8_t)(owner + 1u))) {
+    any.set |= owners[owner].set;
+    any.clear |= owners[owner].clear;
+  }
+  return any;
+}
+
 static SHELL_NONNULL(2) bool umask_conflicts(shell_flow_umask_bits_t bits,
                                              const sg_effect_clause_t *clause) {
   return (bits.clear & clause->required_umask) ||
@@ -40024,7 +40047,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
   bool passive_pipe_open_ready = false;
   bool umask_indexed = false;
   uint8_t umask_union_indexed = 0;
-  shell_flow_umask_bits_t any_umask[2];
+  shell_flow_umask_bits_t any_umask[3];
   shell_flow_umask_index_t umask;
   uint32_t limit_indexed = 0, limit_seeds = 0;
   bool limit_seeds_checked = false;
@@ -40648,21 +40671,23 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
                   step->rule.first.umask_cover_violations
               ? setup ? covers->setup : covers->launch
               : NULL;
-      if (step->rule.action == SG_EFFECT_DENY_IF && !selected_covers &&
-          !mask_candidates) {
-        unsigned bit = 1u << setup;
+      if (step->rule.action == SG_EFFECT_DENY_IF && !selected_covers) {
+        unsigned tier = mask_candidates ? 2u : (unsigned)setup;
+        unsigned bit = 1u << tier;
         if (!(umask_union_indexed & bit)) {
-          any_umask[setup] =
-              !modeled ? (shell_flow_umask_bits_t){0}
-              : !setup ? umask_union(&flow, commands.invocation,
-                                     commands.invocation_count, umask.launch)
+          any_umask[tier] =
+              mask_candidates
+                  ? possible_umask_union(mask_candidates, umask.launch)
+              : !modeled ? (shell_flow_umask_bits_t){0}
+              : !setup   ? umask_union(&flow, commands.invocation,
+                                       commands.invocation_count, umask.launch)
               : graph->output_opens_captured
                   ? umask_union(&flow, commands.setup, commands.setup_count,
                                 setup_umask.setup)
                   : (shell_flow_umask_bits_t){0};
           umask_union_indexed |= bit;
         }
-        if (!umask_conflicts(any_umask[setup], &step->rule.first)) {
+        if (!umask_conflicts(any_umask[tier], &step->rule.first)) {
           uint32_t charge = setup ? graph->edge_count : graph->node_count;
           /* Retain the logical charge of an exhaustive miss, without a
            * repeated owner/edge walk or command policy lookup. */
