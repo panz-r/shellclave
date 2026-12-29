@@ -11532,6 +11532,11 @@ static void test_entry_positional_forwarding(void) {
   };
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "forward \"$@\"", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "command -- forward \"$@\"", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "command -p forward \"$*\"", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "command -- forward before \"$@\"", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
   check(gate, "forward \"${@}\" >report", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "forward \"$*\"", SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate, "forward \"${*}\"", SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);

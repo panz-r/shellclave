@@ -15575,9 +15575,18 @@ shell_dep_positional_tail(const shell_dep_node_t *node) {
 }
 
 static SHELL_NONNULL(1) bool dep_external_return_shape(
-    const shell_dep_cmd_t *cmd, bool search_external, bool pipe_setup) {
-  return dep_external_return_head(cmd, search_external, pipe_setup) &&
-         dep_pipeline_literal_arguments(cmd);
+    const shell_dep_node_t *node, bool search_external, bool pipe_setup) {
+  const shell_dep_cmd_t *cmd = &node->cmd;
+  if (!dep_external_return_head(cmd, search_external, pipe_setup))
+    return false;
+  if (dep_pipeline_literal_arguments(cmd))
+    return true;
+  /* A sole quoted positional splice keeps the already parsed command
+   * search request intact. It has no substitutions or shell-state writes,
+   * and the target's argv cannot turn back into 'command' options.
+   * Keep this certificate off the pipeline and isolated-child projections. */
+  return search_external && !cmd->status_pipeline && !cmd->group_depth &&
+         shell_dep_positional_tail(node) != SHELL_POSITIONAL_WORD_OTHER;
 }
 
 static SHELL_NONNULL(1) bool dep_external_launch_shape(
@@ -15589,7 +15598,8 @@ static SHELL_NONNULL(1) bool dep_external_launch_shape(
 /* Retained graphs cross a validation boundary; classify their borrowed
  * target instead of trusting a positive producer certificate. */
 static SHELL_NONNULL(1) bool dep_validation_external_return(
-    const shell_dep_cmd_t *cmd, bool launch_only) {
+    const shell_dep_node_t *node, bool launch_only) {
+  const shell_dep_cmd_t *cmd = &node->cmd;
   bool search_external = false;
   if (cmd->effective_command_wrapper == SHELL_DEP_COMMAND_SEARCH) {
     uint32_t head = cmd->effective_command_token;
@@ -15600,7 +15610,7 @@ static SHELL_NONNULL(1) bool dep_validation_external_return(
         dep_search_external_target(cmd->effective_command_wrapper, &target);
   }
   return launch_only ? dep_external_launch_shape(cmd, search_external, false)
-                     : dep_external_return_shape(cmd, search_external, false);
+                     : dep_external_return_shape(node, search_external, false);
 }
 
 /* Shared with the scalar analysis: these names have Bash-defined behavior
@@ -39452,7 +39462,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           outcomes == DEP_STATUS_EITHER &&
           node->cmd.pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
           dep_foreground_observation(&node->cmd) &&
-          dep_external_return_shape(&node->cmd, command_resume->search_external,
+          dep_external_return_shape(node, command_resume->search_external,
                                     pipe_setup)) {
         if (in_pipeline)
           locals->range_pipeline_candidate[si] |= DEP_PIPE_EXTERNAL_CANDIDATE;
@@ -56157,7 +56167,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
              !(n->cmd.group_kinds & SHELL_GROUP_SUBSHELL))) ||
            n->cmd.pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
            !dep_foreground_observation(&n->cmd) ||
-           !dep_validation_external_return(&n->cmd, false)))
+           !dep_validation_external_return(n, false)))
         dep_validation_error(&r, "CMD node %u: invalid search return fact", i);
       if (n->cmd.status_pipeline_launch_cohort &&
           (n->execution_ordinal ||
@@ -56169,7 +56179,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
             : n->cmd.status_redirect_only ? !n->cmd.status_file_redirections
             : shell_dep_pipeline_cohort_external(&n->cmd)
                 ? !dep_foreground_observation(&n->cmd) ||
-                      !dep_validation_external_return(&n->cmd, true)
+                      !dep_validation_external_return(n, true)
                 : !shell_flow_local_status(&n->cmd))))
         dep_validation_error(&r, "CMD node %u: invalid pipeline launch cohort",
                              i);
@@ -56180,7 +56190,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
              !n->cmd.status_builtin_return && !n->cmd.status_search_return) ||
             n->cmd.pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
             (!n->cmd.status_builtin_return && !n->cmd.status_search_return &&
-             !dep_validation_external_return(&n->cmd, false)))))
+             !dep_validation_external_return(n, false)))))
         dep_validation_error(
             &r, "CMD node %u: invalid pipeline invocation fact", i);
       if (n->cmd.status_shell_exit && !dep_validation_shell_exit(n))

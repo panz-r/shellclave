@@ -5797,7 +5797,9 @@ static void entry_positional_suffix(void) {
     bool entry, modeled;
   } cases[] = {
       {"forward \"$@\"", SHELL_POSITIONAL_WORD_VECTOR, true, true},
-      {"command -- forward \"${@}\"", SHELL_POSITIONAL_WORD_VECTOR, false,
+      {"command -- forward \"${@}\"", SHELL_POSITIONAL_WORD_VECTOR, true, true},
+      {"command -p forward \"$*\"", SHELL_POSITIONAL_WORD_JOINED, true, true},
+      {"command -- forward before \"$@\"", SHELL_POSITIONAL_WORD_OTHER, false,
        false},
       {"forward \"$*\"", SHELL_POSITIONAL_WORD_JOINED, true, true},
       {"forward \"$@\" >report", SHELL_POSITIONAL_WORD_VECTOR, true, true},
