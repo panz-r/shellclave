@@ -19915,6 +19915,10 @@ TEST(read_publication_distinguishes_failure_assignment_and_selected_origin) {
     int owner = find_nth_cmd(&graph, cases[j].command);
     ASSERT(owner >= 0);
     shell_dep_cmd_t *reader = &graph.nodes[owner].cmd;
+    const char *name;
+    size_t length;
+    ASSERT(shell_dep_read_plain_target(reader, &name, &length));
+    ASSERT(length == 4u && !memcmp(name, "item", 4u));
     ASSERT(reader->read_outcomes & SHELL_DEP_READ_SUCCESS);
     ASSERT(reader->read_outcomes & SHELL_DEP_READ_ASSIGNED_FAILURE);
     ASSERT(!(reader->read_outcomes & SHELL_DEP_READ_UNPROVED));
@@ -19924,6 +19928,28 @@ TEST(read_publication_distinguishes_failure_assignment_and_selected_origin) {
     } else {
       ASSERT(!reader->read_input_origin_document);
     }
+  }
+  pass_count++;
+}
+
+TEST(read_target_proof_excludes_split_or_restored_destinations) {
+  static const char *scripts[] = {
+      "read -r <queue",
+      "read -r a b <queue",
+      "item=old read -r item <queue",
+      "read -r 'item' <queue",
+      "read -t 0 item <queue",
+  };
+  shell_dep_graph_t graph;
+  for (unsigned j = 0; j < sizeof scripts / sizeof scripts[0]; ++j) {
+    ASSERT(parse(scripts[j], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int owner = find_nth_cmd(&graph, 0);
+    ASSERT(owner >= 0);
+    const char *name;
+    size_t length;
+    ASSERT(
+        !shell_dep_read_plain_target(&graph.nodes[owner].cmd, &name, &length));
   }
   pass_count++;
 }
@@ -42622,6 +42648,7 @@ int main(int argc, char **argv) {
   RUN(known_pipe_exclusion_is_not_missing_pipe_evidence);
   RUN(scoped_control_publishes_only_definite_excluded_execution);
   RUN(read_publication_distinguishes_failure_assignment_and_selected_origin);
+  RUN(read_target_proof_excludes_split_or_restored_destinations);
   RUN(validation_rejects_wrong_side_of_local_pipe);
   RUN(validation_rejects_list_neighbor_pipe_flow);
   RUN(validation_rejects_descriptor_exec_pipe_flow);

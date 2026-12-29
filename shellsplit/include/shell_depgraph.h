@@ -1224,6 +1224,10 @@ typedef struct {
   /* Independent raw outcomes for the selected builtin read, not the
    * aggregate list status or whether an assigned value is nonempty. */
   uint8_t read_outcomes;
+  /* Source argv index after the effective read head of a sole ordinary
+   * assignment target. Zero includes default REPLY, multiple or dynamic
+   * targets, and temporary bindings restored before the next stage. */
+  uint8_t read_plain_target_argument;
   /* Union of modeled post-setup fd-0 bindings for these launches. Zero
    * means unavailable capture, not a closed descriptor. This does not certify
    * that the command launches, reads fd 0, or cannot open a terminal itself. */
@@ -3577,6 +3581,12 @@ shell_dep_path_word_origin_t
 shell_dep_command_path_word_origin(const shell_dep_graph_t *graph,
                                    uint32_t owner, uint32_t argument)
     SHELL_NONNULL(1);
+
+/* Borrow the contiguous name from the selected Bash read's exact
+ * source argv. This identifies the assignment destination, not whether
+ * the call assigned it, what bytes it received, or its later value. */
+bool shell_dep_read_plain_target(const shell_dep_cmd_t *cmd, const char **name,
+                                 size_t *length) SHELL_NONNULL(1, 2, 3);
 
 typedef enum {
   SHELL_DEP_WAIT_NOT_OWNING,

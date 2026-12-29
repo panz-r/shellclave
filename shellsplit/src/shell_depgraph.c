@@ -6278,6 +6278,7 @@ typedef struct {
   uint32_t count;
   /* Only dynamic/captured argv needs per-version entry interpretation. */
   bool active, ifs_restored, entry_dependent, restores_prefixes;
+  uint8_t plain_target_argument;
 } dep_read_plan_t;
 
 enum {
@@ -8914,7 +8915,8 @@ static SHELL_NONNULL(1, 2, 3, 4) void dep_read_prepare(
   if (!dep_prepare_observed_effect(&plan->default_effect, observations))
     return;
   shell_builtin_read_t roles = {.writing = SHELL_READ_OPTIONS};
-  bool dynamic_target = false;
+  bool dynamic_target = false, complex_target = false;
+  uint8_t plain_target = 0;
   for (uint32_t i = effective + 1; i < tokens->count; i++) {
     if (dep_skip_nonargument(tokens, &i))
       continue;
@@ -9030,7 +9032,20 @@ static SHELL_NONNULL(1, 2, 3, 4) void dep_read_prepare(
       word->restored = plan->restores_prefixes &&
                        dep_prefix_assignment_contains(prefixes, token);
     dynamic_target |= (role & SHELL_BUILTIN_ROLE_DYNAMIC) != 0;
+    if (role & SHELL_BUILTIN_ROLE_TARGET) {
+      if (plain_target || !(role & SHELL_BUILTIN_ROLE_WRITE) ||
+          scan.target_shapes != SHELL_READ_TARGET_NAME ||
+          scan.literal_count != token->len || word->restored ||
+          word->variable != SHELL_BUILTIN_VARIABLE_STATIC ||
+          word->effect.variable)
+        complex_target = true;
+      else
+        plain_target = (uint8_t)plan->count;
+    }
   }
+  if (!complex_target && !plan->entry_dependent && !dynamic_target &&
+      !roles.polling)
+    plan->plain_target_argument = plain_target;
   if (dynamic_target && plan->restores_prefixes)
     plan->ifs_restored =
         dep_prefix_assignment_contains(prefixes, &(dep_token_t){"IFS", 3});
@@ -14704,6 +14719,32 @@ static SHELL_NONNULL(1) uint8_t
   }
   return dep_wait_all_bad_names(tokens, command) ? SHELL_DEP_RETURN_FAILURE
                                                  : SHELL_DEP_RETURN_EITHER;
+}
+
+bool shell_dep_read_plain_target(const shell_dep_cmd_t *cmd, const char **name,
+                                 size_t *length) {
+  if (!cmd->read_plain_target_argument || !cmd->effective_command_known ||
+      cmd->effective_command_token >= cmd->token_count ||
+      cmd->kind != SHELL_COMMAND_SIMPLE || cmd->execution_excluded ||
+      (cmd->read_outcomes & SHELL_DEP_READ_UNPROVED) ||
+      !(cmd->read_outcomes &
+        (SHELL_DEP_READ_SUCCESS | SHELL_DEP_READ_ASSIGNED_FAILURE)))
+    return false;
+  unsigned index =
+      cmd->effective_command_token + cmd->read_plain_target_argument;
+  if (index >= cmd->token_count || !cmd->tokens[index] ||
+      !cmd->token_lens[index])
+    return false;
+  const char *word = cmd->tokens[index];
+  size_t width = cmd->token_lens[index];
+  uint8_t shape = SHELL_READ_TARGET_START;
+  for (size_t j = 0; shape && j < width; ++j)
+    shape = shell_builtin_read_target_byte(shape, (unsigned char)word[j]);
+  if (shape != SHELL_READ_TARGET_NAME || shell_builtin_name_index(word, width))
+    return false;
+  *name = word;
+  *length = width;
+  return true;
 }
 
 bool shell_dep_wait_all_termination_request(const shell_dep_cmd_t *cmd) {
@@ -21492,7 +21533,20 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7, 8) bool dep_publish_read_inputs(
         }
       }
     }
-    graph->nodes[owner].cmd.read_outcomes = outcomes;
+    shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
+    cmd->read_outcomes = outcomes;
+    if (plan->plain_target_argument && cmd->effective_command_known &&
+        (outcomes &
+         (SHELL_DEP_READ_SUCCESS | SHELL_DEP_READ_ASSIGNED_FAILURE)) &&
+        !(outcomes & SHELL_DEP_READ_UNPROVED)) {
+      unsigned index =
+          cmd->effective_command_token + plan->plain_target_argument;
+      const dep_token_t *target =
+          &plan->words[plan->plain_target_argument - 1u].effect.token;
+      if (index < cmd->token_count && target->len == cmd->token_lens[index] &&
+          !memcmp(target->start, cmd->tokens[index], target->len))
+        cmd->read_plain_target_argument = plan->plain_target_argument;
+    }
     if (!different && !(outcomes & SHELL_DEP_READ_UNPROVED))
       graph->nodes[owner].cmd.read_input_origin_document = origin;
   }
@@ -24112,6 +24166,7 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
       node->cmd.execution_excluded = false;
       node->cmd.stdout_pipe_stderr_separate = false;
       node->cmd.read_input_origin_document = node->cmd.read_outcomes = 0;
+      node->cmd.read_plain_target_argument = 0;
       node->cmd.status_last_job_capture = false;
       node->cmd.status_redirect_only = false;
       node->cmd.status_shell_exit = SHELL_DEP_SHELL_EXIT_NONE;
@@ -38913,6 +38968,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     node->cmd.stdout_pipe_stderr_separate = false;
     node->cmd.execution_excluded = false;
     node->cmd.read_input_origin_document = node->cmd.read_outcomes = 0;
+    node->cmd.read_plain_target_argument = 0;
     node->cmd.cwd_offset = *range_cwd_offset;
     node->cmd.group_depth = range->group_depth;
     node->cmd.group_kinds = range->group_kinds;
@@ -38969,6 +39025,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       node->cmd.execution_excluded = false;
       node->cmd.stdout_pipe_stderr_separate = false;
       node->cmd.read_input_origin_document = node->cmd.read_outcomes = 0;
+      node->cmd.read_plain_target_argument = 0;
       node->cmd.status_last_job_capture = false;
       node->cmd.status_redirect_only = false;
       uint32_t marker = document_range->start;
@@ -41202,6 +41259,7 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
       node->cmd.execution_excluded = false;
       node->cmd.stdout_pipe_stderr_separate = false;
       node->cmd.read_input_origin_document = node->cmd.read_outcomes = 0;
+      node->cmd.read_plain_target_argument = 0;
       node->cmd.status_last_job_capture = false;
       node->cmd.status_umask = SHELL_DEP_UMASK_NONE;
       node->cmd.status_soft_limit = (shell_dep_soft_limit_transfer_t){0};
@@ -56869,6 +56927,12 @@ dep_validate_graph(const shell_dep_graph_t *g) {
           dep_validation_error(&r, "CMD node %u: unordered argv spans", i);
           break;
         }
+      }
+      if (n->cmd.read_plain_target_argument) {
+        const char *name;
+        size_t length;
+        if (!shell_dep_read_plain_target(&n->cmd, &name, &length))
+          dep_validation_error(&r, "CMD node %u: inconsistent read target", i);
       }
       uint8_t read_origin = n->cmd.read_input_origin_document;
       if ((n->cmd.read_outcomes & ~SHELL_DEP_READ_ALL) ||
