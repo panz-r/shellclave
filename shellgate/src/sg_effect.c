@@ -30311,6 +30311,43 @@ static SHELL_NONNULL(1, 2, 3, 4) sg_error_t
   return SG_OK;
 }
 
+/* Keep the ordinary setup/invocation indexes separate. A parent-only
+ * projection can qualify the inherited launch state of an async child
+ * without observing its body, and leaves uncatalogued owners unresolved. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
+    prepare_parent_launch_attributes(env_flow_context_t *context,
+                                     env_prefix_index_t *environment,
+                                     background_parent_cache_t *parent,
+                                     shell_flow_owner_set_t *candidates,
+                                     bool *ready, uint32_t *visits) {
+  sg_error_t error =
+      prepare_background_parent(context->graph, 1, visits, parent);
+  if (error != SG_OK || !parent->available)
+    return error;
+  error = prepare_background_environment(parent, context, environment, visits);
+  if (error != SG_OK || *ready)
+    return error;
+  const shell_dep_graph_t *graph = context->graph;
+  if (graph->node_count > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += graph->node_count;
+  *candidates = (shell_flow_owner_set_t){0};
+  for (uint8_t owner = 0; owner < graph->node_count; ++owner) {
+    const shell_dep_node_t *node = &graph->nodes[owner];
+    if (node->type != SHELL_NODE_CMD ||
+        node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
+      continue;
+    uint16_t at = parent->launch_point[owner];
+    if (at != SHELL_FLOW_NO_POINT
+            ? !shell_flow_point_contains(&parent->reached, at)
+            : environment_launch_excluded(&parent->commands, NULL, owner))
+      continue;
+    shell_flow_owner_insert(candidates, owner);
+  }
+  *ready = true;
+  return SG_OK;
+}
+
 static SHELL_NONNULL(1, 2, 3, 4) sg_error_t
     prepare_workspace_path_names(const shell_dep_graph_t *graph,
                                  const sg_effect_clause_t *selector,
@@ -39994,6 +40031,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
   background_parent.checked = false;
   background_parent.available = false;
   background_parent.candidates = UINT8_MAX;
+  shell_flow_owner_set_t parent_attribute_candidates;
+  bool parent_attribute_candidates_ready = false;
   argv_property_memo_t data_form = {0};
   setting_projection_memo_t declared_setting;
   declared_setting.clause = NULL;
@@ -40700,6 +40739,9 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
                                         *hard_setup_row = NULL;
       uint8_t *relation_row = NULL, *setup_relation_row = NULL;
       const shell_flow_owner_set_t *limit_candidates = NULL;
+      env_flow_context_t limit_context = {graph, modeled ? &flow : NULL,
+                                          modeled ? &commands : NULL, &reached,
+                                          &schedule};
       if (!modeled && !setup_limit && resource != SHELL_FLOW_SOFT_LIMIT_COUNT &&
           (step->rule.second.kind == SG_EFFECT_NONE ||
            step->rule.second.kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
@@ -40721,18 +40763,30 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
                                           &environment_cohorts_ready, &visits);
         if (error != SG_OK)
           return error;
-        if (launch_environment_modeled)
+        if (launch_environment_modeled) {
           limit_candidates = &environment_candidates;
+          limit_context = lazy.context;
+        } else if (step->rule.second.kind == SG_EFFECT_NONE) {
+          error = prepare_parent_launch_attributes(
+              &limit_context, &env_prefix, &background_parent,
+              &parent_attribute_candidates, &parent_attribute_candidates_ready,
+              &visits);
+          if (error != SG_OK)
+            return error;
+          if (limit_context.flow)
+            limit_candidates = &parent_attribute_candidates;
+        }
       }
       if ((modeled || limit_candidates) &&
           resource != SHELL_FLOW_SOFT_LIMIT_COUNT) {
         uint32_t bit = UINT32_C(1) << resource;
         if (!limit_seeds_checked) {
-          if (commands.success_count > SG_EFFECT_MAX_VISITS - visits)
+          if (limit_context.reachable->success_count >
+              SG_EFFECT_MAX_VISITS - visits)
             return SG_ERR_TRUNC;
-          visits += commands.success_count;
-          limit_seeds =
-              shell_flow_soft_limit_seed_mask(graph, &flow, &commands);
+          visits += limit_context.reachable->success_count;
+          limit_seeds = shell_flow_soft_limit_seed_mask(
+              graph, limit_context.flow, limit_context.reachable);
           limit_seeds_checked = true;
         }
         if (limit_seeds & bit) {
@@ -40799,10 +40853,11 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
               return error;
           }
           if (!(limit_indexed & bit)) {
-            if (flow.point_count > SG_EFFECT_MAX_VISITS - visits)
+            if (limit_context.flow->point_count > SG_EFFECT_MAX_VISITS - visits)
               return SG_ERR_TRUNC;
-            visits += flow.point_count;
-            ensure_flow_schedule(&flow, &reached, &schedule);
+            visits += limit_context.flow->point_count;
+            ensure_flow_schedule(limit_context.flow, limit_context.reached,
+                                 limit_context.schedule);
             const shell_flow_resource_limit_outputs_t outputs = {
                 .soft_launch = soft,
                 .hard_launch = hard,
@@ -40812,9 +40867,14 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
                 .relation_setup = setup_relation_row,
                 .headroom_launch = launch_gap,
                 .headroom_setup = setup_gap,
-                .launch_cohort_reached = limit_candidates ? &reached : NULL};
+                .launch_cohort_reached =
+                    limit_candidates == &environment_candidates ? &reached
+                                                                : NULL,
+                .include_async_launch =
+                    limit_candidates == &parent_attribute_candidates};
             shell_flow_resource_limit_index_build_outputs(
-                graph, &flow, &commands, &schedule.value, limit_seeds, resource,
+                graph, limit_context.flow, limit_context.reachable,
+                &limit_context.schedule->value, limit_seeds, resource,
                 &outputs);
             limit_indexed |= bit;
           }
