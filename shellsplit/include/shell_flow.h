@@ -58,6 +58,9 @@ typedef enum {
   SHELL_FLOW_JOB_CAPTURE,
   /* Successful store restarting the current shell option parser. */
   SHELL_FLOW_OPTIND_RESET,
+  /* A source-certified command-local OPTIND=1 setup attempt. Its good
+   * edge reaches only the owning invocation; it is not a parent reset. */
+  SHELL_FLOW_TEMP_OPTIND_SETUP,
 } shell_flow_point_kind_t;
 
 typedef struct {

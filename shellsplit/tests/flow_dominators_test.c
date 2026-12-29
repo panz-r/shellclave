@@ -8535,6 +8535,32 @@ static void optind_restart_has_its_own_successful_store_point(void) {
   }
 }
 
+static void temporary_getopts_setup_is_not_a_persistent_cursor_store(void) {
+  static shell_dep_graph_t dep;
+  const char source[] = "OPTIND=1 getopts q choice -q; getopts q choice -q";
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        NULL, &dep) == SHELL_DEP_OK);
+  shell_flow_graph_t graph;
+  CHECK(shell_flow_graph_build(&dep, &graph));
+  shell_flow_point_set_t reached;
+  shell_flow_owner_set_t fresh;
+  shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_getopts_fresh_batches(&dep, &graph, &reached, &fresh);
+  unsigned setup = 0, batches = 0;
+  for (uint16_t at = 0; at < graph.point_count; ++at) {
+    const shell_flow_point_t *point = &graph.points[at];
+    if (point->kind == SHELL_FLOW_TEMP_OPTIND_SETUP) {
+      ++setup;
+      CHECK(point->successor_count == 2u);
+    }
+    CHECK(point->kind != SHELL_FLOW_OPTIND_RESET);
+    if (point->kind == SHELL_FLOW_INVOKE)
+      CHECK(shell_flow_owner_contains(&fresh, point->owner) ==
+            (++batches == 1u));
+  }
+  CHECK(setup == 1u && batches == 2u);
+}
+
 static void getopts_usage_routes(void) {
   literal_builtin_route("getopts", "getopts && no_launch",
                         SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
@@ -20022,6 +20048,7 @@ int main(void) {
   occurrence_planes();
   fixed_builtin_points();
   getopts_usage_routes();
+  temporary_getopts_setup_is_not_a_persistent_cursor_store();
   optind_restart_has_its_own_successful_store_point();
   numeric_shift_routes();
   printed_option_routes();

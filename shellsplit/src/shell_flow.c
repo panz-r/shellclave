@@ -692,8 +692,12 @@ bool shell_flow_program_emit(const control_shape_t *shape,
     build.base[i] = used;
     bool setup = recipe.flags & CONTROL_SETUP;
     if (setup && recipe.kind < CONTROL_LIST && recipe.kind != CONTROL_PIPELINE)
-      out->points[used++] = (shell_flow_point_t){.owner = (uint8_t)i,
-                                                 .kind = SHELL_FLOW_FILE_SETUP};
+      out->points[used++] = (shell_flow_point_t){
+          .owner = (uint8_t)i,
+          .kind = recipe.kind == CONTROL_RETURN &&
+                          (recipe.flags & CONTROL_TEMP_OPTIND_SETUP)
+                      ? SHELL_FLOW_TEMP_OPTIND_SETUP
+                      : SHELL_FLOW_FILE_SETUP};
     if (recipe.kind == CONTROL_ASYNC_LAUNCH) {
       out->points[used++] = (shell_flow_point_t){
           .owner = (uint8_t)i, .kind = SHELL_FLOW_ASYNC_LAUNCH};

@@ -3,7 +3,7 @@ if(NOT DEFINED SHELLCLAVE_BASH)
   message(FATAL_ERROR "Missing reference Bash executable")
 endif()
 
-# Compare persistent stores and isolated child scope.
+# Compare persistent stores, temporary prefixes, and isolated child scope.
 execute_process(
   COMMAND "${CMAKE_COMMAND}" -E env --unset=BASH_ENV --unset=ENV
           --unset=BASHOPTS --unset=SHELLOPTS --unset=POSIXLY_CORRECT
@@ -20,6 +20,9 @@ getopts q item -q
 OPTIND=$'\x31'
 getopts q item -q
 [[ $OPTIND == 2 && $item == q ]] || exit 93
+OPTIND=1 getopts q item -q
+[[ $OPTIND == 2 && $item == q ]] || exit 94
+if getopts q item -q; then exit 95; fi
 ( OPTIND=1; getopts q item -q; [[ $item == q ]] )
 if getopts q item -q; then exit 96; fi
 ]=]

@@ -2129,6 +2129,7 @@ void shell_flow_getopts_fresh_batches(const shell_dep_graph_t *dep,
           shell_dep_flow_scalar_string_predicate(&dep->nodes[point->owner].cmd))
         continue;
       break;
+    case SHELL_FLOW_TEMP_OPTIND_SETUP:
     case SHELL_FLOW_FILE_SETUP:
     case SHELL_FLOW_PIPELINE_STATUS:
     case SHELL_FLOW_SCOPE_ENTRY:
@@ -2142,6 +2143,19 @@ void shell_flow_getopts_fresh_batches(const shell_dep_graph_t *dep,
       shell_flow_point_insert(&roots, point->successor[e]);
   }
   shell_flow_forward_cut_index(flow, &roots, &resets, &stale);
+  /* A local successful setup qualifies only its own invocation. Neither
+   * the failed setup edge nor any continuation inherits that proof. */
+  for (uint16_t at = 0; at < flow->point_count; ++at) {
+    const shell_flow_point_t *point = &flow->points[at];
+    if (point->kind != SHELL_FLOW_TEMP_OPTIND_SETUP)
+      continue;
+    for (uint8_t e = 0; e < point->successor_count; ++e) {
+      uint16_t to = point->successor[e];
+      if (flow->points[to].kind == SHELL_FLOW_INVOKE &&
+          flow->points[to].owner == point->owner)
+        stale.bits[to / 8u] &= (uint8_t)~(1u << (to % 8u));
+    }
+  }
   memset(out, 0, sizeof(*out));
   for (uint16_t at = 0; at < flow->point_count; ++at) {
     if (!shell_flow_point_contains(&batches, at))

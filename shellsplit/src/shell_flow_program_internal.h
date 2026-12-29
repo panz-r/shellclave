@@ -55,6 +55,9 @@ enum {
    * masks differ or an invoked tail retains distinct phase provenance. */
   CONTROL_PIPE_SPLIT_TAIL_SETUP = CONTROL_EMPTY_CASE,
   CONTROL_PIPE_INVERTED_TAIL_SETUP = CONTROL_TRAILING_EMPTY,
+  /* Ordinary return recipe only: fallible temporary Bash cursor binding,
+   * distinct from a file setup or a persistent scalar store. */
+  CONTROL_TEMP_OPTIND_SETUP = CONTROL_AGGREGATE,
   /* Subshell recipe only: a transfer in its body needs restore ports. */
   CONTROL_SCOPE_RESTORE = CONTROL_EMPTY_CASE,
 };

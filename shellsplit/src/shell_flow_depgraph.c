@@ -678,6 +678,21 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
                                           : 0);
       continue;
     }
+    if (e->type == SHELL_EDGE_ENV && e->dir == SHELL_DIR_FORWARD && !e->flags &&
+        from->type == SHELL_NODE_DOC && from->doc.kind == SHELL_DOC_ENVVAR &&
+        to->type == SHELL_NODE_CMD &&
+        model->stages[e->to].kind == CONTROL_RETURN &&
+        to->cmd.effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
+        !to->cmd.has_redirections &&
+        shell_dep_optind_reset_document(&from->doc) &&
+        shell_dep_getopts_form(&to->cmd) == SHELL_DEP_GETOPTS_EXPLICIT) {
+      control_stage_t *owner = &model->stages[e->to];
+      if (owner->flags & CONTROL_SETUP)
+        return false; /* One exact prefix only; duplicate setup is not
+                         collapsed. */
+      owner->flags |= CONTROL_SETUP | CONTROL_TEMP_OPTIND_SETUP;
+      continue;
+    }
     /* Direct external prefix assignment is command setup, not another
      * status-list stage. Its effect remains available on the depgraph. */
     if (e->type == SHELL_EDGE_ENV &&
