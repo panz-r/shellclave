@@ -5737,6 +5737,11 @@ static bool valid_timing(sg_effect_timing_t timing) {
 
 static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
                                            uint8_t *pipe_rows) {
+  bool observation = r->action == SG_EFFECT_REQUIRE_EXACT_DISPATCH_IDS ||
+                     r->action == SG_EFFECT_REQUIRE_INVARIANT_INVOCATION_TRACE;
+  if ((unsigned)r->observation_phase > SG_EFFECT_PROTOCOL_RAW_FAILURE ||
+      (r->observation_phase && !observation))
+    return false;
   if (r->action == SG_EFFECT_REQUIRE_EXACT_DISPATCH_IDS
           ? !valid_id_list(r->exact_dispatch_ids, r->exact_dispatch_count)
           : r->exact_dispatch_ids.data || r->exact_dispatch_ids.length ||
@@ -6460,8 +6465,8 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
            SG_EFFECT_PIPELINE_AFTER_RAW_RETURN))
     return false;
   if (r->cleanup_exits &&
-      ((!creator_cleanup_action(r->action) && !open_budget_action(r->action) &&
-        !route_exclusion_action(r->action) &&
+      ((!observation && !creator_cleanup_action(r->action) &&
+        !open_budget_action(r->action) && !route_exclusion_action(r->action) &&
         r->action != SG_EFFECT_REQUIRE_BACKGROUND_JOIN_AT_COMPLETION &&
         r->action != SG_EFFECT_REQUIRE_BACKGROUND_PENDING_LIMIT &&
         !(background_output_action(r->action) &&
@@ -39303,8 +39308,10 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t
   if (!shell_flow_point_contains(live, SHELL_FLOW_ENTRY_ID))
     return SG_OK;
   uint8_t labels[SHELL_FLOW_MAX_POINTS] = {0};
-  for (uint16_t i = 0; i < commands->invocation_count; ++i) {
-    uint16_t at = commands->invocation[i];
+  reached_command_phase_t phase =
+      reached_command_phase(commands, step->rule.observation_phase);
+  for (uint16_t i = 0; i < phase.count; ++i) {
+    uint16_t at = phase.points[i];
     if (!shell_flow_point_contains(live, at))
       continue;
     uint8_t owner = flow->points[at].owner;
@@ -39385,8 +39392,10 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t eval_invariant_trace(
   if (!flow || !shell_flow_point_contains(live, SHELL_FLOW_ENTRY_ID))
     return SG_OK;
   uint8_t labels[SHELL_FLOW_MAX_POINTS] = {0};
-  for (uint16_t i = 0; i < commands->invocation_count; ++i) {
-    uint16_t at = commands->invocation[i];
+  reached_command_phase_t phase =
+      reached_command_phase(commands, step->rule.observation_phase);
+  for (uint16_t i = 0; i < phase.count; ++i) {
+    uint16_t at = phase.points[i];
     if (!shell_flow_point_contains(live, at))
       continue;
     uint8_t owner = flow->points[at].owner;
@@ -43783,7 +43792,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
       continue;
     }
     if (step->rule.action == SG_EFFECT_REQUIRE_EXACT_DISPATCH_IDS) {
-      if (modeled && select_cleanup_exits(&cleanup_index, 0)) {
+      if (modeled &&
+          select_cleanup_exits(&cleanup_index, step->rule.budget_exits)) {
         cleanup_memo.create = NULL;
         open_attempts.cleanup = NULL;
       }
@@ -43796,7 +43806,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
       continue;
     }
     if (step->rule.action == SG_EFFECT_REQUIRE_INVARIANT_INVOCATION_TRACE) {
-      if (modeled && select_cleanup_exits(&cleanup_index, 0)) {
+      if (modeled &&
+          select_cleanup_exits(&cleanup_index, step->rule.budget_exits)) {
         cleanup_memo.create = NULL;
         open_attempts.cleanup = NULL;
       }

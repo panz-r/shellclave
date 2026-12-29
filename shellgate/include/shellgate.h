@@ -5108,6 +5108,11 @@ typedef struct {
    * attempted call that returned failure; the converse applies to
    * raw-failure effects. All effects remain caller-declared contracts. */
   sg_effect_protocol_phase_t restore_phase[2];
+  /* INVARIANT_INVOCATION_TRACE and EXACT_DISPATCH_IDS only. Select the
+   * observed command phase; default is invocation. budget_exits selects
+   * the completion classes (zero means all). Raw success does not count
+   * setup failures or an attempted invocation that returned failure. */
+  sg_effect_protocol_phase_t observation_phase;
   /* ASSIGNED_READ_RECOVERY only. Match the recovery policy on its exact
    * effective head when the declared behavior covers unresolved operands. */
   bool read_recovery_head_only;
