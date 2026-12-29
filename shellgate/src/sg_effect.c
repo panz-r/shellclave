@@ -1002,6 +1002,8 @@ static SHELL_NONNULL(1) uint8_t
 
 static SHELL_NONNULL(1) uint8_t
     rule_launch_scope_open_captures(const sg_effect_rule_t *rule) {
+  if (rule->join == SG_EFFECT_JOIN_SETUP_BEFORE)
+    return SG_CAPTURE_INPUT_OPENS | SG_CAPTURE_OUTPUT_OPENS;
   if (rule->first.kind == SG_EFFECT_OUTPUT_OPEN_TRUNCATE &&
       (launch_input_binding_kind(rule->second.kind) ||
        auxiliary_route_binding_kind(rule->second.kind)))
@@ -6540,6 +6542,12 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       !(prior_return_action(r->action) &&
         file_observation_kind(r->second.kind)))
     return false;
+  if (r->join == SG_EFFECT_JOIN_SETUP_BEFORE)
+    return (r->action == SG_EFFECT_DENY_IF ||
+            r->action == SG_EFFECT_RESTRICT_ON_MATCH) &&
+           r->first.kind == SG_EFFECT_OUTPUT_OPEN_TRUNCATE &&
+           r->second.kind == SG_EFFECT_INPUT_OPEN && !r->invalidator &&
+           valid_clause(&r->first) && valid_clause(&r->second);
   if (!valid_clause(&r->first) || destination_kind(r->second.kind) ||
       (file_requirement_kind(r->second.kind) && !origin_binding_scope_rule(r) &&
        !scoped_path_total_rule(r)) ||
@@ -13202,6 +13210,7 @@ static SHELL_NONNULL(1, 3) void index_input_opens(
       setup_open_note_owner(index, edge->from, edge->to);
     }
   }
+  index->owners_ready = false; /* The owner rows now include the input lane. */
   index->input_ready = true;
 }
 
@@ -13436,6 +13445,123 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
     if (truth == FACT_YES) {
       *decided = true;
       return SG_OK;
+    }
+  }
+  return SG_OK;
+}
+
+/* Only setup-edge candidates participate. The input role comes from
+ * the same owner's sparse lane; final descriptor users cannot witness it. */
+static SHELL_NONNULL(1, 2, 3, 4, 6) fact_truth_t
+    ordered_open_grade(const shell_dep_graph_t *graph,
+                       setup_open_index_t *opens,
+                       const sg_effect_clause_t *clause,
+                       command_subject_index_t *subjects, uint16_t slot,
+                       sg_error_t *error) {
+  const shell_dep_edge_t *edge = &graph->edges[opens->edges[slot]];
+  bool input = slot >= opens->count;
+  uint32_t owner = input ? edge->to : edge->from;
+  uint32_t document = input ? edge->from : edge->to;
+  fact_truth_t truth = (fact_truth_t)opens->phase_truth[slot];
+  fact_truth_t mode = original_open_mode_grade(
+      graph->nodes[document].doc.path_open_mode, clause->path_open_modes);
+  fact_truth_t descriptor =
+      original_open_descriptor_grade(input ? edge->target_fd : edge->source_fd,
+                                     clause->original_open_descriptor_plus_one);
+  if (!input) {
+    fact_truth_t truncation = output_truncation(graph, edge);
+    if (truncation < mode)
+      mode = truncation;
+  }
+  if (mode < truth)
+    truth = mode;
+  if (descriptor < truth)
+    truth = descriptor;
+  if (truth == FACT_NO)
+    return FACT_NO;
+  fact_truth_t path =
+      cached_open_document(graph, opens, clause, document, NULL);
+  if (path < truth)
+    truth = path;
+  if (truth == FACT_NO || !clause->owner_policy)
+    return truth;
+  fact_truth_t subject = memoized_command_test(subjects, &graph->nodes[owner],
+                                               clause->owner_policy, error);
+  return subject < truth ? subject : truth;
+}
+
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
+    eval_ordered_opens(const sg_effect_step_t *step,
+                       const shell_dep_graph_t *graph,
+                       const shell_flow_command_index_t *phases,
+                       setup_open_index_t *opens,
+                       const shell_flow_path_setup_index_t *order,
+                       command_subject_index_t *subjects, uint32_t *visits,
+                       sg_effect_result_t *best, int *rank) {
+  bool proof_only = step->rule.action == SG_EFFECT_DENY_IF;
+  if (!graph->output_opens_captured || !graph->input_opens_captured) {
+    if (!proof_only)
+      consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX,
+               UINT32_MAX, UINT32_MAX);
+    return SG_OK;
+  }
+  if (proof_only && !phases)
+    return SG_OK;
+  if (!prepare_metered_open_census(graph, phases, opens, true, visits))
+    return SG_ERR_TRUNC;
+  if (!opens->count || !opens->input_count ||
+      (proof_only && (!opens->proved_classes || !opens->input_proved)))
+    return SG_OK;
+  if (!prepare_setup_owner_lists(graph, opens, visits))
+    return SG_ERR_TRUNC;
+  /* Grade the input projection once per rule. The one-scope path cache
+   * stays warm through each directional scan instead of changing per pair. */
+  uint8_t input_grade[SHELL_DEP_MAX_EDGES];
+  sg_error_t error = SG_OK;
+  prepare_open_scope(opens, &step->rule.second);
+  for (uint16_t i = 0; i < opens->input_count; ++i) {
+    if (++*visits > SG_EFFECT_MAX_VISITS)
+      return SG_ERR_TRUNC;
+    input_grade[i] = (uint8_t)ordered_open_grade(
+        graph, opens, &step->rule.second, subjects, opens->count + i, &error);
+    if (error != SG_OK)
+      return error;
+  }
+  prepare_open_scope(opens, &step->rule.first);
+  for (uint16_t out = 0; out < opens->count; ++out) {
+    if (++*visits > SG_EFFECT_MAX_VISITS)
+      return SG_ERR_TRUNC;
+    const shell_dep_edge_t *output_edge = &graph->edges[opens->edges[out]];
+    uint32_t owner = output_edge->from, document = output_edge->to;
+    fact_truth_t output = ordered_open_grade(graph, opens, &step->rule.first,
+                                             subjects, out, &error);
+    if (error != SG_OK)
+      return error;
+    if (output == FACT_NO || (proof_only && output != FACT_YES))
+      continue;
+    for (uint16_t in = opens->owner_head[owner]; in;
+         in = opens->owner_next[in - 1u]) {
+      if (++*visits > SG_EFFECT_MAX_VISITS)
+        return SG_ERR_TRUNC;
+      uint16_t slot = in - 1u;
+      if (slot < opens->count)
+        continue;
+      const shell_dep_edge_t *edge = &graph->edges[opens->edges[slot]];
+      shell_flow_path_setup_order_t relation =
+          shell_flow_path_setup_order(graph, order, document, edge->from);
+      if (relation == SHELL_FLOW_PATH_SETUP_AFTER ||
+          relation == SHELL_FLOW_PATH_SETUP_SAME ||
+          (proof_only && relation == SHELL_FLOW_PATH_SETUP_UNKNOWN))
+        continue;
+      fact_truth_t truth = (fact_truth_t)input_grade[slot - opens->count];
+      if (relation == SHELL_FLOW_PATH_SETUP_UNKNOWN && truth == FACT_YES)
+        truth = FACT_UNKNOWN;
+      if (output < truth)
+        truth = output;
+      consider(best, rank, step, truth, opens->edges[out], opens->edges[slot],
+               owner, owner);
+      if (truth == FACT_YES)
+        return SG_OK;
     }
   }
   return SG_OK;
@@ -40042,6 +40168,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
   file_join.kind = SG_EFFECT_NONE;
   effect_incidence_t incidence;
   incidence.ready = false;
+  shell_flow_path_setup_index_t path_order;
+  bool path_order_ready = false;
   sg_effect_result_t best = {.status = SG_EFFECT_NO_MATCH};
   int rank = -1;
   uint32_t visits = 0;
@@ -40629,6 +40757,23 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
       continue;
     }
     if (queries & SG_FLOW_OUTPUT_OPEN) {
+      if (step->rule.join == SG_EFFECT_JOIN_SETUP_BEFORE) {
+        if (!path_order_ready) {
+          if (graph->edge_count > SG_EFFECT_MAX_VISITS - visits)
+            return SG_ERR_TRUNC;
+          visits += graph->edge_count;
+          shell_flow_path_setup_index_build(graph, &path_order);
+          path_order_ready = true;
+        }
+        error = eval_ordered_opens(step, graph, modeled ? &commands : NULL,
+                                   &setup_opens, &path_order, &subjects,
+                                   &visits, &best, &rank);
+        if (error != SG_OK)
+          return error;
+        if (best.status == SG_EFFECT_MATCH && rank == step->rank)
+          break;
+        continue;
+      }
       bool decided = false;
       error = eval_output_open(step, graph, modeled ? &commands : NULL,
                                &setup_opens, &subjects, &visits, &best, &rank,

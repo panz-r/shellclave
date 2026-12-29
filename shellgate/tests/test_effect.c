@@ -22868,6 +22868,50 @@ static void test_setup_attribute_rules_share_read_and_write_censuses(void) {
   st_policy_free(commands);
 }
 
+static void test_truncation_before_input_open(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("convert_rows");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t rule = {
+      .id = 60645,
+      .action = SG_EFFECT_DENY_IF,
+      .outcome = SG_VERDICT_DENY,
+      .join = SG_EFFECT_JOIN_SETUP_BEFORE,
+      .first = {.kind = SG_EFFECT_OUTPUT_OPEN_TRUNCATE,
+                .path = "/project/report",
+                .path_length = 15},
+      .second = {.kind = SG_EFFECT_INPUT_OPEN,
+                 .path = "/project/input",
+                 .path_length = 14,
+                 .owner_policy = commands},
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_input_opens = limits.capture_output_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  sg_effect_result_t hit =
+      check_with_limits(gate, "convert_rows >report <input", &limits,
+                        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  CHECK(hit.first_owner == hit.second_owner);
+  CHECK(graph.edges[hit.first_edge].from == hit.first_owner);
+  CHECK(graph.edges[hit.second_edge].to == hit.second_owner);
+  check_with_limits(gate, "convert_rows <input >report", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "convert_rows >report; convert_rows <input", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "convert_rows >>report <input", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "convert_rows >report <other", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_RESTRICT_ON_MATCH;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "convert_rows >report <\"$INPUT\"", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_REVIEW, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+}
+
 static void test_truncation_of_surviving_auxiliary_path(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -69948,6 +69992,7 @@ int main(void) {
   test_stdin_launch_file_in_tree();
   test_stdin_file_matches_declared_operand();
   test_truncation_of_effective_stdin();
+  test_truncation_before_input_open();
   test_truncation_of_surviving_auxiliary_path();
   test_output_setup_file_size_bound();
   test_helper_scoped_original_setup_attributes();

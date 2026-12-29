@@ -3403,6 +3403,11 @@ typedef enum {
    * resolved argv slots of the same invocation in one command census.
    * May be combined with JOIN_FILE to match equal lexical identities. */
   SG_EFFECT_JOIN_OPERANDS = 1u << 4,
+  /* Exclusive ordered join: first OUTPUT_OPEN_TRUNCATE, then INPUT_OPEN
+   * in the same original setup, for DENY_IF or RESTRICT_ON_MATCH. An
+   * earlier truncation may be effective even if the second open fails
+   * before invocation. This checks order, not actual filesystem outcome. */
+  SG_EFFECT_JOIN_SETUP_BEFORE = 1u << 5,
 } sg_effect_join_t;
 
 typedef enum {
