@@ -6584,7 +6584,8 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       r->action == SG_EFFECT_REQUIRE_WAIT_LAUNCH_SOURCE ||
       r->action == SG_EFFECT_REQUIRE_COMPLETE_PRINTF_CYCLES ||
       r->action == SG_EFFECT_REQUIRE_PIPE_PRODUCER_IF_RECEIVER ||
-      r->action == SG_EFFECT_REQUIRE_APPROVED_LITERAL_PATH_WORD)
+      r->action == SG_EFFECT_REQUIRE_APPROVED_LITERAL_PATH_WORD ||
+      r->action == SG_EFFECT_DENY_IF_CAPTURE_SHORTENS_NEWLINE_RUN)
     return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
            r->second.kind == SG_EFFECT_COMMAND && r->second.owner_policy &&
            !r->join && !r->invalidator && valid_clause(&r->first) &&
@@ -24873,6 +24874,66 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
   return SG_OK;
 }
 
+typedef struct {
+  bool ready;
+  uint8_t receiver[SHELL_DEP_MAX_EDGES]; /* Loss witnesses, owner plus one. */
+} capture_newline_memo_t;
+
+/* Certify the transform, not actual bytes delivered. Source and receiver
+ * are independently selected after the shell's shared capture analysis. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t eval_capture_newline_loss(
+    const sg_effect_step_t *step, const shell_dep_graph_t *graph,
+    capture_newline_memo_t *memo, command_subject_index_t *subjects,
+    uint32_t *visits, sg_effect_result_t *best, int *rank) {
+  if (!memo->ready) {
+    unsigned charge = 2u * graph->edge_count + graph->node_count;
+    if (charge > SG_EFFECT_MAX_VISITS - *visits)
+      return SG_ERR_TRUNC;
+    *visits += charge;
+    shell_dep_capture_relay_index_t relays;
+    shell_dep_capture_relay_index_build(graph, &relays);
+    memset(memo->receiver, 0, graph->edge_count);
+    for (uint32_t i = 0; i < graph->edge_count; ++i) {
+      shell_dep_printf_capture_replay_t replay;
+      if (!shell_dep_printf_capture_replay(graph, &relays, i, &replay))
+        continue;
+      const shell_dep_edge_t *edge = &graph->edges[i];
+      shell_dep_text_extent_t producer, captured;
+      if (!shell_dep_printf_literal_extent(graph, edge->from, &producer) ||
+          !shell_dep_capture_trim_text_extent(producer, &captured))
+        continue;
+      if (producer.bytes - captured.bytes > replay.appended_newlines)
+        memo->receiver[i] = (uint8_t)(replay.receiver + 1u);
+    }
+    memo->ready = true;
+  }
+  for (uint32_t i = 0; i < graph->edge_count; ++i) {
+    if (*visits >= SG_EFFECT_MAX_VISITS)
+      return SG_ERR_TRUNC;
+    ++*visits;
+    if (!memo->receiver[i])
+      continue;
+    uint32_t from = graph->edges[i].from;
+    uint32_t to = memo->receiver[i] - 1u;
+    sg_error_t error = SG_OK;
+    fact_truth_t source = memoized_command_test(
+        subjects, &graph->nodes[from], step->rule.first.owner_policy, &error);
+    if (error != SG_OK)
+      return error;
+    if (source != FACT_YES)
+      continue;
+    fact_truth_t receiver = request_head_policy(
+        &graph->nodes[to].cmd, step->rule.second.owner_policy, &error);
+    if (error != SG_OK)
+      return error;
+    if (receiver != FACT_YES)
+      continue;
+    consider(best, rank, step, FACT_YES, i, UINT32_MAX, from, to);
+    return SG_OK;
+  }
+  return SG_OK;
+}
+
 /* Observed routes select a producer or consumer and a peer command or
  * stderr sink. No matching retained route means no selected subject. They do
  * not prove launch or byte emission. The producer contract comes only from the
@@ -40908,6 +40969,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
   wait_launch_memo_t wait_launch = {0};
   path_word_memo_t path_word = {0};
   printf_cycle_memo_t printf_cycle = {0};
+  capture_newline_memo_t capture_newlines;
+  capture_newlines.ready = false;
   background_parent_cache_t background_parent;
   background_parent.reset_schedule = reset_schedule;
   background_parent.checked = false;
@@ -40958,6 +41021,13 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
     if (step->rank < rank ||
         (step->rank == rank && best.status == SG_EFFECT_MATCH))
       break;
+    if (step->rule.action == SG_EFFECT_DENY_IF_CAPTURE_SHORTENS_NEWLINE_RUN) {
+      error = eval_capture_newline_loss(step, graph, &capture_newlines,
+                                        &subjects, &visits, &best, &rank);
+      if (error != SG_OK)
+        return error;
+      continue;
+    }
     if (step->rule.action == SG_EFFECT_REQUIRE_COMPLETE_PRINTF_CYCLES ||
         step->rule.action == SG_EFFECT_REQUIRE_PIPE_PRODUCER_IF_RECEIVER) {
       error = eval_stdout_contract(step, graph, &pipes, &printf_cycle,

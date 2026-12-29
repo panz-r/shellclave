@@ -11637,6 +11637,43 @@ static void test_entry_positional_forwarding(void) {
   st_policy_free(head);
 }
 
+static void test_final_newline_loss_through_capture_replay(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_SUBSHELL) == SG_OK);
+  st_policy_t *producer = command_policy("printf *");
+  st_policy_t *receiver = command_policy("printf");
+  sg_effect_rule_t rule = {
+      .id = 60655,
+      .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = producer},
+      .second = {.kind = SG_EFFECT_COMMAND, .owner_policy = receiver},
+      .action = SG_EFFECT_DENY_IF_CAPTURE_SHORTENS_NEWLINE_RUN,
+      .outcome = SG_VERDICT_DENY,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "printf 'row\\n' >fixture", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "v=$(printf 'row\\n'); printf '%s' \"$v\" >fixture",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "v=$(printf 'row\\n'); printf '%s\\n' \"$v\" >fixture",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "v=$(printf 'row\\n\\n'); printf '%s\\n' \"$v\" >fixture",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "printf '%s' \"$(printf 'row\\n')\" >fixture", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "printf '%s\\n' \"$(printf 'row\\n')\" >fixture",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "printf 'row\\n' | save fixture", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "v=$(printf 'row\\n'); printf '%s' \"$other\" >fixture",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "printf '%s' \"$(printf 'a\\n'; printf 'b\\n')\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(receiver);
+  st_policy_free(producer);
+}
+
 static void test_label_bounds_actual_argv_bytes(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -70358,6 +70395,7 @@ int main(void) {
   test_seek_input_requires_admitted_literal_path_word();
   test_raw_record_operand_excludes_actual_delimiter();
   test_label_bounds_actual_argv_bytes();
+  test_final_newline_loss_through_capture_replay();
   test_accounting_before_process_handoff();
   test_prior_success();
   test_umask_policy();

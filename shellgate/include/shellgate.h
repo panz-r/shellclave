@@ -4272,6 +4272,15 @@ typedef enum {
    * path such as /dev/fd/N. No claim about the filesystem object itself. */
   SG_EFFECT_REQUIRE_APPROVED_LITERAL_PATH_WORD,
 
+  /* Positive loss finding only: a selected constant Bash printf producer's
+   * final newline run is shortened by a selected known printf replay of
+   * its command capture. first selects complete producer argv; second
+   * selects the receiver's effective head. Inline quoted captures and simple
+   * one-assignment relays are supported; reintroduced LF bytes count.
+   * Other output routes, external summaries and byte delivery are not proved.
+   */
+  SG_EFFECT_DENY_IF_CAPTURE_SHORTENS_NEWLINE_RUN,
+
   /* A COMMAND_HELPER_KEY labels a wrapper invocation for the same
    * route-local distinct-byte-key caps. Do not mix keys from exclusive
    * alternatives or treat several calls with one key as distinct. */
