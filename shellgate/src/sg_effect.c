@@ -32229,14 +32229,40 @@ typedef struct {
 static SHELL_NONNULL(1) void lock_order_edge(effect_lock_graph_t *order,
                                              uint8_t from, uint8_t to,
                                              uint8_t owner) {
-  order->edges[order->used] =
-      (effect_lock_edge_t){order->head[from], from, to, owner};
-  order->head[from] = order->used++;
-  ++order->indegree[to];
+  order->edges[order->used++] = (effect_lock_edge_t){0, from, to, owner};
+}
+
+/* Rebuild sparse adjacency for this group. A stamp remaps only keys
+ * actually present in it to dense local IDs. No total-key clearing per
+ * epoch, and no second retained edge table. */
+static SHELL_NONNULL(1, 5, 6) unsigned lock_order_index(
+    effect_lock_graph_t *order, uint16_t begin, uint16_t end, uint16_t ticket,
+    uint16_t *stamp, uint8_t *dense) {
+  unsigned keys = 0;
+  for (uint16_t i = begin; i < end; ++i) {
+    effect_lock_edge_t *edge = &order->edges[i];
+    uint8_t ends[] = {edge->from, edge->to};
+    for (unsigned j = 0; j < 2; ++j) {
+      uint8_t id = ends[j];
+      if (stamp[id] != ticket) {
+        stamp[id] = ticket;
+        dense[id] = (uint8_t)keys;
+        order->head[keys] = UINT16_MAX;
+        order->indegree[keys++] = 0;
+      }
+    }
+    edge->from = dense[edge->from];
+    edge->to = dense[edge->to];
+    edge->next = order->head[edge->from];
+    order->head[edge->from] = i;
+    ++order->indegree[edge->to];
+  }
+  return keys;
 }
 
 static SHELL_NONNULL(1) uint8_t
-    lock_order_cycle_owner(effect_lock_graph_t *order, unsigned keys) {
+    lock_order_cycle_owner(effect_lock_graph_t *order, uint16_t begin,
+                           uint16_t end, unsigned keys) {
   uint8_t queue[SHELL_DEP_MAX_NODES];
   unsigned read = 0, write = 0;
   for (unsigned i = 0; i < keys; ++i)
@@ -32254,13 +32280,12 @@ static SHELL_NONNULL(1) uint8_t
   if (write == keys)
     return SHELL_FLOW_NO_OWNER;
 
-  /* Kahn's residual also contains followers of cycles. Walking backward
-   * through one residual predecessor per vertex reaches a real cycle;
-   * report one of its owners rather than an arbitrary downstream edge. */
+  /* A residual can include followers of a cycle; identify an edge on
+   * an actual cycle using one residual predecessor per vertex. */
   /* The outgoing lists are dead. Reuse their heads for incoming edges. */
   uint16_t *predecessor = order->head;
   uint16_t link = UINT16_MAX;
-  for (uint16_t i = 0; i < order->used; ++i) {
+  for (uint16_t i = begin; i < end; ++i) {
     effect_lock_edge_t edge = order->edges[i];
     if (order->indegree[edge.from] && order->indegree[edge.to]) {
       predecessor[edge.to] = i;
@@ -32321,8 +32346,6 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
   route_keys_t keys;
   route_keys_init(&keys);
   effect_lock_graph_t order = {.used = 0};
-  memset(order.head, 0xff, sizeof(order.head));
-  memset(order.indegree, 0, sizeof(order.indegree));
   uint8_t unknown = SHELL_FLOW_NO_OWNER;
   bool modeled = parent->available && parent->complete_launch_index;
   const shell_flow_owner_set_t *candidates =
@@ -32369,7 +32392,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
   if (charge > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
   *visits += charge;
-  uint8_t witness = lock_order_cycle_owner(&order, keys.count);
+  uint16_t stamp[SHELL_DEP_MAX_NODES] = {0};
+  uint8_t dense[SHELL_DEP_MAX_NODES];
+  unsigned count = lock_order_index(&order, 0, order.used, 1u, stamp, dense);
+  uint8_t witness = lock_order_cycle_owner(&order, 0, order.used, count);
   if (witness == SHELL_FLOW_NO_OWNER)
     witness = unknown;
   if (witness != SHELL_FLOW_NO_OWNER)
