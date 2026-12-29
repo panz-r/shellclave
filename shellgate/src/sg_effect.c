@@ -256,7 +256,8 @@ static SHELL_NONNULL(1) bool background_workspace_key_selector(
     const sg_effect_clause_t *clause) {
   return clause->kind == SG_EFFECT_COMMAND_CWD_IN_ENV_TREE ||
          (clause->kind == SG_EFFECT_COMMAND_CWD_IN_ENV_PATH_LIST &&
-          clause->workspace_root_position);
+          (clause->workspace_root_position ||
+           clause->workspace_cwd_most_specific_root));
 }
 
 /* Positive one-path workspace proofs share the containment reducer.
@@ -4360,6 +4361,10 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
         c->kind != SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST &&
         c->kind != SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_ENV_PATH_LIST)))
     return false;
+  if (c->workspace_cwd_most_specific_root &&
+      (c->kind != SG_EFFECT_COMMAND_CWD_IN_ENV_PATH_LIST ||
+       c->workspace_root_position))
+    return false;
   if (c->workspace_root_precedence && !env_workspace_kind(c->kind) &&
       !fixed_env_path_list_kind(c->kind))
     return false;
@@ -7504,6 +7509,8 @@ static SHELL_NONNULL(1, 2) bool same_pending_workspace_projection(
              b->workspace_root_requires_inherited_export &&
          a->workspace_root_precedence == b->workspace_root_precedence &&
          a->workspace_root_position == b->workspace_root_position &&
+         a->workspace_cwd_most_specific_root ==
+             b->workspace_cwd_most_specific_root &&
          a->relative_environment_root == b->relative_environment_root &&
          a->path_tail_strict == b->path_tail_strict &&
          a->maximum_path_tail_depth == b->maximum_path_tail_depth &&
@@ -17195,6 +17202,8 @@ static SHELL_NONNULL(1, 2) bool same_pathname_window_contract(
          a->workspace_root_requires_inherited_export ==
              b->workspace_root_requires_inherited_export &&
          a->workspace_root_position == b->workspace_root_position &&
+         a->workspace_cwd_most_specific_root ==
+             b->workspace_cwd_most_specific_root &&
          a->helper_environment_root_at_declared_directory ==
              b->helper_environment_root_at_declared_directory &&
          same_helper_directory_contract(a, b) &&
@@ -20084,6 +20093,19 @@ static SHELL_NONNULL(2, 3) workspace_root_masks_t
   return result;
 }
 
+static SHELL_NONNULL(2, 3) fact_truth_t
+    projected_workspace_path_grade(document_key_view_t file,
+                                   const launch_environment_root_list_t *roots,
+                                   const sg_effect_clause_t *clause) {
+  if (!clause->workspace_cwd_most_specific_root)
+    return path_in_environment_root_list(file, roots, clause->path_tail_strict,
+                                         clause->maximum_path_tail_depth);
+  workspace_root_masks_t match = most_specific_workspace_path(
+      file, roots, (uint8_t)((1u << roots->count) - 1u), false,
+      clause->path_tail_strict, 0u, clause->maximum_path_tail_depth);
+  return match.proved ? FACT_YES : match.possible ? FACT_UNKNOWN : FACT_NO;
+}
+
 /* The optional second path comes from the same widened descriptor summary.
  * Resolve each environment value once, including its validation, before
  * checking every candidate against that value. Mixed pairs stay unknown. */
@@ -20096,11 +20118,9 @@ static SHELL_NONNULL(5) fact_truth_t launch_paths_in_environment_roots(
       bytes, cwd, clause, list, &roots, clause->workspace_root_position);
   if (valid != FACT_YES)
     return valid;
-  fact_truth_t proof = path_in_environment_root_list(
-      first, &roots, clause->path_tail_strict, clause->maximum_path_tail_depth);
+  fact_truth_t proof = projected_workspace_path_grade(first, &roots, clause);
   if (second && proof != FACT_UNKNOWN &&
-      path_in_environment_root_list(*second, &roots, clause->path_tail_strict,
-                                    clause->maximum_path_tail_depth) != proof)
+      projected_workspace_path_grade(*second, &roots, clause) != proof)
     return FACT_UNKNOWN;
   return proof;
 }
@@ -29809,18 +29829,32 @@ static SHELL_NONNULL(2) fact_truth_t
       projection->certain = false;
       continue;
     }
-    launch_environment_root_t root = roots.members[0];
-    fact_truth_t match =
-        projection->known_cwd
-            ? launch_path_in_environment_scope(
-                  cwd, root, mode, selector->maximum_path_tail_depth)
-            : FACT_UNKNOWN;
+    unsigned chosen = 0u;
+    fact_truth_t match = FACT_UNKNOWN;
+    if (selector->workspace_cwd_most_specific_root) {
+      if (!projection->known_cwd)
+        return FACT_UNKNOWN;
+      workspace_root_masks_t ownership = most_specific_workspace_path(
+          cwd, &roots, (uint8_t)((1u << roots.count) - 1u), false,
+          selector->path_tail_strict, 0u, selector->maximum_path_tail_depth);
+      if (ownership.possible && !ownership.proved)
+        return FACT_UNKNOWN;
+      if (ownership.proved) {
+        chosen = shell_ctz32(ownership.proved);
+        match = FACT_YES;
+      } else {
+        match = FACT_NO;
+      }
+    } else if (projection->known_cwd) {
+      match = launch_path_in_environment_scope(
+          cwd, roots.members[0], mode, selector->maximum_path_tail_depth);
+    }
     if (match != FACT_YES)
       projection->certain = false;
     if (match == FACT_NO)
       continue;
-    uint8_t label =
-        route_workspace_label(projection->keys, root, projection->create);
+    uint8_t label = route_workspace_label(
+        projection->keys, roots.members[chosen], projection->create);
     if (label == ROUTE_KEY_UNRESOLVED)
       return FACT_UNKNOWN;
     if (!label) {

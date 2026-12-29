@@ -2495,6 +2495,12 @@ typedef struct {
    * shorter list has no eligible root. Only the selected root requires
    * CWD resolution. This selects an authored role, not a search order. */
   uint8_t workspace_root_position;
+  /* On CWD_IN_ENV_PATH_LIST, use its deepest lexical containing root,
+   * rather than a fixed slot or an existential match. Background pending
+   * budgets and qualified completion selectors can use this root as their
+   * key. Strictness and depth apply after choosing the root. Equal-depth
+   * candidates retain authored order; unknown CWD is not evidence. */
+  bool workspace_cwd_most_specific_root;
   /* For ARG_IN_MARKED_TAIL, HELPER_ARG_IN_MARKED_TAIL and single-field
    * helper origin guards, count the selected final argument from the
    * end. A joined origin and placement must use the same boundary and

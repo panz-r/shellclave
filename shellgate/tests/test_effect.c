@@ -39036,6 +39036,38 @@ static void test_pending_background_budget_by_workspace(void) {
   rule.background_completion_phases = 0u;
   rule.first.workspace_root_position = 0u;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+
+  rule.first.workspace_cwd_most_specific_root = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char nested[] = "cd ./inside || exit 1; "
+                        "WORK=/project:/project/inside worker_fixture one & "
+                        "WORK=/project/inside:/project worker_fixture two &";
+  check_with_limits(gate, nested, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    rule.id);
+  check_with_limits(gate,
+                    "WORK=/project:/project/inside worker_fixture one & "
+                    "cd ./inside || exit 1; "
+                    "WORK=/project:/project/inside worker_fixture two &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  other_completion.workspace_cwd_most_specific_root = true;
+  rule.background_completion_selector = &other_completion;
+  rule.background_completion_phases =
+      SG_EFFECT_BACKGROUND_COMPLETION_ANY_RETURN;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "cd ./inside || exit 1; "
+                    "WORK=/project:/project/inside worker_fixture one & "
+                    "BARRIER=/project:/project/inside finish_fixture; "
+                    "WORK=/project/inside:/project worker_fixture two &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd ./inside || exit 1; "
+                    "WORK=/project:/project/inside worker_fixture one & "
+                    "BARRIER=/project finish_fixture; "
+                    "WORK=/project/inside:/project worker_fixture two &",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.workspace_root_position = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   rule.first = (sg_effect_clause_t){
       .kind = SG_EFFECT_COMMAND_CWD_IN_ENV_TREE,
       .owner_policy = job,
