@@ -3486,10 +3486,11 @@ shell_dep_error_t shell_dep_graph_parse_resolved(
 bool shell_dep_wait_all_termination_request(const shell_dep_cmd_t *cmd)
     SHELL_NONNULL(1);
 
-/* One quoted $! argument of a preserving wait in the foreground owning
+/* One quoted $! argument of a certified wait in the foreground owning
  * shell, optionally with -f and --. This identifies a request for the
  * last launch's handle, not a held handle or a successful wait.
- * -n is permitted only with this one exact candidate. A bare next-job
+ * -n, including a supported result-writing form, must have only this
+ * exact candidate. A bare next-job
  * wait or a candidate list does not identify a source owner. */
 bool shell_dep_wait_last_job_request(const shell_dep_cmd_t *cmd)
     SHELL_NONNULL(1);

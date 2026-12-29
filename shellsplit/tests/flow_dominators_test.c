@@ -3807,6 +3807,9 @@ static void pending_launch_limit_credits_each_eligible_wait_once(void) {
       {"first & second & wait \"$!\"; "
        "if wait -f \"$!\"; then third & fi",
        "third"},
+      {"first & second & if wait -fn -p id -- \"$!\"; then third & fi", NULL},
+      {"first & second & if wait -n -p id -- \"$!\"; then third & fi", "third"},
+      {"first & second & wait -fn -p id -- \"$!\"; third & wait", "third"},
   };
   for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
     const char *source = cases[t].script;

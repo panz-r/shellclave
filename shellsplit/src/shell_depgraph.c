@@ -14935,7 +14935,8 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_wait_job_reference(
   dep_token_t word = {cmd->tokens[target], cmd->token_lens[target]};
   if (!dep_token_static_equals(&word, "wait"))
     return false;
-  bool end_options = false, termination = false;
+  bool end_options = false;
+  unsigned flags = 0;
   for (uint32_t i = target + 1u; i < cmd->token_count; ++i) {
     word = (dep_token_t){cmd->tokens[i], cmd->token_lens[i]};
     if (!end_options) {
@@ -14944,15 +14945,31 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_wait_job_reference(
         end_options = true;
         continue;
       }
-      if (option.kind == SHELL_WAIT_WORD_FLAGS) {
-        termination |= (option.flags & SHELL_WAIT_FORCE) != 0;
+      flags |= option.flags;
+      if (option.kind == SHELL_WAIT_WORD_FLAGS)
         continue;
+      if (option.kind == SHELL_WAIT_WORD_RESULT_NEXT) {
+        shell_dep_wait_result_request_t request = {0};
+        shell_wait_result_state_t form = dep_wait_result_tail(
+            (dep_builtin_argv_t){.retained = cmd, .next = i + 1u}, flags,
+            &request);
+        if (form != SHELL_WAIT_RESULT_LAST &&
+            form != SHELL_WAIT_RESULT_NAMED_ONE)
+          return false;
+        *last_pid = request.last_pid;
+        if (request.named_count) {
+          *name = request.named[0].name;
+          *length = request.named[0].length;
+        }
+        if (force)
+          *force = request.force;
+        return true;
       }
     }
     if (i + 1u != cmd->token_count)
       return false;
     if (force)
-      *force = termination;
+      *force = (flags & SHELL_WAIT_FORCE) != 0;
     *last_pid = shell_word_special_reference(word.start, word.len, "!", true);
     return *last_pid ||
            (end_options && shell_word_quoted_named_parameter(
