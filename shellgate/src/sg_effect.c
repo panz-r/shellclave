@@ -34357,6 +34357,44 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8, 10, 11) sg_error_t
                    &partition, limit, NULL, visits, observation);
 }
 
+#ifdef SHELLGATE_TEST_ALLOCATOR
+/* A repeatable launch followed by a keyed reset. The shell grammar
+ * currently lowers finite loops before constructing the flow graph. */
+bool sg_test_cyclic_reset(bool workspace, uint8_t reset_key,
+                          uint16_t *witness) {
+  background_parent_cache_t parent = {0};
+  parent.graph.point_count = 3;
+  parent.graph.points[0].successor_count = 1;
+  parent.graph.points[0].successor[0] = 1;
+  parent.graph.points[1].owner = 1;
+  parent.graph.points[1].successor_count = 1;
+  parent.graph.points[1].successor[0] = 2;
+  parent.graph.points[2].owner = 2;
+  parent.graph.points[2].successor_count = 1;
+  parent.graph.points[2].successor[0] = 1;
+  shell_flow_forward_index(&parent.graph, SHELL_FLOW_ENTRY_ID, &parent.reached);
+  shell_flow_schedule_t schedule;
+  shell_flow_schedule_build(&parent.graph, &parent.reached, &schedule);
+  if (schedule.acyclic)
+    return false;
+  pathname_checkpoint_memo_t checkpoint = {0};
+  shell_flow_point_insert(&checkpoint.cuts.edge[0], 2);
+  checkpoint.workspace_keys[2] = reset_key;
+  const uint16_t offsets[] = {0, 0, 1, 1};
+  const uint8_t labels[] = {1}, weights[] = {2};
+  uint32_t visits = 0;
+  *witness = SHELL_FLOW_NO_POINT;
+  if (workspace)
+    return workspace_attempt_intervals(
+               &parent.graph, &parent.reached, &schedule, NULL, &checkpoint,
+               offsets, labels, weights, 2, &visits, witness) == SG_OK;
+  return background_selective_cyclic_witness(
+             &parent, &schedule, NULL, &checkpoint.cuts,
+             checkpoint.workspace_keys, offsets, labels, 1, NULL, &visits,
+             witness) == SG_OK;
+}
+#endif
+
 /* Points borrow the sparse evidence ranges of their respective owners.
  * Selective acyclic histories stay packed; in a cyclic graph only labels
  * with their own cuts need a retained schedule. */

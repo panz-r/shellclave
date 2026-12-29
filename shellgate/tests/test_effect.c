@@ -68093,7 +68093,18 @@ static void test_pipe_run_differential(void) {
   }
 }
 
+static void test_cyclic_reset_keys(void) {
+  for (unsigned workspace = 0; workspace < 2; ++workspace) {
+    uint16_t witness;
+    CHECK(sg_test_cyclic_reset(workspace, 1, &witness));
+    CHECK(witness == SHELL_FLOW_NO_POINT);
+    CHECK(sg_test_cyclic_reset(workspace, 2, &witness));
+    CHECK(witness == 0);
+  }
+}
+
 int main(void) {
+  test_cyclic_reset_keys();
   test_pipe_run_differential();
   test_pipe_run_capacity();
   test_pipe_run_three_selector_eviction();

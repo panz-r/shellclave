@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 
 #include "sg_anomaly.h"
@@ -53,6 +54,8 @@ size_t sg_test_background_pending_censuses(void);
 size_t sg_test_background_pending_key_censuses(void);
 size_t sg_test_background_key_reset_projections(void);
 size_t sg_test_workspace_checkpoint_projections(void);
+bool sg_test_cyclic_reset(bool workspace, uint8_t reset_key, uint16_t *witness)
+    SHELL_NONNULL(3);
 size_t sg_test_metadata_reset_projections(void);
 size_t sg_test_pipe_key_edge_walks(void);
 size_t sg_test_pipe_environment_activations(void);
