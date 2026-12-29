@@ -4766,6 +4766,22 @@ static void literal_printf_assignment_has_no_stdout_extent(void) {
       continue; /* A semantic refusal cannot expose an assignment request. */
     CHECK(parsed == SHELL_DEP_OK);
     CHECK(shell_dep_graph_validate(&dep).valid);
+    shell_dep_printf_literal_assignment_t evidence = {
+        .name_length = 113u, .rendered = {.bytes = 137u}};
+    bool extent_known = !cases[j].covered;
+    bool request = cases[j].covered || strstr(source, "target '%s'") != NULL;
+    CHECK(shell_dep_printf_assignment_evidence(&dep, 0u, &evidence,
+                                               &extent_known) == request);
+    if (!request) {
+      CHECK(extent_known && evidence.name_length == 113u &&
+            evidence.rendered.bytes == 137u);
+    } else {
+      CHECK(extent_known == cases[j].covered && evidence.name_length == 6u &&
+            !memcmp(evidence.name, "target", 6u));
+      if (extent_known)
+        CHECK(evidence.rendered.bytes == cases[j].bytes &&
+              evidence.rendered.trailing_newlines == cases[j].final_lf);
+    }
     shell_dep_printf_literal_assignment_t out = {.name_length = 99u};
     CHECK(shell_dep_printf_literal_assignment(&dep, 0u, &out) ==
           cases[j].covered);

@@ -34117,9 +34117,9 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_printf_assignment_target(
   return name + 1u + *after_options < cmd->token_count;
 }
 
-bool shell_dep_printf_assignment_request(
+bool shell_dep_printf_assignment_evidence(
     const shell_dep_graph_t *graph, uint32_t owner,
-    shell_dep_printf_assignment_request_t *out) {
+    shell_dep_printf_literal_assignment_t *out, bool *extent_known) {
   const shell_dep_cmd_t *cmd =
       dep_stdout_builtin_request(graph, owner, "printf");
   uint32_t target;
@@ -34130,7 +34130,9 @@ bool shell_dep_printf_assignment_request(
     return false;
   uint32_t at = target + 1u + after_options;
   shell_dep_text_extent_t rendered = {0};
-  if (!dep_printf_literal_shape_at(cmd, at, after_options, &rendered, NULL)) {
+  bool exact =
+      dep_printf_literal_shape_at(cmd, at, after_options, &rendered, NULL);
+  if (!exact) {
     /* With bare %s, an unresolved whole quoted scalar contributes exactly
      * one data field and cannot become a format or another destination. */
     dep_token_t format = {cmd->tokens[at], cmd->token_lens[at]};
@@ -34150,29 +34152,37 @@ bool shell_dep_printf_assignment_request(
         return false;
     }
   }
-  *out = (shell_dep_printf_assignment_request_t){.name = identifier.start,
-                                                 .name_length = identifier.len};
+  *out = (shell_dep_printf_literal_assignment_t){
+      .name = identifier.start,
+      .name_length = identifier.len,
+      .rendered = exact ? rendered : (shell_dep_text_extent_t){0}};
+  *extent_known = exact;
+  return true;
+}
+
+bool shell_dep_printf_assignment_request(
+    const shell_dep_graph_t *graph, uint32_t owner,
+    shell_dep_printf_assignment_request_t *out) {
+  shell_dep_printf_literal_assignment_t evidence;
+  bool extent_known;
+  if (!shell_dep_printf_assignment_evidence(graph, owner, &evidence,
+                                            &extent_known))
+    return false;
+  *out = (shell_dep_printf_assignment_request_t){
+      .name = evidence.name, .name_length = evidence.name_length};
   return true;
 }
 
 bool shell_dep_printf_literal_assignment(
     const shell_dep_graph_t *graph, uint32_t owner,
     shell_dep_printf_literal_assignment_t *out) {
-  const shell_dep_cmd_t *cmd =
-      dep_stdout_builtin_request(graph, owner, "printf");
-  uint32_t target;
-  dep_token_t identifier;
-  bool after_options;
-  if (!cmd ||
-      !dep_printf_assignment_target(cmd, &target, &identifier, &after_options))
+  shell_dep_printf_literal_assignment_t evidence;
+  bool extent_known;
+  if (!shell_dep_printf_assignment_evidence(graph, owner, &evidence,
+                                            &extent_known) ||
+      !extent_known)
     return false;
-  shell_dep_text_extent_t rendered = {0};
-  if (!dep_printf_literal_shape_at(cmd, target + 1u + after_options,
-                                   after_options, &rendered, NULL))
-    return false;
-  *out = (shell_dep_printf_literal_assignment_t){.name = identifier.start,
-                                                 .name_length = identifier.len,
-                                                 .rendered = rendered};
+  *out = evidence;
   return true;
 }
 

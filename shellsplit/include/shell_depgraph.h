@@ -3593,6 +3593,15 @@ bool shell_dep_printf_literal_assignment(
     const shell_dep_graph_t *graph, uint32_t owner,
     shell_dep_printf_literal_assignment_t *out) SHELL_NONNULL(1, 3);
 
+/* Single inspection for consumers needing both facts. Returns true for a
+ * certified plain request; when the literal recipe is complete, also
+ * publishes its rendered extent. Unresolved data never yields zero as a
+ * stand-in for a known extent. On false all outputs remain unchanged. */
+bool shell_dep_printf_assignment_evidence(
+    const shell_dep_graph_t *graph, uint32_t owner,
+    shell_dep_printf_literal_assignment_t *out, bool *extent_known)
+    SHELL_NONNULL(1, 3, 4);
+
 /* Conditional stdout extent for a covered Bash printf with literal text,
  * %%, escapes, and repeated finite cycles of literal bare %s fields.
  * A bare %b is covered only when its decoded input has no backslash.
