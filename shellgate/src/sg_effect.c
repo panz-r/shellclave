@@ -40518,7 +40518,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
     if (queries & SG_FLOW_UMASK) {
       bool setup = step->rule.first.kind == SG_EFFECT_FILE_SETUP_UMASK;
       const shell_flow_owner_set_t *mask_candidates = NULL;
-      env_flow_context_t mask_context = {graph, NULL, NULL, &reached,
+      env_flow_context_t mask_context = {graph, modeled ? &flow : NULL,
+                                         modeled ? &commands : NULL, &reached,
                                          &schedule};
       if (!modeled && !setup &&
           (step->rule.second.kind == SG_EFFECT_NONE ||
@@ -40544,7 +40545,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
         if (launch_environment_modeled) {
           mask_candidates = &environment_candidates;
           mask_context = lazy.context;
-        } else if (step->rule.second.kind == SG_EFFECT_NONE) {
+        } else {
           error = prepare_parent_launch_attributes(
               &mask_context, &env_prefix, &background_parent,
               &parent_attribute_candidates, &parent_attribute_candidates_ready,
@@ -40614,11 +40615,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
             modeled ? &setup_umask : NULL, selected_covers, &setup_opens,
             &subjects, &visits, &best, &rank, &decided, &data_form);
       else {
-        env_flow_context_t context = {
-            graph, (modeled || mask_candidates) ? &flow : NULL,
-            (modeled || mask_candidates) ? &commands : NULL, &reached,
-            &schedule};
-        workspace_launch_scope_t scope = {&context, &env_prefix, false};
+        workspace_launch_scope_t scope = {&mask_context, &env_prefix, false};
         error = eval_required_umask(
             step, graph, modeled ? &commands : NULL,
             modeled || mask_candidates ? &umask : NULL, selected_covers,
@@ -40780,7 +40777,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
         if (launch_environment_modeled) {
           limit_candidates = &environment_candidates;
           limit_context = lazy.context;
-        } else if (step->rule.second.kind == SG_EFFECT_NONE) {
+        } else {
           error = prepare_parent_launch_attributes(
               &limit_context, &env_prefix, &background_parent,
               &parent_attribute_candidates, &parent_attribute_candidates_ready,
@@ -40904,11 +40901,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
                                       &setup_opens, &subjects, &visits, &best,
                                       &rank, &decided, &data_form);
       } else {
-        env_flow_context_t context = {
-            graph, (modeled || limit_candidates) ? &flow : NULL,
-            (modeled || limit_candidates) ? &commands : NULL, &reached,
-            &schedule};
-        workspace_launch_scope_t scope = {&context, &env_prefix, false};
+        workspace_launch_scope_t scope = {&limit_context, &env_prefix, false};
         error = eval_required_command(
             step, graph, modeled ? &commands : NULL, &visits, &best, &rank,
             &decided, &subjects, &data_form, &pipes,

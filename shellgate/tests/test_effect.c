@@ -68371,6 +68371,82 @@ static void test_background_launch_uses_parent_resource_and_mask(void) {
   st_policy_free(worker);
 }
 
+static void test_background_helper_launch_uses_its_effective_workspace(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~(SHELL_FEAT_CONDITIONALS |
+                                            SHELL_FEAT_BACKGROUND)) == SG_OK);
+  st_policy_t *setup = command_policy("ulimit -St *");
+  add_command_pattern(setup, "umask *");
+  add_command_pattern(setup, "export *");
+  st_policy_t *wrapper = command_policy("relay_fixture --directory * -- *");
+  add_command_pattern(wrapper, "relay_fixture -- *");
+  st_policy_t *helper = command_policy("publish_fixture");
+  CHECK(sg_gate_add_policy_borrowed(gate, setup, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = wrapper,
+      .command = OPERAND_TEXT("relay_fixture"),
+      .argument = 1u,
+      .helper_window_marker = OPERAND_TEXT("--"),
+      .window_value_options = OPERAND_TEXT("11:--directory,"),
+  };
+  sg_effect_rule_t rule = {
+      .id = 61147,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .join = SG_EFFECT_JOIN_OWNER,
+      .first = {.kind = SG_EFFECT_COMMAND_CPU_SOFT_LIMIT,
+                .maximum_soft_limit = 5,
+                .owner_policy = wrapper},
+      .second = {.kind = SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_ENV_PATH_LIST,
+                 .owner_policy = wrapper,
+                 .peer_policy = helper,
+                 .operand_model = &model,
+                 .helper_directory_argument = 2,
+                 .helper_directory_relative_to_wrapper = true,
+                 .relative_environment_root = true,
+                 .environment_name = "WORK_ROOT",
+                 .environment_name_length = sizeof "WORK_ROOT" - 1u},
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "export WORK_ROOT=/project/jobs && ulimit -St 8 || "
+                    "exit 0; relay_fixture --directory jobs/a -- "
+                    "publish_fixture & export WORK_ROOT=/project/away",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "export WORK_ROOT=/project/away && ulimit -St 8 || "
+                    "exit 0; relay_fixture --directory jobs/a -- "
+                    "publish_fixture & export WORK_ROOT=/project/jobs",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "export WORK_ROOT=/project/jobs && ulimit -St 8 || "
+      "exit 0; relay_fixture --directory jobs/a -- inspect_fixture &",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first = (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND_UMASK,
+                                    .required_umask = 0077,
+                                    .owner_policy = wrapper};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "umask 022; export WORK_ROOT=/project/jobs || exit 0; "
+                    "relay_fixture --directory jobs/a -- publish_fixture &",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "umask 077; export WORK_ROOT=/project/jobs || exit 0; "
+                    "relay_fixture --directory jobs/a -- publish_fixture &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(setup);
+  st_policy_free(wrapper);
+  st_policy_free(helper);
+}
+
 static void test_pipeline_open_obligations_follow_original_cwd(void) {
   st_policy_t *commands;
   sg_gate_t *gate = pipeline_failure_gate(&commands);
@@ -69038,6 +69114,7 @@ int main(void) {
   test_pipe_invoked_setup_path_scope();
   test_pipeline_open_obligations_follow_original_cwd();
   test_background_launch_uses_parent_resource_and_mask();
+  test_background_helper_launch_uses_its_effective_workspace();
   test_background_launch_environment_uses_launch_snapshot();
   test_pipeline_launch_resource_limit_uses_parent_state();
   test_pipeline_launch_umask_uses_parent_state();
