@@ -840,6 +840,7 @@ void shell_flow_aux_edit_index_build(const shell_dep_graph_t *dep,
   enum { AMBIGUOUS = 1u << 12 };
   uint16_t binding[SHELL_DEP_MAX_NODES] = {0};
   memset(out->packed, 0, dep->node_count);
+  memset(&out->opaque, 0, sizeof out->opaque);
   for (uint32_t j = 0; j < dep->edge_count; ++j) {
     const shell_dep_edge_t *edge = &dep->edges[j];
     uint32_t owner = edge->from;
@@ -862,9 +863,15 @@ void shell_flow_aux_edit_index_build(const shell_dep_graph_t *dep,
     }
   }
   for (uint32_t owner = 0; owner < dep->node_count; ++owner) {
-    uint16_t bits = binding[owner];
-    if (!bits || (bits & AMBIGUOUS))
+    const shell_dep_node_t *node = &dep->nodes[owner];
+    if (node->type != SHELL_NODE_CMD ||
+        !node->cmd.status_persistent_parent_setup)
       continue;
+    uint16_t bits = binding[owner];
+    if (!bits || (bits & AMBIGUOUS)) {
+      shell_flow_owner_insert(&out->opaque, (uint8_t)owner);
+      continue;
+    }
     unsigned src = bits & 0xfu, dst = (bits >> 4) & 0xfu;
     unsigned closed = (bits >> 8) & 0xfu;
     unsigned kind = dep->nodes[owner].cmd.status_persistent_single_aux_edit;
@@ -874,6 +881,8 @@ void shell_flow_aux_edit_index_build(const shell_dep_graph_t *dep,
                   (kind == SHELL_DEP_AUX_EDIT_MOVE ? closed == src : !closed))
       out->packed[owner] = (uint8_t)((kind << 6) | ((dst ? dst - 3u : 0) << 3) |
                                      ((src ? src : closed) - 3u));
+    else
+      shell_flow_owner_insert(&out->opaque, (uint8_t)owner);
   }
 }
 
@@ -2748,7 +2757,7 @@ static SHELL_NONNULL(1, 2, 4) void flow_aux_alias_step(
        point->kind == SHELL_FLOW_RETURN_SUCCESS)) {
     shell_flow_aux_edit_t edit = shell_flow_aux_edit(edits, point->owner);
     if (point->kind == SHELL_FLOW_FILE_SETUP) {
-      if (!edit.kind)
+      if (shell_flow_owner_contains(&edits->opaque, point->owner))
         after |= SHELL_FLOW_AUX_ALIASES_UNKNOWN;
     } else if (edit.kind) {
       unsigned source = 1u << (edit.source_fd - 3u);

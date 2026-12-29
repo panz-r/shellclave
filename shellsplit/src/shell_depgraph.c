@@ -24578,6 +24578,7 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
       node->cmd.status_file_redirections = false;
       node->cmd.status_stdin_copy_fd = 0;
       node->cmd.status_persistent_single_aux_edit = SHELL_DEP_AUX_EDIT_NONE;
+      node->cmd.status_persistent_parent_setup = false;
       node->cmd.status_background_path_opens = 0;
       node->cmd.status_background_path_reads = 0;
       node->cmd.status_async_atom = false;
@@ -39537,6 +39538,10 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         setup_foreground && node->cmd.has_redirections && file_redirections &&
         !files.used_provisional_pipe;
     node->cmd.status_stdin_copy_fd = stdin_copy_fd;
+    node->cmd.status_persistent_parent_setup =
+        node->cmd.status_file_redirections && exec_local_setup &&
+        exec_analysis.persistent_redirects && !cwd_isolated &&
+        !(range->group_kinds & SHELL_GROUP_SUBSHELL);
     if (setup_foreground && node->cmd.has_redirections && file_redirections &&
         files.used_provisional_pipe)
       locals->range_pipeline_candidate[si] = DEP_PIPE_EXTERNAL_SETUP;
@@ -39677,6 +39682,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       input_setup = false;
       node->cmd.has_redirections = true;
       node->cmd.status_file_redirections = false;
+      node->cmd.status_persistent_parent_setup = false;
       node->cmd.status_background_path_opens = 0;
       node->cmd.status_background_path_reads = 0;
       node->cmd.status_async_atom = false;
@@ -41096,8 +41102,10 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
            dep_scoped_builtin_source(&node->cmd, command, tokens->count,
                                      expansion_outcomes)))
         node->cmd.status_builtin_return = exec_certificate;
-      if (node->cmd.status_builtin_return != SHELL_DEP_RETURN_SUCCESS)
+      if (node->cmd.status_builtin_return != SHELL_DEP_RETURN_SUCCESS) {
         node->cmd.status_persistent_single_aux_edit = SHELL_DEP_AUX_EDIT_NONE;
+        node->cmd.status_persistent_parent_setup = false;
+      }
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "ulimit") &&
           command_resume->builtin_return == SHELL_DEP_RETURN_UNPROVED &&
@@ -41924,6 +41932,7 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
       node->cmd.status_search_return = false;
       node->cmd.status_stdin_copy_fd = 0;
       node->cmd.status_persistent_single_aux_edit = SHELL_DEP_AUX_EDIT_NONE;
+      node->cmd.status_persistent_parent_setup = false;
       node->cmd.status_background_path_opens = 0;
       node->cmd.status_background_path_reads = 0;
       node->cmd.status_async_atom = false;
@@ -57687,11 +57696,18 @@ dep_validate_graph(const shell_dep_graph_t *g) {
              !dep_builtin_stdin_command(&n->cmd)))))
         dep_validation_error(&r, "CMD node %u: invalid launch stdin evidence",
                              i);
+      if (n->cmd.status_persistent_parent_setup &&
+          (n->execution_ordinal || n->cmd.status_pipeline ||
+           (n->cmd.group_kinds & SHELL_GROUP_SUBSHELL) ||
+           !n->cmd.status_file_redirections ||
+           !dep_descriptor_exec_return_shape(&n->cmd)))
+        dep_validation_error(&r, "CMD node %u: inconsistent persistent setup",
+                             i);
       if (n->cmd.status_persistent_single_aux_edit &&
           (n->execution_ordinal || n->cmd.group_depth ||
            n->cmd.status_pipeline || n->cmd.token_count != 1u ||
            n->cmd.effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT ||
-           !n->cmd.status_file_redirections ||
+           !n->cmd.status_persistent_parent_setup ||
            n->cmd.status_builtin_return != SHELL_DEP_RETURN_SUCCESS ||
            !dep_descriptor_exec_return_shape(&n->cmd)))
         dep_validation_error(&r, "CMD node %u: inconsistent auxiliary edit", i);

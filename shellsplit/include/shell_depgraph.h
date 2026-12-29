@@ -1125,6 +1125,10 @@ typedef struct {
    * slots by a standalone parent exec. Consult the FD edges for operands;
    * neither setup nor mutation is thereby guaranteed to have happened. */
   uint8_t status_persistent_single_aux_edit : 2;
+  /* A certified parent redirection setup can install persistent bindings.
+   * Temporary numbered redirects and isolated child setup do not set it.
+   * The bit grants no knowledge of the operation sequence or its outcome. */
+  bool status_persistent_parent_setup : 1;
   /* No represented route enters this occurrence for expansion or setup.
    * Published by the same scoped execution analysis that suppresses its
    * dependency effects. False is not a reachability proof; source-only,

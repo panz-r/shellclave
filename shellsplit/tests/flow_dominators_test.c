@@ -8818,6 +8818,44 @@ static void parent_aliases_distinguish_successful_copy_move_and_close(void) {
   CHECK(state[commands.invocation[5]] == SHELL_FLOW_AUX_ALIAS_REACHED);
 }
 
+static void temporary_and_isolated_setup_do_not_poison_parent_aliases(void) {
+  static shell_dep_graph_t dep;
+  static shell_flow_graph_t flow;
+  shell_flow_aux_edit_index_t edits;
+  shell_flow_point_set_t reached;
+  shell_flow_schedule_t schedule;
+  uint16_t state[SHELL_FLOW_MAX_POINTS];
+  static const struct {
+    const char *script;
+    unsigned expected;
+  } cases[] = {
+      {"exec 3>w && { : 4>temp; } && exec 3>&- && wait -f", 0},
+      {"exec 3>w && (exec 4>temp) && exec 3>&- && wait -f", 0},
+      {"exec 3>w && exec 4>v 5>u && exec 3>&- && wait -f",
+       SHELL_FLOW_AUX_ALIASES_UNKNOWN},
+  };
+  for (size_t j = 0; j < sizeof cases / sizeof *cases; ++j) {
+    const char *source = cases[j].script;
+    CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    bool built = shell_flow_parent_graph_build(&dep, &flow);
+    if (!built)
+      fprintf(stderr, "cannot build alias scope fixture: %s\n", source);
+    CHECK(built);
+    shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_schedule_build(&flow, &reached, &schedule);
+    shell_flow_aux_edit_index_build(&dep, &edits);
+    shell_flow_command_index_t commands;
+    shell_flow_command_index_build(&flow, &reached, &commands);
+    CHECK(commands.success_count >= 2u && commands.invocation_count >= 3u);
+    shell_flow_parent_aux_aliases(&flow, &schedule, &edits, commands.success[0],
+                                  3u, state);
+    CHECK(state[commands.invocation[commands.invocation_count - 1u]] ==
+          (SHELL_FLOW_AUX_ALIAS_REACHED | cases[j].expected));
+  }
+}
+
 static void saved_decimal_capture_is_a_successful_store_not_a_command(void) {
   const char source[] = "[[ inv42 =~ inv([0123456789]+) ]]; "
                         "if saved=${BASH_REMATCH[1]}; then bill \"$saved\"; fi";
@@ -20406,6 +20444,7 @@ int main(void) {
   persistent_aux_edit_certifies_only_a_sole_parent_operation();
   persistent_edits_require_their_original_descriptor_edges();
   parent_aliases_distinguish_successful_copy_move_and_close();
+  temporary_and_isolated_setup_do_not_poison_parent_aliases();
   saved_decimal_capture_is_a_successful_store_not_a_command();
   optind_restart_has_its_own_successful_store_point();
   numeric_shift_routes();

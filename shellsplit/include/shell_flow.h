@@ -877,6 +877,7 @@ void shell_flow_pipeline_launch_index_build(
 
 typedef struct {
   uint8_t packed[SHELL_DEP_MAX_NODES];
+  shell_flow_owner_set_t opaque;
 } shell_flow_aux_edit_index_t;
 
 typedef struct {
@@ -885,8 +886,9 @@ typedef struct {
 } shell_flow_aux_edit_t;
 
 /* Associate a sole certified parent descriptor edit with its retained
- * dependency witnesses. O(nodes + edges), one byte per owner retained, no
- * heap. dep is unchanged and out is disjoint. This neither tests entry
+ * dependency witnesses. Keep a bit for persistent setup that has no
+ * exact edit. O(nodes + edges), one byte and one bit per owner, no heap.
+ * dep is unchanged and out is disjoint. This neither tests entry
  * reachability nor says that setup succeeds; an unproved shape is NONE. */
 void shell_flow_aux_edit_index_build(const shell_dep_graph_t *dep,
                                      shell_flow_aux_edit_index_t *out)
@@ -910,8 +912,10 @@ enum {
  * entry schedule and the edit index for the corresponding depgraph.
  * For each point, write the incoming union of possible recognized aliases,
  * separately marking unknown setup effects and whether reached from start.
- * This never asserts that another open description does not refer to the
- * same file, and does not model any child's independently held descriptor.
+ * Inspect only parent observations. Temporary numbered redirects and
+ * isolated child operations do not change these parent facts. This never
+ * asserts that another open description does not refer to the same file,
+ * and does not model any child's independently held descriptor.
  * out is disjoint storage for graph->point_count words. O(points + edges)
  * for a DAG; cyclic points can grow only by the fixed number of state bits. */
 void shell_flow_parent_aux_aliases(const shell_flow_graph_t *graph,
