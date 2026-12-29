@@ -5611,6 +5611,10 @@ static SHELL_NONNULL(1) bool pipe_key_inherited_rule(
 
 static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
                                            uint8_t *pipe_rows) {
+  const sg_effect_ordered_copy_t copy = r->ordered_copy;
+  if (r->action != SG_EFFECT_REQUIRE_ORDERED_COPY &&
+      (copy.direction || copy.from || copy.to || copy.count))
+    return false;
   if (r->action == SG_EFFECT_REQUIRE_APPROVED_LITERAL_PATH_WORD
           ? !r->path_word_argument ||
                 r->path_word_argument >= SHELL_DEP_MAX_TOKENS
@@ -6617,6 +6621,15 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
            valid_clause(&r->second) &&
            !r->first.operand_model->route_key_relative_to_invocation &&
            !r->second.operand_model->route_key_relative_to_invocation;
+  if (r->action == SG_EFFECT_REQUIRE_ORDERED_COPY)
+    return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
+           !r->invalidator && !r->join && valid_clause(&r->first) &&
+           r->second.kind == SG_EFFECT_COMMAND && r->second.owner_policy &&
+           valid_clause(&r->second) &&
+           (copy.direction == SG_EFFECT_COPY_FORWARD ||
+            copy.direction == SG_EFFECT_COPY_BACKWARD) &&
+           copy.from && copy.to && copy.count && copy.from != copy.to &&
+           copy.from != copy.count && copy.to != copy.count;
   if (r->action == SG_EFFECT_REQUIRE_BACKGROUND_OUTSTANDING_LIMIT)
     return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
            r->max_attempts && r->max_attempts <= UINT8_MAX && !r->invalidator &&
@@ -7666,6 +7679,8 @@ static SHELL_NONNULL(1) bool unary_cwd_match_rule(
  * once; evaluating the policy still builds each needed index lazily. */
 static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   if (rule->action == SG_EFFECT_REQUIRE_INVARIANT_INVOCATION_COUNT)
+    return SG_FLOW_UNARY_COMMAND;
+  if (rule->action == SG_EFFECT_REQUIRE_ORDERED_COPY)
     return SG_FLOW_UNARY_COMMAND;
   if (rule->action == SG_EFFECT_REQUIRE_APPROVED_LITERAL_PATH_WORD ||
       rule->action == SG_EFFECT_REQUIRE_EACH_ARGUMENT_ADMITTED)
@@ -11801,8 +11816,8 @@ static SHELL_NONNULL(1, 2, 3) bool modeled_operand_bytes(
 /* Keep validating the spelling even after exceeding the upper bound.
  * A huge integer is a known mismatch; an integer prefix with junk is not. */
 static SHELL_NONNULL(1) fact_truth_t
-    decimal_interval(const char *digits, size_t length, size_t low,
-                     size_t high) {
+    decimal_interval(const char *digits, size_t length, size_t low, size_t high,
+                     size_t *exact) {
   size_t value = 0, cutoff = high / 10u, last = high % 10u;
   bool above = false;
   for (size_t i = 0; i < length; ++i) {
@@ -11815,7 +11830,11 @@ static SHELL_NONNULL(1) fact_truth_t
         value = value * 10u + digit;
     }
   }
-  return above || value < low ? FACT_NO : FACT_YES;
+  if (above || value < low)
+    return FACT_NO;
+  if (exact)
+    *exact = value;
+  return FACT_YES;
 }
 
 /* Compare an authored fraction with remainder/scale by long division.
@@ -11871,7 +11890,7 @@ static SHELL_NONNULL(1) fact_truth_t
                            false))
     return FACT_NO;
   if (!units.length && !maximum_fraction_digits)
-    return decimal_interval(text, length, low, high);
+    return decimal_interval(text, length, low, high, NULL);
   size_t end = 0, whole = 0;
   bool above = false;
   while (end < length) {
@@ -13783,6 +13802,103 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t
     fact_truth_t proof = each_argument_proof(graph, owner, arguments,
                                              step->rule.second.owner_policy,
                                              memo, visits, &error);
+    if (error != SG_OK)
+      return error;
+    fact_truth_t violation = requirement_violation(subject, proof);
+    consider(best, rank, step, violation, UINT32_MAX, UINT32_MAX, owner,
+             UINT32_MAX);
+    if (violation == FACT_YES)
+      return SG_OK;
+  }
+  return SG_OK;
+}
+
+/* Project the three selected positions in one pass over the shared argv
+ * frame. Difference tests avoid overflowing the half-open range endpoints. */
+static SHELL_NONNULL(1) fact_truth_t
+    ordered_copy_proof(const unsigned char *argv, size_t length,
+                       sg_effect_ordered_copy_t copy) {
+  const uint8_t positions[] = {copy.from, copy.to, copy.count};
+  size_t value[3];
+  unsigned found = 0;
+  shell_netstring_iter_t iter;
+  shell_netstring_iter_init(&iter, (const char *)argv, length);
+  shell_netstring_view_t field;
+  for (unsigned i = 0;
+       shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK; ++i) {
+    for (unsigned j = 0; j < 3; ++j) {
+      if (i != positions[j])
+        continue;
+      if (!field.payload_length ||
+          decimal_interval((const char *)field.payload, field.payload_length, 0,
+                           SIZE_MAX, &value[j]) != FACT_YES)
+        return FACT_UNKNOWN;
+      ++found;
+      break;
+    }
+    if (found == 3)
+      break;
+  }
+  if (found != 3)
+    return FACT_UNKNOWN;
+  size_t from = value[0], to = value[1], count = value[2];
+  /* All addressed units must fit; the exclusive endpoint need not. */
+  if (count && (count - 1u > SIZE_MAX - from || count - 1u > SIZE_MAX - to))
+    return FACT_UNKNOWN;
+  if (copy.direction == SG_EFFECT_COPY_FORWARD)
+    return to > from && to - from < count ? FACT_NO : FACT_YES;
+  return from > to && from - to < count ? FACT_NO : FACT_YES;
+}
+
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t
+    eval_ordered_copy(const sg_effect_step_t *step,
+                      const shell_dep_graph_t *graph,
+                      const shell_flow_command_index_t *phases,
+                      command_subject_index_t *subjects, uint32_t *visits,
+                      sg_effect_result_t *best, int *rank) {
+  uint32_t next = 0;
+  while (next < graph->node_count) {
+    uint32_t owner = charge_effect_owner(
+        phases ? shell_flow_command_next_possible(phases, (uint8_t)next,
+                                                  (uint8_t)graph->node_count)
+               : next,
+        graph->node_count, &next, visits);
+    if (owner == EFFECT_OWNER_LIMIT)
+      return SG_ERR_TRUNC;
+    if (owner == EFFECT_OWNER_END)
+      break;
+    const shell_dep_node_t *node = &graph->nodes[owner];
+    if (node->type != SHELL_NODE_CMD ||
+        node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
+      continue;
+    sg_error_t error = SG_OK;
+    fact_truth_t subject =
+        request_head_policy(&node->cmd, step->rule.first.owner_policy, &error);
+    if (error != SG_OK)
+      return error;
+    if (subject == FACT_NO)
+      continue;
+    effect_argv_cursor_t cursor = {0};
+    unsigned char frame[EFFECT_ARGV_CAPACITY];
+    const unsigned char *argv =
+        effect_argv_cache_lookup(subjects, node, &cursor);
+    fact_truth_t proof = FACT_UNKNOWN;
+    if (!argv &&
+        append_effect_argv(node, subjects->arguments, 0, frame, &cursor)) {
+      argv = frame;
+      effect_argv_cache_record(subjects, node, frame, &cursor);
+    }
+    if (argv) {
+      fact_truth_t shape =
+          framed_command_test(node, step->rule.second.owner_policy, argv,
+                              cursor.used, subjects, &error);
+      if (shape < subject)
+        subject = shape;
+      if (subject == FACT_YES && direct_operand_owner(&node->cmd))
+        proof = ordered_copy_proof(argv, cursor.used, step->rule.ordered_copy);
+    } else {
+      subject = FACT_UNKNOWN;
+    }
     if (error != SG_OK)
       return error;
     fact_truth_t violation = requirement_violation(subject, proof);
@@ -41601,6 +41717,14 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
       if (witness != SHELL_FLOW_NO_OWNER)
         consider(&best, &rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX,
                  witness, UINT32_MAX);
+      continue;
+    }
+    if (step->rule.action == SG_EFFECT_REQUIRE_ORDERED_COPY) {
+      error =
+          eval_ordered_copy(step, graph, commands_indexed ? &commands : NULL,
+                            &subjects, &visits, &best, &rank);
+      if (error != SG_OK)
+        return error;
       continue;
     }
     if (step->rule.action == SG_EFFECT_REQUIRE_EACH_ARGUMENT_ADMITTED) {

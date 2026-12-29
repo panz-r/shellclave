@@ -11919,6 +11919,61 @@ static void test_final_newline_loss_through_capture_replay(void) {
   st_policy_free(producer);
 }
 
+static void test_ordered_copy_requires_intact_source(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *copy = command_policy("copy_blocks");
+  st_policy_t *forward =
+      command_policy("copy_blocks vol --from * --to * --count * --forward");
+  st_policy_t *backward =
+      command_policy("copy_blocks vol --from * --to * --count * --backward");
+  sg_effect_rule_t rules[2] = {{
+      .id = 60676,
+      .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = copy},
+      .second = {.kind = SG_EFFECT_COMMAND, .owner_policy = forward},
+      .action = SG_EFFECT_REQUIRE_ORDERED_COPY,
+      .outcome = SG_VERDICT_DENY,
+      .ordered_copy = {SG_EFFECT_COPY_FORWARD, 3, 5, 7},
+  }};
+  rules[1] = rules[0];
+  rules[1].id++;
+  rules[1].second.owner_policy = backward;
+  rules[1].ordered_copy.direction = SG_EFFECT_COPY_BACKWARD;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  check(gate, "copy_blocks vol --from 0 --to 1 --count 4 --backward",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "copy_blocks vol --from 0 --to 1 --count 4 --forward",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[0].id);
+  check(gate, "copy_blocks vol --from 4 --to 1 --count 4 --backward",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[1].id);
+  check(gate, "copy_blocks vol --from 4 --to 1 --count 4 --forward",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "copy_blocks vol --from 0 --to 4 --count 4 --forward",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "copy_blocks vol --from 0 --to 0 --count 4 --forward",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "copy_blocks vol --from 0 --to 1 --count 0 --forward",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "false && copy_blocks vol --from 0 --to 1 --count 4 --forward",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "copy_blocks vol --from \"$next\" --to 1 --count 4 --forward",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rules[0].id);
+  check(gate, "copy_blocks vol --from 0z --to 1 --count 4 --forward",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rules[0].id);
+  check(gate,
+        "copy_blocks vol --from 0 --to 1 --count 999999999999999999999999 "
+        "--forward",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rules[0].id);
+  check(gate, "other \"$next\"", SG_EFFECT_NO_MATCH, 0, 0);
+  rules[0].ordered_copy.to = 3;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(backward);
+  st_policy_free(forward);
+  st_policy_free(copy);
+}
+
 static void test_label_bounds_actual_argv_bytes(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -70640,6 +70695,7 @@ int main(void) {
   test_seek_input_requires_admitted_literal_path_word();
   test_raw_record_operand_excludes_actual_delimiter();
   test_label_bounds_actual_argv_bytes();
+  test_ordered_copy_requires_intact_source();
   test_final_newline_loss_through_capture_replay();
   test_cartesian_tuples_require_each_field_admitted();
   test_public_observation_count_must_not_depend_on_branch();

@@ -4320,6 +4320,13 @@ typedef enum {
    * actual concurrent processes or waits for saved/opaque numeric values. */
   SG_EFFECT_REQUIRE_BACKGROUND_OUTSTANDING_LIMIT,
 
+  /* Require an admitted same-object ordered copy not to overwrite its
+   * unread source. first.owner_policy selects the command head; the second
+   * selects the exact invocation form.
+   * The rule author declares one read followed by one write per unit.
+   * No filesystem identity, buffering or progress is inferred. */
+  SG_EFFECT_REQUIRE_ORDERED_COPY,
+
   /* A COMMAND_HELPER_KEY labels a wrapper invocation for the same
    * route-local distinct-byte-key caps. Do not mix keys from exclusive
    * alternatives or treat several calls with one key as distinct. */
@@ -4384,6 +4391,18 @@ typedef struct {
   sg_effect_counter_update_kind_t kind;
   int64_t value;
 } sg_effect_counter_update_t;
+
+typedef enum {
+  SG_EFFECT_COPY_NONE,
+  SG_EFFECT_COPY_FORWARD,
+  SG_EFFECT_COPY_BACKWARD,
+} sg_effect_copy_direction_t;
+
+typedef struct {
+  sg_effect_copy_direction_t direction;
+  /* Logical argv positions after argv[0]; each is an unsigned decimal. */
+  uint8_t from, to, count;
+} sg_effect_ordered_copy_t;
 
 typedef struct {
   uint64_t id;
@@ -4895,6 +4914,9 @@ typedef struct {
    * and commutation only. Setup failure, nonzero return, a specific job
    * wait, a child-shell wait or a skipped branch does not cut the route. */
   bool background_keys_credit_wait_all;
+  /* REQUIRE_ORDERED_COPY only. Use separate trie-selected rules for
+   * different layouts/directions; unlisted forms convey no contract. */
+  sg_effect_ordered_copy_t ordered_copy;
 } sg_effect_rule_t;
 
 #define SG_EFFECT_MAX_ATTEMPTS 8u
