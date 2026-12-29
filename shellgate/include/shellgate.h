@@ -4351,6 +4351,11 @@ typedef enum {
    * per phase. The protocol is a conservative model, not service discovery. */
   SG_EFFECT_REQUIRE_PROTOCOL_INVARIANT,
 
+  /* Bound declared work on the parent continuation under an independent
+   * worker model. first selects the timed tasks; every reached task must
+   * have exactly one duration declaration. This is not a wall-clock limit. */
+  SG_EFFECT_REQUIRE_MODELED_TIME_BOUND,
+
   /* A COMMAND_HELPER_KEY labels a wrapper invocation for the same
    * route-local distinct-byte-key caps. Do not mix keys from exclusive
    * alternatives or treat several calls with one key as distinct. */
@@ -4469,6 +4474,19 @@ typedef struct {
    * state effects; that is an author's contract, not inferred semantics. */
   bool raw_success;
 } sg_effect_protocol_t;
+
+typedef struct {
+  const st_policy_t *selector; /* Borrowed immutable command policy. */
+  uint32_t units;
+} sg_effect_timed_task_t;
+
+typedef struct {
+  /* 1..32 declarations; table copied when installed. One unit scale per
+   * rule. Tasks outside first's scope and execution overhead are not timed. */
+  const sg_effect_timed_task_t *tasks;
+  uint64_t maximum;
+  uint8_t task_count;
+} sg_effect_timing_t;
 
 typedef struct {
   uint64_t id;
@@ -4994,6 +5012,9 @@ typedef struct {
   sg_effect_retention_catalogue_t retention_catalogue;
   /* REQUIRE_PROTOCOL_INVARIANT only. first selects command membership. */
   sg_effect_protocol_t protocol;
+  /* REQUIRE_MODELED_TIME_BOUND only. A conservative all-join can charge
+   * modeled wait paths without promising that every child was reaped. */
+  sg_effect_timing_t timing;
 } sg_effect_rule_t;
 
 #define SG_EFFECT_MAX_ATTEMPTS 8u

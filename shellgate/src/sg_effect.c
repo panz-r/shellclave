@@ -5677,8 +5677,26 @@ static bool valid_protocol(sg_effect_protocol_t protocol) {
   return true;
 }
 
+static bool valid_timing(sg_effect_timing_t timing) {
+  if (!timing.tasks || !timing.task_count || timing.task_count > 32u)
+    return false;
+  for (unsigned i = 0; i < timing.task_count; ++i) {
+    if (!timing.tasks[i].selector)
+      return false;
+    for (unsigned j = 0; j < i; ++j)
+      if (timing.tasks[i].selector == timing.tasks[j].selector)
+        return false;
+  }
+  return true;
+}
+
 static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
                                            uint8_t *pipe_rows) {
+  const sg_effect_timing_t timing = r->timing;
+  if (r->action == SG_EFFECT_REQUIRE_MODELED_TIME_BOUND
+          ? !valid_timing(timing)
+          : timing.tasks || timing.maximum || timing.task_count)
+    return false;
   const sg_effect_protocol_t protocol = r->protocol;
   if (r->action == SG_EFFECT_REQUIRE_PROTOCOL_INVARIANT
           ? !valid_protocol(protocol)
@@ -6711,6 +6729,9 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
            valid_clause(&r->second) &&
            !r->first.operand_model->route_key_relative_to_invocation &&
            !r->second.operand_model->route_key_relative_to_invocation;
+  if (r->action == SG_EFFECT_REQUIRE_MODELED_TIME_BOUND)
+    return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
+           !r->invalidator && unary_effect_rule(r) && valid_clause(&r->first);
   if (r->action == SG_EFFECT_REQUIRE_PROTOCOL_INVARIANT)
     return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
            !r->invalidator && unary_effect_rule(r) && valid_clause(&r->first);
@@ -8749,6 +8770,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
   size_t models = 0, extra_clauses = 0, profiles = 0, settings = 0;
   size_t pipe_rows = 0, short_bytes = 0;
   size_t event_count = 0, protocol_row_count = 0;
+  size_t task_count = 0;
   for (size_t i = 0; i < count; ++i) {
     uint8_t rows = 0;
     if (!valid_rule(&rules[i], &rows) ||
@@ -8765,6 +8787,8 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     size_t protocol_rows = events * rules[i].protocol.state_count;
     event_count += events;
     protocol_row_count += protocol_rows;
+    size_t tasks = rules[i].timing.task_count;
+    task_count += tasks;
     size_t n = compiled_clause_bytes(&rules[i].first, &models, &profiles,
                                      &settings, &short_bytes) +
                rules[i].pipe_environment_classes.length +
@@ -8776,6 +8800,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
                rules[i].pathname_budget_checkpoint_workspace_prefix.length +
                rules[i].retention_catalogue.ids.length +
                events * sizeof(sg_effect_protocol_event_t) +
+               tasks * sizeof(sg_effect_timed_task_t) +
                protocol_rows * sizeof(uint64_t) +
                (rules[i].second.kind != SG_EFFECT_NONE
                     ? rules[i].retention_catalogue.count * sizeof(uint64_t)
@@ -8824,7 +8849,9 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
   bool saw_file_requirement = false;
   sg_effect_protocol_event_t *events =
       (sg_effect_protocol_event_t *)(plan->steps + count);
-  uint64_t *protocol_rows = (uint64_t *)(events + event_count);
+  sg_effect_timed_task_t *tasks =
+      (sg_effect_timed_task_t *)(events + event_count);
+  uint64_t *protocol_rows = (uint64_t *)(tasks + task_count);
   sg_installed_operand_model_t *model =
       (sg_installed_operand_model_t *)(protocol_rows + protocol_row_count);
   sg_effect_clause_t *extra = (sg_effect_clause_t *)(model + models);
@@ -8841,6 +8868,12 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     step->rule = rules[i];
     if (step->rule.protocol.event_count)
       compile_protocol(&step->rule.protocol, &events, &protocol_rows);
+    if (step->rule.timing.task_count) {
+      size_t used = step->rule.timing.task_count;
+      memcpy(tasks, step->rule.timing.tasks, used * sizeof(*tasks));
+      step->rule.timing.tasks = tasks;
+      tasks += used;
+    }
     step->projection_group = (uint16_t)i;
     plan->source_origins |= protected_parameter_kind(step->rule.first.kind) ||
                             literal_source_kind(step->rule.first.kind);
@@ -32036,6 +32069,138 @@ static SHELL_NONNULL(1, 2) sg_error_t
   return SG_OK;
 }
 
+/* Time only declared tasks in the exact parent continuation. A possible
+ * wait is conservatively an all-join: charging a subset instead cannot
+ * increase the upper bound. This never credits a wait with actual reaping. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
+    eval_modeled_time_bound(const sg_effect_step_t *step,
+                            const shell_dep_graph_t *graph,
+                            background_parent_cache_t *parent,
+                            command_subject_index_t *subjects, uint32_t *visits,
+                            sg_effect_result_t *best, int *rank) {
+  sg_error_t error = prepare_background_parent(graph, 0, visits, parent);
+  if (error != SG_OK)
+    return error;
+  if (parent->available) {
+    error = background_parent_commands(parent, visits);
+    if (error != SG_OK)
+      return error;
+  }
+  uint8_t selected[SHELL_DEP_MAX_NODES] = {0};
+  uint8_t first = SHELL_FLOW_NO_OWNER, witness = SHELL_FLOW_NO_OWNER;
+  sg_effect_timing_t spec = step->rule.timing;
+  if (graph->node_count > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += graph->node_count;
+  for (uint32_t owner = 0; owner < graph->node_count; ++owner) {
+    const shell_dep_node_t *node = &graph->nodes[owner];
+    if (node->type != SHELL_NODE_CMD ||
+        node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
+      continue;
+    uint16_t launch =
+        parent->available ? parent->launch_point[owner] : SHELL_FLOW_NO_POINT;
+    shell_flow_invocation_status_t status =
+        parent->available ? shell_flow_command_invocation_status(
+                                &parent->commands, (uint8_t)owner)
+                          : SHELL_FLOW_INVOCATION_UNMODELED;
+    if (launch != SHELL_FLOW_NO_POINT
+            ? !shell_flow_point_contains(&parent->reached, launch)
+            : status == SHELL_FLOW_INVOCATION_UNREACHED)
+      continue;
+    const unsigned char *argv;
+    unsigned char frame[EFFECT_ARGV_CAPACITY];
+    effect_argv_cursor_t cursor = {0};
+    argv = effect_argv_cache_lookup(subjects, node, &cursor);
+    if (!argv &&
+        append_effect_argv(node, subjects->arguments, 0, frame, &cursor)) {
+      argv = frame;
+      effect_argv_cache_record(subjects, node, argv, &cursor);
+    }
+    fact_truth_t scope =
+        argv ? framed_command_test(node, step->rule.first.owner_policy, argv,
+                                   cursor.used, subjects, &error)
+             : FACT_UNKNOWN;
+    if (error != SG_OK)
+      return error;
+    if (scope == FACT_NO)
+      continue;
+    if (first == SHELL_FLOW_NO_OWNER)
+      first = (uint8_t)owner;
+    if (scope != FACT_YES || (launch == SHELL_FLOW_NO_POINT &&
+                              status != SHELL_FLOW_INVOCATION_REACHED)) {
+      witness = (uint8_t)owner;
+      break;
+    }
+    for (unsigned i = 0; i < spec.task_count; ++i) {
+      if (*visits >= SG_EFFECT_MAX_VISITS)
+        return SG_ERR_TRUNC;
+      ++*visits;
+      fact_truth_t grade = framed_command_test(
+          node, spec.tasks[i].selector, argv, cursor.used, subjects, &error);
+      if (error != SG_OK)
+        return error;
+      if (grade == FACT_NO)
+        continue;
+      if (grade != FACT_YES || selected[owner]) {
+        witness = (uint8_t)owner;
+        break;
+      }
+      selected[owner] = (uint8_t)(i + 1u);
+    }
+    if (witness != SHELL_FLOW_NO_OWNER || !selected[owner]) {
+      witness = (uint8_t)owner;
+      break;
+    }
+  }
+  if (witness == SHELL_FLOW_NO_OWNER && first != SHELL_FLOW_NO_OWNER) {
+    const shell_flow_graph_t *flow = &parent->graph;
+    ensure_flow_schedule(flow, &parent->reached, &parent->schedule);
+    const shell_flow_schedule_t *schedule = &parent->schedule.value;
+    uint32_t charge = 4u * flow->point_count;
+    if (charge > SG_EFFECT_MAX_VISITS - *visits)
+      return SG_ERR_TRUNC;
+    *visits += charge;
+    shell_flow_wait_termination_index_t waits;
+    shell_flow_wait_termination_index_build(graph, flow, &parent->commands,
+                                            &waits);
+    shell_flow_time_event_t events[SHELL_FLOW_MAX_POINTS] = {{0}};
+    for (uint16_t at = 0; at < flow->point_count; ++at) {
+      const shell_flow_point_t *point = &flow->points[at];
+      bool join = shell_flow_point_contains(&waits.all_success, at) ||
+                  shell_flow_point_contains(&waits.last_success, at) ||
+                  shell_flow_point_contains(&waits.may_have_retired, at);
+      uint8_t task =
+          point->owner != SHELL_FLOW_NO_OWNER ? selected[point->owner] : 0u;
+      if (task && (point->kind == SHELL_FLOW_INVOKE ||
+                   point->kind == SHELL_FLOW_ASYNC_LAUNCH)) {
+        if (join) { /* The duration and possible join aren't ordered. */
+          witness = point->owner;
+          break;
+        }
+        events[at] = (shell_flow_time_event_t){spec.tasks[task - 1u].units,
+                                               point->kind == SHELL_FLOW_INVOKE
+                                                   ? SHELL_FLOW_TIME_FOREGROUND
+                                                   : SHELL_FLOW_TIME_LAUNCH};
+      } else if (join) {
+        events[at].kind = SHELL_FLOW_TIME_JOIN_ALL;
+      }
+    }
+    if (witness == SHELL_FLOW_NO_OWNER) {
+      shell_flow_time_bound_t bound =
+          shell_flow_time_bound(flow, schedule, events, &parent->reached);
+      if (bound.point != SHELL_FLOW_NO_POINT && bound.units > spec.maximum) {
+        witness = flow->points[bound.point].owner;
+        if (witness == SHELL_FLOW_NO_OWNER)
+          witness = first;
+      }
+    }
+  }
+  if (witness != SHELL_FLOW_NO_OWNER)
+    consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, witness,
+             UINT32_MAX);
+  return SG_OK;
+}
+
 /* Bound a single parent scope over modeled prefixes. Do not equate
  * selected source launches with currently running OS processes. */
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
@@ -42352,6 +42517,13 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
           step, graph, modeled ? &flow : NULL, modeled ? &reached : NULL,
           modeled ? &commands : NULL, &setup_opens, &subjects, &prior_file_test,
           &visits, &best, &rank, modeled ? &pipeline_status : NULL, &schedule);
+      if (error != SG_OK)
+        return error;
+      continue;
+    }
+    if (step->rule.action == SG_EFFECT_REQUIRE_MODELED_TIME_BOUND) {
+      error = eval_modeled_time_bound(step, graph, &background_parent,
+                                      &subjects, &visits, &best, &rank);
       if (error != SG_OK)
         return error;
       continue;

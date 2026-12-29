@@ -11972,6 +11972,50 @@ test_catalogue_protects_only_reached_prior_retention_dependencies(void) {
 }
 
 static void
+test_declared_maintenance_time_composes_parent_forks_and_waits(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_BACKGROUND) == SG_OK);
+  st_policy_t *scope = command_policy("reindex");
+  add_command_pattern(scope, "compact");
+  add_command_pattern(scope, "reindex *");
+  st_policy_t *index = command_policy("reindex");
+  st_policy_t *compact = command_policy("compact");
+  sg_effect_timed_task_t tasks[] = {{index, 4}, {compact, 5}};
+  sg_effect_rule_t rule = {
+      .id = 60679,
+      .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = scope},
+      .action = SG_EFFECT_REQUIRE_MODELED_TIME_BOUND,
+      .outcome = SG_VERDICT_DENY,
+      .timing = {.tasks = tasks, .maximum = 6, .task_count = 2},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  tasks[0].units = 0; /* The immutable installed table must still use four. */
+  check(gate, "reindex & compact & wait", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "reindex; compact", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "reindex & wait; compact", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "reindex & compact; wait", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "if probe; then reindex; else compact; fi", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "reindex nightly", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "false && reindex nightly", SG_EFFECT_NO_MATCH, 0, 0);
+  tasks[0].units = 4;
+  rule.timing.maximum = 4;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "reindex & compact & wait", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  tasks[1].selector = index;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(compact);
+  st_policy_free(index);
+  st_policy_free(scope);
+}
+
+static void
 test_upgrade_protocol_checks_live_clients_and_independent_phases(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -71175,6 +71219,7 @@ int main(void) {
   test_declared_flush_protocol_checks_each_durable_cut();
   test_declared_rehearsal_protocol_restores_correlated_entry_state();
   test_upgrade_protocol_checks_live_clients_and_independent_phases();
+  test_declared_maintenance_time_composes_parent_forks_and_waits();
   test_catalogue_protects_only_reached_prior_retention_dependencies();
   test_final_newline_loss_through_capture_replay();
   test_cartesian_tuples_require_each_field_admitted();
