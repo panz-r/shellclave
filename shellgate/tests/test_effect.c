@@ -67979,6 +67979,39 @@ static void test_pipe_invoked_setup_path_scope(void) {
   st_policy_free(commands);
 }
 
+static void test_pipeline_launch_resource_limit_uses_parent_state(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  st_policy_t *limit = command_policy("ulimit -St *");
+  st_policy_t *worker = command_policy("worker");
+  CHECK(sg_gate_add_policy_borrowed(gate, limit, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t rule = {
+      .id = 61138,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_CPU_SOFT_LIMIT,
+                .maximum_soft_limit = 5,
+                .owner_policy = worker},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "ulimit -St 4 && worker | [[ a == a ]]", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "ulimit -St 8 && worker | [[ a == a ]]", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "ulimit -St 4; worker | [[ a == a ]]", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "false && worker | [[ a == a ]]", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "worker | [[ a == a ]]", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "ulimit -St 8 && worker | [[ a == a ]]", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(limit);
+  st_policy_free(worker);
+}
+
 static void test_pipeline_open_obligations_follow_original_cwd(void) {
   st_policy_t *commands;
   sg_gate_t *gate = pipeline_failure_gate(&commands);
@@ -68645,6 +68678,7 @@ int main(void) {
   test_pipe_setup_failure_scope_separation();
   test_pipe_invoked_setup_path_scope();
   test_pipeline_open_obligations_follow_original_cwd();
+  test_pipeline_launch_resource_limit_uses_parent_state();
   test_pipe_setup_failure_preservation();
   test_open_mode_selects_prior_metadata_requirement();
   test_pipe_passive_setup_path_scope();

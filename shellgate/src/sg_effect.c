@@ -19217,7 +19217,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
         pipe_endpoint_index_t *pipes, file_projection_cache_t *file_cache,
         const shell_flow_resource_limit_range_t *limits,
         const shell_flow_resource_limit_range_t *headroom,
-        const uint8_t *limit_relation, workspace_launch_scope_t *workspace) {
+        const uint8_t *limit_relation, workspace_launch_scope_t *workspace,
+        const shell_flow_owner_set_t *launch_candidates) {
   const sg_effect_clause_t *clause = &step->rule.first;
   if (!reachable && step->rule.action == SG_EFFECT_DENY_IF &&
       helper_root_target_kind(clause->kind))
@@ -19234,8 +19235,12 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
   sg_error_t error = SG_OK;
   for (;;) {
     uint32_t owner =
-        reachable && (protected_parameter_kind(clause->kind) ||
-                      source_tail_kind(clause->kind))
+        launch_candidates
+            ? charge_effect_owner(
+                  shell_flow_owner_next(launch_candidates, (uint8_t)next),
+                  graph->node_count, &next, visits)
+        : reachable && (protected_parameter_kind(clause->kind) ||
+                        source_tail_kind(clause->kind))
             ? charge_effect_owner(
                   shell_flow_command_next_possible(reachable, (uint8_t)next,
                                                    (uint8_t)graph->node_count),
@@ -19251,13 +19256,15 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t
       continue;
     /* A built limit projection can exclude a structural invocation.
      * An unavailable projection remains subject to ordinary uncertainty. */
-    if (limits && !limits[owner].upper)
+    bool no_projected_range = limits && !limits[owner].upper;
+    if (no_projected_range && !launch_candidates)
       continue;
     fact_truth_t scope = FACT_YES;
     fact_truth_t limit = FACT_UNKNOWN;
     if (soft_limit_kind(clause->kind)) {
-      limit = launch_soft_limit_test(clause, limits, headroom, limit_relation,
-                                     owner);
+      if (!no_projected_range)
+        limit = launch_soft_limit_test(clause, limits, headroom, limit_relation,
+                                       owner);
       if (limit == FACT_YES ||
           (limit == FACT_UNKNOWN && step->rule.action == SG_EFFECT_DENY_IF))
         continue;
@@ -24519,6 +24526,28 @@ static SHELL_NONNULL(1) void activate_pipe_environment_flow(
     lazy->context.flow = lazy->work;
     lazy->context.reachable = lazy->commands;
   }
+}
+
+/* Build one census for every consumer of the same sparse launch graph. */
+static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t
+    prepare_launch_candidates(pipe_environment_flow_t *lazy,
+                              shell_flow_pipeline_launch_index_t *cohorts,
+                              shell_flow_owner_set_t *candidates, bool *ready,
+                              uint32_t *visits) {
+  activate_pipe_environment_flow(lazy);
+  if (!*lazy->launch_modeled || *ready)
+    return SG_OK;
+  unsigned charge =
+      2u * lazy->context.graph->node_count + lazy->work->point_count;
+  if (charge > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += charge;
+  shell_flow_pipeline_launch_index_build(lazy->context.graph, lazy->work,
+                                         lazy->reached, cohorts);
+  build_environment_launch_candidates(lazy->context.graph, lazy->commands,
+                                      cohorts, candidates);
+  *ready = true;
+  return SG_OK;
 }
 
 static SHELL_NONNULL(1, 2, 3, 4) sg_error_t
@@ -40629,7 +40658,29 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
       shell_flow_resource_limit_range_t *setup_row = NULL,
                                         *hard_setup_row = NULL;
       uint8_t *relation_row = NULL, *setup_relation_row = NULL;
-      if (modeled && resource != SHELL_FLOW_SOFT_LIMIT_COUNT) {
+      const shell_flow_owner_set_t *limit_candidates = NULL;
+      if (!modeled && !setup_limit && resource != SHELL_FLOW_SOFT_LIMIT_COUNT &&
+          step->rule.second.kind == SG_EFFECT_NONE) {
+        pipe_environment_flow_t lazy = {
+            .context = {graph, NULL, NULL, &reached, &schedule},
+            .work = &flow,
+            .reached = &reached,
+            .commands = &commands,
+            .model_checked = &model_checked,
+            .modeled = &modeled,
+            .commands_indexed = &commands_indexed,
+            .launch_checked = &launch_environment_checked,
+            .launch_modeled = &launch_environment_modeled};
+        error = prepare_launch_candidates(&lazy, &environment_cohorts,
+                                          &environment_candidates,
+                                          &environment_cohorts_ready, &visits);
+        if (error != SG_OK)
+          return error;
+        if (launch_environment_modeled)
+          limit_candidates = &environment_candidates;
+      }
+      if ((modeled || limit_candidates) &&
+          resource != SHELL_FLOW_SOFT_LIMIT_COUNT) {
         uint32_t bit = UINT32_C(1) << resource;
         if (!limit_seeds_checked) {
           if (commands.success_count > SG_EFFECT_MAX_VISITS - visits)
@@ -40648,25 +40699,25 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
                << SHELL_FLOW_SOFT_LIMIT_COUNT) |
               ((uint64_t)(limit_seeds & plan->setup_limit_headroom)
                << (2u * SHELL_FLOW_SOFT_LIMIT_COUNT));
-          if (plan->setup_limit_resources & bit) {
+          if (modeled && (plan->setup_limit_resources & bit)) {
             setup_row =
                 limit_row(setup_limit_rows, resource, eligible_setup, &error);
             if (error != SG_OK)
               return error;
           }
-          if (plan->setup_hard_limit_resources & bit) {
+          if (modeled && (plan->setup_hard_limit_resources & bit)) {
             hard_setup_row =
                 limit_row(setup_limit_rows, hard_role, eligible_setup, &error);
             if (error != SG_OK)
               return error;
           }
-          if (plan->setup_limit_headroom & bit) {
+          if (modeled && (plan->setup_limit_headroom & bit)) {
             setup_gap =
                 limit_row(setup_limit_rows, gap_role, eligible_setup, &error);
             if (error != SG_OK)
               return error;
           }
-          if (plan->setup_limit_relations & bit) {
+          if (modeled && (plan->setup_limit_relations & bit)) {
             setup_relation_row = limit_relation_row(
                 setup_limit_rows, bit,
                 limit_seeds & plan->setup_limit_relations, &error);
@@ -40715,7 +40766,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
                 .relation_launch = relation_row,
                 .relation_setup = setup_relation_row,
                 .headroom_launch = launch_gap,
-                .headroom_setup = setup_gap};
+                .headroom_setup = setup_gap,
+                .launch_cohort_reached = limit_candidates ? &reached : NULL};
             shell_flow_resource_limit_index_build_outputs(
                 graph, &flow, &commands, &schedule.value, limit_seeds, resource,
                 &outputs);
@@ -40744,7 +40796,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
             launch_gap,
             requested_resource_relation(&step->rule.first) ? relation_row
                                                            : NULL,
-            helper_workspace_launch_scope_rule(&step->rule) ? &scope : NULL);
+            helper_workspace_launch_scope_rule(&step->rule) ? &scope : NULL,
+            limit_candidates);
       }
       if (error != SG_OK)
         return error;
@@ -40775,21 +40828,13 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
             .commands_indexed = &commands_indexed,
             .launch_checked = &launch_environment_checked,
             .launch_modeled = &launch_environment_modeled};
-        activate_pipe_environment_flow(&lazy);
+        error = prepare_launch_candidates(&lazy, &environment_cohorts,
+                                          &environment_candidates,
+                                          &environment_cohorts_ready, &visits);
+        if (error != SG_OK)
+          return error;
         context = lazy.context;
         if (launch_environment_modeled) {
-          if (!environment_cohorts_ready) {
-            unsigned charge = 2u * graph->node_count + flow.point_count;
-            if (charge > SG_EFFECT_MAX_VISITS - visits)
-              return SG_ERR_TRUNC;
-            visits += charge;
-            shell_flow_pipeline_launch_index_build(graph, &flow, &reached,
-                                                   &environment_cohorts);
-            build_environment_launch_candidates(graph, &commands,
-                                                &environment_cohorts,
-                                                &environment_candidates);
-            environment_cohorts_ready = true;
-          }
           cohorts = &environment_cohorts;
           candidates = &environment_candidates;
         }
