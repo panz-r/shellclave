@@ -4893,6 +4893,17 @@ uint16_t shell_flow_sparse_mask_barrier(
                               first_label);
 }
 
+uint16_t shell_flow_sparse_owner_mask_barrier(
+    const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
+    const uint64_t *seeds, const uint16_t *offsets, const uint8_t *observe,
+    const shell_flow_point_set_t *selected, const uint64_t *owner_masks,
+    uint8_t first_label) {
+  flow_barrier_view_t view = {
+      .masks = owner_masks, .owners = graph, .selected = selected};
+  return sparse_label_barrier(graph, schedule, seeds, offsets, observe, view,
+                              first_label);
+}
+
 uint16_t shell_flow_mask_edge_barrier(
     const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
     const uint64_t *seeds, const uint16_t *offsets, const uint8_t *observe,

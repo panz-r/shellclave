@@ -17070,6 +17070,22 @@ static void sparse_prior_oracle(void) {
                 ? !any
                 : found < offsets[n] && witness[found]);
     }
+    shell_flow_point_set_t selected = {0};
+    uint64_t by_owner[SHELL_DEP_MAX_NODES] = {0}, concrete[POINTS] = {0};
+    for (uint16_t at = 0; at < n; ++at) {
+      graph.points[at].owner = (uint8_t)(at / 3u);
+      by_owner[at / 3u] |= cuts[at];
+      if ((at + sample) % 4u)
+        shell_flow_point_insert(&selected, at);
+    }
+    for (uint16_t at = 0; at < n; ++at)
+      if (shell_flow_point_contains(&selected, at))
+        concrete[at] = by_owner[at / 3u];
+    CHECK(shell_flow_sparse_mask_barrier(&graph, &schedule, seeds, offsets,
+                                         observe, concrete, base) ==
+          shell_flow_sparse_owner_mask_barrier(&graph, &schedule, seeds,
+                                               offsets, observe, &selected,
+                                               by_owner, base));
   }
   CHECK(dag >= 1500 && cyclic >= 100);
 }

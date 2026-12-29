@@ -2396,6 +2396,15 @@ uint16_t shell_flow_sparse_mask_barrier(
     const uint64_t *barrier, uint8_t first_label)
     SHELL_NONNULL(1, 2, 3, 4, 5, 6);
 
+/* Same forward sparse query with masks held by command owner. Only a
+ * selected raw phase may read the owner mask; the same owner's ordinary
+ * invocation and other return phase keep the existing incoming facts. */
+uint16_t shell_flow_sparse_owner_mask_barrier(
+    const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
+    const uint64_t *seeds, const uint16_t *offsets, const uint8_t *observe,
+    const shell_flow_point_set_t *selected, const uint64_t *owner_masks,
+    uint8_t first_label) SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7);
+
 /* Return a reached point that can observe its nonzero label for the
  * second time on one graph walk, or NO_POINT. A nonempty cycle can repeat
  * even a label with only one point. reached and order must be the full
