@@ -13676,7 +13676,7 @@ test_decimal_capture_operand_requires_its_live_declared_pattern(void) {
   check(gate,
         "[[ inv42 =~ inv([0123456789]+) ]]; saved=${BASH_REMATCH[1]}; "
         "[[ zone7 =~ zone([0123456789]+) ]]; bill \"$saved\"",
-        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, receipt.id);
+        SG_EFFECT_NO_MATCH, 0, 0);
   check(gate,
         "[[ zone7 =~ zone([0123456789]+) ]]; if saved=${BASH_REMATCH[1]}; "
         "then [[ inv42 =~ inv([0123456789]+) ]]; bill \"$saved\"; fi",
@@ -14114,6 +14114,52 @@ test_byte_policy_respects_attested_character_guard_reachability(void) {
   check_with_limits(gate, bound, &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(label);
+}
+
+static void test_c_range_capture_survives_fresh_store_but_not_overwrite(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  st_policy_t *bill = command_policy("bill");
+  sg_effect_rule_t rule = {
+      .id = 60711u,
+      .first = {.kind = SG_EFFECT_COMMAND_DECIMAL_CAPTURE_ORIGIN,
+                .owner_policy = bill,
+                .decimal_capture_pattern = OPERAND_TEXT("inv([0-9]+)"),
+                .decimal_capture_subject = OPERAND_TEXT("inv42"),
+                .decimal_capture_argument = 1u,
+                .decimal_capture_slot = 1u},
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.entry_character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  CHECK(sg_gate_set_entry_character_mode(
+            gate, SHELL_DEP_ENTRY_CHARACTERS_C_POSIX) == SG_OK);
+  check_with_limits(gate,
+                    "[[ inv42 =~ inv([0-9]+) ]]; n=${BASH_REMATCH[1]}; "
+                    "[[ zone7 =~ zone([0-9]+) ]]; bill \"$n\"",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "[[ inv42 =~ inv([0-9]+) ]]; [[ zone7 =~ zone([0-9]+) ]]; "
+                    "bill \"${BASH_REMATCH[1]}\"",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "[[ inv42 =~ inv([0-9]+) ]]; :; n=${BASH_REMATCH[1]}; "
+                    "[[ zone7 =~ zone([0-9]+) ]]; bill \"$n\"",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  CHECK(sg_gate_set_entry_character_mode(
+            gate, SHELL_DEP_ENTRY_CHARACTERS_UTF8) == SG_OK);
+  limits.entry_character_mode = SHELL_DEP_ENTRY_CHARACTERS_UTF8;
+  check_with_limits(gate,
+                    "[[ inv42 =~ inv([0-9]+) ]]; n=${BASH_REMATCH[1]}; "
+                    "[[ zone7 =~ zone([0-9]+) ]]; bill \"$n\"",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(bill);
 }
 
 static void test_raw_record_operand_excludes_actual_delimiter(void) {
@@ -73043,6 +73089,7 @@ int main(void) {
   test_raw_record_operand_excludes_actual_delimiter();
   test_label_bounds_actual_argv_bytes();
   test_byte_policy_respects_attested_character_guard_reachability();
+  test_c_range_capture_survives_fresh_store_but_not_overwrite();
   test_ordered_copy_requires_intact_source();
   test_manifest_checks_prior_multiplicity_at_each_checkpoint();
   test_explicit_option_batches_require_successful_cursor_reset();

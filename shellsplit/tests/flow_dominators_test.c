@@ -9398,7 +9398,7 @@ static void saved_capture_source_survives_later_register_replacement(void) {
        "other", false},
       {"[[ inv42 =~ inv([0123456789]+) ]]; saved=${BASH_REMATCH[1]}; "
        "[[ zone7 =~ zone([0123456789]+) ]]; bill \"$saved\"",
-       "saved", false},
+       "saved", true},
       {"[[ inv42 =~ inv([0123456789]+) ]]; if probe; "
        "then saved=${BASH_REMATCH[1]}; else saved=${BASH_REMATCH[1]}; "
        "fi && bill \"$saved\"",

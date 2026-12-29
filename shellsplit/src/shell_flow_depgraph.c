@@ -443,6 +443,32 @@ enum {
       CONTROL_COMPARE_OWNER | CONTROL_COMPARE_LEFT | CONTROL_COMPARE_RIGHT,
 };
 
+/* Before any possible current-shell mutation, a plain capture target
+ * starts assignable in the clean executor. Prove only the immediate save
+ * of a definitely populated slot, not arbitrary later assignments. */
+static SHELL_NONNULL(1, 2) void control_fresh_initial_capture_save(
+    const shell_dep_graph_t *dep, control_shape_t *model) {
+  if (!model->head)
+    return;
+  uint8_t from = model->head - 1u;
+  uint8_t next = model->next[from];
+  if (!next || model->stages[from].kind != CONTROL_PREDICATE ||
+      (model->stages[from].flags & CONTROL_SETUP))
+    return;
+  control_stage_t *save = &model->stages[next - 1u];
+  if (save->kind != CONTROL_DECIMAL_CAPTURE_SAVE || !save->job_capture_document)
+    return;
+  unsigned slot;
+  const char *value;
+  size_t length;
+  if (!shell_dep_decimal_capture_save_document(
+          &dep->nodes[save->job_capture_document - 1u].doc, &slot) ||
+      shell_dep_decimal_capture_slot(&dep->nodes[from].cmd, slot, &value,
+                                     &length) != SHELL_DEP_CAPTURE_SET)
+    return;
+  save->flags &= (uint8_t)~CONTROL_RETURNS_FAILURE;
+}
+
 bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
                                       control_shape_t *model, bool parent_only,
                                       bool allow_launch_cohorts,
@@ -1106,6 +1132,7 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
   if (entry_scalar_owner && entry_scalar_owner != model->head)
     return false;
   control_entry_length_guard(g, model, entry_scalar, entry_scalar_length);
+  control_fresh_initial_capture_save(g, model);
   return true;
 }
 

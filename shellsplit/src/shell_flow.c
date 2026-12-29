@@ -410,7 +410,8 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
       }
       if (shell_flow_is_scalar_store(recipe.kind)) {
         control_link(out, stage, stage + 1u);
-        control_link(out, stage, failure);
+        if (recipe.flags & CONTROL_RETURNS_FAILURE)
+          control_link(out, stage, failure);
         control_link(out, stage + 1u, success);
         continue;
       }
@@ -763,7 +764,8 @@ static SHELL_NONNULL(1,
      * are separate option-sensitive projections, not flattened here. */
     if (fixed_errexit && (recipe.kind == CONTROL_ASYNC_LAUNCH ||
                           (shell_flow_is_scalar_store(recipe.kind) &&
-                           recipe.kind != CONTROL_ENTRY_SCALAR_STORE)))
+                           recipe.kind != CONTROL_ENTRY_SCALAR_STORE &&
+                           (recipe.flags & CONTROL_RETURNS_FAILURE))))
       return false;
     build.observes_incoming |= recipe.kind == CONTROL_SCOPED_EXIT &&
                                !shell_flow_returning_mask(recipe.flags);
