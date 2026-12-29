@@ -3520,7 +3520,9 @@ static void parent_last_job_capture_stage(void) {
       CHECK(
           !(commands.invoked[point->owner / 8u] & (1u << (point->owner % 8u))));
       CHECK(graph.points[at - 1u].kind == SHELL_FLOW_ROUTE);
-      CHECK(graph.points[at - 1u].successor_count == 2u);
+      /* Only the pristine, unconditional launch certifies the next store.
+       * A capture in an alternate region retains the failure route. */
+      CHECK(graph.points[at - 1u].successor_count == (t < 2u ? 1u : 2u));
       CHECK(point->job_capture_document < dep.node_count);
       const shell_dep_node_t *node = &dep.nodes[point->job_capture_document];
       CHECK(node->type == SHELL_NODE_DOC && node->doc.kind == SHELL_DOC_ENVVAR);
@@ -3559,7 +3561,7 @@ static void parent_saved_job_wait_owner(void) {
       {"first & pid=$! && wait -- \"$pid\"", "first"},
       {"first & if pid=$!; then second & wait -f -- \"$pid\"; fi", "first"},
       {"first & ! pid=\"$!\" || wait -- \"$pid\"", "first"},
-      {"first & pid=$!; wait -- \"$pid\"", NULL},
+      {"first & pid=$!; wait -- \"$pid\"", "first"},
       {"first & if probe; then pid=$!; fi; wait -- \"$pid\"", NULL},
       {"first & pid=$! && wait -- \"$other\"", NULL},
       {"first & if pid=$!; then set -- value; wait -- \"$pid\"; fi", NULL},
@@ -3596,7 +3598,7 @@ static void parent_saved_job_wait_owner(void) {
       ++waits;
       CHECK(!shell_flow_owner_contains(&cold.saved_is_latest, owner));
       CHECK(shell_flow_owner_contains(&ordered.saved_is_latest, owner) ==
-            (t == 0u || t == 2u || t == 7u));
+            (t == 0u || t == 2u || t == 3u || t == 7u));
       if (!cases[t].owner) {
         CHECK(ordered.owner[owner] == SHELL_FLOW_NO_OWNER);
         continue;
@@ -3677,7 +3679,7 @@ static void next_job_candidates_use_pre_invocation_capture_owners(void) {
        {"first", NULL}},
       {"first & a=$!; second & b=$!; "
        "wait -fn -p winner -- \"$a\" \"$b\"",
-       {NULL, NULL}},
+       {"first", NULL}},
       {"first & second & wait -fn -p winner -- \"$!\"", {"second", NULL}},
   };
   for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {

@@ -458,11 +458,22 @@ static SHELL_NONNULL(1, 2) void control_fresh_initial_capture_save(
     return;
   uint8_t from = model->head - 1u;
   uint8_t next = model->next[from];
-  if (!next || model->stages[from].kind != CONTROL_PREDICATE ||
-      (model->stages[from].flags & CONTROL_SETUP))
+  if (!next || (model->stages[from].flags & CONTROL_SETUP))
     return;
   control_stage_t *save = &model->stages[next - 1u];
-  if (save->kind != CONTROL_DECIMAL_CAPTURE_SAVE || !save->job_capture_document)
+  if (!save->job_capture_document)
+    return;
+  if (model->stages[from].kind == CONTROL_ASYNC_LAUNCH &&
+      save->kind == CONTROL_JOB_CAPTURE &&
+      shell_dep_job_capture_document(
+          &dep->nodes[save->job_capture_document - 1u].doc)) {
+    /* The admitted launch creates a parent child handle without writing
+     * caller scalars. The immediately following fresh store is assignable. */
+    save->flags &= (uint8_t)~CONTROL_RETURNS_FAILURE;
+    return;
+  }
+  if (model->stages[from].kind != CONTROL_PREDICATE ||
+      save->kind != CONTROL_DECIMAL_CAPTURE_SAVE)
     return;
   unsigned slot;
   const char *value;

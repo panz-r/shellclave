@@ -14613,6 +14613,14 @@ static void test_wait_source_is_same_shell_launch(void) {
   check(gate, "render project & pid=$! && wait -- \"$other\"",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "render project & log \"$!\"", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "render project & pid=$!; wait -- \"$pid\"", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "render other & pid=$!; wait -- \"$pid\"", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "render project & :; pid=$!; wait -- \"$pid\"", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "render project & pid=$!; ( wait -- \"$pid\" )",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   rule.join = SG_EFFECT_JOIN_OWNER;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
