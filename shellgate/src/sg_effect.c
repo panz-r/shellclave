@@ -6839,7 +6839,11 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
            valid_clause(&r->second);
   if (r->action == SG_EFFECT_REQUIRE_MODELED_TIME_BOUND)
     return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
-           !r->invalidator && unary_effect_rule(r) && valid_clause(&r->first);
+           !r->invalidator && !r->join && valid_clause(&r->first) &&
+           (r->second.kind == SG_EFFECT_NONE
+                ? unary_effect_rule(r)
+                : r->second.kind == SG_EFFECT_COMMAND &&
+                      r->second.owner_policy && valid_clause(&r->second));
   if (r->action == SG_EFFECT_REQUIRE_PROTOCOL_INVARIANT)
     return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
            !r->invalidator && unary_effect_rule(r) && valid_clause(&r->first);
@@ -32372,12 +32376,75 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
     if (error != SG_OK)
       return error;
   }
+  const st_policy_t *milestone = step->rule.second.owner_policy;
+  shell_flow_point_set_t milestones = {0}, prefix;
+  if (milestone) {
+    shell_flow_owner_set_t due = {0};
+    uint16_t roots[SHELL_DEP_MAX_NODES];
+    uint16_t count = 0;
+    for (uint32_t j = 0; j < graph->node_count; ++j) {
+      if (++*visits > SG_EFFECT_MAX_VISITS)
+        return SG_ERR_TRUNC;
+      const shell_dep_node_t *node = &graph->nodes[j];
+      if (node->type != SHELL_NODE_CMD ||
+          node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count ||
+          node->cmd.execution_excluded)
+        continue;
+      fact_truth_t subject =
+          memoized_command_test(subjects, node, milestone, &error);
+      if (error != SG_OK)
+        return error;
+      if (subject == FACT_NO)
+        continue;
+      shell_flow_invocation_status_t status =
+          parent->available ? shell_flow_command_invocation_status(
+                                  &parent->commands, (uint8_t)j)
+                            : SHELL_FLOW_INVOCATION_UNMODELED;
+      if (status == SHELL_FLOW_INVOCATION_UNREACHED)
+        continue;
+      if (status != SHELL_FLOW_INVOCATION_REACHED || subject != FACT_YES) {
+        consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, j,
+                 UINT32_MAX);
+        return SG_OK;
+      }
+      shell_flow_owner_insert(&due, (uint8_t)j);
+    }
+    if (!parent->available)
+      return SG_OK; /* An opaque selected milestone already returned. */
+    for (uint16_t i = 0; i < parent->commands.invocation_count; ++i) {
+      uint16_t at = parent->commands.invocation[i];
+      if (shell_flow_owner_contains(&due, parent->graph.points[at].owner)) {
+        roots[count++] = at;
+        shell_flow_point_insert(&milestones, at);
+      }
+    }
+    if (!count)
+      return SG_OK;
+    if (2u * parent->graph.point_count > SG_EFFECT_MAX_VISITS - *visits)
+      return SG_ERR_TRUNC;
+    *visits += 2u * parent->graph.point_count;
+    if (!parent->reverse_indexed) {
+      shell_flow_reverse_build_within(&parent->graph, &parent->reached,
+                                      &parent->reverse);
+      parent->reverse_indexed = true;
+    }
+    shell_flow_reverse_index(&parent->graph, &parent->reverse, roots, count,
+                             &prefix);
+  }
   uint8_t selected[SHELL_DEP_MAX_NODES] = {0};
   uint8_t first = SHELL_FLOW_NO_OWNER, witness = SHELL_FLOW_NO_OWNER;
   sg_effect_timing_t spec = step->rule.timing;
   if (graph->node_count > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
   *visits += graph->node_count;
+  uint16_t point_of[SHELL_DEP_MAX_NODES];
+  if (milestone) {
+    memset(point_of, 0xff, graph->node_count * sizeof(*point_of));
+    for (uint16_t i = 0; i < parent->commands.invocation_count; ++i) {
+      uint16_t at = parent->commands.invocation[i];
+      point_of[parent->graph.points[at].owner] = at;
+    }
+  }
   for (uint32_t owner = 0; owner < graph->node_count; ++owner) {
     const shell_dep_node_t *node = &graph->nodes[owner];
     if (node->type != SHELL_NODE_CMD ||
@@ -32394,6 +32461,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
             ? !shell_flow_point_contains(&parent->reached, launch)
             : status == SHELL_FLOW_INVOCATION_UNREACHED)
       continue;
+    if (milestone) {
+      uint16_t at = launch == SHELL_FLOW_NO_POINT ? point_of[owner] : launch;
+      if (at != SHELL_FLOW_NO_POINT && !shell_flow_point_contains(&prefix, at))
+        continue;
+    }
     const unsigned char *argv;
     unsigned char frame[EFFECT_ARGV_CAPACITY];
     effect_argv_cursor_t cursor = {0};
@@ -32460,7 +32532,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
           point->owner != SHELL_FLOW_NO_OWNER ? selected[point->owner] : 0u;
       if (task && (point->kind == SHELL_FLOW_INVOKE ||
                    point->kind == SHELL_FLOW_ASYNC_LAUNCH)) {
-        if (join) { /* The duration and possible join aren't ordered. */
+        if (join || (milestone && shell_flow_point_contains(&milestones, at))) {
           witness = point->owner;
           break;
         }
@@ -32474,7 +32546,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
     }
     if (witness == SHELL_FLOW_NO_OWNER) {
       shell_flow_time_bound_t bound =
-          shell_flow_time_bound(flow, schedule, events, &parent->reached);
+          milestone
+              ? shell_flow_time_bound_parent(flow, schedule, events,
+                                             &milestones)
+              : shell_flow_time_bound(flow, schedule, events, &parent->reached);
       if (bound.point != SHELL_FLOW_NO_POINT && bound.units > spec.maximum) {
         witness = flow->points[bound.point].owner;
         if (witness == SHELL_FLOW_NO_OWNER)

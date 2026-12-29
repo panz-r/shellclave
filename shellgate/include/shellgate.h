@@ -4375,7 +4375,10 @@ typedef enum {
 
   /* Bound declared work on the parent continuation under an independent
    * worker model. first selects the timed tasks; every reached task must
-   * have exactly one duration declaration. This is not a wall-clock limit. */
+   * have exactly one duration declaration. This is not a wall-clock limit. A
+   * second COMMAND selector instead observes arrival at each matching
+   * foreground milestone. Its deadline uses the parent clock, not an
+   * outstanding independent worker's eventual completion. */
   SG_EFFECT_REQUIRE_MODELED_TIME_BOUND,
 
   /* Require a common lock order for potentially reached selected worker

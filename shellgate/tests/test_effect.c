@@ -12536,9 +12536,22 @@ test_declared_maintenance_time_composes_parent_forks_and_waits(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "reindex & compact & wait", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
         rule.id);
+  st_policy_t *publish = command_policy("publish");
+  rule.second =
+      (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND, .owner_policy = publish};
+  rule.timing.maximum = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "reindex & compact & publish; wait", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "reindex & wait; publish", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "publish; reindex nightly", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "reindex; publish", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "if probe; then reindex; else publish; fi", SG_EFFECT_NO_MATCH, 0,
+        0);
   tasks[1].selector = index;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
+  st_policy_free(publish);
   st_policy_free(compact);
   st_policy_free(index);
   st_policy_free(scope);
