@@ -1222,16 +1222,20 @@ typedef struct {
    * collected for certified builtin emitters; no external launch
    * or output contents are implied by this field. */
   uint8_t launch_output_relation;
+  /* Every retained fd-1 route excludes a modeled shell pipeline. False
+   * includes unresolved or mixed alternatives as well as a definite pipe.
+   * This says nothing about runtime file aliases or inherited OS pipes. */
+  bool stdout_no_modeled_pipe;
   /* A certified if-list or case-flow marker. Zero means no marker. */
   uint8_t if_status_entry;
   /* Effective fd-0 and fd-1 pipeline endpoint pairs after redirects and
-   * descriptor copies. Both fields in a pair are UINT32_MAX when that stream
-   * does not carry a pipe. Group endpoints remain intact rather than
-   * inventing additional PIPE edges. A replaced peer can leave a route to a
-   * terminal endpoint; join these pairs to a final PIPE edge before claiming
-   * command-to-command byte flow.
-   * Each retained endpoint pair belongs to one syntactic containment scope
-   * and shares its pipeline negation count. A definite pipe binding does not
+   * descriptor copies. Both fields in a pair are UINT32_MAX when no single
+   * pipeline binding is proved. This does not by itself exclude a pipe. Group
+   * endpoints remain intact rather than inventing additional PIPE edges. A
+   * replaced peer can leave a route to a terminal endpoint; join these pairs to
+   * a final PIPE edge before claiming command-to-command byte flow. Each
+   * retained endpoint pair belongs to one syntactic containment scope and
+   * shares its pipeline negation count. A definite pipe binding does not
    * simultaneously name a FILE or inherited boundary byte route at that fd. */
   uint32_t pipe_stdin_source;
   uint32_t pipe_stdin_target;

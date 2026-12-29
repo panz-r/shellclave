@@ -22077,6 +22077,32 @@ static SHELL_NONNULL(1) bool dep_builtin_stdin_command(
           shell_dep_child_exit(cmd->status_shell_exit));
 }
 
+static SHELL_NONNULL(1) bool dep_stdout_excludes_modeled_pipe(
+    const dep_route_set_t *routes) {
+  if (!routes->count || routes->truncated)
+    return false;
+  for (uint32_t j = 0; j < routes->count; ++j) {
+    dep_fd_route_t route = routes->routes[j];
+    switch (route.kind) {
+    case DEP_ROUTE_DOC:
+    case DEP_ROUTE_CAPTURE:
+    case DEP_ROUTE_PIPE_INPUT:
+    case DEP_ROUTE_UNAVAILABLE:
+    case DEP_ROUTE_ABSENT:
+    case DEP_ROUTE_CLOSED:
+    case DEP_ROUTE_NULL_INPUT:
+      break;
+    case DEP_ROUTE_INHERITED:
+      if (route.value <= 2u)
+        break;
+      return false;
+    default:
+      return false;
+    }
+  }
+  return true;
+}
+
 static void dep_publish_launch_bindings(
     shell_dep_graph_t *graph, uint32_t owner, const shell_dep_edge_t *edges,
     uint32_t edge_count, const dep_route_journal_t *journal,
@@ -22828,6 +22854,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
                                         dep_fd_numeric(0), DEP_FD_ACCESS_READ);
     dep_route_set_t output = dep_fd_fact(
         state, &workspace->journal, dep_fd_numeric(1), DEP_FD_ACCESS_WRITE);
+    command->stdout_no_modeled_pipe = dep_stdout_excludes_modeled_pipe(&output);
     uint32_t input_pipe =
         input.count == 1 && !input.truncated
             ? dep_find_local_pipe_index(workspace, input.routes[0])
@@ -38807,6 +38834,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     node->cmd.pipe_stdin_target = UINT32_MAX;
     node->cmd.pipe_stdout_source = UINT32_MAX;
     node->cmd.pipe_stdout_target = UINT32_MAX;
+    node->cmd.stdout_no_modeled_pipe = false;
     node->cmd.cwd_offset = *range_cwd_offset;
     node->cmd.group_depth = range->group_depth;
     node->cmd.group_kinds = range->group_kinds;
@@ -56758,6 +56786,11 @@ dep_validate_graph(const shell_dep_graph_t *g) {
           break;
         }
       }
+      if (n->cmd.stdout_no_modeled_pipe &&
+          (n->cmd.pipe_stdout_source != UINT32_MAX ||
+           n->cmd.pipe_stdout_target != UINT32_MAX))
+        dep_validation_error(
+            &r, "CMD node %u: conflicting stdout pipe evidence", i);
       if ((n->cmd.launch_stdin_routes & ~SHELL_DEP_LAUNCH_STDIN_ALL) ||
           (n->cmd.launch_stdin_routes &&
            (n->execution_ordinal || n->cmd.kind != SHELL_COMMAND_SIMPLE ||

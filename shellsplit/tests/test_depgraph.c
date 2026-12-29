@@ -19896,6 +19896,37 @@ static void round10_append(shell_dep_graph_t *graph, shell_dep_edge_type_t type,
                          .dir = SHELL_DIR_FORWARD};
 }
 
+TEST(known_pipe_exclusion_is_not_missing_pipe_evidence) {
+  static const struct {
+    const char *script;
+    unsigned selected;
+    bool excluded, piped;
+  } cases[] = {
+      {"{ emit A & emit B; wait; } | sink", 0, false, true},
+      {"{ emit A >file & emit B; wait; } | sink", 0, true, false},
+      {"{ emit A >&- & emit B; wait; } | sink", 0, true, false},
+      {"{ emit A 1>&2 & emit B; wait; } | sink", 0, true, false},
+      {"{ emit A 3>&1 1>file 1>&3 & emit B; wait; } | sink", 0, false, true},
+      {"{ emit A & emit B; wait; } >file | sink", 1, true, false},
+      {"{ if probe; then exec >file; fi; emit A; } | sink", 2, false, false},
+  };
+  for (unsigned j = 0; j < sizeof cases / sizeof cases[0]; ++j) {
+    shell_dep_graph_t graph;
+    ASSERT(parse(cases[j].script, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int owner = find_nth_cmd(&graph, cases[j].selected);
+    ASSERT(owner >= 0);
+    shell_dep_cmd_t *cmd = &graph.nodes[owner].cmd;
+    ASSERT(cmd->stdout_no_modeled_pipe == cases[j].excluded);
+    ASSERT((cmd->pipe_stdout_source != UINT32_MAX) == cases[j].piped);
+    if (cases[j].piped) {
+      cmd->stdout_no_modeled_pipe = true;
+      ASSERT(!shell_dep_graph_validate(&graph).valid);
+    }
+  }
+  pass_count++;
+}
+
 TEST(validation_rejects_missing_local_pipe_binding) {
   shell_dep_graph_t graph;
   for (unsigned side = 0; side < 2; ++side) {
@@ -42530,6 +42561,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_plain_closed_timing_report);
   RUN(validation_rejects_excess_case_parameter_reads);
   RUN(validation_rejects_missing_local_pipe_binding);
+  RUN(known_pipe_exclusion_is_not_missing_pipe_evidence);
   RUN(validation_rejects_wrong_side_of_local_pipe);
   RUN(validation_rejects_list_neighbor_pipe_flow);
   RUN(validation_rejects_descriptor_exec_pipe_flow);
