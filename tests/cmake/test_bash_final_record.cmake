@@ -25,6 +25,10 @@ then rc=0; else rc=$?; fi
 value=sentinel
 if IFS= read -r value 2>/dev/null </dev/null/no-such-child; then rc=0; else rc=$?; fi
 [[ $rc == 1 && $value == sentinel ]] || exit 93
+if IFS= read -r value < <(printf 'a\xAg'); then rc=0; else rc=$?; fi
+[[ $rc == 0 && $value == a ]] || exit 94
+if IFS= read -r value < <(printf '\x25%%\xA'); then rc=0; else rc=$?; fi
+[[ $rc == 0 && $value == %% ]] || exit 95
 ]=]
   RESULT_VARIABLE status ERROR_VARIABLE diagnostic TIMEOUT 5)
 if(NOT "${status}" STREQUAL "0" OR NOT "${diagnostic}" STREQUAL "")

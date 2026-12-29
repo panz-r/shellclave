@@ -4593,6 +4593,10 @@ static void literal_printf_extent_keeps_the_final_newline_run(void) {
       {"printf 'row\\n\\n' >fixture", 5, 2, true},
       {"printf 'ro\\nw\\n'", 5, 1, true},
       {"printf -- '-%%\\n'", 3, 1, true},
+      {"printf 'row\\x0a\\xA'", 5, 2, true},
+      {"printf 'a\\xAg\\x0a'", 4, 1, true},
+      {"printf '\\x25%%\\xA'", 3, 1, true},
+      {"printf '\\x00'", 0, 0, false},
       {"printf 'row\\r\\n\\t'", 6, 0, true},
       {"builtin printf 'row\\n'", 4, 1, true},
       {"printf ''", 0, 0, true},
@@ -4630,6 +4634,9 @@ static void literal_printf_first_line_uses_the_same_escaped_bytes(void) {
     size_t bytes;
     bool newline, covered;
   } cases[] = {
+      {"printf 'row\\x0arest'", 3, true, true},
+      {"printf 'row\\xA'", 3, true, true},
+      {"printf '\\xA%%tail'", 0, true, true},
       {"printf 'unterminated'", 12, false, true},
       {"printf 'a%%b\\nrest'", 3, true, true},
       {"command printf -- '-\\n\\n'", 1, true, true},

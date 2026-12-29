@@ -32796,6 +32796,13 @@ static dep_printf_state_t dep_printf_integer_length(unsigned char byte) {
   return DEP_PRINTF_BAD;
 }
 
+static unsigned dep_printf_hex_nibble(unsigned char byte) {
+  return byte >= '0' && byte <= '9'   ? (unsigned)(byte - '0')
+         : byte >= 'a' && byte <= 'f' ? (unsigned)(byte - 'a') + 10u
+         : byte >= 'A' && byte <= 'F' ? (unsigned)(byte - 'A') + 10u
+                                      : 16u;
+}
+
 static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
     unsigned char byte, dep_printf_state_t *state, unsigned *field,
     unsigned *escape_left, unsigned char *modifier) {
@@ -33281,13 +33288,7 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
   }
   if (*state == DEP_PRINTF_HEX_FIRST || *state == DEP_PRINTF_HEX_SECOND ||
       *state == DEP_PRINTF_UNICODE_ASCII) {
-    unsigned nibble = 16u;
-    if (digit)
-      nibble = (unsigned)(byte - '0');
-    else if (byte >= 'a' && byte <= 'f')
-      nibble = (unsigned)(byte - 'a') + 10u;
-    else if (byte >= 'A' && byte <= 'F')
-      nibble = (unsigned)(byte - 'A') + 10u;
+    unsigned nibble = dep_printf_hex_nibble(byte);
     if (*state == DEP_PRINTF_UNICODE_ASCII) {
       if (nibble == 16u) {
         if (!dep_printf_short_unicode_value(*field)) {
@@ -33391,24 +33392,47 @@ static SHELL_NONNULL(1) void dep_text_extent_append(
   text->trailing_newlines = byte == '\n' ? text->trailing_newlines + 1u : 0u;
 }
 
+static SHELL_NONNULL(1) bool dep_printf_literal_emit(
+    dep_printf_format_t *format, unsigned char byte) {
+  if (!byte)
+    return false;
+  if (format->literal_extent)
+    dep_text_extent_append(format->literal_extent, byte);
+  shell_dep_text_first_line_t *first = format->literal_first_line;
+  if (first && !first->newline) {
+    first->newline = byte == '\n';
+    first->bytes += !first->newline;
+  }
+  return true;
+}
+
 /* Observe bytes only for the literal subset of the existing formatter
  * state machine. Unimplemented conversions/escapes discard the summary
  * but never change the normal format admission rules. */
 static SHELL_NONNULL(1) bool dep_printf_literal_byte(
     dep_printf_format_t *format, unsigned char byte) {
   switch (format->state) {
-  case DEP_PRINTF_TEXT:
-    if (!byte)
+  case DEP_PRINTF_HEX_FIRST:
+    return dep_printf_hex_nibble(byte) < 16u;
+  case DEP_PRINTF_HEX_SECOND: {
+    unsigned nibble = dep_printf_hex_nibble(byte);
+    if (nibble < 16u)
+      return dep_printf_literal_emit(
+          format, (unsigned char)(format->field * 16u + nibble));
+    /* A short hexadecimal escape flushes before the next plain format
+     * byte, which can itself begin a new escape or a percent pair. */
+    if (!dep_printf_literal_emit(format, (unsigned char)format->field))
       return false;
-    if (byte == '\\' || byte == '%')
-      return true;
+    break;
+  }
+  case DEP_PRINTF_TEXT:
     break;
   case DEP_PRINTF_PERCENT:
-    if (byte != '%')
-      return false;
-    break;
+    return byte == '%' && dep_printf_literal_emit(format, byte);
   case DEP_PRINTF_ESCAPE:
     switch (byte) {
+    case 'x':
+      return true; /* The shared automaton consumes the following digits. */
     case 'a':
       byte = '\a';
       break;
@@ -33439,18 +33463,11 @@ static SHELL_NONNULL(1) bool dep_printf_literal_byte(
     default:
       return false;
     }
-    break;
+    return dep_printf_literal_emit(format, byte);
   default:
     return false;
   }
-  if (format->literal_extent)
-    dep_text_extent_append(format->literal_extent, byte);
-  shell_dep_text_first_line_t *first = format->literal_first_line;
-  if (first && !first->newline) {
-    first->newline = byte == '\n';
-    first->bytes += !first->newline;
-  }
-  return true;
+  return byte == '\\' || byte == '%' || dep_printf_literal_emit(format, byte);
 }
 
 static SHELL_NONNULL(3) bool dep_loop_printf_format_byte(unsigned char byte,
@@ -33501,6 +33518,9 @@ static SHELL_NONNULL(1) dep_printf_format_kind_t
        !(format.state == DEP_PRINTF_HEX_SECOND && format.field) &&
        !(format.state == DEP_PRINTF_UNICODE_ASCII &&
          dep_printf_short_unicode_value(format.field))))
+    return DEP_PRINTF_INVALID_FORMAT;
+  if ((extent || first) && format.state == DEP_PRINTF_HEX_SECOND &&
+      !dep_printf_literal_emit(&format, (unsigned char)format.field))
     return DEP_PRINTF_INVALID_FORMAT;
   if (after_options || !format.leading_dash) {
     if (fields)
