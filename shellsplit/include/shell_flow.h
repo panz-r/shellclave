@@ -253,7 +253,8 @@ bool shell_flow_graph_build(const shell_dep_graph_t *graph,
 /* Counterpart for a caller-enforced, continuously enabled Bash errexit
  * setting. Currently admits normalized top-level command/predicate lists
  * and covered synchronous pipelines, brace/if lists, admitted case bodies
- * and explicit subshells under the same fixed executor setting.
+ * and explicit subshells under the same fixed executor setting. Explicit
+ * exit and exec handoff remain distinct from an ordinary failed return.
  * Untested failure can terminate
  * before the next stage; ordinary failure and unsupported coverage stay
  * separate. Does not recognize option mutations or infer executor state.

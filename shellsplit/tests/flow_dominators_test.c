@@ -4532,6 +4532,13 @@ static void fixed_errexit_distinguishes_entered_failure_from_bypass(void) {
       {"case x in x) false && : ;& y) :;; esac; : after", true, false, true},
       {"case x in x) false ;& y) :;; esac && :; : after", true, false, true},
       {"case x in y) false;; esac; : after", true, false, true},
+      {"exit 0; : after", false, true, true},
+      {"exit 1 || :; : after", false, true, true},
+      {"false && exit 1; : after", true, false, true},
+      {"( exit 1; : hidden ) || :; : after", true, false, true},
+      {"( exit 1; : hidden ); : after", false, true, true},
+      {"( exit 0; : hidden ); : after", true, false, true},
+      {"exec worker; : after", false, true, true},
   };
   for (size_t j = 0; j < sizeof cases / sizeof *cases; ++j) {
     size_t n = strlen(cases[j].source);
@@ -4558,6 +4565,8 @@ static void fixed_errexit_distinguishes_entered_failure_from_bypass(void) {
           !shell_flow_point_contains(&reached, at))
         continue;
       const shell_dep_cmd_t *cmd = &dep.nodes[point->owner].cmd;
+      CHECK(cmd->token_count < 2u || cmd->token_lens[1] != 6u ||
+            memcmp(cmd->tokens[1], "hidden", 6u));
       after |= cmd->token_count > 1u && cmd->token_lens[1] == 5u &&
                !memcmp(cmd->tokens[1], "after", 5u);
     }

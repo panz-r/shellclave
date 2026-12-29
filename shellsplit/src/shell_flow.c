@@ -752,13 +752,12 @@ static SHELL_NONNULL(1,
     control_stage_t recipe = shape->stages[i];
     if (recipe.kind == CONTROL_NONE)
       continue;
-    /* Same-shell compound failures and child exits need different
-     * completion handling. Do not silently flatten them in this slice. */
-    if (fixed_errexit && recipe.kind != CONTROL_RETURN &&
-        recipe.kind != CONTROL_PREDICATE && recipe.kind != CONTROL_PIPELINE &&
-        recipe.kind != CONTROL_REDIRECT_ONLY && recipe.kind != CONTROL_LIST &&
-        recipe.kind != CONTROL_IF && recipe.kind != CONTROL_SUBSHELL &&
-        recipe.kind != CONTROL_CASE && recipe.kind != CONTROL_ORDERED_CASE)
+    /* The existing exit and replacement recipes keep their explicit
+     * termination/handoff phases. A raw failure, if any, still enters the
+     * ordinary fixed-errexit decision. Async and opaque scalar transfers
+     * are separate option-sensitive projections, not flattened here. */
+    if (fixed_errexit && (recipe.kind == CONTROL_ASYNC_LAUNCH ||
+                          shell_flow_is_scalar_store(recipe.kind)))
       return false;
     build.observes_incoming |= recipe.kind == CONTROL_SCOPED_EXIT &&
                                !shell_flow_returning_mask(recipe.flags);
