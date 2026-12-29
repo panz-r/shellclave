@@ -5114,6 +5114,8 @@ typedef struct {
   const shell_flow_graph_t *owners;
   const shell_flow_point_set_t *selected;
   const shell_flow_point_set_t *clear_all;
+  const uint64_t *const *transitions;
+  uint64_t *emitted; /* Borrowed scratch only for mapped cyclic flow. */
 } flow_barrier_view_t;
 
 static inline uint64_t flow_stop_mask(flow_barrier_view_t stop, uint16_t point,
@@ -5389,7 +5391,15 @@ uint16_t shell_flow_label_exit_after_stop(
 static inline uint64_t flow_label_transfer(uint64_t before, uint64_t seed,
                                            flow_barrier_view_t barrier,
                                            uint16_t at, uint8_t base) {
-  return (before | seed) & ~flow_stop_mask(barrier, at, base);
+  uint64_t bits = before | seed;
+  if (barrier.transitions && barrier.transitions[at]) {
+    const uint64_t *rows = barrier.transitions[at];
+    uint64_t output = 0;
+    for (; bits; bits &= bits - 1u)
+      output |= rows[shell_ctz64(bits)];
+    bits = output;
+  }
+  return bits & ~flow_stop_mask(barrier, at, base);
 }
 
 static inline uint64_t flow_label_edge_transfer(flow_barrier_view_t barrier,
@@ -5402,6 +5412,7 @@ typedef struct {
   const uint8_t *labels;
   const uint16_t *offsets;
   const uint64_t *masks;
+  uint64_t uniform_mask; /* Nonzero: same observation at every point. */
   uint16_t point, count; /* Nonzero count: observe only this point. */
 } flow_forward_observations_t;
 
@@ -5410,6 +5421,8 @@ static inline uint16_t flow_forward_observe(flow_forward_observations_t obs,
                                             unsigned base) {
   if (obs.masks)
     return routes & obs.masks[at] ? at : SHELL_FLOW_NO_POINT;
+  if (obs.uniform_mask)
+    return routes & obs.uniform_mask ? at : SHELL_FLOW_NO_POINT;
   if (!obs.count)
     return flow_matching_observation(obs.labels, obs.offsets, at, routes, base);
   if (!routes || at != obs.point)
@@ -5476,6 +5489,8 @@ static SHELL_NONNULL(1, 4) uint16_t flow_label_barrier_worklist(
   uint64_t after[SHELL_FLOW_MAX_POINTS];
   uint16_t n = graph->point_count;
   memset(after, 0, n * sizeof(*after));
+  if (barrier.emitted)
+    memset(barrier.emitted, 0, n * sizeof(*barrier.emitted));
   flow_scheduled_work_t work;
   flow_scheduled_work_reset(&work, n, index, false);
   for (uint16_t id = 0; id < n; ++id) {
@@ -5494,6 +5509,10 @@ static SHELL_NONNULL(1, 4) uint16_t flow_label_barrier_worklist(
   uint16_t id;
   while ((id = flow_scheduled_next(&work)) != SHELL_FLOW_NO_POINT) {
     uint64_t bits = after[id];
+    if (barrier.emitted) {
+      bits &= ~barrier.emitted[id];
+      barrier.emitted[id] |= bits;
+    }
     uint16_t witness = flow_forward_observe(observe, id, bits, first_label);
     if (witness != SHELL_FLOW_NO_POINT)
       return witness;
@@ -5502,11 +5521,19 @@ static SHELL_NONNULL(1, 4) uint16_t flow_label_barrier_worklist(
       uint16_t to = next.points[e];
       if (targeted && index->component[to] < target_component)
         continue;
-      uint64_t added =
-          flow_label_edge_transfer(barrier, id, e, bits) & ~after[to];
-      if (!added)
-        continue;
-      added &= ~flow_stop_mask(barrier, to, first_label);
+      uint64_t carried = flow_label_edge_transfer(barrier, id, e, bits);
+      uint64_t added;
+      if (barrier.transitions && barrier.transitions[to]) {
+        /* Comparing pre-transition bits with the post-transition set
+         * would lose legal state changes on a back edge. */
+        added = flow_label_transfer(carried, 0, barrier, to, first_label) &
+                ~after[to];
+      } else {
+        added = carried & ~after[to];
+        if (!added)
+          continue;
+        added &= ~flow_stop_mask(barrier, to, first_label);
+      }
       if (added) {
         after[to] |= added;
         flow_scheduled_queue(&work, to);
@@ -5602,6 +5629,23 @@ uint16_t shell_flow_mask_barrier_witness(const shell_flow_graph_t *graph,
   return label_barrier_observed(graph, schedule, seeds,
                                 (flow_forward_observations_t){.masks = observe},
                                 (flow_barrier_view_t){.masks = barrier}, 1u);
+}
+
+uint16_t shell_flow_state_violation(const shell_flow_graph_t *graph,
+                                    const shell_flow_schedule_t *schedule,
+                                    uint16_t start, uint64_t initial,
+                                    uint64_t forbidden,
+                                    const uint64_t *const *transitions) {
+  if (!initial || !forbidden)
+    return SHELL_FLOW_NO_POINT;
+  uint64_t seeds[SHELL_FLOW_MAX_POINTS] = {0};
+  seeds[start] = initial;
+  uint64_t emitted[SHELL_FLOW_MAX_POINTS];
+  return label_barrier_observed(
+      graph, schedule, seeds,
+      (flow_forward_observations_t){.uniform_mask = forbidden},
+      (flow_barrier_view_t){.transitions = transitions, .emitted = emitted},
+      1u);
 }
 
 uint16_t shell_flow_sparse_owner_mask_barrier(

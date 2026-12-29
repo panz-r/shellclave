@@ -2671,6 +2671,23 @@ uint16_t shell_flow_mask_barrier_witness(const shell_flow_graph_t *graph,
                                          const uint64_t *barrier)
     SHELL_NONNULL(1, 2, 3, 4);
 
+/* Project a caller-authored finite protocol onto the shared rooted
+ * schedule. Each point borrows either one input-to-output row table or
+ * NULL for identity; table[state] is the possible output mask, possibly
+ * zero to end that modeled route. Every non-identity table has a row for
+ * all states reachable at that point, and every bit denotes a state in the
+ * same 0..63 namespace. No transition is inferred from utility names.
+ * Return a point whose post-transition mask intersects forbidden, or
+ * NO_POINT. Initial is the pre-transition mask at start. The schedule
+ * covers the forward closure of start. Scratch is linear in points, no
+ * path enumeration; cyclic propagation discovers each output bit once. */
+uint16_t shell_flow_state_violation(const shell_flow_graph_t *graph,
+                                    const shell_flow_schedule_t *schedule,
+                                    uint16_t start, uint64_t initial,
+                                    uint64_t forbidden,
+                                    const uint64_t *const *transitions)
+    SHELL_NONNULL(1, 2, 6);
+
 /* Same forward sparse query with masks held by command owner. Only a
  * selected raw phase may read the owner mask; the same owner's ordinary
  * invocation and other return phase keep the existing incoming facts. */

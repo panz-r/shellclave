@@ -3832,6 +3832,57 @@ static void exit_visit_count_range_handles_branching_and_cycles(void) {
   CHECK(count.reached && count.minimum == 0 && count.maximum == 0);
 }
 
+static void finite_protocol_checks_each_reached_commit(void) {
+  shell_flow_graph_t graph = {
+      .point_count = 5,
+      .points = {{.successor_count = 2, .successor = {1, 2}},
+                 {.successor_count = 1, .successor = {3}},
+                 {.successor_count = 1, .successor = {3}},
+                 {.successor_count = 0},
+                 {.successor_count = 0}}};
+  /* State 3 is forbidden. When committed as one update, both entry and
+   * final state are valid. Splitting the update exposes state 3 before
+   * restoration at the join. */
+  const uint64_t one_step[] = {2, 2, 2, 2};
+  const uint64_t interim[] = {8, 8, 8, 8};
+  const uint64_t *transfer[] = {NULL, one_step, NULL, one_step, interim};
+  shell_flow_point_set_t reached;
+  shell_flow_schedule_t schedule;
+  shell_flow_forward_index(&graph, 0, &reached);
+  shell_flow_schedule_build(&graph, &reached, &schedule);
+  CHECK(schedule.acyclic);
+  CHECK(shell_flow_state_violation(&graph, &schedule, 0, 1, 8, transfer) ==
+        SHELL_FLOW_NO_POINT);
+  transfer[1] = interim;
+  CHECK(shell_flow_state_violation(&graph, &schedule, 0, 1, 8, transfer) == 1);
+  transfer[1] = one_step;
+  /* Distinct paired histories merge as state IDs, not as componentwise
+   * combinations. Only the exact second input can trigger this row. */
+  const uint64_t correlated[] = {1, 2, 8, 8};
+  transfer[3] = correlated;
+  CHECK(shell_flow_state_violation(&graph, &schedule, 0, 1, 8, transfer) ==
+        SHELL_FLOW_NO_POINT);
+  const uint64_t uncertain[] = {2 | 4, 2, 4, 8};
+  transfer[1] = uncertain;
+  CHECK(shell_flow_state_violation(&graph, &schedule, 0, 1, 8, transfer) == 3);
+
+  /* Re-enter a transition with a state its own previous visit produced.
+   * It must apply the mapping again instead of deduplicating the input. */
+  graph.points[1].successor_count = 2;
+  graph.points[1].successor[1] = 1;
+  shell_flow_forward_index(&graph, 0, &reached);
+  shell_flow_schedule_build(&graph, &reached, &schedule);
+  CHECK(!schedule.acyclic);
+  const uint64_t advance[] = {2, 4, 8, 8};
+  transfer[1] = advance;
+  transfer[3] = one_step;
+  CHECK(shell_flow_state_violation(&graph, &schedule, 0, 1, 8, transfer) == 1);
+  const uint64_t cut[] = {0, 0, 0, 0};
+  transfer[1] = cut;
+  CHECK(shell_flow_state_violation(&graph, &schedule, 0, 1, 8, transfer) ==
+        SHELL_FLOW_NO_POINT);
+}
+
 static void prefix_visit_count_excludes_only_the_final_encounter(void) {
   shell_flow_graph_t graph = {
       .point_count = 4,
@@ -19271,6 +19322,7 @@ int main(void) {
   literal_brace_products_keep_each_tuple();
   exit_visit_count_range_handles_branching_and_cycles();
   prefix_visit_count_excludes_only_the_final_encounter();
+  finite_protocol_checks_each_reached_commit();
   plain_scalar_comparison_keeps_both_boolean_routes();
   wait_termination_index_separates_success_from_failed_setup();
   pending_launch_limit_credits_each_eligible_wait_once();
