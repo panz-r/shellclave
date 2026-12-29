@@ -23977,22 +23977,6 @@ static SHELL_NONNULL(1, 2, 5, 6, 7) bool collect_pipe_role_exports(
   return *error == SG_OK && grade == FACT_YES && out->count;
 }
 
-/* Return only an exact fallback key; the caller owns its argument
- * storage. A failed projection never exposes a lower-precedence key. */
-static SHELL_NONNULL(1, 2, 5, 6, 7, 8) bool pipe_exact_export_key(
-    const env_flow_context_t *ctx, env_prefix_index_t *index, uint8_t owner,
-    unsigned role, uint32_t *visits, sg_error_t *error,
-    operand_storage_t *storage, sg_effect_operand_bytes_t *key) {
-  pipe_export_values_t exports;
-  if (!collect_pipe_role_exports(ctx, index, owner, role, visits, error,
-                                 &exports) ||
-      exports.count != 1u)
-    return false;
-  memcpy(storage->data, exports.bytes[0], exports.length[0]);
-  *key = (sg_effect_operand_bytes_t){storage->data, exports.length[0]};
-  return true;
-}
-
 /* An admitted positive byte edge inside the launch-environment graph
  * connects two certified cohort members in one source scope. Equal
  * name precedence, empty handling and no endpoint-local override mean
@@ -35338,17 +35322,17 @@ static SHELL_NONNULL(1) uint8_t
 }
 
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
-    pipe_key_compatibility(const sg_effect_rule_t *rule, const uint32_t *owner,
-                           env_prefix_index_t *index,
-                           command_subject_index_t *subjects, sg_error_t *error,
-                           const env_flow_context_t *context,
-                           uint32_t *visits) {
+    pipe_key_compatibility_with_exports(
+        const sg_effect_rule_t *rule, const uint32_t *owner,
+        env_prefix_index_t *index, command_subject_index_t *subjects,
+        sg_error_t *error, const env_flow_context_t *context, uint32_t *visits,
+        pipe_export_values_t *exports) {
 #ifdef SHELLGATE_TEST_ALLOCATOR
   ++test_pipe_key_projections;
 #endif
   operand_storage_t storage[2];
   unsigned char argv[2][EFFECT_ARGV_CAPACITY];
-  sg_effect_operand_bytes_t values[2][2];
+  sg_effect_operand_bytes_t values[2][SHELL_FLOW_ENV_ALTERNATIVE_COUNT];
   sg_effect_operand_bytes_t helper_directory[2] = {0};
   unsigned helper_roles = 0u;
   unsigned widths[2] = {1u, 1u};
@@ -35380,11 +35364,15 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
         return FACT_UNKNOWN;
       continue;
     }
-    if (rule->pipe_environment_include_inherited) {
-      if (!pipe_exact_export_key(context, index, (uint8_t)owner[role], role,
-                                 visits, error, &storage[role],
-                                 &values[role][0]))
+    if (exports) {
+      pipe_export_values_t *alternative = &exports[role];
+      if (!collect_pipe_role_exports(context, index, (uint8_t)owner[role], role,
+                                     visits, error, alternative))
         return FACT_UNKNOWN;
+      widths[role] = alternative->count;
+      for (uint8_t i = 0; i < alternative->count; ++i)
+        values[role][i] = (sg_effect_operand_bytes_t){alternative->bytes[i],
+                                                      alternative->length[i]};
       continue;
     }
     uint8_t winner;
@@ -35426,6 +35414,23 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
         return FACT_UNKNOWN;
     }
   return resolve_route_grades(grades);
+}
+
+/* Only rules with inherited fallback need the temporary finite key cover.
+ * Direct and legacy explicit-prefix comparisons keep the old workspace. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
+    pipe_key_compatibility(const sg_effect_rule_t *rule, const uint32_t *owner,
+                           env_prefix_index_t *index,
+                           command_subject_index_t *subjects, sg_error_t *error,
+                           const env_flow_context_t *context,
+                           uint32_t *visits) {
+  if (rule->pipe_environment_include_inherited) {
+    pipe_export_values_t exports[2];
+    return pipe_key_compatibility_with_exports(rule, owner, index, subjects,
+                                               error, context, visits, exports);
+  }
+  return pipe_key_compatibility_with_exports(rule, owner, index, subjects,
+                                             error, context, visits, NULL);
 }
 
 /* Exact projection still requires one identity. For a finite may-reset

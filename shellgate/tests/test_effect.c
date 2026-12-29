@@ -6305,8 +6305,9 @@ static void test_pipe_effective_option_keys(void) {
   add_command_pattern(wrapper, "launch_fixture * -- * *");
   add_command_pattern(wrapper, "launch_fixture * * -- * *");
   add_command_pattern(wrapper, "launch_fixture * * * * -- * *");
-  st_policy_t *directory_change = command_policy("cd *");
-  CHECK(sg_gate_add_policy_borrowed(gate, directory_change, SG_VERDICT_ALLOW) ==
+  st_policy_t *setup_commands = command_policy("cd *");
+  add_command_pattern(setup_commands, "inspect_fixture");
+  CHECK(sg_gate_add_policy_borrowed(gate, setup_commands, SG_VERDICT_ALLOW) ==
         SG_OK);
   CHECK(sg_gate_add_policy_borrowed(gate, produce, SG_VERDICT_ALLOW) == SG_OK);
   CHECK(sg_gate_add_policy_borrowed(gate, consume, SG_VERDICT_ALLOW) == SG_OK);
@@ -6405,6 +6406,24 @@ static void test_pipe_effective_option_keys(void) {
       "render_fixture --config=unknown | ingest_fixture -Ccompact",
       &inherited_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
       inherited_option.id);
+
+  const char choice_prefix[] =
+      "if inspect_fixture; then export OUT_LAYOUT=compact || exit 1; "
+      "else export OUT_LAYOUT=packed || exit 1; fi; "
+      "render_fixture --stdout | ingest_fixture -Ccompact";
+  check_with_limits(gate, choice_prefix, &inherited_limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, inherited_option.id);
+  check_with_limits(
+      gate,
+      "if inspect_fixture; then export OUT_LAYOUT=compact || exit 1; "
+      "else export OUT_LAYOUT=packed || exit 1; fi; "
+      "render_fixture --stdout | ingest_fixture -Cloose",
+      &inherited_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, inherited_option.id);
+  inherited_option.pipe_environment_classes =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("19:7:compact,6:packed,,");
+  CHECK(sg_gate_set_effect_rules(gate, &inherited_option, 1) == SG_OK);
+  check_with_limits(gate, choice_prefix, &inherited_limits, SG_EFFECT_NO_MATCH,
+                    0, 0);
 
   enum { REPEATED_KEYS = 1024 };
   sg_effect_rule_t *repeated = malloc(REPEATED_KEYS * sizeof *repeated);
@@ -6906,7 +6925,7 @@ static void test_pipe_effective_option_keys(void) {
   profiles.pipe_key_lexical_directory = true;
   CHECK(sg_gate_set_effect_rules(gate, &profiles, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
-  st_policy_free(directory_change);
+  st_policy_free(setup_commands);
   st_policy_free(wrapper);
   st_policy_free(consume);
   st_policy_free(produce);
