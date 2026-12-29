@@ -51637,6 +51637,23 @@ static void test_declared_named_setting_profiles(void) {
         SG_VERDICT_DENY, rule.id);
   model.setting_first_configuration_wins = false;
   model.setting_requires_declared_argv_profiles = false;
+  model.setting_allowed_requested_profile_rows = 5u; /* managed, both forms */
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "transport --config=compat --clear-config --profile=strict",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "transport --config=undefined --config=compat --profile=strict",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "transport --config=undefined --config=managed --profile=strict",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "transport --config=undefined -- --config=compat",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "transport --config=managed --clear-config --profile=strict",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, overridden, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "transport -vCmanaged", SG_EFFECT_NO_MATCH, 0, 0);
+  model.setting_allowed_requested_profile_rows = 8u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  model.setting_allowed_requested_profile_rows = 0u;
 
   model.setting_named_profile_values = (sg_effect_operand_bytes_t)OPERAND_TEXT(
       "2:-C,7:managed,3:old,8:--config,7:managed,6:strict,"

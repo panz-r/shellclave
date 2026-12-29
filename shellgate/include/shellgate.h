@@ -2275,6 +2275,12 @@ typedef struct {
    * request, not just the winning one. A consumed data field is not a request.
    * Neither precedence nor a later reset certifies an undeclared request. */
   bool setting_requires_declared_argv_profiles;
+  /* Optionally restrict every parsed argv profile request to specific
+   * declared rows (bit zero is row one), independent of the winner.
+   * Zero leaves every declared row eligible. An unresolved row cannot
+   * establish membership; a proved different row violates the contract,
+   * even when a preceding independently parsed request was unresolved. */
+  uint8_t setting_allowed_requested_profile_rows;
   /* Require source-literal fields for selected setting grammar controls:
    * stop boundaries, resets, opaque option selectors and skipped value
    * options. The payload consumed by a skip is not itself a control.
