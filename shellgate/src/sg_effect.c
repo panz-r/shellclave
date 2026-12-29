@@ -24552,20 +24552,29 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t
 }
 
 static SHELL_NONNULL(1, 2, 3, 4) sg_error_t
+    build_launch_pipeline_projection(const env_flow_context_t *context,
+                                     shell_flow_pipeline_status_index_t *status,
+                                     bool *ready, uint32_t *visits) {
+  if (!context->flow || *ready)
+    return SG_OK;
+  unsigned charge = context->graph->node_count + context->flow->point_count;
+  if (charge > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += charge;
+  shell_flow_pipeline_status_index_build(context->graph, context->flow,
+                                         context->reached, status);
+  *ready = true;
+  return SG_OK;
+}
+
+static SHELL_NONNULL(1, 2, 3, 4) sg_error_t
     prepare_launch_pipeline_status(pipe_environment_flow_t *lazy,
                                    shell_flow_pipeline_status_index_t *status,
                                    bool *ready, uint32_t *visits) {
   activate_pipe_environment_flow(lazy);
-  if (!*lazy->launch_modeled || *ready)
-    return SG_OK;
-  unsigned charge = lazy->context.graph->node_count + lazy->work->point_count;
-  if (charge > SG_EFFECT_MAX_VISITS - *visits)
-    return SG_ERR_TRUNC;
-  *visits += charge;
-  shell_flow_pipeline_status_index_build(lazy->context.graph, lazy->work,
-                                         lazy->reached, status);
-  *ready = true;
-  return SG_OK;
+  return *lazy->launch_modeled ? build_launch_pipeline_projection(
+                                     &lazy->context, status, ready, visits)
+                               : SG_OK;
 }
 
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) sg_error_t
@@ -26854,6 +26863,19 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 11, 14) sg_error_t
           if (shell_flow_point_contains(&pipeline_memo->uncovered, at) &&
               (prior_success_at(&q, &flow->points[at]) || q.error != SG_OK))
             break;
+        }
+        if (launch_only && q.witness == SHELL_FLOW_NO_OWNER &&
+            q.error == SG_OK) {
+          if (phases->async_launch_count > SG_EFFECT_MAX_VISITS - *visits)
+            return SG_ERR_TRUNC;
+          *visits += phases->async_launch_count;
+          for (uint16_t j = 0; j < phases->async_launch_count; ++j) {
+            uint16_t at = phases->async_launch[j];
+            if (shell_flow_point_contains(&pipeline_memo->uncovered, at) &&
+                (prior_success_target(&q, flow->points[at].owner) ||
+                 q.error != SG_OK))
+              break;
+          }
         }
         if (launch_only && q.witness == SHELL_FLOW_NO_OWNER &&
             q.error == SG_OK) {
@@ -30310,6 +30332,22 @@ static SHELL_NONNULL(1, 2, 3, 4) sg_error_t
   context->schedule = &parent->schedule;
   bind_env_flow(environment, context->flow);
   return SG_OK;
+}
+
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
+    prepare_parent_pipeline_projection(
+        background_parent_cache_t *parent, env_flow_context_t *context,
+        env_prefix_index_t *environment,
+        shell_flow_pipeline_status_index_t *status, bool *ready,
+        uint32_t *visits) {
+  sg_error_t error =
+      prepare_background_parent(context->graph, 1, visits, parent);
+  if (error != SG_OK || !parent->available)
+    return error;
+  error = prepare_background_environment(parent, context, environment, visits);
+  if (error != SG_OK)
+    return error;
+  return build_launch_pipeline_projection(context, status, ready, visits);
 }
 
 /* Keep the ordinary setup/invocation indexes separate. A parent-only
@@ -40228,6 +40266,9 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
         pipeline_reverse = &cleanup_index.reverse;
       }
       bool launch_prior = false;
+      env_flow_context_t prior_context = {graph, modeled ? &flow : NULL,
+                                          commands_indexed ? &commands : NULL,
+                                          &reached, &schedule};
       if (!modeled && aggregate_launch_prior_rule(&step->rule)) {
         pipe_environment_flow_t lazy = {
             .context = {graph, NULL, NULL, &reached, &schedule},
@@ -40244,14 +40285,21 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
                                                &visits);
         if (error != SG_OK)
           return error;
+        prior_context = lazy.context;
+        if (!launch_environment_modeled) {
+          error = prepare_parent_pipeline_projection(
+              &background_parent, &prior_context, &env_prefix,
+              &launch_pipeline_status, &launch_pipeline_status_ready, &visits);
+          if (error != SG_OK)
+            return error;
+        }
         launch_prior = launch_pipeline_status_ready;
       }
       bool prior_flow = modeled || launch_prior;
       error = eval_prior_success(
-          step, graph, prior_flow ? &flow : NULL, &visits, &best, &rank,
-          &traces, &results, &subjects,
-          (commands_indexed || launch_prior) ? &commands : NULL, &setup_opens,
-          prior_flow ? &reached : NULL,
+          step, graph, prior_flow ? prior_context.flow : NULL, &visits, &best,
+          &rank, &traces, &results, &subjects, prior_context.reachable,
+          &setup_opens, prior_flow ? prior_context.reached : NULL,
           launch_prior                ? &launch_pipeline_status
           : pipeline_guard && modeled ? &pipeline_status
                                       : NULL,
