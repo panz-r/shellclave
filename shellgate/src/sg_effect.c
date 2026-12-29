@@ -33683,7 +33683,7 @@ static SHELL_NONNULL(1, 2, 3, 4) sg_error_t
     invocation = at;
     count = request.last_pid ? 1u : request.named_count;
   }
-  if (invocation == SHELL_FLOW_NO_POINT || phases->async_launch_count != count)
+  if (invocation == SHELL_FLOW_NO_POINT || phases->async_launch_count > count)
     return SG_OK;
 
   /* A previous selecting wait can change which recorded child is
@@ -33717,8 +33717,13 @@ static SHELL_NONNULL(1, 2, 3, 4) sg_error_t
   uint8_t routes[SHELL_FLOW_MAX_POINTS];
   if (!shell_flow_wait_result_routes(graph, flow, phases,
                                      &parent->schedule.value, invocation,
-                                     success, &candidates, routes) ||
-      (count == 2u && candidates.owners[0] == candidates.owners[1]))
+                                     success, &candidates, routes))
+    return SG_OK;
+  /* A duplicated selector can only select the one proven captured child.
+   * Check cohort cardinality by source identity, not argv operand count. */
+  unsigned distinct =
+      count == 2u && candidates.owners[0] != candidates.owners[1] ? 2u : 1u;
+  if (distinct != phases->async_launch_count)
     return SG_OK;
   memcpy(memo->launch, candidates.owners, sizeof memo->launch);
   memset(memo->incoming, SHELL_FLOW_WAIT_UNQUALIFIED, graph->node_count);

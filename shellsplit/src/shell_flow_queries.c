@@ -3530,6 +3530,11 @@ bool shell_flow_wait_result_routes(
                                          comparison.right_length, result))
             equal_candidates = left;
         }
+        /* Two separately captured spellings of the same single launch
+         * denote the same number in this acyclic instance. */
+        if (equal_candidates && count == 2u &&
+            candidates->owners[0] == candidates->owners[1])
+          equal_candidates = selected;
         invert = comparison.unequal ^ cmd->conditional_negated ^
                  cmd->pipeline_negated;
       }
