@@ -2531,6 +2531,18 @@ void shell_flow_visit_count_range(
     const shell_flow_point_set_t *may, const shell_flow_point_set_t *exits,
     shell_flow_visit_count_range_t *out) SHELL_NONNULL(1, 3, 4, 5, 6, 7);
 
+/* Like visit_count_range, excluding the final encounter of the selected
+ * checkpoint. Earlier encounters of the same or another checkpoint still
+ * count. A visited zero-length prefix at start has count zero. */
+void shell_flow_prefix_count_range(const shell_flow_graph_t *graph,
+                                   uint16_t start,
+                                   const shell_flow_schedule_t *schedule,
+                                   const shell_flow_point_set_t *must,
+                                   const shell_flow_point_set_t *may,
+                                   const shell_flow_point_set_t *checkpoints,
+                                   shell_flow_visit_count_range_t *out)
+    SHELL_NONNULL(1, 3, 4, 5, 6, 7);
+
 /* Same sparse layout and result index as sparse_label_attempt_limit,
  * but bound the count of distinct labels per walk. Repeated observations
  * of one label count once. Unrelated paths do not share their key sets.

@@ -3832,6 +3832,41 @@ static void exit_visit_count_range_handles_branching_and_cycles(void) {
   CHECK(count.reached && count.minimum == 0 && count.maximum == 0);
 }
 
+static void prefix_visit_count_excludes_only_the_final_encounter(void) {
+  shell_flow_graph_t graph = {
+      .point_count = 4,
+      .points = {{.successor_count = 1, .successor = {1}},
+                 {.successor_count = 1, .successor = {2}},
+                 {.successor_count = 1, .successor = {3}},
+                 {.successor_count = 0}}};
+  shell_flow_point_set_t reached, exits = {0}, visits = {0};
+  shell_flow_point_insert(&exits, 1);
+  shell_flow_point_insert(&exits, 3);
+  shell_flow_point_insert(&visits, 1);
+  shell_flow_point_insert(&visits, 3);
+  shell_flow_schedule_t schedule;
+  shell_flow_visit_count_range_t count;
+  shell_flow_forward_index(&graph, 0, &reached);
+  shell_flow_schedule_build(&graph, &reached, &schedule);
+  shell_flow_prefix_count_range(&graph, 0, &schedule, &visits, &visits, &exits,
+                                &count);
+  CHECK(count.reached && count.minimum == 0 && count.maximum == 1);
+
+  /* A cycle without any visits does not change the count, but adding a
+   * back edge to the counted checkpoint makes the upper bound unbounded. */
+  graph.points[2].successor_count = 2;
+  for (uint16_t target = 2; target > 0; --target) {
+    graph.points[2].successor[1] = target;
+    shell_flow_forward_index(&graph, 0, &reached);
+    shell_flow_schedule_build(&graph, &reached, &schedule);
+    CHECK(!schedule.acyclic);
+    shell_flow_prefix_count_range(&graph, 0, &schedule, &visits, &visits,
+                                  &exits, &count);
+    CHECK(count.reached && count.minimum == 0 &&
+          count.maximum == (target == 2 ? 1 : UINT16_MAX));
+  }
+}
+
 static void literal_brace_products_keep_each_tuple(void) {
   static shell_dep_graph_t dep;
   static const char *const first[] = {"east-small", "east-large", "west-small",
@@ -19235,6 +19270,7 @@ int main(void) {
   capture_replay_counts_loss_and_literal_replacement();
   literal_brace_products_keep_each_tuple();
   exit_visit_count_range_handles_branching_and_cycles();
+  prefix_visit_count_excludes_only_the_final_encounter();
   plain_scalar_comparison_keeps_both_boolean_routes();
   wait_termination_index_separates_success_from_failed_setup();
   pending_launch_limit_credits_each_eligible_wait_once();

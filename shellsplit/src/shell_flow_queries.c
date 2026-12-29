@@ -2643,7 +2643,8 @@ static SHELL_NONNULL(1, 2, 3, 4) uint16_t
     flow_count_max_cyclic(const shell_flow_graph_t *graph,
                           const shell_flow_components_t *components,
                           const shell_flow_point_set_t *may,
-                          const shell_flow_point_set_t *exits) {
+                          const shell_flow_point_set_t *exits,
+                          bool include_exit) {
   uint16_t incoming[SHELL_FLOW_MAX_POINTS] = {0}, maximum = 0;
   /* Components of the exact root closure are sink-first. A cycle that
    * contains an observed point can spend arbitrarily much before leaving.
@@ -2659,8 +2660,17 @@ static SHELL_NONNULL(1, 2, 3, 4) uint16_t
     }
     for (uint16_t i = lo; i < hi; ++i) {
       uint16_t at = components->points[i];
-      if (shell_flow_point_contains(exits, at) && maximum < count)
-        maximum = count;
+      if (shell_flow_point_contains(exits, at)) {
+        /* A finite component with a counted point is a singleton. An
+         * observable cycle can reach this checkpoint after any number
+         * of previous visits even when its final encounter is excluded. */
+        uint16_t closed = count;
+        if (!include_exit && closed != UINT16_MAX &&
+            shell_flow_point_contains(may, at))
+          --closed;
+        if (maximum < closed)
+          maximum = closed;
+      }
       shell_flow_adjacency_t next = shell_flow_outgoing(graph, at);
       for (uint16_t e = 0; e < next.count; ++e) {
         uint16_t to = components->component[next.points[e]];
@@ -2672,13 +2682,11 @@ static SHELL_NONNULL(1, 2, 3, 4) uint16_t
   return maximum;
 }
 
-void shell_flow_visit_count_range(const shell_flow_graph_t *graph,
-                                  uint16_t start,
-                                  const shell_flow_schedule_t *schedule,
-                                  const shell_flow_point_set_t *must,
-                                  const shell_flow_point_set_t *may,
-                                  const shell_flow_point_set_t *exits,
-                                  shell_flow_visit_count_range_t *out) {
+static SHELL_NONNULL(1, 3, 4, 5, 6, 8) void flow_count_range(
+    const shell_flow_graph_t *graph, uint16_t start,
+    const shell_flow_schedule_t *schedule, const shell_flow_point_set_t *must,
+    const shell_flow_point_set_t *may, const shell_flow_point_set_t *exits,
+    bool include_exit, shell_flow_visit_count_range_t *out) {
   uint16_t distance[SHELL_FLOW_MAX_POINTS];
   memset(distance, 0xff, graph->point_count * sizeof distance[0]);
   distance[start] = 0;
@@ -2692,10 +2700,12 @@ void shell_flow_visit_count_range(const shell_flow_graph_t *graph,
           (uint16_t)(distance[at] + shell_flow_point_contains(must, at));
       uint16_t hi = (uint16_t)(upper[at] + shell_flow_point_contains(may, at));
       if (shell_flow_point_contains(exits, at)) {
-        if (minimum > lo)
-          minimum = lo;
-        if (maximum < hi)
-          maximum = hi;
+        uint16_t closed_lo = include_exit ? lo : distance[at];
+        uint16_t closed_hi = include_exit ? hi : upper[at];
+        if (minimum > closed_lo)
+          minimum = closed_lo;
+        if (maximum < closed_hi)
+          maximum = closed_hi;
       }
       shell_flow_adjacency_t next = shell_flow_outgoing(graph, at);
       for (uint16_t e = 0; e < next.count; ++e) {
@@ -2712,16 +2722,38 @@ void shell_flow_visit_count_range(const shell_flow_graph_t *graph,
       if (!shell_flow_point_contains(exits, at) || distance[at] == UINT16_MAX)
         continue;
       uint16_t lo =
-          (uint16_t)(distance[at] + shell_flow_point_contains(must, at));
+          (uint16_t)(distance[at] +
+                     (include_exit && shell_flow_point_contains(must, at)));
       if (minimum > lo)
         minimum = lo;
     }
     if (minimum != UINT16_MAX)
-      maximum = flow_count_max_cyclic(graph, &schedule->components, may, exits);
+      maximum = flow_count_max_cyclic(graph, &schedule->components, may, exits,
+                                      include_exit);
   }
   if (minimum != UINT16_MAX)
     *out = (shell_flow_visit_count_range_t){
         .reached = true, .minimum = minimum, .maximum = maximum};
+}
+
+void shell_flow_visit_count_range(const shell_flow_graph_t *graph,
+                                  uint16_t start,
+                                  const shell_flow_schedule_t *schedule,
+                                  const shell_flow_point_set_t *must,
+                                  const shell_flow_point_set_t *may,
+                                  const shell_flow_point_set_t *exits,
+                                  shell_flow_visit_count_range_t *out) {
+  flow_count_range(graph, start, schedule, must, may, exits, true, out);
+}
+
+void shell_flow_prefix_count_range(const shell_flow_graph_t *graph,
+                                   uint16_t start,
+                                   const shell_flow_schedule_t *schedule,
+                                   const shell_flow_point_set_t *must,
+                                   const shell_flow_point_set_t *may,
+                                   const shell_flow_point_set_t *exits,
+                                   shell_flow_visit_count_range_t *out) {
+  flow_count_range(graph, start, schedule, must, may, exits, false, out);
 }
 
 static uint32_t flow_umask_copy(uint32_t effect, uint32_t before) {
