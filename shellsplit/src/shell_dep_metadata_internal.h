@@ -385,7 +385,8 @@ bool shell_dep_job_analysis_preserves_parent(const shell_dep_cmd_t *cmd)
     SHELL_NONNULL(1);
 
 /* Conservative barrier for the selected parent scalar. */
-bool shell_dep_job_analysis_preserves_scalars(const shell_dep_cmd_t *cmd)
-    SHELL_NONNULL(1);
+bool shell_dep_job_analysis_preserves_scalar(const shell_dep_cmd_t *cmd,
+                                             const char *name, size_t length)
+    SHELL_NONNULL(1, 2);
 
 #endif

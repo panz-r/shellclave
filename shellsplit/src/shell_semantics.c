@@ -694,7 +694,8 @@ typedef struct {
   bool wait_builtin;
   bool wait_options;
   bool wait_result_pending;
-  bool wait_result_invalid;
+  shell_wait_result_state_t wait_result_state;
+  unsigned wait_flags;
   bool registry_report;
   shell_builtin_registry_query_t registry;
   bool test_builtin;
@@ -712,6 +713,9 @@ typedef struct {
  */
 static SHELL_NONNULL(1, 2) bool semantic_finish_builtin(
     semantic_builtin_state_t *state, const char *input) {
+  if (state->wait_result_pending &&
+      shell_wait_result_incomplete(state->wait_result_state))
+    return true;
   if (state->registry_report &&
       !shell_builtin_registry_query_complete(&state->registry))
     return true;
@@ -791,7 +795,8 @@ static SHELL_NONNULL(1, 3, 4) bool semantic_set_builtin_target(
   state->wait_builtin = kind == SHELL_SOURCE_BUILTIN_WAIT;
   state->wait_options = state->wait_builtin;
   state->wait_result_pending = false;
-  state->wait_result_invalid = false;
+  state->wait_result_state = SHELL_WAIT_RESULT_NAME;
+  state->wait_flags = 0;
   state->test_builtin =
       kind == SHELL_SOURCE_BUILTIN_TEST || kind == SHELL_SOURCE_BUILTIN_BRACKET;
   state->test.bracket = kind == SHELL_SOURCE_BUILTIN_BRACKET;
@@ -1803,22 +1808,14 @@ semantic_command_step(semantic_command_task_t *command,
       /* Redirections do not use up an argv position. Only a following
        * argument can complete this otherwise non-writing usage error. */
       if (builtin.wait_result_pending) {
-        if (!shell_wait_target_invalid(input + token.position,
-                                       semantic_word_end - token.position))
+        shell_wait_result_state_t previous = builtin.wait_result_state;
+        builtin.wait_result_state = shell_wait_result_word(
+            previous, builtin.wait_flags, input + token.position,
+            semantic_word_end - token.position);
+        if (builtin.wait_result_state == SHELL_WAIT_RESULT_UNCOVERED)
           SEMANTIC_COMMAND_DONE(true);
-        builtin.wait_result_pending = false;
-        builtin.wait_result_invalid = true;
-        continue;
-      }
-      if (builtin.wait_result_invalid) {
-        /* Bash validates the last -p operand after option processing.
-         * Require an explicit boundary before any remaining operands. */
-        if (shell_wait_option_word(input + token.position,
-                                   semantic_word_end - token.position)
-                .kind != SHELL_WAIT_WORD_END_OPTIONS)
-          SEMANTIC_COMMAND_DONE(true);
-        builtin.wait_options = false;
-        builtin.wait_builtin = false;
+        if (previous == SHELL_WAIT_RESULT_INVALID)
+          builtin.wait_builtin = builtin.wait_result_pending = false;
         continue;
       }
       if (builtin.wait_options) {
@@ -1834,18 +1831,17 @@ semantic_command_step(semantic_command_task_t *command,
           builtin.wait_builtin = false;
           continue;
         }
-        shell_wait_word_kind_t option =
-            shell_wait_option_word(input + token.position,
-                                   semantic_word_end - token.position)
-                .kind;
-        if (option == SHELL_WAIT_WORD_RESULT_NEXT) {
+        shell_wait_word_t option = shell_wait_option_word(
+            input + token.position, semantic_word_end - token.position);
+        builtin.wait_flags |= option.flags;
+        if (option.kind == SHELL_WAIT_WORD_RESULT_NEXT) {
           builtin.wait_result_pending = true;
           continue;
         }
-        if (option == SHELL_WAIT_WORD_RESULT_ATTACHED ||
-            option == SHELL_WAIT_WORD_DYNAMIC)
+        if (option.kind == SHELL_WAIT_WORD_RESULT_ATTACHED ||
+            option.kind == SHELL_WAIT_WORD_DYNAMIC)
           SEMANTIC_COMMAND_DONE(true);
-        if (option == SHELL_WAIT_WORD_FLAGS)
+        if (option.kind == SHELL_WAIT_WORD_FLAGS)
           continue;
         builtin.wait_options = false;
       }

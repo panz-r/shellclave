@@ -3556,6 +3556,49 @@ static void parent_saved_job_wait_owner(void) {
   }
 }
 
+static void parent_wait_result_only_disturbs_its_own_saved_handle(void) {
+  static shell_dep_graph_t dep;
+  static const struct {
+    const char *source;
+    bool shared;
+  } cases[] = {
+      {"worker & if pid=$!; then wait -np other -- ''; wait -- \"$pid\"; fi",
+       false},
+      {"worker & if pid=$!; then wait -np pid -- ''; wait -- \"$pid\"; fi",
+       true},
+  };
+  for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
+    const char *source = cases[t].source;
+    shell_flow_graph_t graph;
+    shell_flow_point_set_t reached;
+    shell_flow_command_index_t commands;
+    shell_flow_schedule_t schedule;
+    shell_flow_last_job_wait_index_t waits;
+    CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    CHECK(shell_flow_parent_graph_build(&dep, &graph));
+    shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_command_index_build(&graph, &reached, &commands);
+    shell_flow_schedule_build(&graph, &reached, &schedule);
+    shell_flow_saved_job_wait_index_build(&dep, &graph, &commands, &schedule,
+                                          "pid", 3, &waits);
+    unsigned found = 0;
+    for (uint16_t i = 0; i < commands.invocation_count; ++i) {
+      uint8_t owner = graph.points[commands.invocation[i]].owner;
+      const char *name;
+      size_t length;
+      if (!shell_dep_wait_named_job_request(&dep.nodes[owner].cmd, &name,
+                                            &length))
+        continue;
+      CHECK(length == 3 && !memcmp(name, "pid", 3));
+      CHECK((waits.owner[owner] == SHELL_FLOW_NO_OWNER) == cases[t].shared);
+      ++found;
+    }
+    CHECK(found == 1u);
+  }
+}
+
 static void path_words_keep_process_capability_origin(void) {
   static shell_dep_graph_t dep;
   static const struct {
@@ -12329,6 +12372,10 @@ static void preserving_wait_routes(void) {
                         SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
   literal_builtin_route("wait", "command wait -p '' && next",
                         SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("wait", "wait -np winner -- '' && next",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("wait", "wait -n -p winner -- '' '' <input",
+                        SHELL_DEP_RETURN_FAILURE, 1, 1, false, true);
   static shell_dep_graph_t graph;
   const char mutating[] = "wait -n -p destination";
   CHECK(shellsplit_test_dep_graph_parse(mutating, sizeof(mutating) - 1u,
@@ -19637,6 +19684,7 @@ int main(void) {
   parent_last_job_wait_owner();
   parent_last_job_capture_stage();
   parent_saved_job_wait_owner();
+  parent_wait_result_only_disturbs_its_own_saved_handle();
   printf_string_cycle_counts_supplied_fields();
   literal_printf_extent_keeps_the_final_newline_run();
   capture_replay_counts_loss_and_literal_replacement();

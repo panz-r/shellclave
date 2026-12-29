@@ -7456,6 +7456,10 @@ tokenizer_test_current_shell_metaprogramming_semantic_contract(void) {
       "wait -n -p fd",
       "wait -pz",
       "wait -np >report target",
+      "wait -np target --",
+      "wait -np target -- 123",
+      "wait -np PATH -- ''",
+      "wait -np I\\\nFS -- ''",
       "wait -np bad/name -p target",
       "wait -np 'slot[0]'",
       "wait -np \"$target\"",
@@ -7563,6 +7567,8 @@ tokenizer_test_current_shell_metaprogramming_semantic_contract(void) {
       "command wait -np >report",
       "wait -np --",
       "wait -np bad/name -- 123",
+      "wait -np winner -- ''",
+      "wait -n -p winner -- '' ''",
       /* Bash stops at a letter that is no option, or at a word that is not
        * an option, and never reaches a later -p. */
       "wait -z -p fd",

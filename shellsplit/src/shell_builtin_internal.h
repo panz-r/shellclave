@@ -288,6 +288,71 @@ static inline SHELL_NONNULL(1) bool shell_builtin_plain_scalar_name(
   return shell_builtin_plain_scalar_extra_name(name, length);
 }
 
+typedef enum {
+  SHELL_WAIT_RESULT_NAME,
+  SHELL_WAIT_RESULT_INVALID,
+  SHELL_WAIT_RESULT_BOUNDARY,
+  SHELL_WAIT_RESULT_FIRST_SELECTOR,
+  SHELL_WAIT_RESULT_EMPTY,
+  SHELL_WAIT_RESULT_UNCOVERED,
+} shell_wait_result_state_t;
+
+static inline bool shell_wait_result_observed_byte(unsigned char byte,
+                                                   void *context) {
+  (void)byte;
+  (void)context;
+  return false;
+}
+
+static inline SHELL_NONNULL(1) bool shell_wait_result_plain_name(
+    const char *raw, size_t length) {
+  if (!length || shell_ascii_digit((unsigned char)raw[0]))
+    return false;
+  for (size_t i = 0; i < length; ++i)
+    if (!(shell_ascii_alnum((unsigned char)raw[i]) || raw[i] == '_'))
+      return false;
+  return shell_builtin_plain_scalar_name(raw, length);
+}
+
+/* Once a separate -p operand has been reached, recognize no target, a
+ * final invalid target, or a plain scalar followed by only explicitly
+ * empty next-job operands. The latter clears the target on invocation
+ * when writable, but no eligible job can assign a new result to it. */
+static inline SHELL_NONNULL(3) shell_wait_result_state_t
+    shell_wait_result_word(shell_wait_result_state_t state, unsigned flags,
+                           const char *raw, size_t length) {
+  switch (state) {
+  case SHELL_WAIT_RESULT_NAME:
+    if (shell_wait_target_invalid(raw, length))
+      return SHELL_WAIT_RESULT_INVALID;
+    if ((flags & SHELL_WAIT_NEXT) && shell_wait_result_plain_name(raw, length))
+      return SHELL_WAIT_RESULT_BOUNDARY;
+    break;
+  case SHELL_WAIT_RESULT_INVALID:
+    if (shell_wait_option_word(raw, length).kind == SHELL_WAIT_WORD_END_OPTIONS)
+      return SHELL_WAIT_RESULT_INVALID;
+    break;
+  case SHELL_WAIT_RESULT_BOUNDARY:
+    if (shell_wait_option_word(raw, length).kind == SHELL_WAIT_WORD_END_OPTIONS)
+      return SHELL_WAIT_RESULT_FIRST_SELECTOR;
+    break;
+  case SHELL_WAIT_RESULT_FIRST_SELECTOR:
+  case SHELL_WAIT_RESULT_EMPTY:
+    if (shell_source_visit_static_argument(
+            raw, length, shell_wait_result_observed_byte, NULL))
+      return SHELL_WAIT_RESULT_EMPTY;
+    break;
+  case SHELL_WAIT_RESULT_UNCOVERED:
+    break;
+  }
+  return SHELL_WAIT_RESULT_UNCOVERED;
+}
+
+static inline bool shell_wait_result_incomplete(shell_wait_result_state_t s) {
+  return s == SHELL_WAIT_RESULT_BOUNDARY ||
+         s == SHELL_WAIT_RESULT_FIRST_SELECTOR;
+}
+
 /* Source preparation retains candidate writes to resettable special names;
  * only the execution version knows whether a preceding unset removed their
  * assignment restriction. Permanent restrictions can be resolved here. */

@@ -9051,6 +9051,50 @@ static SHELL_NONNULL(1, 2, 3, 4) void dep_read_prepare(
         dep_prefix_assignment_contains(prefixes, &(dep_token_t){"IFS", 3});
 }
 
+static SHELL_NONNULL(1, 4) shell_wait_result_state_t
+    dep_wait_result_tail(const dep_token_list_t *tokens, uint32_t option,
+                         unsigned flags, const dep_token_t **target) {
+  shell_wait_result_state_t state = SHELL_WAIT_RESULT_NAME;
+  *target = NULL;
+  for (uint32_t i = option + 1u; i < tokens->count; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    const dep_token_t *word = &tokens->tokens[i];
+    shell_wait_result_state_t next =
+        shell_wait_result_word(state, flags, word->start, word->len);
+    if (next == SHELL_WAIT_RESULT_UNCOVERED)
+      return next;
+    if (state == SHELL_WAIT_RESULT_INVALID)
+      return next; /* An explicit -- ends all option processing. */
+    if (next == SHELL_WAIT_RESULT_BOUNDARY)
+      *target = word;
+    state = next;
+  }
+  return state;
+}
+
+static SHELL_NONNULL(1) const dep_token_t *dep_wait_empty_result(
+    const dep_token_list_t *tokens, uint32_t command) {
+  unsigned flags = 0;
+  for (uint32_t i = command + 1u; i < tokens->count; ++i) {
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    const dep_token_t *word = &tokens->tokens[i];
+    shell_wait_word_t option = shell_wait_option_word(word->start, word->len);
+    flags |= option.flags;
+    if (option.kind == SHELL_WAIT_WORD_FLAGS)
+      continue;
+    if (option.kind == SHELL_WAIT_WORD_RESULT_NEXT) {
+      const dep_token_t *target;
+      if (dep_wait_result_tail(tokens, i, flags, &target) ==
+          SHELL_WAIT_RESULT_EMPTY)
+        return target;
+    }
+    break;
+  }
+  return NULL;
+}
+
 /* Prepared tokens are source-ordered, preclassified command words (at most
  * SHELL_DEP_MAX_TOKENS). The required checkpoint destination has that many
  * entries; its borrowed commit boundaries share the tokens' source lifetime. */
@@ -9143,6 +9187,20 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) void dep_prepare_named_mutations(
   /* The final `builtin` wrapper bypasses ordinary restoration of a same-name
    * temporary assignment for read and unset. */
   bool restores_prefixes = wrapper != SHELL_DEP_COMMAND_BUILTIN;
+  if (builtin_kind == SHELL_SOURCE_BUILTIN_WAIT) {
+    const dep_token_t *target =
+        dep_wait_empty_result(tokens, effective_command);
+    if (target) {
+      /* Bash clears the outer result even through a same-name prefix. */
+      mutations->effects[mutations->count++] = (dep_named_effect_t){
+          .token = *target,
+          .kind = DEP_NAMED_EFFECT_UNSET,
+          /* Readonly or otherwise unwritable incoming targets can fail
+           * without clearing. The failed setup lane never invokes wait. */
+          .presence_may_skip = true};
+    }
+    return;
+  }
   if (builtin_kind == SHELL_SOURCE_BUILTIN_UNSET) {
     mutations->restored_prefixes =
         restores_prefixes ? prefix_assignments : NULL;
@@ -14691,12 +14749,15 @@ static SHELL_NONNULL(1) bool dep_wait_all_bad_names(
 static SHELL_NONNULL(1) uint8_t
     dep_wait_return(const dep_token_list_t *tokens, uint32_t command) {
   bool options = true;
+  unsigned flags = 0;
   for (uint32_t i = command + 1u; i < tokens->count; ++i) {
     if (dep_skip_nonargument(tokens, &i))
       continue;
     const dep_token_t *word = &tokens->tokens[i];
     if (options) {
-      switch (shell_wait_option_word(word->start, word->len).kind) {
+      shell_wait_word_t option = shell_wait_option_word(word->start, word->len);
+      flags |= option.flags;
+      switch (option.kind) {
       case SHELL_WAIT_WORD_END_OPTIONS:
         options = false;
         continue;
@@ -14705,21 +14766,14 @@ static SHELL_NONNULL(1) uint8_t
       case SHELL_WAIT_WORD_USAGE_ERROR:
         return SHELL_DEP_RETURN_FAILURE;
       case SHELL_WAIT_WORD_RESULT_NEXT: {
-        const dep_token_t *result = NULL;
-        for (++i; i < tokens->count; ++i) {
-          if (dep_skip_nonargument(tokens, &i))
-            continue;
-          const dep_token_t *argument = &tokens->tokens[i];
-          if (result)
-            return shell_wait_option_word(argument->start, argument->len)
-                               .kind == SHELL_WAIT_WORD_END_OPTIONS
-                       ? SHELL_DEP_RETURN_FAILURE
-                       : SHELL_DEP_RETURN_UNPROVED;
-          if (!shell_wait_target_invalid(argument->start, argument->len))
-            return SHELL_DEP_RETURN_UNPROVED;
-          result = argument;
-        }
-        return SHELL_DEP_RETURN_FAILURE;
+        const dep_token_t *target;
+        shell_wait_result_state_t state =
+            dep_wait_result_tail(tokens, i, flags, &target);
+        return (state == SHELL_WAIT_RESULT_NAME ||
+                state == SHELL_WAIT_RESULT_INVALID ||
+                state == SHELL_WAIT_RESULT_EMPTY)
+                   ? SHELL_DEP_RETURN_FAILURE
+                   : SHELL_DEP_RETURN_UNPROVED;
       }
       case SHELL_WAIT_WORD_RESULT_ATTACHED:
         return SHELL_DEP_RETURN_UNPROVED;
@@ -15590,7 +15644,8 @@ bool shell_dep_job_analysis_preserves_parent(const shell_dep_cmd_t *cmd) {
          dep_direct_external(cmd);
 }
 
-bool shell_dep_job_analysis_preserves_scalars(const shell_dep_cmd_t *cmd) {
+bool shell_dep_job_analysis_preserves_scalar(const shell_dep_cmd_t *cmd,
+                                             const char *name, size_t length) {
   if ((cmd->group_kinds & SHELL_GROUP_SUBSHELL) ||
       shell_dep_pipeline_invocation(cmd) || cmd->status_search_return ||
       cmd->effective_command_wrapper == SHELL_DEP_COMMAND_EXEC ||
@@ -15600,9 +15655,26 @@ bool shell_dep_job_analysis_preserves_scalars(const shell_dep_cmd_t *cmd) {
     return false;
   unsigned head = cmd->effective_command_token;
   const dep_token_t target = {cmd->tokens[head], cmd->token_lens[head]};
-  /* The accepted wait forms expressly exclude -p variable writes. Be
-   * conservative for other builtin forms, even when some are harmless. */
-  return dep_token_static_equals(&target, "wait");
+  if (!dep_token_static_equals(&target, "wait"))
+    return false;
+  unsigned flags = 0;
+  for (unsigned i = head + 1u; i < cmd->token_count; ++i) {
+    shell_wait_word_t option =
+        shell_wait_option_word(cmd->tokens[i], cmd->token_lens[i]);
+    flags |= option.flags;
+    if (option.kind == SHELL_WAIT_WORD_FLAGS)
+      continue;
+    if (option.kind != SHELL_WAIT_WORD_RESULT_NEXT ||
+        !(flags & SHELL_WAIT_NEXT) || i + 1u == cmd->token_count)
+      return true;
+    /* A certified mutable wait names exactly one ordinary result scalar.
+     * Its argument is retained after redirects and prefixes are removed.
+     * Rejected invalid targets have no scalar transition. */
+    const char *result = cmd->tokens[i + 1u];
+    size_t width = cmd->token_lens[i + 1u];
+    return length != width || memcmp(name, result, length);
+  }
+  return true;
 }
 
 /* Inspect only surviving arguments after the resolved command. Command

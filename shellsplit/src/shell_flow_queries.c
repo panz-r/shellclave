@@ -3234,8 +3234,8 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
           !memcmp(state->name, doc->name, state->length))
         saved = last;
     } else if (point->kind == SHELL_FLOW_INVOKE &&
-               !shell_dep_job_analysis_preserves_scalars(
-                   &dep->nodes[point->owner].cmd)) {
+               !shell_dep_job_analysis_preserves_scalar(
+                   &dep->nodes[point->owner].cmd, state->name, state->length)) {
       saved = SHELL_FLOW_NO_OWNER;
     }
   }

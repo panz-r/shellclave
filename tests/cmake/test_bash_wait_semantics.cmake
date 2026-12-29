@@ -28,6 +28,14 @@ if wait -np invalid/name -- 123 2>/dev/null; then exit 99; else rc=$?; fi
 [[ $rc == 1 && $winner == stale ]] || exit 100
 wait -p invalid/name -p winner
 [[ ! -v winner ]] || exit 101
+winner=stale
+if wait -np winner -- '' '' 2>/dev/null; then exit 102; else rc=$?; fi
+[[ $rc == 127 && ! -v winner ]] || exit 103
+winner=stale
+if wait -np winner -- '' 2>/dev/null </dev/null/no-such-child; then exit 104; else rc=$?; fi
+[[ $rc == 1 && $winner == stale ]] || exit 105
+if winner=local wait -np winner -- '' 2>/dev/null; then exit 106; else rc=$?; fi
+[[ $rc == 127 && ! -v winner ]] || exit 107
 ]=]
   RESULT_VARIABLE status ERROR_VARIABLE diagnostic TIMEOUT 5)
 if(NOT "${status}" STREQUAL "0" OR NOT "${diagnostic}" STREQUAL "")
