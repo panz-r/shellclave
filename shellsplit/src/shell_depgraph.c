@@ -14734,7 +14734,14 @@ bool shell_dep_wait_all_termination_request(const shell_dep_cmd_t *cmd) {
   return termination;
 }
 
-bool shell_dep_wait_last_job_request(const shell_dep_cmd_t *cmd) {
+/* last_pid receives true for a raw "$!" read. A named argument is safe
+ * only when option parsing had already stopped locally. Keep a single
+ * decoder for the two request kinds. */
+static SHELL_NONNULL(1, 2, 3,
+                     4) bool dep_wait_job_reference(const shell_dep_cmd_t *cmd,
+                                                    bool *last_pid,
+                                                    const char **name,
+                                                    size_t *length) {
   if (cmd->status_builtin_return != SHELL_DEP_RETURN_EITHER ||
       !cmd->effective_command_known ||
       cmd->effective_command_wrapper == SHELL_DEP_COMMAND_EXEC ||
@@ -14754,10 +14761,27 @@ bool shell_dep_wait_last_job_request(const shell_dep_cmd_t *cmd) {
     }
     if (!end_options && dep_static_short_flags(&word, "f"))
       continue;
-    return i + 1u == cmd->token_count &&
-           shell_word_special_reference(word.start, word.len, "!", true);
+    if (i + 1u != cmd->token_count)
+      return false;
+    *last_pid = shell_word_special_reference(word.start, word.len, "!", true);
+    return *last_pid ||
+           (end_options && shell_word_quoted_named_parameter(
+                               word.start, word.len, name, length));
   }
   return false;
+}
+
+bool shell_dep_wait_last_job_request(const shell_dep_cmd_t *cmd) {
+  bool last;
+  const char *name;
+  size_t length;
+  return dep_wait_job_reference(cmd, &last, &name, &length) && last;
+}
+
+bool shell_dep_wait_named_job_request(const shell_dep_cmd_t *cmd,
+                                      const char **name, size_t *length) {
+  bool last;
+  return dep_wait_job_reference(cmd, &last, name, length) && !last;
 }
 
 /* Bash requires both an optstring and a destination before the getopts

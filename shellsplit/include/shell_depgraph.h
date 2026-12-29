@@ -3460,6 +3460,13 @@ bool shell_dep_wait_all_termination_request(const shell_dep_cmd_t *cmd)
 bool shell_dep_wait_last_job_request(const shell_dep_cmd_t *cmd)
     SHELL_NONNULL(1);
 
+/* A covered wait in its owning shell, with a single quoted named scalar
+ * operand after --. Borrow the exact scalar name on true. The decoded
+ * request does not certify that the variable holds a waitable child PID. */
+bool shell_dep_wait_named_job_request(const shell_dep_cmd_t *cmd,
+                                      const char **name, size_t *length)
+    SHELL_NONNULL(1, 2, 3);
+
 const char *shell_dep_edge_type_name(shell_dep_edge_type_t type);
 const char *shell_dep_node_type_name(shell_dep_node_type_t type);
 const char *shell_dep_doc_kind_name(shell_dep_doc_kind_t kind);
