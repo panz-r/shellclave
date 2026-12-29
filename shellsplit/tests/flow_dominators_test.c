@@ -3416,6 +3416,48 @@ static void launch_stdin_original_file(void) {
   }
 }
 
+static void incoming_stdin_copy_is_setup(void) {
+  static const struct {
+    const char *script;
+    bool capture, covered;
+  } cases[] = {
+      {"exec 3<data || exit; worker <&3; worker 0<& 3", true, true},
+      {"exec 3<data || exit; worker <&3; worker 0<& 3", false, false},
+      {"exec 3<data || exit; worker <&3-; worker", true, false},
+      {"exec 3<data || exit; worker <&3 >report; worker", true, false},
+  };
+  static shell_dep_graph_t graph;
+  shell_flow_graph_t flow;
+  for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
+    shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+    limits.capture_launch_stdin = cases[t].capture;
+    const char *script = cases[t].script;
+    CHECK(shellsplit_test_dep_graph_parse(script, strlen(script), "/project",
+                                          &limits, &graph) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&graph).valid);
+    CHECK(shell_flow_graph_build(&graph, &flow) == cases[t].covered);
+    if (!cases[t].covered)
+      continue;
+    unsigned copies = 0;
+    for (uint16_t at = 0; at < flow.point_count; ++at) {
+      const shell_flow_point_t *point = &flow.points[at];
+      if (point->kind != SHELL_FLOW_FILE_SETUP)
+        continue;
+      const shell_dep_cmd_t *cmd = &graph.nodes[point->owner].cmd;
+      if (!cmd->status_stdin_copy_fd)
+        continue;
+      CHECK(cmd->status_stdin_copy_fd == 3 && !cmd->status_file_redirections);
+      CHECK(cmd->launch_stdin_origin_document);
+      CHECK(point->successor_count == 2);
+      CHECK(flow.points[point->successor[0]].kind == SHELL_FLOW_INVOKE);
+      CHECK(flow.points[point->successor[0]].owner == point->owner);
+      CHECK(flow.points[point->successor[1]].owner != point->owner);
+      ++copies;
+    }
+    CHECK(copies == 2);
+  }
+}
+
 static void launch_stdin_basic(void) {
   CHECK(launch_stdin("( worker <input )", false) == 0);
   CHECK(launch_stdin("( worker )", true) == SHELL_DEP_LAUNCH_STDIN_INHERITED);
@@ -18505,6 +18547,7 @@ int main(void) {
   many_status_pipelines();
   launch_literal_heredoc();
   launch_stdin_original_file();
+  incoming_stdin_copy_is_setup();
   launch_stdin_basic();
   launch_stdin_pipes();
   launch_stdin_alternatives();

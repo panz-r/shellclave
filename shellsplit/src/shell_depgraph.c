@@ -23902,6 +23902,7 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
       node->cmd.launch_output_relation = 0;
       node->cmd.if_status_entry = SHELL_DEP_IF_LIST_NONE;
       node->cmd.status_file_redirections = false;
+      node->cmd.status_stdin_copy_fd = 0;
       node->cmd.status_background_path_opens = 0;
       node->cmd.status_background_path_reads = 0;
       node->cmd.status_async_atom = false;
@@ -38064,12 +38065,33 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
          (setup_foreground &&
           (setup_in_pipeline || local_setup_owner || exec_local_setup)));
     dep_setup_open_counts_t background_open_counts = {0};
+    bool stdin_copy_candidate =
+        limits->capture_launch_stdin && setup_foreground &&
+        !setup_in_pipeline && !has_inline_input && !range->group_depth &&
+        !command && range->kind == SHELL_COMMAND_SIMPLE &&
+        effective_wrapper == SHELL_DEP_COMMAND_DIRECT;
+    uint8_t stdin_copy_fd = 0;
     for (uint32_t t = 0; t < tokens->count; ++t) {
       const dep_token_t *op = &tokens->tokens[t];
       dep_redirect_t kind = classify_redirect(op);
       if (kind == DEP_REDIRECT_NONE) {
         redirect_only = false;
         continue;
+      }
+      if (stdin_copy_candidate) {
+        uint32_t operand = t;
+        dep_fd_op_t copy;
+        if (!node->cmd.has_redirections && kind == DEP_REDIRECT_DUP &&
+            dep_decode_dup_operation(cmd, tokens, &operand, &copy) ==
+                DEP_DUP_PARSED &&
+            copy.kind == DEP_FD_OP_DUP && copy.access == DEP_FD_ACCESS_READ &&
+            copy.fd == 0 && copy.target_fd >= 3 &&
+            shell_dep_setup_fd(copy.target_fd)) {
+          stdin_copy_fd = (uint8_t)copy.target_fd;
+        } else {
+          stdin_copy_candidate = false;
+          stdin_copy_fd = 0;
+        }
       }
       node->cmd.has_redirections = true;
       if (file_redirections) {
@@ -38084,6 +38106,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     node->cmd.status_file_redirections =
         setup_foreground && node->cmd.has_redirections && file_redirections &&
         !files.used_provisional_pipe;
+    node->cmd.status_stdin_copy_fd = stdin_copy_fd;
     if (setup_foreground && node->cmd.has_redirections && file_redirections &&
         files.used_provisional_pipe)
       locals->range_pipeline_candidate[si] = DEP_PIPE_EXTERNAL_SETUP;
@@ -40415,6 +40438,7 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
       node->cmd.status_builtin_return = SHELL_DEP_RETURN_UNPROVED;
       node->cmd.status_file_test_polarity = 0;
       node->cmd.status_search_return = false;
+      node->cmd.status_stdin_copy_fd = 0;
       node->cmd.status_background_path_opens = 0;
       node->cmd.status_background_path_reads = 0;
       node->cmd.status_async_atom = false;
@@ -56097,6 +56121,13 @@ dep_validate_graph(const shell_dep_graph_t *g) {
              !dep_builtin_stdin_command(&n->cmd)))))
         dep_validation_error(&r, "CMD node %u: invalid launch stdin evidence",
                              i);
+      uint8_t copy = n->cmd.status_stdin_copy_fd;
+      if (copy &&
+          (copy < 3 || !shell_dep_setup_fd(copy) || !n->cmd.has_redirections ||
+           n->cmd.group_depth || n->cmd.backgrounded || n->execution_ordinal ||
+           n->cmd.kind != SHELL_COMMAND_SIMPLE || n->cmd.status_pipeline ||
+           n->cmd.effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT))
+        dep_validation_error(&r, "CMD node %u: inconsistent stdin copy", i);
       uint16_t input = n->cmd.launch_stdin_file;
       if (input && (n->cmd.launch_stdin_routes != SHELL_DEP_LAUNCH_STDIN_FILE ||
                     input > g->node_count ||

@@ -15,6 +15,14 @@ static control_connector_t control_connector(shell_dep_edge_type_t edge) {
   }
 }
 
+/* A read copy of an already represented open can contribute a setup
+ * failure and a subsequent invocation, but is not itself a pathname open. */
+static SHELL_NONNULL(1) bool control_incoming_stdin(
+    const shell_dep_cmd_t *cmd) {
+  return cmd->status_stdin_copy_fd && cmd->launch_stdin_origin_document &&
+         cmd->launch_stdin_routes == SHELL_DEP_LAUNCH_STDIN_FILE;
+}
+
 static SHELL_NONNULL(1) bool control_foreground_stage(
     const shell_dep_node_t *node) {
   return node->type == SHELL_NODE_CMD &&
@@ -31,7 +39,8 @@ static SHELL_NONNULL(1) bool control_foreground_stage(
            node->cmd.status_shell_exit == SHELL_DEP_SHELL_EXIT_MAY)) &&
          !node->cmd.backgrounded &&
          node->cmd.pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
-         (!node->cmd.has_redirections || node->cmd.status_file_redirections) &&
+         (!node->cmd.has_redirections || node->cmd.status_file_redirections ||
+          control_incoming_stdin(&node->cmd)) &&
          !node->execution_ordinal;
 }
 
@@ -303,7 +312,10 @@ static SHELL_NONNULL(1) control_stage_t
         .kind = kind,
         .flags =
             (kind == CONTROL_RETURN ? shell_flow_returning_flags(raw) : 0) |
-            (node->cmd.status_file_redirections ? CONTROL_SETUP : 0) |
+            ((node->cmd.status_file_redirections ||
+              control_incoming_stdin(&node->cmd))
+                 ? CONTROL_SETUP
+                 : 0) |
             (node->cmd.pipeline_negated ? CONTROL_NEGATED : 0)};
   }
   control_stage_kind_t kind = CONTROL_LIST;
@@ -665,6 +677,12 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
          control_file_owner(from)) &&
         shell_dep_is_terminal_pipe(to) &&
         (e->source_fd == 1 || e->source_fd == 2) && e->target_fd == 0)
+      continue;
+    if (from->type == SHELL_NODE_CMD && e->from == e->to &&
+        e->dir == SHELL_DIR_FORWARD && e->type == SHELL_EDGE_FD_OPEN &&
+        e->flags == SHELL_DEP_EDGE_FLAG_FD_OPEN_DUP &&
+        control_incoming_stdin(&from->cmd) && !e->target_fd &&
+        e->source_fd == from->cmd.status_stdin_copy_fd)
       continue;
     /* The source certificate covers these self observations. A move can
      * publish both a duplication and a close, but neither adds a point. */

@@ -23585,9 +23585,12 @@ static void test_final_file_binding_requires_prior_verification(void) {
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(
       gate, "exec 3<private/a && verify_path private/a && transfer_fixture <&3",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  shell_flow_graph_t certified;
+  CHECK(shell_flow_graph_build(&graph, &certified));
+  check_with_limits(
+      gate, "exec 3<private/a && verify_path private/b && transfer_fixture <&3",
       &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60147);
-  shell_flow_graph_t unsupported;
-  CHECK(!shell_flow_graph_build(&graph, &unsupported));
   check_with_limits(gate, "verify_path private/a; transfer_fixture <private/a",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60147);
   check_with_limits(gate,

@@ -994,6 +994,11 @@ typedef struct {
    * failure but leaves a local compound predicate's setup failure intact.
    * This bit covers only setup. Imported and lowered commands lack it. */
   bool status_file_redirections;
+  /* Source certificate for exactly one read duplication onto fd 0 from a
+   * numbered auxiliary descriptor (3..9) in a direct top-level stage.
+   * Zero is unproved. An independently captured original FILE binding
+   * is still required to use this as a control-flow setup. */
+  uint8_t status_stdin_copy_fd;
   /* Opt-in output capture certificate for a standalone background simple
    * command with bounded literal pathname setup: output opens plus one
    * (combined output counts twice); zero means unproved. Certifiable local
