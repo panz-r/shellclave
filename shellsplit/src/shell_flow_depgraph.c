@@ -1,3 +1,4 @@
+#include "shell_builtin_internal.h"
 #include "shell_depgraph_internal.h"
 #include "shell_flow_program_internal.h"
 #include "shell_source_internal.h"
@@ -21,6 +22,35 @@ static SHELL_NONNULL(1) bool control_incoming_stdin(
     const shell_dep_cmd_t *cmd) {
   return cmd->status_stdin_copy_fd && cmd->launch_stdin_origin_document &&
          cmd->launch_stdin_routes == SHELL_DEP_LAUNCH_STDIN_FILE;
+}
+
+/* The supported pristine executor has no predeclared readonly, array
+ * or named-reference attributes for ordinary imported environment names.
+ * Certify only the first commandless assignment, with no redirections. */
+static SHELL_NONNULL(1) bool control_entry_scalar_candidate(
+    const shell_dep_node_t *node) {
+  return node->type == SHELL_NODE_CMD &&
+         node->cmd.kind == SHELL_COMMAND_SIMPLE && !node->cmd.token_count &&
+         !node->cmd.group_depth && !node->cmd.backgrounded &&
+         !node->cmd.has_redirections && !node->cmd.pipeline_negation_count &&
+         node->cmd.pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
+         !node->cmd.status_pipeline && !node->execution_ordinal;
+}
+
+static SHELL_NONNULL(1) bool control_literal_entry_scalar(
+    const shell_dep_doc_t *doc) {
+  if (doc->kind != SHELL_DOC_ENVVAR || doc->flags || !doc->name ||
+      !doc->name_len || !doc->value ||
+      (!shell_ascii_alpha((unsigned char)doc->name[0]) &&
+       doc->name[0] != '_') ||
+      !shell_builtin_plain_scalar_name(doc->name, doc->name_len))
+    return false;
+  for (uint32_t j = 1u; j < doc->name_len; ++j)
+    if (!shell_ascii_alnum((unsigned char)doc->name[j]) && doc->name[j] != '_')
+      return false;
+  char value[256];
+  size_t used;
+  return shell_dep_doc_write_literal_prefix(doc, value, sizeof value, &used);
 }
 
 static SHELL_NONNULL(1) bool control_foreground_stage(
@@ -390,6 +420,7 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
   uint8_t comparisons[SHELL_DEP_MAX_NODES] = {0};
   uint8_t process_reader[SHELL_DEP_MAX_NODES] = {0};
   uint8_t process_writer[SHELL_DEP_MAX_NODES] = {0};
+  uint8_t entry_scalar_owner = 0;
   for (uint32_t i = 0; i < g->node_count; ++i) {
     const shell_dep_node_t *node = &g->nodes[i];
     if (node->type != SHELL_NODE_CMD ||
@@ -541,6 +572,19 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
                       : CONTROL_JOB_CAPTURE,
           .flags = CONTROL_RETURNS_SUCCESS | CONTROL_RETURNS_FAILURE |
                    (node->cmd.pipeline_negated ? CONTROL_NEGATED : 0)};
+      ++model->stage_count;
+      continue;
+    }
+    if (control_entry_scalar_candidate(node)) {
+      if (entry_scalar_owner)
+        return false;
+      /* Groups are published before their members and may occupy lower
+       * source-owner IDs than an earlier root-list command. Defer the
+       * entry check to the already normalized root head. */
+      entry_scalar_owner = (uint8_t)(i + 1u);
+      stage[i] = CONTROL_STAGE;
+      model->stages[i] = (control_stage_t){.kind = CONTROL_ENTRY_SCALAR_STORE,
+                                           .flags = CONTROL_RETURNS_SUCCESS};
       ++model->stage_count;
       continue;
     }
@@ -747,7 +791,9 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
         return false;
       unsigned slot;
       bool bound =
-          capture->kind == CONTROL_OPTIND_RESET
+          capture->kind == CONTROL_ENTRY_SCALAR_STORE
+              ? control_literal_entry_scalar(&from->doc)
+          : capture->kind == CONTROL_OPTIND_RESET
               ? shell_dep_optind_reset_document(&from->doc)
           : capture->kind == CONTROL_DECIMAL_CAPTURE_SAVE
               ? shell_dep_decimal_capture_save_document(&from->doc, &slot)
@@ -1014,6 +1060,8 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
         shell_flow_owner_insert(enclosing_setup, (uint8_t)i);
     }
   }
+  if (entry_scalar_owner && entry_scalar_owner != model->head)
+    return false;
   return true;
 }
 

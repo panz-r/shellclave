@@ -63,6 +63,9 @@ typedef enum {
   SHELL_FLOW_TEMP_OPTIND_SETUP,
   /* Successful store of one match-register slot into a plain scalar. */
   SHELL_FLOW_DECIMAL_CAPTURE_SAVE,
+  /* One plain literal assignment, before any source command in a clean
+   * shell. Not command invocation or evidence of any later scalar value. */
+  SHELL_FLOW_ENTRY_SCALAR_STORE,
 } shell_flow_point_kind_t;
 
 typedef struct {
@@ -82,6 +85,7 @@ typedef struct {
     uint8_t job_capture_document;  /* SHELL_FLOW_JOB_CAPTURE ENVVAR node ID. */
     uint8_t optind_reset_document; /* SHELL_FLOW_OPTIND_RESET ENVVAR node ID. */
     uint8_t decimal_capture_document; /* Source ENVVAR node ID. */
+    uint8_t entry_scalar_document;    /* Literal ENVVAR store, at entry only. */
   };
 } shell_flow_point_t;
 

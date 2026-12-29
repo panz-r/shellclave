@@ -261,6 +261,7 @@ static uint8_t control_ordinary_completion(control_stage_t recipe) {
   uint8_t raw;
   switch (recipe.kind) {
   case CONTROL_ASYNC_LAUNCH:
+  case CONTROL_ENTRY_SCALAR_STORE:
     return SHELL_STATUS_SUCCESS;
   case CONTROL_RETURN:
   case CONTROL_JOB_CAPTURE:
@@ -400,6 +401,10 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
         failure = swap;
       }
       if (recipe.kind == CONTROL_ASYNC_LAUNCH) {
+        control_link(out, stage, success);
+        continue;
+      }
+      if (recipe.kind == CONTROL_ENTRY_SCALAR_STORE) {
         control_link(out, stage, success);
         continue;
       }
@@ -757,7 +762,8 @@ static SHELL_NONNULL(1,
      * ordinary fixed-errexit decision. Async and opaque scalar transfers
      * are separate option-sensitive projections, not flattened here. */
     if (fixed_errexit && (recipe.kind == CONTROL_ASYNC_LAUNCH ||
-                          shell_flow_is_scalar_store(recipe.kind)))
+                          (shell_flow_is_scalar_store(recipe.kind) &&
+                           recipe.kind != CONTROL_ENTRY_SCALAR_STORE)))
       return false;
     build.observes_incoming |= recipe.kind == CONTROL_SCOPED_EXIT &&
                                !shell_flow_returning_mask(recipe.flags);
@@ -780,6 +786,14 @@ static SHELL_NONNULL(1,
     if (shell_flow_is_scalar_store(recipe.kind)) {
       if (!recipe.job_capture_document)
         return false;
+      if (recipe.kind == CONTROL_ENTRY_SCALAR_STORE) {
+        out->points[used++] = (shell_flow_point_t){
+            .owner = (uint8_t)i,
+            .kind = SHELL_FLOW_ENTRY_SCALAR_STORE,
+            .entry_scalar_document =
+                (uint8_t)(recipe.job_capture_document - 1u)};
+        continue;
+      }
       out->points[used++] =
           (shell_flow_point_t){.owner = (uint8_t)i, .kind = SHELL_FLOW_ROUTE};
       out->points[used++] = (shell_flow_point_t){

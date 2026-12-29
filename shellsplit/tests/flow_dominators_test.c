@@ -4745,6 +4745,48 @@ static void scalar_length_predicate_keeps_both_routes_and_live_registers(void) {
   CHECK(branches == 2u && retained == 1u && length_tests == 1u);
 }
 
+static void entry_literal_scalar_store_is_one_source_owned_step(void) {
+  static shell_dep_graph_t dep;
+  static const struct {
+    const char *source, *expected;
+    bool covered;
+  } cases[] = {
+      {"label='éé'; : after", "éé", true},
+      {"label=; : after", "", true},
+      {"label+=old; : after", NULL, false},
+      {"label=\"$other\"; : after", NULL, false},
+      {"label=x other=y; : after", NULL, false},
+      {"label=x >out; : after", NULL, false},
+      {"PATH=tmp; : after", NULL, false},
+      {":; label=x; : after", NULL, false},
+      {"if maybe; then :; fi; label=x; : after", NULL, false},
+  };
+  for (size_t j = 0; j < sizeof cases / sizeof *cases; ++j) {
+    size_t n = strlen(cases[j].source);
+    CHECK(shellsplit_test_dep_graph_parse(cases[j].source, n, "/project", NULL,
+                                          &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    shell_flow_graph_t graph;
+    CHECK(shell_flow_graph_build(&dep, &graph) == cases[j].covered);
+    if (!cases[j].covered) {
+      CHECK(!graph.point_count);
+      continue;
+    }
+    const shell_flow_point_t *start =
+        &graph.points[graph.points[SHELL_FLOW_ENTRY_ID].successor[0]];
+    CHECK(start->kind == SHELL_FLOW_ENTRY_SCALAR_STORE && start->owner == 0u &&
+          start->successor_count == 1u);
+    const shell_dep_doc_t *doc = &dep.nodes[start->entry_scalar_document].doc;
+    CHECK(shell_dep_doc_env_name_equals(doc, "label", 5u));
+    char value[256];
+    size_t length;
+    CHECK(
+        shell_dep_doc_write_literal_prefix(doc, value, sizeof value, &length));
+    CHECK(length == strlen(cases[j].expected) &&
+          !memcmp(value, cases[j].expected, length));
+  }
+}
+
 static void decimal_capture_agreement_keeps_recipe_not_occurrence(void) {
   static shell_dep_graph_t dep;
   static const struct {
@@ -21333,6 +21375,7 @@ int main(void) {
   scalar_length_request_borrows_name_and_preserves_operator();
   scalar_length_retains_distinct_byte_and_character_outcomes();
   scalar_length_predicate_keeps_both_routes_and_live_registers();
+  entry_literal_scalar_store_is_one_source_owned_step();
   retained_errexit_contract_controls_all_compatible_projections();
   barrier_origins_split_only_definite_wait_epochs();
   finite_protocol_checks_each_reached_commit();
