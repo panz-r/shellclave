@@ -28954,9 +28954,14 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t
           shell_dep_capture_state_t state = shell_dep_decimal_capture_slot(
               producer, clause->decimal_capture_slot, &value, &length);
           if (state != SHELL_DEP_CAPTURE_UNPROVED) {
-            sg_effect_operand_bytes_t subject = {
-                producer->conditional_operands[0],
-                producer->conditional_operand_lengths[0]};
+            sg_effect_operand_bytes_t subject = {0};
+            const char *subject_bytes;
+            size_t subject_length;
+            if (clause->decimal_capture_subject.length &&
+                shell_dep_decimal_capture_subject(producer, &subject_bytes,
+                                                  &subject_length))
+              subject =
+                  (sg_effect_operand_bytes_t){subject_bytes, subject_length};
             sg_effect_operand_bytes_t pattern = {
                 producer->conditional_operands[1],
                 producer->conditional_operand_lengths[1]};

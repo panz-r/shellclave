@@ -554,6 +554,18 @@ shell_decimal_capture_result_t shell_conditional_decimal_capture(
     size_t text_length, bool c_locale, shell_decimal_capture_t *capture)
     SHELL_NONNULL(1, 3, 6);
 
+/* Recover contiguous literal subject bytes after one admitted quote pair.
+ * The capture adapter returns offsets into the original raw subject. */
+static inline unsigned
+shell_conditional_decimal_subject_quote_width(const char *text, size_t length) {
+  return length >= 2u && (text[0] == '\'' || text[0] == '"') &&
+         text[0] == text[length - 1u];
+}
+shell_decimal_capture_result_t shell_conditional_source_decimal_capture(
+    const char *pattern, size_t pattern_length, const char *subject,
+    size_t subject_length, shell_decimal_capture_t *capture)
+    SHELL_NONNULL(1, 3, 5);
+
 bool shell_conditional_word_dynamic(const char *word, size_t length)
     SHELL_NONNULL(1);
 

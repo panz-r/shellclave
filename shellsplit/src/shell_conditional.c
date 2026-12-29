@@ -244,18 +244,30 @@ static SHELL_NONNULL(1, 4) bool conditional_decimal_capture_recipe(
   return true;
 }
 
-/* A simple literal subject can be certified without locale, expansion or
- * scratch-lifetime assumptions. This is intentionally not an argv decoder. */
-static SHELL_NONNULL(1) bool conditional_decimal_literal(const char *text,
-                                                         size_t length) {
+/* One physical span survives removal of a single quote pair. Keep the
+ * source offset rather than copying the subject or sampling locale. */
+static SHELL_NONNULL(1, 3, 4) bool conditional_decimal_subject_span(
+    const char *text, size_t length, size_t *first, size_t *after) {
   if (!length || length > UINT8_MAX)
     return false;
-  SHELL_SOURCE_WORD_SCAN(length);
+  size_t from = shell_conditional_decimal_subject_quote_width(text, length);
+  size_t to = length - from;
+  char quote = from ? text[0] : 0;
+  SHELL_SOURCE_WORD_SCAN(to - from);
   if (shell_source_work_exhausted())
     return false;
-  for (size_t i = 0; i < length; ++i)
-    if (!shell_ascii_alnum((unsigned char)text[i]) && text[i] != '_')
+  for (size_t j = from; j < to; ++j) {
+    unsigned char c = (unsigned char)text[j];
+    if (quote) {
+      if (c < 32u || c > 126u || c == (unsigned char)quote ||
+          (quote == '"' && (c == '$' || c == 0x60u || c == '\\')))
+        return false;
+    } else if (!shell_ascii_alnum(c) && c != '_') {
       return false;
+    }
+  }
+  *first = from;
+  *after = to;
   return true;
 }
 
@@ -330,6 +342,23 @@ shell_decimal_capture_result_t shell_conditional_decimal_capture(
     return SHELL_DECIMAL_CAPTURE_MATCH;
   }
   return SHELL_DECIMAL_CAPTURE_MISS;
+}
+
+shell_decimal_capture_result_t shell_conditional_source_decimal_capture(
+    const char *pattern, size_t pattern_length, const char *subject,
+    size_t subject_length, shell_decimal_capture_t *capture) {
+  size_t first, after;
+  if (!conditional_decimal_subject_span(subject, subject_length, &first,
+                                        &after))
+    return SHELL_DECIMAL_CAPTURE_UNCOVERED;
+  shell_decimal_capture_t exact;
+  shell_decimal_capture_result_t result = shell_conditional_decimal_capture(
+      pattern, pattern_length, subject + first, after - first, false, &exact);
+  if (result == SHELL_DECIMAL_CAPTURE_MATCH)
+    *capture = (shell_decimal_capture_t){
+        exact.whole_start + first, exact.whole_end + first,
+        exact.group_start + first, exact.group_end + first};
+  return result;
 }
 
 /* Capture even an unfinished operand so draft collection can retain its
@@ -592,9 +621,10 @@ static SHELL_NONNULL(1, 5) shell_conditional_primary_t
         r.operand_count = 2;
         r.operands[1] = p;
         r.operand_lengths[1] = end - p;
+        size_t first, after;
         if (portable_capture && !inside_group &&
-            conditional_decimal_literal(s + r.operands[0],
-                                        r.operand_lengths[0])) {
+            conditional_decimal_subject_span(
+                s + r.operands[0], r.operand_lengths[0], &first, &after)) {
           r.predicate = SHELL_CONDITIONAL_DECIMAL_CAPTURE;
           r.unsupported = false;
         }
@@ -1134,9 +1164,10 @@ static SHELL_NONNULL(1, 2, 3, 4) bool conditional_evaluate(
     const char *subject = source + condition->operands[0];
     size_t subject_length = condition->operand_lengths[0];
     shell_decimal_capture_t capture;
-    shell_decimal_capture_result_t result = shell_conditional_decimal_capture(
-        source + condition->operands[1], condition->operand_lengths[1], subject,
-        subject_length, false, &capture);
+    shell_decimal_capture_result_t result =
+        shell_conditional_source_decimal_capture(
+            source + condition->operands[1], condition->operand_lengths[1],
+            subject, subject_length, &capture);
     if (result == SHELL_DECIMAL_CAPTURE_UNCOVERED)
       return false;
     *truth = (result == SHELL_DECIMAL_CAPTURE_MATCH) != condition->negated;

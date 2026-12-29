@@ -13710,6 +13710,19 @@ test_decimal_capture_operand_requires_its_live_declared_pattern(void) {
         "[[ inv427 =~ ^inv([024]+)7$ ]]; [[ zone8 =~ zone([08]+) ]]; "
         "bill \"${BASH_REMATCH[1]}\"",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, receipt.id);
+  receipt.first.decimal_capture_pattern =
+      (sg_effect_operand_bytes_t){"inv([024]+)", sizeof("inv([024]+)") - 1u};
+  receipt.first.decimal_capture_subject = (sg_effect_operand_bytes_t){
+      "invoice inv42", sizeof("invoice inv42") - 1u};
+  CHECK(sg_gate_set_effect_rules(gate, &receipt, 1) == SG_OK);
+  check(gate,
+        "[[ 'invoice inv42' =~ inv([024]+) ]]; bill \"${BASH_REMATCH[1]}\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "[[ \"invoice inv42\" =~ inv([024]+) ]]; bill \"${BASH_REMATCH[1]}\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "[[ 'other inv42' =~ inv([024]+) ]]; bill \"${BASH_REMATCH[1]}\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, receipt.id);
   sg_gate_free(gate);
   st_policy_free(bill);
 }

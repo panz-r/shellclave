@@ -360,10 +360,11 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
       primary->predicate == SHELL_CONDITIONAL_DECIMAL_CAPTURE) {
     shell_decimal_capture_t capture;
     const char *source = ctx->context->cmd;
-    shell_decimal_capture_result_t match = shell_conditional_decimal_capture(
-        source + primary->operands[1], primary->operand_lengths[1],
-        source + primary->operands[0], primary->operand_lengths[0], false,
-        &capture);
+    shell_decimal_capture_result_t match =
+        shell_conditional_source_decimal_capture(
+            source + primary->operands[1], primary->operand_lengths[1],
+            source + primary->operands[0], primary->operand_lengths[0],
+            &capture);
     bool matched = match == SHELL_DECIMAL_CAPTURE_MATCH;
     known = match != SHELL_DECIMAL_CAPTURE_UNCOVERED;
     truth = matched != primary->negated;

@@ -3765,6 +3765,13 @@ shell_dep_decimal_capture_slot(const shell_dep_cmd_t *cmd, unsigned slot,
                                const char **value, size_t *length)
     SHELL_NONNULL(1, 3, 4);
 
+/* Borrow the contiguous literal subject of a known decimal capture, without
+ * the enclosing source quote pair. cmd comes from an admitted graph.
+ * No name expansion, byte scan or allocation. */
+bool shell_dep_decimal_capture_subject(const shell_dep_cmd_t *cmd,
+                                       const char **value, size_t *length)
+    SHELL_NONNULL(1, 2, 3);
+
 /* Borrow the named operand of a certified passive scalar string test.
  * Only plain references and supported literal comparisons qualify. The
  * certificate classifies the operation, not the current scalar value. */

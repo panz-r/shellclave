@@ -28188,6 +28188,23 @@ shell_dep_decimal_capture_slot(const shell_dep_cmd_t *cmd, unsigned slot,
   return SHELL_DEP_CAPTURE_SET;
 }
 
+bool shell_dep_decimal_capture_subject(const shell_dep_cmd_t *cmd,
+                                       const char **value, size_t *length) {
+  const char *source = cmd->conditional_operands[0];
+  size_t width = cmd->conditional_operand_lengths[0];
+  if (cmd->conditional_predicate != SHELL_CONDITIONAL_DECIMAL_CAPTURE ||
+      cmd->conditional_truth == SHELL_CONDITIONAL_UNKNOWN || !source ||
+      !width || width > UINT8_MAX)
+    return false;
+  /* Known capture metadata already passed the source-level subject check.
+   * Reuse its original framing without rescanning bytes for every rule. */
+  unsigned framed =
+      shell_conditional_decimal_subject_quote_width(source, width);
+  *value = source + framed;
+  *length = width - 2u * framed;
+  return true;
+}
+
 bool shell_dep_scalar_string_test_name(const shell_dep_cmd_t *cmd,
                                        const char **out_name,
                                        size_t *out_length) {
@@ -53404,8 +53421,9 @@ static bool dep_static_conditional_truth_valid(const shell_dep_cmd_t *cmd) {
   bool known;
   if (primary.predicate == SHELL_CONDITIONAL_DECIMAL_CAPTURE) {
     shell_decimal_capture_t capture;
-    shell_decimal_capture_result_t result = shell_conditional_decimal_capture(
-        source + left, right, source, left, false, &capture);
+    shell_decimal_capture_result_t result =
+        shell_conditional_source_decimal_capture(source + left, right, source,
+                                                 left, &capture);
     bool matched = result == SHELL_DECIMAL_CAPTURE_MATCH;
     uint8_t bounds[4] = {0};
     if (matched && capture.whole_end <= UINT8_MAX) {
