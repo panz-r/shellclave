@@ -1973,6 +1973,13 @@ static bool long_window_marker(sg_effect_operand_bytes_t marker) {
   return marker.data && marker.length >= 2u && !memcmp(marker.data, "--", 2);
 }
 
+static bool valid_literal_attached_option_prefix(sg_effect_operand_bytes_t p) {
+  return valid_short_setting_option(p) ||
+         (p.length >= 4u && p.data[p.length - 1u] == '=' &&
+          long_window_marker(
+              (sg_effect_operand_bytes_t){p.data, p.length - 1u}));
+}
+
 static bool valid_cluster_flag(sg_effect_operand_bytes_t flag) {
   return long_window_marker(flag) || valid_short_setting_option(flag);
 }
@@ -3898,15 +3905,10 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
        !long_window_marker(split) ||
        !setting_named_slot(c->operand_model->window_value_options, split)))
     return false;
-  if (c->helper_directory_prefix_requires_literal) {
-    sg_effect_operand_bytes_t prefix = c->helper_directory_prefix;
-    if (c->helper_directory_require_source_literal ||
-        (!valid_short_setting_option(prefix) &&
-         (prefix.length < 4u || prefix.data[prefix.length - 1u] != '=' ||
-          !long_window_marker(
-              (sg_effect_operand_bytes_t){prefix.data, prefix.length - 1u}))))
-      return false;
-  }
+  if (c->helper_directory_prefix_requires_literal &&
+      (c->helper_directory_require_source_literal ||
+       !valid_literal_attached_option_prefix(c->helper_directory_prefix)))
+    return false;
   if ((c->helper_directory_relative_to_wrapper ||
        helper_directory_kind(c->kind)) &&
       !c->helper_directory_argument)
@@ -5495,6 +5497,11 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   if ((checkpoint_prefix.data || checkpoint_prefix.length) &&
       (!r->pathname_budget_checkpoint_workspace_argument ||
        !valid_operand_bytes(checkpoint_prefix)))
+    return false;
+  if (r->pathname_budget_checkpoint_workspace_prefix_requires_literal &&
+      (r->pathname_budget_checkpoint_workspace_require_source_literal ||
+       !r->pathname_budget_checkpoint_workspace_argument ||
+       !valid_literal_attached_option_prefix(checkpoint_prefix)))
     return false;
   bool background_literal_key =
       r->action == SG_EFFECT_REQUIRE_BACKGROUND_PENDING_LIMIT &&
@@ -33527,7 +33534,7 @@ typedef struct {
   uint16_t edge;
   uint8_t phases, result_cap, smallest_passing, root_argument;
   bool proof_only, has_cuts, selective, literal_root, effective_root,
-      descendant;
+      descendant, literal_prefix;
 } pathname_checkpoint_memo_t;
 
 typedef struct {
@@ -33949,6 +33956,9 @@ static SHELL_NONNULL(1, 2, 4, 6) fact_truth_t read_workspace_checkpoint_operand(
     return FACT_UNKNOWN;
   if (checkpoint->literal_root && !admitted_static_source_word(cursor.value))
     return FACT_NO;
+  if (checkpoint->literal_prefix &&
+      !raw_argv_source_prefix(node, &cursor, checkpoint->root_prefix))
+    return FACT_NO;
   size_t length;
   if (!copy_certified_field(cmd, cursor.token, cursor.value, directory,
                             capacity, &length, position - cursor.first, NULL) ||
@@ -34169,6 +34179,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8, 9, 11) sg_error_t
       step->rule.pathname_budget_checkpoint_workspace_argument;
   bool literal_root =
       step->rule.pathname_budget_checkpoint_workspace_require_source_literal;
+  bool literal_prefix =
+      step->rule.pathname_budget_checkpoint_workspace_prefix_requires_literal;
   bool effective_root =
       step->rule.pathname_budget_checkpoint_workspace_requires_effective_root;
   bool descendant =
@@ -34182,6 +34194,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8, 9, 11) sg_error_t
       checkpoint->proof_only != proof_only ||
       checkpoint->root_argument != root_argument ||
       checkpoint->literal_root != literal_root ||
+      checkpoint->literal_prefix != literal_prefix ||
       checkpoint->effective_root != effective_root ||
       checkpoint->descendant != descendant ||
       !equal_operand_bytes(checkpoint->root_prefix, root_prefix)) {
@@ -34196,6 +34209,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8, 9, 11) sg_error_t
                                                .root_argument = root_argument,
                                                .root_prefix = root_prefix,
                                                .literal_root = literal_root,
+                                               .literal_prefix = literal_prefix,
                                                .effective_root = effective_root,
                                                .descendant = descendant};
     for (uint16_t at = 0; at < flow->point_count; ++at) {

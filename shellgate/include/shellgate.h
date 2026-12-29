@@ -4384,6 +4384,10 @@ typedef struct {
    * The argument and its prefix belong to the independently admitted
    * checkpoint invocation, not the command whose count is reset. */
   sg_effect_operand_bytes_t pathname_budget_checkpoint_workspace_prefix;
+  /* Require the declared attached control to be the unquoted prefix of
+   * one contributing source word. Its pathname suffix may be resolved
+   * separately. A value that synthesizes the control grants no cut. */
+  bool pathname_budget_checkpoint_workspace_prefix_requires_literal;
   /* Optional for a pipe equality or precedence policy. A sequence of up to four
    * netstrings, each containing one to eight netstring values. Empty is
    * permitted when at least one endpoint uses a KEEP_EMPTY precedence profile.

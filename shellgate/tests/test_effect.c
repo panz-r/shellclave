@@ -28115,6 +28115,83 @@ static void test_path_attempts_choose_workspace_by_launch_cwd(void) {
   st_policy_free(owner);
 }
 
+typedef struct {
+  const char *fields;
+  unsigned calls;
+  bool unresolved;
+  bool use_later;
+  const char *later_fields;
+  size_t distinct_word_offset;
+  const char *distinct_word_fields;
+  const char *spelling;
+  const char *other_spelling;
+  shell_expand_status_t other_evidence;
+  shell_expand_status_t pathname_evidence;
+  size_t pathname_match_count, pathname_match_mask, pathname_unmatched_mask;
+  size_t pathname_unmatched_count;
+  size_t pathname_match_run_start, pathname_match_run_length;
+  size_t pathname_fallback_suffix_length;
+} glob_fields_fixture_t;
+
+static shell_expand_status_t
+resolve_fixture_glob(const shell_expand_word_request_t *request,
+                     const char **argv, size_t *len, void *user) {
+  glob_fields_fixture_t *fixture = user;
+  const char *spelling = fixture->spelling ? fixture->spelling : "./*.fixture";
+  size_t width = strlen(spelling);
+  if (fixture->other_spelling &&
+      request->purpose == SHELL_EXPAND_WORD_ARGUMENT &&
+      request->word_length == strlen(fixture->other_spelling) &&
+      !memcmp(request->source + request->word_offset, fixture->other_spelling,
+              request->word_length)) {
+    *argv = NULL;
+    *len = 0u;
+    return fixture->other_evidence;
+  }
+  if (request->purpose != SHELL_EXPAND_WORD_ARGUMENT ||
+      request->word_length != width ||
+      memcmp(request->source + request->word_offset, spelling, width))
+    return SHELL_EXPAND_UNRESOLVED;
+  ++fixture->calls;
+  if (fixture->unresolved)
+    return SHELL_EXPAND_UNRESOLVED;
+  *argv = fixture->use_later && request->owner_offset ? fixture->later_fields
+                                                      : fixture->fields;
+  if (fixture->distinct_word_offset == request->word_offset)
+    *argv = fixture->distinct_word_fields;
+  *len = *argv ? strlen(*argv) : 0;
+  if (fixture->pathname_match_count)
+    *request->pathname_match_count = fixture->pathname_match_count;
+  if (fixture->pathname_match_mask)
+    *request->pathname_match_mask = fixture->pathname_match_mask;
+  if (fixture->pathname_unmatched_mask)
+    *request->pathname_unmatched_mask = fixture->pathname_unmatched_mask;
+  if (fixture->pathname_unmatched_count)
+    *request->pathname_unmatched_count = fixture->pathname_unmatched_count;
+  *request->pathname_match_run_start = fixture->pathname_match_run_start;
+  *request->pathname_match_run_length = fixture->pathname_match_run_length;
+  *request->pathname_fallback_suffix_length =
+      fixture->pathname_fallback_suffix_length;
+  return fixture->pathname_evidence ? fixture->pathname_evidence
+                                    : SHELL_EXPAND_RESOLVED;
+}
+
+static void check_source_fields(sg_gate_t *gate, const char *source,
+                                char *buffer, size_t bytes,
+                                sg_effect_status_t expected, uint64_t id) {
+  CHECK(sg_gate_evaluate(gate, source, strlen(source), buffer, bytes,
+                         &result) == SG_OK);
+  if (result.effect.status != expected)
+    fprintf(stderr, "field proof on %s: got %d expected %d; verdict %d\n",
+            source, result.effect.status, expected, result.verdict);
+  CHECK(result.effect.status == expected);
+  if (expected != SG_EFFECT_NO_MATCH) {
+    CHECK(result.effect.rule_id == id &&
+          result.effect.verdict == SG_VERDICT_DENY);
+    CHECK(sg_result_deciding_policy(&result).effect_rule_id == id);
+  }
+}
+
 static void test_path_attempts_are_bounded_by_lexical_workspace(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -28456,6 +28533,44 @@ static void test_path_attempts_are_bounded_by_lexical_workspace(void) {
   check(gate, prefixed_checkpoint, SG_EFFECT_NO_MATCH, 0, 0);
   directory_prefix[2] = 'r';
   check(gate, operand_checkpoint, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_effect_rule_t control = rule;
+  control.id += 57u;
+  control.pathname_budget_checkpoint_workspace_require_source_literal = false;
+  control.pathname_budget_checkpoint_workspace_prefix_requires_literal = true;
+  CHECK(sg_gate_set_effect_rules(gate, &control, 1) == SG_OK);
+  const char computed_root[] =
+      "ROOTS=/shared:blue publish_fixture blue/a; "
+      "if checkpoint_fixture --root=\"$root\" green; then "
+      "ROOTS=/shared:blue publish_fixture blue/b; true; else false; fi";
+  const char computed_option[] =
+      "ROOTS=/shared:blue publish_fixture blue/a; "
+      "if checkpoint_fixture \"$root\" green; then "
+      "ROOTS=/shared:blue publish_fixture blue/b; true; else false; fi";
+  check(gate, prefixed_checkpoint, SG_EFFECT_NO_MATCH, 0, 0);
+  glob_fields_fixture_t computed = {
+      .spelling = "--root=\"$root\"",
+      .fields = "13:--root=./blue,",
+      .distinct_word_offset = SIZE_MAX,
+  };
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_fixture_glob,
+                                        &computed) == SG_OK);
+  size_t bytes = sg_gate_evaluate_size_hint(sizeof computed_root);
+  char *buffer = malloc(bytes);
+  CHECK(buffer);
+  check_source_fields(gate, computed_root, buffer, bytes, SG_EFFECT_NO_MATCH,
+                      0);
+  computed.spelling = "\"$root\"";
+  check_source_fields(gate, computed_option, buffer, bytes, SG_EFFECT_UNKNOWN,
+                      control.id);
+  control.action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
+  CHECK(sg_gate_set_effect_rules(gate, &control, 1) == SG_OK);
+  check_source_fields(gate, computed_option, buffer, bytes, SG_EFFECT_MATCH,
+                      control.id);
+  free(buffer);
+  CHECK(sg_gate_set_expand_word_netargv(gate, NULL, NULL) == SG_OK);
+  control.pathname_budget_checkpoint_workspace_prefix =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("root=");
+  CHECK(sg_gate_set_effect_rules(gate, &control, 1) == SG_ERR_INVALID);
   sg_effect_rule_t prefixes[] = {rule, rule};
   prefixes[1].id++;
   prefixes[1].pathname_budget_checkpoint_workspace_prefix =
@@ -32280,83 +32395,6 @@ static void test_expanded_data_argument(void) {
   sg_gate_free(gate);
   st_policy_free(long_shape);
   st_policy_free(shape);
-}
-
-typedef struct {
-  const char *fields;
-  unsigned calls;
-  bool unresolved;
-  bool use_later;
-  const char *later_fields;
-  size_t distinct_word_offset;
-  const char *distinct_word_fields;
-  const char *spelling;
-  const char *other_spelling;
-  shell_expand_status_t other_evidence;
-  shell_expand_status_t pathname_evidence;
-  size_t pathname_match_count, pathname_match_mask, pathname_unmatched_mask;
-  size_t pathname_unmatched_count;
-  size_t pathname_match_run_start, pathname_match_run_length;
-  size_t pathname_fallback_suffix_length;
-} glob_fields_fixture_t;
-
-static shell_expand_status_t
-resolve_fixture_glob(const shell_expand_word_request_t *request,
-                     const char **argv, size_t *len, void *user) {
-  glob_fields_fixture_t *fixture = user;
-  const char *spelling = fixture->spelling ? fixture->spelling : "./*.fixture";
-  size_t width = strlen(spelling);
-  if (fixture->other_spelling &&
-      request->purpose == SHELL_EXPAND_WORD_ARGUMENT &&
-      request->word_length == strlen(fixture->other_spelling) &&
-      !memcmp(request->source + request->word_offset, fixture->other_spelling,
-              request->word_length)) {
-    *argv = NULL;
-    *len = 0u;
-    return fixture->other_evidence;
-  }
-  if (request->purpose != SHELL_EXPAND_WORD_ARGUMENT ||
-      request->word_length != width ||
-      memcmp(request->source + request->word_offset, spelling, width))
-    return SHELL_EXPAND_UNRESOLVED;
-  ++fixture->calls;
-  if (fixture->unresolved)
-    return SHELL_EXPAND_UNRESOLVED;
-  *argv = fixture->use_later && request->owner_offset ? fixture->later_fields
-                                                      : fixture->fields;
-  if (fixture->distinct_word_offset == request->word_offset)
-    *argv = fixture->distinct_word_fields;
-  *len = *argv ? strlen(*argv) : 0;
-  if (fixture->pathname_match_count)
-    *request->pathname_match_count = fixture->pathname_match_count;
-  if (fixture->pathname_match_mask)
-    *request->pathname_match_mask = fixture->pathname_match_mask;
-  if (fixture->pathname_unmatched_mask)
-    *request->pathname_unmatched_mask = fixture->pathname_unmatched_mask;
-  if (fixture->pathname_unmatched_count)
-    *request->pathname_unmatched_count = fixture->pathname_unmatched_count;
-  *request->pathname_match_run_start = fixture->pathname_match_run_start;
-  *request->pathname_match_run_length = fixture->pathname_match_run_length;
-  *request->pathname_fallback_suffix_length =
-      fixture->pathname_fallback_suffix_length;
-  return fixture->pathname_evidence ? fixture->pathname_evidence
-                                    : SHELL_EXPAND_RESOLVED;
-}
-
-static void check_source_fields(sg_gate_t *gate, const char *source,
-                                char *buffer, size_t bytes,
-                                sg_effect_status_t expected, uint64_t id) {
-  CHECK(sg_gate_evaluate(gate, source, strlen(source), buffer, bytes,
-                         &result) == SG_OK);
-  if (result.effect.status != expected)
-    fprintf(stderr, "field proof on %s: got %d expected %d; verdict %d\n",
-            source, result.effect.status, expected, result.verdict);
-  CHECK(result.effect.status == expected);
-  if (expected != SG_EFFECT_NO_MATCH) {
-    CHECK(result.effect.rule_id == id &&
-          result.effect.verdict == SG_VERDICT_DENY);
-    CHECK(sg_result_deciding_policy(&result).effect_rule_id == id);
-  }
 }
 
 static void check_checkpoint_literal_argv(sg_gate_t *gate,
