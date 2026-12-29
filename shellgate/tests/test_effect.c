@@ -49757,6 +49757,23 @@ static void test_named_profile_can_reset_prior_explicit_setting(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "transport --config=bad --clear-all --config=good",
         SG_EFFECT_NO_MATCH, 0, 0);
+  model.setting_explicit_require_literal = false;
+  model.setting_explicit_require_control_literal = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  fields.spelling = "--profile=\"$SELECTOR\"";
+  fields.fields = "16:--profile=strict,";
+  check_source_fields(gate, "transport --profile=\"$SELECTOR\"", buffer, size,
+                      SG_EFFECT_NO_MATCH, 0);
+  fields.spelling = "\"$SELECTOR\"";
+  check_source_fields(gate, "PROFILE=strict transport \"$SELECTOR\"", buffer,
+                      size, SG_EFFECT_UNKNOWN, rule.id);
+  fields.fields = "6:strict,";
+  check_source_fields(gate, "transport --profile \"$SELECTOR\"", buffer, size,
+                      SG_EFFECT_NO_MATCH, 0);
+  fields.spelling = "-P\"$SELECTOR\"";
+  fields.fields = "8:-Pstrict,";
+  check_source_fields(gate, "transport -P\"$SELECTOR\"", buffer, size,
+                      SG_EFFECT_NO_MATCH, 0);
   model.setting_named_profile_values = (sg_effect_operand_bytes_t)OPERAND_TEXT(
       "9:!--config,5:reset,0:,8:--config,5:reset,3:old,");
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);

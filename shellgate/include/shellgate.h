@@ -2236,6 +2236,12 @@ typedef struct {
    * selections and the declared resets still take effect. Independent
    * configuration selectors use setting_named_profile_require_literal. */
   bool setting_explicit_require_literal;
+  /* Require the option control spelling to be source literal, while a
+   * split or attached setting value may be computed. A dynamic attached
+   * word must have a literal plain prefix through the value-taking option
+   * (including "=" for a long option) and contribute exactly one field.
+   * Expanded controls stay unproved and do not expose fallback. */
+  bool setting_explicit_require_control_literal;
   /* The first declared explicit request owns this layer until an authored
    * explicit-layer reset. Later occurrences still obey the option grammar
    * but do not replace the first choice or its unknown evidence. An
