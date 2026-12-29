@@ -57295,7 +57295,8 @@ dep_validate_graph(const shell_dep_graph_t *g) {
             (predicate == SHELL_CONDITIONAL_STRING_EQUAL ||
              predicate == SHELL_CONDITIONAL_STRING_NOT_EQUAL ||
              shell_conditional_order(predicate) ||
-             shell_conditional_pattern(predicate)) &&
+             shell_conditional_pattern(predicate) ||
+             predicate == SHELL_CONDITIONAL_DECIMAL_CAPTURE) &&
             !dep_static_conditional_truth_valid(&n->cmd))
           dep_validation_error(
               &r, "CMD node %u: inconsistent binary string truth", i);

@@ -18730,6 +18730,8 @@ TEST(public_iterator_malformed_case_group_recovery) {
  * connectors and operands are not outer list operators or reserved words. */
 TEST(unsupported_conditional_lexical_identity) {
   static const char *const cases[] = {
+      "[[ inv42 =~ inv([0123456789]+) && case ]]",
+      "[[ $value =~ inv([0123456789]+) ]]",
       "[[ inv42 =~ inv([0-9]+) ]]",
       "[[ 42 =~ ([0-9]+) || case ]]",
       "[[ inv42z =~ ^inv([0-9]+)z$ && while ]]",
@@ -18772,6 +18774,12 @@ TEST(unsupported_conditional_lexical_identity) {
         SHELL_OK);
   CHECK(fast.count == 2 && fast.cmds[0].kind == SHELL_COMMAND_CONDITIONAL &&
         fast.cmds[1].start == strlen("[[ x =~ y || case ]]; "));
+  const char direct[] = "[[ inv42 =~ inv([0123456789]+) ]]";
+  CHECK(shell_parse_fast(direct, sizeof direct - 1u, NULL, &fast) == SHELL_OK);
+  CHECK(fast.count == 1 && fast.cmds[0].kind == SHELL_COMMAND_CONDITIONAL);
+  CHECK(!shell_tokenizer_has_unsupported_semantics(direct, sizeof direct - 1u));
+  CHECK(shell_process_validate_supported_source(direct, sizeof direct - 1u,
+                                                NULL) == SHELL_PROCESS_OK);
   const char captured[] = "[[ inv42 =~ inv([0-9]+) ]]; echo tail";
   CHECK(shell_parse_fast(captured, sizeof(captured) - 1, NULL, &fast) ==
         SHELL_OK);

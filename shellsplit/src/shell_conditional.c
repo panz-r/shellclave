@@ -230,17 +230,41 @@ static SHELL_NONNULL(1, 4) bool conditional_decimal_capture_recipe(
   return true;
 }
 
+/* A simple literal subject can be certified without locale, expansion or
+ * scratch-lifetime assumptions. This is intentionally not an argv decoder. */
+static SHELL_NONNULL(1) bool conditional_decimal_literal(const char *text,
+                                                         size_t length) {
+  if (!length || length > UINT8_MAX)
+    return false;
+  SHELL_SOURCE_WORD_SCAN(length);
+  if (shell_source_work_exhausted())
+    return false;
+  for (size_t i = 0; i < length; ++i)
+    if (!shell_ascii_alnum((unsigned char)text[i]) && text[i] != '_')
+      return false;
+  return true;
+}
+
+static SHELL_NONNULL(1, 2) bool conditional_decimal_affixes(
+    const char *pattern, const conditional_decimal_recipe_t *r) {
+  size_t pre = r->prefix - r->anchored_start;
+  size_t post = r->end - r->suffix - r->anchored_end;
+  return !(pre && shell_ascii_digit((unsigned char)pattern[r->prefix - 1u])) &&
+         !(post && shell_ascii_digit((unsigned char)pattern[r->suffix]));
+}
+
 /* Bash switches word framing on the RHS of =~: the bounded parentheses
  * surround a decimal run and do not end the shell word. */
-static SHELL_NONNULL(1, 4) bool conditional_decimal_capture_word(const char *s,
-                                                                 size_t n,
-                                                                 size_t start,
-                                                                 size_t *end) {
+static SHELL_NONNULL(1, 4, 5) bool conditional_decimal_capture_word(
+    const char *s, size_t n, size_t start, size_t *end, bool *portable) {
   conditional_decimal_recipe_t recipe;
-  if (!conditional_decimal_capture_recipe(s, n, start, &recipe) ||
-      recipe.end == n || !shell_source_space((unsigned char)s[recipe.end]))
+  if (!conditional_decimal_capture_recipe(s + start, n - start, 0, &recipe) ||
+      recipe.end == n - start ||
+      !shell_source_space((unsigned char)s[start + recipe.end]))
     return false;
-  *end = recipe.end;
+  *end = start + recipe.end;
+  *portable =
+      !recipe.digit_range && conditional_decimal_affixes(s + start, &recipe);
   return true;
 }
 
@@ -255,8 +279,7 @@ shell_decimal_capture_result_t shell_conditional_decimal_capture(
   size_t post = r.end - r.suffix - r.anchored_end;
   /* A numeric affix may need backtracking inside a digit run. This tier
    * only compares affixes between runs. Refusal is not a failed match. */
-  if ((pre && shell_ascii_digit((unsigned char)pattern[r.prefix - 1u])) ||
-      (post && shell_ascii_digit((unsigned char)pattern[r.suffix])))
+  if (!conditional_decimal_affixes(pattern, &r))
     return SHELL_DECIMAL_CAPTURE_UNCOVERED;
   SHELL_SOURCE_WORD_SCAN(text_length);
   if (shell_source_work_exhausted())
@@ -541,11 +564,18 @@ static SHELL_NONNULL(1, 5) shell_conditional_primary_t
       /* In Bash's regex operand mode these punctuation bytes can start
        * the word. Ordinary word framing cannot establish their grammar;
        * leave it unsupported rather than asserting a missing operand. */
+      bool portable_capture;
       if (unmodeled_operator && *spelling == '=' &&
-          conditional_decimal_capture_word(s, n, p, &end)) {
+          conditional_decimal_capture_word(s, n, p, &end, &portable_capture)) {
         r.operand_count = 2;
         r.operands[1] = p;
         r.operand_lengths[1] = end - p;
+        if (portable_capture && !inside_group &&
+            conditional_decimal_literal(s + r.operands[0],
+                                        r.operand_lengths[0])) {
+          r.predicate = SHELL_CONDITIONAL_DECIMAL_CAPTURE;
+          r.unsupported = false;
+        }
       } else {
         if (unmodeled_operator && *spelling == '=' &&
             (s[p] == '(' || s[p] == '|')) {
@@ -610,7 +640,7 @@ typedef struct {
   size_t length, position;
   shell_conditional_t *result;
   unsigned depth;
-  bool compound, unsupported;
+  bool compound, unsupported, capture;
 } condition_parser_t;
 
 /* The public single-primary summary follows parsing, including unfinished
@@ -809,6 +839,7 @@ static SHELL_NONNULL(1) uint16_t condition_expression(condition_parser_t *p) {
           if (end > p->position)
             p->position = end;
         }
+      p->capture |= primary.predicate == SHELL_CONDITIONAL_DECIMAL_CAPTURE;
       p->unsupported |= primary.unsupported;
       p->result->features |= primary.pattern_features;
       if (!p->compound) {
@@ -888,6 +919,9 @@ static SHELL_NONNULL(1, 5) void conditional_parse_prefix_into(
   condition_parser_t parser = {
       .source = s, .length = n, .position = p, .result = r};
   r->root = condition_expression(&parser);
+  /* Capture writes require one execution occurrence. The aggregate Boolean
+   * result alone cannot describe which member changed the match register. */
+  parser.unsupported |= parser.capture && parser.compound;
   if (classified_end)
     *classified_end = parser.position;
   if (shell_source_resource_error() != SHELL_OK)
@@ -1074,6 +1108,18 @@ static SHELL_NONNULL(1, 2, 3, 4) bool conditional_evaluate(
     const char *source, const shell_conditional_primary_t *condition,
     const shell_conditional_value_t values[2], bool *truth,
     shell_bash_option_domain_t option_domain, bool intrinsic_numeric) {
+  if (condition->predicate == SHELL_CONDITIONAL_DECIMAL_CAPTURE) {
+    const char *subject = source + condition->operands[0];
+    size_t subject_length = condition->operand_lengths[0];
+    shell_decimal_capture_t capture;
+    shell_decimal_capture_result_t result = shell_conditional_decimal_capture(
+        source + condition->operands[1], condition->operand_lengths[1], subject,
+        subject_length, false, &capture);
+    if (result == SHELL_DECIMAL_CAPTURE_UNCOVERED)
+      return false;
+    *truth = (result == SHELL_DECIMAL_CAPTURE_MATCH) != condition->negated;
+    return true;
+  }
   if (shell_conditional_numeric(condition->predicate)) {
     shell_arithmetic_scalar_result_t operands[2];
     for (unsigned i = 0; i < 2; ++i) {

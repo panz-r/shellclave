@@ -128,6 +128,9 @@ typedef enum {
    * Zero denotes $0; positive indices query positional-argument presence,
    * not scalar variables. Negative indices name no argument. */
   SHELL_CONDITIONAL_POSITIONAL_SET,
+  /* A source-certified decimal capture updates the Bash match register.
+   * It is not a passive string comparison and is not an external invocation. */
+  SHELL_CONDITIONAL_DECIMAL_CAPTURE,
 } shell_conditional_predicate_t;
 
 /**

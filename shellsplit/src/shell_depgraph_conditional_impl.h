@@ -227,6 +227,12 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
     if (!operation->expansion_pending) {
       operand->source = (dep_token_t){ctx->context->cmd + primary->operands[i],
                                       (uint32_t)primary->operand_lengths[i]};
+      /* The parser certified both immutable spans. The regex RHS is not an
+       * ordinary shell word containing glob or substitution operands. */
+      if (primary->predicate == SHELL_CONDITIONAL_DECIMAL_CAPTURE) {
+        ++operation->operand;
+        continue;
+      }
       bool reached =
           dep_condition_qualified(ctx, operation->active, primary->operands[i]);
       if (reached && !shell_conditional_name_query(primary->predicate)) {
@@ -343,7 +349,8 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
        primary->predicate == SHELL_CONDITIONAL_STRING_EQUAL ||
        primary->predicate == SHELL_CONDITIONAL_STRING_NOT_EQUAL ||
        primary->predicate == SHELL_CONDITIONAL_PATTERN_MATCH ||
-       primary->predicate == SHELL_CONDITIONAL_PATTERN_NOT_MATCH);
+       primary->predicate == SHELL_CONDITIONAL_PATTERN_NOT_MATCH ||
+       primary->predicate == SHELL_CONDITIONAL_DECIMAL_CAPTURE);
   for (unsigned i = 0; i < primary->operand_count && literal_only; ++i)
     literal_only = !shell_conditional_word_dynamic(
         operation->operands[i].source.start, operation->operands[i].source.len);

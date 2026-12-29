@@ -19983,6 +19983,26 @@ TEST(optind_literal_reset_does_not_admit_arbitrary_integer_writes) {
   pass_count++;
 }
 
+TEST(literal_decimal_regex_publishes_typed_conditional_status) {
+  const char *const scripts[] = {
+      "[[ inv42 =~ inv([0123456789]+) ]]",
+      "[[ zone42 =~ inv([0123456789]+) ]]",
+      "[[ ! inv42 =~ inv([0123456789]+) ]]",
+  };
+  shell_dep_graph_t graph;
+  for (size_t i = 0; i < sizeof scripts / sizeof scripts[0]; ++i) {
+    ASSERT(parse(scripts[i], &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int owner = find_nth_cmd(&graph, 0);
+    ASSERT(owner >= 0);
+    const shell_dep_cmd_t *cmd = &graph.nodes[owner].cmd;
+    ASSERT(cmd->conditional_predicate == SHELL_CONDITIONAL_DECIMAL_CAPTURE);
+    ASSERT(cmd->conditional_truth ==
+           (i ? SHELL_CONDITIONAL_FALSE : SHELL_CONDITIONAL_TRUE));
+  }
+  pass_count++;
+}
+
 TEST(getopts_proves_only_a_bounded_parent_request_shape) {
   static const struct {
     const char *source;
@@ -42853,6 +42873,7 @@ int main(int argc, char **argv) {
   RUN(read_publication_distinguishes_failure_assignment_and_selected_origin);
   RUN(read_retains_literal_inline_payload_and_its_original_open);
   RUN(optind_literal_reset_does_not_admit_arbitrary_integer_writes);
+  RUN(literal_decimal_regex_publishes_typed_conditional_status);
   RUN(getopts_proves_only_a_bounded_parent_request_shape);
   RUN(read_local_inline_line_does_not_infer_an_inherited_cursor);
   RUN(read_local_process_source_is_one_whole_child_on_the_read_descriptor);
