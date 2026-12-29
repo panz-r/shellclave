@@ -4357,6 +4357,10 @@ static void decimal_capture_origin_tracks_overwrite_clear_and_merge(void) {
       {"[[ inv42 =~ inv([0123456789]+) ]]; "
        "if [[ '' == \"$flag\" ]]; then :; fi; inspect",
        "42", SHELL_DEP_CAPTURE_SET},
+      {"[[ inv42 =~ ^inv([4420]+)$ ]]; inspect", "42", SHELL_DEP_CAPTURE_SET},
+      {"[[ inv427 =~ ^inv([024]+)7$ ]]; inspect", "42", SHELL_DEP_CAPTURE_SET},
+      {"[[ inv42 =~ inv([024]+) ]]; [[ zone7 =~ ^zone([024]+)$ ]]; inspect",
+       NULL, SHELL_DEP_CAPTURE_CLEARED},
   };
   for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
     const char *source = cases[t].script;

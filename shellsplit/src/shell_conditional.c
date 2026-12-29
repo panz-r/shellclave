@@ -192,6 +192,7 @@ static SHELL_NONNULL(1, 5) bool comparison_rhs(
 
 typedef struct {
   size_t prefix, suffix, end;
+  uint16_t digit_mask;
   bool anchored_start, anchored_end, digit_range;
 } conditional_decimal_recipe_t;
 
@@ -202,7 +203,6 @@ typedef struct {
 static SHELL_NONNULL(1, 4) bool conditional_decimal_capture_recipe(
     const char *s, size_t n, size_t start, conditional_decimal_recipe_t *out) {
   static const char range[] = "([0-9]+)";
-  static const char digits[] = "([0123456789]+)";
   size_t at = start;
   bool anchored_start = at < n && s[at] == '^';
   at += anchored_start;
@@ -212,10 +212,23 @@ static SHELL_NONNULL(1, 4) bool conditional_decimal_capture_recipe(
   size_t prefix = at;
   bool digit_range =
       n - at >= sizeof range - 1u && !memcmp(s + at, range, sizeof range - 1u);
-  if (!digit_range && (n - at < sizeof digits - 1u ||
-                       memcmp(s + at, digits, sizeof digits - 1u)))
-    return false;
-  at += digit_range ? sizeof range - 1u : sizeof digits - 1u;
+  uint16_t digit_mask = 0;
+  if (digit_range) {
+    digit_mask = UINT16_C(0x03ff);
+    at += sizeof range - 1u;
+  } else {
+    if (n - at < 6u || s[at] != '(' || s[at + 1u] != '[')
+      return false;
+    at += 2u;
+    while (at < n && at - start < 64u &&
+           shell_ascii_digit((unsigned char)s[at])) {
+      digit_mask |= (uint16_t)(UINT16_C(1) << (s[at] - '0'));
+      ++at;
+    }
+    if (!digit_mask || n - at < 3u || memcmp(s + at, "]+)", 3u))
+      return false;
+    at += 3u;
+  }
   size_t suffix = at;
   while (at < n && at - start < 64u &&
          (shell_ascii_alnum((unsigned char)s[at]) || s[at] == '_'))
@@ -226,7 +239,8 @@ static SHELL_NONNULL(1, 4) bool conditional_decimal_capture_recipe(
   if (at - start > 64u || shell_source_work_exhausted())
     return false;
   *out = (conditional_decimal_recipe_t){
-      prefix, suffix, at, anchored_start, anchored_end, digit_range};
+      prefix,         suffix,       at,         digit_mask,
+      anchored_start, anchored_end, digit_range};
   return true;
 }
 
@@ -245,12 +259,18 @@ static SHELL_NONNULL(1) bool conditional_decimal_literal(const char *text,
   return true;
 }
 
+static bool conditional_decimal_member(uint16_t digits, unsigned char c) {
+  return shell_ascii_digit(c) && (digits & (UINT16_C(1) << (c - '0')));
+}
+
 static SHELL_NONNULL(1, 2) bool conditional_decimal_affixes(
     const char *pattern, const conditional_decimal_recipe_t *r) {
   size_t pre = r->prefix - r->anchored_start;
   size_t post = r->end - r->suffix - r->anchored_end;
-  return !(pre && shell_ascii_digit((unsigned char)pattern[r->prefix - 1u])) &&
-         !(post && shell_ascii_digit((unsigned char)pattern[r->suffix]));
+  return !(pre && conditional_decimal_member(
+                      r->digit_mask, (unsigned char)pattern[r->prefix - 1u])) &&
+         !(post && conditional_decimal_member(
+                       r->digit_mask, (unsigned char)pattern[r->suffix]));
 }
 
 /* Bash switches word framing on the RHS of =~: the bounded parentheses
@@ -289,13 +309,15 @@ shell_decimal_capture_result_t shell_conditional_decimal_capture(
       if ((unsigned char)text[i] >= 128u)
         return SHELL_DECIMAL_CAPTURE_UNCOVERED;
   for (size_t cursor = 0; cursor < text_length;) {
-    if (!shell_ascii_digit((unsigned char)text[cursor])) {
+    if (!conditional_decimal_member(r.digit_mask,
+                                    (unsigned char)text[cursor])) {
       ++cursor;
       continue;
     }
     size_t start = cursor++;
-    while (cursor < text_length &&
-           shell_ascii_digit((unsigned char)text[cursor]))
+    while (
+        cursor < text_length &&
+        conditional_decimal_member(r.digit_mask, (unsigned char)text[cursor]))
       ++cursor;
     if (start < pre || text_length - cursor < post ||
         (r.anchored_start && start != pre) ||

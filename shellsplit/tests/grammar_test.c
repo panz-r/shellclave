@@ -18811,6 +18811,12 @@ TEST(decimal_capture_preserves_leftmost_full_and_group_ranges) {
       {"inv([0-9]+)2", "inv4242", SHELL_DECIMAL_CAPTURE_UNCOVERED, 0, 0, 0, 0},
       {"inv([0-9]+)|zone", "inv42", SHELL_DECIMAL_CAPTURE_UNCOVERED, 0, 0, 0,
        0},
+      {"inv([420]+)", "inv427", SHELL_DECIMAL_CAPTURE_MATCH, 0, 5, 3, 5},
+      {"7([02468]+)9", "72497289", SHELL_DECIMAL_CAPTURE_MATCH, 0, 4, 1, 3},
+      {"^inv([42]+)$", "inv427", SHELL_DECIMAL_CAPTURE_MISS, 0, 0, 0, 0},
+      {"^inv([42]+)2$", "inv422", SHELL_DECIMAL_CAPTURE_UNCOVERED, 0, 0, 0, 0},
+      {"inv([04-9]+)", "inv42", SHELL_DECIMAL_CAPTURE_UNCOVERED, 0, 0, 0, 0},
+      {"inv([]+)", "inv42", SHELL_DECIMAL_CAPTURE_UNCOVERED, 0, 0, 0, 0},
   };
   for (size_t i = 0; i < ARRAY_COUNT(cases); ++i) {
     shell_decimal_capture_t offsets = {99, 99, 99, 99};

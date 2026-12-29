@@ -13699,6 +13699,17 @@ test_decimal_capture_operand_requires_its_live_declared_pattern(void) {
         "[[ inv42 =~ inv([0123456789]+) ]]; "
         "( bill \"${BASH_REMATCH[1]}\" )",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, receipt.id);
+  static const char restricted[] = "^inv([024]+)7$";
+  receipt.first.decimal_capture_pattern =
+      (sg_effect_operand_bytes_t){restricted, sizeof restricted - 1u};
+  receipt.first.decimal_capture_subject = (sg_effect_operand_bytes_t){0};
+  CHECK(sg_gate_set_effect_rules(gate, &receipt, 1) == SG_OK);
+  check(gate, "[[ inv427 =~ ^inv([024]+)7$ ]]; bill \"${BASH_REMATCH[1]}\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "[[ inv427 =~ ^inv([024]+)7$ ]]; [[ zone8 =~ zone([08]+) ]]; "
+        "bill \"${BASH_REMATCH[1]}\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, receipt.id);
   sg_gate_free(gate);
   st_policy_free(bill);
 }

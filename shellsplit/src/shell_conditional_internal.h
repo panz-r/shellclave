@@ -547,7 +547,7 @@ typedef struct {
 /* Bounded unquoted single-capture recipe, with literal ASCII affixes and
  * optional start/end anchors. The caller establishes case-sensitive matching.
  * A range requires certified C/POSIX collation. Without that contract,
- * admit only the explicit digit list, and only on an ASCII subject. Offsets
+ * admit only explicit digit lists, and only on an ASCII subject. Offsets
  * into the NUL-free subject are half-open and written only on MATCH. */
 shell_decimal_capture_result_t shell_conditional_decimal_capture(
     const char *pattern, size_t pattern_length, const char *text,
