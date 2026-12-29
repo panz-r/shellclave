@@ -4525,6 +4525,13 @@ static void fixed_errexit_distinguishes_entered_failure_from_bypass(void) {
       {"if true; then false && :; fi; : after", true, false, true},
       {"if { false; :; }; then :; fi; : after", true, false, true},
       {"if true; then false; fi && :; : after", true, false, true},
+      {"case x in x) false && :;; esac; : after", true, false, true},
+      {"case x in x) false;; esac; : after", false, true, true},
+      {"case x in x) false;; esac || :; : after", true, false, true},
+      {"case x in x) false ;& y) :;; esac; : after", false, true, true},
+      {"case x in x) false && : ;& y) :;; esac; : after", true, false, true},
+      {"case x in x) false ;& y) :;; esac && :; : after", true, false, true},
+      {"case x in y) false;; esac; : after", true, false, true},
   };
   for (size_t j = 0; j < sizeof cases / sizeof *cases; ++j) {
     size_t n = strlen(cases[j].source);

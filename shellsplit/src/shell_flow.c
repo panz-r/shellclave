@@ -757,7 +757,8 @@ static SHELL_NONNULL(1,
     if (fixed_errexit && recipe.kind != CONTROL_RETURN &&
         recipe.kind != CONTROL_PREDICATE && recipe.kind != CONTROL_PIPELINE &&
         recipe.kind != CONTROL_REDIRECT_ONLY && recipe.kind != CONTROL_LIST &&
-        recipe.kind != CONTROL_IF && recipe.kind != CONTROL_SUBSHELL)
+        recipe.kind != CONTROL_IF && recipe.kind != CONTROL_SUBSHELL &&
+        recipe.kind != CONTROL_CASE && recipe.kind != CONTROL_ORDERED_CASE)
       return false;
     build.observes_incoming |= recipe.kind == CONTROL_SCOPED_EXIT &&
                                !shell_flow_returning_mask(recipe.flags);
