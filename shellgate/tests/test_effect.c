@@ -7098,6 +7098,26 @@ static void test_pipe_environment_precedence(void) {
   CHECK(sg_gate_set_effect_rules(gate, &inherited, 1) == SG_OK);
   check_with_limits(gate, across_export_alternatives, &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
+  enum { SHARED_INHERITED_PIPE_RULES = 768 };
+  sg_effect_rule_t *parallel =
+      calloc(SHARED_INHERITED_PIPE_RULES, sizeof(*parallel));
+  CHECK(parallel);
+  inherited.pipe_environment_classes = (sg_effect_operand_bytes_t){0};
+  for (size_t j = 0; j < SHARED_INHERITED_PIPE_RULES; ++j) {
+    parallel[j] = inherited;
+    parallel[j].id += j;
+  }
+  CHECK(sg_gate_set_effect_rules(gate, parallel, SHARED_INHERITED_PIPE_RULES) ==
+        SG_OK);
+  free(parallel);
+  size_t inherited_edge_scans = sg_test_pipe_key_edge_walks();
+  check_with_limits(gate, shared_export_choice, &limits, SG_EFFECT_NO_MATCH, 0,
+                    0);
+  CHECK(sg_test_pipe_key_edge_walks() - inherited_edge_scans == 2u);
+  inherited_edge_scans = sg_test_pipe_key_edge_walks();
+  check_with_limits(gate, across_export_alternatives, &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, inherited.id);
+  CHECK(sg_test_pipe_key_edge_walks() - inherited_edge_scans == 2u);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   char scratch_names[] = "JOB_ALL:JOB_COLLATE:JOB_LANG";
   sg_effect_rule_t copied = rule;

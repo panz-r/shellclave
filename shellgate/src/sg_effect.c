@@ -7764,9 +7764,16 @@ static SHELL_NONNULL(1,
              (sg_effect_operand_bytes_t){b->path, b->path_length});
 }
 
-static SHELL_NONNULL(1, 2) bool same_pipe_key_projection(
+static SHELL_NONNULL(1) bool shareable_pipe_evidence(
+    const sg_effect_rule_t *r) {
+  return pipe_key_action(r->action) || r->pipe_environment_include_inherited;
+}
+
+static SHELL_NONNULL(1, 2) bool same_pipe_evidence_projection(
     const sg_effect_rule_t *a, const sg_effect_rule_t *b) {
-  return pipe_key_action(b->action) &&
+  return shareable_pipe_evidence(b) &&
+         a->pipe_environment_include_inherited ==
+             b->pipe_environment_include_inherited &&
          a->pipe_key_lexical_directory == b->pipe_key_lexical_directory &&
          same_pipe_key_role(&a->first, &b->first) &&
          same_pipe_key_role(&a->second, &b->second) &&
@@ -7890,11 +7897,11 @@ static SHELL_NONNULL(1, 2) void prepare_evidence_projection_groups(
     sg_effect_step_t *head = &plan->steps[first];
     size_t end = first + 1u;
     const sg_effect_rule_t *a = &source[head->projection_group];
-    bool pipe = pipe_key_action(head->rule.action);
+    bool pipe = shareable_pipe_evidence(&head->rule);
     if (pipe || selective_pending_projection(a)) {
       while (end < plan->count) {
         const sg_effect_rule_t *b = &source[plan->steps[end].projection_group];
-        bool equal = pipe ? same_pipe_key_projection(a, b)
+        bool equal = pipe ? same_pipe_evidence_projection(a, b)
                           : same_selective_pending_projection(a, b);
         if (!equal)
           break;
@@ -24246,7 +24253,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) sg_error_t
       step->rule.action == SG_EFFECT_DENY_IF_PIPE_ENV_LITERAL_MISMATCH ||
       step->rule.action == SG_EFFECT_DENY_IF_PIPE_ENV_INCOMPATIBLE ||
       step->rule.action == SG_EFFECT_DENY_IF_PIPE_KEYS_INCOMPATIBLE;
-  uint16_t group = keys ? step->projection_group : 0u;
+  uint16_t group =
+      shareable_pipe_evidence(&step->rule) ? step->projection_group : 0u;
   if (group && group == pipes->complete_key_group &&
       proof_only == pipes->complete_key_proof_only) {
     if (pipes->complete_key_visits > SG_EFFECT_MAX_VISITS - *visits)
@@ -24263,7 +24271,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) sg_error_t
   uint32_t begin = *visits;
   uint16_t possible_key_edge = UINT16_MAX;
 #ifdef SHELLGATE_TEST_ALLOCATOR
-  if (keys)
+  if (shareable_pipe_evidence(&step->rule))
     ++test_pipe_key_edge_walks;
 #endif
   pipe_property_projection_t properties;
