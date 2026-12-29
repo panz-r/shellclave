@@ -36,6 +36,12 @@ if wait -np winner -- '' 2>/dev/null </dev/null/no-such-child; then exit 104; el
 [[ $rc == 1 && $winner == stale ]] || exit 105
 if winner=local wait -np winner -- '' 2>/dev/null; then exit 106; else rc=$?; fi
 [[ $rc == 127 && ! -v winner ]] || exit 107
+# Hold the candidate live long enough to make it eligible at wait entry.
+( sleep 1; exit 127 ) &
+child=$!
+winner=stale
+if wait -fn -p winner -- "$!" 2>/dev/null; then exit 108; else rc=$?; fi
+[[ $rc == 127 && $winner == "$child" ]] || exit 109
 ]=]
   RESULT_VARIABLE status ERROR_VARIABLE diagnostic TIMEOUT 5)
 if(NOT "${status}" STREQUAL "0" OR NOT "${diagnostic}" STREQUAL "")

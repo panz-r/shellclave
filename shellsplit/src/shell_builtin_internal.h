@@ -3,6 +3,7 @@
 
 #include "shell_builtin_word_internal.h"
 #include "shell_source_internal.h"
+#include "shell_word_internal.h"
 #include <limits.h>
 
 /* Private operand roles shared by source validation and named-FD mutation
@@ -294,6 +295,7 @@ typedef enum {
   SHELL_WAIT_RESULT_BOUNDARY,
   SHELL_WAIT_RESULT_FIRST_SELECTOR,
   SHELL_WAIT_RESULT_EMPTY,
+  SHELL_WAIT_RESULT_LAST,
   SHELL_WAIT_RESULT_UNCOVERED,
 } shell_wait_result_state_t;
 
@@ -316,8 +318,8 @@ static inline SHELL_NONNULL(1) bool shell_wait_result_plain_name(
 
 /* Once a separate -p operand has been reached, recognize no target, a
  * final invalid target, or a plain scalar followed by only explicitly
- * empty next-job operands. The latter clears the target on invocation
- * when writable, but no eligible job can assign a new result to it. */
+ * empty next-job operands or one quoted last PID. Empty selectors can
+ * clear the target, but only the PID selector can name a job result. */
 static inline SHELL_NONNULL(3) shell_wait_result_state_t
     shell_wait_result_word(shell_wait_result_state_t state, unsigned flags,
                            const char *raw, size_t length) {
@@ -338,10 +340,14 @@ static inline SHELL_NONNULL(3) shell_wait_result_state_t
     break;
   case SHELL_WAIT_RESULT_FIRST_SELECTOR:
   case SHELL_WAIT_RESULT_EMPTY:
+    if (state == SHELL_WAIT_RESULT_FIRST_SELECTOR &&
+        shell_word_special_reference(raw, length, "!", true))
+      return SHELL_WAIT_RESULT_LAST;
     if (shell_source_visit_static_argument(
             raw, length, shell_wait_result_observed_byte, NULL))
       return SHELL_WAIT_RESULT_EMPTY;
     break;
+  case SHELL_WAIT_RESULT_LAST:
   case SHELL_WAIT_RESULT_UNCOVERED:
     break;
   }

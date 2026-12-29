@@ -9073,8 +9073,9 @@ static SHELL_NONNULL(1, 4) shell_wait_result_state_t
   return state;
 }
 
-static SHELL_NONNULL(1) const dep_token_t *dep_wait_empty_result(
-    const dep_token_list_t *tokens, uint32_t command) {
+static SHELL_NONNULL(1, 3) const dep_token_t *dep_wait_invocation_result(
+    const dep_token_list_t *tokens, uint32_t command,
+    shell_wait_result_state_t *form) {
   unsigned flags = 0;
   for (uint32_t i = command + 1u; i < tokens->count; ++i) {
     if (dep_skip_nonargument(tokens, &i))
@@ -9086,8 +9087,8 @@ static SHELL_NONNULL(1) const dep_token_t *dep_wait_empty_result(
       continue;
     if (option.kind == SHELL_WAIT_WORD_RESULT_NEXT) {
       const dep_token_t *target;
-      if (dep_wait_result_tail(tokens, i, flags, &target) ==
-          SHELL_WAIT_RESULT_EMPTY)
+      *form = dep_wait_result_tail(tokens, i, flags, &target);
+      if (*form == SHELL_WAIT_RESULT_EMPTY || *form == SHELL_WAIT_RESULT_LAST)
         return target;
     }
     break;
@@ -9188,15 +9189,20 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) void dep_prepare_named_mutations(
    * temporary assignment for read and unset. */
   bool restores_prefixes = wrapper != SHELL_DEP_COMMAND_BUILTIN;
   if (builtin_kind == SHELL_SOURCE_BUILTIN_WAIT) {
+    shell_wait_result_state_t form;
     const dep_token_t *target =
-        dep_wait_empty_result(tokens, effective_command);
+        dep_wait_invocation_result(tokens, effective_command, &form);
     if (target) {
       /* Bash clears the outer result even through a same-name prefix. */
       mutations->effects[mutations->count++] = (dep_named_effect_t){
           .token = *target,
           .kind = DEP_NAMED_EFFECT_UNSET,
-          /* Readonly or otherwise unwritable incoming targets can fail
-           * without clearing. The failed setup lane never invokes wait. */
+          .presence = form == SHELL_WAIT_RESULT_LAST
+                          ? SHELL_TEST_FALSE | SHELL_TEST_TRUE
+                          : SHELL_TEST_FALSE,
+          /* Without a qualified result, raw failure can mean assignment
+           * followed by a nonzero child status, or no assignment. An
+           * unwritable target can also preserve its incoming binding. */
           .presence_may_skip = true};
     }
     return;
@@ -14769,6 +14775,8 @@ static SHELL_NONNULL(1) uint8_t
         const dep_token_t *target;
         shell_wait_result_state_t state =
             dep_wait_result_tail(tokens, i, flags, &target);
+        if (state == SHELL_WAIT_RESULT_LAST)
+          return SHELL_DEP_RETURN_EITHER;
         return (state == SHELL_WAIT_RESULT_NAME ||
                 state == SHELL_WAIT_RESULT_INVALID ||
                 state == SHELL_WAIT_RESULT_EMPTY)

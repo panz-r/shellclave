@@ -3566,6 +3566,11 @@ static void parent_wait_result_only_disturbs_its_own_saved_handle(void) {
        false},
       {"worker & if pid=$!; then wait -np pid -- ''; wait -- \"$pid\"; fi",
        true},
+      {"worker & if pid=$!; then wait -np other -- \"$!\"; wait -- \"$pid\"; "
+       "fi",
+       false},
+      {"worker & if pid=$!; then wait -np pid -- \"$!\"; wait -- \"$pid\"; fi",
+       true},
   };
   for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
     const char *source = cases[t].source;
@@ -12376,6 +12381,8 @@ static void preserving_wait_routes(void) {
                         SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
   literal_builtin_route("wait", "wait -n -p winner -- '' '' <input",
                         SHELL_DEP_RETURN_FAILURE, 1, 1, false, true);
+  literal_builtin_route("wait", "wait -fn -p winner -- \"$!\" <input",
+                        SHELL_DEP_RETURN_EITHER, 1, 1, true, true);
   static shell_dep_graph_t graph;
   const char mutating[] = "wait -n -p destination";
   CHECK(shellsplit_test_dep_graph_parse(mutating, sizeof(mutating) - 1u,
