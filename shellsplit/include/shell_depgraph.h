@@ -3565,8 +3565,9 @@ typedef struct {
 } shell_dep_text_extent_t;
 
 /* Conditional stdout extent for a covered Bash printf with literal text,
- * %%, escapes, and one cycle of literal bare %s fields. An unsupplied
- * string field emits no bytes and remains unsupplied in argv proofs.
+ * %%, escapes, and repeated finite cycles of literal bare %s fields.
+ * An unsupplied string field emits no bytes and remains unsupplied in
+ * argv proofs. Constant format fragments are summarized once.
  * No inferred output for external commands, variable formats, NUL or
  * unresolved escapes, fields, option or operand expansions.
  * The summary says nothing about whether an invocation or write succeeds. */

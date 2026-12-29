@@ -33517,8 +33517,16 @@ format_text:
 }
 
 typedef struct {
+  shell_dep_text_extent_t extent;
+  shell_dep_text_first_line_t first;
+} dep_printf_literal_run_t;
+
+typedef struct {
   const shell_dep_cmd_t *command;
   uint32_t next;
+  dep_printf_literal_run_t *runs; /* Optional format recipe, never argv. */
+  unsigned separators, run_limit;
+  bool too_wide;
 } dep_printf_literal_args_t;
 
 /* Static literals and these conversions only consume data. In particular
@@ -33568,6 +33576,17 @@ static SHELL_NONNULL(1) bool dep_printf_literal_string(
   dep_printf_literal_args_t *data = format->literal_args;
   if (!data)
     return false;
+  if (data->runs) {
+    if (data->separators + 1u == data->run_limit) {
+      data->too_wide = true;
+      return false;
+    }
+    dep_printf_literal_run_t *run = &data->runs[++data->separators];
+    *run = (dep_printf_literal_run_t){0};
+    format->literal_extent = &run->extent;
+    format->literal_first_line = &run->first;
+    return true;
+  }
   /* Bash uses an empty string for an unsupplied bare %s. This is emitted
    * output framing, not evidence that the author supplied an argv field. */
   if (data->next == data->command->token_count)
@@ -33958,6 +33977,60 @@ static SHELL_NONNULL(1, 3, 4) const shell_dep_cmd_t *dep_printf_request(
   return cmd;
 }
 
+static SHELL_NONNULL(1, 2) void dep_printf_append_run(
+    dep_printf_format_t *output, const dep_printf_literal_run_t *run) {
+  shell_dep_text_extent_t *extent = output->literal_extent;
+  if (extent) {
+    extent->bytes += run->extent.bytes;
+    extent->trailing_newlines =
+        run->extent.trailing_newlines == run->extent.bytes
+            ? extent->trailing_newlines + run->extent.bytes
+            : run->extent.trailing_newlines;
+  }
+  shell_dep_text_first_line_t *first = output->literal_first_line;
+  if (first && !first->newline) {
+    first->bytes += run->first.bytes;
+    first->newline = run->first.newline;
+  }
+}
+
+/* Decode the finite literal recipe once. Replay summary fragments, not the
+ * source format or emitted bytes, between the actual string operands.
+ * A short last cycle supplies Bash's implicit empty string fields. */
+static SHELL_NONNULL(1, 3) bool dep_printf_literal_cycles(
+    const dep_token_t *format, bool after_options,
+    dep_printf_literal_args_t *args, shell_dep_text_extent_t *extent,
+    shell_dep_text_first_line_t *first) {
+  dep_printf_literal_run_t runs[SHELL_DEP_MAX_TOKENS];
+  runs[0] = (dep_printf_literal_run_t){0};
+  dep_printf_literal_args_t recipe = {.runs = runs,
+                                      .run_limit = SHELL_DEP_MAX_TOKENS};
+  if (dep_printf_format_scan(format, after_options, NULL, &runs[0].extent,
+                             &runs[0].first,
+                             &recipe) != DEP_PRINTF_DATA_FORMAT) {
+    /* The retained argv cannot require a second cycle of an over-wide
+     * format. Keep the existing single-stream proof in that case. */
+    return recipe.too_wide &&
+           dep_printf_format_scan(format, after_options, NULL, extent, first,
+                                  args) == DEP_PRINTF_DATA_FORMAT &&
+           args->next == args->command->token_count;
+  }
+  if (!recipe.separators)
+    return false; /* No consuming directive to anchor repeated output. */
+  dep_printf_format_t output = {.literal_extent = extent,
+                                .literal_first_line = first,
+                                .literal_args = args};
+  do {
+    for (unsigned j = 0; j < recipe.separators; ++j) {
+      dep_printf_append_run(&output, &runs[j]);
+      if (!dep_printf_literal_string(&output))
+        return false;
+    }
+    dep_printf_append_run(&output, &runs[recipe.separators]);
+  } while (args->next < args->command->token_count);
+  return true;
+}
+
 static SHELL_NONNULL(1) bool dep_printf_literal_shape(
     const shell_dep_graph_t *graph, uint32_t owner,
     shell_dep_text_extent_t *extent, shell_dep_text_first_line_t *first) {
@@ -33967,10 +34040,13 @@ static SHELL_NONNULL(1) bool dep_printf_literal_shape(
       dep_printf_request(graph, owner, &at, &after_options);
   if (!cmd)
     return false;
-  dep_printf_literal_args_t args = {cmd, at + 1u};
+  dep_printf_literal_args_t args = {.command = cmd, .next = at + 1u};
   dep_token_t format = {cmd->tokens[at], cmd->token_lens[at]};
   if (shell_source_argument_has_dynamic_syntax(format.start, format.len))
     return false;
+  if (cmd->token_count - args.next > 1u)
+    return dep_printf_literal_cycles(&format, after_options, &args, extent,
+                                     first);
   return dep_printf_format_scan(&format, after_options, NULL, extent, first,
                                 &args) == DEP_PRINTF_DATA_FORMAT &&
          args.next == cmd->token_count;

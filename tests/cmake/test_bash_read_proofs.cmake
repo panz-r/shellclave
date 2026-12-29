@@ -75,6 +75,10 @@ IFS= read -r item < <(printf '%s=%s\n' label)
 test "$item" = label=
 if IFS= read -r item < <(printf '%s'); then exit 33; fi
 test -z "$item"
+IFS= read -r item < <(printf '%s\n' first second third)
+test "$item" = first
+if IFS= read -r item < <(printf '%s' first second third); then exit 34; fi
+test "$item" = firstsecondthird
 ]=]
   RESULT_VARIABLE status
   OUTPUT_VARIABLE output
