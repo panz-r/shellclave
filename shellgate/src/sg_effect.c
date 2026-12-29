@@ -6129,10 +6129,20 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   bool completion_key =
       completion_selector && command_byte_key_kind(completion_selector->kind) &&
       pending_background && command_byte_key_kind(r->first.kind);
+  bool selected_workspace_tree =
+      r->background_completion_at_selected_workspace_tree;
   bool completion_workspace_key =
-      r->background_pending_by_workspace && completion_selector &&
-      (completion_operand ||
-       background_workspace_key_selector(completion_selector));
+      completion_selector &&
+      ((r->background_pending_by_workspace && completion_operand) ||
+       ((r->background_pending_by_workspace || selected_workspace_tree) &&
+        background_workspace_key_selector(completion_selector)));
+  if (selected_workspace_tree &&
+      (!completion_workspace_key || whole_background ||
+       r->background_completion_at_cwd_tree ||
+       r->background_completion_at_workspace_tree ||
+       r->background_completion_file.length ||
+       r->background_completion_bound_file))
+    return false;
   if ((completion_key || completion_workspace_key) &&
       (r->background_completion_requires_wait_all ||
        r->background_completion_bound_file))
@@ -6214,6 +6224,7 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
        !r->background_completion_file_tree &&
        !r->background_completion_at_cwd_tree &&
        !r->background_completion_at_workspace_tree &&
+       !r->background_completion_at_selected_workspace_tree &&
        !r->background_completion_bound_subtree) ||
       (r->background_completion_file_tree_maximum_depth &&
        r->background_completion_file_tree_minimum_depth >
@@ -8555,10 +8566,12 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
       if (n > plan->env_cache_width)
         plan->env_cache_width = (uint8_t)n;
     }
-    plan->exact_environment |=
-        exact_env || step->rule.background_completion_workspace_name.length;
-    if (env_absence_kind(step->rule.first.kind) || exact_env ||
+    bool completion_environment =
         step->rule.background_completion_workspace_name.length ||
+        step->rule.background_completion_at_selected_workspace_tree;
+    plan->exact_environment |= exact_env || completion_environment;
+    if (env_absence_kind(step->rule.first.kind) || exact_env ||
+        completion_environment ||
         (background_output_action(step->rule.action) &&
          workspace_path_set_kind(step->rule.second.kind)))
       plan->launch_captures |= SG_CAPTURE_LAUNCH_ENV;
@@ -8577,7 +8590,8 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     } else {
       step->route_query = (uint8_t)compiled_route_query(&step->rule);
     }
-    if (step->rule.background_pending_by_workspace &&
+    if ((step->rule.background_pending_by_workspace ||
+         step->rule.background_completion_at_selected_workspace_tree) &&
         step->rule.background_completion_selector &&
         step->rule.background_completion_selector->workspace_root_precedence) {
       const sg_effect_clause_t *completion =
@@ -27344,6 +27358,7 @@ enum {
   BACKGROUND_TREE_NONE,
   BACKGROUND_TREE_CWD,
   BACKGROUND_TREE_WORKSPACE,
+  BACKGROUND_TREE_SELECTED_WORKSPACE,
   BACKGROUND_TREE_BOUND
 };
 
@@ -30138,10 +30153,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
       rule->background_completion_file_tree_union ? BACKGROUND_FIXED_TREE_UNION
       : rule->background_completion_file_tree     ? BACKGROUND_FIXED_SINGLE_TREE
                                                   : BACKGROUND_FIXED_EXACT,
-      rule->background_completion_at_workspace_tree ? BACKGROUND_TREE_WORKSPACE
-      : rule->background_completion_at_cwd_tree     ? BACKGROUND_TREE_CWD
-      : rule->background_completion_bound_subtree   ? BACKGROUND_TREE_BOUND
-                                                    : BACKGROUND_TREE_NONE,
+      rule->background_completion_at_selected_workspace_tree
+          ? BACKGROUND_TREE_SELECTED_WORKSPACE
+      : rule->background_completion_at_workspace_tree
+          ? BACKGROUND_TREE_WORKSPACE
+      : rule->background_completion_at_cwd_tree   ? BACKGROUND_TREE_CWD
+      : rule->background_completion_bound_subtree ? BACKGROUND_TREE_BOUND
+                                                  : BACKGROUND_TREE_NONE,
       rule->background_completion_workspace_precedence,
       rule->background_completion_workspace_requires_local ? ENV_BINDING_LOCAL
       : rule->background_completion_workspace_requires_inherited
@@ -32059,11 +32077,15 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
   background_completion_cover_t owners[SHELL_DEP_MAX_NODES];
   memset(owners, ROUTE_KEY_UNRESOLVED, sizeof owners);
   bool cwd_tree = parent->completion_tree_scope == BACKGROUND_TREE_CWD;
+  bool selected_workspace =
+      parent->completion_tree_scope == BACKGROUND_TREE_SELECTED_WORKSPACE;
+  background_workspace_scope_t projected_workspace = {
+      .flow = {.graph = subjects->graph}, .environment = paths->environment};
   bool direct_path =
       parent->completion_bound_file &&
       parent->completion_selector->kind == SG_EFFECT_COMMAND_FILE_OPERAND;
   bool finite_cover =
-      cwd_tree || parent->completion_bound_file ||
+      cwd_tree || parent->completion_bound_file || selected_workspace ||
       parent->completion_tree_scope == BACKGROUND_TREE_WORKSPACE;
   /* Project only published completion ports, not every parent point.
    * Snapshot the union a byte at a time; a dual-grade port is visited once. */
@@ -32101,6 +32123,25 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
         label = owners[owner].certain;
         if (error != SG_OK)
           return error;
+      } else if (label == ROUTE_KEY_UNRESOLVED && selected_workspace) {
+        sg_error_t error = SG_OK;
+        bool proved = false;
+        uint16_t packed = project_background_workspace_key(
+            subjects->graph, parent->completion_selector, parent,
+            &projected_workspace, &paths->keys, owner, paths->visits, &error,
+            &proved, true, subjects);
+        if (error != SG_OK)
+          return error;
+        if (packed == UINT16_MAX)
+          owners[owner] =
+              (background_completion_cover_t){.wide_possible = true};
+        else {
+          owners[owner] =
+              background_bound_path_cover(&paths->keys, packed, false);
+          if (!proved)
+            owners[owner].certain = 0u;
+        }
+        label = owners[owner].certain;
       } else if (label == ROUTE_KEY_UNRESOLVED && cwd_tree) {
         owners[owner] = background_completion_cwd_cover(subjects->graph, owner,
                                                         &paths->keys);
@@ -32326,9 +32367,11 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
     bound.maximum_depth = tree_scope ? tree_depth : 0u;
     bound.minimum_depth = tree_scope ? tree_minimum : 0u;
     bound.certain_depth = bound.maximum_depth ? completion_depth : NULL;
-    bound.wide_possible = tree_scope == BACKGROUND_TREE_WORKSPACE && tree_depth
-                              ? &wide_workspace_cuts
-                              : NULL;
+    bound.wide_possible =
+        (tree_scope == BACKGROUND_TREE_WORKSPACE && tree_depth) ||
+                tree_scope == BACKGROUND_TREE_SELECTED_WORKSPACE
+            ? &wide_workspace_cuts
+            : NULL;
     bound.has_wide_possible = false;
     if (bound.wide_possible)
       *bound.wide_possible = (shell_flow_edge_cuts_t){0};

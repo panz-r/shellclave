@@ -41559,6 +41559,69 @@ static void test_declared_background_completion_boundary(void) {
       "emit_fixture inside/a & if cd ./inside && finish_jobs_fixture; "
       "then read_fixture /project/inside/a & fi",
       &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_clause_t selected_workspace = {
+      .kind = SG_EFFECT_COMMAND_CWD_IN_ENV_PATH_LIST,
+      .owner_policy = completion,
+      .environment_name = "JOIN_ROOTS",
+      .environment_name_length = 10u,
+      .workspace_root_position = 2u,
+  };
+  sg_effect_rule_t selected_tree = cwd_cut;
+  selected_tree.id += 143u;
+  selected_tree.background_completion_policy = NULL;
+  selected_tree.background_completion_at_cwd_tree = false;
+  selected_tree.background_completion_at_selected_workspace_tree = true;
+  selected_tree.background_completion_selector = &selected_workspace;
+  const char positional_workspace[] =
+      "emit_fixture other/a & if cd ./inside && "
+      "JOIN_ROOTS=/project/inside:/project finish_jobs_fixture; "
+      "then read_fixture /project/other/a & fi";
+  CHECK(sg_gate_set_effect_rules(gate, &selected_tree, 1) == SG_OK);
+  check_with_limits(gate, positional_workspace, &limits, SG_EFFECT_NO_MATCH, 0,
+                    0);
+  check_with_limits(
+      gate,
+      "export JOIN_ROOTS=/project/inside:/project || exit 1; "
+      "emit_fixture other/a & if cd ./inside && finish_jobs_fixture; "
+      "then read_fixture /project/other/a & fi",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  selected_workspace.workspace_root_position = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &selected_tree, 1) == SG_OK);
+  check_with_limits(gate, positional_workspace, &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, selected_tree.id);
+  selected_workspace.workspace_root_position = 0u;
+  selected_workspace.workspace_cwd_most_specific_root = true;
+  CHECK(sg_gate_set_effect_rules(gate, &selected_tree, 1) == SG_OK);
+  check_with_limits(gate, positional_workspace, &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, selected_tree.id);
+  sg_effect_operand_model_t completion_wrapper_model = wrapper_model;
+  completion_wrapper_model.helper_window_marker =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("--");
+  selected_workspace.kind = SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_ENV_PATH_LIST;
+  selected_workspace.owner_policy = wrapper;
+  selected_workspace.peer_policy = completion;
+  selected_workspace.operand_model = &completion_wrapper_model;
+  selected_workspace.helper_directory_argument = 1u;
+  const char helper_workspace[] =
+      "emit_fixture inside/a & if JOIN_ROOTS=/project/inside:/project "
+      "relay_fixture /project/inside -- finish_jobs_fixture; "
+      "then read_fixture inside/a & fi";
+  CHECK(sg_gate_set_effect_rules(gate, &selected_tree, 1) == SG_OK);
+  check_with_limits(gate, helper_workspace, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "emit_fixture other/a & if JOIN_ROOTS=/project/inside:/project "
+      "relay_fixture /project/inside -- finish_jobs_fixture; "
+      "then read_fixture other/a & fi",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, selected_tree.id);
+  check_with_limits(
+      gate,
+      "emit_fixture inside/a & if JOIN_ROOTS=/project/inside:/project "
+      "relay_fixture /project/inside -- observe_fixture; "
+      "then read_fixture inside/a & fi",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, selected_tree.id);
+  selected_tree.background_completion_at_cwd_tree = true;
+  CHECK(sg_gate_set_effect_rules(gate, &selected_tree, 1) == SG_ERR_INVALID);
   sg_effect_rule_t bounded_workspace = workspace_cut;
   bounded_workspace.background_completion_file_tree_maximum_depth = 1u;
   CHECK(sg_gate_set_effect_rules(gate, &bounded_workspace, 1) == SG_OK);

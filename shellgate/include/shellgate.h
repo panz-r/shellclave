@@ -4628,6 +4628,12 @@ typedef struct {
    * cover the access. Environment values are read at completion, not at
    * earlier background launches. Mutually exclusive with other file scopes. */
   bool background_completion_at_workspace_tree;
+  /* Alternative to a separate workspace name: the independently admitted
+   * completion selector supplies its own selected workspace, including
+   * a positional or most-specific root from a declared list. A helper
+   * selector uses its admitted directory, not wrapper CWD. The cut is
+   * limited to represented strict descendants of that selected root. */
+  bool background_completion_at_selected_workspace_tree;
   /* Alternative to a fixed file key: join only the single lexical file
    * selected by the completion invocation's declared pathname operand
    * or retained helper file binding, including a declared descriptor operand.
