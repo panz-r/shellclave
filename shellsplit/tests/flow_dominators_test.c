@@ -3777,21 +3777,29 @@ static void next_job_result_is_fresh_only_after_its_own_success(void) {
 static void next_job_dispatch_excludes_its_own_unequal_candidate(void) {
   static shell_dep_graph_t dep;
   static const struct {
-    const char *guard;
+    const char *prefix, *guard, *suffix;
     unsigned yes, no;
   } cases[] = {
-      {"[[ $id == \"$a\" ]]", 3, 2},   {"[[ $id != \"$a\" ]]", 2, 3},
-      {"! [[ $a == \"$id\" ]]", 2, 3}, {"[[ ! $id == \"$a\" ]]", 2, 3},
-      {"[[ $id == \"$b\" ]]", 3, 1},
+      {"", "[[ $id == \"$a\" ]]", "", 3, 2},
+      {"", "[[ $id != \"$a\" ]]", "", 2, 3},
+      {"", "! [[ $a == \"$id\" ]]", "", 2, 3},
+      {"", "[[ ! $id == \"$a\" ]]", "", 2, 3},
+      {"", "[[ $id == \"$b\" ]]", "", 3, 1},
+      {"if [[ $a != \"$b\" ]]; then ", "[[ $id == \"$a\" ]]", "fi; ", 1, 2},
+      {"if ! [[ $b == \"$a\" ]]; then ", "[[ $id == \"$b\" ]]", "fi; ", 2, 1},
+      {"if [[ $a != \"$b\" ]]; then note; fi; ", "[[ $id == \"$a\" ]]", "", 3,
+       2},
+      {"if [[ $a == \"$b\" ]]; then ", "[[ $id == \"$a\" ]]", "fi; ", 3, 2},
+      {"if [[ $a != \"$b\" ]]; then :; ", "[[ $id == \"$a\" ]]", "fi; ", 1, 2},
   };
   for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
     char source[512];
     int length =
         snprintf(source, sizeof source,
-                 "first & if a=$!; then second & if b=$!; then "
+                 "first & if a=$!; then second & if b=$!; then %s"
                  "if wait -fn -p id -- \"$a\" \"$b\"; then "
-                 "if %s; then yes; else no; fi; else stale; fi; fi; fi",
-                 cases[t].guard);
+                 "if %s; then yes; else no; fi; else stale; fi; %sfi; fi",
+                 cases[t].prefix, cases[t].guard, cases[t].suffix);
     CHECK(length > 0 && (size_t)length < sizeof source);
     shell_flow_graph_t graph;
     shell_flow_point_set_t reached;

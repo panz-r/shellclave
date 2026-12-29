@@ -1334,8 +1334,10 @@ enum {
  * reached INVOKE and raw-success ports. An unqualified route has no fresh
  * result from that port; zero excludes a point in this projection only.
  * On unequal tests against a still-identical saved operand, exclude that
- * candidate. Distinct launch owners do not prove distinct runtime PID
- * numbers. Supply point_count separate output slots; outputs are usable
+ * candidate. Exclude the other candidate on equality only where a route
+ * has proved inequality of both incoming captured values. Distinct source
+ * owners alone do not prove distinct runtime PIDs. Supply point_count
+ * separate output slots; outputs are usable
  * on true. O(points + edges) time and linear scratch on demand. */
 bool shell_flow_wait_result_routes(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,

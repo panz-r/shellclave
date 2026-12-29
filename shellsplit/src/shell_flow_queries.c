@@ -3478,10 +3478,9 @@ bool shell_flow_wait_result_routes(
     const shell_flow_schedule_t *schedule, uint16_t invocation,
     uint16_t success, shell_flow_wait_result_candidates_t *candidates,
     uint8_t *routes) {
-  shell_flow_point_set_t fresh;
-  if (graph->points[success].owner != graph->points[invocation].owner ||
-      !shell_flow_wait_fresh_result_region(dep, graph, schedule, success,
-                                           &fresh))
+  if (!schedule->acyclic ||
+      graph->points[success].kind != SHELL_FLOW_RETURN_SUCCESS ||
+      graph->points[success].owner != graph->points[invocation].owner)
     return false;
   uint8_t captures[2][SHELL_FLOW_MAX_POINTS] = {{0}};
   if (!flow_wait_result_candidates(dep, graph, commands, schedule, invocation,
@@ -3489,11 +3488,15 @@ bool shell_flow_wait_result_routes(
     return false;
   unsigned count =
       candidates->request.last_pid ? 1u : candidates->request.named_count;
+  if (!count)
+    return false;
   unsigned selected = (1u << count) - 1u;
   for (unsigned i = 0; i < count; ++i)
     if (candidates->owners[i] == SHELL_FLOW_NO_OWNER)
       return false;
   memset(routes, 0, graph->point_count * sizeof routes[0]);
+  enum { MAY_ALIAS = 1u, DISTINCT = 2u };
+  uint8_t distinct[SHELL_FLOW_MAX_POINTS] = {[SHELL_FLOW_ENTRY_ID] = MAY_ALIAS};
   routes[SHELL_FLOW_ENTRY_ID] = SHELL_FLOW_WAIT_UNQUALIFIED;
   for (uint16_t i = 0; i < schedule->order.count; ++i) {
     uint16_t at = schedule->order.points[i];
@@ -3501,42 +3504,58 @@ bool shell_flow_wait_result_routes(
     if (!before)
       continue;
     const shell_flow_point_t *point = &graph->points[at];
-    bool exact = shell_flow_point_contains(&fresh, at);
-    unsigned after = at == success ? selected
-                     : exact       ? before
-                                   : SHELL_FLOW_WAIT_UNQUALIFIED;
-    routes[at] = exact ? before : SHELL_FLOW_WAIT_UNQUALIFIED;
+    unsigned after = at == success ? selected : before;
+    const shell_dep_wait_scalar_t *result = &candidates->request.result;
+    if (at != success && (before & selected) &&
+        flow_job_clobbers_scalar(dep, point, result->name, result->length))
+      after = SHELL_FLOW_WAIT_UNQUALIFIED;
     unsigned equal_candidates = 0;
-    bool invert = false;
-    if (exact && point->kind == SHELL_FLOW_PREDICATE) {
+    bool invert = false, guard = false;
+    if (point->kind == SHELL_FLOW_PREDICATE) {
       const shell_dep_cmd_t *cmd = &dep->nodes[point->owner].cmd;
       shell_dep_scalar_comparison_t comparison;
       if (shell_dep_scalar_string_comparison(cmd, &comparison)) {
-        const shell_dep_wait_scalar_t *result = &candidates->request.result;
-        if (flow_wait_same_scalar(comparison.left, comparison.left_length,
-                                  result))
-          equal_candidates = flow_wait_operand_candidates(
-              candidates, captures, at, comparison.right,
-              comparison.right_length);
-        else if (flow_wait_same_scalar(comparison.right,
-                                       comparison.right_length, result))
-          equal_candidates = flow_wait_operand_candidates(
-              candidates, captures, at, comparison.left,
-              comparison.left_length);
+        unsigned left = flow_wait_operand_candidates(
+            candidates, captures, at, comparison.left, comparison.left_length);
+        unsigned right = flow_wait_operand_candidates(candidates, captures, at,
+                                                      comparison.right,
+                                                      comparison.right_length);
+        guard = count == 2u && candidates->owners[0] != candidates->owners[1] &&
+                (left | right) == selected && !(left & right);
+        if (before & selected) {
+          if (flow_wait_same_scalar(comparison.left, comparison.left_length,
+                                    result))
+            equal_candidates = right;
+          else if (flow_wait_same_scalar(comparison.right,
+                                         comparison.right_length, result))
+            equal_candidates = left;
+        }
         invert = comparison.unequal ^ cmd->conditional_negated ^
                  cmd->pipeline_negated;
       }
     }
     for (uint8_t e = 0; e < point->successor_count; ++e) {
-      unsigned edge = after;
-      /* A captured operand's own result cannot be unequal to its
-       * unchanged numeric value. Do not assume another capture's number
-       * differs merely because its source owner differs. */
-      if (equal_candidates &&
-          shell_flow_predicate_edge_status(point, e) ==
-              (invert ? SHELL_STATUS_SUCCESS : SHELL_STATUS_FAILURE))
-        edge &= ~equal_candidates;
-      routes[point->successor[e]] |= (uint8_t)edge;
+      unsigned edge = after, relation = distinct[at];
+      if (guard || equal_candidates) {
+        uint8_t status = shell_flow_predicate_edge_status(point, e);
+        uint8_t unequal = invert ? SHELL_STATUS_SUCCESS : SHELL_STATUS_FAILURE;
+        if (status == unequal) {
+          /* These are the two original, individually stable capture values
+           * on this edge. Carry their inequality, not a global PID-uniqueness
+           * assumption. A joined route still needs its own proof. */
+          if (guard)
+            relation = DISTINCT;
+          edge &= ~equal_candidates;
+        } else if (equal_candidates && relation == DISTINCT &&
+                   status == (SHELL_STATUS_EITHER ^ unequal)) {
+          edge &= ~(selected & ~equal_candidates);
+        }
+      }
+      if (!edge)
+        continue;
+      uint16_t to = point->successor[e];
+      routes[to] |= (uint8_t)edge;
+      distinct[to] |= (uint8_t)relation;
     }
   }
   return true;
