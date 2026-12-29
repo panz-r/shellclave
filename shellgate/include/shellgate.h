@@ -2508,8 +2508,9 @@ typedef struct {
   /* On unary direct or admitted-helper effective workspace tails, each
    * requested path belongs to its most-specific lexical containing root,
    * with authored order breaking ties. All selected paths must have the
-   * same owner. A broader root cannot substitute when the owning root
-   * fails strictness or depth. Unanchored competitors leave ownership
+   * same owner, including selected directories, retained descriptor paths,
+   * and original setup opens. A broader root cannot substitute when the owning
+   * root fails strictness or depth. Unanchored competitors leave ownership
    * uncertain. This is not on-disk containment. */
   bool path_tail_common_most_specific_workspace;
   /* On direct or independently admitted helper effective root-list tails

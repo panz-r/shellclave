@@ -57333,6 +57333,39 @@ static void test_one_workspace_for_descriptors_and_declared_paths(void) {
                     "exec 3<a/in && cd ./b && ROOTS=/project/a:/project/b "
                     "clean_paths -- /project/a/out",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t assigned = rule;
+  assigned.id += 210u;
+  assigned.first.path_tail_common_most_specific_workspace = true;
+  CHECK(sg_gate_set_effect_rules(gate, &assigned, 1) == SG_OK);
+  check_with_limits(gate,
+                    "ROOTS=/project/a:/project/a/cache "
+                    "clean_paths -- a/cache/out 3<a/cache/in",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "ROOTS=/project/a:/project/a/cache "
+                    "clean_paths -- a/cache/out 3<a/in",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, assigned.id);
+  check_with_limits(
+      gate,
+      "exec 3<a/cache/in && cd ./b && "
+      "ROOTS=/project/a:/project/a/cache clean_paths -- /project/a/other",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, assigned.id);
+  assigned.first.path_tail_include_auxiliary_files = false;
+  assigned.first.auxiliary_open_modes = 0u;
+  assigned.first.path_tail_workspace_setup_modes =
+      1u << SHELL_DEP_PATH_OPEN_TRUNCATE;
+  limits.capture_output_opens = true;
+  CHECK(sg_gate_set_effect_rules(gate, &assigned, 1) == SG_OK);
+  check_with_limits(gate,
+                    "ROOTS=/project/a:/project/a/cache "
+                    "clean_paths -- a/cache/out >a/log >&-",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, assigned.id);
+  check_with_limits(gate,
+                    "ROOTS=/project/a:/project/a/cache "
+                    "clean_paths -- a/cache/out >a/cache/log >&-",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  limits.capture_output_opens = false;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   limits.capture_launch_fd_covers = true;
   const char both_inside[] = "if probe; then exec 3<a/left || exit 1; "
                              "else exec 3<a/right || exit 1; fi; "
@@ -57595,6 +57628,26 @@ static void test_helper_directory_shares_target_workspace(void) {
   check_with_limits(gate,
                     "ROOTS=/project/a wrap_fixture a -- worker_fixture --",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t assigned = rule;
+  assigned.id += 210u;
+  assigned.first.path_tail_common_most_specific_workspace = true;
+  CHECK(sg_gate_set_effect_rules(gate, &assigned, 1) == SG_OK);
+  check_with_limits(gate,
+                    "ROOTS=/project/a:/project/a/cache "
+                    "wrap_fixture a -- worker_fixture -- cache/out",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, assigned.id);
+  check_with_limits(gate,
+                    "ROOTS=/project/a:/project/a/cache "
+                    "wrap_fixture a/cache -- worker_fixture -- out",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  assigned.first.path_tail_workspace_directories |=
+      SG_EFFECT_WORKSPACE_DIRECTORY_LAUNCH;
+  CHECK(sg_gate_set_effect_rules(gate, &assigned, 1) == SG_OK);
+  check_with_limits(gate,
+                    "ROOTS=/project:/project/a "
+                    "wrap_fixture a -- worker_fixture -- out",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, assigned.id);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   /* An absolute child directory does not make the wrapper's relative
    * redirection independent of the wrapper's covered launch directories. */
   sg_effect_rule_t with_inputs = rule;

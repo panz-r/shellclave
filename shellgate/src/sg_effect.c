@@ -4221,9 +4221,6 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
     return false;
   if (c->path_tail_common_most_specific_workspace &&
       (!c->path_tail_common_root || c->workspace_root_position ||
-       c->path_tail_workspace_directories ||
-       c->path_tail_include_auxiliary_files || c->path_tail_workspace_stdio ||
-       c->path_tail_workspace_setup_modes ||
        (c->kind != SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST &&
         c->kind != SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_ENV_PATH_LIST)))
     return false;
@@ -21500,6 +21497,10 @@ static SHELL_NONNULL(1, 2, 3) bool symbolic_workspace_owned_open(
     batch_workspace_root_t *entry = &declared[j];
     if (entry->validity != FACT_YES || entry->result == FACT_NO)
       continue;
+    if (clause->path_tail_common_most_specific_workspace) {
+      entry->result = batch_workspace_common_root(entry, file, clause, true);
+      continue;
+    }
     uint8_t candidates = entry->possible_roots;
     while (candidates) {
       unsigned lane = shell_ctz32(candidates);
