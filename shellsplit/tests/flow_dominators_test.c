@@ -4752,6 +4752,10 @@ static void literal_printf_assignment_has_no_stdout_extent(void) {
       {"printf -v target '%s' \"$data\"", 0u, 0u, false},
       {"printf -v target --", 0u, 0u, false},
       {"/usr/bin/printf -v target red", 0u, 0u, false},
+      {"printf -v 'target' red", 3u, 0u, true},
+      {"printf -v \"target\" red", 3u, 0u, true},
+      {"printf -v $'target' red", 3u, 0u, true},
+      {"printf -v \"tar\"'get' red", 0u, 0u, false},
   };
   for (size_t j = 0; j < sizeof cases / sizeof *cases; ++j) {
     const char *source = cases[j].source;

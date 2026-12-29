@@ -3569,7 +3569,8 @@ typedef struct {
   size_t name_length;
 } shell_dep_printf_assignment_request_t;
 
-/* A canonical resolved Bash printf -v request with a plain destination.
+/* A canonical resolved Bash printf -v request with a contiguous plain
+ * destination, optionally enclosed in one quote pair.
  * Also accepts unresolved whole quoted scalar data when the format uses
  * only bare %s and constant runs. No proof of payload, storage binding,
  * assignability or runtime success. On false leave out unchanged. */
