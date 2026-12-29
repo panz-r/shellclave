@@ -39112,6 +39112,44 @@ static void test_pending_background_uses_admitted_helper_directory(void) {
       " ROOTS=/outside:jobs relay_fixture --directory jobs -- build_fixture &";
   check_with_limits(gate, wrong, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
                     rule.id);
+  rule.first.workspace_root_position = completion.workspace_root_position = 0u;
+  rule.first.workspace_cwd_most_specific_root =
+      completion.workspace_cwd_most_specific_root = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char nested[] =
+      "ROOTS=/project:jobs relay_fixture --directory jobs/run -- "
+      "build_fixture & ROOTS=jobs:/project relay_fixture --directory jobs/next "
+      "-- build_fixture &";
+  check_with_limits(gate, nested, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    rule.id);
+  check_with_limits(
+      gate,
+      "ROOTS=/project:jobs relay_fixture --directory jobs -- "
+      "build_fixture & ROOTS=/project:jobs relay_fixture --directory "
+      "other -- build_fixture &",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "ROOTS=/project:jobs relay_fixture --directory jobs -- build_fixture "
+      "& ROOTS=jobs:/project relay_fixture --directory other -- "
+      "complete_fixture; ROOTS=/project:jobs relay_fixture --directory "
+      "jobs -- build_fixture &",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.background_completion_selector = NULL;
+  rule.background_completion_phases = 0u;
+  rule.background_pending_by_workspace = false;
+  rule.action = SG_EFFECT_REQUIRE;
+  rule.max_attempts = 0u;
+  rule.first.path_tail_strict = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "ROOTS=/project:jobs relay_fixture --directory jobs "
+                    "-- build_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "ROOTS=/project:jobs relay_fixture --directory "
+                    "jobs/run -- build_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(done);
   st_policy_free(job);

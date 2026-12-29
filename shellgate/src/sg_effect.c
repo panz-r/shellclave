@@ -259,7 +259,8 @@ static SHELL_NONNULL(1) bool background_workspace_key_selector(
           (clause->workspace_root_position ||
            clause->workspace_cwd_most_specific_root)) ||
          (helper_workspace_directory_kind(clause->kind) &&
-          clause->workspace_root_position);
+          (clause->workspace_root_position ||
+           clause->workspace_cwd_most_specific_root));
 }
 
 /* Positive one-path workspace proofs share the containment reducer.
@@ -4379,8 +4380,10 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
       ((c->kind != SG_EFFECT_COMMAND_CWD_IN_ENV_PATH_LIST &&
         c->kind != SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST &&
         c->kind != SG_EFFECT_COMMAND_TARGET_TAIL_BELOW_WORKSPACE &&
-        c->kind != SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_WORKSPACE) ||
-       (helper_workspace_traversal_kind(c->kind) &&
+        c->kind != SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_WORKSPACE &&
+        !helper_workspace_directory_kind(c->kind)) ||
+       ((helper_workspace_traversal_kind(c->kind) ||
+         helper_workspace_directory_kind(c->kind)) &&
         !c->helper_directory_argument) ||
        c->workspace_root_position ||
        c->path_tail_common_most_specific_workspace))
@@ -21861,6 +21864,19 @@ static SHELL_NONNULL(1, 2, 5) document_key_view_t
                                scratch->has_parent_component};
 }
 
+/* The directory selector's sole field is the declared directory, not
+ * a pathname in the helper's admitted suffix. Preserve its separated
+ * or attached spelling through the shared field reader. */
+static SHELL_NONNULL(1, 2) sg_effect_operand_bytes_t
+    workspace_directory_from_tail(const path_tail_t *tail,
+                                  const shell_dep_cmd_t *cmd) {
+  path_tail_t cursor = *tail;
+  shell_dep_doc_t directory;
+  return path_tail_next(&cursor, cmd, &directory) == FACT_YES
+             ? (sg_effect_operand_bytes_t){directory.value, directory.value_len}
+             : (sg_effect_operand_bytes_t){0};
+}
+
 /* Invocation ownership can belong to the independently declared helper
  * context. A separate raw checkpoint is a direct command, not a wrapper. */
 static SHELL_NONNULL(1, 2, 5) sg_effect_operand_bytes_t
@@ -22043,6 +22059,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 8, 9) fact_truth_t
   batch_workspace_root_t declared[WORKSPACE_WINNER_CAP];
   bool lists = workspace_tail_root_list(clause->kind);
   fact_truth_t first = FACT_UNKNOWN;
+  sg_effect_operand_bytes_t helper = tail->directory;
+  if (helper_workspace_directory_kind(clause->kind) &&
+      clause->workspace_cwd_most_specific_root) {
+    helper = workspace_directory_from_tail(tail, cmd);
+    if (!helper.data)
+      return FACT_UNKNOWN;
+  }
   /* A fixed helper directory anchors its argv, not the wrapper's
    * selected opens. Same-phase binding covers may still select different
    * documents in each wrapper lane. */
@@ -22089,8 +22112,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 8, 9) fact_truth_t
     sg_effect_operand_bytes_t launch = {0};
     effect_file_key_t launch_scratch;
     if (clause->workspace_cwd_most_specific_root)
-      launch = workspace_selection_directory(graph, cmd, tail->directory,
-                                             offset, &launch_scratch);
+      launch = workspace_selection_directory(graph, cmd, helper, offset,
+                                             &launch_scratch);
     for (uint8_t j = 0; j < count; ++j) {
       prepare_batch_workspace_root(&declared[j], roots[j], cwd, launch, clause,
                                    lists, root_position, visits);
@@ -30195,16 +30218,17 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 7, 8, 9, 11) uint16_t
                        NULL, NULL, PATH_TAIL_SELECT_PEER);
   if (*error != SG_OK || subject == FACT_NO)
     return 0u;
-  shell_dep_doc_t directory;
-  if (subject != FACT_YES ||
-      path_tail_next(&tail, &node->cmd, &directory) != FACT_YES)
+  if (subject != FACT_YES)
+    return UINT16_MAX;
+  sg_effect_operand_bytes_t directory =
+      workspace_directory_from_tail(&tail, &node->cmd);
+  if (!directory.data)
     return UINT16_MAX;
   if (tail.disproved_launch_origin)
     return 0u;
-  return project_background_workspace_at(
-      graph, selector, parent, scope, keys, owner, visits, error, proved,
-      create,
-      (sg_effect_operand_bytes_t){directory.value, directory.value_len});
+  return project_background_workspace_at(graph, selector, parent, scope, keys,
+                                         owner, visits, error, proved, create,
+                                         directory);
 }
 
 static SHELL_NONNULL(1, 2, 3, 4, 5, 7, 8, 9, 11) uint16_t
