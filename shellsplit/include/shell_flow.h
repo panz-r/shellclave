@@ -1241,6 +1241,7 @@ typedef struct {
  * last-child waits. Setup failure, nonzero return, a different wait shape,
  * or an opaque invocation cannot discharge a pending launch, but a reached
  * uncertain operation can invalidate certainty that a launch remains pending.
+ * A certified rejected request never selects a job and loses no certainty.
  * Separate output from the unchanged parent graph and its reached phases. */
 void shell_flow_wait_termination_index_build(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,

@@ -11795,6 +11795,16 @@ static void test_declared_fifo_requires_async_open_before_parent_peer(void) {
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check_with_limits(gate, "consume <fifo & wait; produce >fifo", &limits,
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "consume <fifo & wait -nzp result; produce >fifo; wait",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "consume <fifo & wait -n -p invalid/name -- 123; produce >fifo",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "consume <fifo & wait -n -- ''; produce >fifo",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "consume <fifo & wait \"$!\"; produce >fifo", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check_with_limits(gate, "consume <fifo & produce >other; wait", &limits,
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check_with_limits(gate, "consume <fifo & consume <fifo & produce >fifo; wait",

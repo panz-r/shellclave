@@ -3114,7 +3114,8 @@ void shell_flow_wait_termination_index_build(
   }
   for (uint16_t j = 0; j < commands->failure_count; ++j) {
     uint16_t at = commands->failure[j];
-    if (wait[flow->points[at].owner])
+    unsigned kind = wait[flow->points[at].owner];
+    if (kind != SHELL_DEP_WAIT_NOT_OWNING && kind != SHELL_DEP_WAIT_REJECTED)
       shell_flow_point_insert(&out->may_have_retired, at);
   }
 }

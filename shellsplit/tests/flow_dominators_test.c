@@ -3635,6 +3635,15 @@ static void pending_launch_limit_credits_each_eligible_wait_once(void) {
        NULL},
       {"first & second & if wait -f \"$!\" <input; then third & fi", NULL},
       {"first & second & wait -f \"$!\" <input; third & wait", "third"},
+      {"first & second & wait -nzp saved; "
+       "if wait -f \"$!\"; then third & fi",
+       NULL},
+      {"first & second & wait -n -p invalid/name -- 123 <input; "
+       "if wait -f \"$!\"; then third & fi",
+       NULL},
+      {"first & second & wait \"$!\"; "
+       "if wait -f \"$!\"; then third & fi",
+       "third"},
   };
   for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
     const char *source = cases[t].script;
@@ -3702,14 +3711,17 @@ static void wait_termination_index_separates_success_from_failed_setup(void) {
   static shell_dep_graph_t dep;
   static const struct {
     const char *script;
-    unsigned all, last;
+    unsigned all, last, possible_failures;
   } cases[] = {
-      {"worker & wait -f", 1, 0},
-      {"worker & wait -f -- \"$!\"", 0, 1},
-      {"worker & wait \"$!\"", 0, 0},
-      {"worker & wait -n", 0, 0},
-      {"worker & wait -f -- \"$pid\"", 0, 0},
-      {"worker & wait -f <input", 1, 0},
+      {"worker & wait -f", 1, 0, 1},
+      {"worker & wait -f -- \"$!\"", 0, 1, 1},
+      {"worker & wait \"$!\"", 0, 0, 1},
+      {"worker & wait -n", 0, 0, 1},
+      {"worker & wait -f -- \"$pid\"", 0, 0, 1},
+      {"worker & wait -f <input", 1, 0, 1},
+      {"worker & wait -z -p result", 0, 0, 0},
+      {"worker & wait -p >/file", 0, 0, 0},
+      {"worker & wait -n -- ''", 0, 0, 0},
   };
   for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
     const char *source = cases[t].script;
@@ -3737,7 +3749,8 @@ static void wait_termination_index_separates_success_from_failed_setup(void) {
       all += a;
       last += b;
     }
-    CHECK(all == cases[t].all && last == cases[t].last && failures == 1u);
+    CHECK(all == cases[t].all && last == cases[t].last &&
+          failures == cases[t].possible_failures);
   }
 }
 

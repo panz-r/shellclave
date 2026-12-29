@@ -3603,6 +3603,7 @@ typedef enum {
   SHELL_DEP_WAIT_ALL_TERMINATION,
   SHELL_DEP_WAIT_LAST_TERMINATION,
   SHELL_DEP_WAIT_SAVED_TERMINATION,
+  SHELL_DEP_WAIT_REJECTED, /* Certified failure before selecting any job. */
 } shell_dep_wait_termination_t;
 
 /* Classify an exact parent wait request. Only -f of all children or -f of

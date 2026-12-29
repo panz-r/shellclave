@@ -33427,10 +33427,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
   for (uint16_t i = 0; i < parent->commands.invocation_count; ++i) {
     uint16_t at = parent->commands.invocation[i];
     uint8_t who = flow->points[at].owner;
-    if (graph->nodes[who].type == SHELL_NODE_CMD &&
-        graph->nodes[who].cmd.kind == SHELL_COMMAND_SIMPLE &&
-        shell_dep_wait_termination(&graph->nodes[who].cmd) !=
-            SHELL_DEP_WAIT_NOT_OWNING)
+    if (graph->nodes[who].type != SHELL_NODE_CMD ||
+        graph->nodes[who].cmd.kind != SHELL_COMMAND_SIMPLE)
+      continue;
+    shell_dep_wait_termination_t wait =
+        shell_dep_wait_termination(&graph->nodes[who].cmd);
+    /* A rejected request cannot block the parent before it starts a peer.
+     * Its pathname setup can still be a peer in its own right. */
+    if (wait != SHELL_DEP_WAIT_NOT_OWNING && wait != SHELL_DEP_WAIT_REJECTED)
       shell_flow_point_insert(&barriers, at);
   }
   for (uint16_t i = 0; i < parent->commands.setup_count; ++i) {

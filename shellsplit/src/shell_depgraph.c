@@ -14874,6 +14874,10 @@ shell_dep_wait_termination(const shell_dep_cmd_t *cmd) {
   dep_token_t head = {cmd->tokens[first], cmd->token_lens[first]};
   if (!dep_token_static_equals(&head, "wait"))
     return SHELL_DEP_WAIT_NOT_OWNING;
+  /* A wait return is fixed to failure only for a rejected request.
+   * In particular, a real selected job could itself return nonzero. */
+  if (cmd->status_builtin_return == SHELL_DEP_RETURN_FAILURE)
+    return SHELL_DEP_WAIT_REJECTED;
   if (shell_dep_wait_all_termination_request(cmd))
     return SHELL_DEP_WAIT_ALL_TERMINATION;
   bool last, force;
