@@ -1619,9 +1619,12 @@ shell_flow_pair_search_t shell_flow_parent_access_screen_metered(
 
 /* Rooted closure charged by actual visited points. With reverse == NULL,
  * follow forward edges; otherwise use the supplied exact incoming index.
- * NULL cuts means all edges. Only return true if the closure is complete;
- * callers must not use a partial out as proof. Exact exhaustion on the
- * last point succeeds. Construction of the incoming index is not charged. */
+ * NULL cuts means all edges. True means closure is complete; on false,
+ * every marked point still has a witnessed path, but an unmarked point
+ * proves nothing. Points discovered from already visited edges can be
+ * marked before being charged; the root itself is always marked. Exact
+ * exhaustion on the last point succeeds. Incoming-index construction is
+ * not charged. */
 bool shell_flow_point_closure_metered(
     const shell_flow_graph_t *graph, const shell_flow_reverse_t *reverse,
     uint16_t start, const shell_flow_edge_cuts_t *cuts, uint32_t *remaining,

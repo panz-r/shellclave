@@ -26532,10 +26532,16 @@ typedef struct {
   bool frontiers_attempted, key_census_attempted;
 } background_reset_schedule_t;
 
+typedef enum {
+  BACKGROUND_CLOSURE_NONE,
+  BACKGROUND_CLOSURE_LOWER,
+  BACKGROUND_CLOSURE_COMPLETE
+} background_closure_grade_t;
+
 typedef struct {
   shell_flow_point_set_t forward, reverse;
   uint8_t owner, cut_key;
-  bool forward_ready, reverse_ready;
+  uint8_t forward_grade, reverse_grade; /* background_closure_grade_t */
 } background_pair_index_t;
 
 typedef struct {
@@ -26681,9 +26687,9 @@ static SHELL_NONNULL(1, 2, 6) fact_truth_t
                                 uint16_t target, bool forward, uint32_t *visits,
                                 uint32_t limit,
                                 const shell_flow_edge_cuts_t *cuts) {
-  bool *ready = forward ? &pair->forward_ready : &pair->reverse_ready;
+  uint8_t *grade = forward ? &pair->forward_grade : &pair->reverse_grade;
   shell_flow_point_set_t *set = forward ? &pair->forward : &pair->reverse;
-  if (!*ready) {
+  if (*grade == BACKGROUND_CLOSURE_NONE) {
     if (*visits >= limit)
       return FACT_UNKNOWN;
     if (!forward && !cache->reverse_indexed) {
@@ -26701,13 +26707,13 @@ static SHELL_NONNULL(1, 2, 6) fact_truth_t
         &cache->graph, forward ? NULL : &cache->reverse, anchor, cuts,
         &remaining, set);
     *visits += available - remaining;
-    if (!complete)
-      return FACT_UNKNOWN;
-    *ready = true;
-    if (cache->cold_walks < BACKGROUND_PARENT_ORDER_PROMOTION)
+    *grade = complete ? BACKGROUND_CLOSURE_COMPLETE : BACKGROUND_CLOSURE_LOWER;
+    if (complete && cache->cold_walks < BACKGROUND_PARENT_ORDER_PROMOTION)
       ++cache->cold_walks;
   }
-  return shell_flow_point_contains(set, target) ? FACT_YES : FACT_NO;
+  if (shell_flow_point_contains(set, target))
+    return FACT_YES;
+  return *grade == BACKGROUND_CLOSURE_COMPLETE ? FACT_NO : FACT_UNKNOWN;
 }
 
 /* Once the order is known, different components can only be connected in
@@ -26737,7 +26743,7 @@ static SHELL_NONNULL(1, 2, 5) fact_truth_t
   if (pair->owner != a || pair->cut_key != cut_key) {
     pair->cut_key = cut_key;
     pair->owner = a;
-    pair->forward_ready = pair->reverse_ready = false;
+    pair->forward_grade = pair->reverse_grade = BACKGROUND_CLOSURE_NONE;
   }
   if (cache->ordered) {
     const shell_flow_schedule_t *schedule = &cache->schedule.value;
@@ -28762,7 +28768,8 @@ static SHELL_NONNULL(1, 3, 4) sg_error_t
       cache->schedule.cold_route_misses = 0;
   cache->commands_ready = false;
   cache->ordered = cache->reverse_indexed = false;
-  cache->pair.forward_ready = cache->pair.reverse_ready = false;
+  cache->pair.forward_grade = cache->pair.reverse_grade =
+      BACKGROUND_CLOSURE_NONE;
   cache->all_checked = false;
   cache->join_ready = false;
   cache->pending_completion[0].exits = cache->pending_completion[1].exits = 0;
@@ -29064,7 +29071,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
   if (completion_bound_file)
     memset(parent->completion_fd, UINT8_MAX, sizeof parent->completion_fd);
   parent->has_completion_cuts = false;
-  parent->pair.forward_ready = parent->pair.reverse_ready = false;
+  parent->pair.forward_grade = parent->pair.reverse_grade =
+      BACKGROUND_CLOSURE_NONE;
   if ((!policy && !helper) || !parent->complete_launch_index)
     goto qualify_reuse;
   sg_error_t prepared = background_raw_return_ports(parent, visits);

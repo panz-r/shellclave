@@ -16584,6 +16584,42 @@ static void metered_single_point_closure_consumes_only_live_points(void) {
         !shell_flow_point_contains(&set, 0));
 }
 
+static void metered_partial_closures_keep_only_witnessed_points(void) {
+  shell_flow_graph_t graph = {
+      .point_count = 132,
+      .points = {{.successor = {1, 2}, .successor_count = 2},
+                 {.successor = {3}, .successor_count = 1},
+                 {.successor = {3}, .successor_count = 1},
+                 {.successor = {0, 130}, .successor_count = 2}}};
+  shell_flow_edge_cuts_t cuts = {0};
+  shell_flow_point_insert(&cuts.edge[0], 0);
+  shell_flow_reverse_t incoming;
+  shell_flow_reverse_build(&graph, &incoming);
+  for (unsigned dir = 0; dir < 2; ++dir) {
+    const shell_flow_reverse_t *reverse = dir ? &incoming : NULL;
+    uint16_t start = dir ? 130 : 0;
+    shell_flow_point_set_t full, partial;
+    uint32_t remaining = graph.point_count;
+    CHECK(shell_flow_point_closure_metered(&graph, reverse, start, &cuts,
+                                           &remaining, &full));
+    for (uint32_t limit = 0; limit < 8u; ++limit) {
+      remaining = limit;
+      bool complete = shell_flow_point_closure_metered(
+          &graph, reverse, start, &cuts, &remaining, &partial);
+      CHECK(shell_flow_point_contains(&partial, start));
+      CHECK(!complete || shell_flow_point_sets_equal(&graph, &partial, &full));
+      for (uint16_t at = 0; at < graph.point_count; ++at)
+        CHECK(!shell_flow_point_contains(&partial, at) ||
+              shell_flow_point_contains(&full, at));
+      if (limit == 1u) {
+        CHECK(!complete);
+        CHECK(shell_flow_point_contains(&partial, dir ? 3 : 2));
+        CHECK(!shell_flow_point_contains(&partial, dir ? 0 : 1));
+      }
+    }
+  }
+}
+
 static void ordered_attempt_budget_skips_empty_prefix(void) {
   enum { POINTS = 192 };
   shell_flow_graph_t graph = {.point_count = POINTS};
@@ -17041,6 +17077,7 @@ int main(void) {
   metered_access_screen_keeps_immediate_and_reverse_roles();
   metered_access_screen_can_elide_all_reader_only_seeds();
   metered_single_point_closure_consumes_only_live_points();
+  metered_partial_closures_keep_only_witnessed_points();
   ordered_attempt_budget_skips_empty_prefix();
   component_attempt_budget_skips_empty_prefix();
   sparse_distinct_product_oracle();
