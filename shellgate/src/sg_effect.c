@@ -14667,10 +14667,14 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t eval_command_test_context(
   return SG_OK;
 }
 
-static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t eval_printf_assignment_target(
-    const sg_effect_step_t *step, const shell_dep_graph_t *graph,
-    const shell_flow_command_index_t *phases, printf_assignment_memo_t *memo,
-    uint32_t *visits, sg_effect_result_t *best, int *rank) {
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
+    eval_printf_assignment_target(const sg_effect_step_t *step,
+                                  const shell_dep_graph_t *graph,
+                                  const shell_flow_command_index_t *phases,
+                                  printf_assignment_memo_t *memo,
+                                  const entry_scalar_argument_t *entry_scalar,
+                                  uint32_t *visits, sg_effect_result_t *best,
+                                  int *rank) {
   sg_effect_operand_bytes_t target = step->rule.first.printf_assignment_target;
   if (!memo->ready) {
     memset(memo->status, 0, graph->node_count);
@@ -14704,8 +14708,17 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t eval_printf_assignment_target(
       shell_dep_printf_literal_assignment_t assignment;
       bool extent_known;
       status = PRINTF_ASSIGNMENT_SCANNED;
-      if (shell_dep_printf_assignment_evidence(graph, owner, &assignment,
-                                               &extent_known)) {
+      bool observed = shell_dep_printf_assignment_evidence(
+          graph, owner, &assignment, &extent_known);
+      if (!observed && entry_scalar->document &&
+          shell_flow_owner_contains(&entry_scalar->projection.live,
+                                    (uint8_t)owner)) {
+        const shell_dep_doc_t *doc = entry_scalar->document;
+        observed = shell_dep_printf_bound_assignment_evidence(
+            graph, owner, doc->name, doc->name_len, entry_scalar->value,
+            entry_scalar->length, &assignment, &extent_known);
+      }
+      if (observed) {
         memo->request[owner] = (shell_dep_printf_assignment_request_t){
             .name = assignment.name, .name_length = assignment.name_length};
         status |= PRINTF_ASSIGNMENT_KNOWN;
@@ -45955,7 +45968,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
     }
     if (queries & (SG_FLOW_UNARY_COMMAND | SG_FLOW_SETUP_LIMIT)) {
       if (modeled && commands_indexed && !entry_scalar.ready &&
-          step->rule.first.kind == SG_EFFECT_COMMAND_ARG_BYTE_COUNT) {
+          (step->rule.first.kind == SG_EFFECT_COMMAND_ARG_BYTE_COUNT ||
+           step->rule.first.kind == SG_EFFECT_COMMAND_PRINTF_ASSIGNMENT)) {
         entry_scalar.ready = true;
         const shell_flow_point_t *start = &flow.points[SHELL_FLOW_ENTRY_ID];
         if (start->successor_count == 1u &&
@@ -45990,7 +46004,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
       if (step->rule.first.kind == SG_EFFECT_COMMAND_PRINTF_ASSIGNMENT) {
         error = eval_printf_assignment_target(
             step, graph, commands_indexed ? &commands : NULL,
-            &printf_assignment_memo, &visits, &best, &rank);
+            &printf_assignment_memo, &entry_scalar, &visits, &best, &rank);
         if (error != SG_OK)
           return error;
         continue;

@@ -14333,6 +14333,13 @@ test_printf_assignment_destination_is_a_request_not_a_binding(void) {
         SG_VERDICT_DENY, rule.id);
   check(gate, "printf -- -vscratch red", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
         rule.id);
+  check(gate, "dest=scratch; printf \"-v$dest\" red", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "dest=target; printf \"-v$dest\" red", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "dest=scratch; maybe && unset dest; printf \"-v$dest\" red",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "dest=scratch; printf \"-v$other\" red", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
   expected[0] = 's';
   rule.first.printf_assignment_limit_bytes = true;
   rule.first.printf_assignment_max_bytes = 3u;
@@ -14344,6 +14351,10 @@ test_printf_assignment_destination_is_a_request_not_a_binding(void) {
         SG_VERDICT_DENY, rule.id);
   check(gate, "printf -v scratch '%s\\n' ab c", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, rule.id);
+  check(gate, "dest=scratch; printf \"-v${dest}\" 'éé'", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "dest=scratch; printf \"-v${dest}\" 'éx'", SG_EFFECT_NO_MATCH, 0,
+        0);
   rule.first.printf_assignment_max_bytes = 0u;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "printf -v scratch '%s'", SG_EFFECT_NO_MATCH, 0, 0);
