@@ -16262,6 +16262,28 @@ static void bounded_occurrence_product_oracle(void) {
           expected |= possible[j];
         CHECK(got == SHELL_FLOW_NO_POINT ? !expected
                                          : got < offsets[n] && possible[got]);
+        /* Even neighboring raw ports of one command can select different
+         * outgoing lanes. Compare the owner view against exact dense cuts. */
+        shell_flow_edge_cuts_t selected = {0};
+        uint16_t owner_cut[SHELL_DEP_MAX_NODES] = {0};
+        uint16_t dense[ATTEMPT_ORACLE_POINTS][2] = {{0}};
+        for (uint16_t at = 0; at < n; ++at) {
+          graph.points[at].owner = (uint8_t)(at / 2u);
+          owner_cut[at / 2u] |= (uint16_t)(1u + (at / 2u) % 4u);
+        }
+        for (uint16_t at = 0; at < n; ++at)
+          for (unsigned e = 0; e < graph.points[at].successor_count; ++e)
+            if ((at + e + sample) % 3u) {
+              shell_flow_point_insert(&selected.edge[e], at);
+              dense[at][e] = owner_cut[at / 2u];
+            }
+        got = shell_flow_sparse_weighted_key_selective_limit_ordered(
+            &graph, &retained.order, &resets, (const uint16_t (*)[2])dense,
+            offsets, uncertain, sparse_weights, limit);
+        CHECK(got ==
+              shell_flow_sparse_weighted_owner_key_selective_limit_ordered(
+                  &graph, &retained.order, &resets, &selected, owner_cut,
+                  offsets, uncertain, sparse_weights, limit));
       }
       uint8_t family = (uint8_t)(1u + sample % 3u);
       bool include_unresolved = (sample & 1u) != 0;

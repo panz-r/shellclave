@@ -5104,13 +5104,32 @@ static SHELL_NONNULL(1, 2) unsigned flow_key_threshold(
   return minimum;
 }
 
+typedef struct {
+  const uint16_t (*point)[2];
+  const shell_flow_edge_cuts_t *selected;
+  const uint16_t *owner;
+} flow_key_cut_view_t;
+
+static inline SHELL_NONNULL(1) uint16_t
+    flow_key_cut_at(const shell_flow_graph_t *graph, flow_key_cut_view_t cuts,
+                    uint16_t at, unsigned lane) {
+  if (cuts.point)
+    return cuts.point[at][lane];
+  if (!cuts.selected ||
+      !shell_flow_point_contains(&cuts.selected->edge[lane], at))
+    return 0u;
+  uint16_t pair = cuts.owner[graph->points[at].owner];
+  /* UINT16_MAX belongs to the independent whole-route cuts. */
+  return pair == UINT16_MAX ? 0u : pair;
+}
+
 /* Only labels with enough static occurrences can cross a finite attempt
  * limit on a DAG. Process one 64-key group per pass. */
 static inline SHELL_NONNULL(1, 2, 3, 5) uint16_t flow_occurrences_ordered(
     const shell_flow_graph_t *graph, const shell_flow_order_t *order,
     const uint8_t *labels, unsigned limit, uint64_t *histories,
     const uint8_t *weights, const uint16_t *offsets, bool any_key,
-    const shell_flow_edge_cuts_t *resets, const uint16_t (*key_cuts)[2]) {
+    const shell_flow_edge_cuts_t *resets, flow_key_cut_view_t key_cuts) {
   flow_repeat_lanes_t lanes = {.any_key = any_key};
   unsigned threshold =
       flow_key_threshold(graph, labels, offsets, weights, limit, any_key);
@@ -5161,7 +5180,7 @@ static inline SHELL_NONNULL(1, 2, 3, 5) uint16_t flow_occurrences_ordered(
         if (prune_edges && !shell_flow_point_contains(&initialized, target))
           continue;
         uint64_t *to = histories + (size_t)target * limit;
-        uint16_t cut = key_cuts ? key_cuts[id][original_lane + e] : 0u;
+        uint16_t cut = flow_key_cut_at(graph, key_cuts, id, original_lane + e);
         uint64_t blocked =
             shell_flow_label_bit(lanes.lane[(uint8_t)cut], base) |
             shell_flow_label_bit(lanes.lane[cut >> 8], base);
@@ -5243,7 +5262,7 @@ uint16_t shell_flow_label_repeat_ordered(const shell_flow_graph_t *graph,
                                          const uint8_t *labels) {
   uint64_t histories[SHELL_FLOW_MAX_POINTS];
   return flow_occurrences_ordered(graph, order, labels, 1, histories, NULL,
-                                  NULL, false, NULL, NULL);
+                                  NULL, false, NULL, (flow_key_cut_view_t){0});
 }
 
 uint16_t
@@ -5261,7 +5280,7 @@ shell_flow_label_third_occurrence_ordered(const shell_flow_graph_t *graph,
                                           const uint8_t *labels) {
   uint64_t histories[2u * SHELL_FLOW_MAX_POINTS];
   return flow_occurrences_ordered(graph, order, labels, 2, histories, NULL,
-                                  NULL, false, NULL, NULL);
+                                  NULL, false, NULL, (flow_key_cut_view_t){0});
 }
 
 uint16_t shell_flow_label_third_occurrence_components(
@@ -5282,7 +5301,7 @@ static SHELL_NONNULL(1, 2, 3) uint16_t
   if (schedule->acyclic)
     return flow_occurrences_ordered(graph, &schedule->order, labels, limit,
                                     histories, weights, offsets, any_key,
-                                    resets, NULL);
+                                    resets, (flow_key_cut_view_t){0});
   return flow_occurrences_components(graph, &schedule->components, labels,
                                      limit, histories, weights, offsets,
                                      any_key, resets);
@@ -5353,7 +5372,20 @@ uint16_t shell_flow_sparse_weighted_key_selective_limit_ordered(
     uint8_t limit) {
   uint64_t histories[SHELL_FLOW_MAX_ATTEMPT_LIMIT * SHELL_FLOW_MAX_POINTS];
   return flow_occurrences_ordered(graph, order, keys, limit, histories, weights,
-                                  offsets, true, resets, key_cuts);
+                                  offsets, true, resets,
+                                  (flow_key_cut_view_t){.point = key_cuts});
+}
+
+uint16_t shell_flow_sparse_weighted_owner_key_selective_limit_ordered(
+    const shell_flow_graph_t *graph, const shell_flow_order_t *order,
+    const shell_flow_edge_cuts_t *resets,
+    const shell_flow_edge_cuts_t *selected, const uint16_t *owner_keys,
+    const uint16_t *offsets, const uint8_t *keys, const uint8_t *weights,
+    uint8_t limit) {
+  uint64_t histories[SHELL_FLOW_MAX_ATTEMPT_LIMIT * SHELL_FLOW_MAX_POINTS];
+  return flow_occurrences_ordered(
+      graph, order, keys, limit, histories, weights, offsets, true, resets,
+      (flow_key_cut_view_t){.selected = selected, .owner = owner_keys});
 }
 
 uint16_t shell_flow_sparse_key_attempt_limit(
@@ -5377,7 +5409,8 @@ uint16_t shell_flow_sparse_key_selective_limit_ordered(
     const uint16_t *offsets, const uint8_t *keys, uint8_t limit) {
   uint64_t histories[SHELL_FLOW_MAX_ATTEMPT_LIMIT * SHELL_FLOW_MAX_POINTS];
   return flow_occurrences_ordered(graph, order, keys, limit, histories, NULL,
-                                  offsets, true, resets, key_cuts);
+                                  offsets, true, resets,
+                                  (flow_key_cut_view_t){.point = key_cuts});
 }
 
 uint16_t shell_flow_sparse_weighted_selective_limit_ordered(
@@ -5387,7 +5420,8 @@ uint16_t shell_flow_sparse_weighted_selective_limit_ordered(
     uint8_t limit) {
   uint64_t histories[SHELL_FLOW_MAX_ATTEMPT_LIMIT * SHELL_FLOW_MAX_POINTS];
   return flow_occurrences_ordered(graph, order, keys, limit, histories, weights,
-                                  offsets, false, resets, key_cuts);
+                                  offsets, false, resets,
+                                  (flow_key_cut_view_t){.point = key_cuts});
 }
 
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6) void partition_selective_keys(
