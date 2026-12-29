@@ -28415,6 +28415,18 @@ static void test_path_attempts_are_bounded_by_lexical_workspace(void) {
   check(gate, child_request, SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, both_agree, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, child.id);
   check(gate, operand_checkpoint, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, child.id);
+  child.action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
+  CHECK(sg_gate_set_effect_rules(gate, &child, 1) == SG_OK);
+  check(gate,
+        "ROOTS=/shared:blue publish_fixture blue/a; "
+        "if ROOTS=\"$unknown\" checkpoint_fixture green/run unused; then "
+        "ROOTS=/shared:blue publish_fixture blue/b; true; else false; fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, child.id);
+  check(gate,
+        "ROOTS=/shared:blue publish_fixture blue/a; "
+        "if ROOTS=\"$unknown\" checkpoint_fixture blue/run unused; then "
+        "ROOTS=/shared:blue publish_fixture blue/b; true; else false; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
   child.pathname_budget_checkpoint_workspace_requires_effective_root = true;
   CHECK(sg_gate_set_effect_rules(gate, &child, 1) == SG_ERR_INVALID);
 

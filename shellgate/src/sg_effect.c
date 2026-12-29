@@ -33583,6 +33583,49 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 7) sg_error_t
   return SG_OK;
 }
 
+/* Pack two exact candidate roots, or promote to an unbounded cut when
+ * the fixed cover cannot represent every possible reset identity. */
+static SHELL_NONNULL(1) void checkpoint_merge_key(uint16_t *packed,
+                                                  uint8_t key) {
+  if (!key || key == (uint8_t)*packed || key == *packed >> 8 ||
+      *packed == UINT16_MAX)
+    return;
+  if (key == ROUTE_KEY_UNRESOLVED || *packed >> 8)
+    *packed = UINT16_MAX;
+  else if (*packed)
+    *packed |= (uint16_t)key << 8;
+  else
+    *packed = key;
+}
+
+/* A known argument bounds opaque descendant-mode roots to its strict
+ * lexical ancestors. Do not repair an unrelated workspace's history.
+ * Iterate only the bounded retained dictionary; absence never creates keys. */
+static SHELL_NONNULL(1, 3, 4) sg_error_t
+    checkpoint_ancestor_cuts(const route_keys_t *keys, document_key_view_t file,
+                             uint32_t *visits, uint16_t *packed) {
+  if (file.length == FILE_KEY_UNKNOWN || file.parent) {
+    *packed = UINT16_MAX;
+    return SG_OK;
+  }
+  if (!keys->count || *packed == UINT16_MAX)
+    return SG_OK;
+  for (size_t j = 0; j < ROUTE_KEY_SLOTS; ++j) {
+    if (*visits >= SG_EFFECT_MAX_VISITS)
+      return SG_ERR_TRUNC;
+    ++*visits;
+    const route_key_slot_t *slot = &keys->slots[j];
+    if (slot->label && file_tree_membership(file.path, (uint32_t)file.length,
+                                            false, keys->bytes + slot->offset,
+                                            slot->length, true) == FACT_YES) {
+      checkpoint_merge_key(packed, slot->label);
+      if (*packed == UINT16_MAX)
+        break;
+    }
+  }
+  return SG_OK;
+}
+
 /* Only already observed workspace keys matter. Unknown scope can cut
  * every lower-bound history, never an upper-bound history. A finite
  * cover cuts up to two possible lower-bound histories without joining
@@ -33607,6 +33650,15 @@ static SHELL_NONNULL(1, 2, 3, 4, 6) sg_error_t
   unsigned lanes = 1u + !!node->cmd.cwd_alternate;
   if (roots.opaque || !roots.count) {
     if (proof_only) {
+      if (descendant) {
+        for (unsigned lane = 0; lane < lanes && *out != UINT16_MAX; ++lane) {
+          error = checkpoint_ancestor_cuts(keys, descendant[lane],
+                                           workspace->visits, out);
+          if (error != SG_OK)
+            return error;
+        }
+        return SG_OK;
+      }
       if (!requested || requested[0] == ROUTE_KEY_UNRESOLVED ||
           (lanes == 2u && requested[1] == ROUTE_KEY_UNRESOLVED))
         *out = UINT16_MAX;
@@ -33619,7 +33671,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 6) sg_error_t
     }
     return SG_OK;
   }
-  uint8_t first = 0u, second = 0u, constant = 0u;
+  uint16_t packed = 0u;
+  uint8_t constant = 0u;
+  bool scanned[2] = {false};
   for (unsigned lane = 0; lane < lanes; ++lane)
     for (unsigned world = 0; world < roots.count; ++world) {
       /* A parsed shorter list leaves the selected slot unoccupied. It
@@ -33644,25 +33698,28 @@ static SHELL_NONNULL(1, 2, 3, 4, 6) sg_error_t
           key = 0u;
       }
       if (key == ROUTE_KEY_UNRESOLVED) {
-        *out = proof_only ? UINT16_MAX : 0u;
-        return SG_OK;
+        if (!proof_only)
+          return SG_OK;
+        if (!descendant)
+          packed = UINT16_MAX;
+        else if (!scanned[lane]) {
+          error = checkpoint_ancestor_cuts(keys, descendant[lane],
+                                           workspace->visits, &packed);
+          if (error != SG_OK)
+            return error;
+          scanned[lane] = true;
+        }
+      } else {
+        if (!lane && !world)
+          constant = key;
+        if (!proof_only && key != constant)
+          return SG_OK;
+        checkpoint_merge_key(&packed, key);
       }
-      if (!lane && !world)
-        constant = key;
-      if (!proof_only && key != constant)
-        return SG_OK;
-      if (!key || key == first || key == second)
-        continue;
-      if (!first)
-        first = key;
-      else if (!second)
-        second = key;
-      else {
-        *out = UINT16_MAX;
-        return SG_OK;
-      }
+      if (packed == UINT16_MAX)
+        break;
     }
-  *out = (uint16_t)(first | ((uint16_t)second << 8));
+  *out = packed;
   return SG_OK;
 }
 
