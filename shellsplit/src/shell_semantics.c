@@ -926,6 +926,23 @@ static bool semantic_push_expansion(semantic_task_t **current,
   return true;
 }
 
+/* Unlike unquoted argv, an ordinary assignment RHS does not perform field
+ * splitting or pathname expansion. Recognize only one exact slot read into a
+ * plain scalar; append, subscript writes and special names are distinct. */
+static SHELL_NONNULL(1) bool semantic_match_slot_assignment(const char *word,
+                                                            size_t length) {
+  shell_source_assignment_word_t assignment;
+  if (!shell_source_parse_scalar_assignment_word(word, length, &assignment) ||
+      assignment.append ||
+      !shell_builtin_plain_scalar_name(word, assignment.name_end))
+    return false;
+  const char *value = word + assignment.equals + 1u;
+  size_t width = length - assignment.equals - 1u;
+  unsigned slot;
+  return shell_word_bare_match_reference(value, width, &slot) ||
+         shell_word_quoted_match_reference(value, width, &slot);
+}
+
 static semantic_task_step_t
 semantic_command_expand(semantic_command_task_t *command,
                         semantic_task_t **current, const char *input,
@@ -1479,6 +1496,11 @@ semantic_command_step(semantic_command_task_t *command,
       /* A complete quoted capture reference is exactly one argv data word.
        * Do not give the exception to head dispatch, redirect operands,
        * defaults, concatenations, or the general array expansion scanner. */
+      if (command_start && !awaiting_command &&
+          token.position >= redirect_operand_end &&
+          semantic_match_slot_assignment(input + token.position,
+                                         expansion_word_end - token.position))
+        goto semantic_after_word_expansion;
       unsigned capture_slot;
       if (!command_start && !awaiting_command && !compound_end &&
           token.position >= redirect_operand_end &&

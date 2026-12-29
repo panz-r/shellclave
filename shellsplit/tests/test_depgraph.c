@@ -19983,6 +19983,28 @@ TEST(optind_literal_reset_does_not_admit_arbitrary_integer_writes) {
   pass_count++;
 }
 
+TEST(saved_match_slot_retains_its_ordinary_assignment_source) {
+  const char source[] = "[[ inv42 =~ inv([0123456789]+) ]]; "
+                        "saved=${BASH_REMATCH[1]}; bill \"$saved\"";
+  shell_dep_graph_t graph;
+  ASSERT(parse(source, &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  unsigned found = 0;
+  for (uint32_t i = 0; i < graph.node_count; ++i) {
+    const shell_dep_node_t *node = &graph.nodes[i];
+    if (node->type != SHELL_NODE_DOC || node->doc.kind != SHELL_DOC_ENVVAR ||
+        node->doc.name_len != 5u || memcmp(node->doc.name, "saved", 5u))
+      continue;
+    if (!node->doc.value)
+      continue;
+    ++found;
+    ASSERT(node->doc.value_len == sizeof("${BASH_REMATCH[1]}") - 1u &&
+           !memcmp(node->doc.value, "${BASH_REMATCH[1]}", node->doc.value_len));
+  }
+  ASSERT(found == 1u);
+  pass_count++;
+}
+
 TEST(literal_decimal_regex_publishes_typed_conditional_status) {
   const char *const scripts[] = {
       "[[ inv42 =~ inv([0123456789]+) ]]",
@@ -42888,6 +42910,7 @@ int main(int argc, char **argv) {
   RUN(read_retains_literal_inline_payload_and_its_original_open);
   RUN(optind_literal_reset_does_not_admit_arbitrary_integer_writes);
   RUN(literal_decimal_regex_publishes_typed_conditional_status);
+  RUN(saved_match_slot_retains_its_ordinary_assignment_source);
   RUN(getopts_proves_only_a_bounded_parent_request_shape);
   RUN(read_local_inline_line_does_not_infer_an_inherited_cursor);
   RUN(read_local_process_source_is_one_whole_child_on_the_read_descriptor);

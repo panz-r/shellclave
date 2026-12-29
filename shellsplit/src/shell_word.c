@@ -269,16 +269,21 @@ bool shell_word_bare_named_parameter(const char *text, size_t length,
   return named_parameter_fragment(text, length, name, name_length);
 }
 
-bool shell_word_quoted_match_reference(const char *text, size_t length,
-                                       unsigned *slot) {
-  static const char prefix[] = "\"${BASH_REMATCH[";
+bool shell_word_bare_match_reference(const char *text, size_t length,
+                                     unsigned *slot) {
+  static const char prefix[] = "${BASH_REMATCH[";
   size_t at = sizeof prefix - 1u;
-  if (length != at + 4u || memcmp(text, prefix, at) ||
-      (text[at] != '0' && text[at] != '1') ||
-      memcmp(text + at + 1u, "]}\"", 3u))
+  if (length != at + 3u || memcmp(text, prefix, at) ||
+      (text[at] != '0' && text[at] != '1') || memcmp(text + at + 1u, "]}", 2u))
     return false;
   *slot = (unsigned)(text[at] - '0');
   return true;
+}
+
+bool shell_word_quoted_match_reference(const char *text, size_t length,
+                                       unsigned *slot) {
+  return length >= 2u && text[0] == '"' && text[length - 1u] == '"' &&
+         shell_word_bare_match_reference(text + 1u, length - 2u, slot);
 }
 
 bool shell_word_quoted_named_parameter(const char *text, size_t length,

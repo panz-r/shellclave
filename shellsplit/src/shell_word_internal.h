@@ -126,6 +126,11 @@ bool shell_word_bare_named_parameter(const char *text, size_t length,
                                      const char **name, size_t *name_length)
     SHELL_NONNULL(1, 3, 4);
 
+/* Exact bare capture spelling for a context that guarantees a scalar
+ * expansion, such as a sole ordinary assignment RHS. Not an argv form. */
+bool shell_word_bare_match_reference(const char *text, size_t length,
+                                     unsigned *slot) SHELL_NONNULL(1, 3);
+
 /* Exact isolated double-quoted Bash match-register slot 0 or 1. No
  * computed subscript, default expression, or concatenated word is admitted. */
 bool shell_word_quoted_match_reference(const char *text, size_t length,
