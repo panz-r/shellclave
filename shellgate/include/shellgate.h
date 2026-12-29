@@ -5157,6 +5157,11 @@ typedef struct {
    * head. When set, other recovery operands must be static single fields.
    * Zero retains the sole-operand contract. */
   uint8_t read_recovery_scalar_argument;
+  /* ASSIGNED_READ_RECOVERY with scalar preservation. The caller excludes
+   * I/O errors and interruption while a local literal inline input is
+   * delivered. Only a proved complete first line or exact empty EOF can
+   * waive the partial-record obligation. No pathname content is assumed. */
+  bool read_recovery_assume_inline_delivery;
 } sg_effect_rule_t;
 
 #define SG_EFFECT_MAX_ATTEMPTS 8u

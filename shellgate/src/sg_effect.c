@@ -5760,6 +5760,9 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       (!r->read_recovery_preserve_scalar ||
        r->read_recovery_scalar_argument >= SHELL_DEP_MAX_TOKENS))
     return false;
+  if (r->read_recovery_assume_inline_delivery &&
+      !r->read_recovery_preserve_scalar)
+    return false;
   if (r->read_recovery_preserve_scalar && !r->read_recovery_head_only)
     return false;
   if (r->read_recovery_head_only &&
@@ -28363,6 +28366,12 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t eval_assigned_read_recovery(
       }
       if (!(outcomes & SHELL_DEP_READ_ASSIGNED_FAILURE))
         continue;
+      if (step->rule.read_recovery_assume_inline_delivery) {
+        shell_dep_text_first_line_t line;
+        if (shell_dep_read_local_inline_line(graph, owner, &line) &&
+            (line.newline || !line.bytes))
+          continue;
+      }
       if (status != SHELL_FLOW_INVOCATION_REACHED) {
         witness = owner;
         break;

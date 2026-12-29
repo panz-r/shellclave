@@ -504,6 +504,12 @@ if(BUILD_TESTING)
         -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/test_bash_ansi_nul_semantics.cmake)
     set_tests_properties(shellsplit_bash_ansi_nul_semantics PROPERTIES
       LABELS shellsplit)
+    add_test(NAME shellsplit_bash_final_record
+      COMMAND ${CMAKE_COMMAND}
+        -DSHELLCLAVE_BASH=${SHELLCLAVE_BASH_EXECUTABLE}
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/test_bash_final_record.cmake)
+    set_tests_properties(shellsplit_bash_final_record PROPERTIES
+      LABELS shellsplit TIMEOUT 10)
     add_test(NAME shellsplit_bash_wait_semantics
       COMMAND ${CMAKE_COMMAND}
         -DSHELLCLAVE_BASH=${SHELLCLAVE_BASH_EXECUTABLE}
