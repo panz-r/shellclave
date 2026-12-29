@@ -11971,6 +11971,67 @@ test_catalogue_protects_only_reached_prior_retention_dependencies(void) {
   st_policy_free(prune);
 }
 
+static void test_declared_protocol_checks_intermediate_weight_totals(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *scope = command_policy("set_weights *");
+  add_command_pattern(scope, "set_weights * *");
+  st_policy_t *both = command_policy("set_weights blue=80 green=20");
+  st_policy_t *blue = command_policy("set_weights blue=80");
+  st_policy_t *green = command_policy("set_weights green=20");
+  /* States: (100, 0), (80, 0), (80, 20), (100, 20). */
+  uint64_t rows[][4] = {{4, 4, 4, 4}, {2, 2, 4, 4}, {8, 4, 4, 8}};
+  sg_effect_protocol_event_t events[] = {
+      {both, rows[0]}, {blue, rows[1]}, {green, rows[2]}};
+  sg_effect_rule_t rule = {
+      .id = 60674,
+      .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = scope},
+      .action = SG_EFFECT_REQUIRE_PROTOCOL_INVARIANT,
+      .outcome = SG_VERDICT_DENY,
+      .protocol = {.events = events,
+                   .initial = 1,
+                   .forbidden = 2 | 8,
+                   .state_count = 4,
+                   .event_count = 3},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  rows[1][0] =
+      4; /* Published table owns the prior row and selector bindings. */
+  events[1].selector = green;
+  check(gate, "set_weights blue=80 green=20", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "set_weights blue=80; set_weights green=20", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "set_weights green=20; set_weights blue=80", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "set_weights blue=80 green=20; set_weights blue=80",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "if probe; then set_weights blue=80 green=20; else true; fi; "
+        "set_weights blue=80",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "set_weights blue=60 green=40", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "false && set_weights blue=80", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "audit green=20", SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  events[1].selector = blue;
+  rows[1][0] = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rows[1][0] = 2;
+  rule.protocol.raw_success = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "set_weights blue=80 green=20 && set_weights blue=80",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "set_weights blue=80 green=20; set_weights blue=80",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(green);
+  st_policy_free(blue);
+  st_policy_free(both);
+  st_policy_free(scope);
+}
+
 static void test_catalogue_protects_transitive_backup_dependencies(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -70923,6 +70984,7 @@ int main(void) {
   test_manifest_checks_prior_multiplicity_at_each_checkpoint();
   test_acknowledgment_requires_success_for_every_pending_offset();
   test_catalogue_protects_transitive_backup_dependencies();
+  test_declared_protocol_checks_intermediate_weight_totals();
   test_catalogue_protects_only_reached_prior_retention_dependencies();
   test_final_newline_loss_through_capture_replay();
   test_cartesian_tuples_require_each_field_admitted();

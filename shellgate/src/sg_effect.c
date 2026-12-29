@@ -5640,8 +5640,38 @@ static bool valid_retention_catalogue(sg_effect_retention_catalogue_t table) {
   return shell_netstring_iter_next(&iter, &extra) == SHELL_NETSTRING_DONE;
 }
 
+static bool valid_protocol(sg_effect_protocol_t protocol) {
+  if (!protocol.events || !protocol.state_count || protocol.state_count > 64u ||
+      !protocol.event_count || protocol.event_count > 32u ||
+      !protocol.initial || !protocol.forbidden ||
+      (protocol.initial & protocol.forbidden))
+    return false;
+  uint64_t states = shell_flow_label_plane(1u, protocol.state_count);
+  if ((protocol.initial | protocol.forbidden) & ~states)
+    return false;
+  for (unsigned i = 0; i < protocol.event_count; ++i) {
+    const sg_effect_protocol_event_t *event = &protocol.events[i];
+    if (!event->selector || !event->next)
+      return false;
+    for (unsigned j = 0; j < i; ++j)
+      if (event->selector == protocol.events[j].selector)
+        return false;
+    for (unsigned j = 0; j < protocol.state_count; ++j)
+      if (!event->next[j] || (event->next[j] & ~states))
+        return false;
+  }
+  return true;
+}
+
 static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
                                            uint8_t *pipe_rows) {
+  const sg_effect_protocol_t protocol = r->protocol;
+  if (r->action == SG_EFFECT_REQUIRE_PROTOCOL_INVARIANT
+          ? !valid_protocol(protocol)
+          : protocol.events || protocol.initial || protocol.forbidden ||
+                protocol.state_count || protocol.event_count ||
+                protocol.raw_success)
+    return false;
   const sg_effect_retention_catalogue_t table = r->retention_catalogue;
   if (r->action == SG_EFFECT_REQUIRE_SAFE_CATALOGUE_PRUNE
           ? !valid_retention_catalogue(table)
@@ -6666,6 +6696,9 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
            valid_clause(&r->second) &&
            !r->first.operand_model->route_key_relative_to_invocation &&
            !r->second.operand_model->route_key_relative_to_invocation;
+  if (r->action == SG_EFFECT_REQUIRE_PROTOCOL_INVARIANT)
+    return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
+           !r->invalidator && unary_effect_rule(r) && valid_clause(&r->first);
   if (r->action == SG_EFFECT_REQUIRE_SAFE_CATALOGUE_PRUNE) {
     if (r->first.kind != SG_EFFECT_COMMAND_KEY || r->join || r->invalidator ||
         !valid_clause(&r->first) ||
@@ -7753,7 +7786,8 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   if (rule->action == SG_EFFECT_REQUIRE_INVARIANT_INVOCATION_COUNT ||
       rule->action == SG_EFFECT_REQUIRE_PRIOR_MULTIPLICITY ||
       rule->action == SG_EFFECT_REQUIRE_HANDLED_PENDING_PREFIX ||
-      rule->action == SG_EFFECT_REQUIRE_SAFE_CATALOGUE_PRUNE)
+      rule->action == SG_EFFECT_REQUIRE_SAFE_CATALOGUE_PRUNE ||
+      rule->action == SG_EFFECT_REQUIRE_PROTOCOL_INVARIANT)
     return SG_FLOW_UNARY_COMMAND;
   if (rule->action == SG_EFFECT_REQUIRE_ORDERED_COPY)
     return SG_FLOW_UNARY_COMMAND;
@@ -8665,6 +8699,27 @@ static SHELL_NONNULL(1,
   copy_operand_bytes(&table->ids, paths);
 }
 
+_Static_assert(
+    _Alignof(sg_effect_step_t) >= _Alignof(sg_effect_protocol_event_t) &&
+        sizeof(sg_effect_protocol_event_t) % _Alignof(uint64_t) == 0 &&
+        _Alignof(uint64_t) >= _Alignof(sg_installed_operand_model_t) &&
+        sizeof(sg_effect_step_t) % _Alignof(uint64_t) == 0,
+    "protocol arenas preserve plan alignment");
+
+static SHELL_NONNULL(1, 2, 3) void compile_protocol(
+    sg_effect_protocol_t *protocol, sg_effect_protocol_event_t **events,
+    uint64_t **rows) {
+  const sg_effect_protocol_event_t *input = protocol->events;
+  protocol->events = *events;
+  for (unsigned i = 0; i < protocol->event_count; ++i) {
+    size_t count = protocol->state_count;
+    **events = (sg_effect_protocol_event_t){input[i].selector, *rows};
+    memcpy(*rows, input[i].next, count * sizeof **rows);
+    *rows += count;
+    ++*events;
+  }
+}
+
 sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
                              sg_effect_plan_t **out) {
   *out = NULL;
@@ -8676,6 +8731,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
   size_t bytes = sizeof(sg_effect_plan_t) + count * sizeof(sg_effect_step_t);
   size_t models = 0, extra_clauses = 0, profiles = 0, settings = 0;
   size_t pipe_rows = 0, short_bytes = 0;
+  size_t event_count = 0, protocol_row_count = 0;
   for (size_t i = 0; i < count; ++i) {
     uint8_t rows = 0;
     if (!valid_rule(&rules[i], &rows) ||
@@ -8688,6 +8744,10 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
            option_key_kind(rules[i].first.kind))))
       return SG_ERR_INVALID;
     pipe_rows += rows;
+    size_t events = rules[i].protocol.event_count;
+    size_t protocol_rows = events * rules[i].protocol.state_count;
+    event_count += events;
+    protocol_row_count += protocol_rows;
     size_t n = compiled_clause_bytes(&rules[i].first, &models, &profiles,
                                      &settings, &short_bytes) +
                rules[i].pipe_environment_classes.length +
@@ -8698,6 +8758,8 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
                rules[i].background_completion_excluded_file_trees.length +
                rules[i].pathname_budget_checkpoint_workspace_prefix.length +
                rules[i].retention_catalogue.ids.length +
+               events * sizeof(sg_effect_protocol_event_t) +
+               protocol_rows * sizeof(uint64_t) +
                (rules[i].second.kind != SG_EFFECT_NONE
                     ? rules[i].retention_catalogue.count * sizeof(uint64_t)
                     : 0u) +
@@ -8743,8 +8805,11 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
   plan->scalar_origins = false;
   plan->env_cache_width = 2;
   bool saw_file_requirement = false;
+  sg_effect_protocol_event_t *events =
+      (sg_effect_protocol_event_t *)(plan->steps + count);
+  uint64_t *protocol_rows = (uint64_t *)(events + event_count);
   sg_installed_operand_model_t *model =
-      (sg_installed_operand_model_t *)(plan->steps + count);
+      (sg_installed_operand_model_t *)(protocol_rows + protocol_row_count);
   sg_effect_clause_t *extra = (sg_effect_clause_t *)(model + models);
   char *short_grammar = (char *)(extra + extra_clauses);
   sg_installed_profile_t *profile =
@@ -8757,6 +8822,8 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
   for (size_t i = 0; i < count; ++i) {
     sg_effect_step_t *step = &plan->steps[i];
     step->rule = rules[i];
+    if (step->rule.protocol.event_count)
+      compile_protocol(&step->rule.protocol, &events, &protocol_rows);
     step->projection_group = (uint16_t)i;
     plan->source_origins |= protected_parameter_kind(step->rule.first.kind) ||
                             literal_source_kind(step->rule.first.kind);
@@ -27945,6 +28012,107 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t
   return SG_OK;
 }
 
+/* Project the independently declared events onto exactly one chosen
+ * control-flow phase per command. Refuse missing or ambiguous mappings
+ * rather than pretending those invocations leave the protocol unchanged. */
+static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t eval_protocol_invariant(
+    const sg_effect_step_t *step, const shell_dep_graph_t *graph,
+    const shell_flow_graph_t *flow, const shell_flow_point_set_t *reached,
+    const shell_flow_command_index_t *commands, flow_schedule_cache_t *schedule,
+    command_subject_index_t *subjects, uint32_t *visits,
+    sg_effect_result_t *best, int *rank) {
+  if (graph->node_count > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += graph->node_count;
+  const sg_effect_protocol_t spec = step->rule.protocol;
+  const uint64_t *by_owner[SHELL_DEP_MAX_NODES] = {0};
+  uint8_t witness = SHELL_FLOW_NO_OWNER;
+  bool any = false;
+  for (uint32_t owner = 0; owner < graph->node_count; ++owner) {
+    const shell_dep_node_t *node = &graph->nodes[owner];
+    if (node->type != SHELL_NODE_CMD ||
+        node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
+      continue;
+    shell_flow_invocation_status_t status =
+        commands
+            ? shell_flow_command_invocation_status(commands, (uint8_t)owner)
+            : SHELL_FLOW_INVOCATION_UNMODELED;
+    if (status == SHELL_FLOW_INVOCATION_UNREACHED)
+      continue;
+    sg_error_t error = SG_OK;
+    unsigned char frame[EFFECT_ARGV_CAPACITY];
+    effect_argv_cursor_t cursor = {0};
+    const unsigned char *argv =
+        effect_argv_cache_lookup(subjects, node, &cursor);
+    if (!argv &&
+        append_effect_argv(node, subjects->arguments, 0, frame, &cursor)) {
+      argv = frame;
+      effect_argv_cache_record(subjects, node, argv, &cursor);
+    }
+    fact_truth_t subject =
+        argv ? framed_command_test(node, step->rule.first.owner_policy, argv,
+                                   cursor.used, subjects, &error)
+             : FACT_UNKNOWN;
+    if (error != SG_OK)
+      return error;
+    if (subject == FACT_NO)
+      continue;
+    if (subject != FACT_YES || status != SHELL_FLOW_INVOCATION_REACHED) {
+      witness = (uint8_t)owner;
+      break;
+    }
+    const uint64_t *selected = NULL;
+    bool ambiguous = false;
+    for (unsigned i = 0; i < spec.event_count; ++i) {
+      if (*visits >= SG_EFFECT_MAX_VISITS)
+        return SG_ERR_TRUNC;
+      ++*visits;
+      fact_truth_t grade = framed_command_test(
+          node, spec.events[i].selector, argv, cursor.used, subjects, &error);
+      if (error != SG_OK)
+        return error;
+      if (grade == FACT_NO)
+        continue;
+      if (grade != FACT_YES || selected) {
+        ambiguous = true;
+        break;
+      }
+      selected = spec.events[i].next;
+    }
+    if (!selected || ambiguous) {
+      witness = (uint8_t)owner;
+      break;
+    }
+    by_owner[owner] = selected;
+    any = true;
+  }
+  if (witness == SHELL_FLOW_NO_OWNER && any) {
+    ensure_flow_schedule(flow, reached, schedule);
+    uint32_t charge = 3u * flow->point_count * spec.state_count;
+    if (charge > SG_EFFECT_MAX_VISITS - *visits)
+      return SG_ERR_TRUNC;
+    *visits += charge;
+    const uint64_t *transitions[SHELL_FLOW_MAX_POINTS] = {0};
+    const uint16_t *points =
+        spec.raw_success ? commands->success : commands->invocation;
+    uint16_t count =
+        spec.raw_success ? commands->success_count : commands->invocation_count;
+    for (uint16_t j = 0; j < count; ++j) {
+      uint16_t at = points[j];
+      transitions[at] = by_owner[flow->points[at].owner];
+    }
+    uint16_t at =
+        shell_flow_state_violation(flow, &schedule->value, SHELL_FLOW_ENTRY_ID,
+                                   spec.initial, spec.forbidden, transitions);
+    if (at != SHELL_FLOW_NO_POINT)
+      witness = flow->points[at].owner;
+  }
+  if (witness != SHELL_FLOW_NO_OWNER)
+    consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, witness,
+             UINT32_MAX);
+  return SG_OK;
+}
+
 /* An unlisted ID is outside the catalogue, not evidence that the object
  * is independent. Check the original immutable key frame, not source text. */
 static uint64_t catalogue_key_bit(sg_effect_retention_catalogue_t table,
@@ -42197,6 +42365,15 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
       error =
           eval_each_argument(step, graph, commands_indexed ? &commands : NULL,
                              arguments, &each_argument, &visits, &best, &rank);
+      if (error != SG_OK)
+        return error;
+      continue;
+    }
+    if (step->rule.action == SG_EFFECT_REQUIRE_PROTOCOL_INVARIANT) {
+      error = eval_protocol_invariant(
+          step, graph, modeled ? &flow : NULL, modeled ? &reached : NULL,
+          commands_indexed ? &commands : NULL, &schedule, &subjects, &visits,
+          &best, &rank);
       if (error != SG_OK)
         return error;
       continue;

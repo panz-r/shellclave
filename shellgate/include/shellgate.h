@@ -4345,6 +4345,12 @@ typedef enum {
    * prune. Protects requested IDs, not runtime catalogue integrity. */
   SG_EFFECT_REQUIRE_SAFE_CATALOGUE_PRUNE,
 
+  /* Require each modeled commit of a bounded, policy-authored protocol
+   * to stay out of its forbidden states. first selects the command scope;
+   * exactly one independently declared event must explain each in-scope
+   * command. The protocol is a conservative model, not service discovery. */
+  SG_EFFECT_REQUIRE_PROTOCOL_INVARIANT,
+
   /* A COMMAND_HELPER_KEY labels a wrapper invocation for the same
    * route-local distinct-byte-key caps. Do not mix keys from exclusive
    * alternatives or treat several calls with one key as distinct. */
@@ -4431,6 +4437,22 @@ typedef struct {
   uint64_t roots; /* Initially retained IDs; may be zero. */
   uint8_t count;  /* 1..64 */
 } sg_effect_retention_catalogue_t;
+
+typedef struct {
+  const st_policy_t *selector; /* Borrowed immutable command policy. */
+  const uint64_t *next; /* One nonempty possible-state mask per input state. */
+} sg_effect_protocol_event_t;
+
+typedef struct {
+  /* Installation owns a copy of the entries and transition rows, but
+   * borrows each selector as it would a clause's command policy. */
+  const sg_effect_protocol_event_t *events;
+  uint64_t initial, forbidden;
+  uint8_t state_count, event_count; /* 1..64 states, 1..32 events. */
+  /* Otherwise commit on invocation. When true, raw failure has no modeled
+   * state effects; that is an author's contract, not inferred semantics. */
+  bool raw_success;
+} sg_effect_protocol_t;
 
 typedef struct {
   uint64_t id;
@@ -4954,6 +4976,8 @@ typedef struct {
   uint8_t pending_count;
   /* SAFE_CATALOGUE_PRUNE only. first selects the prune COMMAND_KEY. */
   sg_effect_retention_catalogue_t retention_catalogue;
+  /* REQUIRE_PROTOCOL_INVARIANT only. first selects command membership. */
+  sg_effect_protocol_t protocol;
 } sg_effect_rule_t;
 
 #define SG_EFFECT_MAX_ATTEMPTS 8u
