@@ -68203,6 +68203,22 @@ test_pipeline_launch_attributes_scope_effective_helper_workspace(void) {
                     "relay_fixture --directory jobs/a -- publish_fixture | "
                     "peer | [[ a == a ]]",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "export FIXTURE_ROOT=/project/jobs && ulimit -St 8 && "
+                    "relay_fixture --directory jobs/a -- publish_fixture | "
+                    "peer | [[ a == a ]]",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "export FIXTURE_ROOT=/project/away && ulimit -St 8 && "
+                    "relay_fixture --directory jobs/a -- publish_fixture | "
+                    "peer | [[ a == a ]]",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export FIXTURE_ROOT=/project/jobs && "
+                    "ulimit -St \"$LIMIT\" && "
+                    "relay_fixture --directory jobs/a -- publish_fixture | "
+                    "peer | [[ a == a ]]",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   rule.first = (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND_UMASK,
                                     .required_umask = 0077,
                                     .owner_policy = wrapper};

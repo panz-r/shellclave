@@ -15734,6 +15734,14 @@ static SHELL_NONNULL(1) uint16_t
    * unresolved targets, and exec replacement. No new argv truncation or
    * option parser is needed here. */
   dep_token_t target = {cmd->tokens[head], cmd->token_lens[head]};
+  /* A proved resource setter with no independent setup cannot replace an
+   * exported value on either return. Keep uncertain expansion and other
+   * invocation forms behind the opaque barrier. */
+  if (!head && !cmd->has_redirections &&
+      shell_dep_soft_limit_exact(cmd->status_soft_limit) &&
+      dep_token_static_equals(&target, "ulimit") &&
+      dep_pipeline_readonly_arguments(cmd))
+    return SHELL_DEP_ENV_PRESERVE;
   uint32_t remaining = cmd->token_count - head;
   bool export_target = dep_token_static_equals(&target, "export");
   bool unset_target = dep_token_static_equals(&target, "unset");
@@ -39459,6 +39467,23 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
            dep_scoped_builtin_source(&node->cmd, command, tokens->count,
                                      expansion_outcomes)))
         node->cmd.status_builtin_return = exec_certificate;
+      if (effective_builtin &&
+          dep_token_static_equals(effective_builtin, "ulimit") &&
+          command_resume->builtin_return == SHELL_DEP_RETURN_UNPROVED &&
+          !depth && !cwd_isolated && !in_pipeline &&
+          node->cmd.pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
+          exec_analysis.kind == DEP_EXEC_NONE) {
+        bool child_limit = dep_scoped_builtin_source(
+            &node->cmd, command, tokens->count, expansion_outcomes);
+        if (child_limit ||
+            (dep_foreground_transfer(&node->cmd) &&
+             dep_builtin_return_wrapper(node->cmd.effective_command_wrapper))) {
+          shell_dep_soft_limit_transfer_t limit =
+              dep_ulimit_soft_limits(tokens, effective_command, child_limit);
+          if (!child_limit || shell_dep_soft_limit_scoped(limit))
+            node->cmd.status_soft_limit = limit;
+        }
+      }
       /* The report certificate describes a builtin form, not the sampled
        * export state. Preserve it even on a graph that omitted the optional
        * environment transfer facts, so a strict policy sees uncertainty. */
@@ -39476,23 +39501,6 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
             &node->cmd, command_resume->builtin_export_listing);
         if (capture_env || status == SHELL_DEP_ENV_EXPORT_REPORT)
           node->cmd.status_env = status;
-      }
-      if (effective_builtin &&
-          dep_token_static_equals(effective_builtin, "ulimit") &&
-          command_resume->builtin_return == SHELL_DEP_RETURN_UNPROVED &&
-          !depth && !cwd_isolated && !in_pipeline &&
-          node->cmd.pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
-          exec_analysis.kind == DEP_EXEC_NONE) {
-        bool child_limit = dep_scoped_builtin_source(
-            &node->cmd, command, tokens->count, expansion_outcomes);
-        if (child_limit ||
-            (dep_foreground_transfer(&node->cmd) &&
-             dep_builtin_return_wrapper(node->cmd.effective_command_wrapper))) {
-          shell_dep_soft_limit_transfer_t limit =
-              dep_ulimit_soft_limits(tokens, effective_command, child_limit);
-          if (!child_limit || shell_dep_soft_limit_scoped(limit))
-            node->cmd.status_soft_limit = limit;
-        }
       }
       bool umask = effective_builtin &&
                    dep_token_static_equals(effective_builtin, "umask");
