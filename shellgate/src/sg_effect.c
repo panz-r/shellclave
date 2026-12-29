@@ -5650,11 +5650,15 @@ protocol_phase(sg_effect_protocol_phase_t phase, bool raw_success) {
 static bool valid_protocol(sg_effect_protocol_t protocol) {
   if (!protocol.events || !protocol.state_count || protocol.state_count > 64u ||
       !protocol.event_count || protocol.event_count > 32u ||
-      !protocol.initial || !protocol.forbidden ||
-      (protocol.initial & protocol.forbidden))
+      !protocol.initial ||
+      !(protocol.forbidden | protocol.normal_exit_forbidden) ||
+      (protocol.include_termination && !protocol.normal_exit_forbidden) ||
+      (protocol.initial &
+       (protocol.forbidden | protocol.normal_exit_forbidden)))
     return false;
   uint64_t states = shell_flow_label_plane(1u, protocol.state_count);
-  if ((protocol.initial | protocol.forbidden) & ~states)
+  if ((protocol.initial | protocol.forbidden | protocol.normal_exit_forbidden) &
+      ~states)
     return false;
   for (unsigned i = 0; i < protocol.event_count; ++i) {
     const sg_effect_protocol_event_t *event = &protocol.events[i];
@@ -5677,8 +5681,9 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   if (r->action == SG_EFFECT_REQUIRE_PROTOCOL_INVARIANT
           ? !valid_protocol(protocol)
           : protocol.events || protocol.initial || protocol.forbidden ||
-                protocol.state_count || protocol.event_count ||
-                protocol.raw_success)
+                protocol.normal_exit_forbidden || protocol.state_count ||
+                protocol.event_count || protocol.raw_success ||
+                protocol.include_termination)
     return false;
   const sg_effect_retention_catalogue_t table = r->retention_catalogue;
   if (r->action == SG_EFFECT_REQUIRE_SAFE_CATALOGUE_PRUNE
@@ -28037,7 +28042,7 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t eval_protocol_invariant(
   const sg_effect_protocol_t spec = step->rule.protocol;
   const sg_effect_protocol_event_t *by_owner[SHELL_DEP_MAX_NODES] = {0};
   uint8_t witness = SHELL_FLOW_NO_OWNER;
-  bool any = false;
+  uint8_t selected_owner = SHELL_FLOW_NO_OWNER;
   for (uint32_t owner = 0; owner < graph->node_count; ++owner) {
     const shell_dep_node_t *node = &graph->nodes[owner];
     if (node->type != SHELL_NODE_CMD ||
@@ -28094,9 +28099,10 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t eval_protocol_invariant(
       break;
     }
     by_owner[owner] = selected;
-    any = true;
+    if (selected_owner == SHELL_FLOW_NO_OWNER)
+      selected_owner = (uint8_t)owner;
   }
-  if (witness == SHELL_FLOW_NO_OWNER && any) {
+  if (witness == SHELL_FLOW_NO_OWNER && selected_owner != SHELL_FLOW_NO_OWNER) {
     ensure_flow_schedule(flow, reached, schedule);
     uint32_t charge = 3u * flow->point_count * spec.state_count;
     if (charge > SG_EFFECT_MAX_VISITS - *visits)
@@ -28118,12 +28124,27 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t eval_protocol_invariant(
         if (event->phase == lane + SG_EFFECT_PROTOCOL_INVOCATION)
           transitions[at] = event->next;
       }
-    shell_flow_state_observation_t observe = {.always = spec.forbidden};
+    shell_flow_point_set_t exits = {0};
+    shell_flow_point_insert(&exits, SHELL_FLOW_EXIT_SUCCESS_ID);
+    shell_flow_point_insert(&exits, SHELL_FLOW_EXIT_FAILURE_ID);
+    if (spec.include_termination) {
+      uint16_t term = shell_flow_termination_point(flow);
+      if (term != SHELL_FLOW_NO_POINT)
+        shell_flow_point_insert(&exits, term);
+    }
+    shell_flow_state_observation_t observe = {.always = spec.forbidden,
+                                              .at_selected =
+                                                  spec.normal_exit_forbidden,
+                                              .selected = &exits};
     uint16_t at =
         shell_flow_state_violation(flow, &schedule->value, SHELL_FLOW_ENTRY_ID,
                                    spec.initial, observe, transitions);
-    if (at != SHELL_FLOW_NO_POINT)
+    if (at != SHELL_FLOW_NO_POINT) {
       witness = flow->points[at].owner;
+      if (witness == SHELL_FLOW_NO_OWNER)
+        witness =
+            selected_owner; /* Scope witness, not a particular predecessor. */
+    }
   }
   if (witness != SHELL_FLOW_NO_OWNER)
     consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, witness,

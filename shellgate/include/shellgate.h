@@ -4457,6 +4457,13 @@ typedef struct {
    * borrows each selector as it would a clause's command policy. */
   const sg_effect_protocol_event_t *events;
   uint64_t initial, forbidden;
+  /* Separately forbid these states at modeled normal success/failure exits.
+   * Temporary excursions are allowed if not in the ordinary forbidden mask.
+   * Nonreturning handoffs and abnormal termination do not visit these exits. */
+  uint64_t normal_exit_forbidden;
+  /* Also apply normal_exit_forbidden to the combined termination sink.
+   * This can protect explicit exit paths, but also observes handoffs. */
+  bool include_termination;
   uint8_t state_count, event_count; /* 1..64 states, 1..32 events. */
   /* Otherwise commit on invocation. When true, raw failure has no modeled
    * state effects; that is an author's contract, not inferred semantics. */

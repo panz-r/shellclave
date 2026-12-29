@@ -11971,6 +11971,64 @@ test_catalogue_protects_only_reached_prior_retention_dependencies(void) {
   st_policy_free(prune);
 }
 
+static void
+test_declared_rehearsal_protocol_restores_correlated_entry_state(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *scope = command_policy("set_mode *");
+  add_command_pattern(scope, "restore_mode_snapshot");
+  st_policy_t *trial = command_policy("set_mode test");
+  st_policy_t *fixed = command_policy("set_mode blue");
+  st_policy_t *restore = command_policy("restore_mode_snapshot");
+  /* States encode both the entry snapshot (blue/green) and whether the
+   * current mode equals it. A restoration must preserve that correlation. */
+  const uint64_t rows[][4] = {{4, 8, 4, 8}, {1, 8, 1, 8}, {1, 2, 1, 2}};
+  const sg_effect_protocol_event_t events[] = {
+      {trial, rows[0], SG_EFFECT_PROTOCOL_INVOCATION},
+      {fixed, rows[1], SG_EFFECT_PROTOCOL_INVOCATION},
+      {restore, rows[2], SG_EFFECT_PROTOCOL_INVOCATION},
+  };
+  sg_effect_rule_t rule = {
+      .id = 60677,
+      .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = scope},
+      .action = SG_EFFECT_REQUIRE_PROTOCOL_INVARIANT,
+      .outcome = SG_VERDICT_DENY,
+      .protocol = {.events = events,
+                   .initial = 1 | 2,
+                   .normal_exit_forbidden = 4 | 8,
+                   .state_count = 4,
+                   .event_count = 3},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "set_mode test; rehearse; restore_mode_snapshot",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "set_mode test; rehearse; set_mode blue", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "set_mode test; rehearse", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "set_mode test; false", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "set_mode test; exec replacement", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "set_mode test; exit 0", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.protocol.include_termination = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "set_mode test; exit 0", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "set_mode test; if probe; then restore_mode_snapshot; fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.protocol.forbidden = 4 | 8;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "set_mode test; restore_mode_snapshot", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(restore);
+  st_policy_free(fixed);
+  st_policy_free(trial);
+  st_policy_free(scope);
+}
+
 static void test_declared_flush_protocol_checks_each_durable_cut(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -71050,6 +71108,7 @@ int main(void) {
   test_catalogue_protects_transitive_backup_dependencies();
   test_declared_protocol_checks_intermediate_weight_totals();
   test_declared_flush_protocol_checks_each_durable_cut();
+  test_declared_rehearsal_protocol_restores_correlated_entry_state();
   test_catalogue_protects_only_reached_prior_retention_dependencies();
   test_final_newline_loss_through_capture_replay();
   test_cartesian_tuples_require_each_field_admitted();
