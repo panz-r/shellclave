@@ -3448,6 +3448,10 @@ typedef struct {
    * An enabled zero limit admits only a proved empty rendering. */
   uint32_t printf_assignment_max_bytes;
   bool printf_assignment_limit_bytes;
+  /* Require an explicit parenthesized subshell enclosing this invocation.
+   * Does not classify function-local bindings, pipeline isolation, or an
+   * assignment's effects on external state. */
+  bool printf_assignment_require_subshell;
   /* COMMAND_DECIMAL_CAPTURE_ORIGIN only. The exact source regex is copied
    * at install. Select an ordinary one-based argv ordinal after the
    * direct head; preceding operands must each occupy one field. The

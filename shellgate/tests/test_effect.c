@@ -14143,6 +14143,37 @@ static void test_printf_assignment_memo_reuses_selected_source_facts(void) {
   st_policy_free(writer);
 }
 
+static void test_printf_assignment_requires_enclosing_parentheses(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *writer = command_policy("printf");
+  sg_effect_rule_t rule = {
+      .id = 60705u,
+      .first = {.kind = SG_EFFECT_COMMAND_PRINTF_ASSIGNMENT,
+                .owner_policy = writer,
+                .printf_assignment_target = {"scratch", 7u},
+                .printf_assignment_require_subshell = true},
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "(printf -v scratch red)", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "( { printf -v scratch red; }; )", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "{ printf -v scratch red; }", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "( : ); printf -v scratch red", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "(printf -v target red)", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "(printf -v scratch \"$unknown\")", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "printf -v scratch \"$unknown\"", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(writer);
+}
+
 static void test_printf_cycle_preserves_supplied_pairs(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -72717,6 +72748,7 @@ int main(void) {
   test_wait_source_is_same_shell_launch();
   test_printf_assignment_destination_is_a_request_not_a_binding();
   test_printf_assignment_memo_reuses_selected_source_facts();
+  test_printf_assignment_requires_enclosing_parentheses();
   test_printf_cycle_preserves_supplied_pairs();
   test_short_preview_requires_declared_producer();
   test_seek_input_requires_admitted_literal_path_word();

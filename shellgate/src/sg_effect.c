@@ -3840,7 +3840,8 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
   if (c->forbidden_operand_byte && c->kind != SG_EFFECT_COMMAND_ARG_NO_BYTE)
     return false;
   if ((c->printf_assignment_target.data || c->printf_assignment_target.length ||
-       c->printf_assignment_limit_bytes || c->printf_assignment_max_bytes) &&
+       c->printf_assignment_limit_bytes || c->printf_assignment_max_bytes ||
+       c->printf_assignment_require_subshell) &&
       c->kind != SG_EFFECT_COMMAND_PRINTF_ASSIGNMENT)
     return false;
   if (!c->printf_assignment_limit_bytes && c->printf_assignment_max_bytes)
@@ -14592,6 +14593,12 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t eval_printf_assignment_target(
               : FACT_NO;
     }
     memo->status[owner] = status;
+    /* The structural context is independent of request decoding. A brace
+     * group, isolated sibling, or pipeline alone is not parentheses around
+     * this occurrence. The depgraph's inherited group mask owns that fact. */
+    if (step->rule.first.printf_assignment_require_subshell &&
+        !(node->cmd.group_kinds & SHELL_GROUP_SUBSHELL))
+      met = FACT_NO;
     fact_truth_t violation = requirement_violation(subject, met);
     consider(best, rank, step, violation, UINT32_MAX, UINT32_MAX, owner,
              UINT32_MAX);
