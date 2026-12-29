@@ -40479,7 +40479,11 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
     if (queries & SG_FLOW_UMASK) {
       bool setup = step->rule.first.kind == SG_EFFECT_FILE_SETUP_UMASK;
       const shell_flow_owner_set_t *mask_candidates = NULL;
-      if (!modeled && !setup && step->rule.second.kind == SG_EFFECT_NONE) {
+      if (!modeled && !setup &&
+          (step->rule.second.kind == SG_EFFECT_NONE ||
+           step->rule.second.kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
+           step->rule.second.kind ==
+               SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE)) {
         pipe_environment_flow_t lazy = {
             .context = {graph, NULL, NULL, &reached, &schedule},
             .work = &flow,
@@ -40695,7 +40699,10 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
       uint8_t *relation_row = NULL, *setup_relation_row = NULL;
       const shell_flow_owner_set_t *limit_candidates = NULL;
       if (!modeled && !setup_limit && resource != SHELL_FLOW_SOFT_LIMIT_COUNT &&
-          step->rule.second.kind == SG_EFFECT_NONE) {
+          (step->rule.second.kind == SG_EFFECT_NONE ||
+           step->rule.second.kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
+           step->rule.second.kind ==
+               SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE)) {
         pipe_environment_flow_t lazy = {
             .context = {graph, NULL, NULL, &reached, &schedule},
             .work = &flow,

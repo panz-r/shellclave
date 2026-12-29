@@ -68048,6 +68048,102 @@ static void test_pipeline_launch_umask_uses_parent_state(void) {
   st_policy_free(worker);
 }
 
+static void test_pipeline_launch_attributes_scope_admitted_helper(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  st_policy_t *configuration = command_policy("ulimit -St *");
+  add_command_pattern(configuration, "umask *");
+  st_policy_t *wrapper = command_policy("relay_fixture -- *");
+  add_command_pattern(wrapper, "relay_fixture --directory * -- *");
+  st_policy_t *helper = command_policy("publish_fixture");
+  CHECK(sg_gate_add_policy_borrowed(gate, configuration, SG_VERDICT_ALLOW) ==
+        SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = wrapper,
+      .command = OPERAND_TEXT("relay_fixture"),
+      .argument = 1u,
+  };
+  sg_effect_rule_t rules[] = {
+      {.id = 61140,
+       .outcome = SG_VERDICT_DENY,
+       .action = SG_EFFECT_REQUIRE,
+       .join = SG_EFFECT_JOIN_OWNER,
+       .first = {.kind = SG_EFFECT_COMMAND_CPU_SOFT_LIMIT,
+                 .maximum_soft_limit = 5,
+                 .owner_policy = wrapper}},
+      {.id = 61141,
+       .outcome = SG_VERDICT_DENY,
+       .action = SG_EFFECT_REQUIRE,
+       .join = SG_EFFECT_JOIN_OWNER,
+       .first = {.kind = SG_EFFECT_COMMAND_UMASK,
+                 .required_umask = 0077,
+                 .owner_policy = wrapper}},
+  };
+  for (size_t j = 0; j < sizeof rules / sizeof rules[0]; ++j)
+    rules[j].second = (sg_effect_clause_t){
+        .kind = SG_EFFECT_COMMAND_ARGV_TAIL,
+        .owner_policy = wrapper,
+        .peer_policy = helper,
+        .operand_model = &model,
+        .argument_marker = "--",
+        .argument_marker_length = 2,
+    };
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  check(gate,
+        "ulimit -St 4 && { umask 077; relay_fixture -- publish_fixture | [[ a "
+        "== a ]]; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "ulimit -St 8 && { umask 077; relay_fixture -- publish_fixture | [[ a "
+        "== a ]]; }",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[0].id);
+  check(gate,
+        "ulimit -St 4 && { umask 022; relay_fixture -- publish_fixture | [[ a "
+        "== a ]]; }",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[1].id);
+  check(gate,
+        "ulimit -St 8 && { umask 022; relay_fixture -- inspect_fixture | [[ a "
+        "== a ]]; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  const sg_effect_operand_model_t dir_model = {
+      .shape_policy = wrapper,
+      .command = OPERAND_TEXT("relay_fixture"),
+      .argument = 1u,
+      .helper_window_marker = OPERAND_TEXT("--"),
+      .window_value_options = OPERAND_TEXT("11:--directory,"),
+  };
+  for (size_t j = 0; j < sizeof rules / sizeof rules[0]; ++j)
+    rules[j].second = (sg_effect_clause_t){
+        .kind = SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE,
+        .owner_policy = wrapper,
+        .peer_policy = helper,
+        .operand_model = &dir_model,
+        .helper_directory_argument = 2,
+        .helper_directory_relative_to_wrapper = true,
+        .path = "/project/jobs",
+        .path_length = sizeof "/project/jobs" - 1u,
+    };
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  check(gate,
+        "ulimit -St 8 && { umask 077; relay_fixture --directory jobs/a -- "
+        "publish_fixture | [[ a == a ]]; }",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[0].id);
+  check(gate,
+        "ulimit -St 4 && { umask 022; relay_fixture --directory jobs/a -- "
+        "publish_fixture | [[ a == a ]]; }",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[1].id);
+  check(gate,
+        "ulimit -St 8 && { umask 022; relay_fixture --directory away -- "
+        "publish_fixture | [[ a == a ]]; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(configuration);
+  st_policy_free(wrapper);
+  st_policy_free(helper);
+}
+
 static void test_pipeline_open_obligations_follow_original_cwd(void) {
   st_policy_t *commands;
   sg_gate_t *gate = pipeline_failure_gate(&commands);
@@ -68716,6 +68812,7 @@ int main(void) {
   test_pipeline_open_obligations_follow_original_cwd();
   test_pipeline_launch_resource_limit_uses_parent_state();
   test_pipeline_launch_umask_uses_parent_state();
+  test_pipeline_launch_attributes_scope_admitted_helper();
   test_pipe_setup_failure_preservation();
   test_open_mode_selects_prior_metadata_requirement();
   test_pipe_passive_setup_path_scope();
