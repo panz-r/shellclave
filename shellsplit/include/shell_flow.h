@@ -1165,6 +1165,20 @@ void shell_flow_umask_index_build(const shell_dep_graph_t *dep,
     SHELL_NONNULL(1, 2, 3, 5);
 
 typedef struct {
+  shell_flow_point_set_t all_success, last_success, may_have_retired;
+} shell_flow_wait_termination_index_t;
+
+/* Project the reached parent raw-success ports of certified whole-set or
+ * last-child waits. Setup failure, nonzero return, a different wait shape,
+ * or an opaque invocation cannot discharge a pending launch, but a reached
+ * uncertain operation can invalidate certainty that a launch remains pending.
+ * Separate output from the unchanged parent graph and its reached phases. */
+void shell_flow_wait_termination_index_build(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_command_index_t *commands,
+    shell_flow_wait_termination_index_t *out) SHELL_NONNULL(1, 2, 3, 4);
+
+typedef struct {
   /* Indexed by the wait owner. NO_OWNER means unproved or not selected. */
   uint8_t owner[SHELL_DEP_MAX_NODES];
 } shell_flow_last_job_wait_index_t;

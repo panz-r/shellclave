@@ -3610,6 +3610,49 @@ static bool expect_brace_product_field(const char *field, size_t length,
   return !test->stop;
 }
 
+static void wait_termination_index_separates_success_from_failed_setup(void) {
+  static shell_dep_graph_t dep;
+  static const struct {
+    const char *script;
+    unsigned all, last;
+  } cases[] = {
+      {"worker & wait -f", 1, 0},
+      {"worker & wait -f -- \"$!\"", 0, 1},
+      {"worker & wait \"$!\"", 0, 0},
+      {"worker & wait -n", 0, 0},
+      {"worker & wait -f -- \"$pid\"", 0, 0},
+      {"worker & wait -f <input", 1, 0},
+  };
+  for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
+    const char *source = cases[t].script;
+    shell_flow_graph_t graph;
+    shell_flow_point_set_t reached;
+    shell_flow_command_index_t commands;
+    shell_flow_wait_termination_index_t waits;
+    CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    CHECK(shell_flow_parent_graph_build(&dep, &graph));
+    shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_command_index_build(&graph, &reached, &commands);
+    shell_flow_wait_termination_index_build(&dep, &graph, &commands, &waits);
+    unsigned all = 0, last = 0, failures = 0;
+    for (uint16_t at = 0; at < graph.point_count; ++at) {
+      bool a = shell_flow_point_contains(&waits.all_success, at);
+      bool b = shell_flow_point_contains(&waits.last_success, at);
+      bool opaque = shell_flow_point_contains(&waits.may_have_retired, at);
+      if (a || b)
+        CHECK(!opaque && graph.points[at].kind == SHELL_FLOW_RETURN_SUCCESS);
+      if (graph.points[at].kind == SHELL_FLOW_RETURN_FAILURE && opaque)
+        ++failures;
+      CHECK(graph.points[at].kind != SHELL_FLOW_FILE_SETUP || !opaque);
+      all += a;
+      last += b;
+    }
+    CHECK(all == cases[t].all && last == cases[t].last && failures == 1u);
+  }
+}
+
 static void exit_visit_count_range_handles_branching_and_cycles(void) {
   shell_flow_graph_t graph = {
       .point_count = 6,
@@ -19072,6 +19115,7 @@ int main(void) {
   capture_replay_counts_loss_and_literal_replacement();
   literal_brace_products_keep_each_tuple();
   exit_visit_count_range_handles_branching_and_cycles();
+  wait_termination_index_separates_success_from_failed_setup();
   path_words_keep_process_capability_origin();
   launch_literal_heredoc();
   launch_stdin_original_file();

@@ -14737,11 +14737,9 @@ bool shell_dep_wait_all_termination_request(const shell_dep_cmd_t *cmd) {
 /* last_pid receives true for a raw "$!" read. A named argument is safe
  * only when option parsing had already stopped locally. Keep a single
  * decoder for the two request kinds. */
-static SHELL_NONNULL(1, 2, 3,
-                     4) bool dep_wait_job_reference(const shell_dep_cmd_t *cmd,
-                                                    bool *last_pid,
-                                                    const char **name,
-                                                    size_t *length) {
+static SHELL_NONNULL(1, 2, 3, 4) bool dep_wait_job_reference(
+    const shell_dep_cmd_t *cmd, bool *last_pid, const char **name,
+    size_t *length, bool *force) {
   if (cmd->status_builtin_return != SHELL_DEP_RETURN_EITHER ||
       !cmd->effective_command_known ||
       cmd->effective_command_wrapper == SHELL_DEP_COMMAND_EXEC ||
@@ -14752,17 +14750,21 @@ static SHELL_NONNULL(1, 2, 3,
   dep_token_t word = {cmd->tokens[target], cmd->token_lens[target]};
   if (!dep_token_static_equals(&word, "wait"))
     return false;
-  bool end_options = false;
+  bool end_options = false, termination = false;
   for (uint32_t i = target + 1u; i < cmd->token_count; ++i) {
     word = (dep_token_t){cmd->tokens[i], cmd->token_lens[i]};
     if (!end_options && dep_token_static_equals(&word, "--")) {
       end_options = true;
       continue;
     }
-    if (!end_options && dep_static_short_flags(&word, "f"))
+    if (!end_options && dep_static_short_flags(&word, "f")) {
+      termination = true;
       continue;
+    }
     if (i + 1u != cmd->token_count)
       return false;
+    if (force)
+      *force = termination;
     *last_pid = shell_word_special_reference(word.start, word.len, "!", true);
     return *last_pid ||
            (end_options && shell_word_quoted_named_parameter(
@@ -14775,18 +14777,40 @@ bool shell_dep_wait_last_job_request(const shell_dep_cmd_t *cmd) {
   bool last;
   const char *name;
   size_t length;
-  return dep_wait_job_reference(cmd, &last, &name, &length) && last;
+  return dep_wait_job_reference(cmd, &last, &name, &length, NULL) && last;
 }
 
 bool shell_dep_wait_named_job_request(const shell_dep_cmd_t *cmd,
                                       const char **name, size_t *length) {
   bool last;
-  return dep_wait_job_reference(cmd, &last, name, length) && !last;
+  return dep_wait_job_reference(cmd, &last, name, length, NULL) && !last;
 }
 
 /* Bash requires both an optstring and a destination before the getopts
  * data phase. Count only words proved to yield at most one argument;
  * a quoted scalar qualifies, but a quoted list may supply several. */
+
+shell_dep_wait_termination_t
+shell_dep_wait_termination(const shell_dep_cmd_t *cmd) {
+  if (!cmd->effective_command_known || cmd->backgrounded ||
+      cmd->status_pipeline || (cmd->group_kinds & SHELL_GROUP_SUBSHELL) ||
+      cmd->effective_command_wrapper == SHELL_DEP_COMMAND_EXEC)
+    return SHELL_DEP_WAIT_NOT_OWNING;
+  uint32_t first = cmd->effective_command_token;
+  dep_token_t head = {cmd->tokens[first], cmd->token_lens[first]};
+  if (!dep_token_static_equals(&head, "wait"))
+    return SHELL_DEP_WAIT_NOT_OWNING;
+  if (shell_dep_wait_all_termination_request(cmd))
+    return SHELL_DEP_WAIT_ALL_TERMINATION;
+  bool last, force;
+  const char *name;
+  size_t length;
+  if (dep_wait_job_reference(cmd, &last, &name, &length, &force) && last &&
+      force)
+    return SHELL_DEP_WAIT_LAST_TERMINATION;
+  return SHELL_DEP_WAIT_OTHER;
+}
+
 static SHELL_NONNULL(1) bool dep_getopts_missing_operand(
     const dep_token_list_t *tokens, uint32_t command) {
   unsigned operands = 0;

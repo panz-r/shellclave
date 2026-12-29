@@ -2793,6 +2793,40 @@ static inline SHELL_NONNULL(1) void flow_scope_requeue(
     flow_scheduled_queue(work, at + SHELL_FLOW_SCOPE_FAILURE_OFFSET);
 }
 
+void shell_flow_wait_termination_index_build(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_command_index_t *commands,
+    shell_flow_wait_termination_index_t *out) {
+  *out = (shell_flow_wait_termination_index_t){0};
+  uint8_t wait[SHELL_DEP_MAX_NODES] = {0};
+  for (uint16_t j = 0; j < commands->invocation_count; ++j) {
+    uint16_t at = commands->invocation[j];
+    uint8_t owner = flow->points[at].owner;
+    const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
+    enum { OPAQUE = UINT8_MAX };
+    wait[owner] = shell_dep_job_analysis_preserves_parent(cmd)
+                      ? (uint8_t)shell_dep_wait_termination(cmd)
+                      : OPAQUE;
+    if (wait[owner] == OPAQUE)
+      shell_flow_point_insert(&out->may_have_retired, at);
+  }
+  for (uint16_t j = 0; j < commands->success_count; ++j) {
+    uint16_t at = commands->success[j];
+    uint8_t kind = wait[flow->points[at].owner];
+    if (kind == SHELL_DEP_WAIT_ALL_TERMINATION)
+      shell_flow_point_insert(&out->all_success, at);
+    else if (kind == SHELL_DEP_WAIT_LAST_TERMINATION)
+      shell_flow_point_insert(&out->last_success, at);
+    else if (kind == SHELL_DEP_WAIT_OTHER)
+      shell_flow_point_insert(&out->may_have_retired, at);
+  }
+  for (uint16_t j = 0; j < commands->failure_count; ++j) {
+    uint16_t at = commands->failure[j];
+    if (wait[flow->points[at].owner])
+      shell_flow_point_insert(&out->may_have_retired, at);
+  }
+}
+
 /* In each lane 0 is unreachable, owner + 1 is exact, and
  * NO_OWNER includes an inherited/empty handle or distinct last launches. */
 static uint8_t flow_job_join(uint8_t old, uint8_t after) {
