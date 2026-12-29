@@ -4603,6 +4603,49 @@ retained_errexit_contract_controls_all_compatible_projections(void) {
   CHECK(!dep.entry_fixed_errexit);
 }
 
+static void scalar_length_request_borrows_name_and_preserves_operator(void) {
+  static shell_dep_graph_t dep;
+  static const struct {
+    const char *source;
+    shell_conditional_predicate_t predicate;
+    unsigned bound;
+    bool left, negated, covered;
+  } cases[] = {
+      {"[[ ${#label} -le 3 ]]", SHELL_CONDITIONAL_NUMERIC_LESS_EQUAL, 3, true,
+       false, true},
+      {"[[ ! 010 -lt \"${#label}\" ]]", SHELL_CONDITIONAL_NUMERIC_LESS, 8,
+       false, true, true},
+      {"[[ ${#label} -eq 0 ]]", SHELL_CONDITIONAL_NUMERIC_EQUAL, 0, true, false,
+       true},
+      {"[[ ${#label} -le \"$n\" ]]", 0, 0, false, false, false},
+      {"[[ ${#label} -le -1 ]]", 0, 0, false, false, false},
+      {"[[ ${#label} -le 9#9 ]]", 0, 0, false, false, false},
+      {"[[ \"$label\" -le 3 ]]", 0, 0, false, false, false},
+      {"[[ ${#label} -le 3 && -n \"$other\" ]]", 0, 0, false, false, false},
+      {"[[ ${#label} == 3 ]]", 0, 0, false, false, false},
+  };
+  for (size_t j = 0; j < sizeof cases / sizeof *cases; ++j) {
+    size_t n = strlen(cases[j].source);
+    shell_dep_error_t parsed = shellsplit_test_dep_graph_parse(
+        cases[j].source, n, "/project", NULL, &dep);
+    if (!cases[j].covered && parsed == SHELL_DEP_EPARSE)
+      continue;
+    CHECK(parsed == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    shell_dep_scalar_length_test_t test = {.name_length = 43u};
+    CHECK(shell_dep_scalar_length_test(&dep.nodes[0].cmd, &test) ==
+          cases[j].covered);
+    if (cases[j].covered)
+      CHECK(test.name_length == 5u && !memcmp(test.name, "label", 5u) &&
+            test.predicate == cases[j].predicate &&
+            test.limit == cases[j].bound &&
+            test.length_on_left == cases[j].left &&
+            test.negated == cases[j].negated);
+    else
+      CHECK(test.name_length == 43u);
+  }
+}
+
 static void decimal_capture_agreement_keeps_recipe_not_occurrence(void) {
   static shell_dep_graph_t dep;
   static const struct {
@@ -21188,6 +21231,7 @@ int main(void) {
   tested_context_follows_normalized_lists();
   tested_context_keeps_pipeline_members_separate();
   fixed_errexit_distinguishes_entered_failure_from_bypass();
+  scalar_length_request_borrows_name_and_preserves_operator();
   retained_errexit_contract_controls_all_compatible_projections();
   barrier_origins_split_only_definite_wait_epochs();
   finite_protocol_checks_each_reached_commit();

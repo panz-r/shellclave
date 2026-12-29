@@ -3799,6 +3799,23 @@ bool shell_dep_scalar_string_comparison(const shell_dep_cmd_t *cmd,
                                         shell_dep_scalar_comparison_t *out)
     SHELL_NONNULL(1, 2);
 
+typedef struct {
+  const char *name;
+  size_t name_length;
+  uint64_t limit;
+  shell_conditional_predicate_t predicate;
+  bool length_on_left;
+  bool negated;
+} shell_dep_scalar_length_test_t;
+
+/* A passive [[ numeric comparison of the Bash character count of one
+ * ordinary named scalar and a nonnegative literal arithmetic bound.
+ * Borrow the name. Does not determine its value, locale, binding type
+ * or runtime outcome. The enclosing pipeline's inversion is separate. */
+bool shell_dep_scalar_length_test(const shell_dep_cmd_t *cmd,
+                                  shell_dep_scalar_length_test_t *out)
+    SHELL_NONNULL(1, 2);
+
 typedef enum {
   SHELL_DEP_WAIT_NOT_OWNING,
   SHELL_DEP_WAIT_OTHER,

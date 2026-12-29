@@ -29333,6 +29333,51 @@ static SHELL_NONNULL(1, 3) bool dep_for_parse_parameter_expansion(
   return true;
 }
 
+bool shell_dep_scalar_length_test(const shell_dep_cmd_t *cmd,
+                                  shell_dep_scalar_length_test_t *out) {
+  shell_conditional_predicate_t predicate = cmd->conditional_predicate;
+  if (cmd->kind != SHELL_COMMAND_CONDITIONAL ||
+      cmd->conditional_operand_count != 2u ||
+      !shell_conditional_numeric(predicate) ||
+      cmd->conditional_truth != SHELL_CONDITIONAL_UNKNOWN)
+    return false;
+  for (unsigned side = 0; side < 2u; ++side) {
+    const char *word = cmd->conditional_operands[side];
+    size_t width = cmd->conditional_operand_lengths[side];
+    const char *bound = cmd->conditional_operands[side ^ 1u];
+    size_t bound_width = cmd->conditional_operand_lengths[side ^ 1u];
+    if (!word || !width || !bound || !bound_width)
+      continue;
+    if (width >= 2u && *word == '"' && word[width - 1u] == '"') {
+      ++word;
+      width -= 2u;
+    }
+    dep_loop_parameter_t parameter;
+    if (!dep_for_parse_parameter_expansion(word, width, &parameter) ||
+        parameter.op != 'L' ||
+        parameter.name_length != parameter.name_logical_length ||
+        !shell_builtin_plain_scalar_name(parameter.name, parameter.name_length))
+      continue;
+    /* The constant-only arithmetic reader owns numeric syntax, including
+     * an octal literal's base. Dynamic expansion cannot alter the bound. */
+    shell_arithmetic_scalar_result_t number =
+        shell_conditional_arithmetic_operand(bound, bound_width, NULL, 0, false,
+                                             NULL, NULL);
+    if (!number.result.supported || !number.result.known || number.references ||
+        number.unresolved || number.mutation || number.result.value < 0)
+      return false;
+    *out =
+        (shell_dep_scalar_length_test_t){.name = parameter.name,
+                                         .name_length = parameter.name_length,
+                                         .limit = (uint64_t)number.result.value,
+                                         .predicate = predicate,
+                                         .length_on_left = side == 0,
+                                         .negated = cmd->conditional_negated};
+    return true;
+  }
+  return false;
+}
+
 /* Validate the logical name without retaining temporary storage. */
 static SHELL_NONNULL(1) bool dep_loop_parameter_name_allowed(
     const dep_loop_parameter_t *parameter) {
