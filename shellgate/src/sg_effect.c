@@ -24333,6 +24333,54 @@ static _Thread_local size_t test_pipe_key_edge_walks;
 size_t sg_test_pipe_key_edge_walks(void) { return test_pipe_key_edge_walks; }
 #endif
 
+typedef struct {
+  env_flow_context_t context;
+  shell_flow_graph_t *work;
+  shell_flow_point_set_t *reached;
+  shell_flow_command_index_t *commands;
+  bool *model_checked, *modeled, *commands_indexed;
+  bool *launch_checked, *launch_modeled;
+} pipe_environment_flow_t;
+
+#ifdef SHELLGATE_TEST_ALLOCATOR
+static _Thread_local size_t test_pipe_environment_activations;
+size_t sg_test_pipe_environment_activations(void) {
+  return test_pipe_environment_activations;
+}
+#endif
+
+/* First selected edge only. Both projections reuse the evaluation's
+ * existing storage and schedule. Launch-only coverage does not change
+ * the ordinary graph's admission result seen by other analyses. */
+static SHELL_NONNULL(1) void activate_pipe_environment_flow(
+    pipe_environment_flow_t *lazy) {
+#ifdef SHELLGATE_TEST_ALLOCATOR
+  if (!*lazy->model_checked || (!*lazy->modeled && !*lazy->launch_checked))
+    ++test_pipe_environment_activations;
+#endif
+  if (!*lazy->model_checked) {
+    *lazy->modeled = shell_flow_graph_build(lazy->context.graph, lazy->work);
+    *lazy->model_checked = true;
+  }
+  bool index = *lazy->modeled && !*lazy->commands_indexed;
+  if (!*lazy->modeled && !*lazy->launch_checked) {
+    *lazy->launch_checked = true;
+    *lazy->launch_modeled = shell_flow_launch_environment_graph_build(
+        lazy->context.graph, lazy->work);
+    index = *lazy->launch_modeled;
+  }
+  if (index) {
+    shell_flow_forward_index(lazy->work, SHELL_FLOW_ENTRY_ID, lazy->reached);
+    shell_flow_command_index_build(lazy->work, lazy->reached, lazy->commands);
+    if (*lazy->modeled)
+      *lazy->commands_indexed = true;
+  }
+  if (*lazy->modeled || *lazy->launch_modeled) {
+    lazy->context.flow = lazy->work;
+    lazy->context.reachable = lazy->commands;
+  }
+}
+
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) sg_error_t
     eval_pipe_properties(const sg_effect_step_t *step,
                          const shell_dep_graph_t *graph,
@@ -24340,7 +24388,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) sg_error_t
                          pipe_endpoint_index_t *pipes,
                          command_subject_index_t *subjects, uint32_t *visits,
                          sg_effect_result_t *best, int *rank, bool *decided,
-                         const env_flow_context_t *context) {
+                         pipe_environment_flow_t *lazy) {
+  const env_flow_context_t *context = &lazy->context;
   bool keys = pipe_key_action(step->rule.action);
   bool precedence = pipe_env_precedence_rule(&step->rule);
   bool agreement = !pipe_env_literal_action(step->rule.action);
@@ -24402,6 +24451,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) sg_error_t
     if (scope == FACT_NO || (proof_only && scope != FACT_YES))
       continue;
     if (!prepared) {
+      if (step->rule.pipe_environment_include_inherited) {
+        activate_pipe_environment_flow(lazy);
+        bind_env_flow(index, context->flow);
+      }
       error = prepare_pipe_comparison(step, graph, index, visits, &properties,
                                       keys || precedence, agreement);
       if (error != SG_OK)
@@ -39751,24 +39804,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
       if (!has_route)
         queries &= ~SG_FLOW_SCOPED_ORIGIN;
     }
-    /* Inherited pipe profiles reuse the command flow analysis only when
-     * the selected fd lane has a represented pipe. */
-    bool inherited_pipe = false;
-    if (step->rule.pipe_environment_include_inherited) {
-      unsigned lane = step->rule.first.pipe_producer_descriptor == 2u;
-      unsigned receiver = step->rule.second.pipe_receiver_descriptor;
-      if (receiver) {
-        uint16_t cursor =
-            auxiliary_pipe_begin(graph, &pipes, receiver, lane + 1u);
-        inherited_pipe = shell_dep_pipe_receivers_next(
-                             graph, &pipes.auxiliary, receiver, lane + 1u,
-                             &cursor) < graph->edge_count;
-      } else {
-        pipe_endpoint_prepare(graph, &pipes);
-        inherited_pipe = pipes.streams.count[lane] != 0u;
-      }
-    }
-    if ((queries || inherited_pipe) && !model_checked) {
+    if (queries && !model_checked) {
       modeled = shell_flow_graph_build(graph, &flow);
       model_checked = true;
     }
@@ -39778,7 +39814,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
     bool pipeline_guard = !pipeline_member_pair_action(step->rule.action) &&
                           prior_pipeline_rule(&step->rule);
     if (((queries && queries != SG_FLOW_PRIOR) || predicate_guard ||
-         pipeline_guard || inherited_pipe) &&
+         pipeline_guard) &&
         modeled && !commands_indexed) {
       shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
       shell_flow_command_index_build(&flow, &reached, &commands);
@@ -40259,27 +40295,18 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
         pipe_env_precedence_rule(&step->rule) ||
         pipe_key_action(step->rule.action)) {
       bool decided = false;
-      /* Reuse the ordinary continuation if it exists. Otherwise only
-       * this analysis may use the launch-only external cohort projection.
-       * Other analyses still see modeled=false and cannot infer raw phases. */
-      if (inherited_pipe && !modeled && !launch_environment_checked) {
-        launch_environment_checked = true;
-        launch_environment_modeled =
-            shell_flow_launch_environment_graph_build(graph, &flow);
-        if (launch_environment_modeled) {
-          shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
-          shell_flow_command_index_build(&flow, &reached, &commands);
-        }
-      }
-      bool have_environment =
-          inherited_pipe && (modeled || launch_environment_modeled);
-      env_flow_context_t context = {graph, have_environment ? &flow : NULL,
-                                    have_environment ? &commands : NULL,
-                                    &reached, &schedule};
-      if (step->rule.pipe_environment_include_inherited)
-        bind_env_flow(&env_prefix, context.flow);
+      pipe_environment_flow_t lazy = {
+          .context = {graph, NULL, NULL, &reached, &schedule},
+          .work = &flow,
+          .reached = &reached,
+          .commands = &commands,
+          .model_checked = &model_checked,
+          .modeled = &modeled,
+          .commands_indexed = &commands_indexed,
+          .launch_checked = &launch_environment_checked,
+          .launch_modeled = &launch_environment_modeled};
       error = eval_pipe_properties(step, graph, &env_prefix, &pipes, &subjects,
-                                   &visits, &best, &rank, &decided, &context);
+                                   &visits, &best, &rank, &decided, &lazy);
       if (error != SG_OK)
         return error;
       if (decided)

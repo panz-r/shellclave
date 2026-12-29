@@ -7188,6 +7188,7 @@ static void test_pipe_profile_work_applies_only_to_selected_edges(void) {
   const sg_effect_rule_t rule = {
       .action = SG_EFFECT_REQUIRE_PIPE_ENV_PRECEDENCE,
       .outcome = SG_VERDICT_DENY,
+      .pipe_environment_include_inherited = true,
       .first = {.kind = SG_EFFECT_COMMAND_ENV_PRECEDENCE,
                 .owner_policy = outside,
                 .environment_precedence = "A:B:C:D",
@@ -7203,9 +7204,7 @@ static void test_pipe_profile_work_applies_only_to_selected_edges(void) {
     rules[j] = rule;
     rules[j].id = j + 1u;
   }
-  rules[SG_EFFECT_MAX_RULES - 1u].first.owner_policy = producer;
   CHECK(sg_gate_set_effect_rules(gate, rules, SG_EFFECT_MAX_RULES) == SG_OK);
-  free(rules);
   static const char pipeline[] = "emit_fixture | sink_fixture; ";
   char source[18u * (sizeof pipeline - 1u) + 1u] = "";
   for (size_t j = 0; j < 18u; ++j)
@@ -7216,10 +7215,18 @@ static void test_pipe_profile_work_applies_only_to_selected_edges(void) {
    * would overrun the effect budget on this otherwise admitted script. */
   CHECK(graph.edge_count > 104u);
   sg_effect_result_t effect;
+  size_t activations = sg_test_pipe_environment_activations();
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &effect) == SG_OK);
+  CHECK(effect.status == SG_EFFECT_NO_MATCH);
+  CHECK(sg_test_pipe_environment_activations() == activations);
+  rules[SG_EFFECT_MAX_RULES - 1u].first.owner_policy = producer;
+  CHECK(sg_gate_set_effect_rules(gate, rules, SG_EFFECT_MAX_RULES) == SG_OK);
+  free(rules);
   CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &effect) == SG_OK);
   CHECK(effect.status == SG_EFFECT_UNKNOWN &&
         effect.rule_id == SG_EFFECT_MAX_RULES &&
         effect.verdict == SG_VERDICT_DENY);
+  CHECK(sg_test_pipe_environment_activations() - activations == 1u);
   sg_gate_free(gate);
   st_policy_free(consumer);
   st_policy_free(producer);
