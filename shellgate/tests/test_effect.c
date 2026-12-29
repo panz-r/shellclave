@@ -39548,6 +39548,26 @@ static void test_pending_background_budget_by_workspace(void) {
                     SG_VERDICT_DENY, rule.id);
   check_with_limits(gate, unknown_completion, &limits, SG_EFFECT_UNKNOWN,
                     SG_VERDICT_DENY, rule.id);
+  /* Two different thresholds both need an observation walk, but share the
+   * launch labels and the unmutated input grade after the first possible pass.
+   */
+  sg_effect_rule_t shared[] = {rule, rule};
+  shared[0].max_attempts = 2u;
+  shared[1].id += 177u;
+  CHECK(sg_gate_set_effect_rules(gate, shared, 2) == SG_OK);
+  size_t launch_projections = sg_test_background_pending_key_censuses();
+  workspace_projections = sg_test_background_key_reset_projections();
+  check_with_limits(gate, unknown_completion, &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, shared[1].id);
+  CHECK(sg_test_background_pending_key_censuses() - launch_projections == 2u);
+  CHECK(sg_test_background_key_reset_projections() - workspace_projections ==
+        2u);
+  shared[0].max_attempts = 1u;
+  shared[1].max_attempts = 2u;
+  CHECK(sg_gate_set_effect_rules(gate, shared, 2) == SG_OK);
+  check_with_limits(gate, unknown_completion, &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, shared[0].id);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate,
                     "WORK=/project worker_fixture one & "
                     "WORK=/ worker_fixture two & "
@@ -39810,7 +39830,7 @@ static void test_pending_background_budget_by_workspace(void) {
                           "PRIMARY=/project worker_fixture two &";
   check_with_limits(gate, unjoined, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
                     batch[last].id);
-  CHECK(sg_test_background_pending_key_censuses() - scans == 4u);
+  CHECK(sg_test_background_pending_key_censuses() - scans == 2u);
   batch[0].max_attempts = batch[1].max_attempts = 1u;
   sg_effect_clause_t distinct_completion = other_completion;
   distinct_completion.environment_precedence = "ALT:CUT";

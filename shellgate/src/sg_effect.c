@@ -27015,6 +27015,22 @@ typedef struct {
 } background_pending_witness_t;
 
 typedef struct {
+  shell_flow_edge_cuts_t all_possible, selected;
+  shell_flow_point_set_t selective_possible_only;
+  uint16_t owner_keys[SHELL_DEP_MAX_NODES];
+  bool any_all_possible, any_selective_possible;
+} background_key_reset_grade_t;
+
+/* Equal adjacent rules can have different limits. Keep just their shared
+ * numeric launch and cut evidence; the temporary route dictionary is no
+ * longer needed after both projections have assigned their labels. */
+typedef struct {
+  uint16_t group;
+  background_pending_key_census_t census;
+  background_key_reset_grade_t grade;
+} background_selective_projection_t;
+
+typedef struct {
   shell_flow_schedule_t *value[2]; /* Certain cuts, then possible cuts. */
   background_pending_frontiers_t *frontiers;
   uint16_t selective_group;
@@ -27024,6 +27040,8 @@ typedef struct {
   background_pending_key_t pending[2];
   background_pending_census_t census;
   background_pending_key_census_t *key_census;
+  background_selective_projection_t *key_projection;
+  bool key_projection_attempted;
   unsigned attempted, ready;
   bool frontiers_attempted, key_census_attempted;
 } background_reset_schedule_t;
@@ -30231,13 +30249,6 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) uint8_t
                            sg_error_t *error, command_subject_index_t *subjects,
                            bool create);
 
-typedef struct {
-  shell_flow_edge_cuts_t all_possible, selected;
-  shell_flow_point_set_t selective_possible_only;
-  uint16_t owner_keys[SHELL_DEP_MAX_NODES];
-  bool any_all_possible, any_selective_possible;
-} background_key_reset_grade_t;
-
 static SHELL_NONNULL(1, 3, 4, 5) sg_error_t
     select_background_budget_routes(background_parent_cache_t *parent,
                                     uint8_t exits, uint32_t *visits,
@@ -30842,6 +30853,16 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
     return error;
   route_keys_t local_keys;
   background_reset_schedule_t *memo = parent->reset_schedule;
+  uint16_t group = step->projection_group;
+  if (group && selective && !memo->key_projection_attempted) {
+    memo->key_projection_attempted = true;
+    memo->key_projection = malloc(sizeof(*memo->key_projection));
+    if (memo->key_projection)
+      memo->key_projection->group = 0u;
+  }
+  background_selective_projection_t *projection =
+      group && selective ? memo->key_projection : NULL;
+  bool projected_selection = projection && projection->group == group;
   if (!memo->key_census_attempted && parent->available &&
       parent->complete_launch_index && cacheable) {
     memo->key_census_attempted = true;
@@ -30850,8 +30871,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
       memo->key_census->selector = NULL;
   }
   background_pending_key_census_t local;
-  background_pending_key_census_t *census =
-      cacheable && memo->key_census ? memo->key_census : &local;
+  background_pending_key_census_t *census = projection ? &projection->census
+                                            : cacheable && memo->key_census
+                                                ? memo->key_census
+                                                : &local;
   if (cacheable && memo->key_census && census->selector &&
       census->exit_mask == step->rule.attempt_exits &&
       (step->rule.background_pending_by_workspace
@@ -30862,7 +30885,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
     if (graph->node_count > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
     *visits += graph->node_count;
-  } else {
+  } else if (!projected_selection) {
+    if (projection)
+      projection->group = 0u;
     uint8_t unmodeled;
     sg_error_t projected = prepare_background_key_census(
         graph, &step->rule, parent, subjects, environment, visits, census,
@@ -30882,15 +30907,23 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
   if (error != SG_OK)
     return error;
   background_key_reset_grade_t grade = {0};
+  if (projected_selection)
+    grade = projection->grade;
   const shell_flow_edge_cuts_t *resets = NULL;
   const shell_flow_schedule_t *schedule = NULL;
   shell_flow_schedule_t cold;
   if (selective) {
-    error = prepare_background_key_resets(parent, graph, completion,
-                                          &local_keys, subjects, environment,
-                                          visits, &grade, live);
-    if (error != SG_OK)
-      return error;
+    if (!projected_selection) {
+      error = prepare_background_key_resets(parent, graph, completion,
+                                            &local_keys, subjects, environment,
+                                            visits, &grade, live);
+      if (error != SG_OK)
+        return error;
+      if (projection) {
+        projection->grade = grade;
+        projection->group = group;
+      }
+    }
     ensure_flow_schedule(&parent->graph, &parent->reached, &parent->schedule);
     schedule = &parent->schedule.value;
   } else if (parent->has_completion_cuts) {
@@ -39671,6 +39704,7 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   free(reset_schedule.value[1]);
   free(reset_schedule.frontiers);
   free(reset_schedule.key_census);
+  free(reset_schedule.key_projection);
   free(argv_cache.arena);
   free(covers);
   free(limit_rows.relation_extra);
