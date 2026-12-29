@@ -4787,6 +4787,49 @@ static void entry_literal_scalar_store_is_one_source_owned_step(void) {
   }
 }
 
+static void immediate_scalar_length_guard_prunes_only_agreeing_counts(void) {
+  static shell_dep_graph_t dep;
+  static const struct {
+    const char *source;
+    uint8_t status;
+  } cases[] = {
+      {"label=abc; [[ ${#label} -le 3 ]] && show", SHELL_STATUS_SUCCESS},
+      {"label=abcd; [[ ${#label} -le 3 ]] && show", SHELL_STATUS_FAILURE},
+      {"label='éé'; [[ ${#label} -le 3 ]] && show", SHELL_STATUS_EITHER},
+      {"label='éé'; [[ ${#label} -le 1 ]] && show", SHELL_STATUS_FAILURE},
+      {"label=abcd; ! [[ ${#label} -le 3 ]] && show", SHELL_STATUS_SUCCESS},
+      {"label=abc; [[ ${#other} -le 3 ]] && show", SHELL_STATUS_EITHER},
+      {"label=abc; :; [[ ${#label} -le 3 ]] && show", SHELL_STATUS_EITHER},
+  };
+  for (size_t j = 0; j < sizeof cases / sizeof *cases; ++j) {
+    size_t n = strlen(cases[j].source);
+    CHECK(shellsplit_test_dep_graph_parse(cases[j].source, n, "/project", NULL,
+                                          &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    shell_flow_graph_t graph;
+    CHECK(shell_flow_graph_build(&dep, &graph));
+    shell_flow_point_set_t reached;
+    shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+    unsigned found = 0, calls = 0;
+    for (uint16_t at = 0; at < graph.point_count; ++at) {
+      const shell_flow_point_t *point = &graph.points[at];
+      if (!shell_flow_point_contains(&reached, at))
+        continue;
+      if (point->kind == SHELL_FLOW_INVOKE) {
+        const shell_dep_cmd_t *cmd = &dep.nodes[point->owner].cmd;
+        if (cmd->token_lens[0] == 4u && !memcmp(cmd->tokens[0], "show", 4u))
+          ++calls;
+      }
+      if (point->kind == SHELL_FLOW_PREDICATE) {
+        ++found;
+        CHECK(point->returning_status == cases[j].status);
+      }
+    }
+    CHECK(found == 1u &&
+          calls == ((cases[j].status & SHELL_STATUS_SUCCESS) != 0));
+  }
+}
+
 static void decimal_capture_agreement_keeps_recipe_not_occurrence(void) {
   static shell_dep_graph_t dep;
   static const struct {
@@ -21376,6 +21419,7 @@ int main(void) {
   scalar_length_retains_distinct_byte_and_character_outcomes();
   scalar_length_predicate_keeps_both_routes_and_live_registers();
   entry_literal_scalar_store_is_one_source_owned_step();
+  immediate_scalar_length_guard_prunes_only_agreeing_counts();
   retained_errexit_contract_controls_all_compatible_projections();
   barrier_origins_split_only_definite_wait_epochs();
   finite_protocol_checks_each_reached_commit();

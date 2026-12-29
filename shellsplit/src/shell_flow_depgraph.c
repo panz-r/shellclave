@@ -37,8 +37,10 @@ static SHELL_NONNULL(1) bool control_entry_scalar_candidate(
          !node->cmd.status_pipeline && !node->execution_ordinal;
 }
 
-static SHELL_NONNULL(1) bool control_literal_entry_scalar(
-    const shell_dep_doc_t *doc) {
+enum { CONTROL_LITERAL_ENTRY_SCALAR_BYTES = 256 };
+
+static SHELL_NONNULL(1, 2, 3) bool control_literal_entry_scalar(
+    const shell_dep_doc_t *doc, char *value, size_t *used) {
   if (doc->kind != SHELL_DOC_ENVVAR || doc->flags || !doc->name ||
       !doc->name_len || !doc->value ||
       (!shell_ascii_alpha((unsigned char)doc->name[0]) &&
@@ -48,9 +50,42 @@ static SHELL_NONNULL(1) bool control_literal_entry_scalar(
   for (uint32_t j = 1u; j < doc->name_len; ++j)
     if (!shell_ascii_alnum((unsigned char)doc->name[j]) && doc->name[j] != '_')
       return false;
-  char value[256];
-  size_t used;
-  return shell_dep_doc_write_literal_prefix(doc, value, sizeof value, &used);
+  return shell_dep_doc_write_literal_prefix(
+      doc, value, CONTROL_LITERAL_ENTRY_SCALAR_BYTES, used);
+}
+
+/* No second scalar-state pass: the first successful store feeds its
+ * immediately following ordinary predicate. Both admitted locale outcomes
+ * must agree before the default projection can exclude a route. */
+static SHELL_NONNULL(1, 2, 3) void control_entry_length_guard(
+    const shell_dep_graph_t *dep, control_shape_t *model, const char *value,
+    size_t length) {
+  if (!model->head)
+    return;
+  uint8_t from = model->head - 1u;
+  if (model->stages[from].kind != CONTROL_ENTRY_SCALAR_STORE)
+    return;
+  uint8_t document = model->stages[from].job_capture_document;
+  uint8_t next = model->next[from];
+  if (!document || !next || model->connector[next - 1u] == CONTROL_ON_FAILURE)
+    return;
+  if (model->stages[next - 1u].kind != CONTROL_PREDICATE ||
+      (model->stages[next - 1u].flags & CONTROL_SETUP))
+    return;
+  const shell_dep_node_t *node = &dep->nodes[next - 1u];
+  const shell_dep_doc_t *doc = &dep->nodes[document - 1u].doc;
+  shell_dep_scalar_length_test_t test;
+  shell_dep_scalar_length_outcomes_t outcomes;
+  if (node->type != SHELL_NODE_CMD ||
+      !shell_dep_scalar_length_test(&node->cmd, &test) ||
+      !shell_dep_doc_env_name_equals(doc, test.name, test.name_length) ||
+      !shell_dep_scalar_length_outcomes(&test, value, length, &outcomes) ||
+      outcomes.c_posix != outcomes.utf8)
+    return;
+  control_stage_t *guard = &model->stages[next - 1u];
+  guard->flags = (uint8_t)(guard->flags & ~(CONTROL_RETURNS_SUCCESS |
+                                            CONTROL_RETURNS_FAILURE)) |
+                 shell_flow_returning_flags(outcomes.c_posix);
 }
 
 static SHELL_NONNULL(1) bool control_foreground_stage(
@@ -420,6 +455,8 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
   uint8_t comparisons[SHELL_DEP_MAX_NODES] = {0};
   uint8_t process_reader[SHELL_DEP_MAX_NODES] = {0};
   uint8_t process_writer[SHELL_DEP_MAX_NODES] = {0};
+  char entry_scalar[CONTROL_LITERAL_ENTRY_SCALAR_BYTES];
+  size_t entry_scalar_length = 0;
   uint8_t entry_scalar_owner = 0;
   for (uint32_t i = 0; i < g->node_count; ++i) {
     const shell_dep_node_t *node = &g->nodes[i];
@@ -792,7 +829,8 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
       unsigned slot;
       bool bound =
           capture->kind == CONTROL_ENTRY_SCALAR_STORE
-              ? control_literal_entry_scalar(&from->doc)
+              ? control_literal_entry_scalar(&from->doc, entry_scalar,
+                                             &entry_scalar_length)
           : capture->kind == CONTROL_OPTIND_RESET
               ? shell_dep_optind_reset_document(&from->doc)
           : capture->kind == CONTROL_DECIMAL_CAPTURE_SAVE
@@ -1062,6 +1100,7 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
   }
   if (entry_scalar_owner && entry_scalar_owner != model->head)
     return false;
+  control_entry_length_guard(g, model, entry_scalar, entry_scalar_length);
   return true;
 }
 
