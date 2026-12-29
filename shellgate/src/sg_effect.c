@@ -23157,6 +23157,17 @@ static SHELL_NONNULL(1, 2, 3, 4) bool command_workspace_cwd_paths(
   return true;
 }
 
+/* A launch-only view establishes possible launch, not a raw invocation.
+ * Drop only owners the view actually proves unreachable. */
+static SHELL_NONNULL(1, 2) bool cohort_launch_excluded(
+    const shell_flow_command_index_t *reachable,
+    const shell_flow_pipeline_launch_index_t *cohorts, uint8_t owner) {
+  return shell_flow_command_invocation_status(reachable, owner) ==
+             SHELL_FLOW_INVOCATION_UNREACHED ||
+         (shell_flow_owner_contains(&cohorts->anchored, owner) &&
+          !shell_flow_owner_contains(&cohorts->possible, owner));
+}
+
 /* A NULL owner index retains every represented command candidate. */
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
     eval_required_env(const sg_effect_step_t *step,
@@ -23266,13 +23277,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
       return SG_ERR_TRUNC;
     if (i == EFFECT_OWNER_END)
       break;
-    /* The launch-only view establishes possible launch, not a raw
-     * invocation. Drop only owners the view actually proves unreachable. */
-    if (cohorts &&
-        (shell_flow_command_invocation_status(reachable, (uint8_t)i) ==
-             SHELL_FLOW_INVOCATION_UNREACHED ||
-         (shell_flow_owner_contains(&cohorts->anchored, (uint8_t)i) &&
-          !shell_flow_owner_contains(&cohorts->possible, (uint8_t)i))))
+    if (cohorts && cohort_launch_excluded(reachable, cohorts, (uint8_t)i))
       continue;
     const shell_dep_node_t *node = &graph->nodes[i];
     if (node->type != SHELL_NODE_CMD ||
@@ -23653,7 +23658,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
                           env_prefix_index_t *env,
                           command_subject_index_t *subjects,
                           setting_projection_memo_t *memo, uint32_t *visits,
-                          sg_effect_result_t *best, int *rank, bool *decided) {
+                          sg_effect_result_t *best, int *rank, bool *decided,
+                          const shell_flow_pipeline_launch_index_t *cohorts) {
   operand_storage_t storage;
   const shell_dep_graph_t *graph = ctx->graph;
   const sg_effect_clause_t *clause = &step->rule.first;
@@ -23663,12 +23669,15 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
   workspace_launch_scope_t project = {ctx, env, false};
   uint32_t next = 0;
   for (;;) {
-    uint32_t owner =
-        next_effect_owner(ctx->reachable, graph->node_count, &next, visits);
+    uint32_t owner = next_effect_owner(cohorts ? NULL : ctx->reachable,
+                                       graph->node_count, &next, visits);
     if (owner == EFFECT_OWNER_LIMIT)
       return SG_ERR_TRUNC;
     if (owner == EFFECT_OWNER_END)
       return SG_OK;
+    if (cohorts &&
+        cohort_launch_excluded(ctx->reachable, cohorts, (uint8_t)owner))
+      continue;
     const shell_dep_node_t *node = &graph->nodes[owner];
     if (node->type != SHELL_NODE_CMD ||
         node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
@@ -40466,8 +40475,12 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
                                     modeled ? &commands : NULL, &reached,
                                     &schedule};
       const shell_flow_pipeline_launch_index_t *cohorts = NULL;
-      if (!modeled && launch_environment_only_kind(step->rule.first.kind) &&
-          step->rule.second.kind == SG_EFFECT_NONE) {
+      bool launch_only = (launch_environment_only_kind(step->rule.first.kind) &&
+                          step->rule.second.kind == SG_EFFECT_NONE) ||
+                         ((queries & SG_FLOW_DECLARED_SETTING) &&
+                          declared_setting_kind(step->rule.first.kind) &&
+                          layered_setting_rule(&step->rule));
+      if (!modeled && launch_only) {
         pipe_environment_flow_t lazy = {
             .context = context,
             .work = &flow,
@@ -40497,7 +40510,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
       if (queries & SG_FLOW_DECLARED_SETTING)
         error = eval_declared_setting(step, &context, &env_prefix, &subjects,
                                       &declared_setting, &visits, &best, &rank,
-                                      &decided);
+                                      &decided, cohorts);
       else
         error = eval_required_env(
             step, &context, &env_prefix, &subjects, &visits, &best, &rank,

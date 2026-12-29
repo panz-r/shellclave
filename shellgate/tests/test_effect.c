@@ -52511,8 +52511,29 @@ static void test_declared_named_setting_profiles(void) {
   check(gate, "PROFILE=strict transport --profile=strict --clear-explicit",
         SG_EFFECT_NO_MATCH, 0, 0);
   st_policy_t *setup_profile = command_policy("export *");
+  add_command_pattern(setup_profile, "produce_fixture");
   CHECK(sg_gate_add_policy_borrowed(gate, setup_profile, SG_VERDICT_ALLOW) ==
         SG_OK);
+  check_with_limits(gate,
+                    "export PROFILE=strict && produce_fixture | transport --",
+                    &origins_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "export PROFILE=old && produce_fixture | transport --",
+      &origins_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, environment_only.id);
+  check_with_limits(gate,
+                    "export PROFILE=strict && produce_fixture | "
+                    "transport --config=unknown",
+                    &origins_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+                    environment_only.id);
+  check_with_limits(gate,
+                    "export PROFILE=strict && produce_fixture | "
+                    "transport --profile=strict",
+                    &origins_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    environment_only.id);
+  check_with_limits(gate,
+                    "false && produce_fixture | transport --config=unknown; "
+                    "produce_fixture | produce_fixture",
+                    &origins_limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_effect_rule_t scoped_choice[] = {environment_only, environment_only};
   scoped_choice[0].second.environment_precedence = "PRIORITY:PROFILE";
   scoped_choice[0].second.environment_precedence_length =
