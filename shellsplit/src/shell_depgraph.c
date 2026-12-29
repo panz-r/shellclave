@@ -15453,6 +15453,17 @@ static SHELL_NONNULL(1) bool dep_direct_external(const shell_dep_cmd_t *cmd) {
          !shell_source_word_is_builtin(cmd->tokens[0], cmd->token_lens[0]);
 }
 
+bool shell_dep_job_analysis_preserves_parent(const shell_dep_cmd_t *cmd) {
+  /* No reinvention of command lookup or external operand interpretations.
+   * Direct static external commands and the existing search/return
+   * certificates are already isolated or bounded by the shell model. */
+  return (cmd->group_kinds & SHELL_GROUP_SUBSHELL) ||
+         shell_dep_pipeline_invocation(cmd) || cmd->status_builtin_return ||
+         cmd->status_search_return ||
+         cmd->effective_command_wrapper == SHELL_DEP_COMMAND_EXEC ||
+         dep_direct_external(cmd);
+}
+
 /* Inspect only surviving arguments after the resolved command. Command
  * and wrapper words belong to the existing lookup proof. The caller has
  * already bounded the effective head and retained argv. */

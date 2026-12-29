@@ -1160,6 +1160,25 @@ void shell_flow_umask_index_build(const shell_dep_graph_t *dep,
     SHELL_NONNULL(1, 2, 3, 5);
 
 typedef struct {
+  /* Indexed by the wait owner. NO_OWNER means unproved or not selected. */
+  uint8_t owner[SHELL_DEP_MAX_NODES];
+} shell_flow_last_job_wait_index_t;
+
+/* At a certified foreground Bash wait "$!", identify the dependency owner
+ * of the last parent async launch when every modeled incoming route agrees
+ * on it and the invocation census excludes opaque current-shell callbacks.
+ * Use the unchanged parent CFG of dep, its reached command phases,
+ * an optional schedule of the entry closure, and separate output storage.
+ * This is a source owner, not a numeric PID, occurrence count, liveness
+ * or successful reaping. A repeated wait does not clear $!. O(points +
+ * edges) with linear scratch and no heap; no propagation if unused. */
+void shell_flow_last_job_wait_index_build(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule,
+    shell_flow_last_job_wait_index_t *out) SHELL_NONNULL(1, 2, 3, 5);
+
+typedef struct {
   /* Bitset of exact option configurations: bit n denotes enable mask n.
    * Zero excludes the invocation in this projection. Only structurally
    * reached owners are written. */

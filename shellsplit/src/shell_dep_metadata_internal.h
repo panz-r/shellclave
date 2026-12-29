@@ -370,4 +370,9 @@ static inline SHELL_NONNULL(1) bool shell_dep_pipeline_external_return(
   return !cmd->status_builtin_return && shell_dep_pipeline_invocation(cmd);
 }
 
+/* Whether this reached invocation is outside the parent shell or has
+ * a bounded command certificate that excludes a hidden async launch. */
+bool shell_dep_job_analysis_preserves_parent(const shell_dep_cmd_t *cmd)
+    SHELL_NONNULL(1);
+
 #endif

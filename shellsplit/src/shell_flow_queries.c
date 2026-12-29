@@ -1,4 +1,5 @@
 #include "shell_dep_metadata_internal.h"
+#include "shell_depgraph_internal.h"
 #include "shell_flow_adjacency_internal.h"
 #include "shell_flow_budget_internal.h"
 #include "shell_flow_program_internal.h"
@@ -2667,6 +2668,76 @@ static inline SHELL_NONNULL(1) void flow_scope_requeue(
     flow_scheduled_queue(work, at + SHELL_FLOW_SCOPE_SUCCESS_OFFSET);
   if (no)
     flow_scheduled_queue(work, at + SHELL_FLOW_SCOPE_FAILURE_OFFSET);
+}
+
+/* 0 is unreachable, owner + 1 is exact, and NO_OWNER includes an
+ * inherited/empty handle or distinct launch owners on different routes. */
+static SHELL_NONNULL(1, 2,
+                     4) void flow_last_job_step(const shell_dep_graph_t *dep,
+                                                const shell_flow_graph_t *graph,
+                                                uint16_t at, uint8_t *incoming,
+                                                flow_scheduled_work_t *work) {
+  uint8_t after = incoming[at];
+  if (!after)
+    return;
+  const shell_flow_point_t *point = &graph->points[at];
+  if (point->kind == SHELL_FLOW_ASYNC_LAUNCH &&
+      !(dep->nodes[point->owner].cmd.group_kinds & SHELL_GROUP_SUBSHELL))
+    after = (uint8_t)(point->owner + 1u);
+  shell_flow_adjacency_t next = shell_flow_outgoing(graph, at);
+  for (uint16_t e = 0; e < next.count; ++e) {
+    uint16_t to = next.points[e];
+    uint8_t old = incoming[to];
+    uint8_t joined = !old || old == after ? after : SHELL_FLOW_NO_OWNER;
+    if (joined != old) {
+      incoming[to] = joined;
+      if (work)
+        flow_scheduled_queue(work, to);
+    }
+  }
+}
+
+void shell_flow_last_job_wait_index_build(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule,
+    shell_flow_last_job_wait_index_t *out) {
+  memset(out->owner, SHELL_FLOW_NO_OWNER, sizeof out->owner);
+  if (!commands->async_launch_count)
+    return;
+  bool requested = false;
+  for (uint16_t i = 0; i < commands->invocation_count; ++i) {
+    uint8_t owner = graph->points[commands->invocation[i]].owner;
+    const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
+    /* An opaque current-shell callback could register a handler that
+     * launches between subsequent points. Do not recover simply by
+     * seeing another launch in this partially covered shell. */
+    if (!shell_dep_job_analysis_preserves_parent(cmd))
+      return;
+    requested |= shell_dep_wait_last_job_request(cmd);
+  }
+  if (!requested)
+    return;
+  uint8_t incoming[SHELL_FLOW_MAX_POINTS] = {0};
+  incoming[SHELL_FLOW_ENTRY_ID] = SHELL_FLOW_NO_OWNER;
+  if (schedule && schedule->acyclic) {
+    const shell_flow_order_t *order = &schedule->order;
+    for (uint16_t i = 0; i < order->count; ++i)
+      flow_last_job_step(dep, graph, order->points[i], incoming, NULL);
+  } else {
+    flow_scheduled_work_t work;
+    flow_scheduled_work_start(&work, graph->point_count, SHELL_FLOW_ENTRY_ID,
+                              schedule ? &schedule->components : NULL);
+    for (uint16_t at; (at = flow_scheduled_next(&work)) != SHELL_FLOW_NO_POINT;)
+      flow_last_job_step(dep, graph, at, incoming, &work);
+  }
+  for (uint16_t i = 0; i < commands->invocation_count; ++i) {
+    uint16_t at = commands->invocation[i];
+    uint8_t owner = graph->points[at].owner;
+    if (incoming[at] && incoming[at] != SHELL_FLOW_NO_OWNER &&
+        shell_dep_wait_last_job_request(&dep->nodes[owner].cmd))
+      out->owner[owner] = (uint8_t)(incoming[at] - 1u);
+  }
 }
 
 static SHELL_NONNULL(1, 2) uint8_t
