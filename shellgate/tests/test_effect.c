@@ -68001,6 +68001,17 @@ static void test_pipeline_launch_resource_limit_uses_parent_state(void) {
   check(gate, "ulimit -St 4; worker | [[ a == a ]]", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, rule.id);
   check(gate, "false && worker | [[ a == a ]]", SG_EFFECT_NO_MATCH, 0, 0);
+  shell_dep_limits_t shape = SHELL_DEP_LIMITS_DEFAULT;
+  shape.capture_launch_pipeline = true;
+  check_with_limits(gate, "ulimit -St 4 && peer | worker | [[ a == a ]]",
+                    &shape, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "ulimit -St 8 && peer | worker | [[ a == a ]]",
+                    &shape, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  shell_flow_graph_t launch;
+  CHECK(!shell_flow_graph_build(&graph, &launch));
+  CHECK(shell_flow_launch_environment_graph_build(&graph, &launch));
+  check_with_limits(gate, "ulimit -St 4; peer | worker | [[ a == a ]]", &shape,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   rule.action = SG_EFFECT_DENY_IF;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "worker | [[ a == a ]]", SG_EFFECT_NO_MATCH, 0, 0);
@@ -68034,6 +68045,14 @@ static void test_pipeline_launch_umask_uses_parent_state(void) {
   check(gate, "worker | [[ a == a ]]", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
         rule.id);
   check(gate, "false && worker | [[ a == a ]]", SG_EFFECT_NO_MATCH, 0, 0);
+  shell_dep_limits_t shape = SHELL_DEP_LIMITS_DEFAULT;
+  shape.capture_launch_pipeline = true;
+  check_with_limits(gate, "umask 007; peer | worker | [[ a == a ]]", &shape,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "umask 077; peer | worker | [[ a == a ]]", &shape,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "umask 077; false && peer | worker | [[ a == a ]]",
+                    &shape, SG_EFFECT_NO_MATCH, 0, 0);
   rule.first.umask_cover_violations = true;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate,

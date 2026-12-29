@@ -8714,6 +8714,9 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
         step->rule.action == SG_EFFECT_REQUIRE_BACKGROUND_PENDING_LIMIT ||
         step->rule.action == SG_EFFECT_REQUIRE_BACKGROUND_JOIN_AT_COMPLETION)
       plan->launch_captures |= SG_CAPTURE_LAUNCH_ENV;
+    if (step->rule.first.kind == SG_EFFECT_COMMAND_UMASK ||
+        soft_limit_kind(step->rule.first.kind))
+      plan->launch_captures |= SG_CAPTURE_LAUNCH_PIPELINE;
     step->rank = sg_verdict_rank(step->rule.outcome);
     step->flow_queries = flow_queries(&step->rule);
     if (step->flow_queries & SG_FLOW_PIPE_FAILURE) {

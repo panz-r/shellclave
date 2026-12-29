@@ -2622,6 +2622,8 @@ static sg_error_t sg_gate_evaluate_body(sg_gate_t *gate, const char *cmd,
       (launch_captures & SG_CAPTURE_INPUT_OPENS) != 0;
   dep_limits.capture_launch_env =
       (launch_captures & SG_CAPTURE_LAUNCH_ENV) != 0;
+  dep_limits.capture_launch_pipeline =
+      (launch_captures & SG_CAPTURE_LAUNCH_PIPELINE) != 0;
   dep_limits.capture_launch_output_relation =
       (launch_captures & SG_CAPTURE_LAUNCH_OUTPUT_RELATION) != 0;
   dep_limits.capture_launch_output_files =
