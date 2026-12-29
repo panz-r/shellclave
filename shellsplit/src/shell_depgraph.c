@@ -14565,6 +14565,45 @@ static SHELL_NONNULL(1) bool dep_registry_report(
 static SHELL_NONNULL(1) uint8_t
     dep_wait_return(const dep_token_list_t *tokens, uint32_t command);
 
+static shell_dep_getopts_form_t dep_getopts_form(dep_builtin_argv_t argv) {
+  unsigned operand = 0;
+  bool end_options = false;
+  shell_builtin_getopts_t roles = {.phases = SHELL_GETOPTS_OPTIONS};
+  dep_token_t token;
+  while (dep_builtin_take_word(&argv, &token)) {
+    const char *word = token.start;
+    size_t width = token.len;
+    dep_static_word_t decoded;
+    if (!word || !dep_static_word(&token, &decoded))
+      return SHELL_DEP_GETOPTS_UNPROVED;
+    unsigned role = shell_builtin_getopts_word(&roles, word, width);
+    if (!operand && !end_options) {
+      if (dep_static_word_is(&decoded, "--")) {
+        end_options = true;
+        continue;
+      }
+      if (!roles.phases)
+        return SHELL_DEP_GETOPTS_REJECTED_BEFORE_SCAN;
+    }
+    if (operand == 1) {
+      /* A failed store to a special or malformed name can occur after
+       * advancing the real parser; it is not a pre-scan rejection. */
+      uint8_t shape = SHELL_READ_TARGET_START;
+      for (size_t j = 0; shape && j < width; ++j)
+        shape = shell_builtin_read_target_byte(shape, (unsigned char)word[j]);
+      if (!(role & SHELL_BUILTIN_ROLE_WRITE) ||
+          shape != SHELL_READ_TARGET_NAME ||
+          dep_static_word_is(&decoded, "OPTIND") ||
+          dep_static_word_is(&decoded, "OPTARG"))
+        return SHELL_DEP_GETOPTS_UNPROVED;
+    }
+    ++operand;
+  }
+  return operand < 2    ? SHELL_DEP_GETOPTS_REJECTED_BEFORE_SCAN
+         : operand == 2 ? SHELL_DEP_GETOPTS_POSITIONAL
+                        : SHELL_DEP_GETOPTS_EXPLICIT;
+}
+
 static SHELL_NONNULL(1) bool dep_getopts_usage_failure(
     const dep_token_list_t *tokens, uint32_t command);
 
@@ -14666,9 +14705,17 @@ static SHELL_NONNULL(1, 2, 4) uint8_t dep_static_builtin_argv_return(
     return SHELL_DEP_RETURN_EITHER;
   if (dep_token_static_equals(target, "set"))
     return dep_set_literal_return(tokens, command);
-  if (dep_token_static_equals(target, "getopts") &&
-      dep_getopts_usage_failure(tokens, command))
-    return SHELL_DEP_RETURN_FAILURE;
+  if (dep_token_static_equals(target, "getopts")) {
+    if (dep_getopts_usage_failure(tokens, command))
+      return SHELL_DEP_RETURN_FAILURE;
+    shell_dep_getopts_form_t form = dep_getopts_form(
+        (dep_builtin_argv_t){.source = tokens, .next = command + 1u});
+    if (form == SHELL_DEP_GETOPTS_REJECTED_BEFORE_SCAN)
+      return SHELL_DEP_RETURN_FAILURE;
+    if (form == SHELL_DEP_GETOPTS_EXPLICIT ||
+        form == SHELL_DEP_GETOPTS_POSITIONAL)
+      return SHELL_DEP_RETURN_EITHER;
+  }
   if (dep_token_static_equals(target, "shift"))
     return dep_exact_builtin_return(
         dep_shift_decimal_status(tokens, command, true));
@@ -15772,6 +15819,20 @@ static bool dep_builtin_return_wrapper(shell_dep_command_wrapper_t wrapper) {
   return wrapper == SHELL_DEP_COMMAND_DIRECT ||
          wrapper == SHELL_DEP_COMMAND_BUILTIN ||
          wrapper == SHELL_DEP_COMMAND_SEARCH;
+}
+
+shell_dep_getopts_form_t shell_dep_getopts_form(const shell_dep_cmd_t *cmd) {
+  unsigned at = cmd->effective_command_token;
+  if (!cmd->effective_command_known || at >= cmd->token_count ||
+      !cmd->tokens[at] ||
+      !dep_builtin_return_wrapper(cmd->effective_command_wrapper) ||
+      cmd->kind != SHELL_COMMAND_SIMPLE || cmd->backgrounded ||
+      cmd->status_pipeline || (cmd->group_kinds & SHELL_GROUP_SUBSHELL) ||
+      !dep_token_static_equals(
+          &(dep_token_t){cmd->tokens[at], cmd->token_lens[at]}, "getopts"))
+    return SHELL_DEP_GETOPTS_NOT_PARENT;
+  return dep_getopts_form(
+      (dep_builtin_argv_t){.retained = cmd, .next = at + 1u});
 }
 
 static SHELL_NONNULL(1) bool dep_pipeline_direct_argv(

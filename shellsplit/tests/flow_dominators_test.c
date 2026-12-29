@@ -8544,7 +8544,13 @@ static void getopts_usage_routes(void) {
                         SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
   literal_builtin_route("getopts", "! getopts -- a >report",
                         SHELL_DEP_RETURN_FAILURE, 1, 1, true, false);
-  unproved_builtin_report("getopts -- a dest -a");
+  literal_builtin_route("getopts", "getopts -- a dest -a",
+                        SHELL_DEP_RETURN_EITHER, 1, 0, true, true);
+  literal_builtin_route("getopts",
+                        "builtin getopts -- a dest >report || fallback",
+                        SHELL_DEP_RETURN_EITHER, 2, 1, true, true);
+  literal_builtin_route("getopts", "command getopts a dest -a && follow",
+                        SHELL_DEP_RETURN_EITHER, 2, 0, true, true);
   unproved_builtin_report("getopts a bad/name -a");
   unproved_builtin_report("getopts \"$spec\" dest");
 }

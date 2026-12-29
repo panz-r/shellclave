@@ -3708,6 +3708,21 @@ typedef enum {
 shell_dep_wait_termination_t
 shell_dep_wait_termination(const shell_dep_cmd_t *cmd) SHELL_NONNULL(1);
 
+typedef enum {
+  SHELL_DEP_GETOPTS_NOT_PARENT,
+  SHELL_DEP_GETOPTS_UNPROVED,
+  SHELL_DEP_GETOPTS_REJECTED_BEFORE_SCAN,
+  SHELL_DEP_GETOPTS_POSITIONAL,
+  SHELL_DEP_GETOPTS_EXPLICIT,
+} shell_dep_getopts_form_t;
+
+/* Classify the request, not the current cursor or the scanner's return.
+ * Only a covered literal optstring, plain destination (other than OPTIND
+ * and OPTARG), and fully literal explicit data certify a new explicit
+ * batch shape. The general stateful builtin remains unproved. */
+shell_dep_getopts_form_t shell_dep_getopts_form(const shell_dep_cmd_t *cmd)
+    SHELL_NONNULL(1);
+
 const char *shell_dep_edge_type_name(shell_dep_edge_type_t type);
 const char *shell_dep_node_type_name(shell_dep_node_type_t type);
 const char *shell_dep_doc_kind_name(shell_dep_doc_kind_t kind);
