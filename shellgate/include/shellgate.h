@@ -4296,6 +4296,13 @@ typedef enum {
    * status, timing, infinite paths or general information flow. */
   SG_EFFECT_REQUIRE_INVARIANT_INVOCATION_COUNT,
 
+  /* Separate declared COMMAND_KEY roles must not share a possible equal
+   * key between background launches on one modeled parent route. Keys
+   * are byte identities, not paths or process handles. Foreground
+   * invocations are outside this action; a missing parent model cannot
+   * prove separation. This does not yet credit a wait as retiring a key. */
+  SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_KEYS,
+
   /* A COMMAND_HELPER_KEY labels a wrapper invocation for the same
    * route-local distinct-byte-key caps. Do not mix keys from exclusive
    * alternatives or treat several calls with one key as distinct. */

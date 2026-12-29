@@ -11637,6 +11637,46 @@ static void test_entry_positional_forwarding(void) {
   st_policy_free(head);
 }
 
+static void test_async_parent_routes_preserve_declared_counter_keys(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_BACKGROUND) == SG_OK);
+  st_policy_t *add = command_policy("add * *");
+  st_policy_t *reset = command_policy("reset *");
+  sg_effect_operand_model_t add_key = {
+      .shape_policy = add, .command = OPERAND_TEXT("add"), .argument = 1u};
+  sg_effect_operand_model_t reset_key = {
+      .shape_policy = reset, .command = OPERAND_TEXT("reset"), .argument = 1u};
+  sg_effect_rule_t rule = {
+      .id = 60658,
+      .first = {.kind = SG_EFFECT_COMMAND_KEY,
+                .owner_policy = add,
+                .operand_model = &add_key},
+      .second = {.kind = SG_EFFECT_COMMAND_KEY,
+                 .owner_policy = reset,
+                 .operand_model = &reset_key},
+      .action = SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_KEYS,
+      .outcome = SG_VERDICT_DENY,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "add counter 1 & reset counter & wait", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "reset counter & add counter 1 & wait", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "add counter 1 & add counter 2 & wait", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "add counter 1 & reset other & wait", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "add counter 1 & reset counter; wait", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "if probe; then add counter 1 & else reset counter & fi; wait",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "add \"$unknown\" 1 & reset counter & wait", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(reset);
+  st_policy_free(add);
+}
+
 static void test_public_observation_count_must_not_depend_on_branch(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -70484,6 +70524,7 @@ int main(void) {
   test_final_newline_loss_through_capture_replay();
   test_cartesian_tuples_require_each_field_admitted();
   test_public_observation_count_must_not_depend_on_branch();
+  test_async_parent_routes_preserve_declared_counter_keys();
   test_accounting_before_process_handoff();
   test_prior_success();
   test_umask_policy();

@@ -6580,6 +6580,13 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       !(prior_return_action(r->action) &&
         file_observation_kind(r->second.kind)))
     return false;
+  if (r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_KEYS)
+    return r->first.kind == SG_EFFECT_COMMAND_KEY &&
+           r->second.kind == SG_EFFECT_COMMAND_KEY && !r->join &&
+           !r->invalidator && valid_clause(&r->first) &&
+           valid_clause(&r->second) &&
+           !r->first.operand_model->route_key_relative_to_invocation &&
+           !r->second.operand_model->route_key_relative_to_invocation;
   if (r->action == SG_EFFECT_REQUIRE_INVARIANT_INVOCATION_COUNT)
     return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
            !r->invalidator && unary_effect_rule(r) && valid_clause(&r->first);
@@ -39726,6 +39733,20 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint16_t
   return key == ROUTE_KEY_UNRESOLVED ? UINT16_MAX : key;
 }
 
+typedef struct {
+  const uint16_t *points;
+  uint16_t count;
+} route_exclusion_phase_t;
+
+static SHELL_NONNULL(1) route_exclusion_phase_t
+    route_exclusion_phase(const shell_flow_command_index_t *commands,
+                          bool background) {
+  return background ? (route_exclusion_phase_t){commands->async_launch,
+                                                commands->async_launch_count}
+                    : (route_exclusion_phase_t){commands->invocation,
+                                                commands->invocation_count};
+}
+
 /* Both roles share one lexical key arena, even without phase ordering.
  * Use finite binding sets to exclude equality without a traversal.
  * Preserve the sparse solver for an order-sensitive intersection. */
@@ -39733,7 +39754,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t
     collect_key_exclusion(const shell_dep_graph_t *graph,
                           const sg_effect_rule_t *rule,
                           const shell_flow_graph_t *flow,
-                          const shell_flow_command_index_t *commands,
+                          route_exclusion_phase_t phase,
                           command_subject_index_t *subjects, route_keys_t *keys,
                           uint8_t (*labels)[SHELL_FLOW_MAX_POINTS],
                           route_exclusion_summary_t *summary,
@@ -39744,12 +39765,15 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t
   operand_storage_t storage;
   sg_error_t error = SG_OK;
   summary->first[0] = summary->first[1] = SHELL_FLOW_NO_OWNER;
-  uint16_t count = flow ? commands->invocation_count : graph->node_count;
+  uint16_t count = flow ? phase.count : graph->node_count;
   for (uint16_t j = 0; j < count; ++j) {
-    uint16_t at = flow ? commands->invocation[j] : j;
+    uint16_t at = flow ? phase.points[j] : j;
     if (completion_live && !shell_flow_point_contains(completion_live, at))
       continue;
     uint8_t owner = flow ? flow->points[at].owner : (uint8_t)j;
+    if (!flow && rule->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_KEYS &&
+        !background_simple_invocation(&graph->nodes[owner]))
+      continue;
     for (unsigned r = 0; r < 2; ++r) {
       uint16_t possible =
           by_command
@@ -39782,16 +39806,15 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t
 
 /* Filter each role by one key, or use zero to accept every nonzero
  * selection. Seed after, not at, a source invocation. */
-static SHELL_NONNULL(1, 2, 3, 4, 5) uint16_t
+static SHELL_NONNULL(1, 3, 4, 5) uint16_t
     shared_single_key(const shell_flow_graph_t *flow,
-                      const shell_flow_command_index_t *commands,
-                      const uint8_t *before, const uint8_t *after,
-                      forward_cut_memo_t *cache, uint8_t before_key,
-                      uint8_t after_key) {
+                      route_exclusion_phase_t phase, const uint8_t *before,
+                      const uint8_t *after, forward_cut_memo_t *cache,
+                      uint8_t before_key, uint8_t after_key) {
   shell_flow_point_set_t roots = {0}, targets = {0}, cuts = {0};
   bool has_roots = false, has_targets = false;
-  for (uint16_t j = 0; j < commands->invocation_count; ++j) {
-    uint16_t at = commands->invocation[j];
+  for (uint16_t j = 0; j < phase.count; ++j) {
+    uint16_t at = phase.points[j];
     if (before_key ? before[at] == before_key : before[at] != 0) {
       shell_flow_insert_successors(flow, at, &roots);
       has_roots |= flow->points[at].successor_count != 0;
@@ -39808,9 +39831,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) uint16_t
 
 /* Exact labels never combine across alternatives unless a continuation
  * reaches the second role. Process only planes shared by both roles. */
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) uint16_t
+static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint16_t
     shared_exact_key(const shell_flow_graph_t *flow,
-                     const shell_flow_command_index_t *commands,
+                     route_exclusion_phase_t phase,
                      const shell_flow_point_set_t *reached,
                      flow_schedule_cache_t *schedule, const uint8_t *before,
                      const uint8_t *after, forward_cut_memo_t *cache,
@@ -39826,15 +39849,15 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) uint16_t
     if (!(common & (common - 1u))) {
       uint8_t key = (uint8_t)(base + shell_ctz64(common));
       uint16_t witness =
-          shared_single_key(flow, commands, before, after, cache, key, key);
+          shared_single_key(flow, phase, before, after, cache, key, key);
       if (witness != SHELL_FLOW_NO_POINT)
         return witness;
       continue;
     }
     memset(seed, 0, flow->point_count * sizeof(*seed));
     memset(observe, 0, flow->point_count);
-    for (uint16_t j = 0; j < commands->invocation_count; ++j) {
-      uint16_t at = commands->invocation[j];
+    for (uint16_t j = 0; j < phase.count; ++j) {
+      uint16_t at = phase.points[j];
       uint64_t bit = shell_flow_label_bit(before[at], base) & common;
       if (bit)
         route_seed_after(flow, at, seed, bit);
@@ -40118,13 +40141,13 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t batch_exclusion_witness(
     const batch_role_stream_t *before = &roles[i], *after = &roles[1u - i];
     uint16_t found = SHELL_FLOW_NO_POINT;
     if (before->opaque)
-      found =
-          shared_single_key(flow, commands, before->presence, after->presence,
-                            cache, ROUTE_KEY_UNRESOLVED, 0);
+      found = shared_single_key(flow, route_exclusion_phase(commands, false),
+                                before->presence, after->presence, cache,
+                                ROUTE_KEY_UNRESOLVED, 0);
     if (found == SHELL_FLOW_NO_POINT && after->opaque)
-      found =
-          shared_single_key(flow, commands, before->presence, after->presence,
-                            cache, 0, ROUTE_KEY_UNRESOLVED);
+      found = shared_single_key(flow, route_exclusion_phase(commands, false),
+                                before->presence, after->presence, cache, 0,
+                                ROUTE_KEY_UNRESOLVED);
     if (found == SHELL_FLOW_NO_POINT)
       found = batch_shared_key(flow, commands, reached, schedule, before, after,
                                cache);
@@ -40144,6 +40167,11 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t shared_key_witness(
     command_subject_index_t *subjects,
     const shell_flow_point_set_t *completion_live) {
   *owner_out = SHELL_FLOW_NO_OWNER;
+  bool background =
+      step->rule.action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_KEYS;
+  route_exclusion_phase_t phase =
+      flow ? route_exclusion_phase(commands, background)
+           : (route_exclusion_phase_t){0};
   if (!flow && route_exclusion_proof_only(step->rule.action))
     return SG_OK;
   if (step->rule.first.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
@@ -40168,7 +40196,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t shared_key_witness(
   uint8_t labels[2][SHELL_FLOW_MAX_POINTS] = {{0}};
   route_exclusion_summary_t summary = {0};
   sg_error_t error =
-      collect_key_exclusion(graph, &step->rule, flow, commands, subjects, &keys,
+      collect_key_exclusion(graph, &step->rule, flow, phase, subjects, &keys,
                             labels, &summary, completion_live);
   if (error != SG_OK)
     return error;
@@ -40195,13 +40223,13 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t shared_key_witness(
     unsigned other = 1u - r;
     uint16_t witness = SHELL_FLOW_NO_POINT;
     if (summary.opaque[r])
-      witness = shared_single_key(flow, commands, labels[r], labels[other],
-                                  cache, ROUTE_KEY_UNRESOLVED, 0);
+      witness = shared_single_key(flow, phase, labels[r], labels[other], cache,
+                                  ROUTE_KEY_UNRESOLVED, 0);
     if (witness == SHELL_FLOW_NO_POINT && summary.opaque[other])
-      witness = shared_single_key(flow, commands, labels[r], labels[other],
-                                  cache, 0, ROUTE_KEY_UNRESOLVED);
+      witness = shared_single_key(flow, phase, labels[r], labels[other], cache,
+                                  0, ROUTE_KEY_UNRESOLVED);
     if (witness == SHELL_FLOW_NO_POINT)
-      witness = shared_exact_key(flow, commands, reached, schedule, labels[r],
+      witness = shared_exact_key(flow, phase, reached, schedule, labels[r],
                                  labels[other], cache, shared);
     if (witness != SHELL_FLOW_NO_POINT) {
       *owner_out = flow->points[witness].owner;
@@ -41242,6 +41270,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
   freshness.forward.ready = false;
   keyed_route_memo_t keyed_memo = {0};
   keyed_cleanup_memo_t cleanup_memo = {0};
+  forward_cut_memo_t async_route_forward = {0};
   cleanup_flow_index_t cleanup_index;
   cleanup_index.root_count = 0;
   cleanup_index.exit_mask = SG_EFFECT_CLEANUP_EXIT_ALL;
@@ -41411,6 +41440,30 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
           &visits, &best, &rank, modeled ? &pipeline_status : NULL, &schedule);
       if (error != SG_OK)
         return error;
+      continue;
+    }
+    if (step->rule.action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_KEYS) {
+      error = prepare_background_parent(graph, 1, &visits, &background_parent);
+      if (error != SG_OK)
+        return error;
+      bool covered = background_parent.available &&
+                     background_parent.complete_launch_index;
+      if (covered) {
+        error = background_parent_commands(&background_parent, &visits);
+        if (error != SG_OK)
+          return error;
+      }
+      uint8_t witness;
+      error = shared_key_witness(
+          step, graph, covered ? &background_parent.graph : NULL,
+          &background_parent.commands, &background_parent.reached,
+          &background_parent.schedule, &async_route_forward, &visits, &witness,
+          &subjects, NULL);
+      if (error != SG_OK)
+        return error;
+      if (witness != SHELL_FLOW_NO_OWNER)
+        consider(&best, &rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX,
+                 witness, UINT32_MAX);
       continue;
     }
     if (step->rule.action == SG_EFFECT_REQUIRE_EACH_ARGUMENT_ADMITTED) {
