@@ -6842,6 +6842,9 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
            scope_path_match(&r->second) == SG_EFFECT_PATH_EXACT &&
            !r->first.setup_path_at_open_cwd &&
            !r->second.setup_path_at_open_cwd && !r->join && !r->invalidator;
+  if (r->action == SG_EFFECT_REQUIRE_FRESH_GETOPTS_BATCH)
+    return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
+           !r->invalidator && unary_effect_rule(r) && valid_clause(&r->first);
   if (r->action == SG_EFFECT_REQUIRE_ASSIGNED_READ_RECOVERY)
     return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
            r->second.kind == SG_EFFECT_COMMAND && r->second.owner_policy &&
@@ -7979,6 +7982,7 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
       rule->action == SG_EFFECT_REQUIRE_HANDLED_PENDING_PREFIX ||
       rule->action == SG_EFFECT_REQUIRE_SAFE_CATALOGUE_PRUNE ||
       rule->action == SG_EFFECT_REQUIRE_PROTOCOL_INVARIANT ||
+      rule->action == SG_EFFECT_REQUIRE_FRESH_GETOPTS_BATCH ||
       rule->action == SG_EFFECT_REQUIRE_ASSIGNED_READ_RECOVERY)
     return SG_FLOW_UNARY_COMMAND;
   if (rule->action == SG_EFFECT_REQUIRE_ORDERED_COPY)
@@ -28531,6 +28535,59 @@ verify_origin:
   return SG_OK;
 }
 
+typedef struct {
+  bool ready;
+  shell_flow_owner_set_t fresh_batches;
+} getopts_cursor_memo_t;
+
+static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t eval_fresh_getopts_batch(
+    const sg_effect_step_t *step, const shell_dep_graph_t *dep,
+    const shell_flow_graph_t *flow, const shell_flow_point_set_t *reached,
+    const shell_flow_command_index_t *commands, getopts_cursor_memo_t *memo,
+    command_subject_index_t *subjects, uint32_t *visits,
+    sg_effect_result_t *best, int *rank) {
+  if (dep->node_count > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += dep->node_count;
+  for (uint32_t j = 0; j < dep->node_count; ++j) {
+    const shell_dep_node_t *node = &dep->nodes[j];
+    if (node->type != SHELL_NODE_CMD ||
+        node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count ||
+        node->cmd.execution_excluded)
+      continue;
+    uint8_t owner = (uint8_t)j;
+    shell_flow_invocation_status_t status =
+        commands ? shell_flow_command_invocation_status(commands, owner)
+                 : SHELL_FLOW_INVOCATION_UNMODELED;
+    if (status == SHELL_FLOW_INVOCATION_UNREACHED)
+      continue;
+    sg_error_t error = SG_OK;
+    fact_truth_t selected = memoized_command_test(
+        subjects, node, step->rule.first.owner_policy, &error);
+    if (error != SG_OK)
+      return error;
+    if (selected == FACT_NO)
+      continue;
+    if (selected == FACT_YES && status == SHELL_FLOW_INVOCATION_REACHED) {
+      if (!memo->ready) {
+        uint32_t charge = 4u * flow->point_count;
+        if (charge > SG_EFFECT_MAX_VISITS - *visits)
+          return SG_ERR_TRUNC;
+        *visits += charge;
+        shell_flow_getopts_fresh_batches(dep, flow, reached,
+                                         &memo->fresh_batches);
+        memo->ready = true;
+      }
+      if (shell_flow_owner_contains(&memo->fresh_batches, owner))
+        continue;
+    }
+    consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, owner,
+             UINT32_MAX);
+    break;
+  }
+  return SG_OK;
+}
+
 /* A caller supplies one event ID (zero is absent) per command phase.
  * Resolve phase ports through the same reached sparse census for both
  * authored protocols and policy-generated transition tables. */
@@ -44100,6 +44157,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
   background_output_memo_t background_outputs = {0};
   wait_launch_memo_t wait_launch = {0};
   wait_result_route_memo_t wait_results = {0};
+  getopts_cursor_memo_t getopts_cursor = {0};
   path_word_memo_t path_word = {0};
   each_argument_memo_t each_argument = {0};
   printf_cycle_memo_t printf_cycle = {0};
@@ -44404,6 +44462,15 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
       error =
           eval_fifo_rendezvous(step, graph, &setup_opens, &background_parent,
                                &subjects, &visits, &best, &rank);
+      if (error != SG_OK)
+        return error;
+      continue;
+    }
+    if (step->rule.action == SG_EFFECT_REQUIRE_FRESH_GETOPTS_BATCH) {
+      error = eval_fresh_getopts_batch(
+          step, graph, modeled ? &flow : NULL, modeled ? &reached : NULL,
+          commands_indexed ? &commands : NULL, &getopts_cursor, &subjects,
+          &visits, &best, &rank);
       if (error != SG_OK)
         return error;
       continue;

@@ -13308,6 +13308,51 @@ test_acknowledgment_requires_success_for_every_pending_offset(void) {
   st_policy_free(handle);
 }
 
+static void test_explicit_option_batches_require_successful_cursor_reset(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  st_policy_t *batch = command_policy("getopts q choice -q");
+  const sg_effect_rule_t rule = {
+      .id = 60691,
+      .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = batch},
+      .action = SG_EFFECT_REQUIRE_FRESH_GETOPTS_BATCH,
+      .outcome = SG_VERDICT_DENY,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "OPTIND=1 && getopts q choice -q", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "OPTIND='1' && getopts q choice -q", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "OPTIND=$'\\x31' && getopts q choice -q", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "OPTIND=1; getopts q choice -q", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "OPTIND=1 && getopts q choice -q; OPTIND=1 && getopts q choice -q",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "OPTIND=1 && getopts q choice -q; getopts q choice -q",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "OPTIND=1 && { getopts -Z q bad -q; getopts q choice -q; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "OPTIND=1 && { unset OPTIND; getopts q choice -q; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "OPTIND=1 && { :; collect note; getopts q choice -q; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(
+      gate,
+      "OPTIND=1 && { if [[ $mode == '' ]]; then :; fi; getopts q choice -q; }",
+      SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "if probe; then OPTIND=1; else OPTIND=1; fi && getopts q choice -q",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "if probe; then OPTIND=1; else true; fi && getopts q choice -q",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "false && getopts q choice -q", SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(batch);
+}
+
 static void test_manifest_checks_prior_multiplicity_at_each_checkpoint(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -72162,6 +72207,7 @@ int main(void) {
   test_label_bounds_actual_argv_bytes();
   test_ordered_copy_requires_intact_source();
   test_manifest_checks_prior_multiplicity_at_each_checkpoint();
+  test_explicit_option_batches_require_successful_cursor_reset();
   test_acknowledgment_requires_success_for_every_pending_offset();
   test_catalogue_protects_transitive_backup_dependencies();
   test_declared_protocol_checks_intermediate_weight_totals();
