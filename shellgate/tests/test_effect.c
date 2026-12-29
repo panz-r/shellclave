@@ -11842,7 +11842,25 @@ static void test_parent_writer_and_all_aliases_release_before_force_wait(void) {
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   rule.first.original_open_descriptor_plus_one = 3u;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  st_policy_t *head = command_policy("wait");
+  rule.second.owner_policy = head;
+  rule.first.original_open_descriptor_plus_one = 0u;
+  rule.parent_writer_wait_head_only = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "drain & exec 3>channel && exec 3>&- && wait -f \"$!\"",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "drain & exec 3>channel && wait -f \"$!\"", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "drain & id=$! && exec 3>channel && exec 3>&- && "
+                    "wait -f -- \"$id\"",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "drain & exec 3>channel && exec 3>&- && wait -f -- \"$other\"",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
+  st_policy_free(head);
   st_policy_free(wait);
   st_policy_free(writer);
 }

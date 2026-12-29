@@ -5758,6 +5758,9 @@ static bool valid_timing(sg_effect_timing_t timing) {
 
 static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
                                            uint8_t *pipe_rows) {
+  if (r->parent_writer_wait_head_only &&
+      r->action != SG_EFFECT_REQUIRE_PARENT_WRITER_RELEASE)
+    return false;
   bool observation = r->action == SG_EFFECT_REQUIRE_EXACT_DISPATCH_IDS ||
                      r->action == SG_EFFECT_REQUIRE_INVARIANT_INVOCATION_TRACE;
   if ((unsigned)r->observation_phase > SG_EFFECT_PROTOCOL_RAW_FAILURE ||
@@ -33788,6 +33791,7 @@ typedef struct {
 typedef struct {
   bool indexed;
   uint8_t next;
+  uint8_t wait_shape[SHELL_DEP_MAX_NODES];
   shell_flow_aux_edit_index_t edits;
   writer_release_row_t row[2];
 } writer_release_memo_t;
@@ -33861,12 +33865,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
   return SG_OK;
 }
 
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) sg_error_t
     eval_parent_writer_release(
         const sg_effect_step_t *step, const shell_dep_graph_t *graph,
         setup_open_index_t *opens, background_parent_cache_t *parent,
-        writer_release_memo_t *memo, command_subject_index_t *subjects,
-        uint32_t *visits, sg_effect_result_t *best, int *rank) {
+        writer_release_memo_t *memo, wait_launch_memo_t *wait_launch,
+        command_subject_index_t *subjects, uint32_t *visits,
+        sg_effect_result_t *best, int *rank) {
   sg_error_t error = SG_OK;
   uint8_t witness = SHELL_FLOW_NO_OWNER;
   shell_flow_owner_set_t waits = {0}, uncertain_waits = {0};
@@ -33880,17 +33885,27 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
         node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count ||
         node->cmd.execution_excluded)
       continue;
-    fact_truth_t subject = memoized_command_test(
-        subjects, node, step->rule.second.owner_policy, &error);
+    fact_truth_t subject =
+        step->rule.parent_writer_wait_head_only
+            ? request_head_policy(&node->cmd, step->rule.second.owner_policy,
+                                  &error)
+            : memoized_command_test(subjects, node,
+                                    step->rule.second.owner_policy, &error);
     if (error != SG_OK)
       return error;
     if (subject == FACT_NO)
       continue;
+    uint8_t *shape = &memo->wait_shape[j];
+    if (!*shape)
+      *shape = (uint8_t)(shell_dep_wait_termination(&node->cmd) + 1u);
     shell_dep_wait_termination_t termination =
-        shell_dep_wait_termination(&node->cmd);
+        (shell_dep_wait_termination_t)(*shape - 1u);
     if (termination == SHELL_DEP_WAIT_REJECTED)
       continue;
-    if (subject != FACT_YES || termination != SHELL_DEP_WAIT_ALL_TERMINATION)
+    if (subject != FACT_YES ||
+        (termination != SHELL_DEP_WAIT_ALL_TERMINATION &&
+         termination != SHELL_DEP_WAIT_LAST_TERMINATION &&
+         termination != SHELL_DEP_WAIT_SAVED_TERMINATION))
       shell_flow_owner_insert(&uncertain_waits, (uint8_t)j);
     shell_flow_owner_insert(&waits, (uint8_t)j);
   }
@@ -33959,6 +33974,17 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
         shell_flow_owner_contains(&uncertain_waits, owner)) {
       witness = owner;
       goto opaque;
+    }
+    if (memo->wait_shape[owner] != SHELL_DEP_WAIT_ALL_TERMINATION + 1u) {
+      uint8_t launch;
+      error = prepare_selected_wait_owner(graph, parent, wait_launch, owner,
+                                          visits, &launch);
+      if (error != SG_OK)
+        return error;
+      if (launch == SHELL_FLOW_NO_OWNER) {
+        witness = owner;
+        goto opaque;
+      }
     }
   }
 
@@ -44657,6 +44683,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
   writer_release.indexed = writer_release.row[0].ready =
       writer_release.row[1].ready = false;
   writer_release.next = 0;
+  memset(writer_release.wait_shape, 0, graph->node_count);
   wait_result_route_memo_t wait_results = {0};
   getopts_cursor_memo_t getopts_cursor = {0};
   path_word_memo_t path_word = {0};
@@ -44960,9 +44987,9 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
       continue;
     }
     if (step->rule.action == SG_EFFECT_REQUIRE_PARENT_WRITER_RELEASE) {
-      error = eval_parent_writer_release(step, graph, &setup_opens,
-                                         &background_parent, &writer_release,
-                                         &subjects, &visits, &best, &rank);
+      error = eval_parent_writer_release(
+          step, graph, &setup_opens, &background_parent, &writer_release,
+          &wait_launch, &subjects, &visits, &best, &rank);
       if (error != SG_OK)
         return error;
       continue;

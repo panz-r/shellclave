@@ -15910,6 +15910,7 @@ bool shell_dep_job_analysis_preserves_scalar(const shell_dep_cmd_t *cmd,
                                              const char *name, size_t length) {
   if ((cmd->group_kinds & SHELL_GROUP_SUBSHELL) ||
       shell_dep_pipeline_invocation(cmd) || cmd->status_search_return ||
+      cmd->status_persistent_single_aux_edit ||
       cmd->effective_command_wrapper == SHELL_DEP_COMMAND_EXEC ||
       dep_direct_external(cmd))
     return true;

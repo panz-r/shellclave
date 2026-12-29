@@ -4466,7 +4466,8 @@ typedef enum {
    * option, scanner success, or behavior in an unmodeled function frame. */
   SG_EFFECT_REQUIRE_FRESH_GETOPTS_BATCH,
 
-  /* At each selected same-shell force-wait for all children, require that
+  /* At each selected same-shell force-wait for all children or an exact
+   * owned child, require that
    * no selected parent pathname writer or copied alias is still held.
    * first selects OUTPUT_OPEN (including append and read-write) or
    * OUTPUT_OPEN_TRUNCATE at one exact absolute pathname, with optional
@@ -5188,6 +5189,10 @@ typedef struct {
   /* ASSIGNED_READ_RECOVERY only. Match the recovery policy on its exact
    * effective head when the declared behavior covers unresolved operands. */
   bool read_recovery_head_only;
+  /* Select a writer-release wait by its resolved Bash head. The effect
+   * checker independently requires an exact force-wait request, and
+   * proves the source launch for a selective wait. */
+  bool parent_writer_wait_head_only;
   /* ASSIGNED_READ_RECOVERY with read_recovery_head_only. A handler must
    * pass exactly the same assigned scalar as one whole quoted operand.
    * A passive test on that unchanged scalar may discharge its proved
