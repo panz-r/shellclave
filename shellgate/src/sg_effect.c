@@ -5579,6 +5579,11 @@ static SHELL_NONNULL(1) bool pipe_key_inherited_rule(
 
 static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
                                            uint8_t *pipe_rows) {
+  if (r->action == SG_EFFECT_REQUIRE_APPROVED_LITERAL_PATH_WORD
+          ? !r->path_word_argument ||
+                r->path_word_argument >= SHELL_DEP_MAX_TOKENS
+          : r->path_word_argument != 0u)
+    return false;
   if (r->action == SG_EFFECT_REQUIRE_COMPLETE_PRINTF_CYCLES
           ? !r->printf_cycle_width ||
                 r->printf_cycle_width > SHELL_DEP_MAX_TOKENS
@@ -6563,7 +6568,8 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   if (r->action == SG_EFFECT_REQUIRE_PRIOR_EXACT_STATUS ||
       r->action == SG_EFFECT_REQUIRE_WAIT_LAUNCH_SOURCE ||
       r->action == SG_EFFECT_REQUIRE_COMPLETE_PRINTF_CYCLES ||
-      r->action == SG_EFFECT_REQUIRE_PIPE_PRODUCER_IF_RECEIVER)
+      r->action == SG_EFFECT_REQUIRE_PIPE_PRODUCER_IF_RECEIVER ||
+      r->action == SG_EFFECT_REQUIRE_APPROVED_LITERAL_PATH_WORD)
     return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
            r->second.kind == SG_EFFECT_COMMAND && r->second.owner_policy &&
            !r->join && !r->invalidator && valid_clause(&r->first) &&
@@ -7598,6 +7604,8 @@ static SHELL_NONNULL(1) bool unary_cwd_match_rule(
 /* A step is immutable after installation. Choose its analysis queries
  * once; evaluating the policy still builds each needed index lazily. */
 static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
+  if (rule->action == SG_EFFECT_REQUIRE_APPROVED_LITERAL_PATH_WORD)
+    return SG_FLOW_UNARY_COMMAND;
   if (rule->first.kind == SG_EFFECT_COMMAND_ENTRY_POSITIONALS ||
       rule->first.kind == SG_EFFECT_COMMAND_LITERAL_STDIN_PREFIX)
     return SG_FLOW_UNARY_COMMAND;
@@ -13570,6 +13578,73 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
   if (!append_effect_word(argv, &cursor, NULL, word, decoded))
     return FACT_UNKNOWN;
   return match_effect_argv(policy, argv, cursor.used, error);
+}
+
+typedef struct {
+  uint8_t argument;
+  uint8_t origin[SHELL_DEP_MAX_NODES]; /* Biased exact origin, zero untested. */
+} path_word_memo_t;
+
+/* Capture source origin before considering a contract for literal paths:
+ * a process handle can prove a violation without resolving its runtime
+ * pathname. Leave dynamic or partly modeled argv distinct from that proof. */
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t eval_approved_literal_path(
+    const sg_effect_step_t *step, const shell_dep_graph_t *graph,
+    const shell_flow_command_index_t *phases, path_word_memo_t *memo,
+    command_subject_index_t *subjects, uint32_t *visits,
+    sg_effect_result_t *best, int *rank) {
+  uint8_t argument = step->rule.path_word_argument;
+  if (memo->argument != argument) {
+    memo->argument = argument;
+    memset(memo->origin, 0, graph->node_count);
+  }
+  uint32_t next = 0;
+  while (next < graph->node_count) {
+    uint32_t owner = charge_effect_owner(
+        phases ? shell_flow_command_next_possible(phases, (uint8_t)next,
+                                                  (uint8_t)graph->node_count)
+               : next,
+        graph->node_count, &next, visits);
+    if (owner == EFFECT_OWNER_LIMIT)
+      return SG_ERR_TRUNC;
+    if (owner == EFFECT_OWNER_END)
+      break;
+    const shell_dep_node_t *node = &graph->nodes[owner];
+    if (node->type != SHELL_NODE_CMD ||
+        node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
+      continue;
+    sg_error_t error = SG_OK;
+    fact_truth_t subject =
+        request_head_policy(&node->cmd, step->rule.first.owner_policy, &error);
+    if (error != SG_OK)
+      return error;
+    if (subject == FACT_NO)
+      continue;
+    if (!memo->origin[owner]) {
+      if (argument > SG_EFFECT_MAX_VISITS - *visits)
+        return SG_ERR_TRUNC;
+      *visits += argument;
+      memo->origin[owner] =
+          (uint8_t)shell_dep_command_path_word_origin(graph, owner, argument) +
+          1u;
+    }
+    shell_dep_path_word_origin_t origin =
+        (shell_dep_path_word_origin_t)(memo->origin[owner] - 1u);
+    fact_truth_t met =
+        origin == SHELL_DEP_PATH_WORD_LITERAL
+            ? memoized_command_test(subjects, node,
+                                    step->rule.second.owner_policy, &error)
+        : origin == SHELL_DEP_PATH_WORD_UNKNOWN ? FACT_UNKNOWN
+                                                : FACT_NO;
+    if (error != SG_OK)
+      return error;
+    fact_truth_t violation = requirement_violation(subject, met);
+    consider(best, rank, step, violation, UINT32_MAX, UINT32_MAX, owner,
+             UINT32_MAX);
+    if (violation == FACT_YES)
+      return SG_OK;
+  }
+  return SG_OK;
 }
 
 static SHELL_NONNULL(1, 2, 5, 6, 7) sg_error_t eval_entry_positionals(
@@ -40800,6 +40875,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
                                       .argv_cache = argv_cache};
   background_output_memo_t background_outputs = {0};
   wait_launch_memo_t wait_launch = {0};
+  path_word_memo_t path_word = {0};
   printf_cycle_memo_t printf_cycle = {0};
   background_parent_cache_t background_parent;
   background_parent.reset_schedule = reset_schedule;
@@ -40997,6 +41073,14 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
           step, graph, modeled ? &flow : NULL, modeled ? &reached : NULL,
           modeled ? &commands : NULL, &setup_opens, &subjects, &prior_file_test,
           &visits, &best, &rank, modeled ? &pipeline_status : NULL, &schedule);
+      if (error != SG_OK)
+        return error;
+      continue;
+    }
+    if (step->rule.action == SG_EFFECT_REQUIRE_APPROVED_LITERAL_PATH_WORD) {
+      error = eval_approved_literal_path(
+          step, graph, commands_indexed ? &commands : NULL, &path_word,
+          &subjects, &visits, &best, &rank);
       if (error != SG_OK)
         return error;
       continue;

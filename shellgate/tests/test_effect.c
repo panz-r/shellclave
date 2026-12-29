@@ -11637,6 +11637,44 @@ static void test_entry_positional_forwarding(void) {
   st_policy_free(head);
 }
 
+static void test_seek_input_requires_admitted_literal_path_word(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_PROCESS_SUB) == SG_OK);
+  st_policy_t *head = command_policy("profile_rows");
+  st_policy_t *path = command_policy("profile_rows sample");
+  sg_effect_rule_t rule = {
+      .id = 60652,
+      .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = head},
+      .second = {.kind = SG_EFFECT_COMMAND, .owner_policy = path},
+      .action = SG_EFFECT_REQUIRE_APPROVED_LITERAL_PATH_WORD,
+      .path_word_argument = 1u,
+      .outcome = SG_VERDICT_DENY,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "produce >sample && profile_rows sample", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "profile_rows <(produce)", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "profile_rows >(other)", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "profile_rows /dev/fd/7", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "profile_rows \"$path\"", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "profile_rows < <(produce)", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "other <(produce)", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "false && profile_rows /dev/fd/7", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.path_word_argument = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(path);
+  st_policy_free(head);
+}
+
 static void test_short_preview_requires_declared_producer(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -70231,6 +70269,7 @@ int main(void) {
   test_wait_source_is_same_shell_launch();
   test_printf_cycle_preserves_supplied_pairs();
   test_short_preview_requires_declared_producer();
+  test_seek_input_requires_admitted_literal_path_word();
   test_accounting_before_process_handoff();
   test_prior_success();
   test_umask_policy();

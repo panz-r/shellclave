@@ -4250,6 +4250,13 @@ typedef enum {
    * declared safe under early close. No drain or cancellation is observed. */
   SG_EFFECT_REQUIRE_PIPE_PRODUCER_IF_RECEIVER,
 
+  /* For the first COMMAND's selected effective head, require an exact
+   * literal field at path_word_argument and the second COMMAND's
+   * independent full-argv permission for that path request. Whole process
+   * substitution operands do not qualify, even on platforms exposing a
+   * path such as /dev/fd/N. No claim about the filesystem object itself. */
+  SG_EFFECT_REQUIRE_APPROVED_LITERAL_PATH_WORD,
+
   /* A COMMAND_HELPER_KEY labels a wrapper invocation for the same
    * route-local distinct-byte-key caps. Do not mix keys from exclusive
    * alternatives or treat several calls with one key as distinct. */
@@ -4802,6 +4809,9 @@ typedef struct {
   uint8_t prior_status_byte; /* SG_EFFECT_REQUIRE_PRIOR_EXACT_STATUS only. */
   /* 1..SHELL_DEP_MAX_TOKENS for REQUIRE_COMPLETE_PRINTF_CYCLES only. */
   uint8_t printf_cycle_width;
+  /* One-based position after the resolved head for the approved literal
+   * pathname rule. Other actions must leave it zero. */
+  uint8_t path_word_argument;
 } sg_effect_rule_t;
 
 #define SG_EFFECT_MAX_ATTEMPTS 8u
