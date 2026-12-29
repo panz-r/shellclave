@@ -8561,6 +8561,36 @@ static void unproved_builtin_report(const char *source) {
   CHECK(commands == 1u);
 }
 
+static void saved_decimal_capture_is_a_successful_store_not_a_command(void) {
+  const char source[] = "[[ inv42 =~ inv([0123456789]+) ]]; "
+                        "if saved=${BASH_REMATCH[1]}; then bill \"$saved\"; fi";
+  static shell_dep_graph_t dep;
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        NULL, &dep) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&dep).valid);
+  shell_flow_graph_t graph;
+  CHECK(shell_flow_graph_build(&dep, &graph));
+  shell_flow_point_set_t reached, from_save;
+  shell_flow_command_index_t phases;
+  shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_command_index_build(&graph, &reached, &phases);
+  CHECK(phases.invocation_count == 1u);
+  unsigned stores = 0;
+  for (uint16_t at = 0; at < graph.point_count; ++at) {
+    const shell_flow_point_t *point = &graph.points[at];
+    if (point->kind != SHELL_FLOW_DECIMAL_CAPTURE_SAVE)
+      continue;
+    ++stores;
+    CHECK(dep.nodes[point->owner].cmd.status_decimal_capture_save);
+    const shell_dep_doc_t *doc =
+        &dep.nodes[point->decimal_capture_document].doc;
+    CHECK(doc->name_len == 5u && !memcmp(doc->name, "saved", 5u));
+    shell_flow_forward_index(&graph, at, &from_save);
+    CHECK(shell_flow_point_contains(&from_save, phases.invocation[0]));
+  }
+  CHECK(stores == 1u);
+}
+
 static void optind_restart_has_its_own_successful_store_point(void) {
   static shell_dep_graph_t dep;
   static const char *const scripts[] = {
@@ -20113,6 +20143,7 @@ int main(void) {
   fixed_builtin_points();
   getopts_usage_routes();
   temporary_getopts_setup_is_not_a_persistent_cursor_store();
+  saved_decimal_capture_is_a_successful_store_not_a_command();
   optind_restart_has_its_own_successful_store_point();
   numeric_shift_routes();
   printed_option_routes();

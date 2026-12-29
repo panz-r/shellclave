@@ -20,6 +20,7 @@ typedef enum {
   CONTROL_ASYNC_LAUNCH,
   CONTROL_JOB_CAPTURE,
   CONTROL_OPTIND_RESET,
+  CONTROL_DECIMAL_CAPTURE_SAVE,
   CONTROL_LIST,
   CONTROL_SUBSHELL,
   CONTROL_IF,
@@ -36,6 +37,11 @@ static inline SHELL_NONNULL(1) bool shell_flow_literal_test_document(
          !(node->doc.flags &
            (SHELL_DEP_DOC_FLAG_DYNAMIC_NAME | SHELL_DEP_DOC_FLAG_RESOLVED_PATH |
             SHELL_DEP_DOC_FLAG_EXPANSION_FAILED));
+}
+
+static inline bool shell_flow_is_scalar_store(uint8_t kind) {
+  return kind == CONTROL_JOB_CAPTURE || kind == CONTROL_OPTIND_RESET ||
+         kind == CONTROL_DECIMAL_CAPTURE_SAVE;
 }
 
 static inline bool shell_flow_is_status_recipe(uint8_t kind) {

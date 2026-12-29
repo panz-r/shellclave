@@ -382,6 +382,12 @@ bool shell_dep_job_capture_document(const shell_dep_doc_t *doc)
 bool shell_dep_read_empty_ifs_value(const char *text, size_t length)
     SHELL_NONNULL(1);
 
+/* Extract the selected slot from an ordinary assignment document without
+ * expanding anything or claiming that the destination was written. */
+bool shell_dep_decimal_capture_save_document(const shell_dep_doc_t *doc,
+                                             unsigned *slot)
+    SHELL_NONNULL(1, 2);
+
 /* Exact literal option-cursor reset assignment retained by the producer. */
 bool shell_dep_optind_reset_document(const shell_dep_doc_t *doc)
     SHELL_NONNULL(1);

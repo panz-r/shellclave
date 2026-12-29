@@ -3359,7 +3359,8 @@ static SHELL_NONNULL(1, 2, 3) bool flow_job_capture_matches(
 static SHELL_NONNULL(1, 2, 3) bool flow_job_clobbers_scalar(
     const shell_dep_graph_t *dep, const shell_flow_point_t *point,
     const char *name, size_t length) {
-  return (point->kind == SHELL_FLOW_JOB_CAPTURE &&
+  return ((point->kind == SHELL_FLOW_JOB_CAPTURE ||
+           point->kind == SHELL_FLOW_DECIMAL_CAPTURE_SAVE) &&
           flow_job_capture_matches(dep, point, name, length)) ||
          (point->kind == SHELL_FLOW_INVOKE &&
           !shell_dep_job_analysis_preserves_scalar(
@@ -3382,9 +3383,8 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
     if (point->kind == SHELL_FLOW_JOB_CAPTURE) {
       if (flow_job_capture_matches(dep, point, state->name, state->length))
         saved = last;
-    } else if (point->kind == SHELL_FLOW_INVOKE &&
-               !shell_dep_job_analysis_preserves_scalar(
-                   &dep->nodes[point->owner].cmd, state->name, state->length)) {
+    } else if (flow_job_clobbers_scalar(dep, point, state->name,
+                                        state->length)) {
       saved = SHELL_FLOW_NO_OWNER;
     }
   }

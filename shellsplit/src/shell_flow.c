@@ -254,6 +254,7 @@ static uint8_t control_ordinary_completion(control_stage_t recipe) {
   case CONTROL_RETURN:
   case CONTROL_JOB_CAPTURE:
   case CONTROL_OPTIND_RESET:
+  case CONTROL_DECIMAL_CAPTURE_SAVE:
   case CONTROL_PREDICATE:
     raw = shell_flow_returning_mask(recipe.flags);
     break;
@@ -368,8 +369,7 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
         control_link(out, stage, success);
         continue;
       }
-      if (recipe.kind == CONTROL_JOB_CAPTURE ||
-          recipe.kind == CONTROL_OPTIND_RESET) {
+      if (shell_flow_is_scalar_store(recipe.kind)) {
         control_link(out, stage, stage + 1u);
         control_link(out, stage, failure);
         control_link(out, stage + 1u, success);
@@ -703,8 +703,7 @@ bool shell_flow_program_emit(const control_shape_t *shape,
           .owner = (uint8_t)i, .kind = SHELL_FLOW_ASYNC_LAUNCH};
       continue;
     }
-    if (recipe.kind == CONTROL_JOB_CAPTURE ||
-        recipe.kind == CONTROL_OPTIND_RESET) {
+    if (shell_flow_is_scalar_store(recipe.kind)) {
       if (!recipe.job_capture_document)
         return false;
       out->points[used++] =
@@ -712,7 +711,9 @@ bool shell_flow_program_emit(const control_shape_t *shape,
       out->points[used++] = (shell_flow_point_t){
           .owner = (uint8_t)i,
           .kind = recipe.kind == CONTROL_JOB_CAPTURE ? SHELL_FLOW_JOB_CAPTURE
-                                                     : SHELL_FLOW_OPTIND_RESET,
+                  : recipe.kind == CONTROL_OPTIND_RESET
+                      ? SHELL_FLOW_OPTIND_RESET
+                      : SHELL_FLOW_DECIMAL_CAPTURE_SAVE,
           .job_capture_document = (uint8_t)(recipe.job_capture_document - 1u)};
       continue;
     }

@@ -61,6 +61,8 @@ typedef enum {
   /* A source-certified command-local OPTIND=1 setup attempt. Its good
    * edge reaches only the owning invocation; it is not a parent reset. */
   SHELL_FLOW_TEMP_OPTIND_SETUP,
+  /* Successful store of one match-register slot into a plain scalar. */
+  SHELL_FLOW_DECIMAL_CAPTURE_SAVE,
 } shell_flow_point_kind_t;
 
 typedef struct {
@@ -79,6 +81,7 @@ typedef struct {
     uint8_t case_status_value;     /* Only at SHELL_FLOW_STATUS_CASE. */
     uint8_t job_capture_document;  /* SHELL_FLOW_JOB_CAPTURE ENVVAR node ID. */
     uint8_t optind_reset_document; /* SHELL_FLOW_OPTIND_RESET ENVVAR node ID. */
+    uint8_t decimal_capture_document; /* Source ENVVAR node ID. */
   };
 } shell_flow_point_t;
 

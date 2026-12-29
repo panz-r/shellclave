@@ -1128,6 +1128,9 @@ typedef struct {
   /* A sole assignment-only literal OPTIND=1 requests a restart.
    * This identifies the write, not whether raw assignment succeeded. */
   bool status_optind_reset : 1;
+  /* A sole assignment-only store from a fixed Bash match-register slot.
+   * The attached ENVVAR occurrence retains its target and original RHS. */
+  bool status_decimal_capture_save : 1;
   /* Every leading `!` belongs to this pipeline. The boolean is the effective
    * odd-count status inversion after all members have run. */
   uint32_t pipeline_negation_count;

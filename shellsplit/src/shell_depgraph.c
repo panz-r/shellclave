@@ -24566,6 +24566,7 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
       node->cmd.read_plain_target_argument = 0;
       node->cmd.status_last_job_capture = false;
       node->cmd.status_optind_reset = false;
+      node->cmd.status_decimal_capture_save = false;
       node->cmd.status_redirect_only = false;
       node->cmd.status_shell_exit = SHELL_DEP_SHELL_EXIT_NONE;
       node->cmd.status_builtin_return = SHELL_DEP_RETURN_UNPROVED;
@@ -28209,6 +28210,15 @@ bool shell_dep_read_empty_ifs_value(const char *text, size_t length) {
          (length <= UINT32_MAX &&
           dep_static_word(&(dep_token_t){text, (uint32_t)length}, &value) &&
           !value.length);
+}
+
+bool shell_dep_decimal_capture_save_document(const shell_dep_doc_t *doc,
+                                             unsigned *slot) {
+  return doc->kind == SHELL_DOC_ENVVAR && !doc->flags && doc->name &&
+         doc->name_len && doc->value &&
+         shell_builtin_plain_scalar_name(doc->name, doc->name_len) &&
+         (shell_word_bare_match_reference(doc->value, doc->value_len, slot) ||
+          shell_word_quoted_match_reference(doc->value, doc->value_len, slot));
 }
 
 bool shell_dep_optind_reset_document(const shell_dep_doc_t *doc) {
@@ -39579,6 +39589,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     node->cmd.backgrounded = range_backgrounded;
     node->cmd.status_last_job_capture = false;
     node->cmd.status_optind_reset = false;
+    node->cmd.status_decimal_capture_save = false;
     node->cmd.pipeline_negation_count = range->pipeline_negation_count;
     node->cmd.pipeline_negated =
         (node->cmd.pipeline_negation_count & UINT32_C(1)) != 0;
@@ -39646,6 +39657,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       node->cmd.read_plain_target_argument = 0;
       node->cmd.status_last_job_capture = false;
       node->cmd.status_optind_reset = false;
+      node->cmd.status_decimal_capture_save = false;
       node->cmd.status_redirect_only = false;
       uint32_t marker = document_range->start;
       const char *value = NULL, *name = NULL;
@@ -40585,6 +40597,9 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           node->cmd.status_last_job_capture =
               shell_dep_job_capture_document(doc);
           node->cmd.status_optind_reset = shell_dep_optind_reset_document(doc);
+          unsigned capture_slot;
+          node->cmd.status_decimal_capture_save =
+              shell_dep_decimal_capture_save_document(doc, &capture_slot);
         }
         /* Temporary readonly prefixes are rejected before expanding their
          * RHS. Assignment-only rejection instead follows RHS expansion and
@@ -41886,6 +41901,7 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
       node->cmd.read_plain_target_argument = 0;
       node->cmd.status_last_job_capture = false;
       node->cmd.status_optind_reset = false;
+      node->cmd.status_decimal_capture_save = false;
       node->cmd.status_umask = SHELL_DEP_UMASK_NONE;
       node->cmd.status_soft_limit = (shell_dep_soft_limit_transfer_t){0};
       node->cmd.status_env = SHELL_DEP_ENV_OPAQUE;
@@ -57726,8 +57742,11 @@ dep_validate_graph(const shell_dep_graph_t *g) {
               !dep_builtin_output_command(&n->cmd))))))
         dep_validation_error(&r, "CMD node %u: invalid launch output relation",
                              i);
-      if ((n->cmd.status_last_job_capture || n->cmd.status_optind_reset) &&
-          (g->sair_source || n->execution_ordinal ||
+      unsigned scalar_stores = (unsigned)n->cmd.status_last_job_capture +
+                               n->cmd.status_optind_reset +
+                               n->cmd.status_decimal_capture_save;
+      if (scalar_stores &&
+          (scalar_stores != 1u || g->sair_source || n->execution_ordinal ||
            n->cmd.kind != SHELL_COMMAND_SIMPLE || n->cmd.token_count ||
            n->cmd.effective_command_known || n->cmd.has_redirections ||
            n->cmd.status_pipeline || n->cmd.backgrounded ||
