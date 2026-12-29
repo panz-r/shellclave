@@ -11841,6 +11841,53 @@ static void test_parent_writer_and_all_aliases_release_before_force_wait(void) {
   st_policy_free(writer);
 }
 
+static void test_many_writer_release_rules_share_two_parent_projections(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  st_policy_t *writer = command_policy("exec");
+  st_policy_t *wait = command_policy("wait -f");
+  static sg_effect_rule_t rules[5000];
+  const char *path[] = {"/project/channelA", "/project/channelB"};
+  for (unsigned j = 0; j < 5000; ++j)
+    rules[j] = (sg_effect_rule_t){
+        .id = j + 1u,
+        .first = {.kind = SG_EFFECT_OUTPUT_OPEN,
+                  .owner_policy = writer,
+                  .path = path[j & 1u],
+                  .path_length = sizeof "/project/channelA" - 1u},
+        .second = {.kind = SG_EFFECT_COMMAND, .owner_policy = wait},
+        .action = SG_EFFECT_REQUIRE_PARENT_WRITER_RELEASE,
+        .outcome = SG_VERDICT_DENY};
+  CHECK(sg_gate_set_effect_rules(gate, rules, 5000) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_input_opens = limits.capture_output_opens = true;
+  const char source[] = "exec 3>channelA && exec 4>channelB && "
+                        "exec 3>&- && exec 4>&- && wait -f";
+  static shell_dep_graph_t graph;
+  CHECK(shell_dep_graph_parse(source, sizeof source - 1u, "/project", &limits,
+                              &graph) == SHELL_DEP_OK);
+  sg_effect_result_t effect;
+  sg_test_reset_writer_projections();
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &effect) == SG_OK);
+  CHECK(effect.status == SG_EFFECT_NO_MATCH);
+  CHECK(sg_test_writer_projections() == 2u);
+  size_t size = 8u * sg_gate_evaluate_size_hint(sizeof source - 1u);
+  char *buffer = malloc(size);
+  CHECK(buffer);
+  sg_result_t result;
+  CHECK(sg_gate_evaluate(gate, source, sizeof source - 1u, buffer, size,
+                         &result) == SG_OK);
+  CHECK(result.effect.status == SG_EFFECT_NO_MATCH);
+  CHECK(sg_test_writer_projections() == 4u);
+  free(buffer);
+  sg_gate_free(gate);
+  st_policy_free(wait);
+  st_policy_free(writer);
+}
+
 static void test_declared_fifo_requires_async_open_before_parent_peer(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -72427,6 +72474,7 @@ int main(void) {
   test_declared_read_recovery_is_required_on_assigned_failure();
   test_declared_fifo_requires_async_open_before_parent_peer();
   test_parent_writer_and_all_aliases_release_before_force_wait();
+  test_many_writer_release_rules_share_two_parent_projections();
   test_declared_restore_pops_the_latest_save_key();
   test_public_trace_keeps_labels_and_order();
   test_case_handler_policy_distinguishes_exclusive_and_forced_arms();

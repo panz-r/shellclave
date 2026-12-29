@@ -132,4 +132,7 @@ int sg_test_locale_take_error(void);
 void sg_test_locale_activate_fail_with_errno(int error_number);
 int sg_test_locale_activate_take_error(void);
 
+size_t sg_test_writer_projections(void);
+void sg_test_reset_writer_projections(void);
+
 #endif

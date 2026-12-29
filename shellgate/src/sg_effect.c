@@ -33775,14 +33775,94 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
   return SG_OK;
 }
 
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
-    eval_parent_writer_release(const sg_effect_step_t *step,
-                               const shell_dep_graph_t *graph,
-                               setup_open_index_t *opens,
-                               background_parent_cache_t *parent,
-                               command_subject_index_t *subjects,
-                               uint32_t *visits, sg_effect_result_t *best,
-                               int *rank) {
+typedef struct {
+  bool ready;
+  shell_flow_aux_writer_origins_t origins;
+  shell_flow_owner_set_t held_at_invocation;
+} writer_release_row_t;
+
+typedef struct {
+  bool indexed;
+  uint8_t next;
+  shell_flow_aux_edit_index_t edits;
+  writer_release_row_t row[2];
+} writer_release_memo_t;
+
+#ifdef SHELLGATE_TEST_ALLOCATOR
+static _Thread_local size_t test_writer_projections;
+
+size_t sg_test_writer_projections(void) { return test_writer_projections; }
+
+void sg_test_reset_writer_projections(void) { test_writer_projections = 0; }
+#endif
+
+/* Independent wait policies reuse the projected violation census when the
+ * selected successful writer owners agree. Never keep per-point state for
+ * more than the active traversal or scale retention with the plan size. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
+    prepare_parent_writer_census(writer_release_memo_t *memo,
+                                 const shell_dep_graph_t *graph,
+                                 background_parent_cache_t *parent,
+                                 const shell_flow_aux_writer_origins_t *origins,
+                                 uint32_t *visits,
+                                 const writer_release_row_t **out) {
+  *out = NULL;
+  for (unsigned j = 0; j < 2; ++j)
+    if (memo->row[j].ready &&
+        !memcmp(&memo->row[j].origins.writers, &origins->writers,
+                sizeof origins->writers) &&
+        !memcmp(&memo->row[j].origins.opaque, &origins->opaque,
+                sizeof origins->opaque)) {
+      *out = &memo->row[j];
+      return SG_OK;
+    }
+  if (!memo->indexed) {
+    unsigned charge = graph->node_count + graph->edge_count;
+    if (charge > SG_EFFECT_MAX_VISITS - *visits)
+      return SG_ERR_TRUNC;
+    *visits += charge;
+    shell_flow_aux_edit_index_build(graph, &memo->edits);
+    memo->indexed = true;
+  }
+  for (uint8_t owner = shell_flow_owner_next(&origins->writers, 0);
+       owner != SHELL_FLOW_NO_OWNER;
+       owner = shell_flow_owner_next(&origins->writers, owner + 1u))
+    if (shell_flow_aux_edit(&memo->edits, owner).kind !=
+        SHELL_DEP_AUX_EDIT_REBIND)
+      return SG_OK;
+  const shell_flow_graph_t *flow = &parent->graph;
+  unsigned charge = 10u * flow->point_count;
+  if (charge > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += charge;
+  ensure_flow_schedule(flow, &parent->reached, &parent->schedule);
+  uint16_t incoming[SHELL_FLOW_MAX_POINTS];
+  shell_flow_parent_aux_writers(flow, &parent->schedule.value, &memo->edits,
+                                origins, incoming);
+  writer_release_row_t *row = &memo->row[memo->next];
+  memo->next ^= 1u;
+  row->ready = true;
+  row->origins = *origins;
+  row->held_at_invocation = (shell_flow_owner_set_t){0};
+  for (uint16_t j = 0; j < parent->commands.invocation_count; ++j) {
+    uint16_t at = parent->commands.invocation[j];
+    if (incoming[at] &
+        (SHELL_FLOW_AUX_ALIAS_MASK | SHELL_FLOW_AUX_ALIASES_UNKNOWN))
+      shell_flow_owner_insert(&row->held_at_invocation, flow->points[at].owner);
+  }
+  *out = row;
+#ifdef SHELLGATE_TEST_ALLOCATOR
+  ++test_writer_projections;
+#endif
+  return SG_OK;
+}
+
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
+    eval_parent_writer_release(
+        const sg_effect_step_t *step, const shell_dep_graph_t *graph,
+        setup_open_index_t *opens, background_parent_cache_t *parent,
+        writer_release_memo_t *memo, command_subject_index_t *subjects,
+        uint32_t *visits, sg_effect_result_t *best, int *rank) {
   sg_error_t error = SG_OK;
   uint8_t witness = SHELL_FLOW_NO_OWNER;
   shell_flow_owner_set_t waits = {0}, uncertain_waits = {0};
@@ -33800,9 +33880,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
         subjects, node, step->rule.second.owner_policy, &error);
     if (error != SG_OK)
       return error;
+    if (subject == FACT_NO)
+      continue;
     shell_dep_wait_termination_t termination =
         shell_dep_wait_termination(&node->cmd);
-    if (subject == FACT_NO || termination == SHELL_DEP_WAIT_REJECTED)
+    if (termination == SHELL_DEP_WAIT_REJECTED)
       continue;
     if (subject != FACT_YES || termination != SHELL_DEP_WAIT_ALL_TERMINATION)
       shell_flow_owner_insert(&uncertain_waits, (uint8_t)j);
@@ -33881,33 +33963,20 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
        owner = shell_flow_owner_next(&origins.opaque, owner + 1u))
     if (parent->commands.setup_status[owner] == SHELL_FLOW_SETUP_UNMODELED)
       goto opaque;
-  const shell_flow_graph_t *flow = &parent->graph;
-  unsigned charge =
-      graph->node_count + graph->edge_count + 10u * flow->point_count;
-  if (charge > SG_EFFECT_MAX_VISITS - *visits)
-    return SG_ERR_TRUNC;
-  *visits += charge;
-  shell_flow_aux_edit_index_t edits;
-  shell_flow_aux_edit_index_build(graph, &edits);
-  for (uint8_t owner = shell_flow_owner_next(&origins.writers, 0);
+  const writer_release_row_t *row;
+  error =
+      prepare_parent_writer_census(memo, graph, parent, &origins, visits, &row);
+  if (error != SG_OK)
+    return error;
+  if (!row)
+    goto opaque;
+  for (uint8_t owner = shell_flow_owner_next(&waits, 0);
        owner != SHELL_FLOW_NO_OWNER;
-       owner = shell_flow_owner_next(&origins.writers, owner + 1u))
-    if (shell_flow_aux_edit(&edits, owner).kind != SHELL_DEP_AUX_EDIT_REBIND)
-      goto opaque;
-  ensure_flow_schedule(flow, &parent->reached, &parent->schedule);
-  uint16_t incoming[SHELL_FLOW_MAX_POINTS];
-  shell_flow_parent_aux_writers(flow, &parent->schedule.value, &edits, &origins,
-                                incoming);
-  for (uint16_t j = 0; j < parent->commands.invocation_count; ++j) {
-    uint16_t at = parent->commands.invocation[j];
-    uint8_t owner = flow->points[at].owner;
-    if (shell_flow_owner_contains(&waits, owner) &&
-        (incoming[at] &
-         (SHELL_FLOW_AUX_ALIAS_MASK | SHELL_FLOW_AUX_ALIASES_UNKNOWN))) {
+       owner = shell_flow_owner_next(&waits, owner + 1u))
+    if (shell_flow_owner_contains(&row->held_at_invocation, owner)) {
       witness = owner;
       goto opaque;
     }
-  }
   return SG_OK;
 opaque:
   consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, witness,
@@ -44567,6 +44636,10 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
                                       .argv_cache = argv_cache};
   background_output_memo_t background_outputs = {0};
   wait_launch_memo_t wait_launch = {0};
+  writer_release_memo_t writer_release;
+  writer_release.indexed = writer_release.row[0].ready =
+      writer_release.row[1].ready = false;
+  writer_release.next = 0;
   wait_result_route_memo_t wait_results = {0};
   getopts_cursor_memo_t getopts_cursor = {0};
   path_word_memo_t path_word = {0};
@@ -44871,8 +44944,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
     }
     if (step->rule.action == SG_EFFECT_REQUIRE_PARENT_WRITER_RELEASE) {
       error = eval_parent_writer_release(step, graph, &setup_opens,
-                                         &background_parent, &subjects, &visits,
-                                         &best, &rank);
+                                         &background_parent, &writer_release,
+                                         &subjects, &visits, &best, &rank);
       if (error != SG_OK)
         return error;
       continue;
