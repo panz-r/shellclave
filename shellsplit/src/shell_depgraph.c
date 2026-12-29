@@ -34236,11 +34236,11 @@ bool shell_dep_printf_capture_replay(
   bool after_options;
   const shell_dep_cmd_t *formatter =
       dep_printf_request(graph, target, &at, &after_options);
-  if (!formatter || formatter->token_count != at + 2u ||
-      formatter->backgrounded)
+  if (!formatter || formatter->token_count < at + 2u || formatter->backgrounded)
     return false;
-  dep_token_t data = {formatter->tokens[at + 1u],
-                      formatter->token_lens[at + 1u]};
+  uint32_t last = formatter->token_count - 1u;
+  unsigned fields = last - at;
+  dep_token_t data = {formatter->tokens[last], formatter->token_lens[last]};
   if (capture) {
     const char *name;
     size_t length;
@@ -34253,20 +34253,34 @@ bool shell_dep_printf_capture_replay(
   } else if (!dep_whole_capture_contains_producer(&data, producer, true)) {
     return false;
   }
-  dep_printf_literal_run_t runs[2] = {0};
-  dep_printf_literal_args_t recipe = {.runs = runs, .run_limit = 2u};
+  dep_printf_literal_run_t runs[SHELL_DEP_MAX_TOKENS];
+  runs[0] = (dep_printf_literal_run_t){0};
+  dep_printf_literal_args_t recipe = {.runs = runs, .run_limit = fields + 1u};
   dep_token_t format = {formatter->tokens[at], formatter->token_lens[at]};
   if (shell_source_argument_has_dynamic_syntax(format.start, format.len) ||
       dep_printf_format_scan(&format, after_options, NULL, &runs[0].extent,
                              &runs[0].first,
                              &recipe) != DEP_PRINTF_DATA_FORMAT ||
-      recipe.separators != 1u ||
-      runs[1].extent.bytes != runs[1].extent.trailing_newlines)
+      recipe.separators != fields ||
+      runs[fields].extent.bytes != runs[fields].extent.trailing_newlines)
     return false;
+
+  /* Earlier literal operands are part of the prefix. They cannot supply
+   * the last field, and a dynamic earlier operand does not certify argv
+   * width or the bytes immediately before the capture. */
+  shell_dep_text_extent_t prefix = {0};
+  dep_printf_literal_args_t args = {.command = formatter, .next = at + 1u};
+  dep_printf_format_t text = {.literal_extent = &prefix, .literal_args = &args};
+  for (unsigned j = 0; j + 1u < fields; ++j) {
+    dep_printf_append_run(&text, &runs[j]);
+    if (!dep_printf_literal_string(&text))
+      return false;
+  }
+  dep_printf_append_run(&text, &runs[fields - 1u]);
   *out = (shell_dep_printf_capture_replay_t){
       .receiver = (uint8_t)target,
-      .appended_newlines = runs[1].extent.trailing_newlines,
-      .prefix_final_newlines = runs[0].extent.trailing_newlines};
+      .appended_newlines = runs[fields].extent.trailing_newlines,
+      .prefix_final_newlines = prefix.trailing_newlines};
   return true;
 }
 

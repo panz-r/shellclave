@@ -4541,6 +4541,10 @@ static void capture_replay_counts_loss_and_literal_replacement(void) {
       {"printf 'hdr\\n%s\\n' \"$(printf 'row\\n\\n')\"", 2, 1, 1, 3, true},
       {"printf 'hdr\\n%s\\n' \"$(printf '\\n\\n')\"", 2, 1, 1, 0, true},
       {"printf 'hdr%s%s' \"$(printf 'row\\n')\"", 0, 0, 0, 3, false},
+      {"printf '%s%s\\n' $'hdr\\n' \"$(printf '\\n\\n')\"", 2, 1, 1, 0, true},
+      {"printf '%s%s\\n' hdr \"$(printf 'row\\n\\n')\"", 2, 1, 0, 3, true},
+      {"printf '%s%s\\n' \"$hdr\" \"$(printf 'row\\n\\n')\"", 0, 0, 0, 0,
+       false},
   };
   for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
     const char *source = cases[t].script;
