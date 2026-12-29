@@ -28345,6 +28345,30 @@ static void test_path_attempts_are_bounded_by_lexical_workspace(void) {
   check(gate, ambiguous_root, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, one_reset, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, same_checkpoint, SG_EFFECT_NO_MATCH, 0, 0);
+  const char weighted_returns[] =
+      "if ROOTS=/shared:blue publish_fixture blue/a blue/b; then "
+      "ROOTS=/shared:blue publish_fixture blue/c || exit 1; "
+      "else ROOTS=/shared:green publish_fixture green/a green/b || exit 1; fi";
+  sg_effect_rule_t weighted[] = {rule, rule};
+  weighted[0].command_budget_phase = SG_EFFECT_COMMAND_BUDGET_RAW_SUCCESS;
+  weighted[1] = weighted[0];
+  weighted[0].max_attempts = 3u;
+  weighted[1].max_attempts = 2u;
+  weighted[1].id += 40u;
+  CHECK(sg_gate_set_effect_rules(gate, weighted, 2) == SG_OK);
+  check(gate, weighted_returns, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        weighted[1].id);
+  CHECK(result.effect.first_owner < graph.node_count);
+  const shell_dep_cmd_t *witness = &graph.nodes[result.effect.first_owner].cmd;
+  bool third = false;
+  for (uint32_t j = 0; j < witness->token_count; ++j)
+    third |= witness->token_lens[j] == sizeof "blue/c" - 1u &&
+             !memcmp(witness->tokens[j], "blue/c", sizeof "blue/c" - 1u);
+  CHECK(third);
+  weighted[0].command_budget_phase = SG_EFFECT_COMMAND_BUDGET_RAW_FAILURE;
+  weighted[1].command_budget_phase = SG_EFFECT_COMMAND_BUDGET_RAW_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, weighted, 2) == SG_OK);
+  check(gate, weighted_returns, SG_EFFECT_NO_MATCH, 0, 0);
   const char operand_checkpoint[] =
       "ROOTS=/shared:blue publish_fixture blue/a; "
       "if ROOTS=/shared:green checkpoint_fixture ./blue green; then "

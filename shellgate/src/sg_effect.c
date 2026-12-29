@@ -31864,23 +31864,22 @@ _Static_assert(OPEN_AGGREGATE_FIELD_LIMIT +
                    UINT16_MAX,
                "aggregate observation offsets leave the no-witness sentinel");
 
-_Static_assert(OPEN_WORKSPACE_FAMILY_LIMIT <= UINT8_MAX + 1u &&
+_Static_assert(OPEN_WORKSPACE_FAMILY_LIMIT < UINT16_MAX &&
                    2u * WORKSPACE_WINNER_CAP <= UINT8_MAX,
-               "a workspace owner range packs count and start in two bytes");
+               "workspace observation offsets and alternative counts fit");
 
 typedef struct {
   uint16_t offsets[SHELL_FLOW_MAX_POINTS + 1u];
-  union {
-    uint16_t edges[SHELL_DEP_MAX_NODES];
-    /* Per-workspace aggregates have no setup observations; borrow their
-     * edge slots for sparse owner ranges (count:high, start:low). */
-    uint16_t workspace_families_of_owner[SHELL_DEP_MAX_NODES];
-  };
+  uint16_t edges[SHELL_DEP_MAX_NODES];
   union {
     uint8_t labels[SHELL_DEP_MAX_NODES];
-    /* Pool the former two fixed lanes per owner without growing storage.
-     * Each record keeps its own saturated weight, not a copied maximum. */
-    uint16_t workspace_family[OPEN_WORKSPACE_FAMILY_LIMIT];
+    /* Workspace attempts share the selected command-phase offsets. Keep
+     * the packed solver inputs here, once per borrowed stream rather than
+     * materializing another set of labels and weights per cap or cut. */
+    struct {
+      uint8_t keys[OPEN_WORKSPACE_FAMILY_LIMIT];
+      uint8_t weights[OPEN_WORKSPACE_FAMILY_LIMIT];
+    } workspace;
     /* Aggregate streams store only real opens in edges. This sorted map
      * resolves their virtual positions; other positions name a phase. */
     uint16_t setup_offsets[SHELL_DEP_MAX_NODES];
@@ -32397,11 +32396,8 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
                     mode == OPEN_STREAM_PROVED_TOTAL_PER_WORKSPACE;
   bool aggregate = per_workspace || mode == OPEN_STREAM_TOTAL ||
                    mode == OPEN_STREAM_PROVED_TOTAL;
-  if (per_workspace) {
-    memset(stream->workspace_families_of_owner, 0,
-           graph->node_count * sizeof stream->workspace_families_of_owner[0]);
+  if (per_workspace)
     stream->workspace_families_used = 0;
-  }
   stream->workspace_intrinsic_count = 0u;
   stream->count = 0;
   stream->unproved = UINT16_MAX;
@@ -32881,19 +32877,21 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
             tally.family[0] =
                 (uint16_t)((amount << 8) | (uint8_t)tally.family[0]);
           }
-          uint16_t first = stream->workspace_families_used;
-          stream->workspace_families_of_owner[owner] =
-              (uint16_t)(first | ((uint16_t)tally.families << 8));
-          memcpy(stream->workspace_family + first, tally.family,
-                 tally.families * sizeof tally.family[0]);
-          stream->workspace_families_used += tally.families;
+          /* invocation_points is already in flow point order, as is
+           * the final offsets projection. Store one weighted label per
+           * possible workspace family, not one row per counted path. */
+          for (unsigned j = 0; j < tally.families; ++j) {
+            uint16_t slot = stream->workspace_families_used++;
+            stream->workspace.keys[slot] = (uint8_t)tally.family[j];
+            stream->workspace.weights[slot] = (uint8_t)(tally.family[j] >> 8);
+          }
         }
         if (!proof_only && !tally.complete) {
           stream->unproved = OPEN_STREAM_INVOKE | owner;
           return SG_OK;
         }
         fields += tally.examined;
-        invocation_count[owner] = tally.count;
+        invocation_count[owner] = per_workspace ? tally.families : tally.count;
         stream->count += tally.count;
         continue;
       }
@@ -33074,6 +33072,8 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
     }
   }
   stream->offsets[flow->point_count] = next;
+  if (per_workspace && next != stream->workspace_families_used)
+    return SG_ERR_TRUNC;
   for (uint16_t j = 0; j < open_count; ++j) {
     uint16_t i = source_edges[j];
     uint16_t slot = cursor[setup_edge_owner(graph, &graph->edges[i])]++;
@@ -33286,28 +33286,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 8, 9) sg_error_t
                                        const uint16_t (*key_cuts)[2],
                                        uint8_t limit, uint32_t *visits,
                                        uint16_t *edge) {
-  uint16_t offsets[SHELL_FLOW_MAX_POINTS + 1u];
-  uint16_t owners[2u * SHELL_FLOW_MAX_POINTS];
-  uint8_t weights[2u * SHELL_FLOW_MAX_POINTS],
-      labels[2u * SHELL_FLOW_MAX_POINTS];
-  uint16_t used = 0;
-  for (uint16_t at = 0; at < flow->point_count; ++at) {
-    offsets[at] = used;
-    if (stream->offsets[at + 1u] == stream->offsets[at])
-      continue;
-    uint8_t owner = flow->points[at].owner;
-    uint16_t span = stream->workspace_families_of_owner[owner];
-    unsigned first = (uint8_t)span, end = first + (span >> 8);
-    if (end - first > sizeof labels - used)
-      return SG_ERR_TRUNC;
-    for (unsigned j = first; j < end; ++j) {
-      uint16_t entry = stream->workspace_family[j];
-      owners[used] = owner;
-      labels[used] = (uint8_t)entry;
-      weights[used++] = (uint8_t)(entry >> 8);
-    }
-  }
-  offsets[flow->point_count] = used;
+  const uint16_t *offsets = stream->offsets;
+  const uint8_t *labels = stream->workspace.keys;
+  const uint8_t *weights = stream->workspace.weights;
   uint16_t observation = SHELL_FLOW_NO_POINT;
   if (!key_cuts) {
     observation = shell_flow_sparse_weighted_key_attempt_limit_on_schedule(
@@ -33317,7 +33298,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 8, 9) sg_error_t
         flow, &schedule->order, cuts, key_cuts, offsets, labels, weights,
         limit);
   } else {
-    uint8_t packed[2u * SHELL_FLOW_MAX_POINTS];
+    uint8_t packed[OPEN_WORKSPACE_FAMILY_LIMIT];
     shell_flow_key_partition_t partition;
     shell_flow_partition_selective_keys_for_limit(
         flow, &schedule->components, key_cuts, offsets, labels, weights, limit,
@@ -33335,7 +33316,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 8, 9) sg_error_t
   }
   *edge = observation == SHELL_FLOW_NO_POINT
               ? UINT16_MAX
-              : OPEN_STREAM_INVOKE | owners[observation];
+              : aggregate_open_witness(flow, stream, observation);
   return SG_OK;
 }
 
