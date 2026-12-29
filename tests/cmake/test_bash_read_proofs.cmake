@@ -79,6 +79,13 @@ IFS= read -r item < <(printf '%s\n' first second third)
 test "$item" = first
 if IFS= read -r item < <(printf '%s' first second third); then exit 34; fi
 test "$item" = firstsecondthird
+(
+  for setting in -s -u; do
+    shopt "$setting" xpg_echo
+    IFS= read -r item < <(echo '' 'two words' '')
+    test "$item" = ' two words '
+  done
+)
 ]=]
   RESULT_VARIABLE status
   OUTPUT_VARIABLE output

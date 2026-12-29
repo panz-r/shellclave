@@ -12221,6 +12221,9 @@ test_read_inline_delivery_waives_only_empty_or_complete_records(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "IFS= read -r item < <(printf '%s' first second third)",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "IFS= read -r item < <(echo record)", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "IFS= read -r item < <(/bin/echo record)", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
   rule.read_recovery_preserve_scalar = false;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);

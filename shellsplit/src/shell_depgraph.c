@@ -33943,12 +33943,10 @@ shell_dep_command_path_word_origin(const shell_dep_graph_t *graph,
   return dep_path_word_origin(&word);
 }
 
-static SHELL_NONNULL(1, 3, 4) const shell_dep_cmd_t *dep_printf_request(
-    const shell_dep_graph_t *graph, uint32_t owner, uint32_t *format,
-    bool *after_options) {
-  /* Direct pipe topology can be available even when the complete pipeline
-   * has no raw-return certificate. Require the complete ordinary argv
-   * inventory instead of borrowing an unrelated status proof. */
+/* Share source and command-identity admission for literal Bash emitters.
+ * Unknown/expanded executable names must not acquire builtin semantics. */
+static SHELL_NONNULL(1, 3) const shell_dep_cmd_t *dep_stdout_builtin_request(
+    const shell_dep_graph_t *graph, uint32_t owner, const char *name) {
   if (graph->status != SHELL_DEP_STATUS_OK || graph->sair_source ||
       owner >= graph->node_count)
     return NULL;
@@ -33959,14 +33957,23 @@ static SHELL_NONNULL(1, 3, 4) const shell_dep_cmd_t *dep_printf_request(
   if (!cmd->effective_command_known ||
       !dep_builtin_return_wrapper(cmd->effective_command_wrapper) ||
       cmd->kind != SHELL_COMMAND_SIMPLE ||
-      cmd->token_count >= SHELL_DEP_MAX_TOKENS)
+      cmd->token_count >= SHELL_DEP_MAX_TOKENS ||
+      cmd->effective_command_token >= cmd->token_count)
     return NULL;
   uint32_t first = cmd->effective_command_token;
-  if (first >= cmd->token_count ||
-      !dep_token_static_equals(
-          &(dep_token_t){cmd->tokens[first], cmd->token_lens[first]}, "printf"))
+  dep_token_t head = {cmd->tokens[first], cmd->token_lens[first]};
+  return dep_token_static_equals(&head, name) ? cmd : NULL;
+}
+
+static SHELL_NONNULL(1, 3, 4) const shell_dep_cmd_t *dep_printf_request(
+    const shell_dep_graph_t *graph, uint32_t owner, uint32_t *format,
+    bool *after_options) {
+  const shell_dep_cmd_t *cmd =
+      dep_stdout_builtin_request(graph, owner, "printf");
+  if (!cmd)
     return NULL;
-  if (++first == cmd->token_count)
+  uint32_t first = cmd->effective_command_token + 1u;
+  if (first == cmd->token_count)
     return NULL;
   const dep_token_t word = {cmd->tokens[first], cmd->token_lens[first]};
   *after_options = dep_token_static_equals(&word, "--");
@@ -34072,14 +34079,63 @@ bool shell_dep_printf_literal_first_line(const shell_dep_graph_t *graph,
   return true;
 }
 
+typedef struct {
+  dep_printf_format_t text;
+  bool first_operand, rejected;
+} dep_echo_literal_t;
+
+static SHELL_NONNULL(3) bool dep_echo_literal_byte(unsigned char byte,
+                                                   size_t position,
+                                                   void *context) {
+  dep_echo_literal_t *echo = context;
+  if (byte == '\\' || (echo->first_operand && !position && byte == '-') ||
+      !dep_printf_literal_emit(&echo->text, byte)) {
+    echo->rejected = true;
+    return false;
+  }
+  return true;
+}
+
+/* No backslash or leading option spelling: this slice agrees regardless of
+ * xpg_echo. Echo still inserts one separator for each pair of argv fields,
+ * including when either field is explicitly empty. */
+static SHELL_NONNULL(1) bool dep_echo_literal_shape(
+    const shell_dep_graph_t *graph, uint32_t owner,
+    shell_dep_text_extent_t *extent, shell_dep_text_first_line_t *first) {
+  const shell_dep_cmd_t *cmd = dep_stdout_builtin_request(graph, owner, "echo");
+  if (!cmd)
+    return false;
+  dep_echo_literal_t echo = {
+      .text = {.literal_extent = extent, .literal_first_line = first},
+      .first_operand = true};
+  size_t decoded;
+  for (uint32_t j = cmd->effective_command_token + 1u; j < cmd->token_count;
+       ++j) {
+    if ((!echo.first_operand && !dep_printf_literal_emit(&echo.text, ' ')) ||
+        !shell_word_visit_static_argument(cmd->tokens[j], cmd->token_lens[j],
+                                          dep_echo_literal_byte, &echo,
+                                          &decoded) ||
+        echo.rejected)
+      return false;
+    echo.first_operand = false;
+  }
+  return dep_printf_literal_emit(&echo.text, '\n');
+}
+
 bool shell_dep_read_local_process_line(const shell_dep_graph_t *graph,
                                        uint32_t owner,
                                        shell_dep_text_first_line_t *out) {
   const shell_dep_cmd_t *cmd = dep_read_plain_raw_command(graph, owner);
   if (!cmd || !cmd->read_input_local_process_source)
     return false;
-  return shell_dep_printf_literal_first_line(
-      graph, cmd->read_input_local_process_source - 1u, out);
+  uint32_t producer = cmd->read_input_local_process_source - 1u;
+  if (shell_dep_printf_literal_first_line(graph, producer, out))
+    return true;
+  shell_dep_text_first_line_t line = {0};
+  if (!dep_echo_literal_shape(graph, producer, NULL, &line))
+    return false;
+  *out = line;
+  return true;
 }
 
 /* Just the retained direct capture, not a byte pipe, dynamic pathname,

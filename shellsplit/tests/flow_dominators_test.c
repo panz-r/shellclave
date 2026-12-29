@@ -4618,6 +4618,8 @@ static void read_literal_process_separates_setup_and_private_writer(void) {
       {"IFS= read -r item < <(printf record) || ingest \"$item\"", true},
       {"read -r item < <(printf 'row\\n')", true},
       {"read -r item < <(printf a; printf b)", false},
+      {"read -r item < <(echo record)", true},
+      {"read -r item < <(/bin/echo record)", false},
       {"read -r item < <(printf '%s' record)", true},
       {"read -r item < <(printf '%s' \"$dynamic\")", false},
       {"read -r item < <(printf record) <list", false},
