@@ -23917,15 +23917,36 @@ static SHELL_NONNULL(2) fact_truth_t
   return FACT_YES;
 }
 
-/* The endpoints are independent unless a common winner is actually
- * proved. Compare the finite product; mixed outcomes stay unknown. */
+/* An admitted positive byte edge inside the launch-environment graph
+ * connects two certified cohort members in one source scope. Equal
+ * name precedence, empty handling and no endpoint-local override mean
+ * that they read one winner, not two independently selected alternatives. */
+static SHELL_NONNULL(1, 2, 3) bool pipe_shared_export_selection(
+    const env_flow_context_t *ctx, const env_prefix_index_t *index,
+    const uint32_t *owner) {
+  if (!ctx->flow || index->pipe_orders[0] != index->pipe_orders[1] ||
+      !ctx->graph->nodes[owner[0]].cmd.status_pipeline_launch_cohort ||
+      !ctx->graph->nodes[owner[1]].cmd.status_pipeline_launch_cohort)
+    return false;
+  for (uint16_t order = index->pipe_orders[0] & ~PIPE_ENV_KEEP_EMPTY; order;
+       order >>= 3u) {
+    unsigned row = (order & 7u) - 1u;
+    if (index->latest[row][owner[0]] || index->latest[row][owner[1]])
+      return false;
+  }
+  return true;
+}
+
+/* Compare every compatible value pair. A shared selection contributes
+ * just the diagonal; independent endpoint values contribute their product. */
 static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
     pipe_export_values_compatible(const env_flow_context_t *ctx,
                                   env_prefix_index_t *index,
                                   const uint32_t *owner, uint32_t *visits,
                                   sg_error_t *error) {
   pipe_export_values_t values[2];
-  for (unsigned role = 0; role < 2; ++role) {
+  bool shared = pipe_shared_export_selection(ctx, index, owner);
+  for (unsigned role = 0; role < (shared ? 1u : 2u); ++role) {
     values[role].count = 0;
     pipe_export_values_t *slot = &values[role];
     uint16_t order = index->pipe_orders[role];
@@ -23940,16 +23961,19 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
       return FACT_UNKNOWN;
   }
   fact_truth_t proof = FACT_UNKNOWN;
-  for (uint8_t i = 0; i < values[0].count; ++i)
-    for (uint8_t j = 0; j < values[1].count; ++j) {
+  for (uint8_t i = 0; i < values[0].count; ++i) {
+    const pipe_export_values_t *right = &values[!shared];
+    uint8_t first = shared ? i : 0u, end = shared ? i + 1u : right->count;
+    for (uint8_t j = first; j < end; ++j) {
       fact_truth_t pair = pipe_values_compatible(
           (sg_effect_operand_bytes_t){values[0].bytes[i], values[0].length[i]},
-          (sg_effect_operand_bytes_t){values[1].bytes[j], values[1].length[j]},
+          (sg_effect_operand_bytes_t){right->bytes[j], right->length[j]},
           index);
       if ((i || j) && proof != pair)
         return FACT_UNKNOWN;
       proof = pair;
     }
+  }
   return proof;
 }
 

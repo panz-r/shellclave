@@ -7082,6 +7082,17 @@ static void test_pipe_environment_precedence(void) {
                     "else export JOB_ALL=POSIX || exit 1; fi; "
                     "sort_rows | JOB_ALL=off join_rows",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, inherited.id);
+  const char shared_export_choice[] =
+      "if inspect; then export JOB_ALL=C || exit 1; "
+      "else export JOB_ALL=POSIX || exit 1; fi; sort_rows | join_rows";
+  check_with_limits(gate, shared_export_choice, &limits, SG_EFFECT_NO_MATCH, 0,
+                    0);
+  inherited.pipe_environment_pairs =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("1:C,5:POSIX,5:POSIX,1:C,");
+  CHECK(sg_gate_set_effect_rules(gate, &inherited, 1) == SG_OK);
+  check_with_limits(gate, shared_export_choice, &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, inherited.id);
+  inherited.pipe_environment_pairs = (sg_effect_operand_bytes_t){0};
   inherited.pipe_environment_classes =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("12:1:C,5:POSIX,,");
   CHECK(sg_gate_set_effect_rules(gate, &inherited, 1) == SG_OK);
