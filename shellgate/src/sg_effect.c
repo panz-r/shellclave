@@ -40392,6 +40392,14 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
                                                  &visits);
           if (error != SG_OK)
             return error;
+          if (!launch_environment_modeled) {
+            error = prepare_parent_pipeline_projection(
+                &background_parent, &lazy.context, &env_prefix,
+                &launch_pipeline_status, &launch_pipeline_status_ready,
+                &visits);
+            if (error != SG_OK)
+              return error;
+          }
           if (launch_pipeline_status_ready)
             normal_status = &launch_pipeline_status;
         }
