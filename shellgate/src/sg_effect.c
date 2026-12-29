@@ -5620,21 +5620,15 @@ static SHELL_NONNULL(1) bool pipe_key_inherited_rule(
           pipe_key_env_profile(&rule->second).length);
 }
 
-static bool valid_retention_catalogue(sg_effect_retention_catalogue_t table) {
-  if (!table.count || table.count > 64u || !table.dependencies ||
-      !table.ids.data || !table.ids.length ||
-      table.ids.length > 64u * (SG_EFFECT_MAX_OPERAND_TEXT + 5u))
-    return false;
-  uint64_t range = shell_flow_label_plane(1u, table.count);
-  if (table.roots & ~range)
+static bool valid_id_list(sg_effect_operand_bytes_t ids, uint8_t count) {
+  if (!count || count > 64u || !ids.data || !ids.length ||
+      ids.length > 64u * (SG_EFFECT_MAX_OPERAND_TEXT + 5u))
     return false;
   shell_netstring_view_t seen[64];
   shell_netstring_iter_t iter;
-  shell_netstring_iter_init(&iter, (const unsigned char *)table.ids.data,
-                            table.ids.length);
-  for (unsigned i = 0; i < table.count; ++i) {
-    if ((table.dependencies[i] & ~range) ||
-        shell_netstring_iter_next(&iter, &seen[i]) != SHELL_NETSTRING_OK ||
+  shell_netstring_iter_init(&iter, (const unsigned char *)ids.data, ids.length);
+  for (unsigned i = 0; i < count; ++i) {
+    if (shell_netstring_iter_next(&iter, &seen[i]) != SHELL_NETSTRING_OK ||
         !seen[i].payload_length ||
         seen[i].payload_length > SG_EFFECT_MAX_OPERAND_TEXT ||
         memchr(seen[i].payload, 0, seen[i].payload_length))
@@ -5646,6 +5640,18 @@ static bool valid_retention_catalogue(sg_effect_retention_catalogue_t table) {
   }
   shell_netstring_view_t extra;
   return shell_netstring_iter_next(&iter, &extra) == SHELL_NETSTRING_DONE;
+}
+
+static bool valid_retention_catalogue(sg_effect_retention_catalogue_t table) {
+  if (!table.dependencies || !valid_id_list(table.ids, table.count))
+    return false;
+  uint64_t range = shell_flow_label_plane(1u, table.count);
+  if (table.roots & ~range)
+    return false;
+  for (unsigned i = 0; i < table.count; ++i)
+    if (table.dependencies[i] & ~range)
+      return false;
+  return true;
 }
 
 static sg_effect_protocol_phase_t
@@ -28396,16 +28402,14 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t eval_protocol_invariant(
   return SG_OK;
 }
 
-/* An unlisted ID is outside the catalogue, not evidence that the object
- * is independent. Check the original immutable key frame, not source text. */
-static uint64_t catalogue_key_bit(sg_effect_retention_catalogue_t table,
-                                  sg_effect_operand_bytes_t key,
-                                  uint32_t *visits, sg_error_t *error) {
+/* Check the original immutable key frame, not source text. */
+static uint64_t declared_id_bit(sg_effect_operand_bytes_t ids, uint8_t count,
+                                sg_effect_operand_bytes_t key, uint32_t *visits,
+                                sg_error_t *error) {
   shell_netstring_iter_t iter;
-  shell_netstring_iter_init(&iter, (const unsigned char *)table.ids.data,
-                            table.ids.length);
+  shell_netstring_iter_init(&iter, (const unsigned char *)ids.data, ids.length);
   shell_netstring_view_t field;
-  for (unsigned i = 0; i < table.count; ++i) {
+  for (unsigned i = 0; i < count; ++i) {
     if (*visits >= SG_EFFECT_MAX_VISITS) {
       *error = SG_ERR_TRUNC;
       return 0;
@@ -28418,6 +28422,13 @@ static uint64_t catalogue_key_bit(sg_effect_retention_catalogue_t table,
       return UINT64_C(1) << i;
   }
   return 0;
+}
+
+/* An unlisted ID does not establish that the object is independent. */
+static uint64_t catalogue_key_bit(sg_effect_retention_catalogue_t table,
+                                  sg_effect_operand_bytes_t key,
+                                  uint32_t *visits, sg_error_t *error) {
+  return declared_id_bit(table.ids, table.count, key, visits, error);
 }
 
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t
