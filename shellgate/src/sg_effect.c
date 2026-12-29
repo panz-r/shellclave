@@ -4787,6 +4787,8 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
   }
   if (cwd_kind(c->kind))
     return c->path && valid_path(c->path, c->path_length);
+  if (c->kind == SG_EFFECT_PROCESS_HANDOFF)
+    return c->owner_policy && !c->path && !c->path_length && !c->peer_policy;
   if (c->kind == SG_EFFECT_COMMAND || c->kind == SG_EFFECT_ASYNC_COMMAND)
     return !c->path && !c->path_length;
   if (c->kind == SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IN_TREES)
@@ -6542,6 +6544,12 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       !(prior_return_action(r->action) &&
         file_observation_kind(r->second.kind)))
     return false;
+  if (r->first.kind == SG_EFFECT_PROCESS_HANDOFF ||
+      r->second.kind == SG_EFFECT_PROCESS_HANDOFF)
+    return r->first.kind == SG_EFFECT_PROCESS_HANDOFF &&
+           prior_return_action(r->action) && !r->join && !r->invalidator &&
+           r->second.kind == SG_EFFECT_COMMAND && r->second.owner_policy &&
+           valid_clause(&r->first) && valid_clause(&r->second);
   if (r->join == SG_EFFECT_JOIN_SETUP_BEFORE)
     return (r->action == SG_EFFECT_DENY_IF ||
             r->action == SG_EFFECT_RESTRICT_ON_MATCH) &&
@@ -7669,8 +7677,10 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   case SG_EFFECT_REQUIRE_PRIOR_RETURN:
   case SG_EFFECT_REQUIRE_PRIOR_FAILURE:
   case SG_EFFECT_REQUIRE_PRIOR_SUCCESS:
-    return rule->first.kind == SG_EFFECT_COMMAND ? SG_FLOW_PRIOR
-                                                 : SG_FLOW_KEYED_PAIR;
+    return rule->first.kind == SG_EFFECT_COMMAND ||
+                   rule->first.kind == SG_EFFECT_PROCESS_HANDOFF
+               ? SG_FLOW_PRIOR
+               : SG_FLOW_KEYED_PAIR;
   case SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE:
   case SG_EFFECT_REQUIRE_DISJOINT_COMMAND_ROUTES:
   case SG_EFFECT_DENY_IF_SHARED_COMMAND_ROUTE:
@@ -25540,9 +25550,9 @@ static uint8_t prior_return_mask(sg_effect_action_t action) {
 typedef struct {
   const st_policy_t *verifier; /* NULL until initialized. */
   shell_flow_cursor_t cursor;
-  /* Shellsplit emits at most one setup and one invocation per owner. */
-  uint16_t at[2u * SHELL_DEP_MAX_NODES];
-  uint16_t point[2u * SHELL_DEP_MAX_NODES];
+  /* At most one setup, invocation and successful handoff per owner. */
+  uint16_t at[3u * SHELL_DEP_MAX_NODES];
+  uint16_t point[3u * SHELL_DEP_MAX_NODES];
   uint16_t count, total;
   bool complete;
   uint8_t return_mask;
@@ -25638,9 +25648,13 @@ static SHELL_NONNULL(1) bool prior_success_target(prior_success_query_t *q,
 static SHELL_NONNULL(1,
                      2) bool prior_success_at(prior_success_query_t *q,
                                               const shell_flow_point_t *point) {
-  if (!q->open_edges)
-    return point->kind == SHELL_FLOW_INVOKE &&
-           prior_success_target(q, point->owner);
+  if (!q->open_edges) {
+    shell_flow_point_kind_t kind =
+        q->step->rule.first.kind == SG_EFFECT_PROCESS_HANDOFF
+            ? SHELL_FLOW_PROCESS_HANDOFF
+            : SHELL_FLOW_INVOKE;
+    return point->kind == kind && prior_success_target(q, point->owner);
+  }
   if (point->kind != SHELL_FLOW_FILE_SETUP ||
       q->open_edges[point->owner] == UINT16_MAX)
     return false;
@@ -25690,7 +25704,8 @@ static SHELL_NONNULL(1, 2) sg_error_t
     const shell_flow_point_t *point = &t->cursor.graph->points[id];
     follow = true;
     if (point->kind == SHELL_FLOW_INVOKE ||
-        point->kind == SHELL_FLOW_FILE_SETUP) {
+        point->kind == SHELL_FLOW_FILE_SETUP ||
+        point->kind == SHELL_FLOW_PROCESS_HANDOFF) {
       uint16_t slot = t->count++;
       t->point[slot] = id;
       t->at[slot] = t->total;

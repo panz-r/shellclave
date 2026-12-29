@@ -1779,6 +1779,10 @@ typedef enum {
    * Supported interval and endpoint evidence comes from the same
    * resource model as command-launch policies. */
   SG_EFFECT_FILE_SETUP_RESOURCE_LIMIT,
+  /* First clause of a prior-return requirement: select a certified
+   * successful process handoff by the exec stage's argv. A failed
+   * replacement, shell exit, or ordinary command return is not a handoff. */
+  SG_EFFECT_PROCESS_HANDOFF,
 } sg_effect_kind_t;
 
 typedef struct {

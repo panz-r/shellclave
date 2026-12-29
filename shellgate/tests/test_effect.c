@@ -11518,6 +11518,43 @@ static void test_configurable_attempt_limit(void) {
   st_policy_free(commands);
 }
 
+static void test_accounting_before_process_handoff(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("exec /app/worker");
+  add_command_pattern(commands, "account_end");
+  add_command_pattern(commands, "exit 1");
+  add_command_pattern(commands, "/app/worker");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  st_policy_t *account = command_policy("account_end");
+  sg_effect_rule_t rule = {
+      .id = 60646,
+      .first = {.kind = SG_EFFECT_PROCESS_HANDOFF, .owner_policy = commands},
+      .second = {.kind = SG_EFFECT_COMMAND, .owner_policy = account},
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE_PRIOR_RETURN,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "account_end; exec /app/worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "exec /app/worker; account_end", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "exit 1; exec /app/worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "/app/worker; exit 1", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "account_end <fixture || exec /app/worker", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "account_end && exec /app/worker", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "account_end || exec /app/worker", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(account);
+  st_policy_free(commands);
+}
+
 static void test_prior_success(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate);
@@ -69875,6 +69912,7 @@ int main(void) {
   test_proved_distinct_helper_key_lower_bound();
   test_configurable_attempt_limit();
   test_keyed_verification_reset();
+  test_accounting_before_process_handoff();
   test_prior_success();
   test_umask_policy();
   test_admitted_helper_scopes_wrapper_umask();
