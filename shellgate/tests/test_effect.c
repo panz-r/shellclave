@@ -11637,6 +11637,37 @@ static void test_entry_positional_forwarding(void) {
   st_policy_free(head);
 }
 
+static void test_short_preview_requires_declared_producer(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *preview = command_policy("preview --one --close");
+  st_policy_t *cancellable = command_policy("export_rows --cancellable");
+  sg_effect_rule_t rule = {
+      .id = 60651,
+      .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = preview},
+      .second = {.kind = SG_EFFECT_COMMAND, .owner_policy = cancellable},
+      .action = SG_EFFECT_REQUIRE_PIPE_PRODUCER_IF_RECEIVER,
+      .outcome = SG_VERDICT_DENY,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "export_rows | preview --one --drain", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "export_rows | preview --one --close", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "export_rows --cancellable | preview --one --close",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "preview --one --close <fixture", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "export_rows | preview --one --close <fixture",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "export_rows --cancellable | export_rows | preview --one --close",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "export_rows \"$mode\" | preview --one --close",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(cancellable);
+  st_policy_free(preview);
+}
+
 static void test_printf_cycle_preserves_supplied_pairs(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -70199,6 +70230,7 @@ int main(void) {
   test_absent_status_is_not_generic_failure();
   test_wait_source_is_same_shell_launch();
   test_printf_cycle_preserves_supplied_pairs();
+  test_short_preview_requires_declared_producer();
   test_accounting_before_process_handoff();
   test_prior_success();
   test_umask_policy();

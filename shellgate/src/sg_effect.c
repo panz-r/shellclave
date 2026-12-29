@@ -6562,7 +6562,8 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
     return false;
   if (r->action == SG_EFFECT_REQUIRE_PRIOR_EXACT_STATUS ||
       r->action == SG_EFFECT_REQUIRE_WAIT_LAUNCH_SOURCE ||
-      r->action == SG_EFFECT_REQUIRE_COMPLETE_PRINTF_CYCLES)
+      r->action == SG_EFFECT_REQUIRE_COMPLETE_PRINTF_CYCLES ||
+      r->action == SG_EFFECT_REQUIRE_PIPE_PRODUCER_IF_RECEIVER)
     return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
            r->second.kind == SG_EFFECT_COMMAND && r->second.owner_policy &&
            !r->join && !r->invalidator && valid_clause(&r->first) &&
@@ -24705,18 +24706,22 @@ static SHELL_NONNULL(1, 3, 4) fact_truth_t
   return proof == FACT_YES && memo->width[owner] != expected ? FACT_NO : proof;
 }
 
-/* The actual direct stdout lane supplies the witness. The semantic cycle
- * is cached per producer and shared across different consumer rules and
- * requested widths; there is no simulation of bytes or shell execution. */
+/* The shared direct stdout lane supplies the witness. A complete-printf
+ * rule selects both endpoints; a receiver-triggered producer requirement
+ * selects only the consumer, then checks the producer as the obligation.
+ * No inferred command capabilities, bytes or runtime pipe behavior. */
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
-    eval_printf_cycles(const sg_effect_step_t *step,
-                       const shell_dep_graph_t *graph,
-                       pipe_endpoint_index_t *pipes, printf_cycle_memo_t *memo,
-                       command_subject_index_t *subjects, uint32_t *visits,
-                       sg_effect_result_t *best, int *rank) {
+    eval_stdout_contract(const sg_effect_step_t *step,
+                         const shell_dep_graph_t *graph,
+                         pipe_endpoint_index_t *pipes,
+                         printf_cycle_memo_t *memo,
+                         command_subject_index_t *subjects, uint32_t *visits,
+                         sg_effect_result_t *best, int *rank) {
   pipe_endpoint_prepare(graph, pipes);
   const st_policy_t *policies[2] = {step->rule.first.owner_policy,
                                     step->rule.second.owner_policy};
+  bool require_producer =
+      step->rule.action == SG_EFFECT_REQUIRE_PIPE_PRODUCER_IF_RECEIVER;
   uint32_t next = 0;
   unsigned count = pipes->streams.count[0];
   for (unsigned j = 0; j <= count; ++j) {
@@ -24731,18 +24736,31 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
     uint32_t owners[2] = {edge->from, edge->to};
     sg_error_t error = SG_OK;
     fact_truth_t scope =
-        pipe_owner_scope(graph, owners, policies, subjects, &error);
+        require_producer
+            ? memoized_command_test(subjects, &graph->nodes[edge->to],
+                                    policies[0], &error)
+            : pipe_owner_scope(graph, owners, policies, subjects, &error);
     if (error != SG_OK)
       return error;
     if (scope == FACT_NO)
       continue;
-    uint32_t from = edge->from;
-    fact_truth_t proof = printf_cycle_proof(graph, from, memo, visits,
-                                            step->rule.printf_cycle_width);
+    fact_truth_t proof =
+        require_producer
+            ? memoized_command_test(subjects, &graph->nodes[edge->from],
+                                    policies[1], &error)
+            : printf_cycle_proof(graph, edge->from, memo, visits,
+                                 step->rule.printf_cycle_width);
+    if (error != SG_OK)
+      return error;
     if (*visits > SG_EFFECT_MAX_VISITS)
       return SG_ERR_TRUNC;
+    if (require_producer &&
+        (graph->status & SHELL_DEP_STATUS_UNRESOLVED_ARITHMETIC))
+      proof = FACT_UNKNOWN;
     fact_truth_t violation = requirement_violation(scope, proof);
-    consider(best, rank, step, violation, i, UINT32_MAX, from, edge->to);
+    consider(best, rank, step, violation, i, UINT32_MAX,
+             require_producer ? edge->to : edge->from,
+             require_producer ? edge->from : edge->to);
     if (violation == FACT_YES)
       return SG_OK;
   }
@@ -40833,9 +40851,10 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
     if (step->rank < rank ||
         (step->rank == rank && best.status == SG_EFFECT_MATCH))
       break;
-    if (step->rule.action == SG_EFFECT_REQUIRE_COMPLETE_PRINTF_CYCLES) {
-      error = eval_printf_cycles(step, graph, &pipes, &printf_cycle, &subjects,
-                                 &visits, &best, &rank);
+    if (step->rule.action == SG_EFFECT_REQUIRE_COMPLETE_PRINTF_CYCLES ||
+        step->rule.action == SG_EFFECT_REQUIRE_PIPE_PRODUCER_IF_RECEIVER) {
+      error = eval_stdout_contract(step, graph, &pipes, &printf_cycle,
+                                   &subjects, &visits, &best, &rank);
       if (error != SG_OK)
         return error;
       continue;

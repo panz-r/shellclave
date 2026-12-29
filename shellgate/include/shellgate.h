@@ -4241,6 +4241,15 @@ typedef enum {
    * record delimiters, stream completion, or external implementations. */
   SG_EFFECT_REQUIRE_COMPLETE_PRINTF_CYCLES,
 
+  /* For a represented direct stdout-to-stdin route, require an approved
+   * producer when the receiving command is selected. first is the
+   * selecting receiver's COMMAND; second is the approved producer's
+   * COMMAND. A standalone receiver or replaced stdin is outside this
+   * rule. An uncertain producer on a selected route cannot pass.
+   * Example: select preview --close and admit only producer invocations
+   * declared safe under early close. No drain or cancellation is observed. */
+  SG_EFFECT_REQUIRE_PIPE_PRODUCER_IF_RECEIVER,
+
   /* A COMMAND_HELPER_KEY labels a wrapper invocation for the same
    * route-local distinct-byte-key caps. Do not mix keys from exclusive
    * alternatives or treat several calls with one key as distinct. */
