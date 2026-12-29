@@ -39532,8 +39532,6 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
             ? dep_persistent_single_aux_edit(cmd, tokens)
             : SHELL_DEP_AUX_EDIT_NONE;
     file_redirections |= single_aux_edit != SHELL_DEP_AUX_EDIT_NONE;
-    node->cmd.status_persistent_single_aux_edit =
-        range->group_depth ? SHELL_DEP_AUX_EDIT_NONE : single_aux_edit;
     node->cmd.status_file_redirections =
         setup_foreground && node->cmd.has_redirections && file_redirections &&
         !files.used_provisional_pipe;
@@ -39542,6 +39540,9 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         node->cmd.status_file_redirections && exec_local_setup &&
         exec_analysis.persistent_redirects && !cwd_isolated &&
         !(range->group_kinds & SHELL_GROUP_SUBSHELL);
+    node->cmd.status_persistent_single_aux_edit =
+        node->cmd.status_persistent_parent_setup ? single_aux_edit
+                                                 : SHELL_DEP_AUX_EDIT_NONE;
     if (setup_foreground && node->cmd.has_redirections && file_redirections &&
         files.used_provisional_pipe)
       locals->range_pipeline_candidate[si] = DEP_PIPE_EXTERNAL_SETUP;
@@ -57704,8 +57705,8 @@ dep_validate_graph(const shell_dep_graph_t *g) {
         dep_validation_error(&r, "CMD node %u: inconsistent persistent setup",
                              i);
       if (n->cmd.status_persistent_single_aux_edit &&
-          (n->execution_ordinal || n->cmd.group_depth ||
-           n->cmd.status_pipeline || n->cmd.token_count != 1u ||
+          (n->execution_ordinal || n->cmd.status_pipeline ||
+           n->cmd.token_count != 1u ||
            n->cmd.effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT ||
            !n->cmd.status_persistent_parent_setup ||
            n->cmd.status_builtin_return != SHELL_DEP_RETURN_SUCCESS ||

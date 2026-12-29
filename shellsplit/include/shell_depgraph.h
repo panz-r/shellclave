@@ -1122,7 +1122,8 @@ typedef struct {
    * return from this aggregate. Opt-in launch environment capture. */
   bool status_pipeline_launch_cohort : 1;
   /* Exact sole close, copy or move between literal auxiliary descriptor
-   * slots by a standalone parent exec. Consult the FD edges for operands;
+   * slots by a certified parent exec, including same-shell list arms.
+   * Consult the FD edges for operands;
    * neither setup nor mutation is thereby guaranteed to have happened. */
   uint8_t status_persistent_single_aux_edit : 2;
   /* A certified parent redirection setup can install persistent bindings.
