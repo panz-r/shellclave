@@ -1293,6 +1293,9 @@ typedef struct {
   /* Corresponding source launch owners, or NO_OWNER where unproved.
    * A raw last PID uses element zero. These are not retirement credits. */
   uint8_t owners[2];
+  /* A requested role equals the latest same-shell launch instance at
+   * invocation. Like owners, this is not a pending or termination proof. */
+  uint8_t latest_mask;
 } shell_flow_wait_result_candidates_t;
 
 /* Work on one reached INVOKE point in the unchanged parent CFG and its

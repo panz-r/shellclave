@@ -3399,8 +3399,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 6) bool flow_wait_result_candidates(
       }
       flow_job_propagate(dep, graph, schedule, &state);
       uint8_t owner = (state.saved ? state.saved : state.last)[invocation];
-      if (owner && owner != SHELL_FLOW_NO_OWNER)
+      if (owner && owner != SHELL_FLOW_NO_OWNER) {
         selected.owners[i] = (uint8_t)(owner - 1u);
+        if (owner == state.last[invocation])
+          selected.latest_mask |= (uint8_t)(1u << i);
+      }
     }
   }
   *out = selected;

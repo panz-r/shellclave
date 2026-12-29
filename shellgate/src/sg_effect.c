@@ -33337,6 +33337,42 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
         shell_flow_point_insert(&waits->last_success, match);
     }
   }
+  /* The two named operands of a forced next-job wait may refer to a
+   * single latest instance. Prove this at its invocation before giving
+   * that raw-success port exactly the existing single-child credit. */
+  uint16_t invocation[SHELL_DEP_MAX_NODES];
+  bool indexed = false;
+  for (uint16_t i = 0; acyclic && i < parent->commands.success_count; ++i) {
+    uint16_t at = parent->commands.success[i];
+    uint8_t owner = parent->graph.points[at].owner;
+    shell_dep_wait_result_request_t request;
+    if (!shell_dep_wait_parent_result_request(&graph->nodes[owner].cmd,
+                                              &request) ||
+        request.named_count != 2u || !request.force)
+      continue;
+    unsigned charge = 25u * points;
+    if (charge > SG_EFFECT_MAX_VISITS - *visits)
+      return SG_ERR_TRUNC;
+    *visits += charge;
+    if (!indexed) {
+      memset(invocation, 0, graph->node_count * sizeof invocation[0]);
+      for (uint16_t j = 0; j < parent->commands.invocation_count; ++j) {
+        uint16_t p = parent->commands.invocation[j];
+        invocation[parent->graph.points[p].owner] = p;
+      }
+      indexed = true;
+    }
+    shell_flow_wait_result_candidates_t relation;
+    if (invocation[owner] &&
+        shell_flow_wait_result_candidate_owners(
+            graph, &parent->graph, &parent->commands, &parent->schedule.value,
+            invocation[owner], &relation) &&
+        relation.latest_mask == 3u &&
+        relation.owners[0] == relation.owners[1]) {
+      shell_flow_point_insert(&waits->last_success, at);
+      shell_flow_point_insert(&waits->saved_success, at);
+    }
+  }
   parent->outstanding_waits_ready = true;
   return SG_OK;
 }
