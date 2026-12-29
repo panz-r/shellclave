@@ -3610,6 +3610,88 @@ static bool expect_brace_product_field(const char *field, size_t length,
   return !test->stop;
 }
 
+static void pending_launch_limit_credits_each_eligible_wait_once(void) {
+  static shell_dep_graph_t dep;
+  static const struct {
+    const char *script;
+    const char *crossing;
+  } cases[] = {
+      {"first & second & third & wait", "third"},
+      {"first & second & if wait -f \"$!\"; then third & fi; wait", NULL},
+      {"first & second & wait -f \"$!\"; third & wait", "third"},
+      {"first & second & if wait -f; then third & fourth & fi; wait", NULL},
+      {"first & second & if wait \"$!\"; then third & fi; wait", "third"},
+      {"first & second & if wait -f \"$!\"; then if wait -f \"$!\"; then "
+       "third & fourth & fi; fi",
+       "fourth"},
+      {"first & if probe; then second & else alternate & fi; "
+       "if wait -f \"$!\"; then third & fi",
+       NULL},
+      {"first & second & if wait -f \"$!\" <input; then third & fi", NULL},
+      {"first & second & wait -f \"$!\" <input; third & wait", "third"},
+  };
+  for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
+    const char *source = cases[t].script;
+    shell_flow_graph_t graph;
+    shell_flow_point_set_t reached;
+    shell_flow_schedule_t schedule;
+    shell_flow_command_index_t commands;
+    shell_flow_wait_termination_index_t waits;
+    shell_flow_owner_set_t workers = {0};
+    CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    CHECK(shell_flow_parent_graph_build(&dep, &graph));
+    shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_command_index_build(&graph, &reached, &commands);
+    shell_flow_schedule_build(&graph, &reached, &schedule);
+    shell_flow_wait_termination_index_build(&dep, &graph, &commands, &waits);
+    for (uint16_t j = 0; j < commands.async_launch_count; ++j)
+      shell_flow_owner_insert(&workers,
+                              graph.points[commands.async_launch[j]].owner);
+    uint16_t found = shell_flow_pending_launch_limit(
+        &dep, &graph, &schedule, &workers, &workers, &waits, 2u);
+    if (!cases[t].crossing) {
+      CHECK(found == SHELL_FLOW_NO_POINT);
+      continue;
+    }
+    CHECK(found != SHELL_FLOW_NO_POINT);
+    uint8_t owner = graph.points[found].owner;
+    const shell_dep_cmd_t *cmd = &dep.nodes[owner].cmd;
+    size_t width = strlen(cases[t].crossing);
+    CHECK(cmd->token_lens[0] == width &&
+          !memcmp(cmd->tokens[0], cases[t].crossing, width));
+  }
+  /* The same source owner may launch again on a cycle. Its certified
+   * latest-child wait frees one unit per traversal, not one globally. */
+  shell_flow_graph_t cycle = {
+      .point_count = 5,
+      .points = {{.successor_count = 1, .successor = {3}},
+                 {.kind = SHELL_FLOW_EXIT_SUCCESS},
+                 {.kind = SHELL_FLOW_EXIT_FAILURE},
+                 {.kind = SHELL_FLOW_ASYNC_LAUNCH,
+                  .owner = 0,
+                  .successor_count = 1,
+                  .successor = {4}},
+                 {.kind = SHELL_FLOW_RETURN_SUCCESS,
+                  .successor_count = 2,
+                  .successor = {3, 1}}}};
+  dep.nodes[0].cmd.group_kinds = 0;
+  shell_flow_point_set_t reached;
+  shell_flow_schedule_t schedule;
+  shell_flow_owner_set_t one = {0};
+  shell_flow_wait_termination_index_t waits = {0};
+  shell_flow_owner_insert(&one, 0);
+  shell_flow_forward_index(&cycle, 0, &reached);
+  shell_flow_schedule_build(&cycle, &reached, &schedule);
+  CHECK(!schedule.acyclic);
+  CHECK(shell_flow_pending_launch_limit(&dep, &cycle, &schedule, &one, &one,
+                                        &waits, 1u) == 3);
+  shell_flow_point_insert(&waits.last_success, 4);
+  CHECK(shell_flow_pending_launch_limit(&dep, &cycle, &schedule, &one, &one,
+                                        &waits, 1u) == SHELL_FLOW_NO_POINT);
+}
+
 static void wait_termination_index_separates_success_from_failed_setup(void) {
   static shell_dep_graph_t dep;
   static const struct {
@@ -19155,6 +19237,7 @@ int main(void) {
   exit_visit_count_range_handles_branching_and_cycles();
   plain_scalar_comparison_keeps_both_boolean_routes();
   wait_termination_index_separates_success_from_failed_setup();
+  pending_launch_limit_credits_each_eligible_wait_once();
   path_words_keep_process_capability_origin();
   launch_literal_heredoc();
   launch_stdin_original_file();

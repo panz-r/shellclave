@@ -1178,6 +1178,23 @@ void shell_flow_wait_termination_index_build(
     const shell_flow_command_index_t *commands,
     shell_flow_wait_termination_index_t *out) SHELL_NONNULL(1, 2, 3, 4);
 
+/* Overapproximated outstanding selected launches along every parent prefix.
+ * must is a subset of may. Credit a successful all-child wait as clearing
+ * the bound, or a successful last-child wait as removing one only when a
+ * selected most-recent child is still definitely pending. A repeated wait
+ * cannot also remove another child; opaque calls/failures forget only the
+ * retirement credit. Return an abstract crossing point or NO_POINT.
+ * Use the exact parent graph, its rooted schedule and matching wait index.
+ * Linear DAG transfer; cyclic work per point is bounded by the uint8 limit,
+ * with linear scratch and no identity or path-set enumeration. This is not
+ * a runtime observation of concurrency or termination. */
+uint16_t shell_flow_pending_launch_limit(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_schedule_t *schedule, const shell_flow_owner_set_t *must,
+    const shell_flow_owner_set_t *may,
+    const shell_flow_wait_termination_index_t *waits, uint8_t limit)
+    SHELL_NONNULL(1, 2, 3, 4, 5, 6);
+
 typedef struct {
   /* Indexed by the wait owner. NO_OWNER means unproved or not selected. */
   uint8_t owner[SHELL_DEP_MAX_NODES];

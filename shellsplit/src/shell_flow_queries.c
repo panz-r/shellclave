@@ -2827,6 +2827,88 @@ void shell_flow_wait_termination_index_build(
   }
 }
 
+typedef struct {
+  uint16_t maximum[SHELL_FLOW_MAX_POINTS];
+  shell_flow_point_set_t latest_pending;
+} pending_launch_state_t;
+
+/* A point carries one upper bound and one must fact. Alternative routes
+ * join by maximum and intersection. We may subtract one only when the
+ * selected last launch is still pending on every represented history.
+ * A second successful wait for that same handle cannot subtract again. */
+static SHELL_NONNULL(1, 2, 4, 5, 6, 8) bool pending_launch_step(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow, uint16_t at,
+    const shell_flow_owner_set_t *must, const shell_flow_owner_set_t *may,
+    const shell_flow_wait_termination_index_t *waits, uint8_t limit,
+    pending_launch_state_t *state, flow_scheduled_work_t *work) {
+  uint16_t count = state->maximum[at];
+  if (count == UINT16_MAX)
+    return false;
+  bool latest = shell_flow_point_contains(&state->latest_pending, at);
+  const shell_flow_point_t *point = &flow->points[at];
+  if (point->kind == SHELL_FLOW_ASYNC_LAUNCH &&
+      !(dep->nodes[point->owner].cmd.group_kinds & SHELL_GROUP_SUBSHELL)) {
+    count += shell_flow_owner_contains(may, point->owner);
+    if (count > limit)
+      return true;
+    latest = shell_flow_owner_contains(must, point->owner);
+  } else if (shell_flow_point_contains(&waits->all_success, at)) {
+    count = 0;
+    latest = false;
+  } else if (shell_flow_point_contains(&waits->last_success, at)) {
+    count -= latest && count != 0u;
+    latest = false;
+  } else if (shell_flow_point_contains(&waits->may_have_retired, at)) {
+    latest = false;
+  }
+  shell_flow_adjacency_t next = shell_flow_outgoing(flow, at);
+  for (uint16_t e = 0; e < next.count; ++e) {
+    uint16_t to = next.points[e];
+    uint16_t old = state->maximum[to];
+    bool exact = shell_flow_point_contains(&state->latest_pending, to);
+    bool next_latest = latest && (old == UINT16_MAX || exact);
+    uint16_t next_count = old == UINT16_MAX || old < count ? count : old;
+    if (old == next_count && exact == next_latest)
+      continue;
+    state->maximum[to] = next_count;
+    if (next_latest)
+      shell_flow_point_insert(&state->latest_pending, to);
+    else
+      state->latest_pending.bits[to / 8u] &= (uint8_t)~(1u << (to % 8u));
+    if (work)
+      flow_scheduled_queue(work, to);
+  }
+  return false;
+}
+
+uint16_t shell_flow_pending_launch_limit(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_schedule_t *schedule, const shell_flow_owner_set_t *must,
+    const shell_flow_owner_set_t *may,
+    const shell_flow_wait_termination_index_t *waits, uint8_t limit) {
+  pending_launch_state_t state;
+  state.latest_pending = (shell_flow_point_set_t){0};
+  memset(state.maximum, 0xff, flow->point_count * sizeof state.maximum[0]);
+  state.maximum[SHELL_FLOW_ENTRY_ID] = 0;
+  if (schedule->acyclic) {
+    for (uint16_t i = 0; i < schedule->order.count; ++i) {
+      uint16_t at = schedule->order.points[i];
+      if (pending_launch_step(dep, flow, at, must, may, waits, limit, &state,
+                              NULL))
+        return at;
+    }
+  } else {
+    flow_scheduled_work_t work;
+    flow_scheduled_work_start(&work, flow->point_count, SHELL_FLOW_ENTRY_ID,
+                              &schedule->components);
+    for (uint16_t at; (at = flow_scheduled_next(&work)) != SHELL_FLOW_NO_POINT;)
+      if (pending_launch_step(dep, flow, at, must, may, waits, limit, &state,
+                              &work))
+        return at;
+  }
+  return SHELL_FLOW_NO_POINT;
+}
+
 /* In each lane 0 is unreachable, owner + 1 is exact, and
  * NO_OWNER includes an inherited/empty handle or distinct last launches. */
 static uint8_t flow_job_join(uint8_t old, uint8_t after) {
