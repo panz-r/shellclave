@@ -35540,11 +35540,17 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
                setting_named_rows(endpoint))
       return FACT_UNKNOWN;
   }
-  /* Both direct requests share the same parent base even when its
-   * absolute spelling isn't known. Applying an independent helper
-   * directory contract is not evidence that the relative base agrees. */
-  bool common_cwd = rule->pipe_key_lexical_directory && !helper_roles &&
+  /* Independently admitted relative helper directories transform the
+   * same parent lane only under their authored wrapper-relative contract.
+   * Each endpoint still computes its own exact lexical path; absolute
+   * helper paths bypass the lane, and an unknown directory proves nothing. */
+  bool common_cwd = rule->pipe_key_lexical_directory &&
                     pipe_has_shared_launch_context(context, owner);
+  for (unsigned role = 0; role < 2 && common_cwd; ++role)
+    if ((helper_roles & (1u << role)) && helper_directory[role].data &&
+        helper_directory[role].data[0] != '/' &&
+        !selector[role]->helper_directory_relative_to_wrapper)
+      common_cwd = false;
   const pipe_key_pair_projection_t pair = {
       rule,         owner,     index, subjects->graph, helper_directory,
       helper_roles, common_cwd};

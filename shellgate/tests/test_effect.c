@@ -6590,6 +6590,43 @@ static void test_pipe_effective_option_keys(void) {
       cohort_directory.id);
   CHECK(sg_gate_set_cwd(gate, "/project") == SG_OK);
 
+  sg_effect_rule_t cohort_helper_directory = cohort_directory;
+  cohort_helper_directory.id += 106u;
+  cohort_helper_directory.first.kind = SG_EFFECT_COMMAND_HELPER_OPTION_KEY;
+  cohort_helper_directory.first.owner_policy = wrapper;
+  cohort_helper_directory.first.peer_policy = produce;
+  cohort_helper_directory.first.operand_model = &helper;
+  cohort_helper_directory.first.pipe_key_uses_helper_directory = true;
+  cohort_helper_directory.first.helper_directory_argument = 1u;
+  cohort_helper_directory.first.helper_directory_relative_to_wrapper = true;
+  CHECK(sg_gate_set_effect_rules(gate, &cohort_helper_directory, 1) == SG_OK);
+  check_with_limits(gate,
+                    "export OUT_LAYOUT=./work || exit 1; "
+                    "if inspect_fixture; then cd /left || exit 1; "
+                    "else cd /right || exit 1; fi; "
+                    "launch_fixture job -- render_fixture --stdout | "
+                    "ingest_fixture -Cjob/work",
+                    &inherited_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_cwd(gate, ".") == SG_OK);
+  check_at_cwd_with_limits(gate, ".",
+                           "export OUT_LAYOUT=./work || exit 1; "
+                           "launch_fixture job -- render_fixture --stdout | "
+                           "ingest_fixture -Cjob/work",
+                           &inherited_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_at_cwd_with_limits(gate, ".",
+                           "export OUT_LAYOUT=./work || exit 1; "
+                           "launch_fixture other -- render_fixture --stdout | "
+                           "ingest_fixture -Cjob/work",
+                           &inherited_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                           cohort_helper_directory.id);
+  check_at_cwd_with_limits(gate, ".",
+                           "export OUT_LAYOUT=./work || exit 1; "
+                           "launch_fixture job -- wrong_fixture --stdout | "
+                           "ingest_fixture -Cjob/work",
+                           &inherited_limits, SG_EFFECT_UNKNOWN,
+                           SG_VERDICT_DENY, cohort_helper_directory.id);
+  CHECK(sg_gate_set_cwd(gate, "/project") == SG_OK);
+
   enum { REPEATED_KEYS = 1024 };
   sg_effect_rule_t *repeated = malloc(REPEATED_KEYS * sizeof *repeated);
   CHECK(repeated);
