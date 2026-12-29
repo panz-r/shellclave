@@ -485,6 +485,8 @@ static SHELL_NONNULL(1, 2) bool same_helper_directory_contract(
                              b->helper_directory_prefix) &&
          equal_operand_bytes(a->helper_directory_split_option,
                              b->helper_directory_split_option) &&
+         a->helper_directory_split_option_uses_last ==
+             b->helper_directory_split_option_uses_last &&
          a->helper_directory_prefix_requires_literal ==
              b->helper_directory_prefix_requires_literal &&
          a->helper_directory_relative_to_wrapper ==
@@ -3870,6 +3872,8 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
       !valid_operand_bytes(c->helper_directory_prefix))
     return false;
   sg_effect_operand_bytes_t split = c->helper_directory_split_option;
+  if (c->helper_directory_split_option_uses_last && !split.length)
+    return false;
   if ((split.data || split.length) &&
       (c->helper_directory_argument < 2u || !c->operand_model ||
        c->helper_directory_prefix.length ||
@@ -15709,12 +15713,18 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) setting_projection_t
 
 /* Start at one exact framed field. The wrapper and its admitted helper
  * can declare independent option windows over the same logical argv. */
+typedef enum {
+  OPTION_WINDOW_TAIL,
+  OPTION_WINDOW_FIRST_VALUE,
+  OPTION_WINDOW_LAST_VALUE,
+} option_window_projection_t;
+
 static SHELL_NONNULL(1, 2, 5) fact_truth_t
     scan_option_window(const sg_effect_operand_model_t *model,
                        const unsigned char *data, size_t length, size_t start,
                        shell_netstring_view_t *first,
                        sg_effect_operand_bytes_t marker, size_t *field_index,
-                       bool capture_option_value) {
+                       option_window_projection_t projection) {
   shell_netstring_view_t field;
   shell_netstring_iter_t iter;
   shell_netstring_iter_init(&iter, data, length);
@@ -15724,7 +15734,8 @@ static SHELL_NONNULL(1, 2, 5) fact_truth_t
   if (model->window_short_option_clusters)
     window_short_value_options(&extra, short_values, model->setting_option,
                                model->setting_short_alias);
-  bool expect_value = false;
+  bool expect_value = false, found = false;
+  bool capture_option_value = projection != OPTION_WINDOW_TAIL;
   size_t index = start;
   for (; shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK;
        ++index) {
@@ -15734,7 +15745,9 @@ static SHELL_NONNULL(1, 2, 5) fact_truth_t
     }
     if (model->setting_stop_at_operand &&
         !setting_option_shaped(field.payload, field.payload_length)) {
-      if (!model->window_positional_data || capture_option_value)
+      if (capture_option_value)
+        return found ? FACT_YES : FACT_NO;
+      if (!model->window_positional_data)
         return FACT_NO;
       if (field_index)
         *field_index = index;
@@ -15752,17 +15765,21 @@ static SHELL_NONNULL(1, 2, 5) fact_truth_t
         same_operand_word(field.payload, field.payload_length, marker)) {
       if (field_index)
         *field_index = index + 1u;
-      return shell_netstring_iter_next(&iter, first) == SHELL_NETSTRING_OK
-                 ? FACT_YES
-                 : FACT_NO;
+      if (shell_netstring_iter_next(&iter, first) != SHELL_NETSTRING_OK)
+        return FACT_NO;
+      if (projection != OPTION_WINDOW_LAST_VALUE)
+        return FACT_YES;
+      ++index; /* The matcher just consumed the selected payload. */
+      expect_value = false;
+      found = true;
     }
     if (expect_value)
       continue;
     if (model->window_stop_at_double_dash && field.payload_length == 2u &&
         field.payload[0] == '-' && field.payload[1] == '-')
-      return FACT_NO;
+      return found ? FACT_YES : FACT_NO;
   }
-  return expect_value ? FACT_UNKNOWN : FACT_NO;
+  return expect_value ? FACT_UNKNOWN : (found ? FACT_YES : FACT_NO);
 }
 
 /* The admitted argv is exact. Whole fields, not source tokens, delimit
@@ -15781,7 +15798,7 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
     return FACT_UNKNOWN;
   return scan_option_window(model, field.record,
                             cursor->used - (size_t)(field.record - argv), start,
-                            first, marker, field_index, false);
+                            first, marker, field_index, OPTION_WINDOW_TAIL);
 }
 
 /* A NULL first field denotes a proved empty argv suffix. A required
@@ -16404,7 +16421,7 @@ static SHELL_NONNULL(1, 2, 5) fact_truth_t
   const unsigned char *end = head->record + length;
   fact_truth_t found = scan_option_window(
       &inner, out->record, (size_t)(end - out->record), position, out,
-      model->helper_data_marker, field_index, false);
+      model->helper_data_marker, field_index, OPTION_WINDOW_TAIL);
   size_t offset = model->helper_data_window_offset;
   if (found != FACT_YES)
     return empty_boundary && offset && *field_index ? FACT_UNKNOWN : found;
@@ -16696,9 +16713,12 @@ static SHELL_NONNULL(1, 2, 3) sg_effect_operand_bytes_t
     size_t index;
     if (!framed_operand_view((const char *)argv, outer_length, model->argument,
                              &start, NULL) ||
-        scan_option_window(
-            model, start.record, outer_length - (size_t)(start.record - argv),
-            model->argument, &field, split, &index, true) != FACT_YES ||
+        scan_option_window(model, start.record,
+                           outer_length - (size_t)(start.record - argv),
+                           model->argument, &field, split, &index,
+                           clause->helper_directory_split_option_uses_last
+                               ? OPTION_WINDOW_LAST_VALUE
+                               : OPTION_WINDOW_FIRST_VALUE) != FACT_YES ||
         index != position)
       return (sg_effect_operand_bytes_t){0};
   } else if (!framed_operand_view((const char *)argv, outer_length, position,

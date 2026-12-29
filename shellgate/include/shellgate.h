@@ -2871,6 +2871,10 @@ typedef struct {
    * grammar. The decoded payload can still come from expansion. A field
    * consumed as data by another option cannot qualify as this control. */
   sg_effect_operand_bytes_t helper_directory_split_option;
+  /* Use the last independently parsed split directory option instead of
+   * the first. Only set this for wrappers whose authored grammar declares
+   * last occurrence precedence. The declared field must be that winner. */
+  bool helper_directory_split_option_uses_last;
   /* Require the attached option prefix itself to be unquoted literal source
    * at the start of a single contributing argv word. Its directory value
    * may still be an independently resolved expansion. Accepts a plain short
