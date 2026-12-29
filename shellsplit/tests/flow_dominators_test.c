@@ -14452,6 +14452,12 @@ static void read_only_registry_routes(void) {
                         true, true);
   literal_builtin_route("exec", "exec <input || fallback",
                         SHELL_DEP_RETURN_SUCCESS, 2, 1, true, true);
+  literal_builtin_route("trap", "trap -- '' EXIT && next",
+                        SHELL_DEP_RETURN_SUCCESS, 2, 0, true, true);
+  literal_builtin_route("trap", "builtin trap -- - '0'; next",
+                        SHELL_DEP_RETURN_SUCCESS, 2, 0, true, true);
+  literal_builtin_route("trap", "trap -- '' EXIT >audit || fallback",
+                        SHELL_DEP_RETURN_SUCCESS, 2, 1, true, true);
   const char *rejected[] = {
       "enable -n printf",
       "enable -f ./extension demo",
@@ -14490,7 +14496,11 @@ static void read_only_registry_routes(void) {
       "trap -l -z SIGTERM",
       "trap -p \"$signal\"",
       "command builtin alias -p x=true",
-      "builtin trap -- - EXIT",
+      "builtin trap -- ':' EXIT",
+      "trap -- '' USR1",
+      "trap -- '' EXIT 0",
+      "trap -- '' \"$signal\"",
+      "trap -- ''",
       "trap -p EXIT; trap : SIGTERM",
   };
   static shell_dep_graph_t graph;

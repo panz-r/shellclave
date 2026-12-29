@@ -14572,18 +14572,37 @@ static SHELL_NONNULL(1) shell_source_builtin_kind_t
   return shell_source_registry_builtin(kind) ? kind : SHELL_SOURCE_BUILTIN_NONE;
 }
 
-static SHELL_NONNULL(1) bool dep_registry_report(
-    const dep_token_list_t *tokens, uint32_t command,
-    shell_source_builtin_kind_t kind) {
+typedef enum {
+  DEP_REGISTRY_UNPROVED,
+  DEP_REGISTRY_REPORT,
+  DEP_REGISTRY_EXIT_RESET,
+  DEP_REGISTRY_EXIT_IGNORE,
+} dep_registry_form_t;
+
+static SHELL_NONNULL(1) dep_registry_form_t
+    dep_registry_form(const dep_token_list_t *tokens, uint32_t command,
+                      shell_source_builtin_kind_t kind) {
   shell_builtin_registry_query_t query = {.kind = kind};
   for (uint32_t i = command + 1u; i < tokens->count; ++i) {
     if (dep_skip_nonargument(tokens, &i))
       continue;
     const dep_token_t *word = &tokens->tokens[i];
     if (!shell_builtin_registry_query_word(&query, word->start, word->len))
-      return false;
+      return DEP_REGISTRY_UNPROVED;
   }
-  return shell_builtin_registry_query_complete(&query);
+  if (!shell_builtin_registry_query_complete(&query))
+    return DEP_REGISTRY_UNPROVED;
+  if (kind == SHELL_SOURCE_BUILTIN_TRAP && query.trap_edit)
+    return query.trap_edit == SHELL_DEP_EXIT_TRAP_DEFAULT
+               ? DEP_REGISTRY_EXIT_RESET
+               : DEP_REGISTRY_EXIT_IGNORE;
+  return DEP_REGISTRY_REPORT;
+}
+
+static SHELL_NONNULL(1) bool dep_registry_report(
+    const dep_token_list_t *tokens, uint32_t command,
+    shell_source_builtin_kind_t kind) {
+  return dep_registry_form(tokens, command, kind) == DEP_REGISTRY_REPORT;
 }
 
 static SHELL_NONNULL(1) uint8_t
@@ -14718,10 +14737,12 @@ static SHELL_NONNULL(1, 2, 4) uint8_t dep_static_builtin_argv_return(
       return SHELL_DEP_RETURN_EITHER;
   }
   shell_source_builtin_kind_t registry = dep_registry_report_kind(target);
-  if (registry != SHELL_SOURCE_BUILTIN_NONE)
-    return dep_registry_report(tokens, command, registry)
-               ? SHELL_DEP_RETURN_EITHER
-               : SHELL_DEP_RETURN_UNPROVED;
+  if (registry != SHELL_SOURCE_BUILTIN_NONE) {
+    dep_registry_form_t form = dep_registry_form(tokens, command, registry);
+    if (form == DEP_REGISTRY_REPORT)
+      return SHELL_DEP_RETURN_EITHER;
+    return form ? SHELL_DEP_RETURN_SUCCESS : SHELL_DEP_RETURN_UNPROVED;
+  }
   if (dep_token_static_equals(target, "jobs"))
     return dep_jobs_report_return(tokens, command);
   if (dep_token_static_equals(target, "history") &&
@@ -54349,6 +54370,23 @@ static bool dep_validation_effective_token(const shell_dep_cmd_t *cmd,
     return false;
   *token = (dep_token_t){cmd->tokens[i], cmd->token_lens[i]};
   return true;
+}
+
+shell_dep_exit_trap_t shell_dep_exit_trap_edit(const shell_dep_cmd_t *cmd) {
+  dep_token_t target;
+  if (!cmd->status_builtin_return ||
+      !dep_validation_effective_token(cmd, &target) ||
+      dep_registry_report_kind(&target) != SHELL_SOURCE_BUILTIN_TRAP)
+    return SHELL_DEP_EXIT_TRAP_UNPROVED;
+  dep_token_list_t argv;
+  if (!dep_validation_borrow_argv(cmd, cmd->token_count, &argv))
+    return SHELL_DEP_EXIT_TRAP_UNPROVED;
+  dep_registry_form_t form = dep_registry_form(
+      &argv, cmd->effective_command_token, SHELL_SOURCE_BUILTIN_TRAP);
+  if (form == DEP_REGISTRY_EXIT_RESET)
+    return SHELL_DEP_EXIT_TRAP_DEFAULT;
+  return form == DEP_REGISTRY_EXIT_IGNORE ? SHELL_DEP_EXIT_TRAP_IGNORED
+                                          : SHELL_DEP_EXIT_TRAP_UNPROVED;
 }
 
 /* Each retained direct read consumes a distinct logical-name reference.

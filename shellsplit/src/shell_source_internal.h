@@ -9325,13 +9325,16 @@ typedef enum {
 } shell_source_builtin_kind_t;
 
 /* Admission and retained-graph certificates share these decoded argv
- * transitions. They admit read-only registries, not mutations or loading. */
+ * transitions. Only inert explicit EXIT disposition writes are admitted. */
 typedef struct {
   shell_source_builtin_kind_t kind;
   bool named, ended, print;
   union {
     uint8_t history_positions; /* fc */
-    uint8_t trap_modes;        /* trap */
+    struct {
+      uint8_t trap_modes;
+      shell_dep_exit_trap_t trap_edit;
+    };
   };
 } shell_builtin_registry_query_t;
 
@@ -9404,8 +9407,26 @@ static inline SHELL_NONNULL(1, 2) bool shell_builtin_registry_query_word(
                                 .fc_flags = true,
                                 .fc_ordinal = true};
   if (!shell_source_visit_static_argument(raw, length, shell_registry_word_byte,
-                                          &word) ||
-      !word.length)
+                                          &word))
+    return false;
+  if (query->kind == SHELL_SOURCE_BUILTIN_TRAP && query->ended &&
+      !query->print) {
+    if (query->named)
+      return false;
+    if (query->trap_edit) {
+      query->named = shell_source_word_static_equals(raw, length, "EXIT") ||
+                     shell_source_word_static_equals(raw, length, "0");
+      return query->named;
+    }
+    if (!word.length)
+      query->trap_edit = SHELL_DEP_EXIT_TRAP_IGNORED;
+    else if (word.length == 1u && word.first[0] == '-')
+      query->trap_edit = SHELL_DEP_EXIT_TRAP_DEFAULT;
+    else
+      return false;
+    return true;
+  }
+  if (!word.length)
     return false;
   if (query->kind == SHELL_SOURCE_BUILTIN_FC) {
     if (!query->ended && !query->named) {
@@ -9462,6 +9483,8 @@ static inline SHELL_NONNULL(1, 2) bool shell_builtin_registry_query_word(
  * an explicit listing flag selects the side-effect-free report lane. */
 static inline SHELL_NONNULL(1) bool shell_builtin_registry_query_complete(
     const shell_builtin_registry_query_t *query) {
+  if (query->kind == SHELL_SOURCE_BUILTIN_TRAP && query->trap_edit)
+    return query->named;
   /* Action-only reporting requires an explicit signal; do not admit
    * the missing-argument usage error as a valid report. */
   if (query->kind == SHELL_SOURCE_BUILTIN_TRAP &&

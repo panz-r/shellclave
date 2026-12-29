@@ -2365,8 +2365,9 @@ void shell_dep_pipe_stream_mates(const shell_dep_graph_t *graph,
  * Statically recognized
  * current-shell metaprogramming builtins (`eval`, `.`, `source`, `trap`,
  * `alias`, `unalias`, `fc`, `let`, `enable`, `compgen`, `complete`, `compopt`,
- * and `bind`), are rejected as unsupported,
- * so this lifetime and pipeline-scope invariant is never silently changed. The
+ * and `bind`), are rejected outside explicitly supported forms. The inert
+ * `trap -- '' EXIT` and `trap -- - EXIT` requests only change the EXIT
+ * disposition; they do not install a callback or change pipeline scope. The
  * executor is the pinned Bash 5.3.20 reference, not an arbitrary Bash version,
  * and must start in the documented clean noninteractive state. Start
  * it with `POSIXLY_CORRECT` absent (not merely empty), clear `BASH_COMPAT` and
@@ -3608,6 +3609,19 @@ typedef struct {
 bool shell_dep_printf_literal_assignment(
     const shell_dep_graph_t *graph, uint32_t owner,
     shell_dep_printf_literal_assignment_t *out) SHELL_NONNULL(1, 3);
+
+typedef enum {
+  SHELL_DEP_EXIT_TRAP_UNPROVED = 0,
+  SHELL_DEP_EXIT_TRAP_DEFAULT,
+  SHELL_DEP_EXIT_TRAP_IGNORED,
+} shell_dep_exit_trap_t;
+
+/* A certified Bash request to reset or ignore EXIT. This is the requested
+ * change on successful invocation, not the pre-invocation state. The caller
+ * supplies a command from a validated graph. Other registry operations do
+ * not establish an edit. */
+shell_dep_exit_trap_t shell_dep_exit_trap_edit(const shell_dep_cmd_t *cmd)
+    SHELL_NONNULL(1);
 
 /* Single inspection for consumers needing both facts. Returns true for a
  * certified plain request; when the literal recipe is complete, also
