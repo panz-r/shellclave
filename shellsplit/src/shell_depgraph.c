@@ -33011,12 +33011,93 @@ bool shell_dep_printf_literal_extent(const shell_dep_graph_t *graph,
   return true;
 }
 
+/* Just the retained direct capture, not a byte pipe, dynamic pathname,
+ * combined collector, or numeric descriptor read. */
+static SHELL_NONNULL(1) bool dep_direct_stdout_capture(
+    const shell_dep_graph_t *graph, uint32_t edge_id) {
+  if (edge_id >= graph->edge_count)
+    return false;
+  const shell_dep_edge_t *edge = &graph->edges[edge_id];
+  return edge->type == SHELL_EDGE_SUBST &&
+         edge->flags == SHELL_DEP_EDGE_FLAG_SUBST_SHELL_WORD &&
+         edge->source_fd == 1u && edge->target_fd == SHELL_DEP_FD_NONE &&
+         edge->from < graph->node_count && edge->to < graph->node_count &&
+         graph->nodes[edge->from].type == SHELL_NODE_CMD &&
+         graph->nodes[edge->to].type == SHELL_NODE_CMD;
+}
+
 bool shell_dep_capture_trim_text_extent(shell_dep_text_extent_t source,
                                         shell_dep_text_extent_t *captured) {
   if (source.trailing_newlines > source.bytes)
     return false;
   *captured = (shell_dep_text_extent_t){.bytes = source.bytes -
                                                  source.trailing_newlines};
+  return true;
+}
+
+static SHELL_NONNULL(1, 2) bool dep_whole_capture_contains_producer(
+    const dep_token_t *word, const shell_dep_cmd_t *producer) {
+  size_t end = word->len, start = 0, open, after;
+  if (end > 2u && word->start[0] == '"' && word->start[end - 1u] == '"') {
+    start = 1u;
+    --end;
+  }
+  if (!start ||
+      !shell_source_dollar_parentheses_open(word->start, end, start, &open) ||
+      !shell_source_find_balanced_parentheses(word->start, end, open, &after) ||
+      after != end || !producer->token_count)
+    return false;
+  uintptr_t body = (uintptr_t)(word->start + open + 1u);
+  uintptr_t close = (uintptr_t)(word->start + after - 1u);
+  uintptr_t command = (uintptr_t)producer->tokens[0];
+  return command >= body && command < close &&
+         producer->token_lens[0] <= close - command;
+}
+
+/* Model a replay formatter as exactly one %s followed by only LF bytes.
+ * Reuse the same literal formatter for that suffix. Other formatting or
+ * source interpolation is not proof of restoring this captured payload. */
+static SHELL_NONNULL(3) bool dep_capture_replay_format_byte(unsigned char byte,
+                                                            size_t position,
+                                                            void *context) {
+  if (position < 2u)
+    return byte == (position ? 's' : '%');
+  return dep_loop_printf_format_byte(byte, position - 2u, context);
+}
+
+bool shell_dep_printf_capture_replay(const shell_dep_graph_t *graph,
+                                     uint32_t edge_id,
+                                     shell_dep_printf_capture_replay_t *out) {
+  if (graph->status != SHELL_DEP_STATUS_OK || graph->sair_source ||
+      !dep_direct_stdout_capture(graph, edge_id))
+    return false;
+  const shell_dep_edge_t *edge = &graph->edges[edge_id];
+  const shell_dep_cmd_t *producer = &graph->nodes[edge->from].cmd;
+  uint32_t target = edge->to;
+  uint32_t at;
+  bool after_options;
+  const shell_dep_cmd_t *formatter =
+      dep_printf_request(graph, target, &at, &after_options);
+  if (!formatter || formatter->token_count != at + 2u ||
+      formatter->backgrounded)
+    return false;
+  dep_token_t data = {formatter->tokens[at + 1u],
+                      formatter->token_lens[at + 1u]};
+  if (!dep_whole_capture_contains_producer(&data, producer)) {
+    return false;
+  }
+  shell_dep_text_extent_t suffix = {0};
+  dep_printf_format_t format = {.literal_extent = &suffix};
+  size_t decoded;
+  if (!shell_word_visit_static_value(
+          formatter->tokens[at], formatter->token_lens[at],
+          dep_capture_replay_format_byte, &format, &decoded) ||
+      decoded < 2u || format.state != DEP_PRINTF_TEXT ||
+      suffix.bytes != suffix.trailing_newlines)
+    return false;
+  *out = (shell_dep_printf_capture_replay_t){.receiver = (uint8_t)target,
+                                             .appended_newlines =
+                                                 suffix.trailing_newlines};
   return true;
 }
 

@@ -3595,11 +3595,47 @@ static void path_words_keep_process_capability_origin(void) {
   }
 }
 
-static void capture_trims_trailing_newlines(void) {
-  shell_dep_text_extent_t captured;
-  CHECK(shell_dep_capture_trim_text_extent((shell_dep_text_extent_t){5, 2},
-                                           &captured));
-  CHECK(captured.bytes == 3 && !captured.trailing_newlines);
+static void capture_replay_counts_loss_and_literal_replacement(void) {
+  static shell_dep_graph_t dep;
+  static const struct {
+    const char *script;
+    size_t trailing, restored;
+    bool covered;
+  } cases[] = {
+      {"printf '%s\\n\\n' \"$(printf 'row\\n\\n')\" >fixture", 2, 2, true},
+      {"printf '%s' \"$(printf 'row')\"", 0, 0, true},
+      {"printf '%s' \"$(printf 'one\\n'; printf 'two\\n')\"", 0, 0, false},
+      {"printf '%s' \"front$(printf 'row\\n')\"", 0, 0, false},
+      {"printf '%s' $(printf 'row\\n')", 0, 0, false},
+      {"printf '%s' \"$(printf 'row\\n')\" more", 0, 0, false},
+      {"printf '%sX' \"$(printf 'row\\n')\"", 0, 0, false},
+      {"cat <(printf 'row\\n')", 0, 0, false},
+      {"printf 'row\\n' | cat", 0, 0, false},
+  };
+  for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
+    const char *source = cases[t].script;
+    CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    unsigned found = 0;
+    for (uint32_t e = 0; e < dep.edge_count; ++e) {
+      shell_dep_printf_capture_replay_t replay;
+      if (!shell_dep_printf_capture_replay(&dep, e, &replay))
+        continue;
+      ++found;
+      CHECK(replay.appended_newlines == cases[t].restored);
+      shell_dep_text_extent_t output, captured;
+      CHECK(shell_dep_printf_literal_extent(&dep, dep.edges[e].from, &output));
+      CHECK(output.trailing_newlines == cases[t].trailing);
+      CHECK(shell_dep_capture_trim_text_extent(output, &captured));
+      CHECK(captured.bytes == 3 && !captured.trailing_newlines);
+      CHECK(replay.receiver < dep.node_count);
+    }
+    if (found != (unsigned)cases[t].covered)
+      fprintf(stderr, "capture replay coverage mismatch: %s (%u)\n", source,
+              found);
+    CHECK(found == (unsigned)cases[t].covered);
+  }
   shell_dep_text_extent_t extent = {99, 99};
   CHECK(!shell_dep_capture_trim_text_extent((shell_dep_text_extent_t){2, 3},
                                             &extent));
@@ -18912,7 +18948,7 @@ int main(void) {
   parent_saved_job_wait_owner();
   printf_string_cycle_counts_supplied_fields();
   literal_printf_extent_keeps_the_final_newline_run();
-  capture_trims_trailing_newlines();
+  capture_replay_counts_loss_and_literal_replacement();
   path_words_keep_process_capability_origin();
   launch_literal_heredoc();
   launch_stdin_original_file();
