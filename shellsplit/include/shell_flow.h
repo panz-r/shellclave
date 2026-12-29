@@ -1324,6 +1324,17 @@ void shell_flow_decimal_capture_origins(const shell_dep_graph_t *dep,
                                         uint16_t *origins)
     SHELL_NONNULL(1, 2, 3, 4);
 
+/* Match-register agreement, ignoring source occurrence identity only when
+ * incoming successful capture recipes have identical literal subject and
+ * pattern. A returned representative classifies bytes/recipe; it need not
+ * itself execute on any particular route. Other barriers stay distinct,
+ * and mixed, entry, child and opaque readings remain unproved. */
+void shell_flow_decimal_capture_agreement(const shell_dep_graph_t *dep,
+                                          const shell_flow_graph_t *flow,
+                                          const shell_flow_schedule_t *schedule,
+                                          uint16_t *representatives)
+    SHELL_NONNULL(1, 2, 3, 4);
+
 typedef struct {
   uint8_t owner; /* Capture predicate owner, or SHELL_FLOW_NO_OWNER. */
   uint8_t slot;

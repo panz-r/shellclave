@@ -9,6 +9,7 @@
 #include "shell_bits_internal.h"
 
 #include <stddef.h>
+#include <stdlib.h>
 #include <string.h>
 
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
@@ -2908,10 +2909,85 @@ void shell_flow_barrier_origin_index(const shell_flow_graph_t *graph,
   flow_barrier_index(graph, schedule, start, barriers, origins, NULL);
 }
 
-void shell_flow_decimal_capture_origins(const shell_dep_graph_t *dep,
-                                        const shell_flow_graph_t *flow,
-                                        const shell_flow_schedule_t *schedule,
-                                        uint16_t *origins) {
+typedef struct {
+  const char *pattern, *subject;
+  uint16_t pattern_length, subject_length;
+  uint16_t representative;
+  uint8_t owner;
+} flow_capture_key_t;
+
+static int flow_capture_compare(const void *left, const void *right) {
+  const flow_capture_key_t *a = left, *b = right;
+  if (a->pattern_length != b->pattern_length)
+    return (int)a->pattern_length - (int)b->pattern_length;
+  if (a->subject_length != b->subject_length)
+    return (int)a->subject_length - (int)b->subject_length;
+  int order = memcmp(a->pattern, b->pattern, a->pattern_length);
+  return order ? order : memcmp(a->subject, b->subject, a->subject_length);
+}
+
+static SHELL_NONNULL(1, 2, 3, 4) void flow_capture_agreement_labels(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_point_set_t *barriers, uint16_t *labels) {
+  flow_capture_key_t keys[SHELL_DEP_MAX_NODES];
+  uint16_t representatives[SHELL_DEP_MAX_NODES];
+  shell_flow_owner_set_t included = {0};
+  size_t count = 0;
+  memset(representatives, 0xff, dep->node_count * sizeof(*representatives));
+  for (uint16_t at = 0; at < flow->point_count; ++at) {
+    labels[at] = at;
+    const shell_flow_point_t *point = &flow->points[at];
+    if (point->kind != SHELL_FLOW_PREDICATE ||
+        point->owner >= dep->node_count ||
+        !shell_flow_point_contains(barriers, at) ||
+        shell_flow_owner_contains(&included, point->owner))
+      continue;
+    const shell_dep_cmd_t *cmd = &dep->nodes[point->owner].cmd;
+    const char *subject;
+    size_t subject_length;
+    if (!shell_dep_decimal_capture_subject(cmd, &subject, &subject_length))
+      continue;
+    const char *bytes;
+    size_t length;
+    /* Do not combine missing registers or any opaque operation. Exact
+     * known matching source and decoded subject determine both slots. */
+    if (shell_dep_decimal_capture_slot(cmd, 0u, &bytes, &length) !=
+        SHELL_DEP_CAPTURE_SET)
+      continue;
+    shell_flow_owner_insert(&included, point->owner);
+    keys[count++] = (flow_capture_key_t){
+        .pattern = cmd->conditional_operands[1],
+        .subject = subject,
+        .pattern_length = cmd->conditional_operand_lengths[1],
+        .subject_length = (uint16_t)subject_length,
+        .representative = at,
+        .owner = point->owner};
+  }
+  if (!count)
+    return;
+  qsort(keys, count, sizeof keys[0], flow_capture_compare);
+  for (size_t first = 0, end; first < count; first = end) {
+    uint16_t at = keys[first].representative;
+    for (end = first + 1u;
+         end < count && !flow_capture_compare(&keys[first], &keys[end]); ++end)
+      if (keys[end].representative < at)
+        at = keys[end].representative;
+    for (size_t j = first; j < end; ++j)
+      representatives[keys[j].owner] = at;
+  }
+  for (uint16_t at = 0; at < flow->point_count; ++at) {
+    const shell_flow_point_t *point = &flow->points[at];
+    if (point->kind == SHELL_FLOW_PREDICATE && point->owner < dep->node_count &&
+        shell_flow_point_contains(barriers, at) &&
+        representatives[point->owner] != SHELL_FLOW_NO_POINT)
+      labels[at] = representatives[point->owner];
+  }
+}
+
+static SHELL_NONNULL(1, 2, 3, 5) void flow_decimal_capture_origins(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_schedule_t *schedule, uint16_t *labels,
+    uint16_t *origins) {
   shell_flow_point_set_t barriers = {0}, isolated = {0};
   for (uint16_t at = 0; at < flow->point_count; ++at) {
     const shell_flow_point_t *point = &flow->points[at];
@@ -2955,11 +3031,28 @@ void shell_flow_decimal_capture_origins(const shell_dep_graph_t *dep,
     }
     shell_flow_point_insert(&barriers, at);
   }
-  shell_flow_barrier_origin_index(flow, schedule, SHELL_FLOW_ENTRY_ID,
-                                  &barriers, origins);
+  if (labels)
+    flow_capture_agreement_labels(dep, flow, &barriers, labels);
+  flow_barrier_index(flow, schedule, SHELL_FLOW_ENTRY_ID, &barriers, origins,
+                     labels);
   for (uint16_t at = 0; at < flow->point_count; ++at)
     if (shell_flow_point_contains(&isolated, at))
       origins[at] = SHELL_FLOW_MIXED_ORIGIN;
+}
+
+void shell_flow_decimal_capture_origins(const shell_dep_graph_t *dep,
+                                        const shell_flow_graph_t *flow,
+                                        const shell_flow_schedule_t *schedule,
+                                        uint16_t *origins) {
+  flow_decimal_capture_origins(dep, flow, schedule, NULL, origins);
+}
+
+void shell_flow_decimal_capture_agreement(const shell_dep_graph_t *dep,
+                                          const shell_flow_graph_t *flow,
+                                          const shell_flow_schedule_t *schedule,
+                                          uint16_t *representatives) {
+  uint16_t labels[SHELL_FLOW_MAX_POINTS];
+  flow_decimal_capture_origins(dep, flow, schedule, labels, representatives);
 }
 
 /* 0–1 shortest paths need no topological assumption. Finalize a point
