@@ -5211,15 +5211,16 @@ static bool direct_pipe_output_kind(sg_effect_kind_t kind) {
 }
 
 static bool environment_pipe_kind(sg_effect_kind_t kind) {
-  return direct_pipe_output_kind(kind) ||
-         kind == SG_EFFECT_COMMAND_STDIN_PIPE_FROM;
+  return direct_pipe_output_kind(kind) || receiving_pipe_scope_kind(kind) ||
+         auxiliary_pipe_scope_kind(kind);
 }
 
-/* A receiver scope selects which producer descriptor feeds fd 0.
- * A producer scope names the descriptor lane directly. */
+/* Receivers and auxiliary scopes select the producer's descriptor;
+ * a direct producer scope names its lane in the clause kind. */
 static SHELL_NONNULL(1) unsigned policy_pipe_output_lane(
     const sg_effect_clause_t *scope) {
-  return scope->kind == SG_EFFECT_COMMAND_STDIN_PIPE_FROM
+  return receiving_pipe_scope_kind(scope->kind) ||
+                 auxiliary_pipe_scope_kind(scope->kind)
              ? scope->pipe_producer_descriptor == 2
              : scope->kind == SG_EFFECT_PIPE_STDERR_TO_STDIN;
 }
@@ -7074,7 +7075,8 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
            ((helper_launch_umask_scope_rule(r) || helper_open_scope_rule(r)) &&
             valid_helper_launch_scope(r));
   if (auxiliary_pipe_scope_kind(r->first.kind) ||
-      (auxiliary_pipe_scope_kind(r->second.kind) && !scoped_origin_rule(r)))
+      (auxiliary_pipe_scope_kind(r->second.kind) && !scoped_origin_rule(r) &&
+       !environment_pipe_subject_kind(r->first.kind)))
     return false;
   if (scoped_origin_rule(r))
     return (receiving_pipe_scope_kind(r->second.kind)
@@ -7264,7 +7266,7 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       environment_pipe_kind(r->second.kind))
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            r->join == SG_EFFECT_JOIN_OWNER &&
-           (r->second.kind == SG_EFFECT_COMMAND_STDIN_PIPE_FROM
+           (receiving_pipe_scope_kind(r->second.kind)
                 ? r->second.owner_policy == r->first.owner_policy
                 : !r->second.owner_policy) &&
            valid_clause(&r->second);
@@ -18392,6 +18394,7 @@ typedef struct {
   const shell_flow_command_index_t *environment_reachable;
   uint16_t environment_edge[SHELL_DEP_MAX_NODES];
   uint8_t environment_lane;
+  uint32_t environment_receiver;
   bool environment_ready, environment_reverse;
   /* A complete no-definite-violation scan, not a result or rule identity.
    * Edge UINT16_MAX means no possible witness. Keep the original visit
@@ -23259,27 +23262,41 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_environment_pipe(
     pipe_endpoint_index_t *pipes, command_subject_index_t *subjects,
     uint32_t *visits, const shell_flow_pipeline_launch_index_t *cohorts) {
   const shell_dep_graph_t *graph = ctx->graph;
-  pipe_endpoint_prepare(graph, pipes);
-  bool reverse = scope->kind == SG_EFFECT_COMMAND_STDIN_PIPE_FROM;
+  bool reverse = receiving_pipe_scope_kind(scope->kind);
+  bool auxiliary = auxiliary_pipe_scope_kind(scope->kind);
   uint8_t lane = (uint8_t)policy_pipe_output_lane(scope);
-  uint16_t count = pipes->streams.count[lane];
+  uint32_t receiver = auxiliary ? scope->pipe_receiver_descriptor : 0u;
+  uint16_t cursor = 0u;
+  if (auxiliary)
+    cursor = auxiliary_pipe_begin(graph, pipes, receiver, lane + 1u);
+  else
+    pipe_endpoint_prepare(graph, pipes);
+  uint32_t count = auxiliary ? graph->edge_count : pipes->streams.count[lane];
   if (count > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
   *visits += count;
   if (pipes->environment_ready &&
       pipes->environment_peer == scope->peer_policy &&
       pipes->environment_reachable == ctx->reachable &&
-      pipes->environment_lane == lane && pipes->environment_reverse == reverse)
+      pipes->environment_lane == lane &&
+      pipes->environment_reverse == reverse &&
+      pipes->environment_receiver == receiver)
     return SG_OK;
   pipes->environment_peer = scope->peer_policy;
   pipes->environment_reachable = ctx->reachable;
   pipes->environment_ready = true;
   pipes->environment_lane = lane;
+  pipes->environment_receiver = receiver;
   pipes->environment_reverse = reverse;
   memset(pipes->environment_edge, 0,
          graph->node_count * sizeof(*pipes->environment_edge));
   for (uint16_t pos = 0; pos < count; ++pos) {
-    uint16_t id = shell_dep_pipe_stream_edge(&pipes->streams, lane, pos);
+    uint32_t id =
+        auxiliary ? shell_dep_pipe_receivers_next(graph, &pipes->auxiliary,
+                                                  receiver, lane + 1u, &cursor)
+                  : shell_dep_pipe_stream_edge(&pipes->streams, lane, pos);
+    if (id == graph->edge_count)
+      break;
     const shell_dep_edge_t *edge = &graph->edges[id];
     uint32_t owner = reverse ? edge->to : edge->from;
     uint32_t other = reverse ? edge->from : edge->to;

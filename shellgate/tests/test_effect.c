@@ -5892,6 +5892,41 @@ static void test_effective_environment_on_pipe_receiver(void) {
   check_with_limits(gate,
                     "export TOKEN=present && emit_fixture | receive_fixture",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t aux[] = {rule, rule};
+  aux[0].id += 93;
+  aux[0].outcome = SG_VERDICT_DENY_ESCALATE;
+  aux[0].second.kind = SG_EFFECT_COMMAND_AUX_PIPE_FROM;
+  aux[0].second.pipe_receiver_descriptor = 259;
+  aux[1].second = aux[0].second;
+  aux[1].second.pipe_receiver_descriptor = 3;
+  const char retained_input[] =
+      "export TOKEN=present && emit_fixture 2>&1 >log | "
+      "receive_fixture 3<&0 <input";
+  CHECK(sg_gate_set_effect_rules(gate, aux, 2) == SG_OK);
+  hit = check_with_limits(gate, retained_input, &limits, SG_EFFECT_MATCH,
+                          SG_VERDICT_DENY, rule.id);
+  CHECK(graph.edges[hit.first_edge].source_fd == 2 &&
+        graph.edges[hit.first_edge].target_fd == 3 &&
+        graph.edges[hit.first_edge].to == hit.first_owner);
+  check_with_limits(gate,
+                    "export TOKEN=present && emit_fixture 2>&1 >log | "
+                    "receive_fixture 3<&0 <input 3<&-",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export TOKEN=present && emit_fixture | "
+                    "receive_fixture 3<&0 <input",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t producer_aux = aux[1];
+  producer_aux.id += 101;
+  producer_aux.first.owner_policy = producer;
+  producer_aux.second.kind = SG_EFFECT_PIPE_OUTPUT_TO_AUXILIARY;
+  producer_aux.second.owner_policy = NULL;
+  producer_aux.second.peer_policy = consumer;
+  CHECK(sg_gate_set_effect_rules(gate, &producer_aux, 1) == SG_OK);
+  hit = check_with_limits(gate, retained_input, &limits, SG_EFFECT_MATCH,
+                          SG_VERDICT_DENY, producer_aux.id);
+  CHECK(graph.edges[hit.first_edge].from == hit.first_owner &&
+        graph.edges[hit.first_edge].to == hit.second_owner);
   rule.second.owner_policy = producer;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);

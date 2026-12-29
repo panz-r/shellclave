@@ -1517,10 +1517,11 @@ typedef enum {
    * a pathname setup alone nor assignment to a descriptor proves a route. */
   SG_EFFECT_STDOUT_FILE_ROUTE,
   SG_EFFECT_STDOUT_INHERITED_ROUTE,
-  /* JOIN_OWNER source-provenance sink: selected stdout or stderr is
-   * routed to the consumer's literal auxiliary pipe descriptor. Borrow
-   * peer_policy for the consuming command, not the producer. This records
-   * a direct graph relation, not actual bytes or a capability grant. */
+  /* JOIN_OWNER source-provenance or environment scope on the producer:
+   * selected stdout or stderr is routed to the literal auxiliary pipe
+   * descriptor. Borrow peer_policy for the consuming command, not the producer.
+   * This records a direct graph relation, not actual bytes or a capability
+   * grant. */
   SG_EFFECT_PIPE_OUTPUT_TO_AUXILIARY,
   /* Select one absolute lexical helper executable request after the
    * independent helper command policy admits its full argv. Unlike a
@@ -1528,8 +1529,8 @@ typedef enum {
    * satisfy it. The optional helper_file_relative_to_invocation contract
    * also applies here. This is not a PATH lookup, symlink or inode proof. */
   SG_EFFECT_COMMAND_HELPER_EXECUTABLE_IS,
-  /* JOIN_OWNER source-provenance scope on the receiving command.
-   * Select the consumer's literal auxiliary pipe descriptor and borrow
+  /* JOIN_OWNER source-provenance or environment scope on the receiving
+   * command. Select its literal auxiliary pipe descriptor and borrow
    * peer_policy for its producer. This never implies the input bytes
    * became a particular argv field or that a utility interpreted them. */
   SG_EFFECT_COMMAND_AUX_PIPE_FROM,
