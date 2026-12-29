@@ -4538,6 +4538,51 @@ static void temporary_empty_ifs_read_keeps_literal_inline_setup(void) {
   }
 }
 
+static void read_literal_process_separates_setup_and_private_writer(void) {
+  static shell_dep_graph_t dep;
+  static const struct {
+    const char *source;
+    bool covered;
+  } cases[] = {
+      {"IFS= read -r item < <(printf record) || ingest \"$item\"", true},
+      {"read -r item < <(printf 'row\\n')", true},
+      {"read -r item < <(printf a; printf b)", false},
+      {"read -r item < <(printf '%s' record)", false},
+      {"read -r item < <(printf record) <list", false},
+      {"read -r item < <(printf record) 2>log", false},
+      {"exec 3< <(printf record); read -r item <&3", false},
+  };
+  for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
+    const char *source = cases[t].source;
+    shell_flow_graph_t graph;
+    CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    bool covered = shell_flow_graph_build(&dep, &graph);
+    if (covered != cases[t].covered)
+      fprintf(stderr, "literal process control coverage mismatch: %s\n",
+              source);
+    CHECK(covered == cases[t].covered);
+    if (!covered)
+      continue;
+    shell_flow_point_set_t reached;
+    shell_flow_command_index_t phases;
+    shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_command_index_build(&graph, &reached, &phases);
+    CHECK(phases.setup_count == 1u);
+    uint8_t reader = graph.points[phases.setup[0]].owner;
+    uint8_t writer = dep.nodes[reader].cmd.read_input_local_process_source - 1u;
+    CHECK(shell_flow_command_invocation_status(&phases, writer) ==
+          SHELL_FLOW_INVOCATION_UNMODELED);
+    CHECK(shell_flow_command_invocation_status(&phases, reader) ==
+          SHELL_FLOW_INVOCATION_REACHED);
+    bool raw_failure = false;
+    for (uint16_t at = 0; at < phases.failure_count; ++at)
+      raw_failure |= graph.points[phases.failure[at]].owner == reader;
+    CHECK(raw_failure);
+  }
+}
+
 static void literal_printf_extent_keeps_the_final_newline_run(void) {
   static shell_dep_graph_t dep;
   static const struct {
@@ -20038,6 +20083,7 @@ int main(void) {
   next_job_dispatch_excludes_its_own_unequal_candidate();
   printf_string_cycle_counts_supplied_fields();
   temporary_empty_ifs_read_keeps_literal_inline_setup();
+  read_literal_process_separates_setup_and_private_writer();
   literal_printf_extent_keeps_the_final_newline_run();
   literal_printf_first_line_uses_the_same_escaped_bytes();
   capture_replay_counts_loss_and_literal_replacement();

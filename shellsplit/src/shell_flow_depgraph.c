@@ -375,8 +375,30 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
   bool scoped_state = false;
   uint8_t pipe_head[SHELL_DEP_MAX_NODES] = {0}, open_pipe = 0;
   uint8_t comparisons[SHELL_DEP_MAX_NODES] = {0};
+  uint8_t process_reader[SHELL_DEP_MAX_NODES] = {0};
+  uint8_t process_writer[SHELL_DEP_MAX_NODES] = {0};
   for (uint32_t i = 0; i < g->node_count; ++i) {
     const shell_dep_node_t *node = &g->nodes[i];
+    if (node->type != SHELL_NODE_CMD ||
+        !node->cmd.read_input_local_process_source || node->cmd.group_depth ||
+        node->cmd.backgrounded || node->cmd.status_pipeline ||
+        node->cmd.pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
+        node->execution_ordinal ||
+        node->cmd.effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT)
+      continue;
+    shell_dep_text_first_line_t line;
+    if (!shell_dep_read_local_process_line(g, i, &line))
+      continue;
+    uint8_t writer = node->cmd.read_input_local_process_source - 1u;
+    if (process_reader[writer])
+      return false;
+    process_reader[writer] = (uint8_t)(i + 1u);
+    process_writer[i] = (uint8_t)(writer + 1u);
+  }
+  for (uint32_t i = 0; i < g->node_count; ++i) {
+    const shell_dep_node_t *node = &g->nodes[i];
+    if (process_reader[i])
+      continue; /* A certified isolated writer is not a parent invocation. */
     if (node->type == SHELL_NODE_FILE_COMPARISON ||
         shell_dep_is_terminal_pipe(node) ||
         (node->type == SHELL_NODE_DOC &&
@@ -503,11 +525,13 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
     if (!((node->type == SHELL_NODE_GROUP &&
            (node->group.status_stage_count || node->group.status_case_empty) &&
            !node->execution_ordinal) ||
-          control_foreground_stage(node) || local_status ||
+          control_foreground_stage(node) || process_writer[i] || local_status ||
           (node->type == SHELL_NODE_CMD && node->cmd.status_redirect_only)))
       return false;
     stage[i] = CONTROL_STAGE;
     model->stages[i] = control_status_recipe(node, local_status);
+    if (process_writer[i])
+      model->stages[i].flags |= CONTROL_SETUP;
     scoped_state |= node->type == SHELL_NODE_CMD &&
                     shell_dep_child_state_transfer(&node->cmd);
     has_groups |= node->type == SHELL_NODE_GROUP;
@@ -766,6 +790,10 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
           e->source_fd <= 2u && shell_flow_literal_test_document(to))
         continue;
     }
+    if (e->type == SHELL_EDGE_SUBST && e->dir == SHELL_DIR_FORWARD &&
+        !e->flags && process_reader[e->from] == e->to + 1u &&
+        e->source_fd == 1u && e->target_fd == 0u)
+      continue; /* Original stdin pipe, not a parent control-flow edge. */
     if (e->type == SHELL_EDGE_ARG || control_inherited_io(e, from, to) ||
         control_file_io(e, from, to) ||
         control_retained_binding(g, e, from, to))
