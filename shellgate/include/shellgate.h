@@ -5025,6 +5025,9 @@ typedef struct {
    * consecutive lock count (2..8). Every earlier lock remains held until
    * the worker completes; keys are exact byte identities, not paths. */
   uint8_t first_lock_argument, lock_argument_count;
+  /* Split only at a certified exact parent wait-all termination success,
+   * and only when every selected launch has one definite latest barrier. */
+  bool lock_order_credit_wait_all;
 } sg_effect_rule_t;
 
 #define SG_EFFECT_MAX_ATTEMPTS 8u

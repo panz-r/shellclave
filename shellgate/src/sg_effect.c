@@ -5697,7 +5697,8 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
                 r->lock_argument_count > 8u ||
                 (unsigned)r->first_lock_argument + r->lock_argument_count - 1u >
                     UINT8_MAX
-          : r->first_lock_argument || r->lock_argument_count)
+          : r->first_lock_argument || r->lock_argument_count ||
+                r->lock_order_credit_wait_all)
     return false;
   const sg_effect_timing_t timing = r->timing;
   if (r->action == SG_EFFECT_REQUIRE_MODELED_TIME_BOUND
@@ -32217,7 +32218,7 @@ enum { EFFECT_LOCK_EDGES = 7u * SHELL_DEP_MAX_NODES };
 _Static_assert(EFFECT_LOCK_EDGES < UINT16_MAX, "lock edge index width");
 
 typedef struct {
-  uint16_t next;
+  uint16_t next, epoch;
   uint8_t from, to, owner;
 } effect_lock_edge_t;
 
@@ -32228,8 +32229,16 @@ typedef struct {
 
 static SHELL_NONNULL(1) void lock_order_edge(effect_lock_graph_t *order,
                                              uint8_t from, uint8_t to,
-                                             uint8_t owner) {
-  order->edges[order->used++] = (effect_lock_edge_t){0, from, to, owner};
+                                             uint8_t owner, uint16_t epoch) {
+  order->edges[order->used++] = (effect_lock_edge_t){0, epoch, from, to, owner};
+}
+
+static SHELL_NONNULL(1, 2) int lock_epoch_compare(const void *first,
+                                                  const void *second) {
+  const effect_lock_edge_t *a = first, *b = second;
+  if (a->epoch != b->epoch)
+    return (int)a->epoch - (int)b->epoch;
+  return (int)a->owner - (int)b->owner;
 }
 
 /* Rebuild sparse adjacency for this group. A stamp remaps only keys
@@ -32303,12 +32312,37 @@ static SHELL_NONNULL(1) uint8_t
   return SHELL_FLOW_NO_OWNER;
 }
 
+static SHELL_NONNULL(1) uint8_t
+    lock_order_find_cycle(effect_lock_graph_t *order, bool split) {
+  if (split)
+    qsort(order->edges, order->used, sizeof(order->edges[0]),
+          lock_epoch_compare);
+  uint16_t stamp[SHELL_DEP_MAX_NODES] = {0};
+  uint8_t dense[SHELL_DEP_MAX_NODES];
+  for (uint16_t begin = 0, ticket = 1u; begin < order->used; ++ticket) {
+    uint16_t end = order->used;
+    if (split) {
+      end = begin + 1u;
+      while (end < order->used &&
+             order->edges[end].epoch == order->edges[begin].epoch)
+        ++end;
+    }
+    unsigned keys = lock_order_index(order, begin, end, ticket, stamp, dense);
+    uint8_t witness = lock_order_cycle_owner(order, begin, end, keys);
+    if (witness != SHELL_FLOW_NO_OWNER)
+      return witness;
+    begin = end;
+  }
+  return SHELL_FLOW_NO_OWNER;
+}
+
 /* Adjacent edges suffice: holding every previous lock makes earlier
  * acquisition constraints transitive. Don't retain a partial row when
  * an expansion or missing field prevents proof of the complete sequence. */
 static SHELL_NONNULL(1, 3, 5, 6) bool read_lock_order(
     const unsigned char *argv, size_t length, const sg_effect_rule_t *rule,
-    uint8_t owner, route_keys_t *keys, effect_lock_graph_t *order) {
+    uint8_t owner, route_keys_t *keys, effect_lock_graph_t *order,
+    uint16_t epoch) {
   shell_netstring_iter_t iter;
   shell_netstring_iter_init(&iter, argv, length);
   shell_netstring_view_t field;
@@ -32330,7 +32364,7 @@ static SHELL_NONNULL(1, 3, 5, 6) bool read_lock_order(
     sequence[collected++] = (uint8_t)(key - 1u);
   }
   for (unsigned i = 1; i < collected; ++i)
-    lock_order_edge(order, sequence[i - 1u], sequence[i], owner);
+    lock_order_edge(order, sequence[i - 1u], sequence[i], owner, epoch);
   return true;
 }
 
@@ -32348,6 +32382,24 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
   effect_lock_graph_t order = {.used = 0};
   uint8_t unknown = SHELL_FLOW_NO_OWNER;
   bool modeled = parent->available && parent->complete_launch_index;
+  uint16_t origins[SHELL_FLOW_MAX_POINTS];
+  bool split = modeled && step->rule.lock_order_credit_wait_all;
+  if (split) {
+    error = background_parent_commands(parent, visits);
+    if (error != SG_OK)
+      return error;
+    uint32_t charge = 5u * parent->graph.point_count;
+    if (charge > SG_EFFECT_MAX_VISITS - *visits)
+      return SG_ERR_TRUNC;
+    *visits += charge;
+    shell_flow_wait_termination_index_t waits;
+    shell_flow_wait_termination_index_build(graph, &parent->graph,
+                                            &parent->commands, &waits);
+    ensure_flow_schedule(&parent->graph, &parent->reached, &parent->schedule);
+    shell_flow_barrier_origin_index(&parent->graph, &parent->schedule.value,
+                                    SHELL_FLOW_ENTRY_ID, &waits.all_success,
+                                    origins);
+  }
   const shell_flow_owner_set_t *candidates =
       modeled ? &parent->reached_launches : &parent->candidate_launches;
   for (uint8_t owner = shell_flow_owner_next(candidates, 0);
@@ -32383,19 +32435,24 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
             : FACT_UNKNOWN;
     if (error != SG_OK)
       return error;
-    if (form != FACT_YES ||
-        !read_lock_order(argv, cursor.used, &step->rule, owner, &keys, &order))
+    uint16_t epoch = split ? origins[parent->launch_point[owner]] : 0;
+    if (epoch == SHELL_FLOW_MIXED_ORIGIN)
+      split = false;
+    if (form != FACT_YES || !read_lock_order(argv, cursor.used, &step->rule,
+                                             owner, &keys, &order, epoch)) {
       if (unknown == SHELL_FLOW_NO_OWNER)
         unknown = owner;
+    }
   }
-  uint32_t charge = 2u * order.used + keys.count;
+  /* The grouping sort is charged using the number of bits in the bounded
+   * edge census; indexing and each Kahn traversal touch only group edges. */
+  uint32_t charge = 5u * order.used;
+  if (split && order.used)
+    charge += order.used * (64u - (unsigned)shell_clz64(order.used));
   if (charge > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
   *visits += charge;
-  uint16_t stamp[SHELL_DEP_MAX_NODES] = {0};
-  uint8_t dense[SHELL_DEP_MAX_NODES];
-  unsigned count = lock_order_index(&order, 0, order.used, 1u, stamp, dense);
-  uint8_t witness = lock_order_cycle_owner(&order, 0, order.used, count);
+  uint8_t witness = lock_order_find_cycle(&order, split);
   if (witness == SHELL_FLOW_NO_OWNER)
     witness = unknown;
   if (witness != SHELL_FLOW_NO_OWNER)

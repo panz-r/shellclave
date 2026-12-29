@@ -12004,6 +12004,16 @@ static void test_declared_worker_lock_order_detects_transitive_cycles(void) {
   check(gate, "pair a b; pair b a", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "pair a \"$next\" & wait", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
         rule.id);
+  rule.lock_order_credit_wait_all = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "pair a b & wait -f || exit; pair b a & wait", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "pair a b & wait -f; pair b a & wait", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "pair a b & wait; pair b a & wait", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "wait -f || exit; pair a b & pair b a & wait", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
   rule.lock_argument_count = 9;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   rule.first_lock_argument = 2;
