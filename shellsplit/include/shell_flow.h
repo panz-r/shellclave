@@ -2606,6 +2606,21 @@ bool shell_flow_observation_trace_agrees(
     const shell_flow_point_set_t *exits,
     const shell_flow_point_set_t *completion_live) SHELL_NONNULL(1, 3, 4, 5, 6);
 
+/* Return a reached witness to an absent or repeated required label on
+ * a completed walk. Each point has one label in 0..64 (0 is silent).
+ * Required bits cover exactly the domain the caller wants checked;
+ * other labels are ignored. Both live sets must match the rooted schedule
+ * and exits. Empty completion coverage is vacuous. Uses two projections
+ * of the same sparse mask engine, without enumerating label subsets. */
+uint16_t
+shell_flow_exact_once_witness(const shell_flow_graph_t *graph, uint16_t start,
+                              const shell_flow_schedule_t *schedule,
+                              const uint8_t *labels, uint64_t required,
+                              const shell_flow_point_set_t *reached,
+                              const shell_flow_point_set_t *exits,
+                              const shell_flow_point_set_t *completion_live)
+    SHELL_NONNULL(1, 3, 4, 6, 7, 8);
+
 /* Like visit_count_range, excluding the final encounter of the selected
  * checkpoint. Earlier encounters of the same or another checkpoint still
  * count. A visited zero-length prefix at start has count zero. */

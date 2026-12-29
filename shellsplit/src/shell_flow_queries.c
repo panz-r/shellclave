@@ -5865,6 +5865,45 @@ uint16_t shell_flow_mask_barrier_witness(const shell_flow_graph_t *graph,
                                 (flow_barrier_view_t){.masks = barrier}, 1u);
 }
 
+uint16_t
+shell_flow_exact_once_witness(const shell_flow_graph_t *graph, uint16_t start,
+                              const shell_flow_schedule_t *schedule,
+                              const uint8_t *labels, uint64_t required,
+                              const shell_flow_point_set_t *reached,
+                              const shell_flow_point_set_t *exits,
+                              const shell_flow_point_set_t *completion_live) {
+  if (!required || !shell_flow_point_contains(completion_live, start))
+    return SHELL_FLOW_NO_POINT;
+  uint64_t seeds[SHELL_FLOW_MAX_POINTS] = {0};
+  uint64_t observe[SHELL_FLOW_MAX_POINTS] = {0};
+  uint64_t seen_here[SHELL_FLOW_MAX_POINTS] = {0};
+  for (uint16_t at = 0; at < graph->point_count; ++at) {
+    if (!shell_flow_point_contains(reached, at) ||
+        !shell_flow_point_contains(completion_live, at))
+      continue;
+    seen_here[at] = shell_flow_label_bit(labels[at], 1u) & required;
+    if (shell_flow_point_contains(exits, at))
+      observe[at] = required;
+  }
+  /* A still-missing bit reaches an exit only if no visit cleared it. */
+  seeds[start] = required;
+  uint16_t witness = shell_flow_mask_barrier_witness(graph, schedule, seeds,
+                                                     observe, seen_here);
+  if (witness != SHELL_FLOW_NO_POINT)
+    return witness;
+  /* Start each seen label immediately after its observation. A repeat
+   * can be on a different node or a positive-length revisit. */
+  seeds[start] = 0u;
+  for (uint16_t at = 0; at < graph->point_count; ++at)
+    if (seen_here[at]) {
+      shell_flow_adjacency_t next = shell_flow_outgoing(graph, at);
+      for (uint16_t e = 0; e < next.count; ++e)
+        seeds[next.points[e]] |= seen_here[at];
+    }
+  return shell_flow_mask_barrier_witness(graph, schedule, seeds, seen_here,
+                                         NULL);
+}
+
 uint16_t shell_flow_state_violation(const shell_flow_graph_t *graph,
                                     const shell_flow_schedule_t *schedule,
                                     uint16_t start, uint64_t initial,
