@@ -15488,6 +15488,21 @@ bool shell_dep_job_analysis_preserves_parent(const shell_dep_cmd_t *cmd) {
          dep_direct_external(cmd);
 }
 
+bool shell_dep_job_analysis_preserves_scalars(const shell_dep_cmd_t *cmd) {
+  if ((cmd->group_kinds & SHELL_GROUP_SUBSHELL) ||
+      shell_dep_pipeline_invocation(cmd) || cmd->status_search_return ||
+      cmd->effective_command_wrapper == SHELL_DEP_COMMAND_EXEC ||
+      dep_direct_external(cmd))
+    return true;
+  if (!cmd->status_builtin_return || !cmd->effective_command_known)
+    return false;
+  unsigned head = cmd->effective_command_token;
+  const dep_token_t target = {cmd->tokens[head], cmd->token_lens[head]};
+  /* The accepted wait forms expressly exclude -p variable writes. Be
+   * conservative for other builtin forms, even when some are harmless. */
+  return dep_token_static_equals(&target, "wait");
+}
+
 /* Inspect only surviving arguments after the resolved command. Command
  * and wrapper words belong to the existing lookup proof. The caller has
  * already bounded the effective head and retained argv. */

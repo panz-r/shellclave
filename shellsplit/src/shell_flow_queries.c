@@ -2670,41 +2670,81 @@ static inline SHELL_NONNULL(1) void flow_scope_requeue(
     flow_scheduled_queue(work, at + SHELL_FLOW_SCOPE_FAILURE_OFFSET);
 }
 
-/* 0 is unreachable, owner + 1 is exact, and NO_OWNER includes an
- * inherited/empty handle or distinct launch owners on different routes. */
-static SHELL_NONNULL(1, 2,
-                     4) void flow_last_job_step(const shell_dep_graph_t *dep,
-                                                const shell_flow_graph_t *graph,
-                                                uint16_t at, uint8_t *incoming,
-                                                flow_scheduled_work_t *work) {
-  uint8_t after = incoming[at];
-  if (!after)
+/* In each lane 0 is unreachable, owner + 1 is exact, and
+ * NO_OWNER includes an inherited/empty handle or distinct last launches. */
+static uint8_t flow_job_join(uint8_t old, uint8_t after) {
+  return !old || old == after ? after : SHELL_FLOW_NO_OWNER;
+}
+
+typedef struct {
+  uint8_t last[SHELL_FLOW_MAX_POINTS];
+  uint8_t *saved; /* Optional second lane for one named scalar. */
+  const char *name;
+  size_t length;
+} flow_job_state_t;
+
+static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph, uint16_t at,
+    flow_job_state_t *state, flow_scheduled_work_t *work) {
+  uint8_t last = state->last[at];
+  if (!last)
     return;
   const shell_flow_point_t *point = &graph->points[at];
   if (point->kind == SHELL_FLOW_ASYNC_LAUNCH &&
       !(dep->nodes[point->owner].cmd.group_kinds & SHELL_GROUP_SUBSHELL))
-    after = (uint8_t)(point->owner + 1u);
+    last = (uint8_t)(point->owner + 1u);
+  uint8_t saved = 0;
+  if (state->saved) {
+    saved = state->saved[at];
+    if (point->kind == SHELL_FLOW_JOB_CAPTURE) {
+      const shell_dep_doc_t *doc = &dep->nodes[point->job_capture_document].doc;
+      if (state->length == doc->name_len &&
+          !memcmp(state->name, doc->name, state->length))
+        saved = last;
+    } else if (point->kind == SHELL_FLOW_INVOKE &&
+               !shell_dep_job_analysis_preserves_scalars(
+                   &dep->nodes[point->owner].cmd)) {
+      saved = SHELL_FLOW_NO_OWNER;
+    }
+  }
   shell_flow_adjacency_t next = shell_flow_outgoing(graph, at);
   for (uint16_t e = 0; e < next.count; ++e) {
     uint16_t to = next.points[e];
-    uint8_t old = incoming[to];
-    uint8_t joined = !old || old == after ? after : SHELL_FLOW_NO_OWNER;
-    if (joined != old) {
-      incoming[to] = joined;
-      if (work)
-        flow_scheduled_queue(work, to);
+    uint8_t old = state->last[to];
+    uint8_t joined = flow_job_join(old, last);
+    bool changed = old != joined;
+    state->last[to] = joined;
+    if (state->saved) {
+      old = state->saved[to];
+      joined = flow_job_join(old, saved);
+      changed |= old != joined;
+      state->saved[to] = joined;
     }
+    if (changed && work)
+      flow_scheduled_queue(work, to);
   }
 }
 
-void shell_flow_last_job_wait_index_build(
+static SHELL_NONNULL(1, 3) bool flow_wait_job_selected(
+    const shell_dep_cmd_t *cmd, const char *name,
+    const flow_job_state_t *state) {
+  if (!name)
+    return shell_dep_wait_last_job_request(cmd);
+  const char *candidate;
+  size_t size;
+  return shell_dep_wait_named_job_request(cmd, &candidate, &size) &&
+         size == state->length && !memcmp(name, candidate, size);
+}
+
+static SHELL_NONNULL(1, 2, 3, 5, 6) void flow_job_wait_index(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
     const shell_flow_command_index_t *commands,
-    const shell_flow_schedule_t *schedule,
+    const shell_flow_schedule_t *schedule, flow_job_state_t *state,
     shell_flow_last_job_wait_index_t *out) {
   memset(out->owner, SHELL_FLOW_NO_OWNER, sizeof out->owner);
   if (!commands->async_launch_count)
     return;
+  shell_flow_owner_set_t selected = {0};
   bool requested = false;
   for (uint16_t i = 0; i < commands->invocation_count; ++i) {
     uint8_t owner = graph->points[commands->invocation[i]].owner;
@@ -2714,30 +2754,54 @@ void shell_flow_last_job_wait_index_build(
      * seeing another launch in this partially covered shell. */
     if (!shell_dep_job_analysis_preserves_parent(cmd))
       return;
-    requested |= shell_dep_wait_last_job_request(cmd);
+    if (flow_wait_job_selected(cmd, state->name, state)) {
+      shell_flow_owner_insert(&selected, owner);
+      requested = true;
+    }
   }
   if (!requested)
     return;
-  uint8_t incoming[SHELL_FLOW_MAX_POINTS] = {0};
-  incoming[SHELL_FLOW_ENTRY_ID] = SHELL_FLOW_NO_OWNER;
+  state->last[SHELL_FLOW_ENTRY_ID] = SHELL_FLOW_NO_OWNER;
+  if (state->saved)
+    state->saved[SHELL_FLOW_ENTRY_ID] = SHELL_FLOW_NO_OWNER;
   if (schedule && schedule->acyclic) {
     const shell_flow_order_t *order = &schedule->order;
     for (uint16_t i = 0; i < order->count; ++i)
-      flow_last_job_step(dep, graph, order->points[i], incoming, NULL);
+      flow_last_job_step(dep, graph, order->points[i], state, NULL);
   } else {
     flow_scheduled_work_t work;
     flow_scheduled_work_start(&work, graph->point_count, SHELL_FLOW_ENTRY_ID,
                               schedule ? &schedule->components : NULL);
     for (uint16_t at; (at = flow_scheduled_next(&work)) != SHELL_FLOW_NO_POINT;)
-      flow_last_job_step(dep, graph, at, incoming, &work);
+      flow_last_job_step(dep, graph, at, state, &work);
   }
+  const uint8_t *incoming = state->saved ? state->saved : state->last;
   for (uint16_t i = 0; i < commands->invocation_count; ++i) {
     uint16_t at = commands->invocation[i];
     uint8_t owner = graph->points[at].owner;
     if (incoming[at] && incoming[at] != SHELL_FLOW_NO_OWNER &&
-        shell_dep_wait_last_job_request(&dep->nodes[owner].cmd))
+        shell_flow_owner_contains(&selected, owner))
       out->owner[owner] = (uint8_t)(incoming[at] - 1u);
   }
+}
+
+void shell_flow_last_job_wait_index_build(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule,
+    shell_flow_last_job_wait_index_t *out) {
+  flow_job_state_t state = {0};
+  flow_job_wait_index(dep, graph, commands, schedule, &state, out);
+}
+
+void shell_flow_saved_job_wait_index_build(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule, const char *name, size_t length,
+    shell_flow_last_job_wait_index_t *out) {
+  uint8_t saved[SHELL_FLOW_MAX_POINTS] = {0};
+  flow_job_state_t state = {.saved = saved, .name = name, .length = length};
+  flow_job_wait_index(dep, graph, commands, schedule, &state, out);
 }
 
 static SHELL_NONNULL(1, 2) uint8_t

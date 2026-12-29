@@ -3494,6 +3494,62 @@ static void parent_last_job_capture_stage(void) {
   }
 }
 
+static void parent_saved_job_wait_owner(void) {
+  static shell_dep_graph_t dep;
+  static const struct {
+    const char *script, *owner;
+  } cases[] = {
+      {"first & pid=$! && wait -- \"$pid\"", "first"},
+      {"first & if pid=$!; then second & wait -f -- \"$pid\"; fi", "first"},
+      {"first & ! pid=\"$!\" || wait -- \"$pid\"", "first"},
+      {"first & pid=$!; wait -- \"$pid\"", NULL},
+      {"first & if probe; then pid=$!; fi; wait -- \"$pid\"", NULL},
+      {"first & pid=$! && wait -- \"$other\"", NULL},
+      {"first & if pid=$!; then set -- value; wait -- \"$pid\"; fi", NULL},
+  };
+  for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
+    const char *source = cases[t].script;
+    shell_flow_graph_t graph;
+    shell_flow_point_set_t reached;
+    shell_flow_command_index_t commands;
+    shell_flow_schedule_t schedule;
+    shell_flow_last_job_wait_index_t ordered, cold;
+    CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    CHECK(shell_flow_parent_graph_build(&dep, &graph));
+    shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_command_index_build(&graph, &reached, &commands);
+    shell_flow_schedule_build(&graph, &reached, &schedule);
+    shell_flow_saved_job_wait_index_build(&dep, &graph, &commands, &schedule,
+                                          "pid", 3, &ordered);
+    shell_flow_saved_job_wait_index_build(&dep, &graph, &commands, NULL, "pid",
+                                          3, &cold);
+    CHECK(!memcmp(&ordered, &cold, sizeof ordered));
+    unsigned waits = 0;
+    for (uint16_t i = 0; i < commands.invocation_count; ++i) {
+      uint8_t owner = graph.points[commands.invocation[i]].owner;
+      const shell_dep_cmd_t *cmd = &dep.nodes[owner].cmd;
+      if (cmd->token_lens[0] != 4 || memcmp(cmd->tokens[0], "wait", 4)) {
+        CHECK(ordered.owner[owner] == SHELL_FLOW_NO_OWNER);
+        continue;
+      }
+      ++waits;
+      if (!cases[t].owner) {
+        CHECK(ordered.owner[owner] == SHELL_FLOW_NO_OWNER);
+        continue;
+      }
+      CHECK(ordered.owner[owner] < dep.node_count);
+      const shell_dep_cmd_t *job = &dep.nodes[ordered.owner[owner]].cmd;
+      size_t length = strlen(cases[t].owner);
+      CHECK(job->backgrounded && job->token_count &&
+            job->token_lens[0] == length &&
+            !memcmp(job->tokens[0], cases[t].owner, length));
+    }
+    CHECK(waits == 1u);
+  }
+}
+
 static void launch_literal_heredoc(void) {
   static const struct {
     const char *script, *logical;
@@ -18712,6 +18768,7 @@ int main(void) {
   wait_last_pid_preserves_options();
   parent_last_job_wait_owner();
   parent_last_job_capture_stage();
+  parent_saved_job_wait_owner();
   launch_literal_heredoc();
   launch_stdin_original_file();
   incoming_stdin_copy_is_setup();

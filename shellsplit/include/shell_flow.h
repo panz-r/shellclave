@@ -1207,6 +1207,18 @@ void shell_flow_editor_state_index_build(
     const shell_flow_schedule_t *schedule, shell_flow_editor_state_index_t *out)
     SHELL_NONNULL(1, 2, 3, 5);
 
+/* Demand-project one named scalar for supported wait -- "$name" forms.
+ * The exact sole assignment captures the last handle only on success.
+ * Later launches do not replace the scalar. Opaque scalar writes lose
+ * the proof; an isolated child cannot consume the parent's wait handle.
+ * Same rooted graph, schedule, disjointness and source-owner-only
+ * guarantees as the direct query. No per-name table is retained. */
+void shell_flow_saved_job_wait_index_build(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule, const char *name, size_t length,
+    shell_flow_last_job_wait_index_t *out) SHELL_NONNULL(1, 2, 3, 5, 7);
+
 /* As above with a reusable schedule for the full entry closure. NULL
  * uses the worklist without requiring a schedule build. A cyclic schedule
  * solves each component to convergence before processing its

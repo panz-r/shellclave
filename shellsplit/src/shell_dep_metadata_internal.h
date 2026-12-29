@@ -379,4 +379,8 @@ bool shell_dep_job_capture_document(const shell_dep_doc_t *doc)
 bool shell_dep_job_analysis_preserves_parent(const shell_dep_cmd_t *cmd)
     SHELL_NONNULL(1);
 
+/* Conservative barrier for the selected parent scalar. */
+bool shell_dep_job_analysis_preserves_scalars(const shell_dep_cmd_t *cmd)
+    SHELL_NONNULL(1);
+
 #endif
