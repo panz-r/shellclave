@@ -23958,12 +23958,8 @@ static SHELL_NONNULL(1, 2, 5, 6, 7) bool collect_pipe_role_exports(
 static SHELL_NONNULL(1, 2) bool pipe_has_shared_launch_context(
     const env_flow_context_t *ctx, const uint32_t *owner) {
   return ctx->flow &&
-         ctx->graph->nodes[owner[0]].cmd.kind == SHELL_COMMAND_SIMPLE &&
-         ctx->graph->nodes[owner[1]].cmd.kind == SHELL_COMMAND_SIMPLE &&
-         !ctx->graph->nodes[owner[0]].cmd.status_builtin_return &&
-         !ctx->graph->nodes[owner[1]].cmd.status_builtin_return &&
-         ctx->graph->nodes[owner[0]].cmd.status_pipeline_launch_cohort &&
-         ctx->graph->nodes[owner[1]].cmd.status_pipeline_launch_cohort;
+         shell_dep_pipeline_cohort_external(&ctx->graph->nodes[owner[0]].cmd) &&
+         shell_dep_pipeline_cohort_external(&ctx->graph->nodes[owner[1]].cmd);
 }
 
 /* Within one launch context, identical name order and empty handling

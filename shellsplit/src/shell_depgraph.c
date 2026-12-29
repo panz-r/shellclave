@@ -17156,7 +17156,10 @@ static SHELL_NONNULL(1, 2, 3) void dep_status_pipeline_event(
   bool fixed = (!cmd->has_redirections || setup) &&
                (builtin_return == SHELL_DEP_RETURN_SUCCESS ||
                 builtin_return == SHELL_DEP_RETURN_FAILURE);
-  run->launch_cohort_shape &= external_launch || passive || fixed;
+  /* Commandless descriptor setup contributes only the local outcome.
+   * In particular, a detached fd-0 setup has no redirect-only proof. */
+  run->launch_cohort_shape &=
+      external_launch || passive || fixed || cmd->status_redirect_only;
   run->launch_cohort |=
       run->external_member && external_launch && run->launch_cohort_shape;
   run->external_member |= external_launch;
@@ -56021,7 +56024,8 @@ dep_validate_graph(const shell_dep_graph_t *g) {
            (n->cmd.has_redirections && !n->cmd.status_file_redirections) ||
            (n->cmd.status_builtin_return
                 ? n->cmd.status_builtin_return > SHELL_DEP_RETURN_FAILURE
-            : n->cmd.kind == SHELL_COMMAND_SIMPLE
+            : n->cmd.status_redirect_only ? !n->cmd.status_file_redirections
+            : shell_dep_pipeline_cohort_external(&n->cmd)
                 ? !dep_foreground_observation(&n->cmd) ||
                       !dep_validation_external_return(&n->cmd)
                 : !shell_flow_local_status(&n->cmd))))

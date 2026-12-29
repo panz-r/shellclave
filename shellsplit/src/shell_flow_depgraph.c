@@ -609,8 +609,9 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
      * when no predicate consumes the pipe. It adds no status stage. */
     if (e->type == SHELL_EDGE_PIPE && pipe_head[e->from] &&
         (shell_dep_pipeline_invocation(&from->cmd) ||
+         shell_dep_pipeline_cohort_external(&from->cmd) ||
          (from->cmd.status_pipeline_launch_cohort &&
-          from->cmd.kind == SHELL_COMMAND_SIMPLE) ||
+          from->cmd.status_builtin_return) ||
          control_file_owner(from)) &&
         shell_dep_is_terminal_pipe(to) &&
         (e->source_fd == 1 || e->source_fd == 2) && e->target_fd == 0)

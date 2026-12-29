@@ -8585,6 +8585,40 @@ static void concurrent_pipeline_launch_inherits_one_export_snapshot(void) {
             unproved_passive_setup, sizeof unproved_passive_setup - 1u,
             "/project", &limits, &dep) == SHELL_DEP_OK);
   CHECK(!shell_flow_launch_environment_graph_build(&dep, &graph));
+  const char descriptor_only[] =
+      "export TRACK=first && producer | peer | >marker";
+  CHECK(shellsplit_test_dep_graph_parse(descriptor_only,
+                                        sizeof descriptor_only - 1u, "/project",
+                                        &limits, &dep) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&dep).valid);
+  CHECK(!shell_flow_graph_build(&dep, &graph));
+  CHECK(shell_flow_launch_environment_graph_build(&dep, &graph));
+  shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_command_index_build(&graph, &reached, &commands);
+  shell_flow_pipeline_launch_index_build(&dep, &graph, &reached, &launches);
+  shell_flow_env_value_index_build(&dep, &graph, &commands, NULL, "TRACK", 5,
+                                   &environment);
+  CHECK(commands.setup_count == 0u);
+  unsigned null_count = 0u;
+  for (uint8_t owner = 0; owner < dep.node_count; ++owner) {
+    const shell_dep_node_t *node = &dep.nodes[owner];
+    if (node->type != SHELL_NODE_CMD || !node->cmd.status_redirect_only)
+      continue;
+    CHECK(node->cmd.status_pipeline_launch_cohort &&
+          node->cmd.status_pipeline == SHELL_DEP_PIPE_STATUS_EITHER);
+    CHECK(!shell_flow_owner_contains(&launches.anchored, owner) &&
+          !shell_flow_owner_contains(&launches.possible, owner));
+    const char *value;
+    size_t width;
+    CHECK(!shell_flow_env_known_value(&environment, owner, &value, &width));
+    ++null_count;
+  }
+  CHECK(null_count == 1u);
+  const char detached_setup[] = "producer | peer | <fixture";
+  CHECK(shellsplit_test_dep_graph_parse(detached_setup,
+                                        sizeof detached_setup - 1u, "/project",
+                                        &limits, &dep) == SHELL_DEP_OK);
+  CHECK(!shell_flow_launch_environment_graph_build(&dep, &graph));
   const char captured[] =
       "export TRACK=first && producer 2>&1 >log | consumer 3<&0 <input";
   CHECK(shellsplit_test_dep_graph_parse(captured, sizeof captured - 1u,

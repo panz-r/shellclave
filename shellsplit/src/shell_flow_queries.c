@@ -1158,8 +1158,7 @@ static SHELL_NONNULL(1, 2) uint8_t
       continue;
     if (shell_dep_pipeline_tail(node->cmd.status_pipeline))
       *cursor = SHELL_FLOW_NO_OWNER;
-    if (node->cmd.kind == SHELL_COMMAND_SIMPLE &&
-        !node->cmd.status_builtin_return)
+    if (shell_dep_pipeline_cohort_external(&node->cmd))
       return owner;
   }
   return SHELL_FLOW_NO_OWNER;

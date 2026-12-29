@@ -1093,8 +1093,8 @@ typedef struct {
    * inherited background member never gets this bit. */
   bool status_async_atom : 1;
   /* A source-certified member of a synchronous launch cohort containing
-   * multiple external candidates, optional passive predicates, and optional
-   * source-certified fixed Bash stages. Only external members
+   * multiple external candidates and optionally certified passive, fixed
+   * Bash, or descriptor-only stages. Only external members
    * expose a launch environment; no member gets a raw
    * return from this aggregate. Opt-in launch environment capture. */
   bool status_pipeline_launch_cohort : 1;
@@ -1221,6 +1221,15 @@ typedef struct {
   /* Whether the executed command reads its standard input as shell code. */
   shell_dep_stdin_code_t stdin_code;
 } shell_dep_cmd_t;
+
+/* A cohort may also retain local Bash status or descriptor-only stages.
+ * Only external candidates can consume the parent launch environment. */
+static inline SHELL_NONNULL(1) bool shell_dep_pipeline_cohort_external(
+    const shell_dep_cmd_t *command) {
+  return command->status_pipeline_launch_cohort &&
+         command->kind == SHELL_COMMAND_SIMPLE &&
+         !command->status_builtin_return && !command->status_redirect_only;
+}
 
 typedef struct {
   const char *start; /* Opening group delimiter in the original input */
