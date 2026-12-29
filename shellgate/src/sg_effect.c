@@ -33449,45 +33449,72 @@ static SHELL_NONNULL(1, 2, 3, 4) uint16_t cached_open_attempt_edge(
   return edge;
 }
 
+/* Only the cyclic keyed fallback currently needs an edge-major reset table.
+ * Its input is still the exact phase and owner projection used by the DAG. */
+static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8, 10, 11) sg_error_t
+    workspace_attempt_intervals(const shell_flow_graph_t *flow,
+                                const shell_flow_point_set_t *reached,
+                                const shell_flow_schedule_t *schedule,
+                                const shell_flow_edge_cuts_t *cuts,
+                                const pathname_checkpoint_memo_t *checkpoint,
+                                const uint16_t *offsets, const uint8_t *labels,
+                                const uint8_t *weights, uint8_t limit,
+                                uint32_t *visits, uint16_t *observation) {
+  uint16_t expanded[SHELL_FLOW_MAX_POINTS][2];
+  memset(expanded, 0, flow->point_count * sizeof(*expanded));
+  unsigned bytes = (flow->point_count + 7u) / 8u;
+  for (unsigned lane = 0; lane < 2; ++lane)
+    for (unsigned byte = 0; byte < bytes; ++byte)
+      for (unsigned bits = checkpoint->cuts.edge[lane].bits[byte]; bits;
+           bits &= bits - 1u) {
+        uint16_t at = (uint16_t)(8u * byte + shell_ctz32(bits));
+        uint16_t keys = checkpoint->workspace_keys[flow->points[at].owner];
+        if (keys != UINT16_MAX)
+          expanded[at][lane] = keys;
+      }
+  const uint16_t (*key_cuts)[2] = (const uint16_t (*)[2])expanded;
+  uint8_t packed[OPEN_WORKSPACE_FAMILY_LIMIT];
+  shell_flow_key_partition_t partition;
+  shell_flow_partition_selective_keys_for_limit(
+      flow, &schedule->components, key_cuts, offsets, labels, weights, limit,
+      packed, &partition);
+  if (partition.any_packed)
+    *observation = shell_flow_sparse_weighted_key_attempt_limit_on_schedule(
+        flow, schedule, cuts, offsets, packed, weights, limit);
+  return *observation == SHELL_FLOW_NO_POINT
+             ? effect_selective_family_intervals(
+                   flow, reached, cuts, key_cuts, offsets, labels, weights,
+                   &partition, limit, NULL, visits, observation)
+             : SG_OK;
+}
+
 /* Points borrow the sparse evidence ranges of their respective owners.
  * Selective acyclic histories stay packed; in a cyclic graph only labels
  * with their own cuts need a retained schedule. */
 static SHELL_NONNULL(1, 2, 3, 4, 8, 9) sg_error_t
-    workspace_attempt_edge_on_schedule(const shell_flow_graph_t *flow,
-                                       const shell_flow_point_set_t *reached,
-                                       const shell_flow_schedule_t *schedule,
-                                       const open_route_stream_t *stream,
-                                       const shell_flow_edge_cuts_t *cuts,
-                                       const uint16_t (*key_cuts)[2],
-                                       uint8_t limit, uint32_t *visits,
-                                       uint16_t *edge) {
+    workspace_attempt_edge_on_schedule(
+        const shell_flow_graph_t *flow, const shell_flow_point_set_t *reached,
+        const shell_flow_schedule_t *schedule,
+        const open_route_stream_t *stream, const shell_flow_edge_cuts_t *cuts,
+        const pathname_checkpoint_memo_t *checkpoint, uint8_t limit,
+        uint32_t *visits, uint16_t *edge) {
   const uint16_t *offsets = stream->offsets;
   const uint8_t *labels = stream->workspace.keys;
   const uint8_t *weights = stream->workspace.weights;
   uint16_t observation = SHELL_FLOW_NO_POINT;
-  if (!key_cuts) {
+  if (!checkpoint) {
     observation = shell_flow_sparse_weighted_key_attempt_limit_on_schedule(
         flow, schedule, cuts, offsets, labels, weights, limit);
   } else if (schedule->acyclic) {
-    observation = shell_flow_sparse_weighted_key_selective_limit_ordered(
-        flow, &schedule->order, cuts, key_cuts, offsets, labels, weights,
-        limit);
+    observation = shell_flow_sparse_weighted_owner_key_selective_limit_ordered(
+        flow, &schedule->order, cuts, &checkpoint->cuts,
+        checkpoint->workspace_keys, offsets, labels, weights, limit);
   } else {
-    uint8_t packed[OPEN_WORKSPACE_FAMILY_LIMIT];
-    shell_flow_key_partition_t partition;
-    shell_flow_partition_selective_keys_for_limit(
-        flow, &schedule->components, key_cuts, offsets, labels, weights, limit,
-        packed, &partition);
-    if (partition.any_packed)
-      observation = shell_flow_sparse_weighted_key_attempt_limit_on_schedule(
-          flow, schedule, cuts, offsets, packed, weights, limit);
-    if (observation == SHELL_FLOW_NO_POINT) {
-      sg_error_t error = effect_selective_family_intervals(
-          flow, reached, cuts, key_cuts, offsets, labels, weights, &partition,
-          limit, NULL, visits, &observation);
-      if (error != SG_OK)
-        return error;
-    }
+    sg_error_t error = workspace_attempt_intervals(
+        flow, reached, schedule, cuts, checkpoint, offsets, labels, weights,
+        limit, visits, &observation);
+    if (error != SG_OK)
+      return error;
   }
   *edge = observation == SHELL_FLOW_NO_POINT
               ? UINT16_MAX
@@ -33686,7 +33713,6 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8, 9, 10) sg_error_t
   const sg_effect_clause_t *selector = &step->rule.first;
   sg_error_t error = SG_OK;
   bool names_ready = false;
-  uint16_t reset_keys[SHELL_FLOW_MAX_POINTS][2] = {{0}};
   shell_flow_edge_cuts_t all = {0};
   bool any_selective = false, any_global = false;
   unsigned bytes = (flow->point_count + 7u) / 8u;
@@ -33766,8 +33792,6 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8, 9, 10) sg_error_t
           shell_flow_point_insert(&all.edge[1], at);
         any_global = true;
       } else {
-        reset_keys[at][0] = first ? keys : 0u;
-        reset_keys[at][1] = second ? keys : 0u;
         any_selective = true;
       }
     }
@@ -33791,8 +33815,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8, 9, 10) sg_error_t
   }
   return workspace_attempt_edge_on_schedule(
       flow, reached, chosen, &memo->stream, any_global ? &all : NULL,
-      any_selective ? (const uint16_t (*)[2])reset_keys : NULL, limit, visits,
-      edge);
+      any_selective ? checkpoint : NULL, limit, visits, edge);
 }
 
 static SHELL_NONNULL(1, 2, 3, 4) uint16_t
