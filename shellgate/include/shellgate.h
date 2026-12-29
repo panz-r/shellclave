@@ -4383,6 +4383,16 @@ typedef enum {
    * nor requires recovery from setup failure. */
   SG_EFFECT_REQUIRE_ASSIGNED_READ_RECOVERY,
 
+  /* One authored blocking FIFO at an exact absolute pathname. first is
+   * INPUT_OPEN, second OUTPUT_OPEN_TRUNCATE; both carry independent
+   * command-form policies and the same exact path. At most one async
+   * endpoint may be outstanding before a complementary parent setup.
+   * A wait or completion while that endpoint is pending is unsupported.
+   * Only acyclic parent continuations are checked in this form.
+   * A matching pathname does not determine file type or peer identity;
+   * the rule author supplies the existing FIFO/no external peer contract. */
+  SG_EFFECT_REQUIRE_FIFO_RENDEZVOUS,
+
   /* A COMMAND_HELPER_KEY labels a wrapper invocation for the same
    * route-local distinct-byte-key caps. Do not mix keys from exclusive
    * alternatives or treat several calls with one key as distinct. */

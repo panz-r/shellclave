@@ -1011,7 +1011,8 @@ static SHELL_NONNULL(1) uint8_t
 
 static SHELL_NONNULL(1) uint8_t
     rule_launch_scope_open_captures(const sg_effect_rule_t *rule) {
-  if (rule->join == SG_EFFECT_JOIN_SETUP_BEFORE)
+  if (rule->action == SG_EFFECT_REQUIRE_FIFO_RENDEZVOUS ||
+      rule->join == SG_EFFECT_JOIN_SETUP_BEFORE)
     return SG_CAPTURE_INPUT_OPENS | SG_CAPTURE_OUTPUT_OPENS;
   if (rule->first.kind == SG_EFFECT_OUTPUT_OPEN_TRUNCATE &&
       (launch_input_binding_kind(rule->second.kind) ||
@@ -6753,6 +6754,18 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
            valid_clause(&r->second) &&
            !r->first.operand_model->route_key_relative_to_invocation &&
            !r->second.operand_model->route_key_relative_to_invocation;
+  if (r->action == SG_EFFECT_REQUIRE_FIFO_RENDEZVOUS)
+    return r->first.kind == SG_EFFECT_INPUT_OPEN &&
+           r->second.kind == SG_EFFECT_OUTPUT_OPEN_TRUNCATE &&
+           r->first.owner_policy && r->second.owner_policy &&
+           valid_clause(&r->first) && valid_clause(&r->second) &&
+           r->first.path && r->first.path_length && r->first.path[0] == '/' &&
+           r->second.path && r->first.path_length == r->second.path_length &&
+           !memcmp(r->first.path, r->second.path, r->first.path_length) &&
+           scope_path_match(&r->first) == SG_EFFECT_PATH_EXACT &&
+           scope_path_match(&r->second) == SG_EFFECT_PATH_EXACT &&
+           !r->first.setup_path_at_open_cwd &&
+           !r->second.setup_path_at_open_cwd && !r->join && !r->invalidator;
   if (r->action == SG_EFFECT_REQUIRE_ASSIGNED_READ_RECOVERY)
     return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
            r->second.kind == SG_EFFECT_COMMAND && r->second.owner_policy &&
@@ -32789,6 +32802,155 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
   return SG_OK;
 }
 
+/* Project the original open census onto the parent schedule. The async
+ * owner's setup does not run in the parent and must not be assigned a
+ * synthetic parent setup point. Its launch introduces one pending
+ * potential open. The foreground endpoint must join that pending role
+ * before a wait/exit; its own body status cannot stand in for the open. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
+    eval_fifo_rendezvous(const sg_effect_step_t *step,
+                         const shell_dep_graph_t *graph,
+                         setup_open_index_t *opens,
+                         background_parent_cache_t *parent,
+                         command_subject_index_t *subjects, uint32_t *visits,
+                         sg_effect_result_t *best, int *rank) {
+  enum { WRITE = 1, READ, BAD };
+  static const uint64_t spawn[2][4] = {
+      {1u << WRITE, 1u << BAD, 1u << BAD, 1u << BAD},
+      {1u << READ, 1u << BAD, 1u << BAD, 1u << BAD},
+  };
+  static const uint64_t peer[2][4] = {
+      {1u << BAD, 1u << BAD, 1u, 1u << BAD},
+      {1u << BAD, 1u, 1u << BAD, 1u << BAD},
+  };
+  const sg_effect_clause_t *roles[2] = {&step->rule.second, &step->rule.first};
+  uint8_t owner = SHELL_FLOW_NO_OWNER;
+  sg_error_t error = SG_OK;
+  if (!graph->output_opens_captured || !graph->input_opens_captured)
+    goto opaque;
+  if (!prepare_metered_open_census(graph, NULL, opens, true, visits) ||
+      !prepare_setup_owner_lists(graph, opens, visits))
+    return SG_ERR_TRUNC;
+  uint16_t edge_for_owner[SHELL_DEP_MAX_NODES] = {0};
+  uint8_t direction[SHELL_DEP_MAX_NODES];
+  for (unsigned input = 0; input < 2; ++input) {
+    const sg_effect_clause_t *role = roles[input];
+    prepare_open_scope(opens, role);
+    uint16_t start = input ? opens->count : 0;
+    uint16_t end = input ? start + opens->input_count : opens->count;
+    for (uint16_t i = start; i < end; ++i) {
+      if (++*visits > SG_EFFECT_MAX_VISITS)
+        return SG_ERR_TRUNC;
+      const shell_dep_edge_t *edge = &graph->edges[opens->edges[i]];
+      uint8_t here = (uint8_t)(input ? edge->to : edge->from);
+      uint8_t doc = (uint8_t)(input ? edge->from : edge->to);
+      const shell_dep_node_t *node = &graph->nodes[here];
+      if (node->type == SHELL_NODE_CMD && node->cmd.execution_excluded)
+        continue;
+      fact_truth_t path = cached_open_document(graph, opens, role, doc, NULL);
+      if (path == FACT_NO)
+        continue;
+      owner = here;
+      if (path != FACT_YES || node->type != SHELL_NODE_CMD ||
+          node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count ||
+          node->cmd.group_depth || node->execution_ordinal ||
+          node->cmd.status_pipeline ||
+          graph->nodes[doc].doc.path_open_mode !=
+              (input ? SHELL_DEP_PATH_OPEN_READ : SHELL_DEP_PATH_OPEN_TRUNCATE))
+        goto opaque;
+      fact_truth_t subject =
+          memoized_command_test(subjects, node, role->owner_policy, &error);
+      if (error != SG_OK)
+        return error;
+      if (subject != FACT_YES || edge_for_owner[here] ||
+          original_open_descriptor_grade(
+              input ? edge->target_fd : edge->source_fd,
+              role->original_open_descriptor_plus_one) != FACT_YES ||
+          original_open_mode_grade(graph->nodes[doc].doc.path_open_mode,
+                                   role->path_open_modes) != FACT_YES)
+        goto opaque;
+      uint16_t head = opens->owner_head[here];
+      if (!head || opens->owner_next[head - 1u])
+        goto opaque;
+      /* An incomplete async census must not certify a single blocking open. */
+      if (node->cmd.backgrounded &&
+          (node->cmd.status_background_path_reads != 1u + input ||
+           node->cmd.status_background_path_opens != 2u - input))
+        goto opaque;
+      edge_for_owner[here] = opens->edges[i] + 1u;
+      direction[here] = (uint8_t)input;
+    }
+  }
+  if (owner == SHELL_FLOW_NO_OWNER)
+    return SG_OK;
+  error = prepare_background_parent(graph, 0, visits, parent);
+  if (error != SG_OK)
+    return error;
+  if (!parent->available || !parent->complete_launch_index)
+    goto opaque;
+  error = background_parent_commands(parent, visits);
+  if (error != SG_OK)
+    return error;
+  const shell_flow_graph_t *flow = &parent->graph;
+  uint32_t charge = 8u * flow->point_count + graph->node_count;
+  if (charge > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += charge;
+  const uint64_t *transitions[SHELL_FLOW_MAX_POINTS] = {0};
+  shell_flow_point_set_t barriers = {0};
+  shell_flow_owner_set_t projected = {0};
+  uint16_t roots[3], nroots = shell_flow_completion_roots(flow, roots);
+  for (uint16_t i = 0; i < nroots; ++i)
+    shell_flow_point_insert(&barriers, roots[i]);
+  for (uint16_t i = 0; i < parent->commands.invocation_count; ++i) {
+    uint16_t at = parent->commands.invocation[i];
+    uint8_t who = flow->points[at].owner;
+    if (graph->nodes[who].type == SHELL_NODE_CMD &&
+        graph->nodes[who].cmd.kind == SHELL_COMMAND_SIMPLE &&
+        shell_dep_wait_termination(&graph->nodes[who].cmd) !=
+            SHELL_DEP_WAIT_NOT_OWNING)
+      shell_flow_point_insert(&barriers, at);
+  }
+  for (uint16_t i = 0; i < parent->commands.setup_count; ++i) {
+    uint16_t at = parent->commands.setup[i];
+    uint8_t who = flow->points[at].owner;
+    if (!edge_for_owner[who])
+      continue;
+    transitions[at] = peer[direction[who]];
+    shell_flow_owner_insert(&projected, who);
+  }
+  for (uint16_t i = 0; i < parent->commands.async_launch_count; ++i) {
+    uint16_t at = parent->commands.async_launch[i];
+    uint8_t who = flow->points[at].owner;
+    if (!edge_for_owner[who])
+      continue;
+    transitions[at] = spawn[direction[who]];
+    shell_flow_owner_insert(&projected, who);
+  }
+  for (uint32_t who = 0; who < graph->node_count; ++who)
+    if (edge_for_owner[who] &&
+        !shell_flow_owner_contains(&projected, (uint8_t)who)) {
+      owner = (uint8_t)who;
+      goto opaque;
+    }
+  ensure_flow_schedule(flow, &parent->reached, &parent->schedule);
+  if (!parent->schedule.value.acyclic)
+    goto opaque;
+  uint16_t witness = shell_flow_state_violation(
+      flow, &parent->schedule.value, SHELL_FLOW_ENTRY_ID, 1u,
+      (shell_flow_state_observation_t){1u << BAD, (1u << WRITE) | (1u << READ),
+                                       &barriers},
+      transitions);
+  if (witness == SHELL_FLOW_NO_POINT)
+    return SG_OK;
+  if (flow->points[witness].owner != SHELL_FLOW_NO_OWNER)
+    owner = flow->points[witness].owner;
+opaque:
+  consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX,
+           owner == SHELL_FLOW_NO_OWNER ? UINT32_MAX : owner, UINT32_MAX);
+  return SG_OK;
+}
+
 typedef struct {
   bool direct_ready, saved_ready;
   sg_effect_operand_bytes_t saved_name;
@@ -43109,6 +43271,14 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
       error =
           eval_each_argument(step, graph, commands_indexed ? &commands : NULL,
                              arguments, &each_argument, &visits, &best, &rank);
+      if (error != SG_OK)
+        return error;
+      continue;
+    }
+    if (step->rule.action == SG_EFFECT_REQUIRE_FIFO_RENDEZVOUS) {
+      error =
+          eval_fifo_rendezvous(step, graph, &setup_opens, &background_parent,
+                               &subjects, &visits, &best, &rank);
       if (error != SG_OK)
         return error;
       continue;

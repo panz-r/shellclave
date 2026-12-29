@@ -11518,6 +11518,52 @@ static void test_configurable_attempt_limit(void) {
   st_policy_free(commands);
 }
 
+static void test_declared_fifo_requires_async_open_before_parent_peer(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_BACKGROUND) == SG_OK);
+  st_policy_t *reader = command_policy("consume");
+  st_policy_t *writer = command_policy("produce");
+  sg_effect_rule_t rule = {
+      .id = 60673,
+      .first = {.kind = SG_EFFECT_INPUT_OPEN,
+                .owner_policy = reader,
+                .path = "/project/fifo",
+                .path_length = 13},
+      .second = {.kind = SG_EFFECT_OUTPUT_OPEN_TRUNCATE,
+                 .owner_policy = writer,
+                 .path = "/project/fifo",
+                 .path_length = 13},
+      .action = SG_EFFECT_REQUIRE_FIFO_RENDEZVOUS,
+      .outcome = SG_VERDICT_DENY,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_input_opens = limits.capture_output_opens = true;
+  check_with_limits(gate, "consume <fifo & produce >fifo; wait", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "produce >fifo & consume <fifo; wait", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "consume <fifo; produce >fifo", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "consume <fifo & wait; produce >fifo", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "consume <fifo & produce >other; wait", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "consume <fifo & consume <fifo & produce >fifo; wait",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "consume <fifo & pid=$!; produce >fifo; wait -- \"$pid\"",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "consume <other; produce >log", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(reader);
+  st_policy_free(writer);
+}
+
 static void test_declared_read_recovery_is_required_on_assigned_failure(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -71399,6 +71445,7 @@ int main(void) {
   test_scans_require_independent_stdin_opens();
   test_declared_worker_does_not_consume_read_input_description();
   test_declared_read_recovery_is_required_on_assigned_failure();
+  test_declared_fifo_requires_async_open_before_parent_peer();
   test_literal_recipe_input_prefix();
   test_entry_positional_forwarding();
   test_absent_status_is_not_generic_failure();
