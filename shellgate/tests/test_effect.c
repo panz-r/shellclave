@@ -13399,6 +13399,20 @@ test_decimal_capture_operand_requires_its_live_declared_pattern(void) {
         rule.id);
   check(gate, "[[ inv42 =~ inv([0123456789]+) ]]; bill 42", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, rule.id);
+  char subject[] = "inv42";
+  sg_effect_rule_t receipt = rule;
+  receipt.first.decimal_capture_pattern =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("inv([0123456789]+)");
+  receipt.first.decimal_capture_subject =
+      (sg_effect_operand_bytes_t){subject, sizeof subject - 1u};
+  CHECK(sg_gate_set_effect_rules(gate, &receipt, 1) == SG_OK);
+  subject[3] = '9';
+  check(gate, "[[ inv42 =~ inv([0123456789]+) ]]; bill \"${BASH_REMATCH[1]}\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "[[ inv42 =~ inv([0123456789]+) ]]; "
+        "[[ inv99 =~ inv([0123456789]+) ]]; bill \"${BASH_REMATCH[1]}\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, receipt.id);
   check(gate,
         "[[ inv42 =~ inv([0123456789]+) ]]; "
         "( [[ zone7 =~ zone([0123456789]+) ]] ); bill \"${BASH_REMATCH[1]}\"",
@@ -13406,7 +13420,7 @@ test_decimal_capture_operand_requires_its_live_declared_pattern(void) {
   check(gate,
         "[[ inv42 =~ inv([0123456789]+) ]]; "
         "( bill \"${BASH_REMATCH[1]}\" )",
-        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, receipt.id);
   sg_gate_free(gate);
   st_policy_free(bill);
 }

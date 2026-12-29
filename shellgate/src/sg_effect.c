@@ -3842,6 +3842,7 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
       c->kind != SG_EFFECT_COMMAND_LITERAL_STDIN_PREFIX)
     return false;
   if ((c->decimal_capture_pattern.data || c->decimal_capture_pattern.length ||
+       c->decimal_capture_subject.data || c->decimal_capture_subject.length ||
        c->decimal_capture_argument || c->decimal_capture_slot) &&
       c->kind != SG_EFFECT_COMMAND_DECIMAL_CAPTURE_ORIGIN)
     return false;
@@ -4818,9 +4819,15 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
     return c->path && valid_path(c->path, c->path_length);
   if (c->kind == SG_EFFECT_COMMAND_DECIMAL_CAPTURE_ORIGIN) {
     sg_effect_operand_bytes_t pattern = c->decimal_capture_pattern;
-    return c->owner_policy && !c->path && !c->path_length && !c->peer_policy &&
-           !c->operand_model && pattern.data && pattern.length &&
-           pattern.length <= 64u && !memchr(pattern.data, 0, pattern.length) &&
+    sg_effect_operand_bytes_t subject = c->decimal_capture_subject;
+    bool valid_subject = !subject.length
+                             ? !subject.data
+                             : subject.data && subject.length <= UINT8_MAX &&
+                                   !memchr(subject.data, 0, subject.length);
+    return valid_subject && c->owner_policy && !c->path && !c->path_length &&
+           !c->peer_policy && !c->operand_model && pattern.data &&
+           pattern.length && pattern.length <= 64u &&
+           !memchr(pattern.data, 0, pattern.length) &&
            c->decimal_capture_argument &&
            c->decimal_capture_argument < SHELL_DEP_MAX_TOKENS &&
            c->decimal_capture_slot <= 1u;
@@ -8726,6 +8733,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) size_t
   text += clause->traversal_allowed_subtrees.length;
   text += clause->literal_stdin_prefix.length;
   text += clause->decimal_capture_pattern.length;
+  text += clause->decimal_capture_subject.length;
   if (!clause->operand_model)
     return text;
   ++*models;
@@ -8763,6 +8771,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) void compile_clause(
   copy_operand_bytes(&c->traversal_allowed_subtrees, next_text);
   copy_operand_bytes(&c->literal_stdin_prefix, next_text);
   copy_operand_bytes(&c->decimal_capture_pattern, next_text);
+  copy_operand_bytes(&c->decimal_capture_subject, next_text);
   if (c->operand_model) {
     sg_installed_operand_model_t *installed = (*next_model)++;
     sg_effect_operand_model_t *model = &installed->spec;
@@ -28720,15 +28729,22 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t
           size_t length;
           shell_dep_capture_state_t state = shell_dep_decimal_capture_slot(
               producer, clause->decimal_capture_slot, &value, &length);
-          if (state != SHELL_DEP_CAPTURE_UNPROVED)
+          if (state != SHELL_DEP_CAPTURE_UNPROVED) {
+            sg_effect_operand_bytes_t subject = {
+                producer->conditional_operands[0],
+                producer->conditional_operand_lengths[0]};
+            sg_effect_operand_bytes_t pattern = {
+                producer->conditional_operands[1],
+                producer->conditional_operand_lengths[1]};
             met = state == SHELL_DEP_CAPTURE_SET &&
-                          equal_operand_bytes(
-                              clause->decimal_capture_pattern,
-                              (sg_effect_operand_bytes_t){
-                                  producer->conditional_operands[1],
-                                  producer->conditional_operand_lengths[1]})
+                          equal_operand_bytes(clause->decimal_capture_pattern,
+                                              pattern) &&
+                          (!clause->decimal_capture_subject.length ||
+                           equal_operand_bytes(clause->decimal_capture_subject,
+                                               subject))
                       ? FACT_YES
                       : FACT_NO;
+          }
         }
       }
     }

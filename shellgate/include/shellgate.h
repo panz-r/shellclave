@@ -3440,6 +3440,9 @@ typedef struct {
    * direct head; preceding operands must each occupy one field. Slot 0
    * selects the whole match, slot 1 the captured decimal run. */
   sg_effect_operand_bytes_t decimal_capture_pattern;
+  /* Optional exact literal subject of that occurrence, copied at install.
+   * Another receipt can share the regex without supplying this capture. */
+  sg_effect_operand_bytes_t decimal_capture_subject;
   uint8_t decimal_capture_argument, decimal_capture_slot;
   /* Nonzero delimiter byte, for COMMAND_ARG_NO_BYTE only. */
   uint8_t forbidden_operand_byte;
