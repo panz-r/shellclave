@@ -13414,6 +13414,22 @@ test_decimal_capture_operand_requires_its_live_declared_pattern(void) {
         "[[ inv99 =~ inv([0123456789]+) ]]; bill \"${BASH_REMATCH[1]}\"",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, receipt.id);
   check(gate,
+        "[[ inv42 =~ inv([0123456789]+) ]]; if saved=${BASH_REMATCH[1]}; "
+        "then [[ zone7 =~ zone([0123456789]+) ]]; bill \"$saved\"; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "[[ inv42 =~ inv([0123456789]+) ]]; if saved=${BASH_REMATCH[0]}; "
+        "then [[ zone7 =~ zone([0123456789]+) ]]; bill \"$saved\"; fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, receipt.id);
+  check(gate,
+        "[[ inv42 =~ inv([0123456789]+) ]]; saved=${BASH_REMATCH[1]}; "
+        "[[ zone7 =~ zone([0123456789]+) ]]; bill \"$saved\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, receipt.id);
+  check(gate,
+        "[[ zone7 =~ zone([0123456789]+) ]]; if saved=${BASH_REMATCH[1]}; "
+        "then [[ inv42 =~ inv([0123456789]+) ]]; bill \"$saved\"; fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, receipt.id);
+  check(gate,
         "[[ inv42 =~ inv([0123456789]+) ]]; "
         "( [[ zone7 =~ zone([0123456789]+) ]] ); bill \"${BASH_REMATCH[1]}\"",
         SG_EFFECT_NO_MATCH, 0, 0);

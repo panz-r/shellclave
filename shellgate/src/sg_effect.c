@@ -28622,9 +28622,13 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t eval_fresh_getopts_batch(
 
 typedef struct {
   bool ready;
+  uint16_t register_origins[SHELL_FLOW_MAX_POINTS];
   /* Zero means no arrival was considered. NO_OWNER means unproved or
    * conflicting arrivals; otherwise contains a producer's biased owner. */
   uint8_t source[SHELL_DEP_MAX_NODES];
+  const char *saved_name;
+  size_t saved_length;
+  shell_flow_capture_source_t saved[SHELL_DEP_MAX_NODES];
 } decimal_capture_origin_memo_t;
 
 static SHELL_NONNULL(1, 2, 3, 4, 5) void index_decimal_capture_consumers(
@@ -28632,10 +28636,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void index_decimal_capture_consumers(
     const shell_flow_command_index_t *commands,
     const shell_flow_schedule_t *schedule,
     decimal_capture_origin_memo_t *memo) {
-  uint16_t origins[SHELL_FLOW_MAX_POINTS];
-  shell_flow_decimal_capture_origins(dep, flow, schedule, origins);
+  shell_flow_decimal_capture_origins(dep, flow, schedule,
+                                     memo->register_origins);
   for (uint16_t i = 0; i < commands->invocation_count; ++i) {
-    uint16_t at = commands->invocation[i], from = origins[at];
+    uint16_t at = commands->invocation[i], from = memo->register_origins[at];
     uint8_t owner = flow->points[at].owner, producer = SHELL_FLOW_NO_OWNER;
     if (from < flow->point_count &&
         flow->points[from].kind == SHELL_FLOW_PREDICATE) {
@@ -28650,9 +28654,34 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void index_decimal_capture_consumers(
   memo->ready = true;
 }
 
-static SHELL_NONNULL(1, 2) fact_truth_t
+static SHELL_NONNULL(1, 2, 3, 4, 5, 7) void index_saved_capture_consumers(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule, const char *name, size_t length,
+    decimal_capture_origin_memo_t *memo) {
+  shell_flow_capture_source_t sources[SHELL_FLOW_MAX_POINTS];
+  shell_flow_owner_set_t seen = {0};
+  shell_flow_saved_decimal_capture_sources(
+      dep, flow, schedule, memo->register_origins, name, length, sources);
+  for (uint16_t i = 0; i < commands->invocation_count; ++i) {
+    uint16_t at = commands->invocation[i];
+    uint8_t owner = flow->points[at].owner;
+    shell_flow_capture_source_t *saved = &memo->saved[owner];
+    shell_flow_capture_source_t current = sources[at];
+    if (!shell_flow_owner_contains(&seen, owner))
+      *saved = current;
+    else if (saved->owner != current.owner || saved->slot != current.slot)
+      saved->owner = SHELL_FLOW_NO_OWNER;
+    shell_flow_owner_insert(&seen, owner);
+  }
+  memo->saved_name = name;
+  memo->saved_length = length;
+}
+
+static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
     decimal_capture_argument_matches(const shell_dep_cmd_t *cmd,
-                                     const sg_effect_clause_t *clause) {
+                                     const sg_effect_clause_t *clause,
+                                     const char **name, size_t *length) {
   unsigned at = clause->decimal_capture_argument;
   if (!cmd->effective_command_known || cmd->effective_command_token != 0 ||
       cmd->effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT ||
@@ -28671,6 +28700,11 @@ static SHELL_NONNULL(1, 2) fact_truth_t
   if (shell_word_quoted_match_reference(cmd->tokens[at], cmd->token_lens[at],
                                         &slot))
     return slot == clause->decimal_capture_slot ? FACT_YES : FACT_NO;
+  if (shell_word_quoted_named_parameter(cmd->tokens[at], cmd->token_lens[at],
+                                        name, length) &&
+      shell_word_scalar_name(*name, *length))
+    return FACT_YES;
+  *name = NULL;
   size_t width;
   return shell_word_visit_static_argument(cmd->tokens[at], cmd->token_lens[at],
                                           NULL, NULL, &width)
@@ -28710,7 +28744,10 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t
     if (selected == FACT_YES && commands &&
         shell_flow_command_invocation_status(commands, (uint8_t)owner) ==
             SHELL_FLOW_INVOCATION_REACHED) {
-      met = decimal_capture_argument_matches(&node->cmd, clause);
+      const char *name = NULL;
+      size_t name_length = 0;
+      met = decimal_capture_argument_matches(&node->cmd, clause, &name,
+                                             &name_length);
       if (met == FACT_YES) {
         if (!memo->ready) {
           uint32_t charge = 4u * flow->point_count;
@@ -28723,6 +28760,28 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t
         }
         met = FACT_UNKNOWN;
         uint8_t from = memo->source[owner];
+        if (name) {
+          if (!memo->saved_name || memo->saved_length != name_length ||
+              memcmp(name, memo->saved_name, name_length)) {
+            uint32_t charge = 4u * flow->point_count;
+            if (charge > SG_EFFECT_MAX_VISITS - *visits)
+              return SG_ERR_TRUNC;
+            *visits += charge;
+            index_saved_capture_consumers(graph, flow, commands,
+                                          &schedule->value, name, name_length,
+                                          memo);
+          }
+          shell_flow_capture_source_t saved = memo->saved[owner];
+          if (saved.owner != SHELL_FLOW_NO_OWNER &&
+              saved.slot != clause->decimal_capture_slot) {
+            met = FACT_NO;
+            from = SHELL_FLOW_NO_OWNER;
+          } else {
+            from = saved.owner == SHELL_FLOW_NO_OWNER
+                       ? SHELL_FLOW_NO_OWNER
+                       : (uint8_t)(saved.owner + 1u);
+          }
+        }
         if (from && from != SHELL_FLOW_NO_OWNER) {
           source = from - 1u;
           const shell_dep_cmd_t *producer = &graph->nodes[source].cmd;

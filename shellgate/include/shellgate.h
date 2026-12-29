@@ -3437,8 +3437,9 @@ typedef struct {
   sg_effect_operand_bytes_t literal_stdin_prefix;
   /* COMMAND_DECIMAL_CAPTURE_ORIGIN only. The exact source regex is copied
    * at install. Select an ordinary one-based argv ordinal after the
-   * direct head; preceding operands must each occupy one field. Slot 0
-   * selects the whole match, slot 1 the captured decimal run. */
+   * direct head; preceding operands must each occupy one field. The
+   * argument may read the slot directly or an unchanged quoted scalar
+   * saved from it. Slot zero is the whole match; one is the decimal run. */
   sg_effect_operand_bytes_t decimal_capture_pattern;
   /* Optional exact literal subject of that occurrence, copied at install.
    * Another receipt can share the regex without supplying this capture. */
