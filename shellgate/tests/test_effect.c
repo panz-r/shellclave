@@ -11601,6 +11601,27 @@ static void test_declared_restore_pops_the_latest_save_key(void) {
   check(gate, "push_env A; pop_env \"$x\"", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
         rule.id);
   check(gate, "pop_env A", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.restore_phase[0] = SG_EFFECT_PROTOCOL_RAW_SUCCESS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "push_env A && pop_env A", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "push_env A; pop_env A", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  rule.restore_phase[1] = SG_EFFECT_PROTOCOL_RAW_SUCCESS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "push_env A && pop_env A", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  rule.restore_phase[1] = SG_EFFECT_PROTOCOL_RAW_FAILURE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "push_env A && pop_env A", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  rule.second.owner_policy = save;
+  rule.second.operand_model = &save_key;
+  rule.restore_phase[0] = SG_EFFECT_PROTOCOL_INVOCATION;
+  rule.restore_phase[1] = SG_EFFECT_PROTOCOL_RAW_SUCCESS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "push_env A", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.restore_phase[1] = (sg_effect_protocol_phase_t)255;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(save);
   st_policy_free(restore);

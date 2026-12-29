@@ -5700,6 +5700,10 @@ static bool valid_timing(sg_effect_timing_t timing) {
 
 static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
                                            uint8_t *pipe_rows) {
+  for (unsigned role = 0; role < 2; ++role)
+    if ((unsigned)r->restore_phase[role] > SG_EFFECT_PROTOCOL_RAW_FAILURE ||
+        (r->restore_phase[role] && r->action != SG_EFFECT_REQUIRE_LIFO_RESTORE))
+      return false;
   if (r->read_recovery_head_only &&
       r->action != SG_EFFECT_REQUIRE_ASSIGNED_READ_RECOVERY)
     return false;
@@ -28232,6 +28236,51 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t eval_assigned_read_recovery(
   return SG_OK;
 }
 
+/* A caller supplies one event ID (zero is absent) per command phase.
+ * Resolve phase ports through the same reached sparse census for both
+ * authored protocols and policy-generated transition tables. */
+typedef struct {
+  uint8_t owner[3][SHELL_DEP_MAX_NODES];
+} phase_transition_ids_t;
+
+typedef struct {
+  const uint16_t *points;
+  uint16_t count;
+} reached_command_phase_t;
+
+static SHELL_NONNULL(1) reached_command_phase_t
+    reached_command_phase(const shell_flow_command_index_t *commands,
+                          sg_effect_protocol_phase_t phase) {
+  switch (phase) {
+  case SG_EFFECT_PROTOCOL_RAW_SUCCESS:
+    return (reached_command_phase_t){commands->success,
+                                     commands->success_count};
+  case SG_EFFECT_PROTOCOL_RAW_FAILURE:
+    return (reached_command_phase_t){commands->failure,
+                                     commands->failure_count};
+  default:
+    return (reached_command_phase_t){commands->invocation,
+                                     commands->invocation_count};
+  }
+}
+
+static SHELL_NONNULL(1, 2, 3, 4, 5) void project_phase_transition_rows(
+    const shell_flow_graph_t *flow, const shell_flow_command_index_t *commands,
+    const phase_transition_ids_t *ids, const uint64_t *const *rows,
+    const uint64_t **transitions) {
+  for (unsigned lane = 0; lane < 3; ++lane) {
+    reached_command_phase_t points = reached_command_phase(
+        commands,
+        (sg_effect_protocol_phase_t)(SG_EFFECT_PROTOCOL_INVOCATION + lane));
+    for (uint16_t j = 0; j < points.count; ++j) {
+      uint16_t at = points.points[j];
+      uint8_t event = ids->owner[lane][flow->points[at].owner];
+      if (event)
+        transitions[at] = rows[event - 1u];
+    }
+  }
+}
+
 /* Project independently declared events onto disjoint phases of a command.
  * Refuse a missing or ambiguous mapping within any one phase
  * rather than pretending those invocations leave the protocol unchanged. */
@@ -28245,7 +28294,7 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t eval_protocol_invariant(
     return SG_ERR_TRUNC;
   *visits += graph->node_count;
   const sg_effect_protocol_t spec = step->rule.protocol;
-  uint8_t by_phase[3][SHELL_DEP_MAX_NODES] = {{0}};
+  phase_transition_ids_t by_phase = {0};
   uint8_t witness = SHELL_FLOW_NO_OWNER;
   uint8_t selected_owner = SHELL_FLOW_NO_OWNER;
   for (uint32_t owner = 0; owner < graph->node_count; ++owner) {
@@ -28294,11 +28343,11 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t eval_protocol_invariant(
       if (grade == FACT_NO)
         continue;
       unsigned lane = spec.events[i].phase - SG_EFFECT_PROTOCOL_INVOCATION;
-      if (grade != FACT_YES || by_phase[lane][owner]) {
+      if (grade != FACT_YES || by_phase.owner[lane][owner]) {
         ambiguous = true;
         break;
       }
-      by_phase[lane][owner] = (uint8_t)(i + 1u);
+      by_phase.owner[lane][owner] = (uint8_t)(i + 1u);
       any = true;
     }
     if (!any || ambiguous) {
@@ -28315,18 +28364,10 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t eval_protocol_invariant(
       return SG_ERR_TRUNC;
     *visits += charge;
     const uint64_t *transitions[SHELL_FLOW_MAX_POINTS] = {0};
-    const uint16_t *lanes[] = {commands->invocation, commands->success,
-                               commands->failure};
-    const uint16_t counts[] = {commands->invocation_count,
-                               commands->success_count,
-                               commands->failure_count};
-    for (unsigned lane = 0; lane < 3; ++lane)
-      for (uint16_t j = 0; j < counts[lane]; ++j) {
-        uint16_t at = lanes[lane][j];
-        uint8_t event = by_phase[lane][flow->points[at].owner];
-        if (event)
-          transitions[at] = spec.events[event - 1u].next;
-      }
+    const uint64_t *rows[32];
+    for (unsigned event = 0; event < spec.event_count; ++event)
+      rows[event] = spec.events[event].next;
+    project_phase_transition_rows(flow, commands, &by_phase, rows, transitions);
     shell_flow_point_set_t exits = {0};
     shell_flow_point_insert(&exits, SHELL_FLOW_EXIT_SUCCESS_ID);
     shell_flow_point_insert(&exits, SHELL_FLOW_EXIT_FAILURE_ID);
@@ -39228,7 +39269,11 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t eval_lifo_restore(
     command_subject_index_t *subjects, uint32_t *visits,
     sg_effect_result_t *best, int *rank) {
   enum { KEYS = 3, STACKS = 40, BAD = STACKS };
-  uint8_t event[SHELL_DEP_MAX_NODES] = {0};
+  phase_transition_ids_t events = {0};
+  unsigned push_phase = protocol_phase(step->rule.restore_phase[0], false) -
+                        SG_EFFECT_PROTOCOL_INVOCATION;
+  unsigned pop_phase = protocol_phase(step->rule.restore_phase[1], false) -
+                       SG_EFFECT_PROTOCOL_INVOCATION;
   uint8_t first = SHELL_FLOW_NO_OWNER, witness = SHELL_FLOW_NO_OWNER;
   route_keys_t keys;
   route_keys_init(&keys);
@@ -39261,12 +39306,15 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t eval_lifo_restore(
       continue;
     if (first == SHELL_FLOW_NO_OWNER)
       first = owner;
-    if ((push && pop) || push > KEYS || pop > KEYS ||
+    if ((push && pop && push_phase == pop_phase) || push > KEYS || pop > KEYS ||
         status != SHELL_FLOW_INVOCATION_REACHED) {
       witness = owner;
       goto report;
     }
-    event[owner] = push ? push : KEYS + pop;
+    if (push)
+      events.owner[push_phase][owner] = push;
+    if (pop)
+      events.owner[pop_phase][owner] = KEYS + pop;
   }
   if (first == SHELL_FLOW_NO_OWNER)
     return SG_OK;
@@ -39289,12 +39337,10 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t eval_lifo_restore(
       table[KEYS + key - 1u][state] = UINT64_C(1) << parent;
     }
   const uint64_t *transitions[SHELL_FLOW_MAX_POINTS] = {0};
-  for (uint16_t i = 0; i < commands->invocation_count; ++i) {
-    uint16_t at = commands->invocation[i];
-    uint8_t id = event[flow->points[at].owner];
-    if (id)
-      transitions[at] = table[id - 1u];
-  }
+  const uint64_t *rows[KEYS * 2u];
+  for (unsigned event = 0; event < KEYS * 2u; ++event)
+    rows[event] = table[event];
+  project_phase_transition_rows(flow, commands, &events, rows, transitions);
   shell_flow_point_set_t exits = {0};
   uint16_t roots[3], nroots = shell_flow_completion_roots(flow, roots);
   for (uint16_t i = 0; i < nroots; ++i)

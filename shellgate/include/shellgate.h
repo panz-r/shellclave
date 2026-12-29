@@ -5081,6 +5081,11 @@ typedef struct {
    * is a caller-supplied platform/executor assumption, never a measurement. */
   const st_policy_t *atomic_record_form;
   uint32_t maximum_record_bytes, pipe_atomic_bytes;
+  /* LIFO_RESTORE only. Save and restore phases independently default to
+   * invocation. A raw-success effect does not credit failed setup or an
+   * attempted call that returned failure; the converse applies to
+   * raw-failure effects. All effects remain caller-declared contracts. */
+  sg_effect_protocol_phase_t restore_phase[2];
   /* ASSIGNED_READ_RECOVERY only. Match the recovery policy on its exact
    * effective head when the declared behavior covers unresolved operands. */
   bool read_recovery_head_only;
