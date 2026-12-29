@@ -1204,6 +1204,22 @@ shell_flow_time_bound_t shell_flow_time_bound(
     const shell_flow_time_event_t *events,
     const shell_flow_point_set_t *observed) SHELL_NONNULL(1, 2, 3, 4);
 
+#define SHELL_FLOW_MIXED_ORIGIN (UINT16_MAX - 1u)
+
+/* Most recent selected barrier on every modeled route to each point
+ * (before processing the point itself). The start identifies the initial
+ * epoch. Different incoming origins join to MIXED_ORIGIN; unreachable
+ * points are NO_POINT. A reached barrier sets an exact origin again.
+ * Use the shared full schedule rooted at start, including cycles. The
+ * caller supplies point_count output slots, separate from the inputs.
+ * O(V+E) time and O(V) scratch; no per-point origin sets or unrolling. */
+void shell_flow_barrier_origin_index(const shell_flow_graph_t *graph,
+                                     const shell_flow_schedule_t *schedule,
+                                     uint16_t start,
+                                     const shell_flow_point_set_t *barriers,
+                                     uint16_t *origins)
+    SHELL_NONNULL(1, 2, 4, 5);
+
 typedef struct {
   shell_flow_point_set_t all_success, last_success, may_have_retired;
 } shell_flow_wait_termination_index_t;

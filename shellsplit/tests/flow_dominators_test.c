@@ -3993,6 +3993,46 @@ static void declared_time_only_charges_cycles_with_a_serial_dependency(void) {
   CHECK(bound.point == 5 && bound.units == 2);
 }
 
+static void barrier_origins_split_only_definite_wait_epochs(void) {
+  shell_flow_graph_t graph = {
+      .point_count = 8,
+      .points = {{.successor_count = 2, .successor = {1, 2}},
+                 {.successor_count = 1, .successor = {3}},
+                 {.successor_count = 1, .successor = {3}},
+                 {.successor_count = 1, .successor = {4}},
+                 {.successor_count = 1, .successor = {5}},
+                 {.successor_count = 1, .successor = {6}},
+                 {.successor_count = 0},
+                 {.successor_count = 0}}};
+  shell_flow_point_set_t reached, barriers = {0};
+  shell_flow_schedule_t schedule;
+  uint16_t origin[8];
+  shell_flow_point_insert(&barriers, 1);
+  shell_flow_point_insert(&barriers, 4);
+  shell_flow_forward_index(&graph, 0, &reached);
+  shell_flow_schedule_build(&graph, &reached, &schedule);
+  shell_flow_barrier_origin_index(&graph, &schedule, 0, &barriers, origin);
+  CHECK(origin[1] == 0 && origin[2] == 0);
+  CHECK(origin[3] == SHELL_FLOW_MIXED_ORIGIN);
+  CHECK(origin[4] == SHELL_FLOW_MIXED_ORIGIN && origin[5] == 4 &&
+        origin[6] == 4);
+  CHECK(origin[7] == SHELL_FLOW_NO_POINT);
+
+  /* After a loop backedge merges the entry epoch with the later one,
+   * the next definite barrier still loses no precision on its outgoing lane. */
+  graph.points[6].successor_count = 1;
+  graph.points[6].successor[0] = 0;
+  shell_flow_forward_index(&graph, 0, &reached);
+  shell_flow_schedule_build(&graph, &reached, &schedule);
+  CHECK(!schedule.acyclic);
+  shell_flow_barrier_origin_index(&graph, &schedule, 0, &barriers, origin);
+  CHECK(origin[0] == SHELL_FLOW_MIXED_ORIGIN &&
+        origin[2] == SHELL_FLOW_MIXED_ORIGIN);
+  CHECK(origin[4] == SHELL_FLOW_MIXED_ORIGIN && origin[5] == 4 &&
+        origin[6] == 4);
+  CHECK(origin[7] == SHELL_FLOW_NO_POINT);
+}
+
 static void prefix_visit_count_excludes_only_the_final_encounter(void) {
   shell_flow_graph_t graph = {
       .point_count = 4,
@@ -19434,6 +19474,7 @@ int main(void) {
   prefix_visit_count_excludes_only_the_final_encounter();
   declared_time_uses_max_for_forks_and_sum_for_sequences();
   declared_time_only_charges_cycles_with_a_serial_dependency();
+  barrier_origins_split_only_definite_wait_epochs();
   finite_protocol_checks_each_reached_commit();
   plain_scalar_comparison_keeps_both_boolean_routes();
   wait_termination_index_separates_success_from_failed_setup();
