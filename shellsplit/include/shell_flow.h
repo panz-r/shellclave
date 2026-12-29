@@ -200,7 +200,7 @@ bool shell_flow_graph_build(const shell_dep_graph_t *graph,
 
 /* Same input, ownership, and failure rules, but also admits certified
  * synchronous external launch cohorts retained by capture_launch_env.
- * All members read one incoming parent export state at possible launch.
+ * External members read one incoming parent export state at possible launch.
  * Supported descriptor setup remains in the dependency graph; this
  * projection does not establish its success, member invocation or raw
  * return coverage, or the order of effects across members. */
@@ -777,6 +777,22 @@ void shell_flow_editor_write_index_build(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
     const shell_flow_command_index_t *commands,
     shell_flow_editor_write_index_t *out) SHELL_NONNULL(1, 2, 3, 4);
+
+/* External members of synchronous launch-only cohorts. Anchored includes
+ * members of represented cohorts whether reached or not. Possible is its
+ * entry-reached subset. Neither set includes Bash builtins, nor does either
+ * grant an invocation, raw return, successful setup or a child ordering. */
+typedef struct {
+  shell_flow_owner_set_t anchored, possible;
+} shell_flow_pipeline_launch_index_t;
+
+/* dep and graph are the unchanged result pair of a successful (possibly
+ * launch-only) CFG build; reached is its initialized forward index. out is
+ * disjoint. O(points + retained cohort members), no allocation. */
+void shell_flow_pipeline_launch_index_build(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_point_set_t *reached,
+    shell_flow_pipeline_launch_index_t *out) SHELL_NONNULL(1, 2, 3, 4);
 
 /* Return the first reached invocation owner at or after start, or NO_OWNER.
  * start is in 0..SHELL_DEP_MAX_NODES (the upper bound is past the end).

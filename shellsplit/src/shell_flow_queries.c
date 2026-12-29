@@ -1134,6 +1134,56 @@ void shell_flow_pipeline_source_heads(const shell_dep_graph_t *dep,
   }
 }
 
+/* A certified status point is the head of one complete retained run.
+ * Walk only its own member sequence, skipping documents between owners. */
+static SHELL_NONNULL(1, 2, 3) uint16_t
+    flow_next_launch_cohort(const shell_dep_graph_t *dep,
+                            const shell_flow_graph_t *graph, uint16_t *cursor) {
+  while (*cursor < graph->point_count) {
+    uint16_t at = (*cursor)++;
+    const shell_flow_point_t *point = &graph->points[at];
+    if (point->kind == SHELL_FLOW_PIPELINE_STATUS &&
+        dep->nodes[point->owner].cmd.status_pipeline_launch_cohort)
+      return at;
+  }
+  return SHELL_FLOW_NO_POINT;
+}
+
+static SHELL_NONNULL(1, 2) uint8_t
+    flow_next_cohort_external(const shell_dep_graph_t *dep, uint8_t *cursor) {
+  while (*cursor != SHELL_FLOW_NO_OWNER) {
+    uint8_t owner = (*cursor)++;
+    const shell_dep_node_t *node = &dep->nodes[owner];
+    if (node->type != SHELL_NODE_CMD)
+      continue;
+    if (shell_dep_pipeline_tail(node->cmd.status_pipeline))
+      *cursor = SHELL_FLOW_NO_OWNER;
+    if (node->cmd.kind == SHELL_COMMAND_SIMPLE &&
+        !node->cmd.status_builtin_return)
+      return owner;
+  }
+  return SHELL_FLOW_NO_OWNER;
+}
+
+void shell_flow_pipeline_launch_index_build(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_point_set_t *reached,
+    shell_flow_pipeline_launch_index_t *out) {
+  *out = (shell_flow_pipeline_launch_index_t){0};
+  uint16_t cursor = 0;
+  for (uint16_t at; (at = flow_next_launch_cohort(dep, graph, &cursor)) !=
+                    SHELL_FLOW_NO_POINT;) {
+    uint8_t member = graph->points[at].owner;
+    bool possible = shell_flow_point_contains(reached, at);
+    for (uint8_t owner; (owner = flow_next_cohort_external(dep, &member)) !=
+                        SHELL_FLOW_NO_OWNER;) {
+      shell_flow_owner_insert(&out->anchored, owner);
+      if (possible)
+        shell_flow_owner_insert(&out->possible, owner);
+    }
+  }
+}
+
 void shell_flow_pipeline_status_index_build(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
     const shell_flow_point_set_t *reached,
@@ -3761,32 +3811,18 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
    * parent state: any supported local setup belongs to its own child.
    * Publish the environment at possible launch, without adding sequential
    * invocation or raw-return points. */
-  uint8_t heads[SHELL_DEP_MAX_NODES];
-  bool heads_ready = false;
-  for (uint16_t at = 0; at < graph->point_count; ++at) {
-    const shell_flow_point_t *point = &graph->points[at];
-    if (point->kind != SHELL_FLOW_PIPELINE_STATUS || !incoming[at] ||
-        !dep->nodes[point->owner].cmd.status_pipeline_launch_cohort)
+  uint16_t cursor = 0;
+  for (uint16_t at; (at = flow_next_launch_cohort(dep, graph, &cursor)) !=
+                    SHELL_FLOW_NO_POINT;) {
+    if (!incoming[at])
       continue;
-    if (!heads_ready) {
-      shell_flow_pipeline_source_heads(dep, heads);
-      heads_ready = true;
-    }
-    for (uint16_t owner = point->owner;
-         owner < dep->node_count && (dep->nodes[owner].type != SHELL_NODE_CMD ||
-                                     heads[owner] == point->owner);
-         ++owner) {
-      if (dep->nodes[owner].type != SHELL_NODE_CMD)
-        continue;
-      if (dep->nodes[owner].cmd.kind == SHELL_COMMAND_SIMPLE &&
-          !dep->nodes[owner].cmd.status_builtin_return) {
-        if (exact)
-          exact->alternatives[owner] = incoming[at];
-        else
-          launch[owner] = (uint8_t)incoming[at];
-      }
-      if (shell_dep_pipeline_tail(dep->nodes[owner].cmd.status_pipeline))
-        break;
+    uint8_t member = graph->points[at].owner;
+    for (uint8_t owner; (owner = flow_next_cohort_external(dep, &member)) !=
+                        SHELL_FLOW_NO_OWNER;) {
+      if (exact)
+        exact->alternatives[owner] = incoming[at];
+      else
+        launch[owner] = (uint8_t)incoming[at];
     }
   }
   /* Parent launches read the incoming environment at their own point.

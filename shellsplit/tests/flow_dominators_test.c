@@ -8435,6 +8435,28 @@ static void concurrent_pipeline_launch_inherits_one_export_snapshot(void) {
     }
     CHECK(builtin_count == (i == 2 ? 2u : 1u) && external_count == 2u);
   }
+  const char partial_reach[] =
+      "false && producer | peer; command false | later | sink";
+  CHECK(shellsplit_test_dep_graph_parse(partial_reach,
+                                        sizeof partial_reach - 1u, "/project",
+                                        &limits, &dep) == SHELL_DEP_OK);
+  CHECK(shell_flow_launch_environment_graph_build(&dep, &graph));
+  shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_pipeline_launch_index_t launches;
+  shell_flow_pipeline_launch_index_build(&dep, &graph, &reached, &launches);
+  unsigned anchored = 0, possible = 0;
+  for (uint8_t owner = 0;
+       (owner = shell_flow_owner_next(&launches.anchored, owner)) !=
+       SHELL_FLOW_NO_OWNER;
+       ++owner) {
+    CHECK(dep.nodes[owner].cmd.status_pipeline_launch_cohort &&
+          !dep.nodes[owner].cmd.status_builtin_return);
+    bool reached_owner = shell_flow_owner_contains(&launches.possible, owner);
+    CHECK(reached_owner == (anchored >= 2u));
+    ++anchored;
+    possible += reached_owner;
+  }
+  CHECK(anchored == 4u && possible == 2u);
   const char not_cohort[] = "command true | producer";
   CHECK(shellsplit_test_dep_graph_parse(not_cohort, sizeof not_cohort - 1u,
                                         "/project", &limits,
