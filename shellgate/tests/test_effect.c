@@ -11771,6 +11771,8 @@ static void test_public_observation_count_must_not_depend_on_branch(void) {
   check(gate, "if eligibility_probe; then award; public_tick; fi",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "if [[ $eligible == yes ]]; then award; fi; public_tick",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "if [[ $eligible == yes ]]; then award; public_tick; fi",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "if probe; then public_tick; else public_tick; fi",
         SG_EFFECT_NO_MATCH, 0, 0);

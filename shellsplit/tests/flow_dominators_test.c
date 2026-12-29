@@ -3653,6 +3653,45 @@ static void wait_termination_index_separates_success_from_failed_setup(void) {
   }
 }
 
+static void plain_scalar_comparison_keeps_both_boolean_routes(void) {
+  static shell_dep_graph_t dep;
+  static const char *const covered[] = {
+      "if [[ $eligible == yes ]]; then award; else decline; fi",
+      "if ! [[ \"$eligible\" != yes ]]; then award; else decline; fi",
+      "if [[ -n ${eligible} ]]; then award; else decline; fi",
+  };
+  for (size_t t = 0; t < sizeof covered / sizeof *covered; ++t) {
+    const char *source = covered[t];
+    shell_flow_graph_t graph;
+    shell_flow_point_set_t reached;
+    CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    CHECK(shell_flow_graph_build(&dep, &graph));
+    shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+    unsigned observations = 0, invocations = 0;
+    for (uint16_t at = 0; at < graph.point_count; ++at) {
+      const shell_flow_point_t *point = &graph.points[at];
+      CHECK(!shell_flow_point_contains(&reached, at) ||
+            point->kind != SHELL_FLOW_EXIT_TERMINATED);
+      if (point->kind == SHELL_FLOW_PREDICATE) {
+        ++observations;
+        CHECK(point->returning_status == SHELL_STATUS_EITHER);
+        CHECK(point->successor_count == 2u);
+      }
+      if (point->kind == SHELL_FLOW_INVOKE &&
+          shell_flow_point_contains(&reached, at))
+        ++invocations;
+    }
+    CHECK(observations == 1u && invocations == 2u);
+  }
+  static const char opaque[] = "if [[ $eligible == y* ]]; then award; fi";
+  shell_flow_graph_t graph;
+  CHECK(shellsplit_test_dep_graph_parse(opaque, sizeof opaque - 1u, "/project",
+                                        NULL, &dep) == SHELL_DEP_OK);
+  CHECK(!shell_flow_graph_build(&dep, &graph));
+}
+
 static void exit_visit_count_range_handles_branching_and_cycles(void) {
   shell_flow_graph_t graph = {
       .point_count = 6,
@@ -12814,7 +12853,6 @@ static void unsupported_predicate_setup(void) {
       "[[ -n x ]] >\"$DEST\" && next",
       "time (( 1 )) >receipt && next",
       "[[ -z x ]] >receipt | [[ -n x ]] >other && next",
-      "[[ -n \"$mode\" ]] && next",
       "[[ -f config && -n \"$mode\" ]] && next",
   };
   const char *const moved_source[] = {
@@ -19115,6 +19153,7 @@ int main(void) {
   capture_replay_counts_loss_and_literal_replacement();
   literal_brace_products_keep_each_tuple();
   exit_visit_count_range_handles_branching_and_cycles();
+  plain_scalar_comparison_keeps_both_boolean_routes();
   wait_termination_index_separates_success_from_failed_setup();
   path_words_keep_process_capability_origin();
   launch_literal_heredoc();

@@ -27531,6 +27531,39 @@ static SHELL_NONNULL(1) bool dep_loop_plain_scalar_name_allowed(
   return dep_loop_extra_scalar_name_allowed(name, length);
 }
 
+/* [[ .. ]] suppresses field splitting and pathname expansion of its
+ * operands. The executor freezes the option context; here one plain named
+ * read and a fixed literal comparison need only both Boolean continuations,
+ * not any guessed value. Keep parameter operators and pattern interpretation
+ * outside this small source certificate. */
+bool shell_dep_flow_scalar_string_predicate(const shell_dep_cmd_t *cmd) {
+  if (!cmd->conditional_unresolved || cmd->conditional_arithmetic_unresolved ||
+      cmd->kind != SHELL_COMMAND_CONDITIONAL ||
+      cmd->conditional_truth != SHELL_CONDITIONAL_UNKNOWN)
+    return false;
+  shell_conditional_predicate_t pred = cmd->conditional_predicate;
+  bool unary = pred == SHELL_CONDITIONAL_STRING_NONEMPTY ||
+               pred == SHELL_CONDITIONAL_STRING_EMPTY;
+  if ((!unary && pred != SHELL_CONDITIONAL_STRING_EQUAL &&
+       pred != SHELL_CONDITIONAL_STRING_NOT_EQUAL) ||
+      cmd->conditional_operand_count != (unary ? 1u : 2u))
+    return false;
+  const char *word = cmd->conditional_operands[0], *name;
+  size_t width = cmd->conditional_operand_lengths[0], length;
+  if (!word ||
+      !(shell_word_quoted_named_parameter(word, width, &name, &length) ||
+        shell_source_word_parameter_name(word, width, &name, &length)) ||
+      shell_ascii_digit((unsigned char)name[0]) ||
+      !dep_loop_plain_scalar_name_allowed(name, length))
+    return false;
+  if (unary)
+    return true;
+  const char *literal = cmd->conditional_operands[1];
+  return literal && shell_source_visit_static_argument(
+                        literal, cmd->conditional_operand_lengths[1],
+                        dep_single_argument_byte, NULL);
+}
+
 bool shell_dep_job_capture_document(const shell_dep_doc_t *doc) {
   return doc->kind == SHELL_DOC_ENVVAR && !doc->flags && doc->name &&
          doc->name_len && doc->value &&

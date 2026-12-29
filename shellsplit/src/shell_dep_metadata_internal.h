@@ -370,6 +370,11 @@ static inline SHELL_NONNULL(1) bool shell_dep_pipeline_external_return(
   return !cmd->status_builtin_return && shell_dep_pipeline_invocation(cmd);
 }
 
+/* Narrow source Boolean coverage for a simple unresolved scalar string
+ * predicate, independently of its runtime truth. */
+bool shell_dep_flow_scalar_string_predicate(const shell_dep_cmd_t *cmd)
+    SHELL_NONNULL(1);
+
 /* Shared exact RHS and neutral scalar check for a captured last handle. */
 bool shell_dep_job_capture_document(const shell_dep_doc_t *doc)
     SHELL_NONNULL(1);
