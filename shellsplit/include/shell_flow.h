@@ -1785,6 +1785,16 @@ void shell_flow_forward_cut_index(const shell_flow_graph_t *graph,
                                   shell_flow_point_set_t *out)
     SHELL_NONNULL(1, 2, 3, 4);
 
+/* Index supported Bash parser batches whose invocation can only be
+ * reached with a fresh cursor. Resets on alternate routes can jointly
+ * cover a merge. The caller supplies the full reached set. One forward
+ * closure and O(points + owners) transient space; no per-rule walk. */
+void shell_flow_getopts_fresh_batches(const shell_dep_graph_t *dep,
+                                      const shell_flow_graph_t *flow,
+                                      const shell_flow_point_set_t *reached,
+                                      shell_flow_owner_set_t *out)
+    SHELL_NONNULL(1, 2, 3, 4);
+
 /* Decide a lowest-target cut query from the roots alone when possible.
  * True sets witness to the least uncut target if it is already a root, or
  * NO_POINT when there are no uncut targets. False leaves witness unchanged

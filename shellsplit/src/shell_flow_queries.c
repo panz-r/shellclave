@@ -2089,6 +2089,71 @@ void shell_flow_forward_edge_cut_index(const shell_flow_graph_t *graph,
   (void)flow_forward_filtered_search(graph, roots, NULL, cuts, out, NULL, NULL);
 }
 
+void shell_flow_getopts_fresh_batches(const shell_dep_graph_t *dep,
+                                      const shell_flow_graph_t *flow,
+                                      const shell_flow_point_set_t *reached,
+                                      shell_flow_owner_set_t *out) {
+  shell_flow_point_set_t roots = {0}, resets = {0}, batches = {0}, stale;
+  shell_flow_owner_set_t blocked = {0};
+  uint8_t forms[SHELL_DEP_MAX_NODES] = {0};
+  shell_flow_point_insert(&roots, SHELL_FLOW_ENTRY_ID);
+  for (uint16_t at = 0; at < flow->point_count; ++at) {
+    if (!shell_flow_point_contains(reached, at))
+      continue;
+    const shell_flow_point_t *point = &flow->points[at];
+    switch ((shell_flow_point_kind_t)point->kind) {
+    case SHELL_FLOW_OPTIND_RESET:
+      shell_flow_point_insert(&resets, at);
+      continue;
+    case SHELL_FLOW_INVOKE:
+      if (point->owner < dep->node_count &&
+          dep->nodes[point->owner].type == SHELL_NODE_CMD) {
+        const shell_dep_cmd_t *cmd = &dep->nodes[point->owner].cmd;
+        /* A source may be emitted at more than one status port. Decode
+         * its request once and combine all of those arrivals by owner. */
+        const uint8_t owner = point->owner;
+        if (!forms[owner])
+          forms[owner] = (uint8_t)shell_dep_getopts_form(cmd) + 1u;
+        shell_dep_getopts_form_t form = forms[owner] - 1u;
+        if (form == SHELL_DEP_GETOPTS_EXPLICIT)
+          shell_flow_point_insert(&batches, at);
+        if (form == SHELL_DEP_GETOPTS_REJECTED_BEFORE_SCAN ||
+            (form == SHELL_DEP_GETOPTS_NOT_PARENT &&
+             shell_dep_job_analysis_preserves_scalar(cmd, "OPTIND", 6u)))
+          continue;
+      }
+      break;
+    case SHELL_FLOW_PREDICATE:
+      if (point->owner < dep->node_count &&
+          dep->nodes[point->owner].type == SHELL_NODE_CMD &&
+          shell_dep_flow_scalar_string_predicate(&dep->nodes[point->owner].cmd))
+        continue;
+      break;
+    case SHELL_FLOW_FILE_SETUP:
+    case SHELL_FLOW_PIPELINE_STATUS:
+    case SHELL_FLOW_SCOPE_ENTRY:
+    case SHELL_FLOW_SCOPE_RESTORE:
+    case SHELL_FLOW_STATUS_CASE:
+      break;
+    default:
+      continue;
+    }
+    for (uint8_t e = 0; e < point->successor_count; ++e)
+      shell_flow_point_insert(&roots, point->successor[e]);
+  }
+  shell_flow_forward_cut_index(flow, &roots, &resets, &stale);
+  memset(out, 0, sizeof(*out));
+  for (uint16_t at = 0; at < flow->point_count; ++at) {
+    if (!shell_flow_point_contains(&batches, at))
+      continue;
+    uint8_t owner = flow->points[at].owner;
+    shell_flow_owner_insert(
+        shell_flow_point_contains(&stale, at) ? &blocked : out, owner);
+  }
+  for (unsigned j = 0; j < sizeof(out->bits); ++j)
+    out->bits[j] &= (uint8_t)~blocked.bits[j];
+}
+
 bool shell_flow_walk_reverse(const shell_flow_graph_t *graph,
                              const shell_flow_reverse_t *index,
                              const uint16_t *roots, uint16_t root_count,
