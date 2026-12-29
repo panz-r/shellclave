@@ -2910,6 +2910,66 @@ void shell_flow_barrier_origin_index(const shell_flow_graph_t *graph,
   flow_barrier_index(graph, schedule, start, barriers, origins, NULL);
 }
 
+void shell_flow_exit_trap_index_build(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_schedule_t *schedule,
+    const shell_flow_command_index_t *commands,
+    shell_flow_exit_trap_index_t *out) {
+  memset(out, 0, sizeof *out);
+  shell_flow_point_set_t barriers = {0};
+  uint16_t labels[SHELL_FLOW_MAX_POINTS], origins[SHELL_FLOW_MAX_POINTS];
+  shell_flow_point_insert(&barriers, SHELL_FLOW_ENTRY_ID);
+  labels[SHELL_FLOW_ENTRY_ID] = SHELL_DEP_EXIT_TRAP_DEFAULT;
+  for (uint16_t at = 0; at < flow->point_count; ++at) {
+    const shell_flow_point_t *point = &flow->points[at];
+    if (point->owner >= dep->node_count)
+      continue;
+    const shell_dep_node_t *node = &dep->nodes[point->owner];
+    const shell_dep_cmd_t *cmd =
+        node->type == SHELL_NODE_CMD ? &node->cmd : NULL;
+    if ((cmd && (cmd->group_kinds & SHELL_GROUP_SUBSHELL)) ||
+        (node->type == SHELL_NODE_GROUP &&
+         node->group.kind == SHELL_GROUP_SUBSHELL))
+      continue; /* A forked edit cannot change the parent disposition. */
+    uint16_t label = SHELL_FLOW_MIXED_ORIGIN;
+    switch ((shell_flow_point_kind_t)point->kind) {
+    case SHELL_FLOW_INVOKE:
+      if (!cmd || shell_dep_job_analysis_preserves_parent(cmd))
+        continue;
+      break;
+    case SHELL_FLOW_RETURN_SUCCESS:
+      if (!cmd || shell_dep_pipeline_invocation(cmd))
+        continue;
+      label = (uint16_t)shell_dep_exit_trap_edit(cmd);
+      if (!label)
+        continue;
+      break;
+    case SHELL_FLOW_SCOPE_ENTRY:
+    case SHELL_FLOW_SCOPE_RESTORE:
+    case SHELL_FLOW_PIPELINE_STATUS:
+      break;
+    default:
+      continue;
+    }
+    shell_flow_point_insert(&barriers, at);
+    labels[at] = label;
+  }
+  flow_barrier_index(flow, schedule, SHELL_FLOW_ENTRY_ID, &barriers, origins,
+                     labels);
+  for (uint16_t j = 0; j < commands->invocation_count; ++j) {
+    uint16_t at = commands->invocation[j];
+    uint8_t owner = flow->points[at].owner;
+    const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
+    uint8_t value = SHELL_DEP_EXIT_TRAP_UNPROVED;
+    if (!(cmd->group_kinds & SHELL_GROUP_SUBSHELL) &&
+        !shell_dep_pipeline_invocation(cmd) &&
+        (origins[at] == SHELL_DEP_EXIT_TRAP_DEFAULT ||
+         origins[at] == SHELL_DEP_EXIT_TRAP_IGNORED))
+      value = (uint8_t)origins[at];
+    out->before[owner] = value;
+  }
+}
+
 typedef struct {
   const char *pattern, *subject;
   uint16_t pattern_length, subject_length;

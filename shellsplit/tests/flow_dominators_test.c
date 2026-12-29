@@ -14510,6 +14510,57 @@ static void read_only_registry_routes(void) {
                                           &graph) == SHELL_DEP_EPARSE);
 }
 
+static void exit_trap_disposition_tracks_success_and_scope(void) {
+  static const struct {
+    const char *source;
+    shell_dep_exit_trap_t before;
+  } cases[] = {
+      {"next", SHELL_DEP_EXIT_TRAP_DEFAULT},
+      {"trap -- '' EXIT; next", SHELL_DEP_EXIT_TRAP_IGNORED},
+      {"trap -- '' EXIT; builtin trap -- - 0; next",
+       SHELL_DEP_EXIT_TRAP_DEFAULT},
+      {"trap -- '' EXIT >audit; next", SHELL_DEP_EXIT_TRAP_UNPROVED},
+      {"trap -- '' EXIT >audit && next", SHELL_DEP_EXIT_TRAP_IGNORED},
+      {"if probe; then trap -- '' EXIT; else trap -- '' 0; fi; next",
+       SHELL_DEP_EXIT_TRAP_IGNORED},
+      {"if probe; then trap -- '' EXIT; fi; next",
+       SHELL_DEP_EXIT_TRAP_UNPROVED},
+      {"( trap -- '' EXIT ); next", SHELL_DEP_EXIT_TRAP_DEFAULT},
+      {"trap -- '' EXIT; ( next )", SHELL_DEP_EXIT_TRAP_UNPROVED},
+  };
+  static shell_dep_graph_t dep;
+  shell_flow_graph_t flow;
+  shell_flow_point_set_t reached;
+  shell_flow_schedule_t schedule;
+  shell_flow_command_index_t commands;
+  shell_flow_exit_trap_index_t state;
+  for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
+    const char *source = cases[t].source;
+    CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    CHECK(shell_flow_graph_build(&dep, &flow));
+    shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_schedule_build(&flow, &reached, &schedule);
+    shell_flow_command_index_build(&flow, &reached, &commands);
+    shell_flow_exit_trap_index_build(&dep, &flow, &schedule, &commands, &state);
+    bool found = false;
+    for (uint16_t j = 0; j < commands.invocation_count; ++j) {
+      uint8_t owner = flow.points[commands.invocation[j]].owner;
+      const shell_dep_cmd_t *cmd = &dep.nodes[owner].cmd;
+      if (cmd->token_count != 1u || cmd->token_lens[0] != 4u ||
+          memcmp(cmd->tokens[0], "next", 4u))
+        continue;
+      found = true;
+      if (state.before[owner] != cases[t].before)
+        fprintf(stderr, "%s: state=%u expected=%u\n", source,
+                (unsigned)state.before[owner], (unsigned)cases[t].before);
+      CHECK(state.before[owner] == cases[t].before);
+    }
+    CHECK(found);
+  }
+}
+
 static void invalid_limit_amount_has_no_transfer(void) {
   literal_builtin_route("ulimit", "builtin ulimit -St3bad && next",
                         SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
@@ -21514,6 +21565,7 @@ int main(void) {
   read_only_directory_terminator_routes();
   read_only_named_declaration_routes();
   read_only_registry_routes();
+  exit_trap_disposition_tracks_success_and_scope();
   invalid_limit_amount_has_no_transfer();
   read_only_limit_routes();
   umask_queries_preserve_child_state();

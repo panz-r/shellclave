@@ -1412,6 +1412,21 @@ void shell_flow_entry_scalar_index_build(
     const shell_flow_schedule_t *schedule, shell_flow_entry_scalar_index_t *out)
     SHELL_NONNULL(1, 2, 3, 4, 5);
 
+/* Arrival disposition for the EXIT pseudo-signal at each covered parent
+ * invocation. Under the dependency graph's startup contract the entry
+ * disposition is default. Explicit edits transfer at raw success, never at
+ * redirect setup or aggregate completion. A missing, child-local or
+ * conflicting arrival remains unproved. Arrays are indexed by dep owner. */
+typedef struct {
+  uint8_t before[SHELL_DEP_MAX_NODES];
+} shell_flow_exit_trap_index_t;
+
+void shell_flow_exit_trap_index_build(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_schedule_t *schedule,
+    const shell_flow_command_index_t *commands,
+    shell_flow_exit_trap_index_t *out) SHELL_NONNULL(1, 2, 3, 4, 5);
+
 typedef struct {
   shell_flow_point_set_t all_success, last_success, may_have_retired;
   shell_flow_point_set_t saved_success; /* Candidate until provenance agrees. */
