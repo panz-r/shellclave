@@ -3215,6 +3215,13 @@ typedef struct {
   size_t length;
 } flow_job_state_t;
 
+static SHELL_NONNULL(1, 2, 3) bool flow_job_capture_matches(
+    const shell_dep_graph_t *dep, const shell_flow_point_t *point,
+    const char *name, size_t length) {
+  const shell_dep_doc_t *doc = &dep->nodes[point->job_capture_document].doc;
+  return length == doc->name_len && !memcmp(name, doc->name, length);
+}
+
 static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph, uint16_t at,
     flow_job_state_t *state, flow_scheduled_work_t *work) {
@@ -3229,9 +3236,7 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
   if (state->saved) {
     saved = state->saved[at];
     if (point->kind == SHELL_FLOW_JOB_CAPTURE) {
-      const shell_dep_doc_t *doc = &dep->nodes[point->job_capture_document].doc;
-      if (state->length == doc->name_len &&
-          !memcmp(state->name, doc->name, state->length))
+      if (flow_job_capture_matches(dep, point, state->name, state->length))
         saved = last;
     } else if (point->kind == SHELL_FLOW_INVOKE &&
                !shell_dep_job_analysis_preserves_scalar(
@@ -3388,6 +3393,50 @@ bool shell_flow_wait_result_candidate_owners(
     }
   }
   *out = selected;
+  return true;
+}
+
+bool shell_flow_wait_fresh_result_region(const shell_dep_graph_t *dep,
+                                         const shell_flow_graph_t *graph,
+                                         const shell_flow_schedule_t *schedule,
+                                         uint16_t success,
+                                         shell_flow_point_set_t *fresh) {
+  *fresh = (shell_flow_point_set_t){0};
+  if (!schedule->acyclic ||
+      graph->points[success].kind != SHELL_FLOW_RETURN_SUCCESS)
+    return false;
+  shell_dep_wait_result_request_t request;
+  if (!shell_dep_wait_parent_result_request(
+          &dep->nodes[graph->points[success].owner].cmd, &request) ||
+      (!request.last_pid && !request.named_count))
+    return false;
+
+  enum { STALE = 1u, FRESH = 2u };
+  uint8_t facts[SHELL_FLOW_MAX_POINTS] = {[SHELL_FLOW_ENTRY_ID] = STALE};
+  const char *name = request.result.name;
+  size_t length = request.result.length;
+  for (uint16_t i = 0; i < schedule->order.count; ++i) {
+    uint16_t at = schedule->order.points[i];
+    uint8_t before = facts[at], after = before;
+    if (!before)
+      continue;
+    if (before == FRESH)
+      shell_flow_point_insert(fresh, at);
+    const shell_flow_point_t *point = &graph->points[at];
+    if (at == success)
+      after = FRESH;
+    else if (before & FRESH) {
+      if ((point->kind == SHELL_FLOW_JOB_CAPTURE &&
+           flow_job_capture_matches(dep, point, name, length)) ||
+          (point->kind == SHELL_FLOW_INVOKE &&
+           !shell_dep_job_analysis_preserves_scalar(
+               &dep->nodes[point->owner].cmd, name, length)))
+        after = STALE;
+    }
+    shell_flow_adjacency_t next = shell_flow_outgoing(graph, at);
+    for (uint16_t e = 0; e < next.count; ++e)
+      facts[next.points[e]] |= after;
+  }
   return true;
 }
 

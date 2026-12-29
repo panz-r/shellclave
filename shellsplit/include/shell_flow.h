@@ -1308,6 +1308,21 @@ bool shell_flow_wait_result_candidate_owners(
     const shell_flow_schedule_t *schedule, uint16_t invocation,
     shell_flow_wait_result_candidates_t *out) SHELL_NONNULL(1, 2, 3, 4, 6);
 
+/* Points whose incoming value for this wait's result scalar was freshly
+ * assigned by this exact raw successful return on every route reaching
+ * them. Setup failure, nonzero returns and later possible writes cannot
+ * generate it. This proves provenance, not which candidate was selected.
+ * The reached raw-success port lives in the same parent CFG and rooted
+ * schedule. Cyclic schedules produce no proof. O(points + edges) time,
+ * linear scratch, no per-scalar table retained. Return false for a port
+ * without a certified selector or an unsupported schedule. */
+bool shell_flow_wait_fresh_result_region(const shell_dep_graph_t *dep,
+                                         const shell_flow_graph_t *graph,
+                                         const shell_flow_schedule_t *schedule,
+                                         uint16_t success,
+                                         shell_flow_point_set_t *fresh)
+    SHELL_NONNULL(1, 2, 3, 5);
+
 typedef struct {
   /* Bitset of exact option configurations: bit n denotes enable mask n.
    * Zero excludes the invocation in this projection. Only structurally

@@ -3719,6 +3719,61 @@ static void next_job_candidates_use_pre_invocation_capture_owners(void) {
   }
 }
 
+static void next_job_result_is_fresh_only_after_its_own_success(void) {
+  static shell_dep_graph_t dep;
+  static const struct {
+    const char *source;
+    bool fresh;
+  } cases[] = {
+      {"worker & if wait -fn -p id -- \"$!\"; then inspect; fi", true},
+      {"worker & if wait -fn -p id -- \"$!\" <input; then inspect; fi", true},
+      {"worker & if wait -fn -p id -- \"$!\" <input; then :; else inspect; fi",
+       false},
+      {"worker & wait -fn -p id -- \"$!\"; inspect", false},
+      {"worker & ! wait -fn -p id -- \"$!\" || inspect", true},
+      {"worker & if wait -fn -p id -- \"$!\"; then "
+       "if id=$!; then inspect; fi; fi",
+       false},
+      {"worker & if wait -fn -p id -- \"$!\"; then "
+       "report other; inspect; fi",
+       true},
+      {"worker & if wait -fn -p id -- \"$!\"; then :; inspect; fi", true},
+  };
+  for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
+    const char *source = cases[t].source;
+    shell_flow_graph_t graph;
+    shell_flow_point_set_t reached, fresh;
+    shell_flow_command_index_t commands;
+    shell_flow_schedule_t schedule;
+    CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    CHECK(shell_flow_parent_graph_build(&dep, &graph));
+    shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_command_index_build(&graph, &reached, &commands);
+    shell_flow_schedule_build(&graph, &reached, &schedule);
+    uint16_t success = SHELL_FLOW_NO_POINT, inspect = SHELL_FLOW_NO_POINT;
+    for (uint16_t i = 0; i < commands.success_count; ++i) {
+      uint16_t at = commands.success[i];
+      shell_dep_wait_result_request_t request;
+      if (shell_dep_wait_parent_result_request(
+              &dep.nodes[graph.points[at].owner].cmd, &request))
+        success = at;
+    }
+    for (uint16_t i = 0; i < commands.invocation_count; ++i) {
+      uint16_t at = commands.invocation[i];
+      const shell_dep_cmd_t *cmd = &dep.nodes[graph.points[at].owner].cmd;
+      if (cmd->token_lens[0] == 7u && !memcmp(cmd->tokens[0], "inspect", 7))
+        inspect = at;
+    }
+    CHECK(success != SHELL_FLOW_NO_POINT && inspect != SHELL_FLOW_NO_POINT);
+    CHECK(shell_flow_wait_fresh_result_region(&dep, &graph, &schedule, success,
+                                              &fresh));
+    CHECK(!shell_flow_point_contains(&fresh, success));
+    CHECK(shell_flow_point_contains(&fresh, inspect) == cases[t].fresh);
+  }
+}
+
 static void path_words_keep_process_capability_origin(void) {
   static shell_dep_graph_t dep;
   static const struct {
@@ -19834,6 +19889,7 @@ int main(void) {
   parent_saved_job_wait_owner();
   parent_wait_result_only_disturbs_its_own_saved_handle();
   next_job_candidates_use_pre_invocation_capture_owners();
+  next_job_result_is_fresh_only_after_its_own_success();
   printf_string_cycle_counts_supplied_fields();
   literal_printf_extent_keeps_the_final_newline_run();
   capture_replay_counts_loss_and_literal_replacement();

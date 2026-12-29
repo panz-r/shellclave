@@ -15732,6 +15732,13 @@ bool shell_dep_job_analysis_preserves_scalar(const shell_dep_cmd_t *cmd,
     return false;
   unsigned head = cmd->effective_command_token;
   const dep_token_t target = {cmd->tokens[head], cmd->token_lens[head]};
+  /* A source-certified no-operand Boolean builtin has no scalar effect.
+   * Do not infer this across unsupported argument expansion or wrappers. */
+  if (cmd->token_count == head + 1u &&
+      (dep_token_static_equals(&target, ":") ||
+       dep_token_static_equals(&target, "true") ||
+       dep_token_static_equals(&target, "false")))
+    return true;
   if (!dep_token_static_equals(&target, "wait"))
     return false;
   unsigned flags = 0;
