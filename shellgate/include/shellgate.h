@@ -5131,6 +5131,10 @@ typedef struct {
    * A passive test on that unchanged scalar may discharge its proved
    * empty lane. Opaque intervening stages cannot prove preservation. */
   bool read_recovery_preserve_scalar;
+  /* Optional one-based source argv position after the direct recovery
+   * head. When set, other recovery operands must be static single fields.
+   * Zero retains the sole-operand contract. */
+  uint8_t read_recovery_scalar_argument;
 } sg_effect_rule_t;
 
 #define SG_EFFECT_MAX_ATTEMPTS 8u

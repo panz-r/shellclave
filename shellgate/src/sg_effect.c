@@ -5751,6 +5751,10 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
     if ((unsigned)r->restore_phase[role] > SG_EFFECT_PROTOCOL_RAW_FAILURE ||
         (r->restore_phase[role] && r->action != SG_EFFECT_REQUIRE_LIFO_RESTORE))
       return false;
+  if (r->read_recovery_scalar_argument &&
+      (!r->read_recovery_preserve_scalar ||
+       r->read_recovery_scalar_argument >= SHELL_DEP_MAX_TOKENS))
+    return false;
   if (r->read_recovery_preserve_scalar && !r->read_recovery_head_only)
     return false;
   if (r->read_recovery_head_only &&
@@ -28212,13 +28216,42 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t
   return SG_OK;
 }
 
+/* Literal surrounding fields do not replace the forwarded scalar and
+ * cannot expand to extra arguments. An authored slot is measured after
+ * the effective direct head, before any unsupported expansion. */
+static SHELL_NONNULL(1, 2) bool read_recovery_same_operand(
+    const shell_dep_cmd_t *cmd, const char *name, size_t length,
+    unsigned slot) {
+  if (!cmd->effective_command_known || cmd->has_redirections ||
+      cmd->effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT ||
+      cmd->effective_command_token >= cmd->token_count)
+    return false;
+  unsigned first = cmd->effective_command_token + 1u;
+  unsigned arg = cmd->effective_command_token + (slot ? slot : 1u);
+  const char *target;
+  size_t bytes;
+  if (arg >= cmd->token_count || (!slot && cmd->token_count != arg + 1u) ||
+      !shell_word_quoted_named_parameter(cmd->tokens[arg], cmd->token_lens[arg],
+                                         &target, &bytes) ||
+      bytes != length || memcmp(name, target, bytes))
+    return false;
+  for (unsigned j = first; slot && j < cmd->token_count; ++j) {
+    size_t decoded;
+    if (j != arg &&
+        !shell_word_visit_static_argument(cmd->tokens[j], cmd->token_lens[j],
+                                          NULL, NULL, &decoded))
+      return false;
+  }
+  return true;
+}
+
 /* Start from the existing reached raw-failure port of one exact read.
  * Before any opaque invocation/setup/scope transfer, either dispatch the
  * unchanged scalar or prove its current value empty on a passive lane.
  * Removing outgoing lanes does not erase the frontier itself. */
 static SHELL_NONNULL(1, 2, 4) bool same_read_recovery_reached(
     const shell_dep_graph_t *graph, const shell_flow_graph_t *flow,
-    uint16_t source, const shell_flow_owner_set_t *handlers) {
+    uint16_t source, const shell_flow_owner_set_t *handlers, unsigned slot) {
   const char *name;
   size_t length;
   if (!shell_dep_read_plain_target(
@@ -28238,15 +28271,7 @@ static SHELL_NONNULL(1, 2, 4) bool same_read_recovery_reached(
     if (point->kind == SHELL_FLOW_INVOKE &&
         shell_flow_owner_contains(handlers, point->owner)) {
       const shell_dep_cmd_t *cmd = &graph->nodes[point->owner].cmd;
-      unsigned arg = cmd->effective_command_token + 1u;
-      const char *target;
-      size_t bytes;
-      complete = cmd->effective_command_known && !cmd->has_redirections &&
-                 cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
-                 cmd->token_count == arg + 1u &&
-                 shell_word_quoted_named_parameter(
-                     cmd->tokens[arg], cmd->token_lens[arg], &target, &bytes) &&
-                 bytes == length && !memcmp(name, target, bytes);
+      complete = read_recovery_same_operand(cmd, name, length, slot);
     }
     if (point->kind == SHELL_FLOW_PREDICATE) {
       const shell_dep_cmd_t *cmd = &graph->nodes[point->owner].cmd;
@@ -28371,7 +28396,9 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t eval_assigned_read_recovery(
       for (uint16_t j = 0; j < commands->failure_count; ++j) {
         uint16_t at = commands->failure[j];
         if (shell_flow_point_contains(&seeds, at) &&
-            same_read_recovery_reached(graph, flow, at, &handlers)) {
+            same_read_recovery_reached(
+                graph, flow, at, &handlers,
+                step->rule.read_recovery_scalar_argument)) {
           witness = flow->points[at].owner;
           break;
         }
