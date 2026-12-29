@@ -22455,6 +22455,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
     uint32_t op_count = 0;
     workspace->owner_use_count[owner] = 0;
     workspace->route_standard_mask[owner] = 0;
+    if (graph->nodes[owner].type == SHELL_NODE_CMD)
+      graph->nodes[owner].cmd.execution_excluded =
+          owner_execution == DEP_EXECUTION_NEVER;
     if (owner_execution == DEP_EXECUTION_NEVER) {
       /* Syntax owners stay in the graph, but no descriptor setup, expansion
        * resource, publication, or timer report executes at this entry. */
@@ -22846,6 +22849,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
     command->pipe_stdin_target = UINT32_MAX;
     command->pipe_stdout_source = UINT32_MAX;
     command->pipe_stdout_target = UINT32_MAX;
+    command->stdout_no_modeled_pipe = false;
+    if (command->execution_excluded)
+      continue;
     const dep_route_state_t *state = &workspace->owner_local_state[owner];
     /* Public endpoint pairs are definite bindings, not a representative of
      * the alternatives. In particular, async stdin may retain the incoming
@@ -24043,6 +24049,7 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
       node->cmd.status_background_path_opens = 0;
       node->cmd.status_background_path_reads = 0;
       node->cmd.status_async_atom = false;
+      node->cmd.execution_excluded = false;
       node->cmd.status_last_job_capture = false;
       node->cmd.status_redirect_only = false;
       node->cmd.status_shell_exit = SHELL_DEP_SHELL_EXIT_NONE;
@@ -38835,6 +38842,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     node->cmd.pipe_stdout_source = UINT32_MAX;
     node->cmd.pipe_stdout_target = UINT32_MAX;
     node->cmd.stdout_no_modeled_pipe = false;
+    node->cmd.execution_excluded = false;
     node->cmd.cwd_offset = *range_cwd_offset;
     node->cmd.group_depth = range->group_depth;
     node->cmd.group_kinds = range->group_kinds;
@@ -38888,6 +38896,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       node->cmd.status_background_path_opens = 0;
       node->cmd.status_background_path_reads = 0;
       node->cmd.status_async_atom = false;
+      node->cmd.execution_excluded = false;
       node->cmd.status_last_job_capture = false;
       node->cmd.status_redirect_only = false;
       uint32_t marker = document_range->start;
@@ -41118,6 +41127,7 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
       node->cmd.status_background_path_opens = 0;
       node->cmd.status_background_path_reads = 0;
       node->cmd.status_async_atom = false;
+      node->cmd.execution_excluded = false;
       node->cmd.status_last_job_capture = false;
       node->cmd.status_umask = SHELL_DEP_UMASK_NONE;
       node->cmd.status_soft_limit = (shell_dep_soft_limit_transfer_t){0};
@@ -56786,6 +56796,12 @@ dep_validate_graph(const shell_dep_graph_t *g) {
           break;
         }
       }
+      if (n->cmd.execution_excluded &&
+          (n->cmd.stdout_no_modeled_pipe ||
+           n->cmd.pipe_stdout_source != UINT32_MAX ||
+           n->cmd.pipe_stdin_source != UINT32_MAX))
+        dep_validation_error(&r, "CMD node %u: conflicting excluded execution",
+                             i);
       if (n->cmd.stdout_no_modeled_pipe &&
           (n->cmd.pipe_stdout_source != UINT32_MAX ||
            n->cmd.pipe_stdout_target != UINT32_MAX))

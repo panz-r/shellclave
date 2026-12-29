@@ -28094,7 +28094,8 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t eval_protocol_invariant(
   for (uint32_t owner = 0; owner < graph->node_count; ++owner) {
     const shell_dep_node_t *node = &graph->nodes[owner];
     if (node->type != SHELL_NODE_CMD ||
-        node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
+        node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count ||
+        node->cmd.execution_excluded)
       continue;
     shell_flow_invocation_status_t status =
         commands
@@ -32108,7 +32109,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
   for (uint32_t owner = 0; owner < graph->node_count; ++owner) {
     const shell_dep_node_t *node = &graph->nodes[owner];
     if (node->type != SHELL_NODE_CMD ||
-        node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
+        node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count ||
+        node->cmd.execution_excluded)
       continue;
     uint16_t launch =
         parent->available ? parent->launch_point[owner] : SHELL_FLOW_NO_POINT;
@@ -41015,7 +41017,8 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint16_t
   const shell_dep_node_t *node = &graph->nodes[owner];
   if (selector->kind == SG_EFFECT_COMMAND_STDIN_OPEN_ORIGIN) {
     if (node->type != SHELL_NODE_CMD ||
-        node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
+        node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count ||
+        node->cmd.execution_excluded)
       return 0;
     fact_truth_t subject =
         memoized_command_test(subjects, node, selector->owner_policy, error);

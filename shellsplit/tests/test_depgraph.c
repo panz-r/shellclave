@@ -19896,6 +19896,32 @@ static void round10_append(shell_dep_graph_t *graph, shell_dep_edge_type_t type,
                          .dir = SHELL_DIR_FORWARD};
 }
 
+TEST(scoped_control_publishes_only_definite_excluded_execution) {
+  static const struct {
+    const char *script;
+    unsigned command;
+    bool excluded;
+  } cases[] = {
+      {"false && send >target", 1, true},
+      {"probe && send >target", 1, false},
+      {"true || send >target", 1, true},
+      {"{ false && send >target; wait; } | sink", 1, true},
+      {"{ probe && send >target; wait; } | sink", 1, false},
+      {"{ false && { send >target; }; wait; } | sink", 1, true},
+      {"exit 0; send >target", 1, true},
+      {"send >target", 0, false},
+  };
+  for (unsigned j = 0; j < sizeof cases / sizeof cases[0]; ++j) {
+    shell_dep_graph_t graph;
+    ASSERT(parse(cases[j].script, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int owner = find_nth_cmd(&graph, cases[j].command);
+    ASSERT(owner >= 0);
+    ASSERT(graph.nodes[owner].cmd.execution_excluded == cases[j].excluded);
+  }
+  pass_count++;
+}
+
 TEST(known_pipe_exclusion_is_not_missing_pipe_evidence) {
   static const struct {
     const char *script;
@@ -42562,6 +42588,7 @@ int main(int argc, char **argv) {
   RUN(validation_rejects_excess_case_parameter_reads);
   RUN(validation_rejects_missing_local_pipe_binding);
   RUN(known_pipe_exclusion_is_not_missing_pipe_evidence);
+  RUN(scoped_control_publishes_only_definite_excluded_execution);
   RUN(validation_rejects_wrong_side_of_local_pipe);
   RUN(validation_rejects_list_neighbor_pipe_flow);
   RUN(validation_rejects_descriptor_exec_pipe_flow);

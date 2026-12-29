@@ -1111,6 +1111,11 @@ typedef struct {
    * expose a launch environment; no member gets a raw
    * return from this aggregate. Opt-in launch environment capture. */
   bool status_pipeline_launch_cohort : 1;
+  /* No represented route enters this occurrence for expansion or setup.
+   * Published by the same scoped execution analysis that suppresses its
+   * dependency effects. False is not a reachability proof; source-only,
+   * partial and independently imported analyses may leave this unset. */
+  bool execution_excluded : 1;
   /* Every leading `!` belongs to this pipeline. The boolean is the effective
    * odd-count status inversion after all members have run. */
   uint32_t pipeline_negation_count;
