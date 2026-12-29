@@ -5699,6 +5699,9 @@ static bool valid_timing(sg_effect_timing_t timing) {
 
 static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
                                            uint8_t *pipe_rows) {
+  if (r->read_recovery_head_only &&
+      r->action != SG_EFFECT_REQUIRE_ASSIGNED_READ_RECOVERY)
+    return false;
   if (r->action == SG_EFFECT_REQUIRE_ATOMIC_PIPE_RECORDS
           ? !r->atomic_record_form || !r->maximum_record_bytes ||
                 !r->pipe_atomic_bytes
@@ -6750,6 +6753,11 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
            valid_clause(&r->second) &&
            !r->first.operand_model->route_key_relative_to_invocation &&
            !r->second.operand_model->route_key_relative_to_invocation;
+  if (r->action == SG_EFFECT_REQUIRE_ASSIGNED_READ_RECOVERY)
+    return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
+           r->second.kind == SG_EFFECT_COMMAND && r->second.owner_policy &&
+           !r->join && !r->invalidator && valid_clause(&r->first) &&
+           valid_clause(&r->second);
   if (r->action == SG_EFFECT_REQUIRE_ATOMIC_PIPE_RECORDS)
     return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
            r->second.kind == SG_EFFECT_COMMAND && r->second.owner_policy &&
@@ -7853,7 +7861,8 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
       rule->action == SG_EFFECT_REQUIRE_PRIOR_MULTIPLICITY ||
       rule->action == SG_EFFECT_REQUIRE_HANDLED_PENDING_PREFIX ||
       rule->action == SG_EFFECT_REQUIRE_SAFE_CATALOGUE_PRUNE ||
-      rule->action == SG_EFFECT_REQUIRE_PROTOCOL_INVARIANT)
+      rule->action == SG_EFFECT_REQUIRE_PROTOCOL_INVARIANT ||
+      rule->action == SG_EFFECT_REQUIRE_ASSIGNED_READ_RECOVERY)
     return SG_FLOW_UNARY_COMMAND;
   if (rule->action == SG_EFFECT_REQUIRE_ORDERED_COPY)
     return SG_FLOW_UNARY_COMMAND;
@@ -28092,6 +28101,108 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t
   return SG_OK;
 }
 
+/* An assigned failure is one possible raw read outcome, not proof of
+ * payload bytes. Follow even the unassigned lanes that share that raw
+ * return conservatively. Only successful setup can reach the seed.
+ * A subsequent read is an observation barrier for the previous record,
+ * even when a later recovery would otherwise dominate script exit. */
+static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t eval_assigned_read_recovery(
+    const sg_effect_step_t *step, const shell_dep_graph_t *graph,
+    const shell_flow_graph_t *flow, const shell_flow_command_index_t *commands,
+    command_subject_index_t *subjects, uint32_t *visits,
+    sg_effect_result_t *best, int *rank) {
+  uint32_t charge =
+      2u * graph->node_count + (flow ? 4u * flow->point_count : 0);
+  if (charge > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += charge;
+  shell_flow_owner_set_t readers = {0}, failures = {0}, handlers = {0};
+  uint8_t first = SHELL_FLOW_NO_OWNER, witness = SHELL_FLOW_NO_OWNER;
+  uint16_t required_seeds = 0;
+  sg_error_t error = SG_OK;
+  for (uint32_t j = 0; j < graph->node_count; ++j) {
+    const shell_dep_node_t *node = &graph->nodes[j];
+    if (node->type != SHELL_NODE_CMD ||
+        node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count ||
+        node->cmd.execution_excluded)
+      continue;
+    uint8_t owner = (uint8_t)j;
+    shell_flow_invocation_status_t status =
+        commands ? shell_flow_command_invocation_status(commands, owner)
+                 : SHELL_FLOW_INVOCATION_UNMODELED;
+    if (status == SHELL_FLOW_INVOCATION_UNREACHED)
+      continue;
+    fact_truth_t read =
+        request_head_policy(&node->cmd, step->rule.first.owner_policy, &error);
+    if (error != SG_OK)
+      return error;
+    if (read != FACT_NO) {
+      shell_flow_owner_insert(&readers, owner);
+      uint8_t outcomes = node->cmd.read_outcomes;
+      if (read != FACT_YES || !outcomes ||
+          (outcomes & SHELL_DEP_READ_UNPROVED)) {
+        witness = owner;
+        break;
+      }
+      if (!(outcomes & SHELL_DEP_READ_ASSIGNED_FAILURE))
+        continue;
+      if (status != SHELL_FLOW_INVOCATION_REACHED) {
+        witness = owner;
+        break;
+      }
+      shell_flow_owner_insert(&failures, owner);
+      ++required_seeds;
+      if (first == SHELL_FLOW_NO_OWNER)
+        first = owner;
+      continue;
+    }
+    if (!commands)
+      continue;
+    fact_truth_t recovery =
+        step->rule.read_recovery_head_only
+            ? request_head_policy(&node->cmd, step->rule.second.owner_policy,
+                                  &error)
+            : memoized_command_test(subjects, node,
+                                    step->rule.second.owner_policy, &error);
+    if (error != SG_OK)
+      return error;
+    if (recovery == FACT_YES && status == SHELL_FLOW_INVOCATION_REACHED)
+      shell_flow_owner_insert(&handlers, owner);
+  }
+  if (witness == SHELL_FLOW_NO_OWNER && first != SHELL_FLOW_NO_OWNER) {
+    shell_flow_point_set_t seeds = {0}, cuts = {0}, deadlines = {0}, reached;
+    uint16_t found = 0;
+    for (uint16_t j = 0; j < commands->failure_count; ++j) {
+      uint16_t at = commands->failure[j];
+      if (shell_flow_owner_contains(&failures, flow->points[at].owner)) {
+        shell_flow_point_insert(&seeds, at);
+        ++found;
+      }
+    }
+    if (found != required_seeds)
+      witness = first;
+    shell_flow_project_owners(flow, commands->invocation,
+                              commands->invocation_count, &handlers, &cuts);
+    shell_flow_project_owners(flow, commands->invocation,
+                              commands->invocation_count, &readers, &deadlines);
+    uint16_t roots[3];
+    uint16_t count = shell_flow_completion_roots(flow, roots);
+    for (uint16_t j = 0; j < count; ++j)
+      shell_flow_point_insert(&deadlines, roots[j]);
+    shell_flow_forward_cut_index(flow, &seeds, &cuts, &reached);
+    for (uint16_t j = 0; j < flow->point_count; ++j)
+      if (shell_flow_point_contains(&deadlines, j) &&
+          shell_flow_point_contains(&reached, j)) {
+        witness = first;
+        break;
+      }
+  }
+  if (witness != SHELL_FLOW_NO_OWNER)
+    consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, witness,
+             UINT32_MAX);
+  return SG_OK;
+}
+
 /* Project independently declared events onto disjoint phases of a command.
  * Refuse a missing or ambiguous mapping within any one phase
  * rather than pretending those invocations leave the protocol unchanged. */
@@ -42998,6 +43109,14 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
       error =
           eval_each_argument(step, graph, commands_indexed ? &commands : NULL,
                              arguments, &each_argument, &visits, &best, &rank);
+      if (error != SG_OK)
+        return error;
+      continue;
+    }
+    if (step->rule.action == SG_EFFECT_REQUIRE_ASSIGNED_READ_RECOVERY) {
+      error = eval_assigned_read_recovery(step, graph, modeled ? &flow : NULL,
+                                          commands_indexed ? &commands : NULL,
+                                          &subjects, &visits, &best, &rank);
       if (error != SG_OK)
         return error;
       continue;

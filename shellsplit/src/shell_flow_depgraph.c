@@ -576,6 +576,19 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
         to->type == SHELL_NODE_GROUP && to->group.kind == SHELL_GROUP_CASE &&
         to->group.case_selector_unresolved && stage[e->to] == CONTROL_STAGE)
       continue;
+    /* The selected read evaluator already applied command-local IFS to
+     * the input and assignment alternatives. Its exact empty prefix is
+     * neither a parent assignment nor a second control stage. Retain the
+     * edge, but do not reject the otherwise certified read continuation. */
+    if (e->type == SHELL_EDGE_ENV && e->dir == SHELL_DIR_FORWARD && !e->flags &&
+        from->type == SHELL_NODE_DOC && from->doc.kind == SHELL_DOC_ENVVAR &&
+        !from->doc.flags && from->doc.name_len == 3u &&
+        !memcmp(from->doc.name, "IFS", 3u) && !from->doc.value_len &&
+        to->type == SHELL_NODE_CMD && to->cmd.kind == SHELL_COMMAND_SIMPLE &&
+        to->cmd.read_outcomes &&
+        !(to->cmd.read_outcomes & SHELL_DEP_READ_UNPROVED) &&
+        stage[e->to] == CONTROL_STAGE)
+      continue;
     /* The cohort producer independently certified that each retained
      * prefix is either literal or a plain scalar read. Preserve those
      * dependencies without requiring a second argv or prefix scan here. */

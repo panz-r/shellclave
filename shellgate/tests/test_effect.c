@@ -11518,6 +11518,42 @@ static void test_configurable_attempt_limit(void) {
   st_policy_free(commands);
 }
 
+static void test_declared_read_recovery_is_required_on_assigned_failure(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *read = command_policy("read");
+  st_policy_t *recovery = command_policy("ingest");
+  sg_effect_rule_t rule = {
+      .id = 60657,
+      .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = read},
+      .second = {.kind = SG_EFFECT_COMMAND, .owner_policy = recovery},
+      .action = SG_EFFECT_REQUIRE_ASSIGNED_READ_RECOVERY,
+      .outcome = SG_VERDICT_DENY,
+      .read_recovery_head_only = true,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "read -r item <list || ingest \"$item\"", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "read -r item <list && ingest \"$item\"", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "read -r item <list; ingest \"$item\"", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "read -r item <list; read -r item <other; ingest \"$item\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "false && read -r item <list", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "read -r item <list || exit", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "IFS= read -r item <list || ingest \"$item\"", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "IFS= read -r item <list && ingest \"$item\"", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "EXT= read -r item <list || ingest \"$item\"", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(recovery);
+  st_policy_free(read);
+}
+
 static void test_declared_worker_does_not_consume_read_input_description(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -71362,6 +71398,7 @@ int main(void) {
   test_keyed_verification_reset();
   test_scans_require_independent_stdin_opens();
   test_declared_worker_does_not_consume_read_input_description();
+  test_declared_read_recovery_is_required_on_assigned_failure();
   test_literal_recipe_input_prefix();
   test_entry_positional_forwarding();
   test_absent_status_is_not_generic_failure();

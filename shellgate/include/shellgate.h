@@ -4376,6 +4376,13 @@ typedef enum {
    * insert bytes into the declared record stream. No runtime enforcement. */
   SG_EFFECT_REQUIRE_ATOMIC_PIPE_RECORDS,
 
+  /* On modeled paths after a selected Bash read can assign while returning
+   * failure, require a separate recovery invocation before another such
+   * reader or completion. first is an effective-head selector; second
+   * selects the recovery invocation. This neither asserts nonempty bytes
+   * nor requires recovery from setup failure. */
+  SG_EFFECT_REQUIRE_ASSIGNED_READ_RECOVERY,
+
   /* A COMMAND_HELPER_KEY labels a wrapper invocation for the same
    * route-local distinct-byte-key caps. Do not mix keys from exclusive
    * alternatives or treat several calls with one key as distinct. */
@@ -5047,6 +5054,9 @@ typedef struct {
    * is a caller-supplied platform/executor assumption, never a measurement. */
   const st_policy_t *atomic_record_form;
   uint32_t maximum_record_bytes, pipe_atomic_bytes;
+  /* ASSIGNED_READ_RECOVERY only. Match the recovery policy on its exact
+   * effective head when the declared behavior covers unresolved operands. */
+  bool read_recovery_head_only;
 } sg_effect_rule_t;
 
 #define SG_EFFECT_MAX_ATTEMPTS 8u
