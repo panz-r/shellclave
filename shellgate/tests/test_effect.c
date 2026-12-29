@@ -7051,6 +7051,27 @@ static void test_pipe_environment_precedence(void) {
   check(gate, "A=C sort_rows | A=C join_rows", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "A='' sort_rows | A=C join_rows", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 164);
+  sg_effect_rule_t inherited = rule;
+  inherited.pipe_environment_include_inherited = true;
+  inherited.id += 106u;
+  CHECK(sg_gate_set_effect_rules(gate, &inherited, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  check_with_limits(gate, "export JOB_ALL=C || exit 1; sort_rows | join_rows",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "export JOB_ALL=C || exit 1; sort_rows | JOB_ALL=POSIX join_rows",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, inherited.id);
+  check_with_limits(gate,
+                    "export JOB_ALL=C || exit 1; "
+                    "sort_rows | JOB_ALL=$unknown join_rows",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, inherited.id);
+  check_with_limits(gate,
+                    "export JOB_ALL=C || exit 1; "
+                    "export JOB_COLLATE=POSIX || exit 1; "
+                    "JOB_ALL= sort_rows | JOB_ALL=POSIX join_rows",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   char scratch_names[] = "JOB_ALL:JOB_COLLATE:JOB_LANG";
   sg_effect_rule_t copied = rule;
   copied.first.environment_precedence = scratch_names;

@@ -5459,6 +5459,8 @@ static SHELL_NONNULL(1) unsigned setting_environment_rows(
 
 static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
                                            uint8_t *pipe_rows) {
+  if (r->pipe_environment_include_inherited && !pipe_env_precedence_rule(r))
+    return false;
   if ((traversal_unary_targets(&r->first) &&
        ((r->action != SG_EFFECT_REQUIRE && r->action != SG_EFFECT_DENY_IF) ||
         !unary_effect_rule(r))) ||
@@ -8569,9 +8571,11 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     bool completion_environment =
         step->rule.background_completion_workspace_name.length ||
         step->rule.background_completion_at_selected_workspace_tree;
-    plan->exact_environment |= exact_env || completion_environment;
+    bool pipe_inherited = step->rule.pipe_environment_include_inherited;
+    plan->exact_environment |=
+        exact_env || completion_environment || pipe_inherited;
     if (env_absence_kind(step->rule.first.kind) || exact_env ||
-        completion_environment ||
+        completion_environment || pipe_inherited ||
         (background_output_action(step->rule.action) &&
          workspace_path_set_kind(step->rule.second.kind)))
       plan->launch_captures |= SG_CAPTURE_LAUNCH_ENV;
@@ -8636,6 +8640,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
         plan->env_cache_width = (uint8_t)n;
       for (size_t j = 0; j < n; ++j)
         step->env_profile_lengths[j] = (uint16_t)names[j].length;
+      size_t environment_width = n;
       if (pipe_env_precedence_rule(&step->rule) &&
           pipe_precedence_role(step->rule.second.kind)) {
         sg_effect_operand_bytes_t names_right[ENV_PREFIX_WIDTH];
@@ -8643,9 +8648,13 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
             step->rule.second.environment_precedence,
             step->rule.second.environment_precedence_length, names_right);
         step->env_profile_count |= (uint8_t)(right << 4);
+        environment_width =
+            distinct_pipe_profile_names(names, n, names_right, right);
         for (size_t j = 0; j < right; ++j)
           step->pipe_profile_lengths[n + j] = (uint16_t)names_right[j].length;
       }
+      if (pipe_inherited && environment_width > plan->env_cache_width)
+        plan->env_cache_width = (uint8_t)environment_width;
     } else {
       step->env_name_length =
           compiled_environment_name_length(&step->rule.first);
@@ -19460,6 +19469,9 @@ typedef struct {
   effective_env_value_test_t test;
   unsigned (*classify)(sg_effect_operand_bytes_t, const void *, uint8_t);
   uint32_t profile_options;
+  /* Optional one-based row indices in three-bit slots, for precedence
+   * consumers sharing one name census in different orders. */
+  uint16_t row_order;
   /* Collection with a raw-value grammar: a wrong-origin winner may
    * contribute zero to a filtered set. It still preempts lower rows. */
   bool *possibly_excluded_origin;
@@ -19481,7 +19493,14 @@ static inline SHELL_NONNULL(1, 2, 4, 5, 7) fact_truth_t
   char storage[SG_EFFECT_MAX_OPERAND_TEXT];
   bool fallback = true;
   unsigned grades = 0;
-  for (size_t row = 0; row < index->count && fallback; ++row) {
+  for (size_t ordinal = 0; ordinal < index->count && fallback; ++ordinal) {
+    size_t row = ordinal;
+    if (reducer.row_order) {
+      unsigned encoded = (reducer.row_order >> (3u * ordinal)) & 7u;
+      if (!encoded)
+        break;
+      row = encoded - 1u;
+    }
     const shell_dep_doc_t *local = index->latest[row][owner];
     if (!local && ctx->flow) {
       *error = prepare_env_row(ctx, index, row, visits);
@@ -23804,6 +23823,8 @@ static SHELL_NONNULL(1, 2) void prepare_pipe_env_compatibility(
   const sg_effect_step_t *active = index->pipe_compatibility;
   if (active == step ||
       (active &&
+       active->rule.pipe_environment_include_inherited ==
+           step->rule.pipe_environment_include_inherited &&
        equal_operand_bytes(active->rule.pipe_environment_classes,
                            step->rule.pipe_environment_classes) &&
        equal_operand_bytes(active->rule.pipe_environment_pairs,
@@ -23871,6 +23892,57 @@ static SHELL_NONNULL(3) fact_truth_t
     return FACT_UNKNOWN;
   return pipe_values_compatible((sg_effect_operand_bytes_t){left, na},
                                 (sg_effect_operand_bytes_t){right, nb}, index);
+}
+
+typedef struct {
+  char bytes[SG_EFFECT_MAX_OPERAND_TEXT];
+  size_t length;
+  bool present;
+} pipe_export_value_t;
+
+static SHELL_NONNULL(2) fact_truth_t
+    collect_unique_pipe_export(sg_effect_operand_bytes_t value,
+                               const void *context) {
+  pipe_export_value_t *const *slot = context;
+  pipe_export_value_t *out = *slot;
+  if (out->present)
+    return equal_operand_bytes(
+               (sg_effect_operand_bytes_t){out->bytes, out->length}, value)
+               ? FACT_YES
+               : FACT_UNKNOWN;
+  if (value.length > sizeof out->bytes)
+    return FACT_UNKNOWN;
+  memcpy(out->bytes, value.data, value.length);
+  out->length = value.length;
+  out->present = true;
+  return FACT_YES;
+}
+
+/* Compare only concrete winners in this first inherited mode. Two
+ * independently reaching values cannot be unified by picking one. */
+static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
+    pipe_export_values_compatible(const env_flow_context_t *ctx,
+                                  env_prefix_index_t *index,
+                                  const uint32_t *owner, uint32_t *visits,
+                                  sg_error_t *error) {
+  pipe_export_value_t values[2];
+  for (unsigned role = 0; role < 2; ++role) {
+    values[role].present = false;
+    pipe_export_value_t *slot = &values[role];
+    uint16_t order = index->pipe_orders[role];
+    fact_truth_t grade = reduce_effective_env_winners(
+        ctx, index, (uint8_t)owner[role], visits, error,
+        (effective_env_value_reducer_t){.test = collect_unique_pipe_export,
+                                        .row_order =
+                                            order & ~PIPE_ENV_KEEP_EMPTY},
+        &slot, (order & PIPE_ENV_KEEP_EMPTY) != 0u, FACT_UNKNOWN, NULL,
+        ENV_BINDING_ANY);
+    if (*error != SG_OK || grade != FACT_YES || !slot->present)
+      return FACT_UNKNOWN;
+  }
+  return pipe_values_compatible(
+      (sg_effect_operand_bytes_t){values[0].bytes, values[0].length},
+      (sg_effect_operand_bytes_t){values[1].bytes, values[1].length}, index);
 }
 
 /* Use the same command selection and memoized argv checks for every
@@ -24127,13 +24199,14 @@ static _Thread_local size_t test_pipe_key_edge_walks;
 size_t sg_test_pipe_key_edge_walks(void) { return test_pipe_key_edge_walks; }
 #endif
 
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) sg_error_t
     eval_pipe_properties(const sg_effect_step_t *step,
                          const shell_dep_graph_t *graph,
                          env_prefix_index_t *index,
                          pipe_endpoint_index_t *pipes,
                          command_subject_index_t *subjects, uint32_t *visits,
-                         sg_effect_result_t *best, int *rank, bool *decided) {
+                         sg_effect_result_t *best, int *rank, bool *decided,
+                         const env_flow_context_t *context) {
   bool keys = pipe_key_action(step->rule.action);
   bool precedence = pipe_env_precedence_rule(&step->rule);
   bool agreement = !pipe_env_literal_action(step->rule.action);
@@ -24214,7 +24287,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
       }
       uint8_t memo = index->agreement[i];
       if (!memo) {
-        if (keys) {
+        if (step->rule.pipe_environment_include_inherited) {
+          proof = pipe_export_values_compatible(context, index, owner, visits,
+                                                &error);
+          if (error != SG_OK)
+            return error;
+        } else if (keys) {
           proof = pipe_key_compatibility(&step->rule, owner, index, subjects,
                                          &error);
           if (error != SG_OK)
@@ -39158,6 +39236,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
   prior_success_results_t results = {0};
   prior_file_test_memo_t prior_file_test = {0};
   bool model_checked = false, modeled = false;
+  bool launch_environment_checked = false, launch_environment_modeled = false;
   bool commands_indexed = false, editor_writes_ready = false;
   shell_flow_editor_write_index_t editor_writes;
   bool editor_state_ready = false;
@@ -39300,7 +39379,15 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
       if (!has_route)
         queries &= ~SG_FLOW_SCOPED_ORIGIN;
     }
-    if (queries && !model_checked) {
+    /* Inherited pipe profiles reuse the command flow analysis only when
+     * the selected fd lane has a represented pipe. */
+    bool inherited_pipe = false;
+    if (step->rule.pipe_environment_include_inherited) {
+      pipe_endpoint_prepare(graph, &pipes);
+      inherited_pipe =
+          pipes.streams.count[step->rule.first.pipe_producer_descriptor == 2u];
+    }
+    if ((queries || inherited_pipe) && !model_checked) {
       modeled = shell_flow_graph_build(graph, &flow);
       model_checked = true;
     }
@@ -39310,7 +39397,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
     bool pipeline_guard = !pipeline_member_pair_action(step->rule.action) &&
                           prior_pipeline_rule(&step->rule);
     if (((queries && queries != SG_FLOW_PRIOR) || predicate_guard ||
-         pipeline_guard) &&
+         pipeline_guard || inherited_pipe) &&
         modeled && !commands_indexed) {
       shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
       shell_flow_command_index_build(&flow, &reached, &commands);
@@ -39791,8 +39878,27 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
         pipe_env_precedence_rule(&step->rule) ||
         pipe_key_action(step->rule.action)) {
       bool decided = false;
+      /* Reuse the ordinary continuation if it exists. Otherwise only
+       * this analysis may use the launch-only external cohort projection.
+       * Other analyses still see modeled=false and cannot infer raw phases. */
+      if (inherited_pipe && !modeled && !launch_environment_checked) {
+        launch_environment_checked = true;
+        launch_environment_modeled =
+            shell_flow_launch_environment_graph_build(graph, &flow);
+        if (launch_environment_modeled) {
+          shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+          shell_flow_command_index_build(&flow, &reached, &commands);
+        }
+      }
+      bool have_environment =
+          inherited_pipe && (modeled || launch_environment_modeled);
+      env_flow_context_t context = {graph, have_environment ? &flow : NULL,
+                                    have_environment ? &commands : NULL,
+                                    &reached, &schedule};
+      if (step->rule.pipe_environment_include_inherited)
+        bind_env_flow(&env_prefix, context.flow);
       error = eval_pipe_properties(step, graph, &env_prefix, &pipes, &subjects,
-                                   &visits, &best, &rank, &decided);
+                                   &visits, &best, &rank, &decided, &context);
       if (error != SG_OK)
         return error;
       if (decided)
