@@ -14695,12 +14695,21 @@ static SHELL_NONNULL(1) uint8_t
     if (dep_skip_nonargument(tokens, &i))
       continue;
     const dep_token_t *word = &tokens->tokens[i];
-    if (options && dep_token_static_equals(word, "--")) {
-      options = false;
-      continue;
+    if (options) {
+      switch (shell_wait_option_word(word->start, word->len).kind) {
+      case SHELL_WAIT_WORD_END_OPTIONS:
+        options = false;
+        continue;
+      case SHELL_WAIT_WORD_FLAGS:
+        continue;
+      case SHELL_WAIT_WORD_USAGE_ERROR:
+        return SHELL_DEP_RETURN_FAILURE;
+      case SHELL_WAIT_WORD_RESULT_TARGET:
+        return SHELL_DEP_RETURN_UNPROVED;
+      default:
+        break;
+      }
     }
-    if (options && dep_static_short_flags(word, "fn"))
-      continue;
     if (shell_word_special_reference(word->start, word->len, "!", true)) {
       options = false;
       continue;

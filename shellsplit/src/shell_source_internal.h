@@ -8983,6 +8983,78 @@ static inline SHELL_NONNULL(1, 3) bool shell_source_visit_static_argument(
       word, word_length, visitor, context, SHELL_SOURCE_WORD_ARGUMENT);
 }
 
+typedef enum {
+  SHELL_WAIT_WORD_DYNAMIC,
+  SHELL_WAIT_WORD_OPERAND,
+  SHELL_WAIT_WORD_END_OPTIONS,
+  SHELL_WAIT_WORD_FLAGS,
+  SHELL_WAIT_WORD_RESULT_TARGET,
+  SHELL_WAIT_WORD_USAGE_ERROR,
+} shell_wait_word_kind_t;
+
+enum {
+  SHELL_WAIT_FORCE = 1u << 0,
+  SHELL_WAIT_NEXT = 1u << 1,
+};
+
+typedef struct {
+  shell_wait_word_kind_t kind;
+  unsigned flags;
+} shell_wait_word_t;
+
+typedef struct {
+  size_t position;
+  shell_wait_word_t word;
+} shell_wait_word_scan_t;
+
+static inline SHELL_NONNULL(2) bool shell_wait_word_byte(unsigned char byte,
+                                                         void *context) {
+  shell_wait_word_scan_t *scan = context;
+  size_t at = scan->position++;
+  if (!at) {
+    scan->word.kind =
+        byte == '-' ? SHELL_WAIT_WORD_FLAGS : SHELL_WAIT_WORD_OPERAND;
+  } else if (scan->word.kind == SHELL_WAIT_WORD_FLAGS) {
+    switch (byte) {
+    case '-':
+      scan->word.kind =
+          at == 1u ? SHELL_WAIT_WORD_END_OPTIONS : SHELL_WAIT_WORD_USAGE_ERROR;
+      break;
+    case 'p':
+      /* The remainder, if any, is the target, not more option letters. */
+      scan->word.kind = SHELL_WAIT_WORD_RESULT_TARGET;
+      break;
+    case 'n':
+      scan->word.flags |= SHELL_WAIT_NEXT;
+      break;
+    case 'f':
+      scan->word.flags |= SHELL_WAIT_FORCE;
+      break;
+    default:
+      /* An invalid letter returns before any later -p can take effect. */
+      scan->word.kind = SHELL_WAIT_WORD_USAGE_ERROR;
+      break;
+    }
+  } else if (scan->word.kind == SHELL_WAIT_WORD_END_OPTIONS) {
+    scan->word.kind = SHELL_WAIT_WORD_USAGE_ERROR;
+  }
+  return true;
+}
+
+/* Classify one option-position word after quote removal, not a value
+ * whose expansion happens to start with a dash. Only options reached
+ * before the terminating option or error contribute flags. */
+static inline SHELL_NONNULL(1) shell_wait_word_t
+    shell_wait_option_word(const char *raw, size_t length) {
+  shell_wait_word_scan_t scan = {.word.kind = SHELL_WAIT_WORD_OPERAND};
+  if (!shell_source_visit_static_argument(raw, length, shell_wait_word_byte,
+                                          &scan))
+    return (shell_wait_word_t){.kind = SHELL_WAIT_WORD_DYNAMIC};
+  if (scan.position == 1u && scan.word.kind == SHELL_WAIT_WORD_FLAGS)
+    scan.word.kind = SHELL_WAIT_WORD_OPERAND;
+  return scan.word;
+}
+
 /* Static decimal transfer levels may have a leading plus and zeroes.
  * A level larger than the span capacity cannot name an enclosing loop. */
 typedef struct {

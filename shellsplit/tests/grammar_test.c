@@ -7454,6 +7454,7 @@ tokenizer_test_current_shell_metaprogramming_semantic_contract(void) {
       /* `wait -p` writes the completed job identifier into its variable. */
       "wait -p fd",
       "wait -n -p fd",
+      "wait -pz",
       "wait \"$wait_options\"",
       /* Arithmetic expansion executes in the current shell. Only a static
        * numeric expression is modeled: Bash may recursively evaluate a
@@ -7557,6 +7558,8 @@ tokenizer_test_current_shell_metaprogramming_semantic_contract(void) {
       /* Bash stops at a letter that is no option, or at a word that is not
        * an option, and never reaches a later -p. */
       "wait -z -p fd",
+      "wait -fzp fd",
+      "builtin wait --pack",
       "wait -n -z -p fd",
       "wait +n -p fd",
       /* A bare dash is an operand that ends the options. */

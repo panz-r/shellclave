@@ -106,38 +106,6 @@ static SHELL_NONNULL(1, 3, 4) bool token_visit_static_word(
   return shell_source_visit_decoded_word(word, word_length, visitor, context);
 }
 
-typedef struct {
-  const char *word;
-  size_t length;
-  size_t position;
-  bool matches;
-} static_word_match_t;
-
-static SHELL_NONNULL(2) bool static_word_match_emit(unsigned char byte,
-                                                    void *context) {
-  static_word_match_t *match = context;
-  if (match->position >= match->length ||
-      byte != (unsigned char)match->word[match->position])
-    match->matches = false;
-  match->position++;
-  return true;
-}
-
-static SHELL_NONNULL(1, 3,
-                     4) bool token_is_static_word(const char *input,
-                                                  size_t input_length,
-                                                  const shell_token_t *token,
-                                                  const char *word) {
-  static_word_match_t match = {
-      .word = word,
-      .length = strlen(word),
-      .matches = true,
-  };
-  return token_visit_static_word(input, input_length, token,
-                                 static_word_match_emit, &match) &&
-         match.matches && match.position == match.length;
-}
-
 static SHELL_NONNULL(1, 3) shell_source_builtin_kind_t
     token_static_builtin_kind(const char *input, size_t input_length,
                               const shell_token_t *token) {
@@ -227,29 +195,6 @@ static SHELL_NONNULL(1, 3) bool token_is_unmodeled_current_shell_builtin(
   default:
     return false;
   }
-}
-
-/* The `wait` builtin takes the options -n and -f (and -p, which is rejected
- * before this scan). Any other letter is a usage error to Bash, which then
- * waits for nothing. */
-typedef struct {
-  bool option;
-  bool valid;
-  size_t letters;
-  size_t position;
-} static_wait_option_t;
-
-static SHELL_NONNULL(2) bool static_wait_option_emit(unsigned char byte,
-                                                     void *context) {
-  static_wait_option_t *scan = context;
-  if (scan->position == 0)
-    scan->option = byte == '-';
-  else if (byte != 'n' && byte != 'f')
-    scan->valid = false;
-  else
-    scan->letters++;
-  scan->position++;
-  return true;
 }
 
 /* Registry shared by invocation semantics and the fixed dependency domain. */
@@ -513,33 +458,6 @@ shell_set_scan_outcome_t shell_set_request_word(shell_set_request_t *request,
   request->invalid_cluster = !word->valid;
   return request->invalid_cluster && !request->pending ? SHELL_SET_SCAN_FAILED
                                                        : SHELL_SET_SCAN_OPTIONS;
-}
-
-typedef struct {
-  unsigned char letter;
-  size_t position;
-  bool option;
-  bool found;
-} static_option_letter_scan_t;
-
-static SHELL_NONNULL(2) bool static_option_letter_emit(unsigned char byte,
-                                                       void *context) {
-  static_option_letter_scan_t *scan = context;
-  if (scan->position == 0)
-    scan->option = byte == '-';
-  else if (scan->option && byte == scan->letter)
-    scan->found = true;
-  scan->position++;
-  return true;
-}
-
-static SHELL_NONNULL(1, 3) bool token_static_option_has_letter(
-    const char *input, size_t input_length, const shell_token_t *token,
-    unsigned char letter) {
-  static_option_letter_scan_t scan = {.letter = letter};
-  return token_visit_static_word(input, input_length, token,
-                                 static_option_letter_emit, &scan) &&
-         scan.option && scan.found;
 }
 
 typedef enum {
@@ -1891,16 +1809,14 @@ semantic_command_step(semantic_command_task_t *command,
           builtin.wait_builtin = false;
           continue;
         }
-        if (token_is_static_word(input, input_length, &token, "--")) {
-          builtin.wait_options = false;
-          continue;
-        }
-        if (token_static_option_has_letter(input, input_length, &token, 'p'))
+        shell_wait_word_kind_t option =
+            shell_wait_option_word(input + token.position,
+                                   semantic_word_end - token.position)
+                .kind;
+        if (option == SHELL_WAIT_WORD_RESULT_TARGET ||
+            option == SHELL_WAIT_WORD_DYNAMIC)
           SEMANTIC_COMMAND_DONE(true);
-        static_wait_option_t option = {.valid = true};
-        if (token_visit_static_word(input, input_length, &token,
-                                    static_wait_option_emit, &option) &&
-            option.option && option.valid && option.letters)
+        if (option == SHELL_WAIT_WORD_FLAGS)
           continue;
         builtin.wait_options = false;
       }

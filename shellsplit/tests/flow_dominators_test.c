@@ -12303,6 +12303,10 @@ static void preserving_wait_routes(void) {
                         false, true);
   literal_builtin_route("wait", "wait -- \"$child\"", SHELL_DEP_RETURN_EITHER,
                         1, 0, true, true);
+  literal_builtin_route("wait", "wait -nzp target && next",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
+  literal_builtin_route("wait", "builtin wait --pack && next",
+                        SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
   static shell_dep_graph_t graph;
   const char mutating[] = "wait -n -p destination";
   CHECK(shellsplit_test_dep_graph_parse(mutating, sizeof(mutating) - 1u,
