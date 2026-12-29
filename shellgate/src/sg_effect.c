@@ -30648,20 +30648,125 @@ static SHELL_NONNULL(1, 3, 4, 5) sg_error_t
   return error;
 }
 
+typedef struct {
+  workspace_winner_t cwd;
+  char root[SG_EFFECT_MAX_PATH + 1u];
+  char possible[2][SG_EFFECT_MAX_PATH + 1u];
+  size_t length, possible_length[2], shallowest_length;
+  bool empty_intersection, wide, bounded, relaxed;
+} background_workspace_tree_t;
+
+/* A lexical directory lane induces a chain of containing roots. Keep
+ * only the maximal roots for the possible cut: at most one per known CWD
+ * lane, not one interner entry per reachable environment value. */
+static SHELL_NONNULL(1) void collect_maximal_workspace_root(
+    background_workspace_tree_t *tree, sg_effect_operand_bytes_t bytes) {
+  if (tree->wide)
+    return;
+  for (unsigned j = 0; j < 2; ++j)
+    if (tree->possible_length[j] &&
+        path_in_lexical_tree(bytes.data, bytes.length, tree->possible[j],
+                             tree->possible_length[j]))
+      return;
+  unsigned slot = 2;
+  for (unsigned j = 0; j < 2; ++j) {
+    if (tree->possible_length[j] &&
+        path_in_lexical_tree(tree->possible[j], tree->possible_length[j],
+                             bytes.data, bytes.length))
+      tree->possible_length[j] = 0;
+    if (slot == 2 && !tree->possible_length[j])
+      slot = j;
+  }
+  if (slot == 2) {
+    tree->wide = true;
+    return;
+  }
+  memcpy(tree->possible[slot], bytes.data, bytes.length);
+  tree->possible_length[slot] = bytes.length;
+}
+
+/* Depth makes nested roots incomparable for the possible grade: a
+ * deeper root can contain a key the shallower root cannot reach. */
+static SHELL_NONNULL(1) void collect_bounded_workspace_root(
+    background_workspace_tree_t *tree, sg_effect_operand_bytes_t bytes) {
+  if (!tree->shallowest_length || bytes.length < tree->shallowest_length)
+    tree->shallowest_length = bytes.length;
+  if (tree->wide)
+    return;
+  if (tree->relaxed) {
+    collect_maximal_workspace_root(tree, bytes);
+    return;
+  }
+  for (unsigned j = 0; j < 2u; ++j) {
+    if (tree->possible_length[j] == bytes.length &&
+        !memcmp(tree->possible[j], bytes.data, bytes.length))
+      return;
+    if (!tree->possible_length[j]) {
+      memcpy(tree->possible[j], bytes.data, bytes.length);
+      tree->possible_length[j] = bytes.length;
+      return;
+    }
+  }
+  /* The exact depth bands no longer fit. Retain the dominating root in
+   * each chain; it can explain possible cuts in its subtree only. */
+  tree->relaxed = true;
+  if (path_in_lexical_tree(tree->possible[0], tree->possible_length[0],
+                           tree->possible[1], tree->possible_length[1]))
+    tree->possible_length[0] = 0;
+  else if (path_in_lexical_tree(tree->possible[1], tree->possible_length[1],
+                                tree->possible[0], tree->possible_length[0]))
+    tree->possible_length[1] = 0;
+  collect_maximal_workspace_root(tree, bytes);
+}
+
+/* The deepest nested root is common to every admitted lane; the union
+ * and its outer depth are retained independently for ternary cuts. */
+static SHELL_NONNULL(1) void collect_workspace_tree_root(
+    background_workspace_tree_t *tree, sg_effect_operand_bytes_t bytes) {
+  if (tree->bounded)
+    collect_bounded_workspace_root(tree, bytes);
+  else
+    collect_maximal_workspace_root(tree, bytes);
+  if (tree->empty_intersection)
+    return;
+  if (tree->length) {
+    if (path_in_lexical_tree(tree->root, tree->length, bytes.data,
+                             bytes.length))
+      return;
+    if (!path_in_lexical_tree(bytes.data, bytes.length, tree->root,
+                              tree->length)) {
+      tree->empty_intersection = true;
+      return;
+    }
+  }
+  memcpy(tree->root, bytes.data, bytes.length);
+  tree->length = bytes.length;
+}
+
+static SHELL_NONNULL(2) sg_effect_operand_bytes_t
+    materialize_workspace_root(launch_environment_root_t root,
+                               char joined[2u * SG_EFFECT_MAX_PATH + 2u]) {
+  sg_effect_operand_bytes_t path = root.base;
+  if (root.relative.length) {
+    size_t width = helper_directory_request(root.relative.data,
+                                            root.relative.length, path, joined);
+    if (!width || width > SG_EFFECT_MAX_PATH)
+      return (sg_effect_operand_bytes_t){0};
+    path = (sg_effect_operand_bytes_t){joined, width};
+  }
+  return path.length <= SG_EFFECT_MAX_PATH ? path
+                                           : (sg_effect_operand_bytes_t){0};
+}
+
 /* Both pathname budgets and background workspace caps use the same
  * canonical lexical root identity, independent of how it was selected. */
 static SHELL_NONNULL(1) uint8_t
     route_workspace_label(route_keys_t *keys, launch_environment_root_t root,
                           bool create) {
-  sg_effect_operand_bytes_t path = root.base;
   char joined[2u * SG_EFFECT_MAX_PATH + 2u];
-  if (root.relative.length) {
-    size_t width = helper_directory_request(root.relative.data,
-                                            root.relative.length, path, joined);
-    if (!width || width > SG_EFFECT_MAX_PATH)
-      return ROUTE_KEY_UNRESOLVED;
-    path = (sg_effect_operand_bytes_t){joined, width};
-  }
+  sg_effect_operand_bytes_t path = materialize_workspace_root(root, joined);
+  if (!path.length)
+    return ROUTE_KEY_UNRESOLVED;
   if (!create)
     return route_key_lookup(keys, path.data, (uint16_t)path.length);
   uint8_t label = route_key_label(keys, path.data, (uint16_t)path.length);
@@ -31823,77 +31928,6 @@ static SHELL_NONNULL(1, 3) background_completion_cover_t
                                          .possible = {a, a == b ? 0u : b}};
 }
 
-typedef struct {
-  workspace_winner_t cwd;
-  char root[SG_EFFECT_MAX_PATH + 1u];
-  char possible[2][SG_EFFECT_MAX_PATH + 1u];
-  size_t length, possible_length[2], shallowest_length;
-  bool empty_intersection, wide, bounded, relaxed;
-} background_workspace_tree_t;
-
-/* A lexical directory lane induces a chain of containing roots. Keep
- * only the maximal roots for the possible cut: at most one per known CWD
- * lane, not one interner entry per reachable environment value. */
-static SHELL_NONNULL(1) void collect_maximal_workspace_root(
-    background_workspace_tree_t *tree, sg_effect_operand_bytes_t bytes) {
-  if (tree->wide)
-    return;
-  for (unsigned j = 0; j < 2; ++j)
-    if (tree->possible_length[j] &&
-        path_in_lexical_tree(bytes.data, bytes.length, tree->possible[j],
-                             tree->possible_length[j]))
-      return;
-  unsigned slot = 2;
-  for (unsigned j = 0; j < 2; ++j) {
-    if (tree->possible_length[j] &&
-        path_in_lexical_tree(tree->possible[j], tree->possible_length[j],
-                             bytes.data, bytes.length))
-      tree->possible_length[j] = 0;
-    if (slot == 2 && !tree->possible_length[j])
-      slot = j;
-  }
-  if (slot == 2) {
-    tree->wide = true;
-    return;
-  }
-  memcpy(tree->possible[slot], bytes.data, bytes.length);
-  tree->possible_length[slot] = bytes.length;
-}
-
-/* Depth makes nested roots incomparable for the possible grade: a
- * deeper root can contain a key the shallower root cannot reach. */
-static SHELL_NONNULL(1) void collect_bounded_workspace_root(
-    background_workspace_tree_t *tree, sg_effect_operand_bytes_t bytes) {
-  if (!tree->shallowest_length || bytes.length < tree->shallowest_length)
-    tree->shallowest_length = bytes.length;
-  if (tree->wide)
-    return;
-  if (tree->relaxed) {
-    collect_maximal_workspace_root(tree, bytes);
-    return;
-  }
-  for (unsigned j = 0; j < 2u; ++j) {
-    if (tree->possible_length[j] == bytes.length &&
-        !memcmp(tree->possible[j], bytes.data, bytes.length))
-      return;
-    if (!tree->possible_length[j]) {
-      memcpy(tree->possible[j], bytes.data, bytes.length);
-      tree->possible_length[j] = bytes.length;
-      return;
-    }
-  }
-  /* The exact depth bands no longer fit. Retain the dominating root in
-   * each chain; it can explain possible cuts in its subtree only. */
-  tree->relaxed = true;
-  if (path_in_lexical_tree(tree->possible[0], tree->possible_length[0],
-                           tree->possible[1], tree->possible_length[1]))
-    tree->possible_length[0] = 0;
-  else if (path_in_lexical_tree(tree->possible[1], tree->possible_length[1],
-                                tree->possible[0], tree->possible_length[0]))
-    tree->possible_length[1] = 0;
-  collect_maximal_workspace_root(tree, bytes);
-}
-
 static SHELL_NONNULL(2) fact_truth_t
     collect_background_workspace_tree(sg_effect_operand_bytes_t bytes,
                                       const void *context) {
@@ -31914,25 +31948,35 @@ static SHELL_NONNULL(2) fact_truth_t
      * completion on that lane, but none of its subtree is a proved cut. */
     tree->empty_intersection = true;
   }
-  if (tree->bounded)
-    collect_bounded_workspace_root(tree, bytes);
-  else
-    collect_maximal_workspace_root(tree, bytes);
-  if (tree->empty_intersection)
-    return FACT_YES;
-  if (tree->length) {
-    if (path_in_lexical_tree(tree->root, tree->length, bytes.data,
-                             bytes.length))
-      return FACT_YES;
-    if (!path_in_lexical_tree(bytes.data, bytes.length, tree->root,
-                              tree->length)) {
-      tree->empty_intersection = true;
-      return FACT_YES; /* Other rows can still supply an exact may-cut key. */
+  collect_workspace_tree_root(tree, bytes);
+  return FACT_YES;
+}
+
+static SHELL_NONNULL(1, 2) background_completion_cover_t
+    finish_background_workspace_cover(const background_workspace_tree_t *tree,
+                                      route_keys_t *keys, bool complete,
+                                      bool possible, unsigned maximum_depth) {
+  background_completion_cover_t cover = {0};
+  if (complete && !tree->empty_intersection && tree->length) {
+    cover.certain = route_key_label(keys, tree->root, (uint16_t)tree->length);
+    if (maximum_depth && tree->shallowest_length < tree->length) {
+      size_t offset = tree->shallowest_length + (tree->shallowest_length != 1u);
+      cover.workspace_outer_depth = (uint16_t)bounded_suffix_depth(
+          tree->root + offset, tree->length - offset, maximum_depth);
     }
   }
-  memcpy(tree->root, bytes.data, bytes.length);
-  tree->length = bytes.length;
-  return FACT_YES;
+  if (possible) {
+    cover.wide_possible = maximum_depth && tree->wide;
+    cover.relaxed_possible = tree->relaxed;
+    if (!tree->wide)
+      for (unsigned j = 0; j < 2u; ++j)
+        if (tree->possible_length[j]) {
+          cover.possible[j] = route_key_label(
+              keys, tree->possible[j], (uint16_t)tree->possible_length[j]);
+          cover.wide_possible |= maximum_depth && !cover.possible[j];
+        }
+  }
+  return cover;
 }
 
 static SHELL_NONNULL(1, 2, 3, 5, 6, 7) background_completion_cover_t
@@ -31945,9 +31989,8 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) background_completion_cover_t
                                           unsigned maximum_depth) {
   const shell_dep_cmd_t *cmd = &ctx->graph->nodes[owner].cmd;
   document_key_view_t cwd, alternate;
-  background_completion_cover_t cover = {0};
   if (!command_workspace_cwd_paths(ctx->graph, cmd, &cwd, &alternate))
-    return cover;
+    return (background_completion_cover_t){0};
   background_workspace_tree_t tree = {
       .cwd = {clause, cwd, cmd->cwd_alternate ? &alternate : NULL, {0}},
       .bounded = maximum_depth != 0u};
@@ -31955,26 +31998,8 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) background_completion_cover_t
   fact_truth_t proof = workspace_values_test(
       ctx, environment, clause, owner, visits, error,
       collect_background_workspace_tree, &tree_slot, allowed_rows);
-  if (proof == FACT_YES && !tree.empty_intersection && tree.length) {
-    cover.certain = route_key_label(keys, tree.root, (uint16_t)tree.length);
-    if (maximum_depth && tree.shallowest_length < tree.length) {
-      size_t offset = tree.shallowest_length + (tree.shallowest_length != 1u);
-      cover.workspace_outer_depth = (uint16_t)bounded_suffix_depth(
-          tree.root + offset, tree.length - offset, maximum_depth);
-    }
-  }
-  if (proof != FACT_NO) {
-    cover.wide_possible = maximum_depth && tree.wide;
-    cover.relaxed_possible = tree.relaxed;
-    if (!tree.wide)
-      for (unsigned j = 0; j < 2u; ++j)
-        if (tree.possible_length[j]) {
-          cover.possible[j] = route_key_label(
-              keys, tree.possible[j], (uint16_t)tree.possible_length[j]);
-          cover.wide_possible |= maximum_depth && !cover.possible[j];
-        }
-  }
-  return cover;
+  return finish_background_workspace_cover(&tree, keys, proof == FACT_YES,
+                                           proof != FACT_NO, maximum_depth);
 }
 
 /* A finite operand cover retains possible keys separately. An exact
