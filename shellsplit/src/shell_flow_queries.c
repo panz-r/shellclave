@@ -1961,15 +1961,17 @@ bool shell_flow_walk_reverse(const shell_flow_graph_t *graph,
   return walk_cursor(&cursor, visit, context);
 }
 
-static inline SHELL_NONNULL(1, 2, 3, 7) bool flow_reverse_close(
+static inline SHELL_NONNULL(1, 2, 3, 8) bool flow_reverse_close(
     const shell_flow_graph_t *graph, const shell_flow_reverse_t *index,
     const uint16_t *roots, uint16_t root_count,
     const shell_flow_point_set_t *cuts, const shell_flow_edge_cuts_t *edges,
-    shell_flow_point_set_t *out, uint32_t *remaining) {
+    const shell_flow_point_set_t *universe, shell_flow_point_set_t *out,
+    uint32_t *remaining) {
   uint16_t pending[SHELL_FLOW_MAX_POINTS], count = 0;
   while (root_count) {
     uint16_t id = roots[--root_count];
-    if (!cuts || !shell_flow_point_contains(cuts, id))
+    if ((!cuts || !shell_flow_point_contains(cuts, id)) &&
+        (!universe || shell_flow_point_contains(universe, id)))
       flow_push_unseen(out->bits, pending, &count, id);
   }
   while (count) {
@@ -1983,7 +1985,8 @@ static inline SHELL_NONNULL(1, 2, 3, 7) bool flow_reverse_close(
     shell_flow_adjacency_t adjacent = shell_flow_incoming(index, id);
     while (adjacent.count) {
       uint16_t from = adjacent.points[--adjacent.count];
-      if (cuts && shell_flow_point_contains(cuts, from))
+      if ((cuts && shell_flow_point_contains(cuts, from)) ||
+          (universe && !shell_flow_point_contains(universe, from)))
         continue;
       if (edges) {
         const shell_flow_point_t *point = &graph->points[from];
@@ -2005,14 +2008,16 @@ void shell_flow_reverse_index(const shell_flow_graph_t *graph,
                               const uint16_t *roots, uint16_t root_count,
                               shell_flow_point_set_t *out) {
   memset(out->bits, 0, (graph->point_count + 7u) / 8u);
-  flow_reverse_close(graph, index, roots, root_count, NULL, NULL, out, NULL);
+  flow_reverse_close(graph, index, roots, root_count, NULL, NULL, NULL, out,
+                     NULL);
 }
 
 void shell_flow_reverse_extend(const shell_flow_graph_t *graph,
                                const shell_flow_reverse_t *index,
                                const uint16_t *roots, uint16_t root_count,
                                shell_flow_point_set_t *closed) {
-  flow_reverse_close(graph, index, roots, root_count, NULL, NULL, closed, NULL);
+  flow_reverse_close(graph, index, roots, root_count, NULL, NULL, NULL, closed,
+                     NULL);
 }
 
 void shell_flow_reverse_cut_index(const shell_flow_graph_t *graph,
@@ -2021,7 +2026,8 @@ void shell_flow_reverse_cut_index(const shell_flow_graph_t *graph,
                                   const shell_flow_point_set_t *cuts,
                                   shell_flow_point_set_t *out) {
   memset(out->bits, 0, (graph->point_count + 7u) / 8u);
-  flow_reverse_close(graph, index, roots, root_count, cuts, NULL, out, NULL);
+  flow_reverse_close(graph, index, roots, root_count, cuts, NULL, NULL, out,
+                     NULL);
 }
 
 void shell_flow_reverse_edge_cut_index(const shell_flow_graph_t *graph,
@@ -2031,7 +2037,8 @@ void shell_flow_reverse_edge_cut_index(const shell_flow_graph_t *graph,
                                        const shell_flow_edge_cuts_t *cuts,
                                        shell_flow_point_set_t *out) {
   memset(out->bits, 0, (graph->point_count + 7u) / 8u);
-  flow_reverse_close(graph, index, roots, root_count, NULL, cuts, out, NULL);
+  flow_reverse_close(graph, index, roots, root_count, NULL, cuts, NULL, out,
+                     NULL);
 }
 
 void shell_flow_reverse_edge_cut_extend(const shell_flow_graph_t *graph,
@@ -2040,7 +2047,20 @@ void shell_flow_reverse_edge_cut_extend(const shell_flow_graph_t *graph,
                                         uint16_t root_count,
                                         const shell_flow_edge_cuts_t *cuts,
                                         shell_flow_point_set_t *closed) {
-  flow_reverse_close(graph, index, roots, root_count, NULL, cuts, closed, NULL);
+  flow_reverse_close(graph, index, roots, root_count, NULL, cuts, NULL, closed,
+                     NULL);
+}
+
+void shell_flow_reverse_project(const shell_flow_graph_t *graph,
+                                const shell_flow_reverse_t *index,
+                                const uint16_t *roots, uint16_t root_count,
+                                const shell_flow_point_set_t *universe,
+                                const shell_flow_edge_cuts_t *cuts, bool extend,
+                                shell_flow_point_set_t *out) {
+  if (!extend)
+    memset(out->bits, 0, (graph->point_count + 7u) / 8u);
+  flow_reverse_close(graph, index, roots, root_count, NULL, cuts, universe, out,
+                     NULL);
 }
 
 bool shell_flow_point_closure_metered(const shell_flow_graph_t *graph,
@@ -2051,7 +2071,7 @@ bool shell_flow_point_closure_metered(const shell_flow_graph_t *graph,
                                       shell_flow_point_set_t *out) {
   memset(out->bits, 0, (graph->point_count + 7u) / 8u);
   if (reverse)
-    return flow_reverse_close(graph, reverse, &start, 1u, NULL, cuts, out,
+    return flow_reverse_close(graph, reverse, &start, 1u, NULL, cuts, NULL, out,
                               remaining);
   uint16_t pending[SHELL_FLOW_MAX_POINTS], count = 0;
   flow_push_unseen(out->bits, pending, &count, start);

@@ -1696,6 +1696,21 @@ void shell_flow_reverse_edge_cut_extend(const shell_flow_graph_t *graph,
                                         shell_flow_point_set_t *closed)
     SHELL_NONNULL(1, 2, 3, 5, 6);
 
+/* Project backward completion within a supplied point universe. Only
+ * selected roots and predecessor points in universe are visited. cuts may
+ * be NULL (unchanged edges); otherwise use original successor ordinals.
+ * If extend is true, out is already closed on these same unchanged inputs
+ * for a subset of the roots; otherwise its prior contents are replaced.
+ * With a forward entry closure as universe this is the entry-reachable
+ * portion of backward completion, without walking detached predecessors. */
+void shell_flow_reverse_project(const shell_flow_graph_t *graph,
+                                const shell_flow_reverse_t *index,
+                                const uint16_t *roots, uint16_t root_count,
+                                const shell_flow_point_set_t *universe,
+                                const shell_flow_edge_cuts_t *cuts, bool extend,
+                                shell_flow_point_set_t *out)
+    SHELL_NONNULL(1, 2, 3, 5, 8);
+
 /* Find any observation whose own nonzero label can reach an exit without
  * passing a point stopping that label. Both arrays have point_count entries
  * in 0..label_count (at most UINT8_MAX); zero means no observation/stop.

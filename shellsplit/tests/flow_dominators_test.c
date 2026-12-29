@@ -13516,6 +13516,43 @@ static void cut_successor_backedge(void) {
   CHECK(shell_flow_point_contains(&reached, 2));
 }
 
+static void reverse_projection_skips_detached_ancestors_and_roots(void) {
+  shell_flow_graph_t graph = {
+      .point_count = 132,
+      .points = {{.successor = {1, 130}, .successor_count = 2u}}};
+  for (uint16_t at = 2; at < 128u; ++at)
+    graph.points[at] =
+        (shell_flow_point_t){.successor = {at + 1u}, .successor_count = 1u};
+  graph.points[128] =
+      (shell_flow_point_t){.successor = {1}, .successor_count = 1u};
+  shell_flow_reverse_t reverse;
+  shell_flow_reverse_build(&graph, &reverse);
+  shell_flow_point_set_t entry, projected, uncut;
+  shell_flow_forward_index(&graph, 0, &entry);
+  const uint16_t roots[] = {1, 131, 130};
+  shell_flow_edge_cuts_t cuts = {0};
+  shell_flow_point_insert(&cuts.edge[0], 0);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_source_scan_reset();
+#endif
+  shell_flow_reverse_project(&graph, &reverse, roots, 2u, &entry, &cuts, false,
+                             &projected);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  CHECK(shellsplit_test_metadata_work(
+            SHELLSPLIT_TEST_WORK_FLOW_REVERSE_CLOSE_VISIT) == 1u);
+#endif
+  CHECK(!shell_flow_point_contains(&projected, 0));
+  CHECK(shell_flow_point_contains(&projected, 1));
+  CHECK(!shell_flow_point_contains(&projected, 131));
+  shell_flow_reverse_project(&graph, &reverse, roots + 2, 1u, &entry, &cuts,
+                             true, &projected);
+  shell_flow_reverse_edge_cut_index(&graph, &reverse, roots, 3u, &cuts, &uncut);
+  for (uint16_t at = 0; at < graph.point_count; ++at)
+    CHECK(shell_flow_point_contains(&projected, at) ==
+          (shell_flow_point_contains(&entry, at) &&
+           shell_flow_point_contains(&uncut, at)));
+}
+
 static void sparse_cut_roots_span_complete_words(void) {
   shell_flow_graph_t graph = {.point_count = 515};
   graph.points[0] =
@@ -17041,6 +17078,7 @@ int main(void) {
   find_target_at_root();
   positive_length_reachability_respects_edge_lanes();
   sparse_cut_roots_span_complete_words();
+  reverse_projection_skips_detached_ancestors_and_roots();
   cut_matches_one_key_planes();
   cut_root_witness_preserves_lowest_id_and_masks_padding();
   edge_cut_planes_match_individual_byte_bitmap_walks();
