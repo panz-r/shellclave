@@ -2721,6 +2721,60 @@ void shell_flow_barrier_origin_index(const shell_flow_graph_t *graph,
   }
 }
 
+void shell_flow_decimal_capture_origins(const shell_dep_graph_t *dep,
+                                        const shell_flow_graph_t *flow,
+                                        const shell_flow_schedule_t *schedule,
+                                        uint16_t *origins) {
+  shell_flow_point_set_t barriers = {0}, isolated = {0};
+  for (uint16_t at = 0; at < flow->point_count; ++at) {
+    const shell_flow_point_t *point = &flow->points[at];
+    const shell_dep_node_t *node =
+        point->owner < dep->node_count ? &dep->nodes[point->owner] : NULL;
+    const shell_dep_cmd_t *cmd =
+        node && node->type == SHELL_NODE_CMD ? &node->cmd : NULL;
+    if (cmd && (cmd->group_kinds & SHELL_GROUP_SUBSHELL)) {
+      /* Fork-local effects cannot clobber the parent register. Do not
+       * project the parent's origin onto a consumer in that child. */
+      shell_flow_point_insert(&isolated, at);
+      continue;
+    }
+    switch ((shell_flow_point_kind_t)point->kind) {
+    case SHELL_FLOW_INVOKE:
+      if (cmd &&
+          shell_dep_job_analysis_preserves_scalar(cmd, "BASH_REMATCH", 12u))
+        continue;
+      break;
+    case SHELL_FLOW_PREDICATE:
+      if (cmd &&
+          (shell_dep_flow_scalar_string_predicate(cmd) ||
+           (cmd->kind == SHELL_COMMAND_CONDITIONAL &&
+            cmd->conditional_predicate >= SHELL_CONDITIONAL_STRING_NONEMPTY &&
+            cmd->conditional_predicate <= SHELL_CONDITIONAL_PATTERN_NOT_MATCH &&
+            !cmd->conditional_unresolved &&
+            !cmd->conditional_arithmetic_unresolved)))
+        continue;
+      break;
+    case SHELL_FLOW_SCOPE_ENTRY:
+    case SHELL_FLOW_SCOPE_RESTORE:
+      if (node && node->type == SHELL_NODE_GROUP &&
+          node->group.kind == SHELL_GROUP_SUBSHELL)
+        continue;
+      break;
+    case SHELL_FLOW_FILE_SETUP:
+    case SHELL_FLOW_PIPELINE_STATUS:
+      break;
+    default:
+      continue;
+    }
+    shell_flow_point_insert(&barriers, at);
+  }
+  shell_flow_barrier_origin_index(flow, schedule, SHELL_FLOW_ENTRY_ID,
+                                  &barriers, origins);
+  for (uint16_t at = 0; at < flow->point_count; ++at)
+    if (shell_flow_point_contains(&isolated, at))
+      origins[at] = SHELL_FLOW_MIXED_ORIGIN;
+}
+
 /* 0–1 shortest paths need no topological assumption. Finalize a point
  * once; each directed edge can enqueue at most once from that point.
  * A ring of 2V+1 entries covers all pending updates including stale

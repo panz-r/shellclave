@@ -4334,6 +4334,70 @@ static void declared_time_only_charges_cycles_with_a_serial_dependency(void) {
   CHECK(bound.point == 5 && bound.units == 2);
 }
 
+static void decimal_capture_origin_tracks_overwrite_clear_and_merge(void) {
+  static shell_dep_graph_t dep;
+  static const struct {
+    const char *script, *value;
+    shell_dep_capture_state_t state;
+  } cases[] = {
+      {"[[ inv42 =~ inv([0123456789]+) ]]; :; inspect", "42",
+       SHELL_DEP_CAPTURE_SET},
+      {"[[ inv42 =~ inv([0123456789]+) ]]; "
+       "[[ zone7 =~ zone([0123456789]+) ]]; inspect",
+       "7", SHELL_DEP_CAPTURE_SET},
+      {"[[ inv42 =~ inv([0123456789]+) ]]; "
+       "[[ ! zone7 =~ inv([0123456789]+) ]]; inspect",
+       NULL, SHELL_DEP_CAPTURE_CLEARED},
+      {"[[ inv42 =~ inv([0123456789]+) ]]; "
+       "( [[ zone7 =~ zone([0123456789]+) ]] ); inspect",
+       "42", SHELL_DEP_CAPTURE_SET},
+      {"[[ inv42 =~ inv([0123456789]+) ]]; "
+       "if probe; then [[ zone7 =~ zone([0123456789]+) ]]; fi; inspect",
+       NULL, SHELL_DEP_CAPTURE_UNPROVED},
+      {"[[ inv42 =~ inv([0123456789]+) ]]; "
+       "if [[ '' == \"$flag\" ]]; then :; fi; inspect",
+       "42", SHELL_DEP_CAPTURE_SET},
+  };
+  for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
+    const char *source = cases[t].script;
+    CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    shell_flow_graph_t graph;
+    CHECK(shell_flow_graph_build(&dep, &graph));
+    shell_flow_point_set_t reached;
+    shell_flow_schedule_t schedule;
+    uint16_t origins[SHELL_FLOW_MAX_POINTS];
+    shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_schedule_build(&graph, &reached, &schedule);
+    shell_flow_decimal_capture_origins(&dep, &graph, &schedule, origins);
+    unsigned found = 0;
+    for (uint16_t at = 0; at < graph.point_count; ++at) {
+      const shell_flow_point_t *point = &graph.points[at];
+      if (point->kind != SHELL_FLOW_INVOKE ||
+          !shell_flow_point_contains(&reached, at))
+        continue;
+      const shell_dep_cmd_t *cmd = &dep.nodes[point->owner].cmd;
+      if (cmd->token_lens[0] != 7u || memcmp(cmd->tokens[0], "inspect", 7u))
+        continue;
+      ++found;
+      shell_dep_capture_state_t state = SHELL_DEP_CAPTURE_UNPROVED;
+      const char *bytes;
+      size_t length;
+      uint16_t from = origins[at];
+      if (from < graph.point_count &&
+          graph.points[from].kind == SHELL_FLOW_PREDICATE)
+        state = shell_dep_decimal_capture_slot(
+            &dep.nodes[graph.points[from].owner].cmd, 1, &bytes, &length);
+      CHECK(state == cases[t].state);
+      if (state == SHELL_DEP_CAPTURE_SET)
+        CHECK(length == strlen(cases[t].value) &&
+              !memcmp(bytes, cases[t].value, length));
+    }
+    CHECK(found == 1u);
+  }
+}
+
 static void barrier_origins_split_only_definite_wait_epochs(void) {
   shell_flow_graph_t graph = {
       .point_count = 8,
@@ -20178,6 +20242,7 @@ int main(void) {
   prefix_visit_count_excludes_only_the_final_encounter();
   declared_time_uses_max_for_forks_and_sum_for_sequences();
   declared_time_only_charges_cycles_with_a_serial_dependency();
+  decimal_capture_origin_tracks_overwrite_clear_and_merge();
   barrier_origins_split_only_definite_wait_epochs();
   finite_protocol_checks_each_reached_commit();
   plain_scalar_comparison_keeps_both_boolean_routes();

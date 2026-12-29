@@ -1238,6 +1238,19 @@ void shell_flow_barrier_origin_index(const shell_flow_graph_t *graph,
                                      uint16_t *origins)
     SHELL_NONNULL(1, 2, 4, 5);
 
+/* Most recent reached operation that may define or invalidate the parent
+ * match register, before each point. A unique regex-origin point supplies
+ * its owner's capture slot observation. Entry, mixed, and opaque
+ * predecessors do not supply a capture. Child-owned points expose no parent
+ * proof and isolated child writes do not replace the parent register.
+ * Borrow the full schedule; caller supplies point_count slots. Does not
+ * infer aliases saved before another regex. */
+void shell_flow_decimal_capture_origins(const shell_dep_graph_t *dep,
+                                        const shell_flow_graph_t *flow,
+                                        const shell_flow_schedule_t *schedule,
+                                        uint16_t *origins)
+    SHELL_NONNULL(1, 2, 3, 4);
+
 typedef struct {
   shell_flow_point_set_t all_success, last_success, may_have_retired;
   shell_flow_point_set_t saved_success; /* Candidate until provenance agrees. */
