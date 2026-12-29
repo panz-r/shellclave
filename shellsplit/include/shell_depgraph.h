@@ -3583,10 +3583,12 @@ typedef enum {
   SHELL_DEP_WAIT_OTHER,
   SHELL_DEP_WAIT_ALL_TERMINATION,
   SHELL_DEP_WAIT_LAST_TERMINATION,
+  SHELL_DEP_WAIT_SAVED_TERMINATION,
 } shell_dep_wait_termination_t;
 
 /* Classify an exact parent wait request. Only -f of all children or -f of
- * one exact quoted $! has the corresponding termination selector.
+ * one exact quoted $! or option-safe quoted scalar has a termination
+ * selector. A scalar selector still needs a reaching capture proof.
  * Neither a request nor its raw failure proves a job was retired. */
 shell_dep_wait_termination_t
 shell_dep_wait_termination(const shell_dep_cmd_t *cmd) SHELL_NONNULL(1);

@@ -14805,9 +14805,9 @@ shell_dep_wait_termination(const shell_dep_cmd_t *cmd) {
   bool last, force;
   const char *name;
   size_t length;
-  if (dep_wait_job_reference(cmd, &last, &name, &length, &force) && last &&
-      force)
-    return SHELL_DEP_WAIT_LAST_TERMINATION;
+  if (dep_wait_job_reference(cmd, &last, &name, &length, &force) && force)
+    return last ? SHELL_DEP_WAIT_LAST_TERMINATION
+                : SHELL_DEP_WAIT_SAVED_TERMINATION;
   return SHELL_DEP_WAIT_OTHER;
 }
 

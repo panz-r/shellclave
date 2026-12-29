@@ -3525,7 +3525,7 @@ static void parent_saved_job_wait_owner(void) {
                                           "pid", 3, &ordered);
     shell_flow_saved_job_wait_index_build(&dep, &graph, &commands, NULL, "pid",
                                           3, &cold);
-    CHECK(!memcmp(&ordered, &cold, sizeof ordered));
+    CHECK(!memcmp(ordered.owner, cold.owner, sizeof ordered.owner));
     unsigned waits = 0;
     for (uint16_t i = 0; i < commands.invocation_count; ++i) {
       uint8_t owner = graph.points[commands.invocation[i]].owner;
@@ -3535,6 +3535,9 @@ static void parent_saved_job_wait_owner(void) {
         continue;
       }
       ++waits;
+      CHECK(!shell_flow_owner_contains(&cold.saved_is_latest, owner));
+      CHECK(shell_flow_owner_contains(&ordered.saved_is_latest, owner) ==
+            (t == 0u || t == 2u));
       if (!cases[t].owner) {
         CHECK(ordered.owner[owner] == SHELL_FLOW_NO_OWNER);
         continue;

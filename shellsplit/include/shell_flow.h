@@ -1222,6 +1222,7 @@ void shell_flow_barrier_origin_index(const shell_flow_graph_t *graph,
 
 typedef struct {
   shell_flow_point_set_t all_success, last_success, may_have_retired;
+  shell_flow_point_set_t saved_success; /* Candidate until provenance agrees. */
 } shell_flow_wait_termination_index_t;
 
 /* Project the reached parent raw-success ports of certified whole-set or
@@ -1254,6 +1255,10 @@ uint16_t shell_flow_pending_launch_limit(
 typedef struct {
   /* Indexed by the wait owner. NO_OWNER means unproved or not selected. */
   uint8_t owner[SHELL_DEP_MAX_NODES];
+  /* An exact saved capture is also the latest launch instance. Only
+   * populated on acyclic schedules, where owner equality implies instance
+   * equality. Does not itself prove the launch is still pending. */
+  shell_flow_owner_set_t saved_is_latest;
 } shell_flow_last_job_wait_index_t;
 
 /* At a certified foreground Bash wait "$!", identify the dependency owner

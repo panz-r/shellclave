@@ -3029,8 +3029,12 @@ void shell_flow_wait_termination_index_build(
       shell_flow_point_insert(&out->all_success, at);
     else if (kind == SHELL_DEP_WAIT_LAST_TERMINATION)
       shell_flow_point_insert(&out->last_success, at);
-    else if (kind == SHELL_DEP_WAIT_OTHER)
+    else if (kind == SHELL_DEP_WAIT_OTHER ||
+             kind == SHELL_DEP_WAIT_SAVED_TERMINATION) {
       shell_flow_point_insert(&out->may_have_retired, at);
+      if (kind == SHELL_DEP_WAIT_SAVED_TERMINATION)
+        shell_flow_point_insert(&out->saved_success, at);
+    }
   }
   for (uint16_t j = 0; j < commands->failure_count; ++j) {
     uint16_t at = commands->failure[j];
@@ -3193,6 +3197,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6) void flow_job_wait_index(
     const shell_flow_schedule_t *schedule, flow_job_state_t *state,
     shell_flow_last_job_wait_index_t *out) {
   memset(out->owner, SHELL_FLOW_NO_OWNER, sizeof out->owner);
+  out->saved_is_latest = (shell_flow_owner_set_t){0};
   if (!commands->async_launch_count)
     return;
   shell_flow_owner_set_t selected = {0};
@@ -3231,8 +3236,12 @@ static SHELL_NONNULL(1, 2, 3, 5, 6) void flow_job_wait_index(
     uint16_t at = commands->invocation[i];
     uint8_t owner = graph->points[at].owner;
     if (incoming[at] && incoming[at] != SHELL_FLOW_NO_OWNER &&
-        shell_flow_owner_contains(&selected, owner))
+        shell_flow_owner_contains(&selected, owner)) {
       out->owner[owner] = (uint8_t)(incoming[at] - 1u);
+      if (state->saved && schedule && schedule->acyclic &&
+          incoming[at] == state->last[at])
+        shell_flow_owner_insert(&out->saved_is_latest, owner);
+    }
   }
 }
 
