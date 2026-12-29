@@ -6430,6 +6430,29 @@ static void test_pipe_effective_option_keys(void) {
                     "ingest_fixture -Ccompact >out",
                     &inherited_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
                     inherited_option.id);
+  sg_effect_rule_t inherited_aux = inherited_option;
+  inherited_aux.id += 106u;
+  inherited_aux.first.pipe_producer_descriptor = 2u;
+  inherited_aux.second.pipe_receiver_descriptor = 3u;
+  CHECK(sg_gate_set_effect_rules(gate, &inherited_aux, 1) == SG_OK);
+  check_with_limits(gate,
+                    "export OUT_LAYOUT=compact || exit 1; "
+                    "render_fixture --stdout 2>&1 >out | "
+                    "ingest_fixture -Ccompact 3<&0 <input",
+                    &inherited_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export OUT_LAYOUT=packed || exit 1; "
+                    "render_fixture --stdout 2>&1 >out | "
+                    "ingest_fixture -Ccompact 3<&0 <input",
+                    &inherited_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    inherited_aux.id);
+  check_with_limits(gate,
+                    "export OUT_LAYOUT=packed || exit 1; "
+                    "render_fixture --stdout 2>&1 >out | "
+                    "ingest_fixture -Ccompact 4<&0 <input",
+                    &inherited_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_effect_rules(gate, &inherited_option, 1) == SG_OK);
+
   const char choice_prefix[] =
       "if inspect_fixture; then export OUT_LAYOUT=compact || exit 1; "
       "else export OUT_LAYOUT=packed || exit 1; fi; "

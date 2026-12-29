@@ -5458,12 +5458,10 @@ static SHELL_NONNULL(1) unsigned setting_environment_rows(
 }
 
 /* Only rules with a represented environment endpoint gain a fallback.
- * Retained descriptor receivers remain in explicit-prefix mode until
- * their launch recipe carries equivalent environment evidence. */
+ * The selected descriptor lane supplies the same launch evidence as stdin. */
 static SHELL_NONNULL(1) bool pipe_key_inherited_rule(
     const sg_effect_rule_t *rule) {
   return pipe_key_action(rule->action) &&
-         !rule->second.pipe_receiver_descriptor &&
          (pipe_key_env_profile(&rule->first).length ||
           pipe_key_env_profile(&rule->second).length);
 }
@@ -39556,9 +39554,18 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
      * the selected fd lane has a represented pipe. */
     bool inherited_pipe = false;
     if (step->rule.pipe_environment_include_inherited) {
-      pipe_endpoint_prepare(graph, &pipes);
-      inherited_pipe =
-          pipes.streams.count[step->rule.first.pipe_producer_descriptor == 2u];
+      unsigned lane = step->rule.first.pipe_producer_descriptor == 2u;
+      unsigned receiver = step->rule.second.pipe_receiver_descriptor;
+      if (receiver) {
+        uint16_t cursor =
+            auxiliary_pipe_begin(graph, &pipes, receiver, lane + 1u);
+        inherited_pipe = shell_dep_pipe_receivers_next(
+                             graph, &pipes.auxiliary, receiver, lane + 1u,
+                             &cursor) < graph->edge_count;
+      } else {
+        pipe_endpoint_prepare(graph, &pipes);
+        inherited_pipe = pipes.streams.count[lane] != 0u;
+      }
     }
     if ((queries || inherited_pipe) && !model_checked) {
       modeled = shell_flow_graph_build(graph, &flow);

@@ -4442,7 +4442,7 @@ typedef struct {
    * Values are the selected literal prefixes, not runtime collation semantics.
    */
   sg_effect_operand_bytes_t pipe_environment_pairs;
-  /* Ordered pipe environment compatibility or a standard pipe key with
+  /* Ordered pipe environment compatibility or a represented pipe key with
    * declared environment fallback. Opt into modeled export state for names
    * without a local assignment. An explicit selected option takes priority;
    * an opaque option or local setting cannot borrow a lower value. A typed
