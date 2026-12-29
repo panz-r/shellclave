@@ -44,6 +44,10 @@ typedef enum {
   /* A modeled asynchronous launch in the parent list. Its outgoing edge
    * is the parent's continuation, not a child invocation, setup or return. */
   SHELL_FLOW_ASYNC_LAUNCH,
+  /* A possible successful exec handoff. Its owner is the resolved exec
+   * stage and its only successor is the shared termination sink. It is
+   * not a raw success return; a failed exec never visits this point. */
+  SHELL_FLOW_PROCESS_HANDOFF,
 } shell_flow_point_kind_t;
 
 typedef struct {

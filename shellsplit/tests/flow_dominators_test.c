@@ -1696,9 +1696,20 @@ static void replacement_routes(void) {
         continue;
       const shell_dep_cmd_t *cmd = &graph.nodes[point->owner].cmd;
       if (cmd->effective_command_wrapper == SHELL_DEP_COMMAND_EXEC) {
-        CHECK(point->successor_count == 2 && point->successor[0] == end);
-        CHECK(flow.points[point->successor[1]].kind ==
+        CHECK(point->successor_count == 2);
+        uint16_t handoff_id = point->successor[0];
+        const shell_flow_point_t *handoff = &flow.points[handoff_id];
+        CHECK(handoff->kind == SHELL_FLOW_PROCESS_HANDOFF);
+        CHECK(handoff->owner == point->owner);
+        CHECK(handoff->successor_count == 1 && handoff->successor[0] == end);
+        const shell_flow_point_t *failed = &flow.points[point->successor[1]];
+        CHECK(failed->kind == SHELL_FLOW_ROUTE &&
+              failed->owner == point->owner);
+        CHECK(failed->successor_count == 2 && failed->successor[0] == end);
+        CHECK(flow.points[failed->successor[1]].kind ==
               SHELL_FLOW_RETURN_FAILURE);
+        CHECK(!shell_flow_reaches_after_edge(&flow, point->successor[1],
+                                             handoff_id));
         ++replacements;
       } else if (cmd->token_lens[0] == 5 &&
                  !memcmp(cmd->tokens[0], "later", 5)) {

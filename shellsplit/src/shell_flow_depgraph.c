@@ -275,7 +275,9 @@ static SHELL_NONNULL(1) control_stage_t
                    (node->cmd.status_file_redirections ? CONTROL_SETUP : 0)};
     control_stage_kind_t kind = CONTROL_RETURN;
     if (node->cmd.status_shell_exit == SHELL_DEP_SHELL_EXIT_MAY)
-      kind = CONTROL_MAY_EXIT;
+      kind = node->cmd.effective_command_wrapper == SHELL_DEP_COMMAND_EXEC
+                 ? CONTROL_REPLACE
+                 : CONTROL_MAY_EXIT;
     else if (node->cmd.status_shell_exit == SHELL_DEP_SHELL_EXIT_MUST)
       kind = CONTROL_MUST_EXIT;
     else if (shell_dep_child_exit(node->cmd.status_shell_exit))

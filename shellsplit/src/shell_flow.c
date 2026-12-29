@@ -278,6 +278,7 @@ static uint8_t control_ordinary_completion(control_stage_t recipe) {
     raw = SHELL_STATUS_FAILURE;
     break;
   case CONTROL_MAY_EXIT:
+  case CONTROL_REPLACE:
     raw = SHELL_STATUS_FAILURE;
     break;
   default:
@@ -414,6 +415,19 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
         if (setup) {
           control_link(out, stage, ++invoke);
           control_link(out, stage, failure);
+        }
+        if (recipe.kind == CONTROL_REPLACE) {
+          uint16_t handoff = invoke + 1u, failed = invoke + 2u;
+          control_link(out, invoke, handoff);
+          control_link(out, invoke, failed);
+          control_link(out, handoff, b->terminated);
+          /* Without a proved execfail/interactive setting, failure can
+           * still terminate the shell or return a raw failure. The former
+           * is deliberately not a process handoff. */
+          control_link(out, failed, b->terminated);
+          control_link(out, failed, failed + 1u);
+          control_link(out, failed + 1u, failure);
+          continue;
         }
         if (recipe.kind != CONTROL_RETURN) {
           control_link(out, invoke, b->terminated);
@@ -730,20 +744,27 @@ bool shell_flow_program_emit(const control_shape_t *shape,
     }
     out->points[used++] =
         (shell_flow_point_t){.owner = (uint8_t)i, .kind = SHELL_FLOW_INVOKE};
-    has_termination |=
-        recipe.kind == CONTROL_MAY_EXIT || recipe.kind == CONTROL_MUST_EXIT;
+    has_termination |= recipe.kind == CONTROL_MAY_EXIT ||
+                       recipe.kind == CONTROL_REPLACE ||
+                       recipe.kind == CONTROL_MUST_EXIT;
+    if (recipe.kind == CONTROL_REPLACE) {
+      out->points[used++] = (shell_flow_point_t){
+          .owner = (uint8_t)i, .kind = SHELL_FLOW_PROCESS_HANDOFF};
+      out->points[used++] = (shell_flow_point_t){.owner = (uint8_t)i};
+    }
     if (recipe.kind == CONTROL_RETURN &&
         (recipe.flags & CONTROL_RETURNS_SUCCESS))
       out->points[used++] = (shell_flow_point_t){
           .owner = (uint8_t)i, .kind = SHELL_FLOW_RETURN_SUCCESS};
-    if (recipe.kind == CONTROL_MAY_EXIT ||
+    if (recipe.kind == CONTROL_MAY_EXIT || recipe.kind == CONTROL_REPLACE ||
         (recipe.kind == CONTROL_RETURN &&
          (recipe.flags & CONTROL_RETURNS_FAILURE)))
       out->points[used++] = (shell_flow_point_t){
           .owner = (uint8_t)i, .kind = SHELL_FLOW_RETURN_FAILURE};
   }
-  /* Each admitted exit replaces at least one return point, so one
-   * shared termination sink fits in the existing point bound. */
+  /* A replacement stage uses at most six points including setup and a
+   * connector. The first stage has no connector, leaving room for the
+   * shared termination sink. */
   if (has_termination) {
     build.terminated = used;
     out->points[used++] = (shell_flow_point_t){
