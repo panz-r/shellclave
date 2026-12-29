@@ -10213,12 +10213,21 @@ size_t sg_test_effect_argv_frame_hits(void) {
 #endif
 
 typedef struct {
+  bool ready;
+  shell_flow_entry_scalar_index_t projection;
+  const shell_dep_doc_t *document;
+  char value[256];
+  size_t length;
+} entry_scalar_argument_t;
+
+typedef struct {
   const shell_dep_graph_t *graph;
   const shell_command_arguments_t *arguments;
   source_reference_memo_t *source_references;
   scalar_origin_context_t *scalar_origins;
   document_key_context_t *document_keys;
   effect_argv_cache_status_t *argv_cache;
+  const entry_scalar_argument_t *entry_scalar;
   const st_policy_t *policy[2];
   uint8_t truth[2][SHELL_DEP_MAX_NODES];
   uint8_t replace;
@@ -12452,6 +12461,64 @@ static SHELL_NONNULL(1) fact_truth_t
                                                              : FACT_NO;
 }
 
+/* The complete direct argv has one statically known head and one
+ * whole quoted read of the unchanged entry scalar. Use the same framed
+ * command policy on both, never the source spelling as a substitute field. */
+static SHELL_NONNULL(1, 2, 3, 4, 5) bool entry_scalar_byte_requirement(
+    const shell_dep_node_t *node, const sg_effect_clause_t *clause,
+    command_subject_index_t *subjects, sg_error_t *error,
+    fact_truth_t *result) {
+  const entry_scalar_argument_t *scalar = subjects->entry_scalar;
+  const sg_effect_operand_model_t *model = clause->operand_model;
+  const shell_dep_cmd_t *cmd = &node->cmd;
+  if (!scalar || !scalar->document || cmd->token_count != 2u ||
+      model->data_window_marker.length ||
+      operand_slot_for_width(model, 2u) != 1u ||
+      !shell_flow_owner_contains(&scalar->projection.live,
+                                 (uint8_t)(node - subjects->graph->nodes)))
+    return false;
+  const char *name;
+  size_t name_length;
+  if (!shell_word_quoted_named_parameter(cmd->tokens[1], cmd->token_lens[1],
+                                         &name, &name_length) ||
+      !shell_dep_doc_env_name_equals(scalar->document, name, name_length))
+    return false;
+  char head[EFFECT_ARGV_CAPACITY];
+  size_t head_length;
+  const shell_dep_word_value_t *head_value;
+  if (modeled_operand_scope(node, model, subjects->arguments, head, sizeof head,
+                            &head_length, &head_value) != FACT_YES)
+    return false;
+  unsigned char argv[EFFECT_ARGV_CAPACITY];
+  effect_argv_cursor_t cursor = {0};
+  if (!append_effect_word(argv, &cursor, head_value, head, head_length) ||
+      !append_effect_word(argv, &cursor, NULL, scalar->value, scalar->length))
+    return false;
+  fact_truth_t shape =
+      match_effect_argv(model->shape_policy, argv, cursor.used, error);
+  if (*error != SG_OK)
+    return false;
+  fact_truth_t subject =
+      clause->owner_policy == model->shape_policy
+          ? shape
+          : match_effect_argv(clause->owner_policy, argv, cursor.used, error);
+  if (*error != SG_OK)
+    return false;
+  operand_selection_t selected = {.length = scalar->length};
+  size_t length;
+  if (subject == FACT_NO)
+    *result = FACT_NO;
+  else if (shape == FACT_YES &&
+           modeled_operand_bytes(model, scalar->value, &selected, &length,
+                                 true)) {
+    bool meets = length >= clause->minimum_operand_bytes &&
+                 length <= clause->maximum_operand_bytes;
+    *result = meets ? FACT_NO : subject == FACT_YES ? FACT_YES : FACT_UNKNOWN;
+  } else
+    *result = FACT_UNKNOWN;
+  return true;
+}
+
 /* Compare one certified operand. Neither a destination string nor a
  * numeric interval implies the external command actually obeys it. */
 static fact_truth_t modeled_value_requirement(const shell_dep_node_t *node,
@@ -12499,6 +12566,12 @@ static fact_truth_t modeled_value_requirement(const shell_dep_node_t *node,
                       !memcmp(value, c->destination, length)
                   ? FACT_YES
                   : FACT_NO;
+  }
+  if (proof == FACT_UNKNOWN && *error == SG_OK &&
+      c->kind == SG_EFFECT_COMMAND_ARG_BYTE_COUNT) {
+    fact_truth_t violation;
+    if (entry_scalar_byte_requirement(node, c, subjects, error, &violation))
+      return violation;
   }
   if (proof == FACT_YES)
     return FACT_NO;
@@ -44868,7 +44941,9 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
     for (size_t i = 0; i < ORIGIN_WORD_SLOTS; ++i)
       origin_references.words[i].token = 0;
   }
+  entry_scalar_argument_t entry_scalar = {0};
   command_subject_index_t subjects = {.graph = graph,
+                                      .entry_scalar = &entry_scalar,
                                       .arguments = arguments,
                                       .source_references = &origin_references,
                                       .scalar_origins = scalar_origins,
@@ -45879,6 +45954,31 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
       continue;
     }
     if (queries & (SG_FLOW_UNARY_COMMAND | SG_FLOW_SETUP_LIMIT)) {
+      if (modeled && commands_indexed && !entry_scalar.ready &&
+          step->rule.first.kind == SG_EFFECT_COMMAND_ARG_BYTE_COUNT) {
+        entry_scalar.ready = true;
+        const shell_flow_point_t *start = &flow.points[SHELL_FLOW_ENTRY_ID];
+        if (start->successor_count == 1u &&
+            flow.points[start->successor[0]].kind ==
+                SHELL_FLOW_ENTRY_SCALAR_STORE) {
+          uint32_t charge = 4u * flow.point_count;
+          if (charge > SG_EFFECT_MAX_VISITS - visits)
+            return SG_ERR_TRUNC;
+          visits += charge;
+          ensure_flow_schedule(&flow, &reached, &schedule);
+          shell_flow_entry_scalar_index_build(graph, &flow, &commands,
+                                              &schedule.value,
+                                              &entry_scalar.projection);
+          if (entry_scalar.projection.document < graph->node_count) {
+            const shell_dep_doc_t *doc =
+                &graph->nodes[entry_scalar.projection.document].doc;
+            if (shell_dep_doc_write_literal_prefix(doc, entry_scalar.value,
+                                                   sizeof entry_scalar.value,
+                                                   &entry_scalar.length))
+              entry_scalar.document = doc;
+          }
+        }
+      }
       if (command_test_context_action(step->rule.action)) {
         error = eval_command_test_context(step, graph, modeled ? &flow : NULL,
                                           commands_indexed ? &commands : NULL,
