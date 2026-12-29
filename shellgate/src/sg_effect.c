@@ -14551,44 +14551,61 @@ static SHELL_NONNULL(3, 4) fact_truth_t
   return FACT_UNKNOWN;
 }
 
-/* An unresolved selector is still opaque. Only exclude an explicit-layer
- * reset when the normalized tail rules out all resetting rows. The caller
- * has already consulted the option-only bitmap. */
-static SHELL_NONNULL(1) bool profile_tail_matches_reset(
-    const sg_installed_operand_model_t *model, uint8_t slot,
-    sg_effect_operand_bytes_t tail) {
+/* One suffix pass supports both unknown-anchor questions. A nonmatching
+ * tail cannot reset the explicit setting via a declared row, and cannot
+ * designate any listed eligible pathname. A matching tail supplies only
+ * possibility, never the canonical identity or the setting value. */
+typedef struct {
+  bool reset_possible, allowed_possible;
+} setting_profile_suffix_cover_t;
+
+static SHELL_NONNULL(1) setting_profile_suffix_cover_t
+    profile_suffix_cover(const sg_installed_operand_model_t *model,
+                         uint8_t slot, sg_effect_operand_bytes_t tail,
+                         unsigned source, unsigned allowed) {
   const char *table = model->spec.setting_named_profile_values.data;
+  setting_profile_suffix_cover_t cover = {0};
   for (uint8_t j = 0; j < model->profile_count; ++j) {
     const sg_installed_profile_t *row = &model->profiles[j];
-    if (row->option == slot && row->profile_length &&
-        (row->flags & SETTING_ROW_RESET_EXPLICIT) &&
-        canonical_component_suffix(
+    if (row->option != slot || !row->profile_length ||
+        !canonical_component_suffix(
             (sg_effect_operand_bytes_t){table + row->profile_offset,
                                         row->profile_length},
             tail))
-      return true;
+      continue;
+    cover.reset_possible |= (row->flags & SETTING_ROW_RESET_EXPLICIT) != 0u;
+    cover.allowed_possible |= (allowed & (1u << j)) &&
+                              (setting_profile_sources(row->flags) & source) &&
+                              (setting_profile_request_forms(row->flags) &
+                               SETTING_ROW_RELATIVE_REQUEST);
   }
-  return false;
+  return cover;
 }
 
-static SHELL_NONNULL(1, 6) const sg_installed_profile_t
-    *lookup_requested_profile(const sg_installed_operand_model_t *model,
-                              uint8_t canonical,
-                              sg_effect_operand_bytes_t bytes,
-                              setting_origin_view_t origin, unsigned source,
-                              bool *may_reset) {
+static SHELL_NONNULL(1, 6) const
+    sg_installed_profile_t *lookup_requested_profile(
+        const sg_installed_operand_model_t *model, uint8_t canonical,
+        sg_effect_operand_bytes_t bytes, setting_origin_view_t origin,
+        unsigned source, bool *may_reset, unsigned allowed, bool *excluded) {
   if (bytes.length && model->spec.setting_named_profile_lexical_path) {
     char path[SG_EFFECT_MAX_PATH + 1u];
     size_t width, tail_width = 0u;
     bool resetting =
         model->pathname_profile_resets & pathname_reset_bit(canonical);
     if (profile_path_in_lane(origin, bytes, path, &width,
-                             resetting ? &tail_width : NULL) != FACT_YES) {
-      *may_reset = resetting &&
-                   (!tail_width ||
-                    profile_tail_matches_reset(
-                        model, canonical,
-                        (sg_effect_operand_bytes_t){path + 1u, tail_width}));
+                             (resetting || allowed) ? &tail_width : NULL) !=
+        FACT_YES) {
+      if (tail_width) {
+        setting_profile_suffix_cover_t cover = profile_suffix_cover(
+            model, canonical,
+            (sg_effect_operand_bytes_t){path + 1u, tail_width}, source,
+            allowed);
+        *may_reset = resetting && cover.reset_possible;
+        if (excluded)
+          *excluded = !cover.allowed_possible;
+      } else {
+        *may_reset = resetting;
+      }
       return NULL;
     }
     unsigned spelling = bytes.data[0] == '/' ? SETTING_ROW_ABSOLUTE_REQUEST
@@ -14609,10 +14626,13 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
                          uint8_t slot, sg_effect_operand_bytes_t profile,
                          bool eligible, setting_origin_view_t origin) {
   uint8_t canonical = canonical_profile_slot(model, slot);
-  bool may_reset = false;
-  const sg_installed_profile_t *row = lookup_requested_profile(
-      model, canonical, profile, origin, SETTING_ROW_ARGV_SOURCE, &may_reset);
+  bool may_reset = false, excluded = false;
   unsigned allowed = model->spec.setting_allowed_requested_profile_rows;
+  const sg_installed_profile_t *row = lookup_requested_profile(
+      model, canonical, profile, origin, SETTING_ROW_ARGV_SOURCE, &may_reset,
+      eligible ? allowed : 0u, (eligible && allowed) ? &excluded : NULL);
+  if (excluded)
+    return SETTING_MISMATCH;
   /* This selector's extent is known. Its unknown authority must block
    * approval, but it does not hide a later independently witnessed bad
    * selector. Apply ordinary opaque precedence while recording that fact. */
@@ -19396,8 +19416,9 @@ static SHELL_NONNULL(2) unsigned test_environment_profile_request(
   uint8_t slot = canonical_profile_slot(
       model, option + (!request.length ? SETTING_PROFILE_EMPTY : 0u));
   bool unresolved = false;
-  const sg_installed_profile_t *row = lookup_requested_profile(
-      model, slot, request, test->origin, SETTING_ROW_ENV_SOURCE, &unresolved);
+  const sg_installed_profile_t *row =
+      lookup_requested_profile(model, slot, request, test->origin,
+                               SETTING_ROW_ENV_SOURCE, &unresolved, 0u, NULL);
   if (!row)
     return 1u << FACT_UNKNOWN;
   if (!row->value_length && !(row->flags & SETTING_ROW_PRESENT_EMPTY))
@@ -34704,8 +34725,9 @@ static SHELL_NONNULL(1, 3) bool pipe_environment_profile_key_at_lane(
   uint8_t slot = canonical_profile_slot(
       model, option + (!request.length ? SETTING_PROFILE_EMPTY : 0u));
   bool may_reset = false;
-  const sg_installed_profile_t *row = lookup_requested_profile(
-      model, slot, request, origin, SETTING_ROW_ENV_SOURCE, &may_reset);
+  const sg_installed_profile_t *row =
+      lookup_requested_profile(model, slot, request, origin,
+                               SETTING_ROW_ENV_SOURCE, &may_reset, 0u, NULL);
   if (!row ||
       (!row->value_length && !(row->flags & SETTING_ROW_PRESENT_EMPTY)) ||
       !setting_named_row_allowed(setting_named_rows(clause),

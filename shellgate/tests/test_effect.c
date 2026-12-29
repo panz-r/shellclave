@@ -50659,6 +50659,29 @@ static void test_named_setting_profile_path_at_launch(void) {
       "if probe_fixture; then cd ./team || exit 1; else cd ./legacy || exit 1; "
       "fi; transport --config=profile.cfg --profile=strict",
       SG_EFFECT_NO_MATCH, 0, 0);
+  model.setting_allowed_requested_profile_rows = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "cd \"$unknown\"; transport --config=./different.cfg --profile=strict",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "cd \"$unknown\"; transport --config=./profile.cfg --profile=strict",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_effect_operand_bytes_t profiles = model.setting_named_profile_values;
+  model.setting_named_profile_values = (sg_effect_operand_bytes_t)OPERAND_TEXT(
+      "9:^--config,25:/project/team/profile.cfg,6:strict,"
+      "9:%--config,25:/project/team/profile.cfg,6:strict,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "cd \"$unknown\"; transport --config=./profile.cfg --profile=strict",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  model.setting_allowed_requested_profile_rows = 2u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "cd \"$unknown\"; transport --config=./profile.cfg --profile=strict",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  model.setting_allowed_requested_profile_rows = 0u;
+  model.setting_named_profile_values = profiles;
   model.setting_explicit_over_opaque = true;
   model.setting_named_profile_values = (sg_effect_operand_bytes_t)OPERAND_TEXT(
       "9:!--config,25:/project/team/profile.cfg,3:old,");

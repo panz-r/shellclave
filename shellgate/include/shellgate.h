@@ -2279,7 +2279,9 @@ typedef struct {
    * declared rows (bit zero is row one), independent of the winner.
    * Zero leaves every declared row eligible. An unresolved row cannot
    * establish membership; a proved different row violates the contract,
-   * even when a preceding independently parsed request was unresolved. */
+   * even when a preceding independently parsed request was unresolved.
+   * For lexical pathname profiles, a proved relative suffix can exclude
+   * all eligible rows without establishing an absolute launch directory. */
   uint8_t setting_allowed_requested_profile_rows;
   /* Require source-literal fields for selected setting grammar controls:
    * stop boundaries, resets, opaque option selectors and skipped value
