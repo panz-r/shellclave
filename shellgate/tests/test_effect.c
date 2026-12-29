@@ -11972,6 +11972,71 @@ test_catalogue_protects_only_reached_prior_retention_dependencies(void) {
 }
 
 static void
+test_upgrade_protocol_checks_live_clients_and_independent_phases(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *scope = command_policy("add_client *");
+  add_command_pattern(scope, "remove_client *");
+  add_command_pattern(scope, "schema *");
+  st_policy_t *add = command_policy("add_client bridge");
+  st_policy_t *remove = command_policy("remove_client v1");
+  st_policy_t *upgrade = command_policy("schema 2");
+  /* Bits: v1 active, bridge active, schema 2, unresolved upgrade. */
+  uint64_t rows[5][16], incompatible = 0, unsettled = 0;
+  for (unsigned state = 0; state < 16; ++state) {
+    rows[0][state] = UINT64_C(1) << (state | 2u);
+    rows[1][state] = UINT64_C(1) << (state & ~1u);
+    rows[2][state] = UINT64_C(1) << (state | 8u);
+    rows[3][state] = UINT64_C(1) << ((state | 4u) & ~8u);
+    rows[4][state] = UINT64_C(1) << (state & ~8u);
+    if ((state & 5u) == 5u)
+      incompatible |= UINT64_C(1) << state;
+    if (state & 8u)
+      unsettled |= UINT64_C(1) << state;
+  }
+  sg_effect_protocol_event_t events[] = {
+      {add, rows[0], SG_EFFECT_PROTOCOL_INVOCATION},
+      {remove, rows[1], SG_EFFECT_PROTOCOL_INVOCATION},
+      {upgrade, rows[2], SG_EFFECT_PROTOCOL_INVOCATION},
+      {upgrade, rows[3], SG_EFFECT_PROTOCOL_RAW_SUCCESS},
+      {upgrade, rows[4], SG_EFFECT_PROTOCOL_RAW_FAILURE},
+  };
+  sg_effect_rule_t rule = {
+      .id = 60675,
+      .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = scope},
+      .action = SG_EFFECT_REQUIRE_PROTOCOL_INVARIANT,
+      .outcome = SG_VERDICT_DENY,
+      .protocol = {.events = events,
+                   .initial = 2,
+                   .forbidden = incompatible,
+                   .normal_exit_forbidden = unsettled,
+                   .state_count = 16,
+                   .event_count = 5},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "add_client bridge; remove_client v1; schema 2",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "add_client bridge; schema 2; remove_client v1",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "add_client bridge; remove_client v1; schema 2 <missing",
+        SG_EFFECT_NO_MATCH, 0, 0);
+
+  rule.protocol.event_count = 4;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "add_client bridge; remove_client v1; schema 2",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.protocol.event_count = 5;
+  events[4].phase = SG_EFFECT_PROTOCOL_DEFAULT_PHASE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(upgrade);
+  st_policy_free(remove);
+  st_policy_free(add);
+  st_policy_free(scope);
+}
+
+static void
 test_declared_rehearsal_protocol_restores_correlated_entry_state(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -71109,6 +71174,7 @@ int main(void) {
   test_declared_protocol_checks_intermediate_weight_totals();
   test_declared_flush_protocol_checks_each_durable_cut();
   test_declared_rehearsal_protocol_restores_correlated_entry_state();
+  test_upgrade_protocol_checks_live_clients_and_independent_phases();
   test_catalogue_protects_only_reached_prior_retention_dependencies();
   test_final_newline_loss_through_capture_replay();
   test_cartesian_tuples_require_each_field_admitted();

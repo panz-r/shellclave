@@ -4347,8 +4347,8 @@ typedef enum {
 
   /* Require each modeled commit of a bounded, policy-authored protocol
    * to stay out of its forbidden states. first selects the command scope;
-   * exactly one independently declared event must explain each in-scope
-   * command. The protocol is a conservative model, not service discovery. */
+   * each in-scope command must match at least one event and at most one
+   * per phase. The protocol is a conservative model, not service discovery. */
   SG_EFFECT_REQUIRE_PROTOCOL_INVARIANT,
 
   /* A COMMAND_HELPER_KEY labels a wrapper invocation for the same

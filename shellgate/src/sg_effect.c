@@ -5666,7 +5666,9 @@ static bool valid_protocol(sg_effect_protocol_t protocol) {
         (unsigned)event->phase > SG_EFFECT_PROTOCOL_RAW_FAILURE)
       return false;
     for (unsigned j = 0; j < i; ++j)
-      if (event->selector == protocol.events[j].selector)
+      if (event->selector == protocol.events[j].selector &&
+          protocol_phase(event->phase, protocol.raw_success) ==
+              protocol_phase(protocol.events[j].phase, protocol.raw_success))
         return false;
     for (unsigned j = 0; j < protocol.state_count; ++j)
       if (!event->next[j] || (event->next[j] & ~states))
@@ -28027,8 +28029,8 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t
   return SG_OK;
 }
 
-/* Project the independently declared events onto exactly one chosen
- * control-flow phase per command. Refuse missing or ambiguous mappings
+/* Project independently declared events onto disjoint phases of a command.
+ * Refuse a missing or ambiguous mapping within any one phase
  * rather than pretending those invocations leave the protocol unchanged. */
 static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t eval_protocol_invariant(
     const sg_effect_step_t *step, const shell_dep_graph_t *graph,
@@ -28040,7 +28042,7 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t eval_protocol_invariant(
     return SG_ERR_TRUNC;
   *visits += graph->node_count;
   const sg_effect_protocol_t spec = step->rule.protocol;
-  const sg_effect_protocol_event_t *by_owner[SHELL_DEP_MAX_NODES] = {0};
+  uint8_t by_phase[3][SHELL_DEP_MAX_NODES] = {{0}};
   uint8_t witness = SHELL_FLOW_NO_OWNER;
   uint8_t selected_owner = SHELL_FLOW_NO_OWNER;
   for (uint32_t owner = 0; owner < graph->node_count; ++owner) {
@@ -28076,8 +28078,7 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t eval_protocol_invariant(
       witness = (uint8_t)owner;
       break;
     }
-    const sg_effect_protocol_event_t *selected = NULL;
-    bool ambiguous = false;
+    bool any = false, ambiguous = false;
     for (unsigned i = 0; i < spec.event_count; ++i) {
       if (*visits >= SG_EFFECT_MAX_VISITS)
         return SG_ERR_TRUNC;
@@ -28088,17 +28089,18 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t eval_protocol_invariant(
         return error;
       if (grade == FACT_NO)
         continue;
-      if (grade != FACT_YES || selected) {
+      unsigned lane = spec.events[i].phase - SG_EFFECT_PROTOCOL_INVOCATION;
+      if (grade != FACT_YES || by_phase[lane][owner]) {
         ambiguous = true;
         break;
       }
-      selected = &spec.events[i];
+      by_phase[lane][owner] = (uint8_t)(i + 1u);
+      any = true;
     }
-    if (!selected || ambiguous) {
+    if (!any || ambiguous) {
       witness = (uint8_t)owner;
       break;
     }
-    by_owner[owner] = selected;
     if (selected_owner == SHELL_FLOW_NO_OWNER)
       selected_owner = (uint8_t)owner;
   }
@@ -28117,12 +28119,9 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t eval_protocol_invariant(
     for (unsigned lane = 0; lane < 3; ++lane)
       for (uint16_t j = 0; j < counts[lane]; ++j) {
         uint16_t at = lanes[lane][j];
-        const sg_effect_protocol_event_t *event =
-            by_owner[flow->points[at].owner];
-        if (!event)
-          continue;
-        if (event->phase == lane + SG_EFFECT_PROTOCOL_INVOCATION)
-          transitions[at] = event->next;
+        uint8_t event = by_phase[lane][flow->points[at].owner];
+        if (event)
+          transitions[at] = spec.events[event - 1u].next;
       }
     shell_flow_point_set_t exits = {0};
     shell_flow_point_insert(&exits, SHELL_FLOW_EXIT_SUCCESS_ID);
