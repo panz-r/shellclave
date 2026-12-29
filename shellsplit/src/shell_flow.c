@@ -386,7 +386,11 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
        * ordinary failure propagated from a tested inner command. Each
        * entered leaf checks its own result. Compound setup failure is
        * separate: no inner command entered, and the setup itself can abort. */
-      if (abort_failure && recipe.kind < CONTROL_LIST)
+      /* A user subshell reports a process completion, unlike a brace
+       * list: its untested nonzero completion can abort the parent even
+       * if an inner AND/OR prefix accounted for that failure. */
+      if (abort_failure &&
+          (recipe.kind < CONTROL_LIST || recipe.kind == CONTROL_SUBSHELL))
         failure = b->terminated;
       uint16_t setup_failure = abort_failure ? b->terminated : failure;
       if (recipe.kind != CONTROL_PREDICATE &&
@@ -753,7 +757,7 @@ static SHELL_NONNULL(1,
     if (fixed_errexit && recipe.kind != CONTROL_RETURN &&
         recipe.kind != CONTROL_PREDICATE && recipe.kind != CONTROL_PIPELINE &&
         recipe.kind != CONTROL_REDIRECT_ONLY && recipe.kind != CONTROL_LIST &&
-        recipe.kind != CONTROL_IF)
+        recipe.kind != CONTROL_IF && recipe.kind != CONTROL_SUBSHELL)
       return false;
     build.observes_incoming |= recipe.kind == CONTROL_SCOPED_EXIT &&
                                !shell_flow_returning_mask(recipe.flags);
