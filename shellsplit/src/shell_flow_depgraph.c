@@ -500,6 +500,14 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
         to->type == SHELL_NODE_GROUP && to->group.kind == SHELL_GROUP_CASE &&
         to->group.case_selector_unresolved && stage[e->to] == CONTROL_STAGE)
       continue;
+    /* The cohort producer independently certified that each retained
+     * prefix is either literal or a plain scalar read. Preserve those
+     * dependencies without requiring a second argv or prefix scan here. */
+    if (e->type == SHELL_EDGE_ENV && e->flags == SHELL_DEP_EDGE_FLAG_ENV_READ &&
+        from->type == SHELL_NODE_DOC && from->doc.kind == SHELL_DOC_ENVVAR &&
+        to->type == SHELL_NODE_CMD && to->cmd.status_pipeline_launch_cohort &&
+        (stage[e->to] == CONTROL_STAGE || stage[e->to] == CONTROL_PIPE_MEMBER))
+      continue;
     /* A certified local scalar query reads state, but it does not add
      * an invocation or a control connector. Retain the dependency edge. */
     if (e->type == SHELL_EDGE_ENV && e->flags == SHELL_DEP_EDGE_FLAG_ENV_READ &&

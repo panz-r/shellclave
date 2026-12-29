@@ -15464,19 +15464,32 @@ static SHELL_NONNULL(1) bool dep_pipeline_builtin_shape(
          dep_pipeline_literal_arguments(cmd);
 }
 
-/* Only initial plain scalar assignments with literal RHS bytes belong
- * to this cohort exception. Do not admit compound setup, appending to an
- * inherited value, redirects, or an expansion in a prefix. */
-static SHELL_NONNULL(1) bool dep_pipeline_literal_environment_prefix(
+/* Allow a literal RHS or a whole plain named scalar read. The latter is
+ * an opaque local value; reading a variable cannot change the parent's
+ * export state. Appends, parameter operators and nested expansions are
+ * not admitted by this recipe. */
+static SHELL_NONNULL(1) bool dep_pipeline_readonly_environment_prefix(
     const dep_token_list_t *tokens, uint32_t first) {
   for (uint32_t i = 0; i < first; ++i) {
     const dep_token_t *word = &tokens->tokens[i];
     shell_source_assignment_word_t assignment;
     if (!shell_source_parse_scalar_assignment_word(word->start, word->len,
                                                    &assignment) ||
-        assignment.append ||
-        shell_source_word_has_dynamic_syntax_in_context(
+        assignment.append)
+      return false;
+    if (!shell_source_word_has_dynamic_syntax_in_context(
             word->start, word->len, SHELL_SOURCE_WORD_ASSIGNMENT))
+      continue;
+    size_t start = assignment.equals + 1u, length = word->len - start;
+    const char *value = word->start + start;
+    if (length >= 2u && value[0] == '"' && value[length - 1u] == '"') {
+      ++value;
+      length -= 2u;
+    }
+    const char *name;
+    size_t name_length;
+    if (!shell_source_word_parameter_name(value, length, &name, &name_length) ||
+        shell_ascii_digit((unsigned char)name[0]))
       return false;
   }
   return true;
@@ -17056,7 +17069,7 @@ static SHELL_NONNULL(1, 2) void dep_publish_pipeline_status(
  * An opaque external invocation does not certify a Bash builtin result. */
 enum {
   DEP_PIPE_EXTERNAL_CANDIDATE = SHELL_DEP_RETURN_EITHER + 1,
-  DEP_PIPE_EXTERNAL_LITERAL_PREFIX,
+  DEP_PIPE_EXTERNAL_READONLY_PREFIX,
   DEP_PIPE_FILE_POLARITY_BIAS = SHELL_DEP_TEST_FILE_ALL_FALSE,
   DEP_PIPE_CANDIDATE_BITS = 3,
   DEP_PIPE_CANDIDATE_MASK = (1u << DEP_PIPE_CANDIDATE_BITS) - 1u,
@@ -17142,8 +17155,8 @@ static SHELL_NONNULL(1, 2, 3) void dep_status_pipeline_event(
   uint8_t candidate =
       context->range_pipeline_candidate[event - SHELL_MAX_GROUPS];
   uint8_t kind = candidate & DEP_PIPE_CANDIDATE_MASK;
-  bool literal_prefix = kind == DEP_PIPE_EXTERNAL_LITERAL_PREFIX;
-  bool external = kind == DEP_PIPE_EXTERNAL_CANDIDATE || literal_prefix;
+  bool readonly_prefix = kind == DEP_PIPE_EXTERNAL_READONLY_PREFIX;
+  bool external = kind == DEP_PIPE_EXTERNAL_CANDIDATE || readonly_prefix;
   uint8_t builtin_return = external ? SHELL_DEP_RETURN_UNPROVED : kind;
   uint8_t local = shell_flow_local_status(cmd);
   uint8_t raw = context->event_body_status[event];
@@ -17160,7 +17173,7 @@ static SHELL_NONNULL(1, 2, 3) void dep_status_pipeline_event(
   run->only_external_launch &= external && !cmd->has_redirections && !setup &&
                                raw == SHELL_STATUS_EITHER;
   run->launch_cohort |= run->observable_member && run->only_external_launch;
-  run->needs_launch_cohort |= literal_prefix;
+  run->needs_launch_cohort |= readonly_prefix;
   if ((!local && !invokes && !cmd->status_redirect_only) ||
       (builtin_return == SHELL_DEP_RETURN_EITHER &&
        raw != SHELL_STATUS_EITHER) ||
@@ -39285,7 +39298,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         node->cmd.status_search_return =
             isolated_list || command_resume->search_external;
       }
-      /* A local literal environment can affect which bytes the child
+      /* A local read-only prefix can affect which bytes the child
        * receives, but cannot change the parent export snapshot. This
        * candidate is valid only inside a complete launch-only cohort. */
       if (in_pipeline && parse_context.capture_launch_env && command &&
@@ -39297,8 +39310,9 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           dep_foreground_observation(&node->cmd) &&
           dep_external_return_shape(&node->cmd,
                                     command_resume->search_external) &&
-          dep_pipeline_literal_environment_prefix(tokens, command))
-        locals->range_pipeline_candidate[si] = DEP_PIPE_EXTERNAL_LITERAL_PREFIX;
+          dep_pipeline_readonly_environment_prefix(tokens, command))
+        locals->range_pipeline_candidate[si] =
+            DEP_PIPE_EXTERNAL_READONLY_PREFIX;
       /* Nested source walks resume here with the saved exec analysis, not
        * the locals used before dispatching the child. */
       uint8_t exec_certificate = dep_literal_exec_certificate(exec_analysis);
