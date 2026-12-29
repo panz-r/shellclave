@@ -381,11 +381,14 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
       /* A tested stage still needs its ordinary failure to choose a
        * list continuation. Only the failure after entry into an untested
        * stage aborts; routes which bypass that stage keep their target. */
-      if (b->fixed_errexit && !tested)
+      bool abort_failure = b->fixed_errexit && !tested;
+      /* A brace or if compound does not independently abort for an
+       * ordinary failure propagated from a tested inner command. Each
+       * entered leaf checks its own result. Compound setup failure is
+       * separate: no inner command entered, and the setup itself can abort. */
+      if (abort_failure && recipe.kind < CONTROL_LIST)
         failure = b->terminated;
-      /* Foreground compound setup can fail before the dispatcher, so
-       * its failure bypasses both the body and normal result inversion. */
-      uint16_t setup_failure = failure;
+      uint16_t setup_failure = abort_failure ? b->terminated : failure;
       if (recipe.kind != CONTROL_PREDICATE &&
           (recipe.flags & CONTROL_NEGATED)) {
         uint16_t swap = success;
@@ -749,7 +752,8 @@ static SHELL_NONNULL(1,
      * completion handling. Do not silently flatten them in this slice. */
     if (fixed_errexit && recipe.kind != CONTROL_RETURN &&
         recipe.kind != CONTROL_PREDICATE && recipe.kind != CONTROL_PIPELINE &&
-        recipe.kind != CONTROL_REDIRECT_ONLY)
+        recipe.kind != CONTROL_REDIRECT_ONLY && recipe.kind != CONTROL_LIST &&
+        recipe.kind != CONTROL_IF)
       return false;
     build.observes_incoming |= recipe.kind == CONTROL_SCOPED_EXIT &&
                                !shell_flow_returning_mask(recipe.flags);

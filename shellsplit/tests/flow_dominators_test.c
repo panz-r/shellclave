@@ -4507,9 +4507,17 @@ static void fixed_errexit_distinguishes_entered_failure_from_bypass(void) {
       {"[[ x == x ]] | [[ x == y ]]; : after", false, true, true},
       {"[[ x == y ]] | [[ x == x ]]; : after", true, false, true},
       {"[[ x == x ]] | [[ x == y ]] && other; : after", true, false, true},
-      {"{ false && :; }; : after", false, false, false},
+      {"{ false && :; }; : after", true, false, true},
+      {"{ false; :; }; : after", false, true, true},
+      {"{ false; :; } && :; : after", true, false, true},
+      {"{ false && :; } >output; : after", true, true, true},
+      {"! { false && :; } >output; : after", true, false, true},
       {"( false && : ); : after", false, false, false},
-      {"if false; then :; fi; : after", false, false, false},
+      {"if false; then :; fi; : after", true, false, true},
+      {"if true; then false; fi; : after", false, true, true},
+      {"if true; then false && :; fi; : after", true, false, true},
+      {"if { false; :; }; then :; fi; : after", true, false, true},
+      {"if true; then false; fi && :; : after", true, false, true},
   };
   for (size_t j = 0; j < sizeof cases / sizeof *cases; ++j) {
     size_t n = strlen(cases[j].source);
