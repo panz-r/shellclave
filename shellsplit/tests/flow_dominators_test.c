@@ -4578,6 +4578,36 @@ static void literal_printf_extent_keeps_the_final_newline_run(void) {
   }
 }
 
+static void literal_printf_first_line_uses_the_same_escaped_bytes(void) {
+  static shell_dep_graph_t dep;
+  static const struct {
+    const char *source;
+    size_t bytes;
+    bool newline, covered;
+  } cases[] = {
+      {"printf 'unterminated'", 12, false, true},
+      {"printf 'a%%b\\nrest'", 3, true, true},
+      {"command printf -- '-\\n\\n'", 1, true, true},
+      {"printf '\\nrow'", 0, true, true},
+      {"printf ''", 0, false, true},
+      {"printf 'é\\n'", 2, true, true},
+      {"printf '%s' unknown", 0, false, false},
+      {"printf '\\000'", 0, false, false},
+      {"/usr/bin/printf 'row\\n'", 0, false, false},
+  };
+  for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
+    const char *source = cases[t].source;
+    CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    shell_dep_text_first_line_t line = {.bytes = 99u};
+    CHECK(shell_dep_printf_literal_first_line(&dep, 0, &line) ==
+          cases[t].covered);
+    CHECK(line.bytes == (cases[t].covered ? cases[t].bytes : 99u));
+    CHECK(line.newline == cases[t].newline);
+  }
+}
+
 static void printf_string_cycle_counts_supplied_fields(void) {
   static shell_dep_graph_t dep;
   static const struct {
@@ -20009,6 +20039,7 @@ int main(void) {
   printf_string_cycle_counts_supplied_fields();
   temporary_empty_ifs_read_keeps_literal_inline_setup();
   literal_printf_extent_keeps_the_final_newline_run();
+  literal_printf_first_line_uses_the_same_escaped_bytes();
   capture_replay_counts_loss_and_literal_replacement();
   literal_brace_products_keep_each_tuple();
   exit_visit_count_range_handles_branching_and_cycles();

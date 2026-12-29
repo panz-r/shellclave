@@ -3633,6 +3633,14 @@ bool shell_dep_read_local_inline_line(const shell_dep_graph_t *graph,
                                       shell_dep_text_first_line_t *out)
     SHELL_NONNULL(1, 3);
 
+/* Framing of a supported format-only Bash printf's literal stdout.
+ * This uses the same decoder as literal extent; no assertion that stdout
+ * connects to a reader or delivers its bytes or EOF. */
+bool shell_dep_printf_literal_first_line(const shell_dep_graph_t *graph,
+                                         uint32_t owner,
+                                         shell_dep_text_first_line_t *out)
+    SHELL_NONNULL(1, 3);
+
 typedef struct {
   const char *name;
   size_t name_length;

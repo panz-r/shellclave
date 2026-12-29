@@ -33313,6 +33313,7 @@ typedef struct {
   bool other_conversion;
   size_t string_fields;
   shell_dep_text_extent_t *literal_extent;
+  shell_dep_text_first_line_t *literal_first_line;
 } dep_printf_format_t;
 
 static SHELL_NONNULL(1) void dep_text_extent_append(
@@ -33325,9 +33326,8 @@ static SHELL_NONNULL(1) void dep_text_extent_append(
  * state machine. Unimplemented conversions/escapes discard the summary
  * but never change the normal format admission rules. */
 static SHELL_NONNULL(1) bool dep_printf_literal_byte(
-    shell_dep_text_extent_t *text, dep_printf_state_t previous,
-    unsigned char byte) {
-  switch (previous) {
+    dep_printf_format_t *format, unsigned char byte) {
+  switch (format->state) {
   case DEP_PRINTF_TEXT:
     if (!byte)
       return false;
@@ -33374,7 +33374,13 @@ static SHELL_NONNULL(1) bool dep_printf_literal_byte(
   default:
     return false;
   }
-  dep_text_extent_append(text, byte);
+  if (format->literal_extent)
+    dep_text_extent_append(format->literal_extent, byte);
+  shell_dep_text_first_line_t *first = format->literal_first_line;
+  if (first && !first->newline) {
+    first->newline = byte == '\n';
+    first->bytes += !first->newline;
+  }
   return true;
 }
 
@@ -33394,8 +33400,8 @@ static SHELL_NONNULL(3) bool dep_loop_printf_format_byte(unsigned char byte,
     else if (byte != '%')
       format->other_conversion = true;
   }
-  if (format->literal_extent &&
-      !dep_printf_literal_byte(format->literal_extent, format->state, byte))
+  if ((format->literal_extent || format->literal_first_line) &&
+      !dep_printf_literal_byte(format, byte))
     return false;
   return dep_loop_printf_byte(byte, &format->state, &format->field,
                               &format->escape_left, &format->modifier);
@@ -33409,8 +33415,11 @@ typedef enum {
 
 static SHELL_NONNULL(1) dep_printf_format_kind_t
     dep_printf_format_scan(const dep_token_t *word, bool after_options,
-                           uint32_t *fields, shell_dep_text_extent_t *extent) {
-  dep_printf_format_t format = {.only_dashes = true, .literal_extent = extent};
+                           uint32_t *fields, shell_dep_text_extent_t *extent,
+                           shell_dep_text_first_line_t *first) {
+  dep_printf_format_t format = {.only_dashes = true,
+                                .literal_extent = extent,
+                                .literal_first_line = first};
   size_t decoded;
   if (!shell_word_visit_static_value(word->start, word->len,
                                      dep_loop_printf_format_byte, &format,
@@ -33437,7 +33446,7 @@ static SHELL_NONNULL(1) dep_printf_format_kind_t
 
 static SHELL_NONNULL(1) dep_printf_format_kind_t
     dep_loop_printf_format(const dep_token_t *word, bool after_options) {
-  return dep_printf_format_scan(word, after_options, NULL, NULL);
+  return dep_printf_format_scan(word, after_options, NULL, NULL, NULL);
 }
 
 /* A bounded, literal-only Cartesian brace plan. Complex atoms are not
@@ -33637,9 +33646,9 @@ static SHELL_NONNULL(1, 3, 4) const shell_dep_cmd_t *dep_printf_request(
   return cmd;
 }
 
-bool shell_dep_printf_literal_extent(const shell_dep_graph_t *graph,
-                                     uint32_t owner,
-                                     shell_dep_text_extent_t *out) {
+static SHELL_NONNULL(1) bool dep_printf_literal_shape(
+    const shell_dep_graph_t *graph, uint32_t owner,
+    shell_dep_text_extent_t *extent, shell_dep_text_first_line_t *first) {
   uint32_t at;
   bool after_options;
   const shell_dep_cmd_t *cmd =
@@ -33649,11 +33658,27 @@ bool shell_dep_printf_literal_extent(const shell_dep_graph_t *graph,
   dep_token_t format = {cmd->tokens[at], cmd->token_lens[at]};
   if (shell_source_argument_has_dynamic_syntax(format.start, format.len))
     return false;
+  return dep_printf_format_scan(&format, after_options, NULL, extent, first) ==
+         DEP_PRINTF_DATA_FORMAT;
+}
+
+bool shell_dep_printf_literal_extent(const shell_dep_graph_t *graph,
+                                     uint32_t owner,
+                                     shell_dep_text_extent_t *out) {
   shell_dep_text_extent_t literal = {0};
-  if (dep_printf_format_scan(&format, after_options, NULL, &literal) !=
-      DEP_PRINTF_DATA_FORMAT)
+  if (!dep_printf_literal_shape(graph, owner, &literal, NULL))
     return false;
   *out = literal;
+  return true;
+}
+
+bool shell_dep_printf_literal_first_line(const shell_dep_graph_t *graph,
+                                         uint32_t owner,
+                                         shell_dep_text_first_line_t *out) {
+  shell_dep_text_first_line_t line = {0};
+  if (!dep_printf_literal_shape(graph, owner, NULL, &line))
+    return false;
+  *out = line;
   return true;
 }
 
@@ -33809,7 +33834,7 @@ bool shell_dep_printf_string_cycle(const shell_dep_graph_t *graph,
     return false;
   uint32_t fields = 0;
   dep_token_t format = {cmd->tokens[first], cmd->token_lens[first]};
-  if (dep_printf_format_scan(&format, after_options, &fields, NULL) !=
+  if (dep_printf_format_scan(&format, after_options, &fields, NULL, NULL) !=
           DEP_PRINTF_DATA_FORMAT ||
       !fields)
     return false;
