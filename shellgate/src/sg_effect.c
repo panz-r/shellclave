@@ -6849,9 +6849,14 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   if (r->action == SG_EFFECT_REQUIRE_PROTOCOL_INVARIANT)
     return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
            !r->invalidator && unary_effect_rule(r) && valid_clause(&r->first);
-  if (r->action == SG_EFFECT_REQUIRE_EXACT_DISPATCH_IDS ||
-      r->action == SG_EFFECT_REQUIRE_INVARIANT_INVOCATION_TRACE)
-    return r->first.kind == SG_EFFECT_COMMAND_KEY && unary_effect_rule(r) &&
+  if (observation)
+    return r->first.kind == SG_EFFECT_COMMAND_KEY && !r->join &&
+           (r->second.kind == SG_EFFECT_NONE
+                ? unary_effect_rule(r)
+                : r->action == SG_EFFECT_REQUIRE_EXACT_DISPATCH_IDS &&
+                      r->second.kind == SG_EFFECT_COMMAND &&
+                      r->second.owner_policy && !r->budget_exits &&
+                      valid_clause(&r->second)) &&
            !r->invalidator && valid_clause(&r->first) &&
            !r->first.operand_model->lexical_absolute_route_key &&
            !r->first.operand_model->command_key_from_explicit_executable;
@@ -39445,6 +39450,8 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t
   *visits += charge;
   uint8_t first = SHELL_FLOW_NO_OWNER;
   const sg_effect_clause_t *selector = &step->rule.first;
+  const st_policy_t *checkpoint = step->rule.second.owner_policy;
+  shell_flow_owner_set_t selected_checkpoints = {0};
   for (uint32_t j = 0; j < graph->node_count; ++j) {
     const shell_dep_node_t *node = &graph->nodes[j];
     if (node->type != SHELL_NODE_CMD ||
@@ -39453,11 +39460,27 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t
       continue;
     if (first == SHELL_FLOW_NO_OWNER)
       first = (uint8_t)j;
-    if (commands &&
-        shell_flow_command_invocation_status(commands, (uint8_t)j) !=
-            SHELL_FLOW_INVOCATION_UNMODELED)
+    shell_flow_invocation_status_t status =
+        commands ? shell_flow_command_invocation_status(commands, (uint8_t)j)
+                 : SHELL_FLOW_INVOCATION_UNMODELED;
+    if (status == SHELL_FLOW_INVOCATION_UNREACHED)
       continue;
     sg_error_t error = SG_OK;
+    if (checkpoint) {
+      fact_truth_t grade =
+          memoized_command_test(subjects, node, checkpoint, &error);
+      if (error != SG_OK)
+        return error;
+      if (grade == FACT_UNKNOWN ||
+          (grade == FACT_YES && status == SHELL_FLOW_INVOCATION_UNMODELED)) {
+        first = (uint8_t)j;
+        goto unproved;
+      }
+      if (grade == FACT_YES)
+        shell_flow_owner_insert(&selected_checkpoints, (uint8_t)j);
+    }
+    if (status != SHELL_FLOW_INVOCATION_UNMODELED)
+      continue;
     fact_truth_t subject =
         memoized_command_test(subjects, node, selector->owner_policy, &error);
     if (error != SG_OK)
@@ -39469,7 +39492,30 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t
   }
   if (!flow)
     goto unproved;
-  const shell_flow_point_set_t *live = cleanup_uncut(flow, exits);
+  const shell_flow_point_set_t *live, *targets;
+  shell_flow_point_set_t reached_checkpoints = {0}, can_checkpoint;
+  if (checkpoint) {
+    uint16_t roots[SHELL_DEP_MAX_NODES], count = 0;
+    for (uint16_t j = 0; j < commands->success_count; ++j) {
+      uint16_t at = commands->success[j];
+      if (shell_flow_owner_contains(&selected_checkpoints,
+                                    flow->points[at].owner)) {
+        roots[count++] = at;
+        shell_flow_point_insert(&reached_checkpoints, at);
+      }
+    }
+    if (!count)
+      return SG_OK;
+    ensure_cleanup_reverse(flow, exits);
+    shell_flow_reverse_index(flow, &exits->reverse, roots, count,
+                             &can_checkpoint);
+    live = &can_checkpoint;
+    targets = &reached_checkpoints;
+  } else {
+    live = cleanup_uncut(flow, exits);
+    targets = &exits->exit_points;
+  }
+
   if (!shell_flow_point_contains(live, SHELL_FLOW_ENTRY_ID))
     return SG_OK;
   uint8_t labels[SHELL_FLOW_MAX_POINTS] = {0};
@@ -39503,10 +39549,15 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t
     labels[at] = (uint8_t)(shell_ctz64(bit) + 1u);
   }
   ensure_flow_schedule(flow, reached, schedule);
-  uint16_t at = shell_flow_exact_once_witness(
-      flow, SHELL_FLOW_ENTRY_ID, &schedule->value, labels,
-      shell_flow_label_plane(1u, step->rule.exact_dispatch_count), reached,
-      &exits->exit_points, live);
+  uint64_t required =
+      shell_flow_label_plane(1u, step->rule.exact_dispatch_count);
+  uint16_t at = checkpoint ? shell_flow_exact_once_checkpoint_witness(
+                                 flow, SHELL_FLOW_ENTRY_ID, &schedule->value,
+                                 labels, required, reached, targets, live)
+                           : shell_flow_exact_once_witness(
+                                 flow, SHELL_FLOW_ENTRY_ID, &schedule->value,
+                                 labels, required, reached, targets, live);
+
   if (at == SHELL_FLOW_NO_POINT)
     return SG_OK;
   if (flow->points[at].owner != SHELL_FLOW_NO_OWNER)

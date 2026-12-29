@@ -4423,7 +4423,10 @@ typedef enum {
   /* Before every modeled completion, dispatch each declared identifier
    * exactly once. first selects the invocation and its COMMAND_KEY.
    * Different dispatch keys may be visited in any order; a missing,
-   * repeated, phantom or unproved ID cannot satisfy the manifest. */
+   * repeated, phantom or unproved ID cannot satisfy the manifest. An optional
+   * second COMMAND selects repeatable checkpoints. Its successful raw return
+   * checks the preceding interval and resets the manifest for the next one. In
+   * checkpoint mode trailing work is not checked at shell exit. */
   SG_EFFECT_REQUIRE_EXACT_DISPATCH_IDS,
 
   /* A COMMAND_HELPER_KEY labels a wrapper invocation for the same

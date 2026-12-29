@@ -11572,6 +11572,25 @@ static void test_sparse_dispatch_requires_each_authored_id_once(void) {
         rule.id);
   rule.exact_dispatch_ids = (sg_effect_operand_bytes_t)OPERAND_TEXT("1:2,1:2,");
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.exact_dispatch_ids = (sg_effect_operand_bytes_t){ids, sizeof ids - 1u};
+  rule.observation_phase = SG_EFFECT_PROTOCOL_INVOCATION;
+  st_policy_t *seal = command_policy("seal");
+  rule.second =
+      (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND, .owner_policy = seal};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "dispatch 2; dispatch 5; if seal; then dispatch 5; dispatch 2; "
+        "seal; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "dispatch 2; dispatch 5; if seal; then dispatch 2; seal; fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "dispatch 2; dispatch 5; if seal; then dispatch 2; dispatch 2; "
+        "dispatch 5; seal; fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "dispatch 2; dispatch 5; seal; dispatch 2", SG_EFFECT_NO_MATCH, 0,
+        0); /* No selected checkpoint closes the trailing interval. */
+  st_policy_free(seal);
   sg_gate_free(gate);
   st_policy_free(dispatch);
 }
