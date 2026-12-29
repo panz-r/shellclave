@@ -2793,6 +2793,10 @@ typedef struct {
    * Zero disables the row limit; one excludes its retained fields. Only
    * fields in the selected window count, independent of actual matches. */
   uint16_t path_tail_expansion_fallback_maximum_plus_one[8];
+  /* Minimum certified retained fields per admitted spelling. A match,
+   * erasure, or literal with the same bytes provides no credit. Required
+   * retained fields do not excuse the independent lexical target checks. */
+  uint16_t path_tail_expansion_fallback_minimum[8];
   /* Quantitative shape by authored spelling row: total actual matched
    * fields inside the located window, summed over its occurrences.
    * Zero minimum has no effect; maximum_plus_one of one forbids matches

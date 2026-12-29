@@ -33866,6 +33866,25 @@ static void test_fixed_pathname_tails_require_glob_evidence(void) {
     retained.first.path_tail_expansion_fallback_maximum_plus_one[1] = 2u;
     CHECK(sg_gate_set_effect_rules(gate, &retained, 1) == SG_ERR_INVALID);
     retained.first.path_tail_expansion_fallback_maximum_plus_one[1] = 0u;
+    retained.first.path_tail_expansion_fallback_minimum[0] = 1u;
+    CHECK(sg_gate_set_effect_rules(gate, &retained, 1) == SG_OK);
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_UNMATCHED;
+    check_source_fields(gate, script[j], buffer, size, SG_EFFECT_NO_MATCH, 0);
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED;
+    check_source_fields(gate, script[j], buffer, size, SG_EFFECT_UNKNOWN,
+                        retained.id);
+    fields.fields = "16:/jobs/in.fixture,";
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+    check_source_fields(gate, script[j], buffer, size, SG_EFFECT_MATCH,
+                        retained.id);
+    fields.fields = "";
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_ERASED;
+    check_source_fields(gate, script[j], buffer, size, SG_EFFECT_MATCH,
+                        retained.id);
+    retained.first.path_tail_expansion_fallback_minimum[0] = 2u;
+    CHECK(sg_gate_set_effect_rules(gate, &retained, 1) == SG_ERR_INVALID);
+    retained.first.path_tail_expansion_fallback_minimum[0] = 0u;
+    CHECK(sg_gate_set_effect_rules(gate, &retained, 1) == SG_OK);
     const char *other_pattern[] = {
         "prune_fixture --data /jobs/*.other",
         "relay_fixture -- prune_fixture --data /jobs/*.other"};

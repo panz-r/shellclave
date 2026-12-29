@@ -2731,7 +2731,8 @@ static SHELL_NONNULL(1) unsigned pathname_spelling_fallback_bound_rows(
     const sg_effect_clause_t *clause) {
   unsigned rows = 0u;
   for (unsigned j = 0; j < EFFECT_SETTING_SET_LIMIT; ++j)
-    if (clause->path_tail_expansion_fallback_maximum_plus_one[j])
+    if (clause->path_tail_expansion_fallback_minimum[j] ||
+        clause->path_tail_expansion_fallback_maximum_plus_one[j])
       rows |= 1u << j;
   return rows;
 }
@@ -4110,6 +4111,11 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
       unsigned minimum = c->path_tail_expansion_match_bounds[j].minimum;
       unsigned maximum =
           c->path_tail_expansion_match_bounds[j].maximum_plus_one;
+      unsigned retained_maximum =
+          c->path_tail_expansion_fallback_maximum_plus_one[j];
+      if (retained_maximum &&
+          c->path_tail_expansion_fallback_minimum[j] >= retained_maximum)
+        return false;
       if (maximum &&
           (minimum >= maximum || (maximum == 1u && (matched_rows & (1u << j)))))
         return false;
@@ -17469,6 +17475,9 @@ static SHELL_NONNULL(1, 2) bool same_pathname_window_contract(
          !memcmp(a->path_tail_expansion_fallback_maximum_plus_one,
                  b->path_tail_expansion_fallback_maximum_plus_one,
                  sizeof(a->path_tail_expansion_fallback_maximum_plus_one)) &&
+         !memcmp(a->path_tail_expansion_fallback_minimum,
+                 b->path_tail_expansion_fallback_minimum,
+                 sizeof(a->path_tail_expansion_fallback_minimum)) &&
          !memcmp(a->path_tail_expansion_match_bounds,
                  b->path_tail_expansion_match_bounds,
                  sizeof(a->path_tail_expansion_match_bounds)) &&
@@ -18535,10 +18544,13 @@ static SHELL_NONNULL(1, 2) fact_truth_t
     return FACT_NO;
   for (unsigned pending = fallback_rows; pending; pending &= pending - 1u) {
     unsigned row = shell_ctz32(pending);
+    unsigned minimum = clause->path_tail_expansion_fallback_minimum[row];
     unsigned limit = clause->path_tail_expansion_fallback_maximum_plus_one[row];
-    if (row_fallbacks[row].lower >= limit)
+    if (row_fallbacks[row].upper < minimum ||
+        (limit && row_fallbacks[row].lower >= limit))
       return FACT_NO;
-    if (row_fallbacks[row].upper >= limit)
+    if (row_fallbacks[row].lower < minimum ||
+        (limit && row_fallbacks[row].upper >= limit))
       result = FACT_UNKNOWN;
   }
   if (resolved.lower < minimum_resolved)
