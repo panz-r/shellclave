@@ -16,6 +16,7 @@
 #include "shell_token_regions_internal.h"
 #include "shell_token_traits_internal.h"
 #include "shell_tokenizer_full_internal.h"
+#include "shell_word_internal.h"
 #include <string.h>
 
 static SHELL_NONNULL(1) bool arithmetic_has_unsupported_semantics(
@@ -1879,8 +1880,17 @@ semantic_command_step(semantic_command_task_t *command,
     if (builtin.wait_builtin) {
       if (builtin.wait_options) {
         if (semantic_word_has_dynamic_syntax(input, input_length, &token,
-                                             semantic_word_end))
-          SEMANTIC_COMMAND_DONE(true);
+                                             semantic_word_end)) {
+          /* A whole quoted $! is a decimal PID or one empty field.
+           * Unlike an arbitrary scalar, it cannot become a -p option. */
+          if (!shell_word_special_reference(input + token.position,
+                                            semantic_word_end - token.position,
+                                            "!", true))
+            SEMANTIC_COMMAND_DONE(true);
+          builtin.wait_options = false;
+          builtin.wait_builtin = false;
+          continue;
+        }
         if (token_is_static_word(input, input_length, &token, "--")) {
           builtin.wait_options = false;
           continue;

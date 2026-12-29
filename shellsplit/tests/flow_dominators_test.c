@@ -3331,6 +3331,48 @@ static uint8_t launch_stdin(const char *source, bool capture) {
   return 0;
 }
 
+static void wait_last_pid_preserves_options(void) {
+  static const struct {
+    const char *script;
+    bool request;
+  } cases[] = {
+      {"worker & wait \"$!\"", true},
+      {"worker & wait -f -- \"${!}\"", true},
+      {"worker & wait -n \"$!\"", false},
+      {"worker & wait \"$!\" 42", false},
+      {"worker & ( wait \"$!\" )", false},
+      {"worker & pid=$!; wait -- \"$pid\"", false},
+  };
+  static shell_dep_graph_t graph;
+  for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
+    const char *script = cases[t].script;
+    CHECK(shellsplit_test_dep_graph_parse(script, strlen(script), "/project",
+                                          NULL, &graph) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&graph).valid);
+    unsigned found = 0;
+    for (uint32_t i = 0; i < graph.node_count; ++i) {
+      const shell_dep_node_t *node = &graph.nodes[i];
+      if (node->type != SHELL_NODE_CMD || !node->cmd.token_count ||
+          node->cmd.token_lens[0] != 4 ||
+          memcmp(node->cmd.tokens[0], "wait", 4))
+        continue;
+      /* An isolated child does not get a parent job-request certificate,
+       * even when its spelling is otherwise admissible. */
+      CHECK(node->cmd.status_builtin_return ==
+            ((node->cmd.group_kinds & SHELL_GROUP_SUBSHELL)
+                 ? SHELL_DEP_RETURN_UNPROVED
+                 : SHELL_DEP_RETURN_EITHER));
+      CHECK(shell_dep_wait_last_job_request(&node->cmd) == cases[t].request);
+      CHECK(!shell_dep_wait_all_termination_request(&node->cmd));
+      ++found;
+    }
+    CHECK(found == 1);
+  }
+  const char opaque[] = "worker & wait \"$opaque\"";
+  CHECK(shellsplit_test_dep_graph_parse(opaque, sizeof opaque - 1u, "/project",
+                                        NULL, &graph) == SHELL_DEP_EPARSE);
+}
+
 static void launch_literal_heredoc(void) {
   static const struct {
     const char *script, *logical;
@@ -11379,7 +11421,8 @@ static void preserving_wait_routes(void) {
                         SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
   literal_builtin_route("wait", "wait -n -- ''", SHELL_DEP_RETURN_FAILURE, 1, 0,
                         false, true);
-  unproved_builtin_report("wait -- \"$child\"");
+  literal_builtin_route("wait", "wait -- \"$child\"", SHELL_DEP_RETURN_EITHER,
+                        1, 0, true, true);
   static shell_dep_graph_t graph;
   const char mutating[] = "wait -n -p destination";
   CHECK(shellsplit_test_dep_graph_parse(mutating, sizeof(mutating) - 1u,
@@ -18545,6 +18588,7 @@ int main(void) {
   many_external_tail_pipelines();
   many_mixed_pipelines();
   many_status_pipelines();
+  wait_last_pid_preserves_options();
   launch_literal_heredoc();
   launch_stdin_original_file();
   incoming_stdin_copy_is_setup();

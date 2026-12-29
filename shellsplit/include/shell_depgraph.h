@@ -3450,6 +3450,12 @@ shell_dep_error_t shell_dep_graph_parse_resolved(
 bool shell_dep_wait_all_termination_request(const shell_dep_cmd_t *cmd)
     SHELL_NONNULL(1);
 
+/* One quoted $! argument of a preserving wait in the foreground owning
+ * shell, optionally with -f and --. This identifies a request for the
+ * last launch's handle, not a held handle or a successful wait. */
+bool shell_dep_wait_last_job_request(const shell_dep_cmd_t *cmd)
+    SHELL_NONNULL(1);
+
 const char *shell_dep_edge_type_name(shell_dep_edge_type_t type);
 const char *shell_dep_node_type_name(shell_dep_node_type_t type);
 const char *shell_dep_doc_kind_name(shell_dep_doc_kind_t kind);

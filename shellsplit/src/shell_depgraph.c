@@ -14669,9 +14669,10 @@ static SHELL_NONNULL(1) bool dep_wait_all_bad_names(
   return consumed;
 }
 
-/* Literal wait operands and -f/-n select child statuses without writing
- * shell variables. In particular -p, which can unset or write a target,
- * is not a preserving form. Do not prove any child exists or has exited. */
+/* Literal wait operands, a quoted last PID, and one-field operands
+ * after options select child statuses without writing shell variables.
+ * In particular -p, which can unset or write a target, is not a
+ * preserving form. Do not prove any child exists or has exited. */
 static SHELL_NONNULL(1) uint8_t
     dep_wait_return(const dep_token_list_t *tokens, uint32_t command) {
   bool options = true;
@@ -14684,6 +14685,15 @@ static SHELL_NONNULL(1) uint8_t
       continue;
     }
     if (options && dep_static_short_flags(word, "fn"))
+      continue;
+    if (shell_word_special_reference(word->start, word->len, "!", true)) {
+      options = false;
+      continue;
+    }
+    const char *variable;
+    size_t variable_length;
+    if (!options && shell_word_quoted_named_parameter(
+                        word->start, word->len, &variable, &variable_length))
       continue;
     dep_option_prefix_t name = {0};
     if (!shell_source_visit_static_argument(word->start, word->len,
@@ -14722,6 +14732,32 @@ bool shell_dep_wait_all_termination_request(const shell_dep_cmd_t *cmd) {
       termination = true;
   }
   return termination;
+}
+
+bool shell_dep_wait_last_job_request(const shell_dep_cmd_t *cmd) {
+  if (cmd->status_builtin_return != SHELL_DEP_RETURN_EITHER ||
+      !cmd->effective_command_known ||
+      cmd->effective_command_wrapper == SHELL_DEP_COMMAND_EXEC ||
+      cmd->backgrounded || cmd->status_pipeline ||
+      (cmd->group_kinds & SHELL_GROUP_SUBSHELL))
+    return false;
+  uint32_t target = cmd->effective_command_token;
+  dep_token_t word = {cmd->tokens[target], cmd->token_lens[target]};
+  if (!dep_token_static_equals(&word, "wait"))
+    return false;
+  bool end_options = false;
+  for (uint32_t i = target + 1u; i < cmd->token_count; ++i) {
+    word = (dep_token_t){cmd->tokens[i], cmd->token_lens[i]};
+    if (!end_options && dep_token_static_equals(&word, "--")) {
+      end_options = true;
+      continue;
+    }
+    if (!end_options && dep_static_short_flags(&word, "f"))
+      continue;
+    return i + 1u == cmd->token_count &&
+           shell_word_special_reference(word.start, word.len, "!", true);
+  }
+  return false;
 }
 
 /* Bash requires both an optstring and a destination before the getopts
