@@ -34148,17 +34148,6 @@ static SHELL_NONNULL(1, 2) bool dep_whole_capture_contains_producer(
          producer->token_lens[0] <= close - command;
 }
 
-/* Model a replay formatter as exactly one %s followed by only LF bytes.
- * Reuse the same literal formatter for that suffix. Other formatting or
- * source interpolation is not proof of restoring this captured payload. */
-static SHELL_NONNULL(3) bool dep_capture_replay_format_byte(unsigned char byte,
-                                                            size_t position,
-                                                            void *context) {
-  if (position < 2u)
-    return byte == (position ? 's' : '%');
-  return dep_loop_printf_format_byte(byte, position - 2u, context);
-}
-
 bool shell_dep_printf_capture_replay(
     const shell_dep_graph_t *graph,
     const shell_dep_capture_relay_index_t *index, uint32_t edge_id,
@@ -34208,18 +34197,20 @@ bool shell_dep_printf_capture_replay(
   } else if (!dep_whole_capture_contains_producer(&data, producer, true)) {
     return false;
   }
-  shell_dep_text_extent_t suffix = {0};
-  dep_printf_format_t format = {.literal_extent = &suffix};
-  size_t decoded;
-  if (!shell_word_visit_static_value(
-          formatter->tokens[at], formatter->token_lens[at],
-          dep_capture_replay_format_byte, &format, &decoded) ||
-      decoded < 2u || format.state != DEP_PRINTF_TEXT ||
-      suffix.bytes != suffix.trailing_newlines)
+  dep_printf_literal_run_t runs[2] = {0};
+  dep_printf_literal_args_t recipe = {.runs = runs, .run_limit = 2u};
+  dep_token_t format = {formatter->tokens[at], formatter->token_lens[at]};
+  if (shell_source_argument_has_dynamic_syntax(format.start, format.len) ||
+      dep_printf_format_scan(&format, after_options, NULL, &runs[0].extent,
+                             &runs[0].first,
+                             &recipe) != DEP_PRINTF_DATA_FORMAT ||
+      recipe.separators != 1u ||
+      runs[1].extent.bytes != runs[1].extent.trailing_newlines)
     return false;
-  *out = (shell_dep_printf_capture_replay_t){.receiver = (uint8_t)target,
-                                             .appended_newlines =
-                                                 suffix.trailing_newlines};
+  *out = (shell_dep_printf_capture_replay_t){
+      .receiver = (uint8_t)target,
+      .appended_newlines = runs[1].extent.trailing_newlines,
+      .prefix_final_newlines = runs[0].extent.trailing_newlines};
   return true;
 }
 

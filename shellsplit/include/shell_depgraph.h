@@ -3597,11 +3597,13 @@ void shell_dep_capture_relay_index_build(const shell_dep_graph_t *graph,
 typedef struct {
   uint8_t receiver;
   size_t appended_newlines;
+  size_t prefix_final_newlines; /* Reach the suffix only for empty captures. */
 } shell_dep_printf_capture_replay_t;
 
 /* A direct command capture is replayed by a known Bash printf of one
- * quoted captured field, with exactly %s followed by zero or more LF
- * bytes. Also accept an unchanged whole scalar received through a sole
+ * quoted captured field. The format has one bare %s, an optional literal
+ * prefix, and only LF bytes after it. Also accept an unchanged whole scalar
+ * received through a sole
  * assignment and its immediate ordinary sequence successor. Reject
  * collectors, pathname captures, process substitutions, and composed
  * data words. On true this identifies the replay request and suffix,

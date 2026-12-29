@@ -4519,22 +4519,28 @@ static void capture_replay_counts_loss_and_literal_replacement(void) {
   static shell_dep_graph_t dep;
   static const struct {
     const char *script;
-    size_t trailing, restored;
+    size_t trailing, restored, prefix, captured;
     bool covered;
   } cases[] = {
-      {"v=$(printf 'row\\n'); printf '%s' \"$v\" >fixture", 1, 0, true},
-      {"v=$(printf 'row\\n\\n'); printf '%s\\n' \"$v\" >fixture", 2, 1, true},
-      {"printf '%s\\n\\n' \"$(printf 'row\\n\\n')\" >fixture", 2, 2, true},
-      {"printf '%s' \"$(printf 'row')\"", 0, 0, true},
-      {"printf '%s' \"$(printf 'one\\n'; printf 'two\\n')\"", 0, 0, false},
-      {"printf '%s' \"front$(printf 'row\\n')\"", 0, 0, false},
-      {"printf '%s' $(printf 'row\\n')", 0, 0, false},
-      {"printf '%s' \"$(printf 'row\\n')\" more", 0, 0, false},
-      {"printf '%sX' \"$(printf 'row\\n')\"", 0, 0, false},
-      {"v=$(printf 'row\\n'); work; printf '%s' \"$v\"", 0, 0, false},
-      {"v=$(printf 'row\\n'); printf '%s' \"$other\"", 0, 0, false},
-      {"cat <(printf 'row\\n')", 0, 0, false},
-      {"printf 'row\\n' | cat", 0, 0, false},
+      {"v=$(printf 'row\\n'); printf '%s' \"$v\" >fixture", 1, 0, 0, 3, true},
+      {"v=$(printf 'row\\n\\n'); printf '%s\\n' \"$v\" >fixture", 2, 1, 0, 3,
+       true},
+      {"printf '%s\\n\\n' \"$(printf 'row\\n\\n')\" >fixture", 2, 2, 0, 3,
+       true},
+      {"printf '%s' \"$(printf 'row')\"", 0, 0, 0, 3, true},
+      {"printf '%s' \"$(printf 'one\\n'; printf 'two\\n')\"", 0, 0, 0, 3,
+       false},
+      {"printf '%s' \"front$(printf 'row\\n')\"", 0, 0, 0, 3, false},
+      {"printf '%s' $(printf 'row\\n')", 0, 0, 0, 3, false},
+      {"printf '%s' \"$(printf 'row\\n')\" more", 0, 0, 0, 3, false},
+      {"printf '%sX' \"$(printf 'row\\n')\"", 0, 0, 0, 3, false},
+      {"v=$(printf 'row\\n'); work; printf '%s' \"$v\"", 0, 0, 0, 3, false},
+      {"v=$(printf 'row\\n'); printf '%s' \"$other\"", 0, 0, 0, 3, false},
+      {"cat <(printf 'row\\n')", 0, 0, 0, 3, false},
+      {"printf 'row\\n' | cat", 0, 0, 0, 3, false},
+      {"printf 'hdr\\n%s\\n' \"$(printf 'row\\n\\n')\"", 2, 1, 1, 3, true},
+      {"printf 'hdr\\n%s\\n' \"$(printf '\\n\\n')\"", 2, 1, 1, 0, true},
+      {"printf 'hdr%s%s' \"$(printf 'row\\n')\"", 0, 0, 0, 3, false},
   };
   for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
     const char *source = cases[t].script;
@@ -4550,11 +4556,12 @@ static void capture_replay_counts_loss_and_literal_replacement(void) {
         continue;
       ++found;
       CHECK(replay.appended_newlines == cases[t].restored);
+      CHECK(replay.prefix_final_newlines == cases[t].prefix);
       shell_dep_text_extent_t output, captured;
       CHECK(shell_dep_printf_literal_extent(&dep, dep.edges[e].from, &output));
       CHECK(output.trailing_newlines == cases[t].trailing);
       CHECK(shell_dep_capture_trim_text_extent(output, &captured));
-      CHECK(captured.bytes == 3 && !captured.trailing_newlines);
+      CHECK(captured.bytes == cases[t].captured && !captured.trailing_newlines);
       CHECK(replay.receiver < dep.node_count);
     }
     if (found != (unsigned)cases[t].covered)

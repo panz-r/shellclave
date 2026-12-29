@@ -12857,6 +12857,12 @@ static void test_final_newline_loss_through_capture_replay(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "printf '%s' \"$(printf 'a\\n'; printf 'b\\n')\"",
         SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "printf 'hdr\\n%s\\n' \"$(printf 'row\\n\\n')\"", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "printf 'hdr\\n%s\\n' \"$(printf '\\n\\n')\"", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "printf 'hdr\\n%s' \"$(printf '\\n\\n')\"", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(receiver);
   st_policy_free(producer);

@@ -25656,7 +25656,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t eval_capture_newline_loss(
       if (!shell_dep_printf_literal_extent(graph, edge->from, &producer) ||
           !shell_dep_capture_trim_text_extent(producer, &captured))
         continue;
-      if (producer.bytes - captured.bytes > replay.appended_newlines)
+      size_t restored = replay.appended_newlines;
+      if (!captured.bytes)
+        restored += replay.prefix_final_newlines;
+      if (producer.bytes - captured.bytes > restored)
         memo->receiver[i] = (uint8_t)(replay.receiver + 1u);
     }
     memo->ready = true;
