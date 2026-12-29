@@ -35661,6 +35661,21 @@ static void test_direct_traversal_root_in_workspace(void) {
   scoped_tail.first.traversal_subtree_target_depth[0].maximum_plus_one = 1u;
   CHECK(sg_gate_set_effect_rules(gate, &scoped_tail, 1) == SG_ERR_INVALID);
 
+  scoped_tail.first.traversal_subtree_target_depth[0].maximum_plus_one = 2u;
+  scoped_tail.first.traversal_subtree_maximum_targets[0] = 0u;
+  scoped_tail.first.traversal_subtree_maximum_distinct_targets[0] = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &scoped_tail, 1) == SG_OK);
+  check_with_limits(gate,
+                    "WORK_ROOTS=jobs prune_fixture jobs/stage "
+                    "jobs/stage/a/item /project/jobs/stage/a/item note",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "WORK_ROOTS=jobs prune_fixture jobs/stage "
+                    "jobs/stage/a/item jobs/stage/a/second note",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, scoped_tail.id);
+  scoped_tail.first.traversal_subtree_maximum_distinct_targets[2] = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &scoped_tail, 1) == SG_ERR_INVALID);
+
   sg_effect_rule_t anchored = rule;
   anchored.id += 1000u;
   anchored.first.path_tail_common_root = true;
@@ -45105,6 +45120,7 @@ static void test_helper_declared_staged_replacement(void) {
   st_policy_t *helper = command_policy("publish_fixture * *");
   add_command_pattern(owner, "delegate_fixture * * * * *");
   add_command_pattern(helper, "publish_fixture * * *");
+  add_command_pattern(helper, "publish_fixture * * * *");
   add_command_pattern(owner, "delegate_fixture * * * * * *");
   add_command_pattern(helper, "publish_fixture * --label * *");
   add_command_pattern(owner, "delegate_fixture * * * * * * *");
@@ -45353,6 +45369,24 @@ static void test_helper_declared_staged_replacement(void) {
       gate,
       "delegate_fixture -- publish_fixture --root=/project/stage "
       "--target=stage/export/log/item --target=/project/stage/export/document",
+      SG_EFFECT_MATCH, SG_VERDICT_DENY, protected_helper.id);
+
+  protected_helper.first.traversal_absolute_target_subtrees = 0u;
+  protected_helper.first.traversal_relative_target_subtrees = 0u;
+  protected_helper.first.traversal_subtree_maximum_targets[0] = 0u;
+  protected_helper.first.traversal_subtree_maximum_distinct_targets[0] = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &protected_helper, 1) == SG_OK);
+  check(
+      gate,
+      "delegate_fixture -- publish_fixture --root=/project/stage "
+      "--target=stage/export/log/item --target=/project/stage/export/log/item "
+      "--target=stage/export/document",
+      SG_EFFECT_NO_MATCH, 0, 0);
+  check(
+      gate,
+      "delegate_fixture -- publish_fixture --root=/project/stage "
+      "--target=stage/export/log/item --target=/project/stage/export/log/other "
+      "--target=stage/export/document",
       SG_EFFECT_MATCH, SG_VERDICT_DENY, protected_helper.id);
 
   rule.action = SG_EFFECT_DENY_IF;

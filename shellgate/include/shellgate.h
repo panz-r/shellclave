@@ -3118,6 +3118,11 @@ typedef struct {
    * leaves a frame uncapped). Repeating an argument spends another slot.
    * The first matching frame owns the target, as for required coverage. */
   uint16_t traversal_subtree_maximum_targets[8];
+  /* Independently cap the number of distinct canonical targets per zone,
+   * rather than occurrences. Zero is uncapped. Repeated lexical aliases
+   * cost one slot within the same launch lane. This cannot identify files
+   * across symlinks or replacement. */
+  uint16_t traversal_subtree_maximum_distinct_targets[8];
   /* Qualify the exact spelling of each target in selected authored zones
    * before CWD anchoring. Bit zero denotes the first allowed frame. The
    * masks must be disjoint; the first matching frame owns each target.

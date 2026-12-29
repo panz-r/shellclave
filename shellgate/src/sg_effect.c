@@ -2766,7 +2766,10 @@ decode_path_list_position_suffixes(sg_effect_operand_bytes_t spec,
 static SHELL_NONNULL(1) bool traversal_needs_target_keys(
     const sg_effect_clause_t *clause) {
   return clause->traversal_requires_distinct_targets ||
-         clause->traversal_requires_nonoverlapping_targets;
+         clause->traversal_requires_nonoverlapping_targets ||
+         memcmp(clause->traversal_subtree_maximum_distinct_targets,
+                (const uint16_t[EFFECT_PATH_ROOT_LIMIT]){0},
+                sizeof clause->traversal_subtree_maximum_distinct_targets);
 }
 
 static SHELL_NONNULL(1) bool traversal_unary_targets(
@@ -3690,7 +3693,8 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
     unsigned minimum = c->traversal_subtree_target_depth[j].minimum;
     unsigned maximum = c->traversal_subtree_target_depth[j].maximum_plus_one;
     if ((j >= target_zones &&
-         (minimum || maximum || c->traversal_subtree_maximum_targets[j])) ||
+         (minimum || maximum || c->traversal_subtree_maximum_targets[j] ||
+          c->traversal_subtree_maximum_distinct_targets[j])) ||
         (maximum && minimum >= maximum))
       return false;
   }
@@ -15886,7 +15890,8 @@ typedef struct {
   unsigned outstanding, absolute, relative;
   size_t unknown;
   const sg_effect_clause_t *clause;
-  uint16_t spare[EFFECT_PATH_ROOT_LIMIT];
+  uint16_t spare[EFFECT_PATH_ROOT_LIMIT],
+      distinct_spare[EFFECT_PATH_ROOT_LIMIT];
 } traversal_subtrees_t;
 
 static bool unresolved_entries_can_cover(unsigned roots, size_t entries);
@@ -15910,11 +15915,15 @@ static SHELL_NONNULL(1, 2) void prepare_traversal_subtrees(
   exclusions->clause = clause;
   memcpy(exclusions->spare, clause->traversal_subtree_maximum_targets,
          sizeof exclusions->spare);
+  memcpy(exclusions->distinct_spare,
+         clause->traversal_subtree_maximum_distinct_targets,
+         sizeof exclusions->distinct_spare);
 }
 
-static SHELL_NONNULL(1) bool traversal_target_outside_subtrees(
+static SHELL_NONNULL(1, 5) bool traversal_target_outside_subtrees(
     traversal_subtrees_t *exclusions, sg_effect_operand_bytes_t root,
-    sg_effect_operand_bytes_t target, bool absolute_request) {
+    sg_effect_operand_bytes_t target, bool absolute_request, unsigned *zone) {
+  *zone = EFFECT_PATH_ROOT_LIMIT;
   if (!exclusions->count && !exclusions->allowed_count)
     return false;
   size_t start = root.length + (root.length != 1u);
@@ -15955,6 +15964,7 @@ static SHELL_NONNULL(1) bool traversal_target_outside_subtrees(
           return true;
         --exclusions->spare[j];
       }
+      *zone = (unsigned)j;
       return false;
     }
   }
@@ -15968,8 +15978,10 @@ static SHELL_NONNULL(1) fact_truth_t
   if (subtrees->outstanding)
     return FACT_UNKNOWN;
   for (size_t j = 0; j < subtrees->allowed_count; ++j)
-    if (subtrees->clause->traversal_subtree_maximum_targets[j] &&
-        subtrees->unknown > subtrees->spare[j])
+    if ((subtrees->clause->traversal_subtree_maximum_targets[j] &&
+         subtrees->unknown > subtrees->spare[j]) ||
+        (subtrees->clause->traversal_subtree_maximum_distinct_targets[j] &&
+         subtrees->unknown > subtrees->distinct_spare[j]))
       return FACT_UNKNOWN;
   return FACT_YES;
 }
@@ -17207,6 +17219,9 @@ static SHELL_NONNULL(1, 2) bool same_pathname_window_contract(
          !memcmp(a->traversal_subtree_maximum_targets,
                  b->traversal_subtree_maximum_targets,
                  sizeof a->traversal_subtree_maximum_targets) &&
+         !memcmp(a->traversal_subtree_maximum_distinct_targets,
+                 b->traversal_subtree_maximum_distinct_targets,
+                 sizeof a->traversal_subtree_maximum_distinct_targets) &&
          a->maximum_path_tail_depth == b->maximum_path_tail_depth;
 }
 
@@ -21128,12 +21143,28 @@ static SHELL_NONNULL(1, 2) uint8_t
                      : 0;
 }
 
-static SHELL_NONNULL(1, 2) fact_truth_t
-    note_distinct_traversal_key(route_keys_t *keys, const char *path,
-                                uint16_t length) {
+static SHELL_NONNULL(1, 2, 4) fact_truth_t
+    note_traversal_key(route_keys_t *keys, traversal_subtrees_t *subtrees,
+                       unsigned zone, const char *path, uint16_t length) {
+  const sg_effect_clause_t *clause = subtrees->clause;
+  bool global = clause->traversal_requires_distinct_targets ||
+                clause->traversal_requires_nonoverlapping_targets;
+  bool local = zone < EFFECT_PATH_ROOT_LIMIT &&
+               clause->traversal_subtree_maximum_distinct_targets[zone];
+  if (!global && !local)
+    return FACT_YES;
   uint8_t prior = keys->count;
   uint8_t label = route_key_label(keys, path, length);
-  return !label ? FACT_UNKNOWN : label <= prior ? FACT_NO : FACT_YES;
+  if (!label)
+    return FACT_UNKNOWN;
+  if (label <= prior)
+    return global ? FACT_NO : FACT_YES;
+  if (local) {
+    if (!subtrees->distinct_spare[zone])
+      return FACT_NO;
+    --subtrees->distinct_spare[zone];
+  }
+  return FACT_YES;
 }
 
 /* Component order groups a key immediately with its lexical subtree.
@@ -21246,6 +21277,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 7, 8, 9) fact_truth_t
         deepest = depth;
     }
     fact_truth_t within_traversal = FACT_UNKNOWN;
+    unsigned zone;
     if (traversal && identity == FACT_YES && symbolic == traversal_symbolic) {
       /* A relative target and a relative declared root can cancel the
        * same launch anchor. Mixed symbolic/absolute keys never join. */
@@ -21258,11 +21290,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 7, 8, 9) fact_truth_t
           traversal_target_outside_subtrees(
               &exclusions, traversal_root,
               (sg_effect_operand_bytes_t){file.path, file.length},
-              doc.value[0] == '/'))
+              doc.value[0] == '/', &zone))
         return FACT_NO;
       if (unique && within_traversal == FACT_YES)
-        within_traversal = note_distinct_traversal_key(unique, file.path,
-                                                       (uint16_t)file.length);
+        within_traversal = note_traversal_key(unique, &exclusions, zone,
+                                              file.path, (uint16_t)file.length);
       /* A failed conjunct stays false even if the workspace is opaque. */
       if (within_traversal == FACT_NO)
         return FACT_NO;
@@ -26259,20 +26291,18 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t project_helper_targets_below_root(
         helper_file_lane_request(graph, clause, request, lane, &key);
     fact_truth_t member =
         helper_declared_target_grade(root_grade, root, target, clause);
-    if (member == FACT_NO ||
-        (member == FACT_YES && traversal_target_outside_subtrees(
-                                   &exclusions, root, target, absolute)))
+    unsigned zone;
+    if (member == FACT_YES && traversal_target_outside_subtrees(
+                                  &exclusions, root, target, absolute, &zone))
+      return FACT_NO;
+    if (member == FACT_YES && unique)
+      member = note_traversal_key(unique, &exclusions, zone, target.data,
+                                  (uint16_t)target.length);
+    if (member == FACT_NO)
       return FACT_NO;
     if (member == FACT_UNKNOWN) {
       ++exclusions.unknown;
       result = FACT_UNKNOWN;
-    } else if (unique) {
-      fact_truth_t distinct = note_distinct_traversal_key(
-          unique, target.data, (uint16_t)target.length);
-      if (distinct == FACT_NO)
-        return FACT_NO;
-      if (distinct == FACT_UNKNOWN)
-        result = FACT_UNKNOWN;
     }
   }
   if (unique && clause->traversal_requires_nonoverlapping_targets &&
