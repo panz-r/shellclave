@@ -2775,6 +2775,16 @@ static SHELL_NONNULL(1) unsigned pathname_spelling_occurrence_bound_rows(
   return rows;
 }
 
+static SHELL_NONNULL(1) unsigned pathname_spelling_erasure_bound_rows(
+    const sg_effect_clause_t *clause) {
+  unsigned rows = 0u;
+  for (unsigned j = 0; j < EFFECT_SETTING_SET_LIMIT; ++j)
+    if (clause->path_tail_expansion_erasure_bounds[j].minimum ||
+        clause->path_tail_expansion_erasure_bounds[j].maximum_plus_one)
+      rows |= 1u << j;
+  return rows;
+}
+
 static SHELL_NONNULL(1) unsigned pathname_spelling_fallback_bound_rows(
     const sg_effect_clause_t *clause) {
   unsigned rows = 0u;
@@ -2801,7 +2811,8 @@ static SHELL_NONNULL(1) bool pathname_window_has_field_contract(
          clause->path_tail_required_erased_expansions ||
          clause->path_tail_pathname_cap_kind ||
          pathname_spelling_bound_rows(clause) ||
-         pathname_spelling_occurrence_bound_rows(clause);
+         pathname_spelling_occurrence_bound_rows(clause) ||
+         pathname_spelling_erasure_bound_rows(clause);
 }
 
 static SHELL_NONNULL(1) unsigned setting_named_rows(
@@ -4168,6 +4179,7 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
   unsigned bound_rows = pathname_spelling_bound_rows(c);
   unsigned retained_rows = c->path_tail_allowed_retained_expansions;
   unsigned occurrence_rows = pathname_spelling_occurrence_bound_rows(c);
+  unsigned erasure_bounds = pathname_spelling_erasure_bound_rows(c);
   if (pathname_spelling_fallback_bound_rows(c) & ~retained_rows)
     return false;
   if (retained_rows && (!c->path_tail_requires_no_glob_fallback ||
@@ -4175,7 +4187,7 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
                         c->path_tail_requires_literal_or_pathname_match))
     return false;
   if (matched_rows || erased_rows || bound_rows || retained_rows ||
-      occurrence_rows) {
+      occurrence_rows || erasure_bounds) {
     if ((matched_rows & erased_rows) || !c->operand_model ||
         (c->path_tail_allow_empty && !c->path_tail_empty_requires_glob_erasure))
       return false;
@@ -4190,7 +4202,7 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
     while (shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK)
       ++count; /* Validated above, at most eight rows. */
     if ((matched_rows | erased_rows | bound_rows | retained_rows |
-         occurrence_rows) >>
+         occurrence_rows | erasure_bounds) >>
         count)
       return false;
     for (unsigned j = 0; j < count; ++j) {
@@ -4201,6 +4213,13 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
           c->path_tail_expansion_fallback_maximum_plus_one[j];
       unsigned occurrence_maximum =
           c->path_tail_expansion_occurrence_bounds[j].maximum_plus_one;
+      unsigned erasure_maximum =
+          c->path_tail_expansion_erasure_bounds[j].maximum_plus_one;
+      if (erasure_maximum &&
+          (c->path_tail_expansion_erasure_bounds[j].minimum >=
+               erasure_maximum ||
+           (erasure_maximum == 1u && (erased_rows & (1u << j)))))
+        return false;
       if (occurrence_maximum &&
           (c->path_tail_expansion_occurrence_bounds[j].minimum >=
                occurrence_maximum ||
@@ -17816,6 +17835,9 @@ static SHELL_NONNULL(1, 2) bool same_pathname_window_contract(
          !memcmp(a->path_tail_expansion_occurrence_bounds,
                  b->path_tail_expansion_occurrence_bounds,
                  sizeof(a->path_tail_expansion_occurrence_bounds)) &&
+         !memcmp(a->path_tail_expansion_erasure_bounds,
+                 b->path_tail_expansion_erasure_bounds,
+                 sizeof(a->path_tail_expansion_erasure_bounds)) &&
          a->path_tail_pathname_cap == b->path_tail_pathname_cap &&
          a->path_tail_pathname_cap_kind == b->path_tail_pathname_cap_kind &&
          a->path_tail_empty_requires_glob_erasure ==
@@ -18725,6 +18747,10 @@ static SHELL_NONNULL(1, 2) fact_truth_t
   source_field_count_t row_occurrences[EFFECT_SETTING_SET_LIMIT];
   if (occurrence_rows)
     memset(row_occurrences, 0, sizeof row_occurrences);
+  unsigned erasure_rows = pathname_spelling_erasure_bound_rows(clause);
+  source_field_count_t row_erasures[EFFECT_SETTING_SET_LIMIT];
+  if (erasure_rows)
+    memset(row_erasures, 0, sizeof row_erasures);
   pathname_spelling_cover_t coverage = {0};
   pathname_occurrence_order_t order = {0};
   bool preserve_order = clause->path_tail_preserves_expansion_order;
@@ -18771,15 +18797,17 @@ static SHELL_NONNULL(1, 2) fact_truth_t
         ++erased->upper; /* An uncertified erasure may have another cause. */
         erased->lower += certified;
       }
-      unsigned bits =
-          (certified || row_count || occurrence_rows || preserve_order)
-              ? pathname_spelling_bits(spellings, source)
-              : 0u;
+      unsigned bits = (certified || row_count || occurrence_rows ||
+                       erasure_rows || preserve_order)
+                          ? pathname_spelling_bits(spellings, source)
+                          : 0u;
       if (row_count)
         pathname_note_spelling(&coverage, bits, certified,
                                PATHNAME_SPELLING_ERASED);
       pathname_note_occurrences(row_occurrences, bits & occurrence_rows,
                                 certified, true);
+      pathname_note_occurrences(row_erasures, bits & erasure_rows, certified,
+                                true);
       if (preserve_order && !pathname_in_order(&order, bits, certified, true))
         return FACT_NO;
       if (certified) {
@@ -18959,6 +18987,17 @@ static SHELL_NONNULL(1, 2) fact_truth_t
         row_occurrences[row],
         clause->path_tail_expansion_occurrence_bounds[row].minimum,
         clause->path_tail_expansion_occurrence_bounds[row].maximum_plus_one);
+    if (grade == FACT_NO)
+      return FACT_NO;
+    if (grade < result)
+      result = grade;
+  }
+  for (unsigned pending = erasure_rows; pending; pending &= pending - 1u) {
+    unsigned row = shell_ctz32(pending);
+    fact_truth_t grade = source_count_interval(
+        row_erasures[row],
+        clause->path_tail_expansion_erasure_bounds[row].minimum,
+        clause->path_tail_expansion_erasure_bounds[row].maximum_plus_one);
     if (grade == FACT_NO)
       return FACT_NO;
     if (grade < result)

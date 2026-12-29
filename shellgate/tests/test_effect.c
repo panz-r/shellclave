@@ -34928,6 +34928,48 @@ static void test_fixed_pathname_tails_require_glob_evidence(void) {
     fields.fields = NULL;
     fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_ERASED;
 
+    sg_effect_rule_t erase_bounds = restricted;
+    erase_bounds.id += 96u;
+    erase_bounds.first.path_tail_expansion_erasure_bounds[0].minimum = 1u;
+    erase_bounds.first.path_tail_expansion_erasure_bounds[0].maximum_plus_one =
+        2u;
+    CHECK(sg_gate_set_effect_rules(gate, &erase_bounds, 1) == SG_OK);
+    check_source_fields(gate, both_spellings[j], buffer, size,
+                        SG_EFFECT_NO_MATCH, 0);
+    check_source_fields(gate, all_erased[j], buffer, size, SG_EFFECT_MATCH,
+                        erase_bounds.id);
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED;
+    check_source_fields(gate, all_erased[j], buffer, size, SG_EFFECT_UNKNOWN,
+                        erase_bounds.id);
+    fields.fields = "16:/jobs/in.fixture,17:/jobs/out.fixture,";
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+    check_source_fields(gate, both_spellings[j], buffer, size, SG_EFFECT_MATCH,
+                        erase_bounds.id);
+    erase_bounds.first.path_tail_expansion_erasure_bounds[0].minimum = 0u;
+    CHECK(sg_gate_set_effect_rules(gate, &erase_bounds, 1) == SG_OK);
+    check_source_fields(gate, both_spellings[j], buffer, size,
+                        SG_EFFECT_NO_MATCH, 0);
+    fields.fields = NULL;
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_ERASED;
+    sg_effect_rule_t erasure_pair[] = {erase_bounds, erase_bounds};
+    erasure_pair[0].outcome = SG_VERDICT_DENY_ESCALATE;
+    erasure_pair[0]
+        .first.path_tail_expansion_erasure_bounds[0]
+        .maximum_plus_one = 3u;
+    erasure_pair[1].id++;
+    CHECK(sg_gate_set_effect_rules(gate, erasure_pair, 2) == SG_OK);
+    check_source_fields(gate, all_erased[j], buffer, size, SG_EFFECT_MATCH,
+                        erasure_pair[1].id);
+    erase_bounds.first.path_tail_required_erased_expansions = 1u;
+    erase_bounds.first.path_tail_expansion_erasure_bounds[0].maximum_plus_one =
+        1u;
+    CHECK(sg_gate_set_effect_rules(gate, &erase_bounds, 1) == SG_ERR_INVALID);
+    erase_bounds.first.path_tail_expansion_erasure_bounds[7].maximum_plus_one =
+        2u;
+    erase_bounds.first.path_tail_expansion_erasure_bounds[0].maximum_plus_one =
+        2u;
+    CHECK(sg_gate_set_effect_rules(gate, &erase_bounds, 1) == SG_ERR_INVALID);
+
     sg_effect_rule_t resolved_cap = rule;
     resolved_cap.first.path_tail_pathname_cap_kind =
         SG_EFFECT_PATHNAME_WINDOW_CAP_RESOLVED_WORDS;

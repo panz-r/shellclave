@@ -2832,6 +2832,14 @@ typedef struct {
   struct {
     uint16_t minimum, maximum_plus_one; /* Zero upper denotes no cap. */
   } path_tail_expansion_occurrence_bounds[8];
+  /* Bound certified zero-field pathname erasures by authored spelling.
+   * Each erased occurrence counts once, including at a proved empty
+   * window boundary. Resolved matches, retained fallbacks and ordinary
+   * fields do not count. An unclassified zero-field occurrence remains
+   * possible, not a certified erasure. */
+  struct {
+    uint16_t minimum, maximum_plus_one; /* Zero upper denotes no cap. */
+  } path_tail_expansion_erasure_bounds[8];
   /* Cap one class of fields in the same declared nonempty window, or count
    * source words that erased or contributed a pathname match there. A zero
    * cap excludes only the specified class.
