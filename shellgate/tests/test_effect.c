@@ -39150,6 +39150,39 @@ static void test_pending_background_uses_admitted_helper_directory(void) {
                     "ROOTS=/project:jobs relay_fixture --directory "
                     "jobs/run -- build_fixture",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.path_tail_strict = false;
+  rule.first.helper_environment_root_at_declared_directory = true;
+  rule.first.workspace_root_requires_command_assignment = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "ROOTS=. relay_fixture --directory jobs -- build_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "ROOTS=jobs relay_fixture --directory jobs -- build_fixture",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_REQUIRE_BACKGROUND_PENDING_LIMIT;
+  rule.background_pending_by_workspace = true;
+  rule.max_attempts = 1u;
+  completion.helper_environment_root_at_declared_directory = true;
+  completion.workspace_root_requires_command_assignment = true;
+  rule.background_completion_selector = &completion;
+  rule.background_completion_phases =
+      SG_EFFECT_BACKGROUND_COMPLETION_ANY_RETURN;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate,
+      "ROOTS=. relay_fixture --directory jobs -- build_fixture & "
+      "ROOTS=. relay_fixture --directory other -- build_fixture &",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  const char child_checkpoint[] =
+      "ROOTS=. relay_fixture --directory jobs -- build_fixture & "
+      "ROOTS=. relay_fixture --directory jobs -- complete_fixture; "
+      "ROOTS=. relay_fixture --directory jobs -- build_fixture &";
+  check_with_limits(gate, child_checkpoint, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  completion.helper_environment_root_at_declared_directory = false;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, child_checkpoint, &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(done);
   st_policy_free(job);

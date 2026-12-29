@@ -4396,6 +4396,7 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
         !fixed_env_path_list_kind(c->kind) &&
         !executable_environment_roots_kind(c->kind) &&
         !helper_workspace_executable_kind(c->kind) &&
+        !helper_workspace_directory_kind(c->kind) &&
         !workspace_direct_binding_origin_kind(c->kind)) ||
        c->kind == SG_EFFECT_COMMAND_FILE_TAIL_OUTSIDE_ENV_PATH_LIST ||
        c->kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_OUTSIDE_ENV_PATH_LIST))
@@ -4411,8 +4412,8 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
   if (c->helper_environment_root_at_declared_directory &&
       (!c->relative_environment_root || !c->helper_directory_argument ||
        (!helper_workspace_executable_kind(c->kind) &&
-        !helper_workspace_tail_kind(c->kind) &&
-        c->kind != SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_WORKSPACE)))
+        !helper_workspace_directory_kind(c->kind) &&
+        !helper_workspace_tail_kind(c->kind))))
     return false;
   if (c->workspace_root_at_original_open &&
       (!c->relative_environment_root ||
@@ -5535,7 +5536,9 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
        r->invalidator->workspace_root_requires_inherited_export))
     return false;
   if ((r->first.helper_environment_root_at_declared_directory && !unary_path &&
-       !workspace_origin_budget) ||
+       !workspace_origin_budget &&
+       !(r->background_pending_by_workspace &&
+         helper_workspace_directory_kind(r->first.kind))) ||
       (r->second.helper_environment_root_at_declared_directory &&
        !open_scoped_verify_tail(r)) ||
       (r->invalidator &&
@@ -7555,6 +7558,8 @@ static SHELL_NONNULL(1, 2) bool same_pending_workspace_projection(
          (!helper_workspace_directory_kind(a->kind) ||
           (a->peer_policy == b->peer_policy &&
            same_helper_directory_contract(a, b) &&
+           a->helper_environment_root_at_declared_directory ==
+               b->helper_environment_root_at_declared_directory &&
            equal_operand_model(a->operand_model, b->operand_model))) &&
          a->workspace_root_requires_command_assignment ==
              b->workspace_root_requires_command_assignment &&
@@ -22061,7 +22066,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 8, 9) fact_truth_t
   fact_truth_t first = FACT_UNKNOWN;
   sg_effect_operand_bytes_t helper = tail->directory;
   if (helper_workspace_directory_kind(clause->kind) &&
-      clause->workspace_cwd_most_specific_root) {
+      (clause->workspace_cwd_most_specific_root ||
+       clause->helper_environment_root_at_declared_directory)) {
     helper = workspace_directory_from_tail(tail, cmd);
     if (!helper.data)
       return FACT_UNKNOWN;
@@ -22081,7 +22087,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 8, 9) fact_truth_t
                           : UINT32_MAX;
     effect_file_key_t directory_scratch;
     sg_effect_operand_bytes_t cwd = workspace_tail_root_anchor(
-        graph, cmd, clause, tail->directory, offset, &directory_scratch);
+        graph, cmd, clause, helper, offset, &directory_scratch);
     /* Only declared argv with a common policy basis uses this projection.
      * Independently retained opens keep their own setup evidence. */
     bool direct_symbolic =
@@ -30162,9 +30168,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 7, 8, 9) uint16_t
         helper.data ? workspace_helper_directory(graph, cmd, helper, offset,
                                                  &scratch[lane])
                     : launch[lane];
-    if (known_wrapper)
+    document_key_view_t basis =
+        selector->helper_environment_root_at_declared_directory
+            ? projection.directory[lane]
+            : launch[lane];
+    if (basis.length != FILE_KEY_UNKNOWN && !basis.parent)
       projection.anchor[lane] =
-          (sg_effect_operand_bytes_t){launch[lane].path, launch[lane].length};
+          (sg_effect_operand_bytes_t){basis.path, basis.length};
   }
   background_workspace_key_projection_t *slot = &projection;
   bool absent = false;
