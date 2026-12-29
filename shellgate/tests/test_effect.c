@@ -11901,6 +11901,17 @@ static void test_declared_read_recovery_is_required_on_assigned_failure(void) {
         "then ingest --queue urgent \"$item\"; "
         "else ingest --queue ordinary \"$item\"; fi; }",
         SG_EFFECT_NO_MATCH, 0, 0);
+  rule.read_recovery_scalar_argument = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "read -r item <list || if [[ $a == \"$b\" ]]; "
+        "then ingest \"$item\"; else ingest \"$item\"; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "read -r item <list || if [[ $item == \"$other\" ]]; then :; "
+        "else ingest \"$item\"; fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.read_recovery_scalar_argument = 3;
   rule.read_recovery_preserve_scalar = false;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);

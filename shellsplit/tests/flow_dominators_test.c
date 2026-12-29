@@ -3926,6 +3926,9 @@ static void plain_scalar_comparison_keeps_both_boolean_routes(void) {
       "if [[ $eligible == yes ]]; then award; else decline; fi",
       "if ! [[ \"$eligible\" != yes ]]; then award; else decline; fi",
       "if [[ -n ${eligible} ]]; then award; else decline; fi",
+      "if [[ $eligible == \"$expected\" ]]; then award; else decline; fi",
+      ("if [[ \"${eligible}\" != \"${expected}\" ]]; then award; else decline; "
+       "fi"),
   };
   for (size_t t = 0; t < sizeof covered / sizeof *covered; ++t) {
     const char *source = covered[t];
@@ -3945,6 +3948,16 @@ static void plain_scalar_comparison_keeps_both_boolean_routes(void) {
         ++observations;
         CHECK(point->returning_status == SHELL_STATUS_EITHER);
         CHECK(point->successor_count == 2u);
+        shell_dep_scalar_comparison_t comparison;
+        CHECK(shell_dep_scalar_string_comparison(&dep.nodes[point->owner].cmd,
+                                                 &comparison) == (t >= 3u));
+        if (t >= 3u) {
+          CHECK(comparison.left_length == 8u &&
+                !memcmp(comparison.left, "eligible", 8));
+          CHECK(comparison.right_length == 8u &&
+                !memcmp(comparison.right, "expected", 8));
+          CHECK(comparison.unequal == (t == 4u));
+        }
       }
       if (point->kind == SHELL_FLOW_INVOKE &&
           shell_flow_point_contains(&reached, at))
@@ -3952,11 +3965,18 @@ static void plain_scalar_comparison_keeps_both_boolean_routes(void) {
     }
     CHECK(observations == 1u && invocations == 2u);
   }
-  static const char opaque[] = "if [[ $eligible == y* ]]; then award; fi";
+  static const char *const opaque[] = {
+      "if [[ $eligible == y* ]]; then award; fi",
+      "if [[ $eligible == $expected ]]; then award; fi",
+      "if [[ $eligible == \"$PATH\" ]]; then award; fi",
+  };
   shell_flow_graph_t graph;
-  CHECK(shellsplit_test_dep_graph_parse(opaque, sizeof opaque - 1u, "/project",
-                                        NULL, &dep) == SHELL_DEP_OK);
-  CHECK(!shell_flow_graph_build(&dep, &graph));
+  for (size_t t = 0; t < sizeof opaque / sizeof *opaque; ++t) {
+    shell_dep_error_t parsed = shellsplit_test_dep_graph_parse(
+        opaque[t], strlen(opaque[t]), "/project", NULL, &dep);
+    CHECK(parsed == SHELL_DEP_EPARSE ||
+          (parsed == SHELL_DEP_OK && !shell_flow_graph_build(&dep, &graph)));
+  }
 }
 
 static void exit_visit_count_range_handles_branching_and_cycles(void) {

@@ -3621,6 +3621,20 @@ bool shell_dep_scalar_string_test_name(const shell_dep_cmd_t *cmd,
                                        const char **name, size_t *length)
     SHELL_NONNULL(1, 2, 3);
 
+typedef struct {
+  const char *left, *right;
+  size_t left_length, right_length;
+  bool unequal;
+} shell_dep_scalar_comparison_t;
+
+/* A passive comparison of two plain scalar references. The right reference
+ * must be fully quoted so its value is not interpreted as a Bash pattern.
+ * The borrowed names identify operands, not their current bytes or the
+ * outcome; conditional and enclosing pipeline inversions are separate. */
+bool shell_dep_scalar_string_comparison(const shell_dep_cmd_t *cmd,
+                                        shell_dep_scalar_comparison_t *out)
+    SHELL_NONNULL(1, 2);
+
 typedef enum {
   SHELL_DEP_WAIT_NOT_OWNING,
   SHELL_DEP_WAIT_OTHER,

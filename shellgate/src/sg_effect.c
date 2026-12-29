@@ -28305,6 +28305,9 @@ static SHELL_NONNULL(1, 2, 4) bool same_read_recovery_reached(
          * this obligation, but their certified passive test preserves it. */
         continue;
       }
+      shell_dep_scalar_comparison_t comparison;
+      if (shell_dep_scalar_string_comparison(cmd, &comparison))
+        continue; /* Passive; neither result proves the record empty. */
     }
     if (!complete)
       shell_flow_point_insert(&deadlines, at);

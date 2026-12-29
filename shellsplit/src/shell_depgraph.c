@@ -27830,6 +27830,19 @@ static bool dep_fact_excludes(shell_dep_scalar_fact_kind_t kind) {
          kind == SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES;
 }
 
+static SHELL_NONNULL(3, 4) bool dep_conditional_scalar(const char *word,
+                                                       size_t width,
+                                                       const char **name,
+                                                       size_t *length,
+                                                       bool quoted_only) {
+  return word &&
+         (shell_word_quoted_named_parameter(word, width, name, length) ||
+          (!quoted_only &&
+           shell_source_word_parameter_name(word, width, name, length))) &&
+         !shell_ascii_digit((unsigned char)(*name)[0]) &&
+         shell_builtin_plain_scalar_name(*name, *length);
+}
+
 /* [[ .. ]] suppresses field splitting and pathname expansion of its
  * operands. The executor freezes the option context; here one plain named
  * read and a fixed literal comparison need only both Boolean continuations,
@@ -27849,13 +27862,11 @@ bool shell_dep_scalar_string_test_name(const shell_dep_cmd_t *cmd,
        pred != SHELL_CONDITIONAL_STRING_NOT_EQUAL) ||
       cmd->conditional_operand_count != (unary ? 1u : 2u))
     return false;
-  const char *word = cmd->conditional_operands[0], *name;
-  size_t width = cmd->conditional_operand_lengths[0], length;
-  if (!word ||
-      !(shell_word_quoted_named_parameter(word, width, &name, &length) ||
-        shell_source_word_parameter_name(word, width, &name, &length)) ||
-      shell_ascii_digit((unsigned char)name[0]) ||
-      !shell_builtin_plain_scalar_name(name, length))
+  const char *name;
+  size_t length;
+  if (!dep_conditional_scalar(cmd->conditional_operands[0],
+                              cmd->conditional_operand_lengths[0], &name,
+                              &length, false))
     return false;
   if (!unary) {
     const char *literal = cmd->conditional_operands[1];
@@ -27869,10 +27880,36 @@ bool shell_dep_scalar_string_test_name(const shell_dep_cmd_t *cmd,
   return true;
 }
 
+bool shell_dep_scalar_string_comparison(const shell_dep_cmd_t *cmd,
+                                        shell_dep_scalar_comparison_t *out) {
+  if (!cmd->conditional_unresolved || cmd->conditional_arithmetic_unresolved ||
+      cmd->kind != SHELL_COMMAND_CONDITIONAL ||
+      cmd->conditional_truth != SHELL_CONDITIONAL_UNKNOWN ||
+      cmd->conditional_operand_count != 2u)
+    return false;
+  shell_conditional_predicate_t pred = cmd->conditional_predicate;
+  if (pred != SHELL_CONDITIONAL_STRING_EQUAL &&
+      pred != SHELL_CONDITIONAL_STRING_NOT_EQUAL)
+    return false;
+  shell_dep_scalar_comparison_t roles = {
+      .unequal = pred == SHELL_CONDITIONAL_STRING_NOT_EQUAL};
+  if (!dep_conditional_scalar(cmd->conditional_operands[0],
+                              cmd->conditional_operand_lengths[0], &roles.left,
+                              &roles.left_length, false) ||
+      !dep_conditional_scalar(cmd->conditional_operands[1],
+                              cmd->conditional_operand_lengths[1], &roles.right,
+                              &roles.right_length, true))
+    return false;
+  *out = roles;
+  return true;
+}
+
 bool shell_dep_flow_scalar_string_predicate(const shell_dep_cmd_t *cmd) {
   const char *name;
   size_t length;
-  return shell_dep_scalar_string_test_name(cmd, &name, &length);
+  shell_dep_scalar_comparison_t comparison;
+  return shell_dep_scalar_string_test_name(cmd, &name, &length) ||
+         shell_dep_scalar_string_comparison(cmd, &comparison);
 }
 
 bool shell_dep_job_capture_document(const shell_dep_doc_t *doc) {
