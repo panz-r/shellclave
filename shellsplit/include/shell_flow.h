@@ -1266,6 +1266,8 @@ typedef struct {
    * supplied, project the inherited launch state to reached certified
    * external cohort owners, without adding setup or raw phases. */
   const shell_flow_point_set_t *launch_cohort_reached;
+  /* Opt into the already indexed parent launch points, not child phases. */
+  bool include_async_launch;
 } shell_flow_resource_limit_outputs_t;
 
 void shell_flow_resource_limit_index_build_outputs(

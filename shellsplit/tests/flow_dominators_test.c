@@ -12058,6 +12058,57 @@ static void expect_scoped_limit(const char *source,
   expect_resource_limits(source, resource, lower, upper, 0, 0);
 }
 
+static void parent_launches_inherit_limits_without_child_phases(void) {
+  static shell_dep_graph_t dep;
+  shell_flow_graph_t flow;
+  shell_flow_point_set_t reached;
+  shell_flow_command_index_t commands;
+  shell_flow_schedule_t schedule;
+  shell_flow_soft_limit_index_t soft, hard, setup, gap;
+  uint8_t relation[SHELL_DEP_MAX_NODES];
+  const char source[] = "ulimit -t9 && ulimit -St4 || exit 1; "
+                        "umask 077; first & "
+                        "ulimit -St7 || exit 1; umask 022; second &";
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        NULL, &dep) == SHELL_DEP_OK);
+  CHECK(!shell_flow_graph_build(&dep, &flow));
+  CHECK(shell_flow_parent_graph_build(&dep, &flow));
+  shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_command_index_build(&flow, &reached, &commands);
+  shell_flow_schedule_build(&flow, &reached, &schedule);
+  CHECK(commands.async_launch_count == 2u);
+  uint32_t seeds = shell_flow_soft_limit_seed_mask(&dep, &flow, &commands);
+  shell_flow_resource_limit_outputs_t outputs = {.soft_launch = soft.launch,
+                                                 .hard_launch = hard.launch,
+                                                 .soft_setup = setup.launch,
+                                                 .headroom_launch = gap.launch,
+                                                 .relation_launch = relation};
+  shell_flow_resource_limit_index_build_outputs(
+      &dep, &flow, &commands, &schedule, seeds, SHELL_FLOW_SOFT_LIMIT_CPU,
+      &outputs);
+  for (uint16_t j = 0; j < commands.async_launch_count; ++j)
+    CHECK(!soft.launch[flow.points[commands.async_launch[j]].owner].upper);
+  outputs.include_async_launch = true;
+  shell_flow_resource_limit_index_build_outputs(
+      &dep, &flow, &commands, &schedule, seeds, SHELL_FLOW_SOFT_LIMIT_CPU,
+      &outputs);
+  for (uint16_t j = 0; j < commands.async_launch_count; ++j) {
+    uint8_t owner = flow.points[commands.async_launch[j]].owner;
+    const shell_dep_cmd_t *cmd = &dep.nodes[owner].cmd;
+    bool first = cmd->token_lens[0] == 5 && !memcmp(cmd->tokens[0], "first", 5);
+    unsigned value = first ? 5u : 8u;
+    CHECK(soft.launch[owner].lower == value &&
+          soft.launch[owner].upper == value);
+    CHECK(hard.launch[owner].lower == 10u && hard.launch[owner].upper == 10u);
+    CHECK(gap.launch[owner].lower == 11u - value &&
+          gap.launch[owner].upper == 11u - value);
+    CHECK(relation[owner] == SHELL_FLOW_RESOURCE_BELOW_HARD);
+    CHECK(!setup.launch[owner].upper);
+    CHECK(shell_flow_command_invocation_status(&commands, owner) !=
+          SHELL_FLOW_INVOCATION_REACHED);
+  }
+}
+
 static void pipeline_cohorts_share_parent_resource_limits(void) {
   static shell_dep_graph_t graph;
   shell_flow_graph_t flow;
@@ -12485,6 +12536,7 @@ static void numeric_umask_facts(void) {
   explicit_soft_to_hard_copy_replaces_stale_cap();
   finite_soft_write_raises_proved_hard_minimum();
   pipeline_cohorts_share_parent_resource_limits();
+  parent_launches_inherit_limits_without_child_phases();
   hard_resource_limits_share_soft_flow();
   hard_cap_narrows_soft_limit_interval();
   expect_scoped_limit("ulimit -S -t 19 && { ( ulimit -S -t 7 ); worker; }",
