@@ -719,6 +719,43 @@ uint16_t shell_flow_setup_completion_point(const shell_flow_graph_t *graph,
   }
 }
 
+uint8_t shell_flow_status_case_producer(const shell_dep_graph_t *depgraph,
+                                        const shell_flow_graph_t *flow,
+                                        const shell_flow_reverse_t *reverse,
+                                        uint16_t at) {
+  const shell_flow_point_t *point = &flow->points[at];
+  if (point->kind != SHELL_FLOW_STATUS_CASE ||
+      depgraph->nodes[point->owner].group.parent != UINT32_MAX)
+    return SHELL_FLOW_NO_OWNER;
+
+  /* One certified literal setup belongs to the case itself. Its success
+   * preserves the incoming byte; the failing path cannot see this point. */
+  uint16_t begin = reverse->offsets[at], end = reverse->offsets[at + 1u];
+  if (end == begin + 1u) {
+    uint16_t candidate = reverse->predecessors[begin];
+    const shell_flow_point_t *setup = &flow->points[candidate];
+    if (setup->kind == SHELL_FLOW_FILE_SETUP && setup->owner == point->owner &&
+        shell_flow_setup_completion_point(flow, candidate) == at) {
+      begin = reverse->offsets[candidate];
+      end = reverse->offsets[candidate + 1u];
+    }
+  }
+
+  uint8_t owner = SHELL_FLOW_NO_OWNER;
+  for (uint16_t i = begin; i < end; ++i) {
+    const shell_flow_point_t *raw = &flow->points[reverse->predecessors[i]];
+    if ((raw->kind != SHELL_FLOW_RETURN_SUCCESS &&
+         raw->kind != SHELL_FLOW_RETURN_FAILURE) ||
+        (owner != SHELL_FLOW_NO_OWNER && raw->owner != owner))
+      return SHELL_FLOW_NO_OWNER;
+    const shell_dep_cmd_t *cmd = &depgraph->nodes[raw->owner].cmd;
+    if (cmd->group_depth || cmd->pipeline_negated || cmd->status_pipeline)
+      return SHELL_FLOW_NO_OWNER;
+    owner = raw->owner;
+  }
+  return owner;
+}
+
 void shell_flow_command_index_build(const shell_flow_graph_t *graph,
                                     const shell_flow_point_set_t *reached,
                                     shell_flow_command_index_t *out) {

@@ -5741,6 +5741,55 @@ static void exact_incoming_status_edge(void) {
   }
 }
 
+static void direct_status_case_producer(void) {
+  static const struct {
+    const char *script;
+    const char *producer;
+  } cases[] = {
+      {"lookup; case $? in 1) create;; esac", "lookup"},
+      {"true; case $? in 0) create;; esac", "true"},
+      {"lookup >trace; case $? in 1) create;; esac", NULL},
+      {"! lookup; case $? in 1) create;; esac", NULL},
+      {"! { lookup; }; case $? in 1) create;; esac", NULL},
+      {"lookup || check; case $? in 1) create;; esac", NULL},
+      {"lookup; { case $? in 1) create;; esac; }", NULL},
+      {"lookup; case $? in 1) create;; esac >trace", "lookup"},
+      {"lookup; case $? in 1) create;; esac <in >trace", "lookup"},
+      {"lookup >first; case $? in 1) create;; esac >trace", NULL},
+      {"case $? in 1) create;; esac", NULL},
+      {"lookup; check; case $? in 1) create;; esac", "check"},
+  };
+  static shell_dep_graph_t dep;
+  shell_flow_graph_t flow;
+  shell_flow_reverse_t reverse;
+  for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
+    const char *source = cases[t].script;
+    CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    CHECK(shell_flow_graph_build(&dep, &flow));
+    shell_flow_reverse_build(&flow, &reverse);
+    unsigned guards = 0;
+    for (uint16_t id = 0; id < flow.point_count; ++id) {
+      if (flow.points[id].kind != SHELL_FLOW_STATUS_CASE)
+        continue;
+      ++guards;
+      uint8_t owner =
+          shell_flow_status_case_producer(&dep, &flow, &reverse, id);
+      if (!cases[t].producer)
+        CHECK(owner == SHELL_FLOW_NO_OWNER);
+      else {
+        CHECK(owner != SHELL_FLOW_NO_OWNER);
+        size_t length = strlen(cases[t].producer);
+        CHECK(dep.nodes[owner].cmd.token_lens[0] == length);
+        CHECK(
+            !memcmp(dep.nodes[owner].cmd.tokens[0], cases[t].producer, length));
+      }
+    }
+    CHECK(guards == 1);
+  }
+}
+
 static void excluded_case_commands(void) {
   static const char *source =
       "case build in other) if probe; then (skipped); else also_skipped; "
@@ -18410,6 +18459,7 @@ int main(void) {
   compact_group_descriptor_setups();
   case_incoming_status_dispatch();
   exact_incoming_status_edge();
+  direct_status_case_producer();
   excluded_case_commands();
   wide_case_routes();
   uncertified_compounds();

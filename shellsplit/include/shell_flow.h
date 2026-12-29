@@ -359,6 +359,20 @@ bool shell_flow_reaches_after_edge(const shell_flow_graph_t *graph,
 void shell_flow_reverse_build(const shell_flow_graph_t *graph,
                               shell_flow_reverse_t *out) SHELL_NONNULL(1, 2);
 
+/* Identify the shell invocation whose unmodified raw status is read by
+ * one SHELL_FLOW_STATUS_CASE point. The exact CFG and incoming index must
+ * have been built for depgraph. The result is a source owner or NO_OWNER
+ * if every incoming edge cannot be tied to the same ordinary top-level
+ * producer. The observer's own certified literal setup may precede the
+ * observation on its success edge only. Inversion, setup failures and other
+ * compound/pipeline continuations do not qualify. This binds the status byte,
+ * not the producer's semantics
+ * or proof that the branch occurs on a runtime path. */
+uint8_t shell_flow_status_case_producer(const shell_dep_graph_t *depgraph,
+                                        const shell_flow_graph_t *flow,
+                                        const shell_flow_reverse_t *reverse,
+                                        uint16_t at) SHELL_NONNULL(1, 2, 3);
+
 /* Start a pausable backward walk over this graph's exact incoming index.
  * Roots and ownership follow shell_flow_walk_reverse. After initialization
  * the cursor borrows graph and reverse, but does not retain the root span.
