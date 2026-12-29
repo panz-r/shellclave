@@ -35153,6 +35153,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) setting_evidence_t
              : framed_setting_evidence(clause, argv, &cursor, origin, key);
 }
 
+enum {
+  PIPE_PROFILE_PRIMARY_CWD,
+  PIPE_PROFILE_ALTERNATE_CWD,
+  PIPE_PROFILE_BOTH_CWDS
+};
+
 /* Launch directory lanes describe requests, not runtime aliases. Compare
  * the conservative product across independent endpoints; equally sized
  * covers alone do not link two endpoints. The common launch fact can
@@ -35162,7 +35168,8 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
                              const uint32_t *owner,
                              const sg_effect_operand_bytes_t *values,
                              const sg_effect_operand_bytes_t *helper,
-                             unsigned helper_roles, bool common_cwd) {
+                             unsigned helper_roles, bool common_cwd,
+                             unsigned selected_lane) {
   effect_file_key_t key[2][2];
   sg_effect_operand_bytes_t identity[2][2], tail[2] = {0};
   unsigned count[2];
@@ -35197,9 +35204,11 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
       count[j] = 1u;
       continue;
     }
-    count[j] = alternate ? 2u : 1u;
+    bool single = selected_lane != PIPE_PROFILE_BOTH_CWDS;
+    count[j] = alternate && !single ? 2u : 1u;
     for (unsigned lane = 0; lane < count[j]; ++lane) {
-      uint32_t offset = lane ? alternate - 1u : cmd->cwd_offset;
+      unsigned use = single ? selected_lane : lane;
+      uint32_t offset = alternate && use ? alternate - 1u : cmd->cwd_offset;
       if (in_helper) {
         helper_path_lane_t base = {.offset = offset,
                                    .known_absolute = needs_wrapper_base,
@@ -35285,18 +35294,21 @@ static SHELL_NONNULL(1, 3) bool pipe_environment_profile_key_at_lane(
   return true;
 }
 
-/* Keep the finite distinct key alternatives of a fully admitted
- * pathname request. Unresolved lanes never become absent alternatives. */
+/* Keep the finite distinct key alternatives of a fully admitted pathname
+ * request, unless a common launch already identifies the relevant lane.
+ * Unresolved lanes never become absent alternatives. */
 static SHELL_NONNULL(1, 2, 4, 5) unsigned pipe_environment_profile_keys(
     const sg_effect_clause_t *clause, const shell_dep_node_t *node,
     sg_effect_operand_bytes_t request, command_subject_index_t *subjects,
     sg_effect_operand_bytes_t *key, uint8_t option,
-    sg_effect_operand_bytes_t helper_directory) {
+    sg_effect_operand_bytes_t helper_directory, unsigned lane) {
   bool cwd_read = false;
   setting_origin_view_t origin = {.node = node,
                                   .arguments = subjects->arguments,
                                   .graph = subjects->graph,
-                                  .profile_cwd_read = &cwd_read};
+                                  .profile_cwd_read = &cwd_read,
+                                  .profile_alternate =
+                                      lane == PIPE_PROFILE_ALTERNATE_CWD};
   char directory[SG_EFFECT_MAX_PATH + 1u];
   if (helper_directory.data && helper_pathname_setting(clause)) {
     origin.profile_in_helper = true;
@@ -35308,7 +35320,7 @@ static SHELL_NONNULL(1, 2, 4, 5) unsigned pipe_environment_profile_keys(
   if (!pipe_environment_profile_key_at_lane(clause, request, key, origin,
                                             option))
     return 0u;
-  if (!cwd_read || !node->cmd.cwd_alternate)
+  if (lane != PIPE_PROFILE_BOTH_CWDS || !cwd_read || !node->cmd.cwd_alternate)
     return 1u;
   origin.profile_alternate = true;
   if (!pipe_environment_profile_key_at_lane(clause, request, key + 1u, origin,
@@ -35344,12 +35356,12 @@ typedef struct {
 static SHELL_NONNULL(1, 4) unsigned map_pipe_export_profile_request(
     const pipe_export_profile_projection_t *projection,
     sg_effect_operand_bytes_t request, uint8_t option,
-    sg_effect_operand_bytes_t keys[2]) {
+    sg_effect_operand_bytes_t keys[2], unsigned lane) {
   const sg_effect_clause_t *endpoint = projection->endpoint;
   if (option)
     return pipe_environment_profile_keys(endpoint, projection->node, request,
                                          projection->subjects, keys, option,
-                                         projection->helper_directory);
+                                         projection->helper_directory, lane);
   if (endpoint->pipe_option_key_named_profile || setting_named_rows(endpoint))
     return 0u;
   keys[0] = request;
@@ -35361,8 +35373,8 @@ static SHELL_NONNULL(2) unsigned collect_pipe_role_profile_key(
   const pipe_export_profile_projection_t *projection = opaque;
   pipe_export_values_t *slot = projection->keys;
   sg_effect_operand_bytes_t keys[2];
-  unsigned n =
-      map_pipe_export_profile_request(projection, request, option, keys);
+  unsigned n = map_pipe_export_profile_request(projection, request, option,
+                                               keys, PIPE_PROFILE_BOTH_CWDS);
   if (!n)
     return 1u << FACT_UNKNOWN;
   for (unsigned j = 0; j < n; ++j)
@@ -35417,6 +35429,7 @@ typedef struct {
   const sg_effect_operand_bytes_t *helper_directory;
   unsigned helper_roles;
   bool common_cwd;
+  unsigned selected_lane;
 } pipe_key_pair_projection_t;
 
 static SHELL_NONNULL(1, 2, 4) fact_truth_t
@@ -35431,10 +35444,10 @@ static SHELL_NONNULL(1, 2, 4) fact_truth_t
       const sg_effect_operand_bytes_t pair[] = {left[a], right[b]};
       fact_truth_t grade =
           projection->rule->pipe_key_lexical_directory
-              ? pipe_lexical_directories(projection->graph, projection->owner,
-                                         pair, projection->helper_directory,
-                                         projection->helper_roles,
-                                         projection->common_cwd)
+              ? pipe_lexical_directories(
+                    projection->graph, projection->owner, pair,
+                    projection->helper_directory, projection->helper_roles,
+                    projection->common_cwd, projection->selected_lane)
               : pipe_values_compatible(pair[0], pair[1], projection->index);
       grades |= 1u << grade;
       if (grade == FACT_UNKNOWN || (grades & (grades - 1u)))
@@ -35455,17 +35468,35 @@ typedef struct {
 static SHELL_NONNULL(2) unsigned test_joint_pipe_export_keys(
     sg_effect_operand_bytes_t request, const void *opaque, uint8_t row) {
   const pipe_joint_export_projection_t *joint = opaque;
-  sg_effect_operand_bytes_t keys[2][2];
-  unsigned widths[2];
-  for (unsigned role = 0; role < 2; ++role) {
-    uint8_t option = (uint8_t)(joint->options[role] >> (8u * (row - 1u)));
-    widths[role] = map_pipe_export_profile_request(&joint->role[role], request,
-                                                   option, keys[role]);
-    if (!widths[role])
+  const shell_dep_cmd_t *left = &joint->role[0].node->cmd;
+  const shell_dep_cmd_t *right = &joint->role[1].node->cmd;
+  /* A relative profile may decode differently in each modeled directory.
+   * Carry the same lane from typed selection into lexical normalization;
+   * an independently chosen path could otherwise mix two launch routes. */
+  bool align = joint->pair->common_cwd && left->cwd_alternate &&
+               left->cwd_alternate == right->cwd_alternate &&
+               left->cwd_offset == right->cwd_offset;
+  fact_truth_t grade = FACT_UNKNOWN;
+  for (unsigned lane = 0; lane < (align ? 2u : 1u); ++lane) {
+    sg_effect_operand_bytes_t keys[2][2];
+    unsigned widths[2];
+    for (unsigned role = 0; role < 2; ++role) {
+      uint8_t option = (uint8_t)(joint->options[role] >> (8u * (row - 1u)));
+      widths[role] = map_pipe_export_profile_request(
+          &joint->role[role], request, option, keys[role],
+          align ? lane : PIPE_PROFILE_BOTH_CWDS);
+      if (!widths[role])
+        return 1u << FACT_UNKNOWN;
+    }
+    pipe_key_pair_projection_t pair = *joint->pair;
+    pair.selected_lane = align ? lane : PIPE_PROFILE_BOTH_CWDS;
+    fact_truth_t compared =
+        compare_pipe_key_covers(&pair, keys[0], widths[0], keys[1], widths[1]);
+    if (compared == FACT_UNKNOWN || (lane && compared != grade))
       return 1u << FACT_UNKNOWN;
+    grade = compared;
   }
-  return 1u << compare_pipe_key_covers(joint->pair, keys[0], widths[0], keys[1],
-                                       widths[1]);
+  return 1u << grade;
 }
 
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
@@ -35533,7 +35564,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
     if (option) {
       widths[role] = pipe_environment_profile_keys(
           endpoint, node, values[role][0], subjects, values[role], option,
-          helper_directory[role]);
+          helper_directory[role], PIPE_PROFILE_BOTH_CWDS);
       if (!widths[role])
         return FACT_UNKNOWN;
     } else if (endpoint->pipe_option_key_named_profile ||
@@ -35544,16 +35575,20 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
    * same parent lane only under their authored wrapper-relative contract.
    * Each endpoint still computes its own exact lexical path; absolute
    * helper paths bypass the lane, and an unknown directory proves nothing. */
-  bool common_cwd = rule->pipe_key_lexical_directory &&
-                    pipe_has_shared_launch_context(context, owner);
+  bool common_cwd = pipe_has_shared_launch_context(context, owner);
   for (unsigned role = 0; role < 2 && common_cwd; ++role)
     if ((helper_roles & (1u << role)) && helper_directory[role].data &&
         helper_directory[role].data[0] != '/' &&
         !selector[role]->helper_directory_relative_to_wrapper)
       common_cwd = false;
-  const pipe_key_pair_projection_t pair = {
-      rule,         owner,     index, subjects->graph, helper_directory,
-      helper_roles, common_cwd};
+  const pipe_key_pair_projection_t pair = {rule,
+                                           owner,
+                                           index,
+                                           subjects->graph,
+                                           helper_directory,
+                                           helper_roles,
+                                           common_cwd,
+                                           PIPE_PROFILE_BOTH_CWDS};
   if (fallback_roles == 3u &&
       pipe_shared_export_selection(context, index, owner)) {
     pipe_joint_export_projection_t joint = {.pair = &pair, .role = profile};

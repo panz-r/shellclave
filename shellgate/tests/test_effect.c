@@ -6627,6 +6627,51 @@ static void test_pipe_effective_option_keys(void) {
                            SG_VERDICT_DENY, cohort_helper_directory.id);
   CHECK(sg_gate_set_cwd(gate, "/project") == SG_OK);
 
+  joint_producer.setting_named_profile_lexical_path = true;
+  joint_consumer.setting_named_profile_lexical_path = true;
+  joint_producer.setting_named_profile_values =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT(
+          "8:--config,12:/left/config,7:compact,8:--config,13:/right/"
+          "config,6:packed,");
+  joint_consumer.setting_named_profile_values =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT(
+          "8:--config,12:/left/config,6:common,8:--config,13:/right/"
+          "config,6:strict,");
+  const char common_profile_directory[] =
+      "export OUT_PROFILE=config || exit 1; "
+      "if inspect_fixture; then cd /left || exit 1; "
+      "else cd /right || exit 1; fi; "
+      "render_fixture --stdout | ingest_fixture --stdin";
+  CHECK(sg_gate_set_effect_rules(gate, &joint, 1) == SG_OK);
+  check_with_limits(gate, common_profile_directory, &inherited_limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, joint.id);
+  joint.pipe_environment_pairs = (sg_effect_operand_bytes_t)OPERAND_TEXT(
+      "7:compact,6:common,6:packed,6:strict,");
+  CHECK(sg_gate_set_effect_rules(gate, &joint, 1) == SG_OK);
+  check_with_limits(gate, common_profile_directory, &inherited_limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+
+  joint.pipe_key_lexical_directory = true;
+  joint.pipe_environment_pairs = (sg_effect_operand_bytes_t){0};
+  joint_producer.setting_named_profile_values =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT(
+          "8:--config,12:/left/config,6:./work,8:--config,13:/right/config,9:./"
+          "reports,");
+  joint_consumer.setting_named_profile_values =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT(
+          "8:--config,12:/left/config,10:/left/work,8:--config,13:/right/"
+          "config,14:/right/reports,");
+  CHECK(sg_gate_set_effect_rules(gate, &joint, 1) == SG_OK);
+  check_with_limits(gate, common_profile_directory, &inherited_limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  joint_consumer.setting_named_profile_values =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT(
+          "8:--config,12:/left/config,10:/left/work,8:--config,13:/right/"
+          "config,12:/right/other,");
+  CHECK(sg_gate_set_effect_rules(gate, &joint, 1) == SG_OK);
+  check_with_limits(gate, common_profile_directory, &inherited_limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, joint.id);
+
   enum { REPEATED_KEYS = 1024 };
   sg_effect_rule_t *repeated = malloc(REPEATED_KEYS * sizeof *repeated);
   CHECK(repeated);
