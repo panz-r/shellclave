@@ -68240,6 +68240,93 @@ test_pipeline_launch_attributes_scope_effective_helper_workspace(void) {
   st_policy_free(helper);
 }
 
+static void test_background_launch_environment_uses_launch_snapshot(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~(SHELL_FEAT_CONDITIONALS |
+                                            SHELL_FEAT_BACKGROUND)) == SG_OK);
+  st_policy_t *settings = command_policy("export *");
+  add_command_pattern(settings, "unset -v *");
+  st_policy_t *worker = command_policy("worker");
+  CHECK(sg_gate_add_policy_borrowed(gate, settings, SG_VERDICT_ALLOW) == SG_OK);
+  sg_effect_rule_t rule = {
+      .id = 61145,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .first = {.kind = SG_EFFECT_COMMAND_ENV_ABSENT,
+                .environment_name = "PRIVATE_ARG",
+                .environment_name_length = sizeof "PRIVATE_ARG" - 1u,
+                .owner_policy = worker},
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "export PRIVATE_ARG=private || exit 0; worker & "
+                    "unset -v PRIVATE_ARG",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "unset -v PRIVATE_ARG || exit 0; worker & "
+                    "export PRIVATE_ARG=private",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "unset -v PRIVATE_ARG || exit 0; PRIVATE_ARG='' worker &",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "worker &", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "export PRIVATE_ARG=private || exit 0; exit 0; worker &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  st_policy_t *transport = command_policy("transport *");
+  CHECK(sg_gate_add_policy_borrowed(gate, transport, SG_VERDICT_ALLOW) ==
+        SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = transport,
+      .command = OPERAND_TEXT("transport"),
+      .argument = 1u,
+      .setting_option = OPERAND_TEXT("--profile"),
+      .setting_stop_marker = OPERAND_TEXT("--"),
+      .setting_opaque_value_options = OPERAND_TEXT("8:--config,"),
+  };
+  rule = (sg_effect_rule_t){
+      .id = 61146,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE_SETTING_WITH_ENV_FALLBACK,
+      .first = {.kind = SG_EFFECT_COMMAND_LAST_OPTION_IN_SET,
+                .owner_policy = transport,
+                .operand_model = &model,
+                .setting_value = "6:strict,",
+                .setting_value_length = sizeof "6:strict," - 1u},
+      .second = {.kind = SG_EFFECT_COMMAND_ENV_PRECEDENCE,
+                 .owner_policy = transport,
+                 .environment_precedence = "PROFILE",
+                 .environment_precedence_length = sizeof "PROFILE" - 1u},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "export PROFILE=strict || exit 0; transport -- & "
+                    "export PROFILE=legacy",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export PROFILE=legacy || exit 0; transport -- & "
+                    "export PROFILE=strict",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "export PROFILE=legacy || exit 0; "
+                    "transport --profile=strict &",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export PROFILE=strict || exit 0; "
+                    "transport --config=opaque &",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(settings);
+  st_policy_free(worker);
+  st_policy_free(transport);
+}
+
 static void test_background_launch_uses_parent_resource_and_mask(void) {
   st_policy_t *commands;
   sg_gate_t *gate = pipeline_failure_gate(&commands);
@@ -68951,6 +69038,7 @@ int main(void) {
   test_pipe_invoked_setup_path_scope();
   test_pipeline_open_obligations_follow_original_cwd();
   test_background_launch_uses_parent_resource_and_mask();
+  test_background_launch_environment_uses_launch_snapshot();
   test_pipeline_launch_resource_limit_uses_parent_state();
   test_pipeline_launch_umask_uses_parent_state();
   test_pipeline_launch_attributes_scope_admitted_helper();

@@ -40957,6 +40957,18 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
         if (launch_environment_modeled) {
           cohorts = &environment_cohorts;
           candidates = &environment_candidates;
+        } else if (step->rule.second.kind == SG_EFFECT_NONE ||
+                   ((queries & SG_FLOW_DECLARED_SETTING) &&
+                    step->rule.second.kind ==
+                        SG_EFFECT_COMMAND_ENV_PRECEDENCE)) {
+          error = prepare_parent_launch_attributes(
+              &context, &env_prefix, &background_parent,
+              &parent_attribute_candidates, &parent_attribute_candidates_ready,
+              &visits);
+          if (error != SG_OK)
+            return error;
+          if (context.flow)
+            candidates = &parent_attribute_candidates;
         }
       }
       bind_env_flow(&env_prefix, context.flow);
