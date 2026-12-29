@@ -69,7 +69,13 @@ static SHELL_NONNULL(1, 2, 3) void control_entry_length_guard(
   uint8_t next = model->next[from];
   if (!document || !next || model->connector[next - 1u] == CONTROL_ON_FAILURE)
     return;
-  if (model->stages[next - 1u].kind != CONTROL_PREDICATE ||
+  /* Dispatch itself performs no scalar operation. A redirection setup
+   * outside the test, a later elif, or any intervening statement does
+   * not qualify as the immediate first predicate. */
+  if (model->stages[next - 1u].kind == CONTROL_IF &&
+      !(model->stages[next - 1u].flags & CONTROL_SETUP))
+    next = model->body[next - 1u];
+  if (!next || model->stages[next - 1u].kind != CONTROL_PREDICATE ||
       (model->stages[next - 1u].flags & CONTROL_SETUP))
     return;
   const shell_dep_node_t *node = &dep->nodes[next - 1u];

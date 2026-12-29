@@ -4800,6 +4800,14 @@ static void immediate_scalar_length_guard_prunes_only_agreeing_counts(void) {
       {"label=abcd; ! [[ ${#label} -le 3 ]] && show", SHELL_STATUS_SUCCESS},
       {"label=abc; [[ ${#other} -le 3 ]] && show", SHELL_STATUS_EITHER},
       {"label=abc; :; [[ ${#label} -le 3 ]] && show", SHELL_STATUS_EITHER},
+      {"label=abc; if [[ ${#label} -le 3 ]]; then show; fi",
+       SHELL_STATUS_SUCCESS},
+      {"label=abcd; if [[ ${#label} -le 3 ]]; then show; fi",
+       SHELL_STATUS_FAILURE},
+      {"label=abcd; if :; [[ ${#label} -le 3 ]]; then show; fi",
+       SHELL_STATUS_EITHER},
+      {"label=abcd; if [[ ${#label} -le 3 ]]; then show; fi >out",
+       SHELL_STATUS_EITHER},
   };
   for (size_t j = 0; j < sizeof cases / sizeof *cases; ++j) {
     size_t n = strlen(cases[j].source);

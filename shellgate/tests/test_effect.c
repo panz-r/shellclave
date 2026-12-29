@@ -14112,6 +14112,10 @@ test_byte_policy_respects_attested_character_guard_reachability(void) {
             gate, SHELL_DEP_ENTRY_CHARACTERS_C_POSIX) == SG_OK);
   limits.entry_character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
   check_with_limits(gate, bound, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "value=éé; if [[ ${#value} -le 3 ]]; "
+                    "then label \"$value\"; fi",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(label);
 }
