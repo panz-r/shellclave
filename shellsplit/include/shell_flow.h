@@ -895,7 +895,8 @@ void shell_flow_aux_edit_index_build(const shell_dep_graph_t *dep,
     SHELL_NONNULL(1, 2);
 
 /* owner is in the index's original dependency owner domain. A close has no
- * target; an unproved edit has neither source nor target. */
+ * target; a pathname rebind has no source descriptor; an unproved edit has
+ * neither. Rebind requires retained pathname-open evidence. */
 shell_flow_aux_edit_t
 shell_flow_aux_edit(const shell_flow_aux_edit_index_t *index, uint8_t owner)
     SHELL_NONNULL(1);

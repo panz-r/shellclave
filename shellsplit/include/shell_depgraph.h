@@ -874,6 +874,7 @@ typedef enum {
   SHELL_DEP_AUX_EDIT_CLOSE,
   SHELL_DEP_AUX_EDIT_COPY,
   SHELL_DEP_AUX_EDIT_MOVE,
+  SHELL_DEP_AUX_EDIT_REBIND,
 } shell_dep_aux_edit_kind_t;
 
 typedef struct {
@@ -1121,11 +1122,10 @@ typedef struct {
    * expose a launch environment; no member gets a raw
    * return from this aggregate. Opt-in launch environment capture. */
   bool status_pipeline_launch_cohort : 1;
-  /* Exact sole close, copy or move between literal auxiliary descriptor
+  /* Exact sole close, copy, move or pathname rebind of literal auxiliary
    * slots by a certified parent exec, including same-shell list arms.
-   * Consult the FD edges for operands;
-   * neither setup nor mutation is thereby guaranteed to have happened. */
-  uint8_t status_persistent_single_aux_edit : 2;
+   * Consult the FD edges for operands; setup can fail before the mutation. */
+  uint8_t status_persistent_single_aux_edit : 3;
   /* A certified parent redirection setup can install persistent bindings.
    * Temporary numbered redirects and isolated child setup do not set it.
    * The bit grants no knowledge of the operation sequence or its outcome. */

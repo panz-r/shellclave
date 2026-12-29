@@ -39494,6 +39494,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         !command && range->kind == SHELL_COMMAND_SIMPLE &&
         effective_wrapper == SHELL_DEP_COMMAND_DIRECT;
     uint8_t stdin_copy_fd = 0;
+    bool single_aux_open = false;
     for (uint32_t t = 0; t < tokens->count; ++t) {
       const dep_token_t *op = &tokens->tokens[t];
       dep_redirect_t kind = classify_redirect(op);
@@ -39518,18 +39519,23 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       }
       node->cmd.has_redirections = true;
       if (file_redirections) {
+        uint32_t previous = t;
         dep_setup_bindings_t affected = dep_status_ordered_binding(
             cmd, tokens, kind, &t, local_file_bindings, &files,
             setup_background ? &background_open_counts : NULL,
             exec_local_setup && exec_analysis.persistent_redirects);
         file_redirections = affected != 0;
         redirects_fd_zero |= (affected & 1u) != 0;
+        single_aux_open |= previous == 1u && t + 1u == tokens->count &&
+                           kind != DEP_REDIRECT_DUP && affected >= 8u &&
+                           !(affected & (affected - 1u));
       }
     }
     shell_dep_aux_edit_kind_t single_aux_edit =
         setup_foreground && exec_local_setup &&
                 exec_analysis.persistent_redirects && !has_inline_input
-            ? dep_persistent_single_aux_edit(cmd, tokens)
+            ? (single_aux_open ? SHELL_DEP_AUX_EDIT_REBIND
+                               : dep_persistent_single_aux_edit(cmd, tokens))
             : SHELL_DEP_AUX_EDIT_NONE;
     file_redirections |= single_aux_edit != SHELL_DEP_AUX_EDIT_NONE;
     node->cmd.status_file_redirections =
@@ -57705,7 +57711,9 @@ dep_validate_graph(const shell_dep_graph_t *g) {
         dep_validation_error(&r, "CMD node %u: inconsistent persistent setup",
                              i);
       if (n->cmd.status_persistent_single_aux_edit &&
-          (n->execution_ordinal || n->cmd.status_pipeline ||
+          (n->cmd.status_persistent_single_aux_edit >
+               SHELL_DEP_AUX_EDIT_REBIND ||
+           n->execution_ordinal || n->cmd.status_pipeline ||
            n->cmd.token_count != 1u ||
            n->cmd.effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT ||
            !n->cmd.status_persistent_parent_setup ||

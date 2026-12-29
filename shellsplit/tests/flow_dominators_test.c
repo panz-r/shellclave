@@ -8710,7 +8710,7 @@ static void persistent_aux_edit_certifies_only_a_sole_parent_operation(void) {
       {"exec 3>&-", SHELL_DEP_AUX_EDIT_CLOSE},
       {"exec 3>writer; exec 4>&3", SHELL_DEP_AUX_EDIT_COPY},
       {"exec 3<reader; exec 4<&3-", SHELL_DEP_AUX_EDIT_MOVE},
-      {"exec 3>writer", 0},
+      {"exec 3>writer", SHELL_DEP_AUX_EDIT_REBIND},
       {"exec 3>writer 4>&3", 0},
       {"exec 3>&- 4>&-", 0},
       {"exec 3>writer; exec 2>&3", 0},
@@ -8733,7 +8733,10 @@ static void persistent_aux_edit_certifies_only_a_sole_parent_operation(void) {
     unsigned edits = 0;
     for (uint32_t j = 0; j < dep.node_count; ++j)
       if (dep.nodes[j].type == SHELL_NODE_CMD &&
-          dep.nodes[j].cmd.status_persistent_single_aux_edit) {
+          dep.nodes[j].cmd.status_persistent_single_aux_edit &&
+          (dep.nodes[j].cmd.status_persistent_single_aux_edit !=
+               SHELL_DEP_AUX_EDIT_REBIND ||
+           cases[i].edit == SHELL_DEP_AUX_EDIT_REBIND)) {
         ++edits;
         CHECK(dep.nodes[j].cmd.status_persistent_single_aux_edit ==
               cases[i].edit);
@@ -8889,6 +8892,43 @@ static void parent_aliases_join_same_shell_arms_without_child_mutations(void) {
     CHECK(commands.success_count >= 2u && commands.invocation_count >= 3u);
     shell_flow_parent_aux_aliases(&flow, &schedule, &edits, commands.success[0],
                                   3u, state);
+    CHECK(state[commands.invocation[commands.invocation_count - 1u]] ==
+          (SHELL_FLOW_AUX_ALIAS_REACHED | cases[j].aliases));
+  }
+}
+
+static void successful_parent_rebind_releases_only_the_overwritten_alias(void) {
+  static shell_dep_graph_t dep;
+  static shell_flow_graph_t flow;
+  shell_flow_aux_edit_index_t edits;
+  shell_flow_point_set_t reached;
+  shell_flow_schedule_t schedule;
+  uint16_t state[SHELL_FLOW_MAX_POINTS];
+  static const struct {
+    const char *script;
+    unsigned aliases;
+  } cases[] = {
+      {"exec 3>w && exec 3>replacement && wait -f", 0u},
+      {"exec 3>w && exec 4>&3 && exec 3<>replacement && wait -f", 2u},
+      {"exec 3>w && { exec 3>replacement || :; } && wait -f", 1u},
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_input_opens = limits.capture_output_opens = true;
+  for (size_t j = 0; j < sizeof cases / sizeof *cases; ++j) {
+    const char *source = cases[j].script;
+    CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                          &limits, &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    CHECK(shell_flow_parent_graph_build(&dep, &flow));
+    shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_schedule_build(&flow, &reached, &schedule);
+    shell_flow_aux_edit_index_build(&dep, &edits);
+    shell_flow_command_index_t commands;
+    shell_flow_command_index_build(&flow, &reached, &commands);
+    CHECK(commands.success_count >= 2u && commands.invocation_count >= 3u);
+    /* Seed after the successful open's rebind transfer, not before it. */
+    uint16_t initial = flow.points[commands.success[0]].successor[0];
+    shell_flow_parent_aux_aliases(&flow, &schedule, &edits, initial, 3u, state);
     CHECK(state[commands.invocation[commands.invocation_count - 1u]] ==
           (SHELL_FLOW_AUX_ALIAS_REACHED | cases[j].aliases));
   }
@@ -20484,6 +20524,7 @@ int main(void) {
   parent_aliases_distinguish_successful_copy_move_and_close();
   temporary_and_isolated_setup_do_not_poison_parent_aliases();
   parent_aliases_join_same_shell_arms_without_child_mutations();
+  successful_parent_rebind_releases_only_the_overwritten_alias();
   saved_decimal_capture_is_a_successful_store_not_a_command();
   optind_restart_has_its_own_successful_store_point();
   numeric_shift_routes();

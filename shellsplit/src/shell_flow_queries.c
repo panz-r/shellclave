@@ -838,11 +838,26 @@ void shell_flow_aux_edit_index_build(const shell_dep_graph_t *dep,
   /* FD witnesses use 3..9, leaving zero available for a missing operand.
    * Keep their independent close slot until a move's pair is checked. */
   enum { AMBIGUOUS = 1u << 12 };
+  bool path_opens = dep->status == SHELL_DEP_STATUS_OK && !dep->sair_source &&
+                    dep->input_opens_captured && dep->output_opens_captured;
   uint16_t binding[SHELL_DEP_MAX_NODES] = {0};
   memset(out->packed, 0, dep->node_count);
   memset(&out->opaque, 0, sizeof out->opaque);
   for (uint32_t j = 0; j < dep->edge_count; ++j) {
     const shell_dep_edge_t *edge = &dep->edges[j];
+    shell_flow_path_open_witness_t open;
+    if (path_opens && shell_flow_path_open_witness(dep, edge, &open) &&
+        dep->nodes[open.owner].type == SHELL_NODE_CMD &&
+        dep->nodes[open.owner].cmd.status_persistent_single_aux_edit ==
+            SHELL_DEP_AUX_EDIT_REBIND &&
+        open.fd >= 3u && shell_dep_setup_fd(open.fd)) {
+      /* A read-write open can publish both directions of the same
+       * source occurrence; a second document cannot certify a sole open. */
+      uint16_t encoded = (uint16_t)((open.document << 4) | open.fd);
+      uint16_t *bits = &binding[open.owner];
+      *bits = !*bits || *bits == encoded ? encoded : AMBIGUOUS;
+      continue;
+    }
     uint32_t owner = edge->from;
     if (owner != edge->to || edge->dir != SHELL_DIR_FORWARD ||
         dep->nodes[owner].type != SHELL_NODE_CMD ||
@@ -872,9 +887,14 @@ void shell_flow_aux_edit_index_build(const shell_dep_graph_t *dep,
       shell_flow_owner_insert(&out->opaque, (uint8_t)owner);
       continue;
     }
+    unsigned kind = node->cmd.status_persistent_single_aux_edit;
+    if (kind == SHELL_DEP_AUX_EDIT_REBIND) {
+      /* A nonzero payload in the otherwise unused NONE lane. */
+      out->packed[owner] = (uint8_t)((bits & 0xfu) - 2u);
+      continue;
+    }
     unsigned src = bits & 0xfu, dst = (bits >> 4) & 0xfu;
     unsigned closed = (bits >> 8) & 0xfu;
-    unsigned kind = dep->nodes[owner].cmd.status_persistent_single_aux_edit;
     if (kind == SHELL_DEP_AUX_EDIT_CLOSE
             ? closed && !src
             : src && dst &&
@@ -890,6 +910,9 @@ shell_flow_aux_edit_t
 shell_flow_aux_edit(const shell_flow_aux_edit_index_t *index, uint8_t owner) {
   unsigned packed = index->packed[owner];
   shell_dep_aux_edit_kind_t kind = (shell_dep_aux_edit_kind_t)(packed >> 6);
+  if (!kind && packed)
+    return (shell_flow_aux_edit_t){SHELL_DEP_AUX_EDIT_REBIND, SHELL_DEP_FD_NONE,
+                                   packed + 2u};
   return (shell_flow_aux_edit_t){
       .kind = kind,
       .source_fd = kind ? (packed & 7u) + 3u : SHELL_DEP_FD_NONE,
@@ -2759,6 +2782,8 @@ static SHELL_NONNULL(1, 2, 4) void flow_aux_alias_step(
     if (point->kind == SHELL_FLOW_FILE_SETUP) {
       if (shell_flow_owner_contains(&edits->opaque, point->owner))
         after |= SHELL_FLOW_AUX_ALIASES_UNKNOWN;
+    } else if (edit.kind == SHELL_DEP_AUX_EDIT_REBIND) {
+      after &= (uint16_t)~(1u << (edit.target_fd - 3u));
     } else if (edit.kind) {
       unsigned source = 1u << (edit.source_fd - 3u);
       if (edit.kind == SHELL_DEP_AUX_EDIT_CLOSE)
