@@ -198,6 +198,15 @@ typedef struct {
 bool shell_flow_graph_build(const shell_dep_graph_t *graph,
                             shell_flow_graph_t *out) SHELL_NONNULL(1, 2);
 
+/* Same input, ownership, and failure rules, but also admits certified
+ * synchronous external launch cohorts retained by capture_launch_env.
+ * All members read one incoming parent export state. Use this projection
+ * for launch environment indexes, not to infer invocation or raw-return
+ * coverage for those members. No ordering between their effects is implied. */
+bool shell_flow_launch_environment_graph_build(const shell_dep_graph_t *graph,
+                                               shell_flow_graph_t *out)
+    SHELL_NONNULL(1, 2);
+
 /* Build the same continuation graph with explicit parent launch points for
  * admitted simple asynchronous commands. This is a parent-only projection:
  * a launch has ordinary successful continuation under the supported shell

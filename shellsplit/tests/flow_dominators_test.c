@@ -8267,6 +8267,47 @@ static void parent_indexed_access_accepts_only_reached_pairs(void) {
   }
 }
 
+static void concurrent_pipeline_launch_inherits_one_export_snapshot(void) {
+  static shell_dep_graph_t dep;
+  shell_flow_graph_t graph;
+  shell_flow_point_set_t reached;
+  shell_flow_command_index_t commands;
+  shell_flow_env_value_index_t environment;
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  const char source[] =
+      "export TRACK=first || exit 1; producer | peer | consumer; "
+      "export TRACK=second || exit 1; other | sink";
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        &limits, &dep) == SHELL_DEP_OK);
+  CHECK(!shell_flow_graph_build(&dep, &graph) && !graph.point_count);
+  CHECK(shell_flow_launch_environment_graph_build(&dep, &graph));
+  shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_command_index_build(&graph, &reached, &commands);
+  shell_flow_env_value_index_build(&dep, &graph, &commands, NULL, "TRACK", 5,
+                                   &environment);
+  unsigned cohort_members = 0;
+  for (uint8_t j = 0; j < dep.node_count; ++j) {
+    if (dep.nodes[j].type != SHELL_NODE_CMD ||
+        !dep.nodes[j].cmd.status_pipeline_launch_cohort)
+      continue;
+    CHECK(shell_flow_command_invocation_status(&commands, j) ==
+          SHELL_FLOW_INVOCATION_UNMODELED);
+    const char *value;
+    size_t width;
+    CHECK(shell_flow_env_known_value(&environment, j, &value, &width));
+    const char *expected = cohort_members++ < 3u ? "first" : "second";
+    CHECK(width == strlen(expected) && !memcmp(value, expected, width));
+  }
+  CHECK(cohort_members == 5u);
+  const char unsupported[] = "export TRACK=first && producer | consumer >out";
+  CHECK(shellsplit_test_dep_graph_parse(unsupported, sizeof unsupported - 1u,
+                                        "/project", &limits,
+                                        &dep) == SHELL_DEP_OK);
+  CHECK(!shell_flow_launch_environment_graph_build(&dep, &graph) &&
+        !graph.point_count);
+}
+
 static void parent_async_launch_inherits_export_snapshot(void) {
   static shell_dep_graph_t dep;
   shell_flow_graph_t graph;
@@ -17476,6 +17517,7 @@ int main(void) {
   parent_indexed_access_accepts_only_reached_pairs();
   parent_access_witness_excludes_zero_edge_sources();
   parent_async_launch_inherits_export_snapshot();
+  concurrent_pipeline_launch_inherits_one_export_snapshot();
   parent_async_launch_continuation();
   parent_distinct_owner_routes();
   parent_disjoint_cohorts_prune_origin_work();

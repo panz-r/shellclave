@@ -301,6 +301,7 @@ enum {
 
 bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
                                       control_shape_t *model, bool parent_only,
+                                      bool allow_launch_cohorts,
                                       shell_flow_owner_set_t *enclosing_setup) {
   if (g->sair_source || g->status != SHELL_DEP_STATUS_OK)
     return false;
@@ -330,7 +331,8 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
     uint8_t pipe = node->type == SHELL_NODE_CMD ? node->cmd.status_pipeline : 0;
     if (pipe) {
       if (pipe < SHELL_DEP_PIPE_STATUS_HEAD ||
-          pipe > SHELL_DEP_PIPE_STATUS_EITHER)
+          pipe > SHELL_DEP_PIPE_STATUS_EITHER ||
+          (node->cmd.status_pipeline_launch_cohort && !allow_launch_cohorts))
         return false;
       /* The producer already certified these predicate stages. Only
        * recover the dependency role; do not rescan arithmetic words or
@@ -555,7 +557,10 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
     if (e->type == SHELL_EDGE_ENV &&
         e->flags == SHELL_DEP_EDGE_FLAG_ENV_PREFIX &&
         from->type == SHELL_NODE_DOC && from->doc.kind == SHELL_DOC_ENVVAR &&
-        to->type == SHELL_NODE_CMD && stage[e->to] == CONTROL_STAGE) {
+        to->type == SHELL_NODE_CMD &&
+        (stage[e->to] == CONTROL_STAGE ||
+         (allow_launch_cohorts && to->cmd.status_pipeline_launch_cohort &&
+          stage[e->to] == CONTROL_PIPE_MEMBER))) {
       /* A temporary prefix may shadow or restore a builtin's assignment.
        * The ordinary export transfer does not model that interaction. */
       if (shell_dep_env_operation(to->cmd.status_env))
@@ -822,26 +827,32 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
 
 static SHELL_NONNULL(1, 2) bool build_continuation_graph(
     const shell_dep_graph_t *graph, shell_flow_graph_t *out, bool parent_only,
-    shell_flow_owner_set_t *enclosing_setup) {
+    bool allow_launch_cohorts, shell_flow_owner_set_t *enclosing_setup) {
   control_shape_t shape = {0};
   out->point_count = 0;
   return shell_flow_program_from_depgraph(graph, &shape, parent_only,
+                                          allow_launch_cohorts,
                                           enclosing_setup) &&
          shell_flow_program_emit(&shape, out);
 }
 
 bool shell_flow_graph_build(const shell_dep_graph_t *graph,
                             shell_flow_graph_t *out) {
-  return build_continuation_graph(graph, out, false, NULL);
+  return build_continuation_graph(graph, out, false, false, NULL);
+}
+
+bool shell_flow_launch_environment_graph_build(const shell_dep_graph_t *graph,
+                                               shell_flow_graph_t *out) {
+  return build_continuation_graph(graph, out, false, true, NULL);
 }
 
 bool shell_flow_parent_graph_build(const shell_dep_graph_t *graph,
                                    shell_flow_graph_t *out) {
-  return build_continuation_graph(graph, out, true, NULL);
+  return build_continuation_graph(graph, out, true, false, NULL);
 }
 
 bool shell_flow_parent_graph_build_scoped(
     const shell_dep_graph_t *graph, shell_flow_graph_t *out,
     shell_flow_owner_set_t *enclosing_setup) {
-  return build_continuation_graph(graph, out, true, enclosing_setup);
+  return build_continuation_graph(graph, out, true, false, enclosing_setup);
 }

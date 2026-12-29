@@ -103,6 +103,7 @@ typedef struct {
  * partially admitted program is published. */
 bool shell_flow_program_from_depgraph(const shell_dep_graph_t *graph,
                                       control_shape_t *model, bool parent_only,
+                                      bool allow_launch_cohorts,
                                       shell_flow_owner_set_t *enclosing_setup)
     SHELL_NONNULL(1, 2);
 

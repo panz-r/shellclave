@@ -3736,19 +3736,19 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
      * but does not establish that the wait will succeed. A preserving exec
      * supplies the replaced process with the same incoming exported state.
      * This is independent of whether the replacement can be started. */
-    if (exec_entry) {
-      if (cmd->effective_exec_environment != SHELL_DEP_EXEC_ENV_UNPROVED)
-        exact->alternatives[owner] = incoming[at];
-      continue;
-    }
-    if (cmd->effective_exec_environment == SHELL_DEP_EXEC_ENV_CLEARED)
-      continue;
-    if (cmd->status_env == SHELL_DEP_ENV_EXTERNAL ||
-        cmd->status_env == SHELL_DEP_ENV_EXPORT_REPORT ||
-        cmd->effective_exec_environment == SHELL_DEP_EXEC_ENV_PRESERVED ||
-        shell_dep_pipeline_external_return(cmd) ||
-        (commands->async_launch_count &&
-         shell_dep_wait_all_termination_request(cmd))) {
+    bool publish;
+    if (exec_entry)
+      publish = cmd->effective_exec_environment != SHELL_DEP_EXEC_ENV_UNPROVED;
+    else
+      publish =
+          cmd->effective_exec_environment != SHELL_DEP_EXEC_ENV_CLEARED &&
+          (cmd->status_env == SHELL_DEP_ENV_EXTERNAL ||
+           cmd->status_env == SHELL_DEP_ENV_EXPORT_REPORT ||
+           cmd->effective_exec_environment == SHELL_DEP_EXEC_ENV_PRESERVED ||
+           shell_dep_pipeline_external_return(cmd) ||
+           (commands->async_launch_count &&
+            shell_dep_wait_all_termination_request(cmd)));
+    if (publish) {
       if (exact)
         exact->alternatives[owner] = incoming[at];
       else
@@ -3757,6 +3757,34 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
   }
   if (exec_entry)
     return;
+  /* The shared status point for a setup-free external launch cohort
+   * has the original incoming parent state. Project it to each member,
+   * without installing fake sequential invocation or raw-return points. */
+  uint8_t heads[SHELL_DEP_MAX_NODES];
+  bool heads_ready = false;
+  for (uint16_t at = 0; at < graph->point_count; ++at) {
+    const shell_flow_point_t *point = &graph->points[at];
+    if (point->kind != SHELL_FLOW_PIPELINE_STATUS || !incoming[at] ||
+        !dep->nodes[point->owner].cmd.status_pipeline_launch_cohort)
+      continue;
+    if (!heads_ready) {
+      shell_flow_pipeline_source_heads(dep, heads);
+      heads_ready = true;
+    }
+    for (uint16_t owner = point->owner;
+         owner < dep->node_count && (dep->nodes[owner].type != SHELL_NODE_CMD ||
+                                     heads[owner] == point->owner);
+         ++owner) {
+      if (dep->nodes[owner].type != SHELL_NODE_CMD)
+        continue;
+      if (exact)
+        exact->alternatives[owner] = incoming[at];
+      else
+        launch[owner] = (uint8_t)incoming[at];
+      if (shell_dep_pipeline_tail(dep->nodes[owner].cmd.status_pipeline))
+        break;
+    }
+  }
   /* Parent launches read the incoming environment at their own point.
    * The command never enters the transfer census for the parent shell. */
   for (uint16_t i = 0; i < commands->async_launch_count; ++i) {

@@ -5148,6 +5148,7 @@ typedef struct {
   bool capture_output_opens;
   bool capture_launch_output_relation, capture_input_opens;
   bool capture_launch_output_files;
+  bool capture_launch_env;
   /* Earliest source position beyond an unresolved arithmetic interpretation.
    * Later owners retain syntax but cannot publish execution-state proofs. */
   uint32_t *semantic_barrier;
@@ -17093,6 +17094,7 @@ typedef struct {
   uint8_t all, last;
   uint8_t invoked_owner, invoked_candidate;
   bool eligible, negated, observable_member;
+  bool only_external_launch, launch_cohort;
 } dep_status_pipeline_t;
 
 static SHELL_NONNULL(1, 2, 3) void dep_status_pipeline_event(
@@ -17107,6 +17109,8 @@ static SHELL_NONNULL(1, 2, 3) void dep_status_pipeline_event(
     run->negated = false;
     run->invoked_candidate = SHELL_DEP_RETURN_UNPROVED;
     run->observable_member = false;
+    run->only_external_launch = context->capture_launch_env;
+    run->launch_cohort = false;
   }
   if (owner == UINT32_MAX || event < SHELL_MAX_GROUPS) {
     run->eligible = false;
@@ -17129,10 +17133,18 @@ static SHELL_NONNULL(1, 2, 3) void dep_status_pipeline_event(
   uint8_t returning = cmd->pipeline_negated ? shell_status_invert(raw) : raw;
   uint8_t completed =
       cmd->pipeline_negated ? shell_status_invert(stage) : stage;
+  /* Do not project a strong ordering or per-member raw return for a
+   * pipeline of multiple independent external candidates. Admit only
+   * complete, synchronous, setup-free cohorts through the shared census. */
+  run->only_external_launch &= external && !cmd->has_redirections && !setup &&
+                               raw == SHELL_STATUS_EITHER;
+  run->launch_cohort |= run->observable_member && run->only_external_launch;
   if ((!local && !invokes && !cmd->status_redirect_only) ||
       (builtin_return == SHELL_DEP_RETURN_EITHER &&
        raw != SHELL_STATUS_EITHER) ||
-      ((invokes || setup) && run->observable_member) ||
+      ((invokes || setup) && run->observable_member &&
+       !run->only_external_launch) ||
+      (run->launch_cohort && !run->only_external_launch) ||
       (cmd->has_redirections && !setup) || !raw ||
       (raw & ~SHELL_STATUS_EITHER) ||
       (observed != returning && observed != completed) ||
@@ -17157,6 +17169,9 @@ static SHELL_NONNULL(1, 2, 3) void dep_status_pipeline_event(
   uint8_t status = shell_status_pipeline_complete(
       run->last, run->all, SHELL_PIPEFAIL_OFF, run->negated);
   dep_publish_pipeline_status(graph, run->owners, run->count, status);
+  if (run->launch_cohort)
+    for (uint16_t i = 0; i < run->count; ++i)
+      graph->nodes[run->owners[i]].cmd.status_pipeline_launch_cohort = true;
   if (run->invoked_candidate) {
     shell_dep_cmd_t *invoked = &graph->nodes[run->invoked_owner].cmd;
     dep_pipeline_publish_builtin_payload(invoked, run->invoked_candidate);
@@ -23709,6 +23724,7 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
       node->cmd.status_env = SHELL_DEP_ENV_OPAQUE;
       node->cmd.status_editor_options = 0;
       node->cmd.status_pipeline = SHELL_DEP_PIPE_STATUS_NONE;
+      node->cmd.status_pipeline_launch_cohort = false;
       if (node_offset) {
         if (node->cmd.pipeline_time_id != 0)
           node->cmd.pipeline_time_id += node_offset;
@@ -36605,6 +36621,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       .capture_launch_fds = depth == 0 && limits->capture_launch_fds,
       .capture_launch_fd_covers = limits->capture_launch_fd_covers,
       .capture_launch_stdin = depth == 0 && limits->capture_launch_stdin,
+      .capture_launch_env = depth == 0 && limits->capture_launch_env,
       .capture_launch_output_relation =
           depth == 0 && limits->capture_launch_output_relation,
       .capture_launch_output_files =
@@ -37835,6 +37852,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     node->cmd.status_env = SHELL_DEP_ENV_OPAQUE;
     node->cmd.status_editor_options = 0;
     node->cmd.status_pipeline = SHELL_DEP_PIPE_STATUS_NONE;
+    node->cmd.status_pipeline_launch_cohort = false;
     node->cmd.conditional_expression = NULL;
     node->cmd.conditional_expression_length = 0;
     node->cmd.conditional_operand_count = 0;
@@ -40126,6 +40144,7 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
       }
       if (node->cmd.status_pipeline)
         node->cmd.status_pipeline = SHELL_DEP_PIPE_STATUS_UNSUPPORTED;
+      node->cmd.status_pipeline_launch_cohort = false;
       node->cmd.status_shell_exit = SHELL_DEP_SHELL_EXIT_NONE;
       node->cmd.status_builtin_return = SHELL_DEP_RETURN_UNPROVED;
       node->cmd.status_file_test_polarity = 0;
@@ -55935,6 +55954,16 @@ dep_validate_graph(const shell_dep_graph_t *g) {
            !dep_foreground_observation(&n->cmd) ||
            !dep_validation_external_return(&n->cmd)))
         dep_validation_error(&r, "CMD node %u: invalid search return fact", i);
+      if (n->cmd.status_pipeline_launch_cohort &&
+          (n->execution_ordinal ||
+           n->cmd.status_pipeline < SHELL_DEP_PIPE_STATUS_HEAD ||
+           n->cmd.status_pipeline > SHELL_DEP_PIPE_STATUS_EITHER ||
+           n->cmd.has_redirections || n->cmd.status_file_redirections ||
+           n->cmd.status_builtin_return ||
+           !dep_foreground_observation(&n->cmd) ||
+           !dep_validation_external_return(&n->cmd)))
+        dep_validation_error(&r, "CMD node %u: invalid pipeline launch cohort",
+                             i);
       if (n->cmd.status_pipeline > SHELL_DEP_PIPE_STATUS_EITHER ||
           (shell_dep_pipeline_invocation(&n->cmd) &&
            (n->execution_ordinal || !dep_foreground_observation(&n->cmd) ||

@@ -358,6 +358,7 @@ static inline bool shell_dep_pipeline_tail(uint8_t mark) {
 static inline SHELL_NONNULL(1) bool shell_dep_pipeline_invocation(
     const shell_dep_cmd_t *cmd) {
   return cmd->kind == SHELL_COMMAND_SIMPLE && !cmd->status_redirect_only &&
+         !cmd->status_pipeline_launch_cohort &&
          cmd->status_pipeline >= SHELL_DEP_PIPE_STATUS_HEAD &&
          cmd->status_pipeline <= SHELL_DEP_PIPE_STATUS_EITHER;
 }
