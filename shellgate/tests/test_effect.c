@@ -50490,6 +50490,30 @@ static void test_helper_environment_profile_uses_its_own_directory(void) {
   check(gate,
         "CONFIG=profile.cfg relay_fixture --cwd=legacy -- transport_fixture --",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, attached.id);
+  attached.first.helper_directory_prefix_requires_literal = true;
+  CHECK(sg_gate_set_effect_rules(gate, &attached, 1) == SG_OK);
+  glob_fields_fixture_t directory_arg = {.spelling = "--cwd=\"$DIR\"",
+                                         .distinct_word_offset = SIZE_MAX,
+                                         .fields = "10:--cwd=team,"};
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_fixture_glob,
+                                        &directory_arg) == SG_OK);
+  size_t bytes = sg_gate_evaluate_size_hint(192u);
+  char *buffer = malloc(bytes);
+  CHECK(buffer);
+  check_source_fields(
+      gate,
+      "CONFIG=profile.cfg relay_fixture --cwd=\"$DIR\" -- transport_fixture --",
+      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  directory_arg.spelling = "\"$OPTION\"";
+  check_source_fields(
+      gate,
+      "CONFIG=profile.cfg relay_fixture \"$OPTION\" -- transport_fixture --",
+      buffer, bytes, SG_EFFECT_UNKNOWN, attached.id);
+  CHECK(sg_gate_set_expand_word_netargv(gate, NULL, NULL) == SG_OK);
+  free(buffer);
+  attached.first.helper_directory_prefix =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("--cwd");
+  CHECK(sg_gate_set_effect_rules(gate, &attached, 1) == SG_ERR_INVALID);
   sg_effect_rule_t paired[] = {rule, rule};
   paired[1].id++;
   paired[1].first.helper_directory_argument = 2u;

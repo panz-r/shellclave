@@ -2805,6 +2805,12 @@ typedef struct {
    * directory field, such as "--cwd=". The remaining bytes provide the
    * canonical directory request. Copy on install; no command is implied. */
   sg_effect_operand_bytes_t helper_directory_prefix;
+  /* Require the attached option prefix itself to be unquoted literal source
+   * at the start of a single contributing argv word. Its directory value
+   * may still be an independently resolved expansion. Accepts a plain short
+   * option or a long option with "=". Effective equal bytes are insufficient.
+   */
+  bool helper_directory_prefix_requires_literal;
   /* On helper directory, executable and pathname-selected setting
    * selectors, and unary effective helper pathname tails, require it to
    * be an independent source-literal argv field.

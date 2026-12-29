@@ -467,11 +467,19 @@ static SHELL_NONNULL(1) bool helper_executable_key(
 static bool equal_operand_bytes(sg_effect_operand_bytes_t a,
                                 sg_effect_operand_bytes_t b);
 
+static SHELL_NONNULL(1) bool helper_directory_origin_required(
+    const sg_effect_clause_t *clause) {
+  return clause->helper_directory_require_source_literal ||
+         clause->helper_directory_prefix_requires_literal;
+}
+
 static SHELL_NONNULL(1, 2) bool same_helper_directory_contract(
     const sg_effect_clause_t *a, const sg_effect_clause_t *b) {
   return a->helper_directory_argument == b->helper_directory_argument &&
          equal_operand_bytes(a->helper_directory_prefix,
                              b->helper_directory_prefix) &&
+         a->helper_directory_prefix_requires_literal ==
+             b->helper_directory_prefix_requires_literal &&
          a->helper_directory_relative_to_wrapper ==
              b->helper_directory_relative_to_wrapper &&
          a->helper_directory_require_source_literal ==
@@ -3775,7 +3783,7 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
                                   executable_suffix.length) ||
        (executable_suffix.length == 1u && executable_suffix.data[0] == '.')))
     return false;
-  if (c->helper_directory_require_source_literal &&
+  if (helper_directory_origin_required(c) &&
       (!c->helper_directory_argument ||
        !(helper_directory_kind(c->kind) ||
          helper_workspace_directory_kind(c->kind) ||
@@ -3790,6 +3798,15 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
   if ((c->helper_directory_prefix.length && !c->helper_directory_argument) ||
       !valid_operand_bytes(c->helper_directory_prefix))
     return false;
+  if (c->helper_directory_prefix_requires_literal) {
+    sg_effect_operand_bytes_t prefix = c->helper_directory_prefix;
+    if (c->helper_directory_require_source_literal ||
+        (!valid_short_setting_option(prefix) &&
+         (prefix.length < 4u || prefix.data[prefix.length - 1u] != '=' ||
+          !long_window_marker(
+              (sg_effect_operand_bytes_t){prefix.data, prefix.length - 1u}))))
+      return false;
+  }
   if ((c->helper_directory_relative_to_wrapper ||
        helper_directory_kind(c->kind)) &&
       !c->helper_directory_argument)
@@ -5424,15 +5441,14 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       (r->invalidator &&
        r->invalidator->path_tail_common_most_specific_workspace))
     return false;
-  if ((r->first.helper_directory_require_source_literal &&
+  if ((helper_directory_origin_required(&r->first) &&
        helper_workspace_tail_kind(r->first.kind) && !unary_path &&
        !(directory_budget && unary_effect_rule(r) &&
          workspace_path_set_role(&r->first))) ||
-      (r->second.helper_directory_require_source_literal &&
+      (helper_directory_origin_required(&r->second) &&
        helper_workspace_tail_kind(r->second.kind) &&
        !open_scoped_verify_tail(r)) ||
-      (r->invalidator &&
-       r->invalidator->helper_directory_require_source_literal &&
+      (r->invalidator && helper_directory_origin_required(r->invalidator) &&
        helper_workspace_tail_kind(r->invalidator->kind)))
     return false;
   if (r->background_pending_by_workspace &&
@@ -15085,6 +15101,31 @@ static SHELL_NONNULL(1) fact_truth_t
   return source_literal_at_cursor(node, arguments, position, &cursor);
 }
 
+/* Exact helper admission already located the field in the argv journal.
+ * Qualify the unquoted control prefix independently of the resolved data. */
+static SHELL_NONNULL(1, 2) fact_truth_t
+    helper_directory_source(const sg_effect_clause_t *clause,
+                            const shell_dep_node_t *node,
+                            const shell_command_arguments_t *arguments) {
+  size_t position = clause->helper_directory_argument;
+  if (clause->helper_directory_require_source_literal)
+    return source_literal_argv_field(node, arguments, position);
+  if (!clause->helper_directory_prefix_requires_literal)
+    return FACT_YES;
+  shell_command_field_cursor_t cursor = shell_command_field_cursor();
+  if (!shell_command_seek_certified_field(node, arguments, position, &cursor))
+    return FACT_UNKNOWN;
+  sg_effect_operand_bytes_t prefix = clause->helper_directory_prefix;
+  if (shell_command_certified_field_count(cursor.value) != 1u)
+    return FACT_NO;
+  sg_effect_operand_bytes_t source = {node->cmd.tokens[cursor.token],
+                                      node->cmd.token_lens[cursor.token]};
+  return source.length > prefix.length &&
+                 !memcmp(source.data, prefix.data, prefix.length)
+             ? FACT_YES
+             : FACT_NO;
+}
+
 /* index follows the marker and, for a helper, the declared inner offset.
  * A zero-width final window still needs the actual marker source. */
 static SHELL_NONNULL(1, 2) bool pathname_opening_proved(
@@ -16106,10 +16147,8 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
       origin.profile_helper_directory = helper_declared_directory_operand(
           clause, argv, head, origin.first, NULL);
       if (!origin.profile_helper_directory.data ||
-          (clause->helper_directory_require_source_literal &&
-           source_literal_argv_field(origin.node, origin.arguments,
-                                     clause->helper_directory_argument) !=
-               FACT_YES))
+          helper_directory_source(clause, origin.node, origin.arguments) !=
+              FACT_YES)
         return SETTING_UNPROVED;
     }
   }
@@ -16513,12 +16552,10 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t helper_argument_test(
       (clause->helper_directory_argument ||
        clause->kind == SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE))
     return FACT_UNKNOWN;
-  if (clause->helper_directory_require_source_literal) {
-    fact_truth_t source = source_literal_argv_field(
-        node, subjects->arguments, clause->helper_directory_argument);
-    if (source != FACT_YES)
-      return source;
-  }
+  fact_truth_t directory_origin =
+      helper_directory_source(clause, node, subjects->arguments);
+  if (directory_origin != FACT_YES)
+    return directory_origin;
   if (clause->kind == SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE)
     return helper_directory_covered(subjects->graph, &node->cmd, clause,
                                     directory);
@@ -17082,8 +17119,7 @@ static SHELL_NONNULL(1, 2) bool same_pathname_window_contract(
          a->workspace_root_position == b->workspace_root_position &&
          a->helper_environment_root_at_declared_directory ==
              b->helper_environment_root_at_declared_directory &&
-         a->helper_directory_require_source_literal ==
-             b->helper_directory_require_source_literal &&
+         same_helper_directory_contract(a, b) &&
          a->path_footer_fields == b->path_footer_fields &&
          a->path_tail_strict == b->path_tail_strict &&
          a->path_tail_common_root == b->path_tail_common_root &&
@@ -27572,10 +27608,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
                             helper_workspace_directory_kind(selector->kind)))
       return FACT_UNKNOWN;
     fact_truth_t directory_origin =
-        selector->helper_directory_require_source_literal
-            ? source_literal_argv_field(node, subjects->arguments,
-                                        selector->helper_directory_argument)
-            : FACT_YES;
+        helper_directory_source(selector, node, subjects->arguments);
     if (helper_workspace_directory_kind(selector->kind)) {
       /* Grade the directory as the whole requested path, not as the
        * prefix of an operand in the independently admitted suffix. */
@@ -33546,10 +33579,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
       directory = helper_declared_directory_operand(selector, argv, &head,
                                                     position, NULL);
       if (!directory.data ||
-          (selector->helper_directory_require_source_literal &&
-           source_literal_argv_field(node, subjects->arguments,
-                                     selector->helper_directory_argument) !=
-               FACT_YES))
+          helper_directory_source(selector, node, subjects->arguments) !=
+              FACT_YES)
         return FACT_UNKNOWN;
     }
     if (path[0] != '/' && directory.data) {
