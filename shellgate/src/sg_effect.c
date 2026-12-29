@@ -32984,8 +32984,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
 /* Project the original open census onto the parent schedule. The async
  * owner's setup does not run in the parent and must not be assigned a
  * synthetic parent setup point. Its launch introduces one pending
- * potential open. The foreground endpoint must join that pending role
- * before a wait/exit; its own body status cannot stand in for the open. */
+ * potential open. Opposite async roles cancel only a potential blocking
+ * open; no child completion or lifetime is asserted. A foreground open
+ * needs one already-enabled complementary role before its own body. */
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
     eval_fifo_rendezvous(const sg_effect_step_t *step,
                          const shell_dep_graph_t *graph,
@@ -32993,15 +32994,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
                          background_parent_cache_t *parent,
                          command_subject_index_t *subjects, uint32_t *visits,
                          sg_effect_result_t *best, int *rank) {
-  enum { WRITE = 1, READ, BAD };
-  static const uint64_t spawn[2][4] = {
-      {1u << WRITE, 1u << BAD, 1u << BAD, 1u << BAD},
-      {1u << READ, 1u << BAD, 1u << BAD, 1u << BAD},
-  };
-  static const uint64_t peer[2][4] = {
-      {1u << BAD, 1u << BAD, 1u, 1u << BAD},
-      {1u << BAD, 1u, 1u << BAD, 1u << BAD},
-  };
+  enum { LIMIT = 8, IDLE = LIMIT, BAD = 2 * LIMIT + 1 };
+  uint64_t spawn[2][BAD + 1u], peer[2][BAD + 1u];
   const sg_effect_clause_t *roles[2] = {&step->rule.second, &step->rule.first};
   uint8_t owner = SHELL_FLOW_NO_OWNER;
   sg_error_t error = SG_OK;
@@ -33075,6 +33069,17 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
   if (charge > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
   *visits += charge;
+  for (unsigned role = 0; role < 2; ++role) {
+    int delta = role ? -1 : 1;
+    for (int state = 0; state < BAD; ++state) {
+      int next = state + delta;
+      bool compatible = role ? state > IDLE : state < IDLE;
+      spawn[role][state] = UINT64_C(1)
+                           << (next >= 0 && next < BAD ? next : BAD);
+      peer[role][state] = UINT64_C(1) << (compatible ? next : BAD);
+    }
+    spawn[role][BAD] = peer[role][BAD] = UINT64_C(1) << BAD;
+  }
   const uint64_t *transitions[SHELL_FLOW_MAX_POINTS] = {0};
   shell_flow_point_set_t barriers = {0};
   shell_flow_owner_set_t projected = {0};
@@ -33116,9 +33121,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
   if (!parent->schedule.value.acyclic)
     goto opaque;
   uint16_t witness = shell_flow_state_violation(
-      flow, &parent->schedule.value, SHELL_FLOW_ENTRY_ID, 1u,
-      (shell_flow_state_observation_t){1u << BAD, (1u << WRITE) | (1u << READ),
-                                       &barriers},
+      flow, &parent->schedule.value, SHELL_FLOW_ENTRY_ID, UINT64_C(1) << IDLE,
+      (shell_flow_state_observation_t){
+          UINT64_C(1) << BAD,
+          ((UINT64_C(1) << BAD) - 1u) & ~(UINT64_C(1) << IDLE), &barriers},
       transitions);
   if (witness == SHELL_FLOW_NO_POINT)
     return SG_OK;

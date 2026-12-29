@@ -4400,9 +4400,10 @@ typedef enum {
 
   /* One authored blocking FIFO at an exact absolute pathname. first is
    * INPUT_OPEN, second OUTPUT_OPEN_TRUNCATE; both carry independent
-   * command-form policies and the same exact path. At most one async
-   * endpoint may be outstanding before a complementary parent setup.
-   * A wait or completion while that endpoint is pending is unsupported.
+   * command-form policies and the same exact path. Count up to eight
+   * unmatched async opens at any prefix. An opposite async open can
+   * pair; an opposite foreground setup must pair before its body.
+   * A wait or completion with an unmatched endpoint cannot pass.
    * Only acyclic parent continuations are checked in this form.
    * A matching pathname does not determine file type or peer identity;
    * the rule author supplies the existing FIFO/no external peer contract. */
