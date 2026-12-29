@@ -17148,10 +17148,11 @@ static SHELL_NONNULL(1, 2, 3) void dep_status_pipeline_event(
                  !cmd->has_redirections && !setup;
   bool external_launch = external && (!cmd->has_redirections || setup) &&
                          raw == SHELL_STATUS_EITHER;
-  /* A source-certified fixed Bash stage is local to its pipeline. Keep
-   * its status without attributing a launch environment or a raw
-   * return to it. Do not mistake this stage for a second external member. */
-  bool fixed = !cmd->has_redirections && !setup &&
+  /* A source-certified fixed Bash stage is local to its pipeline.
+   * Its admitted descriptor setup can fail independently of its fixed
+   * body result. The aggregate observes both alternatives without a
+   * per-member setup, launch environment, or raw return. */
+  bool fixed = (!cmd->has_redirections || setup) &&
                (builtin_return == SHELL_DEP_RETURN_SUCCESS ||
                 builtin_return == SHELL_DEP_RETURN_FAILURE);
   run->launch_cohort_shape &= external_launch || passive || fixed;
@@ -56018,8 +56019,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
            n->cmd.status_pipeline > SHELL_DEP_PIPE_STATUS_EITHER ||
            (n->cmd.has_redirections && !n->cmd.status_file_redirections) ||
            (n->cmd.status_builtin_return
-                ? n->cmd.has_redirections ||
-                      n->cmd.status_builtin_return > SHELL_DEP_RETURN_FAILURE
+                ? n->cmd.status_builtin_return > SHELL_DEP_RETURN_FAILURE
             : n->cmd.kind == SHELL_COMMAND_SIMPLE
                 ? !dep_foreground_observation(&n->cmd) ||
                       !dep_validation_external_return(&n->cmd)
