@@ -2814,6 +2814,14 @@ typedef struct {
   struct {
     uint16_t minimum, maximum_plus_one;
   } path_tail_expansion_match_bounds[8];
+  /* Bound distinct source occurrences of each authored spelling in the
+   * selected window. A word contributes once for any certified match or
+   * retained fallback in the window, or for certified erasure at its
+   * boundary; ordinary fields do not count. A multi-field word is one
+   * occurrence. This neither admits fallback nor replaces target limits. */
+  struct {
+    uint16_t minimum, maximum_plus_one; /* Zero upper denotes no cap. */
+  } path_tail_expansion_occurrence_bounds[8];
   /* Cap one class of fields in the same declared nonempty window, or count
    * source words that erased or contributed a pathname match there. A zero
    * cap excludes only the specified class.

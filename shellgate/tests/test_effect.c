@@ -34276,6 +34276,32 @@ static void test_fixed_pathname_tails_require_glob_evidence(void) {
         2u;
     CHECK(sg_gate_set_effect_rules(gate, &spelling_counts, 1) ==
           SG_ERR_INVALID);
+    sg_effect_rule_t occurrence_counts = restricted;
+    occurrence_counts.id += 95u;
+    occurrence_counts.first.path_tail_expansion_occurrence_bounds[0].minimum =
+        1u;
+    occurrence_counts.first.path_tail_expansion_occurrence_bounds[0]
+        .maximum_plus_one = 2u;
+    occurrence_counts.first.path_tail_expansion_occurrence_bounds[1].minimum =
+        1u;
+    CHECK(sg_gate_set_effect_rules(gate, &occurrence_counts, 1) == SG_OK);
+    fields.fields = "16:/jobs/in.fixture,17:/jobs/out.fixture,";
+    check_source_fields(gate, both_spellings[j], buffer, size,
+                        SG_EFFECT_NO_MATCH, 0);
+    check_source_fields(gate, script[j], buffer, size, SG_EFFECT_MATCH,
+                        occurrence_counts.id);
+    fields.fields = NULL;
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_ERASED;
+    check_source_fields(gate, both_spellings[j], buffer, size,
+                        SG_EFFECT_NO_MATCH, 0);
+    occurrence_counts.first.path_tail_expansion_occurrence_bounds[1].minimum =
+        0u;
+    CHECK(sg_gate_set_effect_rules(gate, &occurrence_counts, 1) == SG_OK);
+    check_source_fields(gate, all_erased[j], buffer, size, SG_EFFECT_MATCH,
+                        occurrence_counts.id);
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED;
+    check_source_fields(gate, all_erased[j], buffer, size, SG_EFFECT_UNKNOWN,
+                        occurrence_counts.id);
     fields.fields = NULL;
     fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_ERASED;
 
