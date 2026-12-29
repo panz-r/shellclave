@@ -14395,6 +14395,55 @@ static void test_command_policy_requires_actual_tested_context(void) {
   st_policy_free(prepare);
 }
 
+static void test_fixed_errexit_does_not_replace_explicit_branch_handling(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  st_policy_t *prepare = command_policy("prepare");
+  st_policy_t *activate = command_policy("activate");
+  sg_effect_rule_t rule = {
+      .id = 60709u,
+      .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = activate},
+      .second = {.kind = SG_EFFECT_COMMAND, .owner_policy = prepare},
+      .action = SG_EFFECT_REQUIRE_PRIOR_SUCCESS,
+      .outcome = SG_VERDICT_DENY,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "prepare; activate", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.entry_fixed_errexit = true;
+  sg_gate_set_entry_fixed_errexit(gate, true);
+  check_with_limits(gate, "prepare; activate", &limits, SG_EFFECT_NO_MATCH, 0,
+                    0);
+  check_with_limits(gate, "if prepare; then activate; fi", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "if { prepare; :; }; then activate; fi", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "prepare || :; activate", &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "( prepare && : ); activate", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "{ prepare && :; }; activate", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+
+  /* Raw-source settings cannot silently upgrade a borrowed graph. */
+  static const char source[] = "prepare; activate";
+  CHECK(shell_dep_graph_parse(source, sizeof source - 1u, "/project", NULL,
+                              &graph) == SHELL_DEP_OK);
+  sg_effect_result_t borrowed;
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &borrowed) ==
+        SG_OK);
+  CHECK(borrowed.status == SG_EFFECT_UNKNOWN && borrowed.rule_id == rule.id);
+
+  sg_gate_set_entry_fixed_errexit(gate, false);
+  check(gate, source, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(activate);
+  st_policy_free(prepare);
+}
+
 static void test_wait_source_is_same_shell_launch(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -72921,6 +72970,7 @@ int main(void) {
   test_absent_status_is_not_generic_failure();
   test_wait_source_is_same_shell_launch();
   test_command_policy_requires_actual_tested_context();
+  test_fixed_errexit_does_not_replace_explicit_branch_handling();
   test_printf_assignment_destination_is_a_request_not_a_binding();
   test_printf_assignment_memo_reuses_selected_source_facts();
   test_printf_assignment_requires_enclosing_parentheses();

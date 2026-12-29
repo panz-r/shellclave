@@ -6008,6 +6008,11 @@ sg_error_t sg_gate_set_entry_umask(sg_gate_t *gate, uint16_t encoded_umask)
  * or override entry assumptions in a caller-supplied graph. */
 sg_error_t sg_gate_set_entry_editor_options(sg_gate_t *gate, uint8_t lanes)
     SHELL_NONNULL(1);
+/* Raw-source evaluation only: apply the fixed-errexit graph projection
+ * when the caller enforces that Bash setting for the entire execution.
+ * Does not enable Bash options or overwrite an unchanged supplied graph. */
+void sg_gate_set_entry_fixed_errexit(sg_gate_t *gate, bool enabled)
+    SHELL_NONNULL(1);
 sg_error_t sg_gate_set_reject_mask(sg_gate_t *gate, uint32_t mask)
     SHELL_NONNULL(1);
 sg_error_t sg_gate_set_stop_mode(sg_gate_t *gate, sg_stop_mode_t mode)
