@@ -40478,7 +40478,6 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
                           (step->rule.second.kind == SG_EFFECT_NONE ||
                            environment_pipe_kind(step->rule.second.kind))) ||
                          ((queries & SG_FLOW_DECLARED_SETTING) &&
-                          declared_setting_kind(step->rule.first.kind) &&
                           layered_setting_rule(&step->rule));
       if (!modeled && launch_only) {
         pipe_environment_flow_t lazy = {

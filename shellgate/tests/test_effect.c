@@ -53257,6 +53257,41 @@ static void test_helper_setting_environment_fallback(void) {
         SG_EFFECT_MATCH, SG_VERDICT_DENY, 60293);
   check(gate, "REGISTRY=internal launcher_fixture -- publish_fixture",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, 60293);
+  st_policy_t *setup = command_policy("export *");
+  add_command_pattern(setup, "produce_fixture");
+  add_command_pattern(setup, "false");
+  CHECK(sg_gate_add_policy_borrowed(gate, setup, SG_VERDICT_ALLOW) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  check_with_limits(gate,
+                    "export REGISTRY=internal && produce_fixture | "
+                    "launcher_fixture -- inspect_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export REGISTRY=external && produce_fixture | "
+                    "launcher_fixture -- inspect_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "export REGISTRY=external && produce_fixture | "
+                    "launcher_fixture -- inspect_fixture --registry=internal",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export REGISTRY=internal && produce_fixture | "
+                    "REGISTRY=external launcher_fixture -- inspect_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "export REGISTRY=internal && produce_fixture | "
+                    "launcher_fixture -- inspect_fixture --registry",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "export REGISTRY=internal && produce_fixture | "
+                    "launcher_fixture -- publish_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "false && produce_fixture | "
+                    "launcher_fixture -- inspect_fixture --registry; "
+                    "produce_fixture | produce_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_effect_operand_model_t first = model;
   first.setting_first_explicit_wins = true;
   rule.first.operand_model = &first;
@@ -53944,6 +53979,7 @@ static void test_helper_setting_environment_fallback(void) {
   check(gate, "launcher_fixture -- inspect_fixture --config=managed",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
+  st_policy_free(setup);
   st_policy_free(wrapper);
   st_policy_free(helper);
 }
