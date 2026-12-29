@@ -4408,6 +4408,44 @@ static void decimal_capture_origin_tracks_overwrite_clear_and_merge(void) {
   }
 }
 
+static void tested_context_follows_normalized_lists(void) {
+  static shell_dep_graph_t dep;
+  static const struct {
+    const char *source, *tested;
+  } cases[] = {
+      {"first && second || third; fourth", "1100"},
+      {"if first; second; then third; else fourth; fi; fifth", "11000"},
+      {"{ first; second; } && third; fourth", "1100"},
+      {"( first; second; ) || third; fourth", "1100"},
+      {"! ! first; second", "00"},
+      {"! first; second", "10"},
+      {"! { first; second; }; third", "110"},
+      {"if first; then second; else third; fi && fourth", "1110"},
+      {"first; if second; then third; elif fourth; then fifth; else sixth; fi",
+       "010100"},
+  };
+  for (size_t j = 0; j < sizeof cases / sizeof *cases; ++j) {
+    size_t n = strlen(cases[j].source);
+    CHECK(shellsplit_test_dep_graph_parse(cases[j].source, n, "/project", NULL,
+                                          &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    shell_flow_graph_t flow;
+    CHECK(shell_flow_graph_build(&dep, &flow));
+    size_t k = 0;
+    for (uint32_t owner = 0; owner < dep.node_count; ++owner) {
+      if (dep.nodes[owner].type != SHELL_NODE_CMD)
+        continue;
+      CHECK(k < strlen(cases[j].tested));
+      CHECK(shell_flow_stage_test_context(&flow, owner) ==
+            (cases[j].tested[k++] == '1' ? SHELL_FLOW_TEST_CONTEXT_TESTED
+                                         : SHELL_FLOW_TEST_CONTEXT_UNTESTED));
+    }
+    CHECK(k == strlen(cases[j].tested));
+    CHECK(shell_flow_stage_test_context(&flow, UINT32_MAX) ==
+          SHELL_FLOW_TEST_CONTEXT_UNKNOWN);
+  }
+}
+
 static void decimal_capture_agreement_keeps_recipe_not_occurrence(void) {
   static shell_dep_graph_t dep;
   static const struct {
@@ -20990,6 +21028,7 @@ int main(void) {
   declared_time_only_charges_cycles_with_a_serial_dependency();
   decimal_capture_origin_tracks_overwrite_clear_and_merge();
   decimal_capture_agreement_keeps_recipe_not_occurrence();
+  tested_context_follows_normalized_lists();
   barrier_origins_split_only_definite_wait_epochs();
   finite_protocol_checks_each_reached_commit();
   plain_scalar_comparison_keeps_both_boolean_routes();

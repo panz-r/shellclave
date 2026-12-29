@@ -112,6 +112,8 @@ _Static_assert(SHELL_DEP_MAX_NODES < UINT8_MAX, "control shape node IDs");
 typedef struct {
   uint8_t head, stage_count, owner_count;
   control_stage_t stages[SHELL_DEP_MAX_NODES];
+  /* Effective leading inversion suppresses the failure role. */
+  shell_flow_owner_set_t tested_negation;
   /* Original owner for a run's separately observable phases, biased by one. */
   uint8_t pipeline_phase_owner[SHELL_DEP_MAX_NODES];
   uint8_t next[SHELL_DEP_MAX_NODES];

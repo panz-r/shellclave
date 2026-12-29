@@ -409,6 +409,9 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
   }
   for (uint32_t i = 0; i < g->node_count; ++i) {
     const shell_dep_node_t *node = &g->nodes[i];
+    if ((node->type == SHELL_NODE_CMD && node->cmd.pipeline_negated) ||
+        (node->type == SHELL_NODE_GROUP && node->group.pipeline_negated))
+      shell_flow_owner_insert(&model->tested_negation, (uint8_t)i);
     if (process_reader[i])
       continue; /* A certified isolated writer is not a parent invocation. */
     if (node->type == SHELL_NODE_FILE_COMPARISON ||

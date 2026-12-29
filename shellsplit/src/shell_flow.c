@@ -1,6 +1,8 @@
 #include "shell_flow_adjacency_internal.h"
 #include "shell_flow_program_internal.h"
 
+#include <string.h>
+
 static unsigned control_case_outcomes(control_stage_t recipe) {
   return recipe.case_bodies + (unsigned)!!(recipe.flags & CONTROL_EMPTY_CASE);
 }
@@ -40,6 +42,7 @@ typedef struct {
   /* Only ordered nonempty case bodies use this continuation. */
   uint8_t remaining_arms;
   bool trailing_empty;
+  bool tested_scope;
   /* One-based live worklist slot to receive this list's completion.
    * A resumption keeps the original head for ordered case linkage. */
   uint8_t completion_slot, resume_at, resume_flags, bypass;
@@ -347,6 +350,14 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
                      connector == CONTROL_ON_SUCCESS ? failure : success);
 
       control_stage_t recipe = shape->stages[i];
+      bool tested =
+          job.tested_scope ||
+          shell_flow_owner_contains(&shape->tested_negation, (uint8_t)i) ||
+          (next && control_conditional(shape->connector[next - 1u]));
+      out->tested_context[i / 4u] |=
+          (uint8_t)((tested ? SHELL_FLOW_TEST_CONTEXT_TESTED
+                            : SHELL_FLOW_TEST_CONTEXT_UNTESTED)
+                    << (2u * (i % 4u)));
       uint8_t accepts = connector == CONTROL_ON_SUCCESS   ? SHELL_STATUS_SUCCESS
                         : connector == CONTROL_ON_FAILURE ? SHELL_STATUS_FAILURE
                                                           : SHELL_STATUS_EITHER;
@@ -474,6 +485,7 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
         control_link(out, stage, b->base[body - 1u]);
         control_list_job_t ordered =
             control_job(job, body, success, failure, invoked);
+        ordered.tested_scope = tested;
         ordered.remaining_arms = recipe.case_bodies;
         ordered.trailing_empty = (recipe.flags & CONTROL_TRAILING_EMPTY) != 0;
         if (b->observes_incoming) {
@@ -521,6 +533,7 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
            * not replace the status seen by a directly selected arm. */
           control_list_job_t arm =
               control_job(job, body, success, body_failure, invoked);
+          arm.tested_scope = tested;
           arm.completion_slot = completion_slot;
           arm.trailing_empty = (recipe.flags & CONTROL_TRAILING_EMPTY) != 0;
           work[count++] = arm;
@@ -549,6 +562,7 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
         if (++scheduled > shape->stage_count)
           return false;
         control_list_job_t nested = control_job(job, body, yes, no, invoked);
+        nested.tested_scope = tested;
         nested.child_success = yes;
         nested.child_failure = no;
         nested.child_completion_slot = 0;
@@ -570,6 +584,7 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
           return false;
         control_list_job_t nested =
             control_job(job, body, success, failure, invoked);
+        nested.tested_scope = tested;
         if (recipe.kind == CONTROL_SUBSHELL) {
           nested.child_success = success;
           nested.child_failure = failure;
@@ -608,6 +623,8 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
                         condition == body ? invoked : SHELL_STATUS_FAILURE);
         work[count++] =
             control_job(job, yes, success, failure, SHELL_STATUS_SUCCESS);
+        work[count - 2u].tested_scope = true;
+        work[count - 1u].tested_scope = tested;
         if (completion_slot) {
           work[count - 2u].completion_slot = completion_slot;
           work[count - 2u].if_links =
@@ -625,6 +642,7 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
           work[count++] =
               control_job(job, no, success, failure,
                           completion_slot ? 0u : SHELL_STATUS_FAILURE);
+          work[count - 1u].tested_scope = tested;
           work[count - 1u].completion_slot = completion_slot;
           break;
         }
@@ -669,9 +687,19 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
   return emitted == shape->stage_count;
 }
 
+shell_flow_test_context_t
+shell_flow_stage_test_context(const shell_flow_graph_t *flow, uint32_t owner) {
+  if (!flow->point_count || owner >= SHELL_DEP_MAX_NODES)
+    return SHELL_FLOW_TEST_CONTEXT_UNKNOWN;
+  return (shell_flow_test_context_t)((flow->tested_context[owner / 4u] >>
+                                      (2u * (owner % 4u))) &
+                                     3u);
+}
+
 bool shell_flow_program_emit(const control_shape_t *shape,
                              shell_flow_graph_t *out) {
   out->point_count = 0;
+  memset(out->tested_context, 0, sizeof out->tested_context);
   control_builder_t build = {.out = out, .shape = shape};
   uint16_t used = 3;
   bool has_termination = false;

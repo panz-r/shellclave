@@ -108,7 +108,23 @@ static inline SHELL_NONNULL(1) uint8_t
 typedef struct {
   uint16_t point_count;
   shell_flow_point_t points[SHELL_FLOW_MAX_POINTS];
+  /* Packed two-bit Bash result context by original normalized stage owner. */
+  uint8_t tested_context[(SHELL_DEP_MAX_NODES + 3u) / 4u];
 } shell_flow_graph_t;
+
+typedef enum {
+  SHELL_FLOW_TEST_CONTEXT_UNKNOWN,
+  SHELL_FLOW_TEST_CONTEXT_UNTESTED,
+  SHELL_FLOW_TEST_CONTEXT_TESTED,
+} shell_flow_test_context_t;
+
+/* Whether Bash tests or explicitly inverts a represented stage's result,
+ * including its containing tested list. For a pipeline this classifies
+ * the aggregate owner, not its individual members. No claim about option
+ * state, whether errexit aborts, or whether the stage is reached. */
+shell_flow_test_context_t
+shell_flow_stage_test_context(const shell_flow_graph_t *flow, uint32_t owner)
+    SHELL_NONNULL(1);
 
 /* Build a policy-independent, conservative flow graph from an unchanged
  * Shellsplit dependency graph. This tier owns no source data; owner IDs
