@@ -5414,8 +5414,11 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   if ((r->pathname_budget_checkpoint_workspace_argument &&
        !r->pathname_budget_checkpoint_per_workspace) ||
       ((r->pathname_budget_checkpoint_workspace_require_source_literal ||
-        r->pathname_budget_checkpoint_workspace_requires_effective_root) &&
-       !r->pathname_budget_checkpoint_workspace_argument))
+        r->pathname_budget_checkpoint_workspace_requires_effective_root ||
+        r->pathname_budget_checkpoint_workspace_requires_descendant) &&
+       !r->pathname_budget_checkpoint_workspace_argument) ||
+      (r->pathname_budget_checkpoint_workspace_requires_effective_root &&
+       r->pathname_budget_checkpoint_workspace_requires_descendant))
     return false;
   sg_effect_operand_bytes_t checkpoint_prefix =
       r->pathname_budget_checkpoint_workspace_prefix;
@@ -33313,7 +33316,8 @@ typedef struct {
   uint16_t workspace_keys[SHELL_DEP_MAX_NODES];
   uint16_t edge;
   uint8_t phases, result_cap, smallest_passing, root_argument;
-  bool proof_only, has_cuts, selective, literal_root, effective_root;
+  bool proof_only, has_cuts, selective, literal_root, effective_root,
+      descendant;
 } pathname_checkpoint_memo_t;
 
 typedef struct {
@@ -33588,7 +33592,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 6) sg_error_t
                               const shell_dep_node_t *node,
                               const sg_effect_clause_t *selector,
                               route_keys_t *keys, bool proof_only,
-                              uint16_t *out, const uint8_t *requested) {
+                              uint16_t *out, const uint8_t *requested,
+                              const document_key_view_t *descendant) {
   workspace_tail_winners_t winners;
   workspace_owner_roots_t roots;
   sg_error_t error = prepare_workspace_owner_roots(
@@ -33624,6 +33629,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 6) sg_error_t
                   !roots.roots[lane][world].count
               ? 0u
               : workspace_world_budget_key(&roots, keys, lane, world, false);
+      if (descendant && key && key != ROUTE_KEY_UNRESOLVED) {
+        fact_truth_t match = workspace_path_membership(
+            descendant[lane], roots.roots[lane][world].members[0],
+            LAUNCH_PATH_STRICT_TREE, 0u, false);
+        if (match == FACT_NO || (match != FACT_YES && !proof_only))
+          key = 0u;
+      }
       if (requested) {
         uint8_t ask = requested[lane];
         if (key == ROUTE_KEY_UNRESOLVED)
@@ -33689,8 +33701,7 @@ static SHELL_NONNULL(1, 2, 4, 6) fact_truth_t read_workspace_checkpoint_operand(
  * known absolute operand has the same spelling in both lanes. */
 static SHELL_NONNULL(1, 2, 3, 4) void workspace_checkpoint_request_lanes(
     const shell_dep_graph_t *graph, const shell_dep_doc_t *request,
-    route_keys_t *keys, uint8_t out[static 2]) {
-  effect_file_key_t scratch[2];
+    effect_file_key_t scratch[static 2], document_key_view_t out[static 2]) {
   scratch[0].length = FILE_KEY_UNREAD;
   resolve_file_key(graph, request, &scratch[0]);
   original_file_cover_t cover = lexical_file_cover(
@@ -33698,12 +33709,8 @@ static SHELL_NONNULL(1, 2, 3, 4) void workspace_checkpoint_request_lanes(
       (document_key_view_t){scratch[0].bytes, scratch[0].length,
                             scratch[0].has_parent_component},
       scratch);
-  for (unsigned lane = 0; lane < 2; ++lane) {
-    document_key_view_t file = cover.file[cover.count == 1u ? 0u : lane];
-    out[lane] = file.length == FILE_KEY_UNKNOWN || file.parent
-                    ? ROUTE_KEY_UNRESOLVED
-                    : route_key_lookup(keys, file.path, (uint16_t)file.length);
-  }
+  out[0] = cover.file[0];
+  out[1] = cover.file[cover.count == 1u ? 0u : 1u];
 }
 
 /* Return only on the already selected raw phase in this shell context. */
@@ -33757,6 +33764,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8, 9, 10) sg_error_t
         ++test_workspace_checkpoint_projections;
 #endif
         uint8_t requested[2] = {ROUTE_KEY_UNRESOLVED, ROUTE_KEY_UNRESOLVED};
+        effect_file_key_t scratch[2];
+        document_key_view_t paths[2] = {{.length = FILE_KEY_UNKNOWN},
+                                        {.length = FILE_KEY_UNKNOWN}};
         bool evaluate_workspace = !checkpoint->root_argument;
         if (checkpoint->root_argument) {
           if (node->cmd.token_count > SG_EFFECT_MAX_VISITS - *visits)
@@ -33768,14 +33778,20 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8, 9, 10) sg_error_t
               node, checkpoint, subjects->arguments, directory,
               sizeof directory, &request);
           checkpoint->workspace_keys[owner] = 0u;
-          if (checkpoint->effective_root) {
+          if (checkpoint->effective_root || checkpoint->descendant) {
             evaluate_workspace = grade == FACT_YES || (checkpoint->proof_only &&
                                                        grade == FACT_UNKNOWN);
             if (grade == FACT_YES) {
               request.cwd_alternate = node->cmd.cwd_alternate;
               workspace_checkpoint_request_lanes(workspace->context.graph,
-                                                 &request, &memo->stream.keys,
-                                                 requested);
+                                                 &request, scratch, paths);
+              if (checkpoint->effective_root)
+                for (unsigned lane = 0; lane < 2u; ++lane)
+                  if (paths[lane].length != FILE_KEY_UNKNOWN &&
+                      !paths[lane].parent)
+                    requested[lane] =
+                        route_key_lookup(&memo->stream.keys, paths[lane].path,
+                                         (uint16_t)paths[lane].length);
             }
           } else if (grade == FACT_YES) {
             bool one_identity = false;
@@ -33799,7 +33815,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8, 9, 10) sg_error_t
           error = workspace_checkpoint_keys(
               workspace, node, selector, &memo->stream.keys,
               checkpoint->proof_only, &checkpoint->workspace_keys[owner],
-              checkpoint->effective_root ? requested : NULL);
+              checkpoint->effective_root ? requested : NULL,
+              checkpoint->descendant ? paths : NULL);
           if (error != SG_OK)
             return error;
         }
@@ -33887,6 +33904,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8, 9, 11) sg_error_t
       step->rule.pathname_budget_checkpoint_workspace_require_source_literal;
   bool effective_root =
       step->rule.pathname_budget_checkpoint_workspace_requires_effective_root;
+  bool descendant =
+      step->rule.pathname_budget_checkpoint_workspace_requires_descendant;
   sg_effect_operand_bytes_t root_prefix =
       step->rule.pathname_budget_checkpoint_workspace_prefix;
   uint64_t literal_argv = step->rule.pathname_budget_checkpoint_literal_argv;
@@ -33897,20 +33916,21 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8, 9, 11) sg_error_t
       checkpoint->root_argument != root_argument ||
       checkpoint->literal_root != literal_root ||
       checkpoint->effective_root != effective_root ||
+      checkpoint->descendant != descendant ||
       !equal_operand_bytes(checkpoint->root_prefix, root_prefix)) {
     if (flow->point_count > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
     *visits += flow->point_count;
-    *checkpoint =
-        (pathname_checkpoint_memo_t){.policy = policy,
-                                     .phases = phases,
-                                     .literal_argv = literal_argv,
-                                     .proof_only = proof_only,
-                                     .selective = selective,
-                                     .root_argument = root_argument,
-                                     .root_prefix = root_prefix,
-                                     .literal_root = literal_root,
-                                     .effective_root = effective_root};
+    *checkpoint = (pathname_checkpoint_memo_t){.policy = policy,
+                                               .phases = phases,
+                                               .literal_argv = literal_argv,
+                                               .proof_only = proof_only,
+                                               .selective = selective,
+                                               .root_argument = root_argument,
+                                               .root_prefix = root_prefix,
+                                               .literal_root = literal_root,
+                                               .effective_root = effective_root,
+                                               .descendant = descendant};
     for (uint16_t at = 0; at < flow->point_count; ++at) {
       const shell_flow_point_t *point = &flow->points[at];
       if (point->kind != SHELL_FLOW_RETURN_SUCCESS &&

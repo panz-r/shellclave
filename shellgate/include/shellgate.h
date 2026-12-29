@@ -4344,6 +4344,10 @@ typedef struct {
    * Without this option the operand selects the workspace independently.
    * Unknown agreement never clears a required upper-bound history. */
   bool pathname_budget_checkpoint_workspace_requires_effective_root;
+  /* Alternatively authorize a strict descendant of the checkpoint's own
+   * selected effective workspace. The represented directory lane is shared
+   * by both operands. This is a lexical contract, not on-disk containment. */
+  bool pathname_budget_checkpoint_workspace_requires_descendant;
   /* Optional exact leading bytes on that argv field, such as --workspace=.
    * Only the remaining nonempty lexical path can reset a workspace.
    * The argument and its prefix belong to the independently admitted

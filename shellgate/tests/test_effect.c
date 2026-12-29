@@ -28404,6 +28404,20 @@ static void test_path_attempts_are_bounded_by_lexical_workspace(void) {
   same_root.pathname_budget_checkpoint_workspace_argument = 0u;
   CHECK(sg_gate_set_effect_rules(gate, &same_root, 1) == SG_ERR_INVALID);
 
+  sg_effect_rule_t child = rule;
+  child.id += 51u;
+  child.pathname_budget_checkpoint_workspace_requires_descendant = true;
+  CHECK(sg_gate_set_effect_rules(gate, &child, 1) == SG_OK);
+  const char child_request[] =
+      "ROOTS=/shared:blue publish_fixture blue/a; "
+      "if ROOTS=/shared:blue checkpoint_fixture blue/run unused; then "
+      "ROOTS=/shared:blue publish_fixture blue/b; true; else false; fi";
+  check(gate, child_request, SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, both_agree, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, child.id);
+  check(gate, operand_checkpoint, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, child.id);
+  child.pathname_budget_checkpoint_workspace_requires_effective_root = true;
+  CHECK(sg_gate_set_effect_rules(gate, &child, 1) == SG_ERR_INVALID);
+
   positions[1].id++;
   positions[1].pathname_budget_checkpoint_workspace_argument = 2u;
   CHECK(sg_gate_set_effect_rules(gate, positions, 2) == SG_OK);
