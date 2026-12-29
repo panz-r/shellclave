@@ -1151,6 +1151,15 @@ void shell_flow_umask_index_build_covered(
     shell_flow_umask_setup_index_t *setup,
     shell_flow_umask_cover_index_t *covers) SHELL_NONNULL(1, 2, 3, 5, 7);
 
+/* Project the same incoming mask of a certified pipeline onto its external
+ * members without representing member return or original setup. */
+void shell_flow_umask_index_build_launches(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule,
+    const shell_flow_point_set_t *cohort_reached, shell_flow_umask_index_t *out,
+    shell_flow_umask_cover_index_t *covers) SHELL_NONNULL(1, 2, 3, 4, 5, 6);
+
 /* Bounds are in the selected resource's units plus one: seconds for CPU,
  * counts for NOFILE/NPROC/SIGPENDING, bytes for MSGQUEUE, a priority level
  * for RTPRIO, microseconds for RTTIME, Bash's raw scheduling-priority
