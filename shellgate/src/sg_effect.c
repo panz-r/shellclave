@@ -30212,6 +30212,8 @@ typedef struct {
   bool complete_launch_index, ordered, reverse_indexed;
   bool outstanding_waits_ready;
   shell_flow_wait_termination_index_t outstanding_waits;
+  bool direct_wait_ready;
+  shell_flow_last_job_wait_index_t direct_wait;
   shell_flow_owner_set_t enclosing_setup, candidate_launches, reached_launches;
   shell_flow_owner_set_t checked_roles, possible_writers, possible_readers;
   shell_flow_owner_set_t unjoined_launches, optimistically_unjoined_launches;
@@ -32425,6 +32427,7 @@ static SHELL_NONNULL(1, 3, 4) sg_error_t
       cache->schedule.cold_route_misses = 0;
   cache->commands_ready = false;
   cache->outstanding_waits_ready = false;
+  cache->direct_wait_ready = false;
   cache->ordered = cache->reverse_indexed = false;
   cache->pair.forward_grade = cache->pair.reverse_grade =
       BACKGROUND_CLOSURE_NONE;
@@ -32451,6 +32454,66 @@ static SHELL_NONNULL(1, 2) sg_error_t
     ++test_background_parent_censuses;
 #endif
   }
+  return SG_OK;
+}
+
+static SHELL_NONNULL(1, 2, 3) sg_error_t
+    prepare_direct_wait_owners(const shell_dep_graph_t *graph,
+                               background_parent_cache_t *parent,
+                               uint32_t *visits) {
+  if (!parent->direct_wait_ready) {
+    unsigned charge = 12u * parent->graph.point_count;
+    if (charge > SG_EFFECT_MAX_VISITS - *visits)
+      return SG_ERR_TRUNC;
+    *visits += charge;
+    ensure_flow_schedule(&parent->graph, &parent->reached, &parent->schedule);
+    shell_flow_last_job_wait_index_build(
+        graph, &parent->graph, &parent->commands, &parent->schedule.value,
+        &parent->direct_wait);
+    parent->direct_wait_ready = true;
+  }
+  return SG_OK;
+}
+
+typedef struct {
+  bool saved_ready;
+  sg_effect_operand_bytes_t saved_name;
+  shell_flow_last_job_wait_index_t saved;
+} wait_launch_memo_t;
+
+/* Resolve a selective wait to its source launch without asserting that the
+ * named instance has exited or that wait will retire it. */
+static SHELL_NONNULL(1, 2, 3, 5, 6) sg_error_t
+    prepare_selected_wait_owner(const shell_dep_graph_t *graph,
+                                background_parent_cache_t *parent,
+                                wait_launch_memo_t *memo, uint8_t owner,
+                                uint32_t *visits, uint8_t *launch) {
+  *launch = SHELL_FLOW_NO_OWNER;
+  const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
+  if (shell_dep_wait_last_job_request(cmd)) {
+    sg_error_t error = prepare_direct_wait_owners(graph, parent, visits);
+    if (error == SG_OK)
+      *launch = parent->direct_wait.owner[owner];
+    return error;
+  }
+  const char *name;
+  size_t length;
+  if (!shell_dep_wait_named_job_request(cmd, &name, &length))
+    return SG_OK;
+  sg_effect_operand_bytes_t requested = {name, length};
+  if (!memo->saved_ready || !equal_operand_bytes(memo->saved_name, requested)) {
+    unsigned charge = 12u * parent->graph.point_count;
+    if (charge > SG_EFFECT_MAX_VISITS - *visits)
+      return SG_ERR_TRUNC;
+    *visits += charge;
+    ensure_flow_schedule(&parent->graph, &parent->reached, &parent->schedule);
+    shell_flow_saved_job_wait_index_build(
+        graph, &parent->graph, &parent->commands, &parent->schedule.value, name,
+        length, &memo->saved);
+    memo->saved_name = requested;
+    memo->saved_ready = true;
+  }
+  *launch = memo->saved.owner[owner];
   return SG_OK;
 }
 
@@ -33311,12 +33374,6 @@ opaque:
   return SG_OK;
 }
 
-typedef struct {
-  bool direct_ready, saved_ready;
-  sg_effect_operand_bytes_t saved_name;
-  shell_flow_last_job_wait_index_t direct, saved;
-} wait_launch_memo_t;
-
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
     eval_wait_launch_source(const sg_effect_step_t *step,
                             const shell_dep_graph_t *graph,
@@ -33370,37 +33427,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
     }
     uint8_t launch = SHELL_FLOW_NO_OWNER;
     if (phases && subject == FACT_YES) {
-      const char *name = NULL;
-      size_t length = 0;
-      bool direct = shell_dep_wait_last_job_request(&node->cmd);
-      bool saved = !direct &&
-                   shell_dep_wait_named_job_request(&node->cmd, &name, &length);
-      if (direct || saved) {
-        sg_effect_operand_bytes_t requested = {name, length};
-        if (direct ? !memo->direct_ready
-                   : !memo->saved_ready ||
-                         !equal_operand_bytes(memo->saved_name, requested)) {
-          unsigned charge = 12u * parent->graph.point_count;
-          if (charge > SG_EFFECT_MAX_VISITS - *visits)
-            return SG_ERR_TRUNC;
-          *visits += charge;
-          ensure_flow_schedule(&parent->graph, &parent->reached,
-                               &parent->schedule);
-          if (direct) {
-            shell_flow_last_job_wait_index_build(graph, &parent->graph, phases,
-                                                 &parent->schedule.value,
-                                                 &memo->direct);
-            memo->direct_ready = true;
-          } else {
-            shell_flow_saved_job_wait_index_build(graph, &parent->graph, phases,
-                                                  &parent->schedule.value, name,
-                                                  length, &memo->saved);
-            memo->saved_name = requested;
-            memo->saved_ready = true;
-          }
-        }
-        launch = direct ? memo->direct.owner[owner] : memo->saved.owner[owner];
-      }
+      error = prepare_selected_wait_owner(graph, parent, memo, (uint8_t)owner,
+                                          visits, &launch);
+      if (error != SG_OK)
+        return error;
     }
     fact_truth_t met =
         launch != SHELL_FLOW_NO_OWNER
