@@ -3331,6 +3331,51 @@ static uint8_t launch_stdin(const char *source, bool capture) {
   return 0;
 }
 
+static void launch_literal_heredoc(void) {
+  static const struct {
+    const char *script, *logical;
+    bool capture;
+  } cases[] = {
+      {"worker <<'END'\nall:\n\trun\nEND\n", "all:\n\trun\n", true},
+      {"worker <<-'END'\nall:\n\trun\nEND\n", "all:\nrun\n", true},
+      {"worker 3<<'END' 0<&3\na\nEND\n", "a\n", true},
+      {"worker <<'A' <<'B'\nold\nA\nnew\nB\n", "new\n", true},
+      {"worker <<'END' <other\na\nEND\n", NULL, true},
+      {"worker <<END\n$value\nEND\n", NULL, true},
+      {"worker <<<literal", NULL, true},
+      {"worker <<'END'\na\nEND\n", NULL, false},
+  };
+  static shell_dep_graph_t graph;
+  for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
+    shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+    limits.capture_launch_stdin = cases[t].capture;
+    const char *source = cases[t].script;
+    CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                          &limits, &graph) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&graph).valid);
+    unsigned owners = 0;
+    for (uint32_t i = 0; i < graph.node_count; ++i) {
+      const shell_dep_node_t *node = &graph.nodes[i];
+      if (node->type != SHELL_NODE_CMD || !node->cmd.token_count ||
+          node->cmd.token_lens[0] != 6 ||
+          memcmp(node->cmd.tokens[0], "worker", 6))
+        continue;
+      ++owners;
+      uint8_t document = shell_dep_launch_literal_stdin(&node->cmd);
+      CHECK((document != 0) == (cases[t].logical != NULL));
+      if (!document)
+        continue;
+      char buffer[32];
+      size_t length;
+      CHECK(shell_dep_doc_write_content(&graph.nodes[document - 1u].doc, buffer,
+                                        sizeof buffer, &length));
+      CHECK(length == strlen(cases[t].logical) &&
+            !memcmp(buffer, cases[t].logical, length));
+    }
+    CHECK(owners == 1);
+  }
+}
+
 static void launch_stdin_basic(void) {
   CHECK(launch_stdin("( worker <input )", false) == 0);
   CHECK(launch_stdin("( worker )", true) == SHELL_DEP_LAUNCH_STDIN_INHERITED);
@@ -18418,6 +18463,7 @@ int main(void) {
   many_external_tail_pipelines();
   many_mixed_pipelines();
   many_status_pipelines();
+  launch_literal_heredoc();
   launch_stdin_basic();
   launch_stdin_pipes();
   launch_stdin_alternatives();

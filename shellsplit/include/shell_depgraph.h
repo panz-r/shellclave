@@ -1203,6 +1203,11 @@ typedef struct {
    * means unavailable capture, not a closed descriptor. This does not certify
    * that the command launches, reads fd 0, or cannot open a terminal itself. */
   uint8_t launch_stdin_routes;
+  /* One-based original literal heredoc document when every captured
+   * read route at fd 0 uses that same occurrence. Zero covers other
+   * inputs, ambiguous bindings and unavailable capture. Neither asserts
+   * successful setup, a launch, nor a byte read. */
+  uint8_t launch_stdin_origin_document;
   /* Relation between modeled write bindings, not observed writes. Also
    * collected for certified builtin emitters; no external launch
    * or output contents are implied by this field. */
@@ -1225,6 +1230,15 @@ typedef struct {
   /* Whether the executed command reads its standard input as shell code. */
   shell_dep_stdin_code_t stdin_code;
 } shell_dep_cmd_t;
+
+/* Select the same provenance record specifically for a literal heredoc.
+ * A pathname request is never an assertion about its eventual bytes. */
+static inline SHELL_NONNULL(1) uint8_t
+    shell_dep_launch_literal_stdin(const shell_dep_cmd_t *cmd) {
+  return cmd->launch_stdin_routes == SHELL_DEP_LAUNCH_STDIN_DOCUMENT
+             ? cmd->launch_stdin_origin_document
+             : 0u;
+}
 
 /* A cohort may also retain local Bash status or descriptor-only stages.
  * Only external candidates can consume the parent launch environment. */
