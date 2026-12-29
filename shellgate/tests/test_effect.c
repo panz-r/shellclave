@@ -11736,7 +11736,29 @@ static void test_declared_restore_pops_the_latest_save_key(void) {
   check(gate, "push_env A", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   rule.restore_phase[1] = (sg_effect_protocol_phase_t)255;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  st_policy_t *publish = command_policy("publish");
+  rule.second.owner_policy = restore;
+  rule.second.operand_model = &restore_key;
+  rule.restore_phase[0] = SG_EFFECT_PROTOCOL_INVOCATION;
+  rule.restore_phase[1] = SG_EFFECT_PROTOCOL_INVOCATION;
+  rule.restore_checkpoint = publish;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "push_env A; pop_env A; publish; push_env B; pop_env B",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "push_env A; publish; pop_env A", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "push_env A; if probe; then publish; fi; pop_env A",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "push_env A; false && publish; pop_env A; publish",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.restore_checkpoint_phase = SG_EFFECT_PROTOCOL_RAW_SUCCESS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "push_env A; publish; pop_env A", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  rule.restore_checkpoint = NULL;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
+  st_policy_free(publish);
   st_policy_free(save);
   st_policy_free(restore);
 }

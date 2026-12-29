@@ -5125,6 +5125,12 @@ typedef struct {
    * attempted call that returned failure; the converse applies to
    * raw-failure effects. All effects remain caller-declared contracts. */
   sg_effect_protocol_phase_t restore_phase[2];
+  /* LIFO_RESTORE only. An optional independent checkpoint requires an
+   * empty restore stack at its selected phase, in addition to the exits.
+   * Raw-success checkpoints can represent a confirmed publication;
+   * default is the attempted invocation. */
+  const st_policy_t *restore_checkpoint;
+  sg_effect_protocol_phase_t restore_checkpoint_phase;
   /* INVARIANT_INVOCATION_TRACE and EXACT_DISPATCH_IDS only. Select the
    * observed command phase; default is invocation. budget_exits selects
    * the completion classes (zero means all). Raw success does not count

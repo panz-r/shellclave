@@ -5747,6 +5747,11 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
           : r->exact_dispatch_ids.data || r->exact_dispatch_ids.length ||
                 r->exact_dispatch_count)
     return false;
+  if ((r->restore_checkpoint && r->action != SG_EFFECT_REQUIRE_LIFO_RESTORE) ||
+      (r->restore_checkpoint_phase &&
+       (!r->restore_checkpoint || (unsigned)r->restore_checkpoint_phase >
+                                      SG_EFFECT_PROTOCOL_RAW_FAILURE)))
+    return false;
   for (unsigned role = 0; role < 2; ++role)
     if ((unsigned)r->restore_phase[role] > SG_EFFECT_PROTOCOL_RAW_FAILURE ||
         (r->restore_phase[role] && r->action != SG_EFFECT_REQUIRE_LIFO_RESTORE))
@@ -39778,6 +39783,7 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t eval_lifo_restore(
     sg_effect_result_t *best, int *rank) {
   enum { KEYS = 3, STACKS = 40, BAD = STACKS };
   phase_transition_ids_t events = {0};
+  shell_flow_owner_set_t checkpoint_owners = {0};
   unsigned push_phase = protocol_phase(step->rule.restore_phase[0], false) -
                         SG_EFFECT_PROTOCOL_INVOCATION;
   unsigned pop_phase = protocol_phase(step->rule.restore_phase[1], false) -
@@ -39801,6 +39807,19 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t eval_lifo_restore(
     if (status == SHELL_FLOW_INVOCATION_UNREACHED)
       continue;
     sg_error_t error = SG_OK;
+    if (step->rule.restore_checkpoint) {
+      fact_truth_t checkpoint = memoized_command_test(
+          subjects, node, step->rule.restore_checkpoint, &error);
+      if (error != SG_OK)
+        return error;
+      if (checkpoint == FACT_UNKNOWN ||
+          (checkpoint == FACT_YES && status != SHELL_FLOW_INVOCATION_REACHED)) {
+        witness = owner;
+        goto report;
+      }
+      if (checkpoint == FACT_YES)
+        shell_flow_owner_insert(&checkpoint_owners, owner);
+    }
     operand_storage_t scratch;
     uint8_t push = classified_command_key(graph, node, &step->rule.first, &keys,
                                           &scratch, &error, subjects, true);
@@ -39853,6 +39872,12 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t eval_lifo_restore(
   uint16_t roots[3], nroots = shell_flow_completion_roots(flow, roots);
   for (uint16_t i = 0; i < nroots; ++i)
     shell_flow_point_insert(&exits, roots[i]);
+  if (step->rule.restore_checkpoint) {
+    reached_command_phase_t phase =
+        reached_command_phase(commands, step->rule.restore_checkpoint_phase);
+    shell_flow_project_owners(flow, phase.points, phase.count,
+                              &checkpoint_owners, &exits);
+  }
   uint16_t at = shell_flow_state_violation(
       flow, &schedule->value, SHELL_FLOW_ENTRY_ID, 1u,
       (shell_flow_state_observation_t){UINT64_C(1) << BAD,
