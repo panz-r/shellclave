@@ -5528,6 +5528,28 @@ static void test_launch_environment_absence(void) {
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 611);
   check_with_limits(gate, "unset -v TRACK && inspect | [[ a == a ]] && build",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "unset -v TRACK && inspect | build", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "export TRACK=demo && inspect | build", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 611);
+  check_with_limits(gate, "unset -v TRACK && inspect | TRACK='' build", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 611);
+  check_with_limits(gate, "unset -v TRACK && TRACK='' inspect | build", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "false && inspect | build; inspect | probe", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "probe && inspect | build", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 611);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "export TRACK=demo && inspect | build", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 611);
+  check_with_limits(gate, "export TRACK=demo && false && inspect | build",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "probe && inspect | build", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_REQUIRE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate, "unset -v TRACK && command -- build", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "export TRACK=demo && command -- build", &limits,

@@ -23156,7 +23156,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
                       sg_effect_result_t *best, int *rank, bool *decided,
                       file_projection_cache_t *file_cache,
                       pipe_endpoint_index_t *pipes, setup_open_index_t *opens,
-                      argv_property_memo_t *forms) {
+                      argv_property_memo_t *forms,
+                      const shell_flow_pipeline_launch_index_t *cohorts) {
   const shell_dep_graph_t *graph = ctx->graph;
   const shell_flow_graph_t *flow = ctx->flow;
   const shell_flow_command_index_t *reachable = ctx->reachable;
@@ -23241,19 +23242,29 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
     inherited = index->active_inherited[0];
   }
   if (presence_only)
-    prepare_env_presence(flow, reachable, index, inherited, graph->node_count);
+    prepare_env_presence(cohorts ? NULL : flow, reachable, index, inherited,
+                         graph->node_count);
   uint32_t next = 0;
   while (next < graph->node_count) {
-    uint32_t i = presence_only
-                     ? charge_effect_owner(shell_flow_owner_next(
-                                               &index->presence, (uint8_t)next),
-                                           graph->node_count, &next, visits)
-                     : next_effect_owner(pipe_scope ? NULL : reachable,
-                                         graph->node_count, &next, visits);
+    uint32_t i =
+        presence_only
+            ? charge_effect_owner(
+                  shell_flow_owner_next(&index->presence, (uint8_t)next),
+                  graph->node_count, &next, visits)
+            : next_effect_owner(pipe_scope || cohorts ? NULL : reachable,
+                                graph->node_count, &next, visits);
     if (i == EFFECT_OWNER_LIMIT)
       return SG_ERR_TRUNC;
     if (i == EFFECT_OWNER_END)
       break;
+    /* The launch-only view establishes possible launch, not a raw
+     * invocation. Drop only owners the view actually proves unreachable. */
+    if (cohorts &&
+        (shell_flow_command_invocation_status(reachable, (uint8_t)i) ==
+             SHELL_FLOW_INVOCATION_UNREACHED ||
+         (shell_flow_owner_contains(&cohorts->anchored, (uint8_t)i) &&
+          !shell_flow_owner_contains(&cohorts->possible, (uint8_t)i))))
+      continue;
     const shell_dep_node_t *node = &graph->nodes[i];
     if (node->type != SHELL_NODE_CMD ||
         node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count ||
@@ -39620,6 +39631,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
   prior_file_test_memo_t prior_file_test = {0};
   bool model_checked = false, modeled = false;
   bool launch_environment_checked = false, launch_environment_modeled = false;
+  shell_flow_pipeline_launch_index_t environment_cohorts;
+  bool environment_cohorts_ready = false;
   bool commands_indexed = false, editor_writes_ready = false;
   shell_flow_editor_write_index_t editor_writes;
   bool editor_state_ready = false;
@@ -40443,6 +40456,34 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
       env_flow_context_t context = {graph, modeled ? &flow : NULL,
                                     modeled ? &commands : NULL, &reached,
                                     &schedule};
+      const shell_flow_pipeline_launch_index_t *cohorts = NULL;
+      if (!modeled && step->rule.first.kind == SG_EFFECT_COMMAND_ENV_ABSENT &&
+          step->rule.second.kind == SG_EFFECT_NONE) {
+        pipe_environment_flow_t lazy = {
+            .context = context,
+            .work = &flow,
+            .reached = &reached,
+            .commands = &commands,
+            .model_checked = &model_checked,
+            .modeled = &modeled,
+            .commands_indexed = &commands_indexed,
+            .launch_checked = &launch_environment_checked,
+            .launch_modeled = &launch_environment_modeled};
+        activate_pipe_environment_flow(&lazy);
+        context = lazy.context;
+        if (launch_environment_modeled) {
+          if (!environment_cohorts_ready) {
+            unsigned charge = graph->node_count + flow.point_count;
+            if (charge > SG_EFFECT_MAX_VISITS - visits)
+              return SG_ERR_TRUNC;
+            visits += charge;
+            shell_flow_pipeline_launch_index_build(graph, &flow, &reached,
+                                                   &environment_cohorts);
+            environment_cohorts_ready = true;
+          }
+          cohorts = &environment_cohorts;
+        }
+      }
       bind_env_flow(&env_prefix, context.flow);
       if (queries & SG_FLOW_DECLARED_SETTING)
         error = eval_declared_setting(step, &context, &env_prefix, &subjects,
@@ -40452,7 +40493,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
         error = eval_required_env(
             step, &context, &env_prefix, &subjects, &visits, &best, &rank,
             &decided, plan->file_projection_reuse ? &file_cache : NULL, &pipes,
-            &setup_opens, &data_form);
+            &setup_opens, &data_form, cohorts);
       if (error != SG_OK)
         return error;
       if (decided)
