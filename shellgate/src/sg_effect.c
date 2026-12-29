@@ -1013,6 +1013,7 @@ static SHELL_NONNULL(1) uint8_t
 static SHELL_NONNULL(1) uint8_t
     rule_launch_scope_open_captures(const sg_effect_rule_t *rule) {
   if (rule->action == SG_EFFECT_REQUIRE_FIFO_RENDEZVOUS ||
+      rule->action == SG_EFFECT_REQUIRE_PARENT_WRITER_RELEASE ||
       rule->join == SG_EFFECT_JOIN_SETUP_BEFORE)
     return SG_CAPTURE_INPUT_OPENS | SG_CAPTURE_OUTPUT_OPENS;
   if (rule->first.kind == SG_EFFECT_OUTPUT_OPEN_TRUNCATE &&
@@ -6850,6 +6851,18 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
            valid_clause(&r->second) &&
            !r->first.operand_model->route_key_relative_to_invocation &&
            !r->second.operand_model->route_key_relative_to_invocation;
+  if (r->action == SG_EFFECT_REQUIRE_PARENT_WRITER_RELEASE)
+    return r->first.kind == SG_EFFECT_OUTPUT_OPEN_TRUNCATE &&
+           r->second.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
+           r->second.owner_policy && valid_clause(&r->first) &&
+           valid_clause(&r->second) && r->first.path && r->first.path_length &&
+           r->first.path[0] == '/' &&
+           scope_path_match(&r->first) == SG_EFFECT_PATH_EXACT &&
+           !r->first.setup_path_at_open_cwd &&
+           (!r->first.original_open_descriptor_plus_one ||
+            (r->first.original_open_descriptor_plus_one >= 4u &&
+             r->first.original_open_descriptor_plus_one <= 10u)) &&
+           !r->join && !r->invalidator;
   if (r->action == SG_EFFECT_REQUIRE_FIFO_RENDEZVOUS)
     return r->first.kind == SG_EFFECT_INPUT_OPEN &&
            r->second.kind == SG_EFFECT_OUTPUT_OPEN_TRUNCATE &&
@@ -8019,6 +8032,8 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
       rule->first.kind == SG_EFFECT_COMMAND_LITERAL_STDIN_PREFIX ||
       rule->first.kind == SG_EFFECT_COMMAND_DECIMAL_CAPTURE_ORIGIN)
     return SG_FLOW_UNARY_COMMAND;
+  if (rule->action == SG_EFFECT_REQUIRE_PARENT_WRITER_RELEASE)
+    return 0;
   if (whole_background_action(rule->action))
     return 0; /* Workspace selection must use the parent continuation. */
   if (rule->first.kind == SG_EFFECT_EDITOR_OPTION_WRITE ||
@@ -33758,6 +33773,138 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
   return SG_OK;
 }
 
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
+    eval_parent_writer_release(const sg_effect_step_t *step,
+                               const shell_dep_graph_t *graph,
+                               setup_open_index_t *opens,
+                               background_parent_cache_t *parent,
+                               command_subject_index_t *subjects,
+                               uint32_t *visits, sg_effect_result_t *best,
+                               int *rank) {
+  sg_error_t error = SG_OK;
+  uint8_t witness = SHELL_FLOW_NO_OWNER;
+  shell_flow_owner_set_t waits = {0}, uncertain_waits = {0};
+  shell_flow_aux_writer_origins_t origins = {0};
+  const sg_effect_clause_t *scope = &step->rule.first;
+  for (uint32_t j = 0; j < graph->node_count; ++j) {
+    if (++*visits > SG_EFFECT_MAX_VISITS)
+      return SG_ERR_TRUNC;
+    const shell_dep_node_t *node = &graph->nodes[j];
+    if (node->type != SHELL_NODE_CMD ||
+        node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count ||
+        node->cmd.execution_excluded)
+      continue;
+    fact_truth_t subject = memoized_command_test(
+        subjects, node, step->rule.second.owner_policy, &error);
+    if (error != SG_OK)
+      return error;
+    shell_dep_wait_termination_t termination =
+        shell_dep_wait_termination(&node->cmd);
+    if (subject == FACT_NO || termination == SHELL_DEP_WAIT_REJECTED)
+      continue;
+    if (subject != FACT_YES || termination != SHELL_DEP_WAIT_ALL_TERMINATION)
+      shell_flow_owner_insert(&uncertain_waits, (uint8_t)j);
+    shell_flow_owner_insert(&waits, (uint8_t)j);
+  }
+  witness = shell_flow_owner_next(&waits, 0);
+  if (witness == SHELL_FLOW_NO_OWNER)
+    return SG_OK;
+  if (!graph->output_opens_captured || !graph->input_opens_captured)
+    goto opaque;
+  if (!prepare_metered_open_census(graph, NULL, opens, false, visits))
+    return SG_ERR_TRUNC;
+  prepare_open_scope(opens, scope);
+  for (uint16_t j = 0; j < opens->count; ++j) {
+    if (++*visits > SG_EFFECT_MAX_VISITS)
+      return SG_ERR_TRUNC;
+    const shell_dep_edge_t *edge = &graph->edges[opens->edges[j]];
+    const shell_dep_node_t *node = &graph->nodes[edge->from];
+    uint8_t doc = (uint8_t)edge->to;
+    if (graph->nodes[doc].doc.path_open_mode != SHELL_DEP_PATH_OPEN_TRUNCATE ||
+        (node->type == SHELL_NODE_CMD && node->cmd.execution_excluded))
+      continue;
+    fact_truth_t path = cached_open_document(graph, opens, scope, doc, NULL);
+    fact_truth_t descriptor = original_open_descriptor_grade(
+        edge->source_fd, scope->original_open_descriptor_plus_one);
+    if (path == FACT_NO || descriptor == FACT_NO)
+      continue;
+    fact_truth_t subject =
+        memoized_command_test(subjects, node, scope->owner_policy, &error);
+    if (error != SG_OK)
+      return error;
+    if (subject == FACT_NO)
+      continue;
+    bool exact = path == FACT_YES && descriptor == FACT_YES &&
+                 subject == FACT_YES && node->type == SHELL_NODE_CMD &&
+                 node->cmd.status_persistent_single_aux_edit ==
+                     SHELL_DEP_AUX_EDIT_REBIND;
+    shell_flow_owner_insert(exact ? &origins.writers : &origins.opaque,
+                            (uint8_t)edge->from);
+  }
+  if (shell_flow_owner_next(&origins.writers, 0) == SHELL_FLOW_NO_OWNER &&
+      shell_flow_owner_next(&origins.opaque, 0) == SHELL_FLOW_NO_OWNER)
+    return SG_OK;
+  error = prepare_background_parent(graph, 0, visits, parent);
+  if (error != SG_OK)
+    return error;
+  if (!parent->available)
+    goto opaque;
+  error = background_parent_commands(parent, visits);
+  if (error != SG_OK)
+    return error;
+  for (uint8_t owner = shell_flow_owner_next(&waits, 0);
+       owner != SHELL_FLOW_NO_OWNER;
+       owner = shell_flow_owner_next(&waits, owner + 1u)) {
+    shell_flow_invocation_status_t status =
+        shell_flow_command_invocation_status(&parent->commands, owner);
+    if (status == SHELL_FLOW_INVOCATION_UNREACHED)
+      continue;
+    if (status != SHELL_FLOW_INVOCATION_REACHED ||
+        shell_flow_owner_contains(&uncertain_waits, owner)) {
+      witness = owner;
+      goto opaque;
+    }
+  }
+
+  for (uint8_t owner = shell_flow_owner_next(&origins.opaque, 0);
+       owner != SHELL_FLOW_NO_OWNER;
+       owner = shell_flow_owner_next(&origins.opaque, owner + 1u))
+    if (parent->commands.setup_status[owner] == SHELL_FLOW_SETUP_UNMODELED)
+      goto opaque;
+  const shell_flow_graph_t *flow = &parent->graph;
+  unsigned charge =
+      graph->node_count + graph->edge_count + 10u * flow->point_count;
+  if (charge > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += charge;
+  shell_flow_aux_edit_index_t edits;
+  shell_flow_aux_edit_index_build(graph, &edits);
+  for (uint8_t owner = shell_flow_owner_next(&origins.writers, 0);
+       owner != SHELL_FLOW_NO_OWNER;
+       owner = shell_flow_owner_next(&origins.writers, owner + 1u))
+    if (shell_flow_aux_edit(&edits, owner).kind != SHELL_DEP_AUX_EDIT_REBIND)
+      goto opaque;
+  ensure_flow_schedule(flow, &parent->reached, &parent->schedule);
+  uint16_t incoming[SHELL_FLOW_MAX_POINTS];
+  shell_flow_parent_aux_writers(flow, &parent->schedule.value, &edits, &origins,
+                                incoming);
+  for (uint16_t j = 0; j < parent->commands.invocation_count; ++j) {
+    uint16_t at = parent->commands.invocation[j];
+    uint8_t owner = flow->points[at].owner;
+    if (shell_flow_owner_contains(&waits, owner) &&
+        (incoming[at] &
+         (SHELL_FLOW_AUX_ALIAS_MASK | SHELL_FLOW_AUX_ALIASES_UNKNOWN))) {
+      witness = owner;
+      goto opaque;
+    }
+  }
+  return SG_OK;
+opaque:
+  consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, witness,
+           UINT32_MAX);
+  return SG_OK;
+}
+
 /* Project the original open census onto the parent schedule. The async
  * owner's setup does not run in the parent and must not be assigned a
  * synthetic parent setup point. Its launch introduces one pending
@@ -44708,6 +44855,14 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
                                 modeled ? &reached : NULL,
                                 commands_indexed ? &commands : NULL, &schedule,
                                 &subjects, &visits, &best, &rank);
+      if (error != SG_OK)
+        return error;
+      continue;
+    }
+    if (step->rule.action == SG_EFFECT_REQUIRE_PARENT_WRITER_RELEASE) {
+      error = eval_parent_writer_release(step, graph, &setup_opens,
+                                         &background_parent, &subjects, &visits,
+                                         &best, &rank);
       if (error != SG_OK)
         return error;
       continue;

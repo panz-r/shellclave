@@ -4460,6 +4460,17 @@ typedef enum {
    * option, scanner success, or behavior in an unmodeled function frame. */
   SG_EFFECT_REQUIRE_FRESH_GETOPTS_BATCH,
 
+  /* At each selected same-shell force-wait for all children, require that
+   * no selected parent pathname writer or copied alias is still held.
+   * first selects original OUTPUT_OPEN_TRUNCATE at one exact absolute
+   * pathname (optional original auxiliary descriptor) and its command
+   * policy; second selects the Bash wait invocation with a separate
+   * command policy. Unknown persistent descriptor effects cannot pass.
+   * The writer cohort is authored, not inferred from pathname identity.
+   * No claim about child-held descriptors, readers, file type, or runtime
+   * EOF. This is the parent-side release prerequisite for a declared drain. */
+  SG_EFFECT_REQUIRE_PARENT_WRITER_RELEASE,
+
   /* A COMMAND_HELPER_KEY labels a wrapper invocation for the same
    * route-local distinct-byte-key caps. Do not mix keys from exclusive
    * alternatives or treat several calls with one key as distinct. */

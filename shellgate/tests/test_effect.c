@@ -11763,6 +11763,57 @@ static void test_declared_restore_pops_the_latest_save_key(void) {
   st_policy_free(restore);
 }
 
+static void test_parent_writer_and_all_aliases_release_before_force_wait(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~(SHELL_FEAT_CONDITIONALS |
+                                            SHELL_FEAT_BACKGROUND)) == SG_OK);
+  st_policy_t *writer = command_policy("exec");
+  st_policy_t *wait = command_policy("wait -f");
+  sg_effect_rule_t rule = {
+      .id = 60691,
+      .first = {.kind = SG_EFFECT_OUTPUT_OPEN_TRUNCATE,
+                .owner_policy = writer,
+                .path = "/project/channel",
+                .path_length = sizeof "/project/channel" - 1u},
+      .second = {.kind = SG_EFFECT_COMMAND, .owner_policy = wait},
+      .action = SG_EFFECT_REQUIRE_PARENT_WRITER_RELEASE,
+      .outcome = SG_VERDICT_DENY,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_input_opens = limits.capture_output_opens = true;
+  check_with_limits(gate, "drain & exec 3>channel && exec 3>&- && wait -f",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "drain & exec 3>channel && wait -f; exec 3>&-",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate, "drain & exec 3>channel && exec 4>&3 && exec 3>&- && wait -f",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate, "drain & exec 3>channel && exec 4>&3- && exec 4>&- && wait -f",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "drain & exec 3>channel && exec 3>replacement && wait -f",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "drain & exec 3>other && wait -f", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "drain & exec 3>channel && log", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "if probe; then exec 3>channel 4>other; else wait -f; fi",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "if probe; then exec 3>channel 4>other; fi; wait -f",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.original_open_descriptor_plus_one = 3u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(wait);
+  st_policy_free(writer);
+}
+
 static void test_declared_fifo_requires_async_open_before_parent_peer(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -72348,6 +72399,7 @@ int main(void) {
   test_declared_worker_does_not_consume_read_input_description();
   test_declared_read_recovery_is_required_on_assigned_failure();
   test_declared_fifo_requires_async_open_before_parent_peer();
+  test_parent_writer_and_all_aliases_release_before_force_wait();
   test_declared_restore_pops_the_latest_save_key();
   test_public_trace_keeps_labels_and_order();
   test_case_handler_policy_distinguishes_exclusive_and_forced_arms();
