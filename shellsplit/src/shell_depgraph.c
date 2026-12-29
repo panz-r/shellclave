@@ -4923,6 +4923,7 @@ typedef struct {
   uint32_t next;
   uint8_t access;
   bool temporary, command_word, body_word, byte_use, standalone;
+  bool single_input_producer;
 } dep_process_route_t;
 
 typedef struct {
@@ -19635,6 +19636,10 @@ static bool dep_prune_unfed_endpoints(shell_dep_graph_t *graph,
       if (current->cmd.read_input_origin_document)
         current->cmd.read_input_origin_document =
             (uint8_t)(remap[current->cmd.read_input_origin_document - 1u] + 1u);
+      if (current->cmd.read_input_local_process_source)
+        current->cmd.read_input_local_process_source =
+            (uint8_t)(remap[current->cmd.read_input_local_process_source - 1u] +
+                      1u);
       if (current->cmd.launch_stdin_origin_document)
         current->cmd.launch_stdin_origin_document =
             (uint8_t)(remap[current->cmd.launch_stdin_origin_document - 1u] +
@@ -21671,6 +21676,23 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7, 8) bool dep_publish_read_inputs(
       continue;
     uint8_t outcomes = 0, origin = 0;
     bool different = false, local = true;
+    /* The only candidate is a proved-local one-stage process setup.
+     * Later aliases or replacement redirects still have to agree with the
+     * descriptor selected by the read on every feasible invocation. */
+    const dep_process_route_map_t *process = context->process_routes;
+    uint32_t process_edge = UINT32_MAX;
+    for (uint32_t link = process->first[owner]; link;
+         link = process->entries[link - 1u].next) {
+      const dep_process_route_t *binding = &process->entries[link - 1u];
+      if (!binding->single_input_producer)
+        continue;
+      if (process_edge != UINT32_MAX) {
+        process_edge = UINT32_MAX;
+        break;
+      }
+      process_edge = binding->edge;
+    }
+    bool process_matches = process_edge != UINT32_MAX, observed_process = false;
     dep_route_iterator_t iterator =
         dep_route_iterator(&workspace->owner_route_state[owner]);
     uint32_t root;
@@ -21719,6 +21741,13 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7, 8) bool dep_publish_read_inputs(
               route.kind == DEP_ROUTE_ABSENT ||
               route.kind == DEP_ROUTE_UNAVAILABLE)
             continue;
+          if (process_matches) {
+            process_matches = route.kind == DEP_ROUTE_DYNAMIC &&
+                              !dep_resource_depth(route.value) &&
+                              dep_resource_index(route.value) == process_edge &&
+                              display.value == 0u && physical.value == 0u;
+            observed_process |= process_matches;
+          }
           if (!different) {
             uint8_t found = dep_read_document_origin(graph, workspace, route);
             different = !found || (origin && origin != found);
@@ -21813,6 +21842,10 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7, 8) bool dep_publish_read_inputs(
     }
     shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
     cmd->read_outcomes = outcomes;
+    if (process_matches && observed_process &&
+        !(outcomes & SHELL_DEP_READ_UNPROVED))
+      cmd->read_input_local_process_source =
+          (uint8_t)(workspace->original_edges[process_edge].from + 1u);
     if (plan->plain_target_argument && cmd->effective_command_known &&
         (outcomes &
          (SHELL_DEP_READ_SUCCESS | SHELL_DEP_READ_ASSIGNED_FAILURE)) &&
@@ -24447,6 +24480,7 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
       node->cmd.stdout_pipe_stderr_separate = false;
       node->cmd.read_input_origin_document = node->cmd.read_outcomes = 0;
       node->cmd.read_input_origin_local = false;
+      node->cmd.read_input_local_process_source = 0;
       node->cmd.read_plain_target_argument = 0;
       node->cmd.status_last_job_capture = false;
       node->cmd.status_redirect_only = false;
@@ -25264,6 +25298,32 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 13) shell_dep_error_t
   return SHELL_DEP_OK;
 }
 
+/* A whole one-stage child is stronger than one currently visible pipe
+ * writer. A list can skip its writer or leave an additional process live.
+ * Reuse the already retained child inventory, never reparse its source. */
+static SHELL_NONNULL(1) bool dep_closed_single_process_stage(
+    const shell_dep_graph_t *child) {
+  bool one = false;
+  for (uint32_t i = 0; i < child->node_count; ++i) {
+    DEP_METADATA_WORK(SHELLSPLIT_TEST_WORK_PROCESS_ROUTES);
+    if (shell_source_resource_error() != SHELL_OK)
+      return false;
+    const shell_dep_node_t *node = &child->nodes[i];
+    if (node->type == SHELL_NODE_GROUP)
+      return false;
+    if (node->type != SHELL_NODE_CMD)
+      continue;
+    const shell_dep_cmd_t *cmd = &node->cmd;
+    if (one || node->execution_ordinal || cmd->backgrounded ||
+        cmd->kind != SHELL_COMMAND_SIMPLE || !cmd->token_count ||
+        cmd->has_redirections || cmd->pipeline_negated ||
+        cmd->pipeline_time_mode != SHELL_PIPE_TIME_NONE)
+      return false;
+    one = true;
+  }
+  return one;
+}
+
 static SHELL_NONNULL(1, 5, 6, 8, 9, 11) shell_dep_error_t
     dep_join_process_redirect(
         shell_dep_graph_t *out, uint32_t max_nodes, uint32_t max_edges,
@@ -25398,16 +25458,22 @@ static SHELL_NONNULL(1, 5, 6, 8, 9, 11) shell_dep_error_t
     if (!dep_record_temporary_process_pipe(
             context->process_routes, route_edge, consumer_node, position,
             target->start, target->start[0] == '<', false, false, false, NULL,
-            false) ||
-        !dep_append_process_route_event(
-            context->process_routes, route_edge, consumer_node, position, input,
-            named_setup ? *named_setup
-                        : dep_fd_numeric(combined ? 1 : redirected_fd)) ||
-        (second_route_edge != UINT32_MAX &&
-         !dep_append_process_route_event(context->process_routes,
-                                         second_route_edge, consumer_node,
-                                         position, false, dep_fd_numeric(2))))
+            false))
       return SHELL_DEP_ETRUNC;
+    dep_process_route_t *bound = dep_append_process_route_event(
+        context->process_routes, route_edge, consumer_node, position, input,
+        named_setup ? *named_setup
+                    : dep_fd_numeric(combined ? 1 : redirected_fd));
+    if (!bound || (second_route_edge != UINT32_MAX &&
+                   !dep_append_process_route_event(
+                       context->process_routes, second_route_edge,
+                       consumer_node, position, false, dep_fd_numeric(2))))
+      return SHELL_DEP_ETRUNC;
+    const shell_dep_edge_t *edge = &out->edges[route_edge];
+    if (input && redirect == DEP_REDIRECT_IN && redirected_fd == 0u &&
+        out->nodes[consumer_node].type == SHELL_NODE_CMD &&
+        edge->source_fd == 1u && out->nodes[edge->from].type == SHELL_NODE_CMD)
+      bound->single_input_producer = dep_closed_single_process_stage(subgraph);
   }
   return SHELL_DEP_OK;
 }
@@ -39315,6 +39381,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     node->cmd.execution_excluded = false;
     node->cmd.read_input_origin_document = node->cmd.read_outcomes = 0;
     node->cmd.read_input_origin_local = false;
+    node->cmd.read_input_local_process_source = 0;
     node->cmd.read_plain_target_argument = 0;
     node->cmd.cwd_offset = *range_cwd_offset;
     node->cmd.group_depth = range->group_depth;
@@ -39384,6 +39451,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       node->cmd.stdout_pipe_stderr_separate = false;
       node->cmd.read_input_origin_document = node->cmd.read_outcomes = 0;
       node->cmd.read_input_origin_local = false;
+      node->cmd.read_input_local_process_source = 0;
       node->cmd.read_plain_target_argument = 0;
       node->cmd.status_last_job_capture = false;
       node->cmd.status_redirect_only = false;
@@ -41619,6 +41687,7 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
       node->cmd.stdout_pipe_stderr_separate = false;
       node->cmd.read_input_origin_document = node->cmd.read_outcomes = 0;
       node->cmd.read_input_origin_local = false;
+      node->cmd.read_input_local_process_source = 0;
       node->cmd.read_plain_target_argument = 0;
       node->cmd.status_last_job_capture = false;
       node->cmd.status_umask = SHELL_DEP_UMASK_NONE;
@@ -57295,6 +57364,13 @@ dep_validate_graph(const shell_dep_graph_t *g) {
           dep_validation_error(&r, "CMD node %u: inconsistent read target", i);
       }
       uint8_t read_origin = n->cmd.read_input_origin_document;
+      uint8_t read_process = n->cmd.read_input_local_process_source;
+      if (read_process && (read_origin || !n->cmd.read_outcomes ||
+                           (n->cmd.read_outcomes & SHELL_DEP_READ_UNPROVED) ||
+                           read_process > g->node_count ||
+                           g->nodes[read_process - 1u].type != SHELL_NODE_CMD))
+        dep_validation_error(
+            &r, "CMD node %u: inconsistent read process input evidence", i);
       if ((n->cmd.read_outcomes & ~SHELL_DEP_READ_ALL) ||
           (n->cmd.read_input_origin_local &&
            (!read_origin || read_origin > g->node_count ||

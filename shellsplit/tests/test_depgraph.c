@@ -20021,6 +20021,40 @@ TEST(read_local_inline_line_does_not_infer_an_inherited_cursor) {
   pass_count++;
 }
 
+TEST(read_local_process_source_is_one_whole_child_on_the_read_descriptor) {
+  static const struct {
+    const char *source;
+    unsigned reader;
+    bool covered;
+  } cases[] = {
+      {"IFS= read -r item < <(printf data)", 0, true},
+      {"read -r item < <(true; printf data)", 0, false},
+      {"read -r item < <(printf data >&2)", 0, false},
+      {"read -r item < <(printf data) <queue", 0, false},
+      {"read -r item <queue < <(printf data)", 0, true},
+      {"exec 3< <(printf data); read -r item <&3", 2, false},
+      {"read -r -u3 item 3< <(printf data)", 0, false},
+  };
+  for (unsigned j = 0; j < sizeof cases / sizeof *cases; ++j) {
+    shell_dep_graph_t graph;
+    ASSERT(parse(cases[j].source, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int owner = find_nth_cmd(&graph, cases[j].reader);
+    ASSERT(owner >= 0);
+    uint8_t producer = graph.nodes[owner].cmd.read_input_local_process_source;
+    if (!!producer != cases[j].covered)
+      fprintf(stderr, "local process read provenance mismatch: %s\n",
+              cases[j].source);
+    ASSERT(!!producer == cases[j].covered);
+    if (producer) {
+      ASSERT(producer <= graph.node_count);
+      const shell_dep_cmd_t *cmd = &graph.nodes[producer - 1u].cmd;
+      ASSERT(cmd->token_lens[0] == 6u && !memcmp(cmd->tokens[0], "printf", 6));
+    }
+  }
+  pass_count++;
+}
+
 TEST(read_target_proof_excludes_split_or_restored_destinations) {
   static const char *scripts[] = {
       "read -r <queue",
@@ -42739,6 +42773,7 @@ int main(int argc, char **argv) {
   RUN(read_publication_distinguishes_failure_assignment_and_selected_origin);
   RUN(read_retains_literal_inline_payload_and_its_original_open);
   RUN(read_local_inline_line_does_not_infer_an_inherited_cursor);
+  RUN(read_local_process_source_is_one_whole_child_on_the_read_descriptor);
   RUN(read_target_proof_excludes_split_or_restored_destinations);
   RUN(validation_rejects_wrong_side_of_local_pipe);
   RUN(validation_rejects_list_neighbor_pipe_flow);

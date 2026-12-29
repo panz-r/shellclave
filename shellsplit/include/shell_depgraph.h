@@ -1231,6 +1231,9 @@ typedef struct {
    * assignment target. Zero includes default REPLY, multiple or dynamic
    * targets, and temporary bindings restored before the next stage. */
   uint8_t read_plain_target_argument;
+  /* One-based single producer of the read's own process-substitution
+   * input on fd 0. No promise about bytes, writer lifetime or EOF. */
+  uint8_t read_input_local_process_source;
   /* Union of modeled post-setup fd-0 bindings for these launches. Zero
    * means unavailable capture, not a closed descriptor. This does not certify
    * that the command launches, reads fd 0, or cannot open a terminal itself. */
