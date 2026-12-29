@@ -42,6 +42,22 @@ child=$!
 winner=stale
 if wait -fn -p winner -- "$!" 2>/dev/null; then exit 108; else rc=$?; fi
 [[ $rc == 127 && $winner == "$child" ]] || exit 109
+# Which child wins is scheduler-dependent. The returned status must match
+# the winning PID, and the other child must retain its independent result.
+( sleep 1; exit 0 ) &
+a=$!
+( sleep 1; exit 7 ) &
+b=$!
+if wait -fn -p winner -- "$a" "$b" 2>/dev/null; then rc=0; else rc=$?; fi
+if [[ $winner == "$a" ]]; then
+  [[ $rc == 0 ]] || exit 110
+  if wait "$b"; then exit 111; else [[ $? == 7 ]] || exit 112; fi
+elif [[ $winner == "$b" ]]; then
+  [[ $rc == 7 ]] || exit 113
+  wait "$a" || exit 114
+else
+  exit 115
+fi
 ]=]
   RESULT_VARIABLE status ERROR_VARIABLE diagnostic TIMEOUT 5)
 if(NOT "${status}" STREQUAL "0" OR NOT "${diagnostic}" STREQUAL "")

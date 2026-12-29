@@ -7458,6 +7458,8 @@ tokenizer_test_current_shell_metaprogramming_semantic_contract(void) {
       "wait -np >report target",
       "wait -np target --",
       "wait -np target -- 123",
+      "wait -np target -- $candidate",
+      "wait -np target -- \"$a\" \"$b\" \"$c\"",
       "wait -np target -- \"$!\" \"$!\"",
       "wait -np PATH -- ''",
       "wait -np I\\\nFS -- ''",
@@ -7569,6 +7571,8 @@ tokenizer_test_current_shell_metaprogramming_semantic_contract(void) {
       "wait -np --",
       "wait -np bad/name -- 123",
       "wait -np winner -- ''",
+      "wait -n -p winner -- \"$pid\"",
+      "wait -n -p winner -- \"$a\" \"$b\"",
       "wait -np winner -- \"$!\"",
       "wait -n -p winner -- '' ''",
       /* Bash stops at a letter that is no option, or at a word that is not

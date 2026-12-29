@@ -9088,7 +9088,7 @@ static SHELL_NONNULL(1, 3) const dep_token_t *dep_wait_invocation_result(
     if (option.kind == SHELL_WAIT_WORD_RESULT_NEXT) {
       const dep_token_t *target;
       *form = dep_wait_result_tail(tokens, i, flags, &target);
-      if (*form == SHELL_WAIT_RESULT_EMPTY || *form == SHELL_WAIT_RESULT_LAST)
+      if (*form == SHELL_WAIT_RESULT_EMPTY || shell_wait_result_selects(*form))
         return target;
     }
     break;
@@ -9197,7 +9197,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) void dep_prepare_named_mutations(
       mutations->effects[mutations->count++] = (dep_named_effect_t){
           .token = *target,
           .kind = DEP_NAMED_EFFECT_UNSET,
-          .presence = form == SHELL_WAIT_RESULT_LAST
+          .presence = shell_wait_result_selects(form)
                           ? SHELL_TEST_FALSE | SHELL_TEST_TRUE
                           : SHELL_TEST_FALSE,
           /* Without a qualified result, raw failure can mean assignment
@@ -14775,7 +14775,7 @@ static SHELL_NONNULL(1) uint8_t
         const dep_token_t *target;
         shell_wait_result_state_t state =
             dep_wait_result_tail(tokens, i, flags, &target);
-        if (state == SHELL_WAIT_RESULT_LAST)
+        if (shell_wait_result_selects(state))
           return SHELL_DEP_RETURN_EITHER;
         return (state == SHELL_WAIT_RESULT_NAME ||
                 state == SHELL_WAIT_RESULT_INVALID ||

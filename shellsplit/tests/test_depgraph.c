@@ -2518,6 +2518,8 @@ TEST(global_declaration_and_export_array_options) {
     const char *source;
     shell_conditional_truth_t truth;
   } cases[] = {
+      {"unset x; wait -np x -- \"$a\" \"$b\"; [[ -v x ]]",
+       SHELL_CONDITIONAL_UNKNOWN},
       {"unset x; wait -np x -- \"$!\"; [[ -v x ]]", SHELL_CONDITIONAL_UNKNOWN},
       {"unset x; wait -np x -- ''; [[ -v x ]]", SHELL_CONDITIONAL_FALSE},
       {"x=old; wait -np x -- ''; [[ -v x ]]", SHELL_CONDITIONAL_UNKNOWN},

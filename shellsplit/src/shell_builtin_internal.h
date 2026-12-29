@@ -296,6 +296,8 @@ typedef enum {
   SHELL_WAIT_RESULT_FIRST_SELECTOR,
   SHELL_WAIT_RESULT_EMPTY,
   SHELL_WAIT_RESULT_LAST,
+  SHELL_WAIT_RESULT_NAMED_ONE,
+  SHELL_WAIT_RESULT_NAMED_TWO,
   SHELL_WAIT_RESULT_UNCOVERED,
 } shell_wait_result_state_t;
 
@@ -318,8 +320,9 @@ static inline SHELL_NONNULL(1) bool shell_wait_result_plain_name(
 
 /* Once a separate -p operand has been reached, recognize no target, a
  * final invalid target, or a plain scalar followed by only explicitly
- * empty next-job operands or one quoted last PID. Empty selectors can
- * clear the target, but only the PID selector can name a job result. */
+ * empty next-job operands, one quoted last PID, or one or two quoted
+ * scalar selectors. The named selectors are safe from option parsing,
+ * not a proof of their bytes or actual job eligibility. */
 static inline SHELL_NONNULL(3) shell_wait_result_state_t
     shell_wait_result_word(shell_wait_result_state_t state, unsigned flags,
                            const char *raw, size_t length) {
@@ -340,18 +343,37 @@ static inline SHELL_NONNULL(3) shell_wait_result_state_t
     break;
   case SHELL_WAIT_RESULT_FIRST_SELECTOR:
   case SHELL_WAIT_RESULT_EMPTY:
-    if (state == SHELL_WAIT_RESULT_FIRST_SELECTOR &&
-        shell_word_special_reference(raw, length, "!", true))
-      return SHELL_WAIT_RESULT_LAST;
+    if (state == SHELL_WAIT_RESULT_FIRST_SELECTOR) {
+      const char *name;
+      size_t name_length;
+      if (shell_word_special_reference(raw, length, "!", true))
+        return SHELL_WAIT_RESULT_LAST;
+      if (shell_word_quoted_named_parameter(raw, length, &name, &name_length))
+        return SHELL_WAIT_RESULT_NAMED_ONE;
+    }
     if (shell_source_visit_static_argument(
             raw, length, shell_wait_result_observed_byte, NULL))
       return SHELL_WAIT_RESULT_EMPTY;
     break;
+  case SHELL_WAIT_RESULT_NAMED_ONE: {
+    const char *name;
+    size_t name_length;
+    if (shell_word_quoted_named_parameter(raw, length, &name, &name_length))
+      return SHELL_WAIT_RESULT_NAMED_TWO;
+    break;
+  }
+  case SHELL_WAIT_RESULT_NAMED_TWO:
   case SHELL_WAIT_RESULT_LAST:
   case SHELL_WAIT_RESULT_UNCOVERED:
     break;
   }
   return SHELL_WAIT_RESULT_UNCOVERED;
+}
+
+/* A requested selector is not a proof that a job was eligible. */
+static inline bool shell_wait_result_selects(shell_wait_result_state_t s) {
+  return s == SHELL_WAIT_RESULT_LAST || s == SHELL_WAIT_RESULT_NAMED_ONE ||
+         s == SHELL_WAIT_RESULT_NAMED_TWO;
 }
 
 static inline bool shell_wait_result_incomplete(shell_wait_result_state_t s) {
