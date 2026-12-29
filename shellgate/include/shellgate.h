@@ -2580,6 +2580,11 @@ typedef struct {
    * it. When a position is selected, that slot must be in the prefix.
    * This checks the declared list, not which image the shell would run. */
   bool path_list_executable_precedes_relative;
+  /* Require the bound executable directory before all entries in these
+   * framed absolute lexical subtrees. An entry cannot be its own preceding
+   * witness. A relative entry with an unproved anchor can be a possible
+   * competitor. The list is copied on install and says nothing about lookup. */
+  sg_effect_operand_bytes_t path_list_executable_before_subtrees;
 
   /* On fixed environment search lists and executable-request environment
    * lists admitting relative entries, interpret a zero-width component as the

@@ -59128,6 +59128,33 @@ static void test_fixed_toolchain_path_list_with_cwd_alternatives(void) {
                     "/project/tool/bin/worker",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
                     exact_directory.id);
+  exact_directory.first.path_list_executable_precedes_relative = false;
+  exact_directory.first.path_list_executable_directory_position = 0u;
+  char competitors[] = "20:/project/tool/compat,";
+  exact_directory.first.path_list_executable_before_subtrees =
+      (sg_effect_operand_bytes_t){competitors, sizeof competitors - 1u};
+  CHECK(sg_gate_set_effect_rules(gate, &exact_directory, 1) == SG_OK);
+  competitors[3] = 'X';
+  check_with_limits(gate,
+                    "TOOL_OVERRIDE=/project/tool/lib:/project/tool/bin:"
+                    "/project/tool/compat /project/tool/bin/worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "cd ./tool && TOOL_OVERRIDE=compat:/project/tool/bin "
+                    "/project/tool/bin/worker",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    exact_directory.id);
+  check_with_limits(gate,
+                    "cd \"$unknown\"; TOOL_OVERRIDE=compat:/project/tool/bin "
+                    "/project/tool/bin/worker",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+                    exact_directory.id);
+  exact_directory.first.path_list_executable_before_subtrees =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("17:/project/tool/bin,");
+  CHECK(sg_gate_set_effect_rules(gate, &exact_directory, 1) == SG_OK);
+  check_with_limits(
+      gate, "TOOL_OVERRIDE=/project/tool/bin /project/tool/bin/worker", &limits,
+      SG_EFFECT_MATCH, SG_VERDICT_DENY, exact_directory.id);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
 
   check_with_limits(gate,
