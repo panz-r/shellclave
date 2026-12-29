@@ -4327,6 +4327,12 @@ typedef enum {
    * No filesystem identity, buffering or progress is inferred. */
   SG_EFFECT_REQUIRE_ORDERED_COPY,
 
+  /* Require an exact multiplicity of the first command role at every
+   * reached invocation of the second, excluding the checkpoint itself.
+   * Each selected attempt contributes one unit unless raw success is
+   * requested. Independent rules describe a finite manifest. */
+  SG_EFFECT_REQUIRE_PRIOR_MULTIPLICITY,
+
   /* A COMMAND_HELPER_KEY labels a wrapper invocation for the same
    * route-local distinct-byte-key caps. Do not mix keys from exclusive
    * alternatives or treat several calls with one key as distinct. */
@@ -4917,6 +4923,9 @@ typedef struct {
   /* REQUIRE_ORDERED_COPY only. Use separate trie-selected rules for
    * different layouts/directions; unlisted forms convey no contract. */
   sg_effect_ordered_copy_t ordered_copy;
+  /* REQUIRE_PRIOR_MULTIPLICITY only. Zero requires no prior contribution. */
+  uint16_t prior_multiplicity;
+  bool prior_multiplicity_raw_success;
 } sg_effect_rule_t;
 
 #define SG_EFFECT_MAX_ATTEMPTS 8u

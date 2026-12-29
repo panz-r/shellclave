@@ -5615,6 +5615,9 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   if (r->action != SG_EFFECT_REQUIRE_ORDERED_COPY &&
       (copy.direction || copy.from || copy.to || copy.count))
     return false;
+  if (r->action != SG_EFFECT_REQUIRE_PRIOR_MULTIPLICITY &&
+      (r->prior_multiplicity || r->prior_multiplicity_raw_success))
+    return false;
   if (r->action == SG_EFFECT_REQUIRE_APPROVED_LITERAL_PATH_WORD
           ? !r->path_word_argument ||
                 r->path_word_argument >= SHELL_DEP_MAX_TOKENS
@@ -6621,6 +6624,11 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
            valid_clause(&r->second) &&
            !r->first.operand_model->route_key_relative_to_invocation &&
            !r->second.operand_model->route_key_relative_to_invocation;
+  if (r->action == SG_EFFECT_REQUIRE_PRIOR_MULTIPLICITY)
+    return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
+           r->second.kind == SG_EFFECT_COMMAND && r->second.owner_policy &&
+           !r->join && !r->invalidator && r->prior_multiplicity < UINT16_MAX &&
+           valid_clause(&r->first) && valid_clause(&r->second);
   if (r->action == SG_EFFECT_REQUIRE_ORDERED_COPY)
     return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
            !r->invalidator && !r->join && valid_clause(&r->first) &&
@@ -7678,7 +7686,8 @@ static SHELL_NONNULL(1) bool unary_cwd_match_rule(
 /* A step is immutable after installation. Choose its analysis queries
  * once; evaluating the policy still builds each needed index lazily. */
 static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
-  if (rule->action == SG_EFFECT_REQUIRE_INVARIANT_INVOCATION_COUNT)
+  if (rule->action == SG_EFFECT_REQUIRE_INVARIANT_INVOCATION_COUNT ||
+      rule->action == SG_EFFECT_REQUIRE_PRIOR_MULTIPLICITY)
     return SG_FLOW_UNARY_COMMAND;
   if (rule->action == SG_EFFECT_REQUIRE_ORDERED_COPY)
     return SG_FLOW_UNARY_COMMAND;
@@ -27833,6 +27842,85 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t
   return SG_OK;
 }
 
+/* Project two roles onto the shared command phase index and reuse the SCC
+ * count kernel. A possible checkpoint is queried too; its absence is not
+ * a lower count for the routes on which it is actually visited. */
+static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t eval_prior_multiplicity(
+    const sg_effect_step_t *step, const shell_dep_graph_t *graph,
+    const shell_flow_graph_t *flow, const shell_flow_point_set_t *reached,
+    const shell_flow_command_index_t *commands, flow_schedule_cache_t *schedule,
+    command_subject_index_t *subjects, uint32_t *visits,
+    sg_effect_result_t *best, int *rank) {
+  unsigned charge =
+      2u * graph->node_count + (flow ? 4u * flow->point_count : 0u);
+  if (charge > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += charge;
+  uint8_t checkpoint = SHELL_FLOW_NO_OWNER;
+  bool omitted = false;
+  shell_flow_owner_set_t must_owner = {0}, may_owner = {0}, stops = {0};
+  const st_policy_t *post = step->rule.first.owner_policy;
+  const st_policy_t *check = step->rule.second.owner_policy;
+  for (uint32_t owner = 0; owner < graph->node_count; ++owner) {
+    const shell_dep_node_t *node = &graph->nodes[owner];
+    if (node->type != SHELL_NODE_CMD ||
+        node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
+      continue;
+    shell_flow_invocation_status_t status =
+        commands
+            ? shell_flow_command_invocation_status(commands, (uint8_t)owner)
+            : SHELL_FLOW_INVOCATION_UNMODELED;
+    if (status == SHELL_FLOW_INVOCATION_UNREACHED)
+      continue;
+    sg_error_t error = SG_OK;
+    fact_truth_t stop = memoized_command_test(subjects, node, check, &error);
+    if (error != SG_OK)
+      return error;
+    if (stop != FACT_NO) {
+      if (checkpoint == SHELL_FLOW_NO_OWNER)
+        checkpoint = (uint8_t)owner;
+      if (status == SHELL_FLOW_INVOCATION_UNMODELED)
+        omitted = true;
+      else
+        shell_flow_owner_insert(&stops, (uint8_t)owner);
+    }
+    fact_truth_t add = memoized_command_test(subjects, node, post, &error);
+    if (error != SG_OK)
+      return error;
+    if (add == FACT_NO)
+      continue;
+    if (status == SHELL_FLOW_INVOCATION_UNMODELED)
+      omitted = true;
+    else {
+      shell_flow_owner_insert(&may_owner, (uint8_t)owner);
+      if (add == FACT_YES)
+        shell_flow_owner_insert(&must_owner, (uint8_t)owner);
+    }
+  }
+  if (checkpoint == SHELL_FLOW_NO_OWNER)
+    return SG_OK;
+  bool raw = step->rule.prior_multiplicity_raw_success;
+  if (!omitted && flow) {
+    shell_flow_point_set_t must = {0}, may = {0}, exits = {0};
+    const uint16_t *points = raw ? commands->success : commands->invocation;
+    uint16_t count = raw ? commands->success_count : commands->invocation_count;
+    shell_flow_project_owners(flow, points, count, &must_owner, &must);
+    shell_flow_project_owners(flow, points, count, &may_owner, &may);
+    shell_flow_project_owners(flow, commands->invocation,
+                              commands->invocation_count, &stops, &exits);
+    ensure_flow_schedule(flow, reached, schedule);
+    shell_flow_visit_count_range_t result;
+    shell_flow_prefix_count_range(flow, SHELL_FLOW_ENTRY_ID, &schedule->value,
+                                  &must, &may, &exits, &result);
+    if (result.reached && result.minimum == step->rule.prior_multiplicity &&
+        result.maximum == step->rule.prior_multiplicity)
+      return SG_OK;
+  }
+  consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, checkpoint,
+           UINT32_MAX);
+  return SG_OK;
+}
+
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t eval_prior_exact_status(
     const sg_effect_step_t *step, const shell_dep_graph_t *graph,
     const shell_flow_graph_t *flow, shell_flow_reverse_t *reverse,
@@ -41731,6 +41819,15 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
       error =
           eval_each_argument(step, graph, commands_indexed ? &commands : NULL,
                              arguments, &each_argument, &visits, &best, &rank);
+      if (error != SG_OK)
+        return error;
+      continue;
+    }
+    if (step->rule.action == SG_EFFECT_REQUIRE_PRIOR_MULTIPLICITY) {
+      error = eval_prior_multiplicity(
+          step, graph, modeled ? &flow : NULL, modeled ? &reached : NULL,
+          commands_indexed ? &commands : NULL, &schedule, &subjects, &visits,
+          &best, &rank);
       if (error != SG_OK)
         return error;
       continue;

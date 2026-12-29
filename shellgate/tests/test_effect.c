@@ -11919,6 +11919,73 @@ static void test_final_newline_loss_through_capture_replay(void) {
   st_policy_free(producer);
 }
 
+static void test_manifest_checks_prior_multiplicity_at_each_checkpoint(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *a = command_policy("post A");
+  st_policy_t *b = command_policy("post B");
+  st_policy_t *end = command_policy("reconcile");
+  st_policy_t *all = command_policy("post *");
+  sg_effect_rule_t rules[3] = {{
+      .id = 60681,
+      .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = a},
+      .second = {.kind = SG_EFFECT_COMMAND, .owner_policy = end},
+      .action = SG_EFFECT_REQUIRE_PRIOR_MULTIPLICITY,
+      .outcome = SG_VERDICT_DENY,
+      .prior_multiplicity = 2,
+  }};
+  rules[1] = rules[0];
+  rules[1].id++;
+  rules[1].first.owner_policy = b;
+  rules[1].prior_multiplicity = 1;
+  rules[2] = rules[0];
+  rules[2].id += 2;
+  rules[2].first.owner_policy = all;
+  rules[2].prior_multiplicity = 3;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 3) == SG_OK);
+  check(gate, "post A; post B; post A; reconcile", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "post A; post B; post B; reconcile", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rules[0].id);
+  check(gate, "post A; post B; post A; post C; reconcile", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rules[2].id);
+  check(gate, "post B; reconcile; post A; post A; reconcile", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rules[0].id);
+  check(gate, "post A; if probe; then post B; post A; reconcile; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "post A; if probe; then post A; fi; post B; reconcile",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rules[0].id);
+  check(gate, "post A; post B; post \"$customer\"; reconcile",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rules[0].id);
+  check(gate, "post B; false && reconcile", SG_EFFECT_NO_MATCH, 0, 0);
+  rules[0].prior_multiplicity_raw_success = true;
+  rules[1].prior_multiplicity_raw_success = true;
+  rules[2].prior_multiplicity_raw_success = true;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 3) == SG_OK);
+  check(gate, "post A && post B && post A && reconcile", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "post A; post B; post A; reconcile", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rules[0].id);
+  /* The selected checkpoint is also a member of this counting policy.
+   * It doesn't count toward its own prerequisite. */
+  st_policy_t *combined = command_policy("post *");
+  add_command_pattern(combined, "reconcile");
+  rules[2].first.owner_policy = combined;
+  rules[2].prior_multiplicity_raw_success = false;
+  CHECK(sg_gate_set_effect_rules(gate, &rules[2], 1) == SG_OK);
+  check(gate, "post A; post B; post A; reconcile", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "post A; post B; reconcile; reconcile", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rules[2].id);
+  rules[0].prior_multiplicity = UINT16_MAX;
+  CHECK(sg_gate_set_effect_rules(gate, rules, 3) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(combined);
+  st_policy_free(all);
+  st_policy_free(end);
+  st_policy_free(b);
+  st_policy_free(a);
+}
+
 static void test_ordered_copy_requires_intact_source(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -70696,6 +70763,7 @@ int main(void) {
   test_raw_record_operand_excludes_actual_delimiter();
   test_label_bounds_actual_argv_bytes();
   test_ordered_copy_requires_intact_source();
+  test_manifest_checks_prior_multiplicity_at_each_checkpoint();
   test_final_newline_loss_through_capture_replay();
   test_cartesian_tuples_require_each_field_admitted();
   test_public_observation_count_must_not_depend_on_branch();
