@@ -5656,6 +5656,51 @@ static void compact_group_descriptor_setups(void) {
   }
 }
 
+/* Bare and quoted singular status expansions are one case subject. Do not
+ * conflate a status read with a literal, a named scalar, or an affine word,
+ * and do not infer which numeric branch the prior external command takes. */
+static void case_incoming_status_dispatch(void) {
+  static const struct {
+    const char *selector;
+    bool incoming, graph;
+    unsigned bodies;
+  } cases[] = {
+      {"$?", true, true, 3},        {"\"$?\"", true, true, 3},
+      {"${?}", true, true, 3},      {"\"${?}\"", true, true, 3},
+      {"'$?'", false, true, 0},     {"\"$status\"", false, true, 3},
+      {"\"x$?\"", false, false, 0},
+  };
+  static shell_dep_graph_t dep;
+  shell_flow_graph_t flow;
+  for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
+    char source[128];
+    int length =
+        snprintf(source, sizeof source,
+                 "lookup; case %s in 0) first;; 1) second;; 2) third;; esac",
+                 cases[t].selector);
+    CHECK(length > 0 && (size_t)length < sizeof source);
+    CHECK(shellsplit_test_dep_graph_parse(source, (size_t)length, "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    unsigned selectors = 0;
+    for (uint32_t n = 0; n < dep.node_count; ++n) {
+      if (dep.nodes[n].type != SHELL_NODE_GROUP)
+        continue;
+      CHECK(dep.nodes[n].group.case_reads_incoming_status == cases[t].incoming);
+      ++selectors;
+    }
+    CHECK(selectors == 1);
+    CHECK(shell_flow_graph_build(&dep, &flow) == cases[t].graph);
+    if (!cases[t].graph)
+      continue;
+    shell_flow_point_set_t reached;
+    shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_command_index_t index;
+    shell_flow_command_index_build(&flow, &reached, &index);
+    CHECK(index.invocation_count == cases[t].bodies + 1u);
+  }
+}
+
 static void excluded_case_commands(void) {
   static const char *source =
       "case build in other) if probe; then (skipped); else also_skipped; "
@@ -18323,6 +18368,7 @@ int main(void) {
   ordered_elif_setup_dominance();
   nested_ordered_group_setup();
   compact_group_descriptor_setups();
+  case_incoming_status_dispatch();
   excluded_case_commands();
   wide_case_routes();
   uncertified_compounds();

@@ -25825,6 +25825,18 @@ static SHELL_NONNULL(1, 3) void dep_parameter_read(const char *name,
   edge->flags = SHELL_DEP_EDGE_FLAG_ENV_READ;
 }
 
+/* Quotes here change neither cardinality nor the bytes of a case
+ * selector. Accept only the entire expansion, not even a literal affix. */
+static SHELL_NONNULL(1) bool dep_case_incoming_status(const char *text,
+                                                      size_t length) {
+  if (length >= 2 && text[0] == '"' && text[length - 1u] == '"') {
+    ++text;
+    length -= 2u;
+  }
+  return (length == 2 && !memcmp(text, "$?", 2)) ||
+         (length == 4 && !memcmp(text, "${?}", 4));
+}
+
 static SHELL_NONNULL(1) bool dep_case_status_scalar(const dep_token_t *word) {
   const char *name;
   size_t length;
@@ -25877,10 +25889,13 @@ static SHELL_NONNULL(1, 2, 4, 5) shell_dep_error_t
       eligible && !subject ? word->len : 0,
       plan->possible + plan->arm_base[group], &plan->group[group]);
   if (parsed == SHELL_OK) {
+    bool incoming = eligible && !subject &&
+                    dep_case_incoming_status(word->start, word->len);
     plan->status_selector[group] =
-        eligible &&
-        (literal_selector || (!subject && dep_case_status_scalar(word)));
+        eligible && (literal_selector || incoming ||
+                     (!subject && dep_case_status_scalar(word)));
     graph->nodes[owner].group.case_selector_unresolved = eligible && !subject;
+    graph->nodes[owner].group.case_reads_incoming_status = incoming;
     graph->nodes[owner].group.case_selection_approximate =
         eligible && plan->group[group].choices > 1;
   }
@@ -36588,6 +36603,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
                                     : NULL;
     node->group.case_selector_length = group->case_selector_length;
     node->group.case_selector_unresolved = false;
+    node->group.case_reads_incoming_status = false;
     node->group.case_selection_approximate = false;
     node->group.case_join_imprecise = false;
     node->group.parent =
@@ -56735,10 +56751,15 @@ dep_validate_graph(const shell_dep_graph_t *g) {
       if ((n->group.kind != SHELL_GROUP_CASE &&
            (n->group.case_selector || n->group.case_selector_length ||
             n->group.case_selector_unresolved ||
+            n->group.case_reads_incoming_status ||
             n->group.case_selection_approximate ||
             n->group.case_join_imprecise)) ||
           (n->group.case_selection_approximate &&
            !n->group.case_selector_unresolved) ||
+          (n->group.case_reads_incoming_status &&
+           (!n->group.case_selector_unresolved ||
+            !dep_case_incoming_status(n->group.case_selector,
+                                      n->group.case_selector_length))) ||
           (n->group.kind == SHELL_GROUP_CASE &&
            n->group.case_selector_unresolved &&
            n->group.case_selector_length <= 4096 &&

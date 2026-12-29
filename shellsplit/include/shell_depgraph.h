@@ -1281,6 +1281,10 @@ typedef struct {
   const char *case_selector;
   uint32_t case_selector_length;
   bool case_selector_unresolved;
+  /* One unmodified incoming status expansion ($? or its braced/quoted
+   * forms), not a named scalar or a case with a computed selector. The
+   * numeric result is not established by this source certificate. */
+  bool case_reads_incoming_status;
   bool case_selection_approximate;
   /* Joining completions discarded a known directory or exceeded the route
    * correlation bound. The graph retains conservative effects. */
