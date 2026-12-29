@@ -3673,9 +3673,14 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
        c->traversal_relative_target_subtrees) ||
       ((c->traversal_required_target_subtrees | zone_forms) >> target_zones))
     return false;
-  for (size_t j = target_zones; j < EFFECT_PATH_ROOT_LIMIT; ++j)
-    if (c->traversal_subtree_maximum_targets[j])
+  for (size_t j = 0; j < EFFECT_PATH_ROOT_LIMIT; ++j) {
+    unsigned minimum = c->traversal_subtree_target_depth[j].minimum;
+    unsigned maximum = c->traversal_subtree_target_depth[j].maximum_plus_one;
+    if ((j >= target_zones &&
+         (minimum || maximum || c->traversal_subtree_maximum_targets[j])) ||
+        (maximum && minimum >= maximum))
       return false;
+  }
   if ((requires_traversal_root_origin(c) || c->traversal_target_request_form ||
        c->maximum_traversal_root_depth || c->minimum_traversal_root_depth ||
        c->minimum_traversal_target_depth || c->traversal_root_strict) &&
@@ -15818,7 +15823,7 @@ typedef struct {
   size_t allowed_count;
   unsigned outstanding, absolute, relative;
   size_t unknown;
-  const uint16_t *limits;
+  const sg_effect_clause_t *clause;
   uint16_t spare[EFFECT_PATH_ROOT_LIMIT];
 } traversal_subtrees_t;
 
@@ -15840,8 +15845,9 @@ static SHELL_NONNULL(1, 2) void prepare_traversal_subtrees(
   exclusions->absolute = clause->traversal_absolute_target_subtrees;
   exclusions->relative = clause->traversal_relative_target_subtrees;
   exclusions->unknown = 0u;
-  exclusions->limits = clause->traversal_subtree_maximum_targets;
-  memcpy(exclusions->spare, exclusions->limits, sizeof exclusions->spare);
+  exclusions->clause = clause;
+  memcpy(exclusions->spare, clause->traversal_subtree_maximum_targets,
+         sizeof exclusions->spare);
 }
 
 static SHELL_NONNULL(1) bool traversal_target_outside_subtrees(
@@ -15861,14 +15867,28 @@ static SHELL_NONNULL(1) bool traversal_target_outside_subtrees(
   }
   for (size_t j = 0; j < exclusions->allowed_count; ++j) {
     sg_effect_operand_bytes_t tree = exclusions->allowed[j];
-    if ((tree.length == 1u && tree.data[0] == '.') ||
+    bool all_targets = tree.length == 1u && tree.data[0] == '.';
+    if (all_targets ||
         path_in_lexical_tree(relative, length, tree.data, tree.length)) {
       unsigned bit = 1u << j;
       if ((absolute_request ? exclusions->relative : exclusions->absolute) &
           bit)
         return true;
+      const sg_effect_clause_t *clause = exclusions->clause;
+      unsigned minimum = clause->traversal_subtree_target_depth[j].minimum;
+      unsigned maximum =
+          clause->traversal_subtree_target_depth[j].maximum_plus_one;
+      if (minimum || maximum) {
+        size_t offset =
+            all_targets ? 0u
+                        : (tree.length == length ? length : tree.length + 1u);
+        size_t depth = bounded_suffix_depth(relative + offset, length - offset,
+                                            maximum ? maximum - 1u : minimum);
+        if (depth < minimum || (maximum && depth >= maximum))
+          return true;
+      }
       exclusions->outstanding &= ~bit;
-      if (exclusions->limits[j]) {
+      if (clause->traversal_subtree_maximum_targets[j]) {
         if (!exclusions->spare[j])
           return true;
         --exclusions->spare[j];
@@ -15886,7 +15906,8 @@ static SHELL_NONNULL(1) fact_truth_t
   if (subtrees->outstanding)
     return FACT_UNKNOWN;
   for (size_t j = 0; j < subtrees->allowed_count; ++j)
-    if (subtrees->limits[j] && subtrees->unknown > subtrees->spare[j])
+    if (subtrees->clause->traversal_subtree_maximum_targets[j] &&
+        subtrees->unknown > subtrees->spare[j])
       return FACT_UNKNOWN;
   return FACT_YES;
 }
@@ -17119,6 +17140,9 @@ static SHELL_NONNULL(1, 2) bool same_pathname_window_contract(
              b->traversal_absolute_target_subtrees &&
          a->traversal_relative_target_subtrees ==
              b->traversal_relative_target_subtrees &&
+         !memcmp(a->traversal_subtree_target_depth,
+                 b->traversal_subtree_target_depth,
+                 sizeof a->traversal_subtree_target_depth) &&
          !memcmp(a->traversal_subtree_maximum_targets,
                  b->traversal_subtree_maximum_targets,
                  sizeof a->traversal_subtree_maximum_targets) &&

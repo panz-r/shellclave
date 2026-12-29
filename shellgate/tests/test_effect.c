@@ -35614,6 +35614,33 @@ static void test_direct_traversal_root_in_workspace(void) {
   scoped_tail.first.traversal_relative_target_subtrees = 3u;
   CHECK(sg_gate_set_effect_rules(gate, &scoped_tail, 1) == SG_ERR_INVALID);
 
+  scoped_tail.first.traversal_absolute_target_subtrees = 0u;
+  scoped_tail.first.traversal_relative_target_subtrees = 0u;
+  scoped_tail.first.traversal_allowed_subtrees =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("1:a,1:.,");
+  scoped_tail.first.traversal_subtree_target_depth[0].minimum = 1u;
+  scoped_tail.first.traversal_subtree_target_depth[0].maximum_plus_one = 2u;
+  scoped_tail.first.traversal_subtree_target_depth[1].maximum_plus_one = 2u;
+  CHECK(sg_gate_set_effect_rules(gate, &scoped_tail, 1) == SG_OK);
+  check_with_limits(gate,
+                    "WORK_ROOTS=jobs prune_fixture jobs/stage "
+                    "jobs/stage/a/item jobs/stage/other note",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "WORK_ROOTS=jobs prune_fixture jobs/stage "
+                    "jobs/stage/a note",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, scoped_tail.id);
+  check_with_limits(gate,
+                    "WORK_ROOTS=jobs prune_fixture jobs/stage "
+                    "jobs/stage/a/nested/item note",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, scoped_tail.id);
+  check_with_limits(gate,
+                    "WORK_ROOTS=jobs prune_fixture jobs/stage "
+                    "jobs/stage/other/item note",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, scoped_tail.id);
+  scoped_tail.first.traversal_subtree_target_depth[0].maximum_plus_one = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &scoped_tail, 1) == SG_ERR_INVALID);
+
   sg_effect_rule_t anchored = rule;
   anchored.id += 1000u;
   anchored.first.path_tail_common_root = true;

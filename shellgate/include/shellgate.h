@@ -3105,6 +3105,13 @@ typedef struct {
    * A modeled option prefix is removed before checking the request form. */
   uint8_t traversal_absolute_target_subtrees;
   uint8_t traversal_relative_target_subtrees;
+  /* Independent depth bands measured from each first matching frame, not
+   * from the declared traversal root. A frame itself has depth zero; an
+   * immediate child has depth one. Zero maximum_plus_one is unbounded.
+   * For ".", depth is measured from the traversal root. Lexical only. */
+  struct {
+    uint16_t minimum, maximum_plus_one;
+  } traversal_subtree_target_depth[8];
   /* Disallow selecting the containing approved root itself. Another
    * approved ancestor may prove strict containment. Lexical only. */
   bool traversal_root_strict;
