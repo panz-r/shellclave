@@ -23969,18 +23969,24 @@ static SHELL_NONNULL(1, 2, 5, 6, 7) bool collect_pipe_role_exports(
          out->count;
 }
 
-/* An admitted positive byte edge inside the launch-environment graph
- * connects two certified cohort members in one source scope. Equal
- * name precedence, empty handling and no endpoint-local override mean
- * that they read one winner, not two independently selected alternatives. */
+/* An admitted positive byte edge in this projection can only connect
+ * members of the same certified source cohort and parent scope. */
+static SHELL_NONNULL(1, 2) bool pipe_has_shared_launch_context(
+    const env_flow_context_t *ctx, const uint32_t *owner) {
+  return ctx->flow &&
+         ctx->graph->nodes[owner[0]].cmd.kind == SHELL_COMMAND_SIMPLE &&
+         ctx->graph->nodes[owner[1]].cmd.kind == SHELL_COMMAND_SIMPLE &&
+         ctx->graph->nodes[owner[0]].cmd.status_pipeline_launch_cohort &&
+         ctx->graph->nodes[owner[1]].cmd.status_pipeline_launch_cohort;
+}
+
+/* Within one launch context, identical name order and empty handling
+ * with no local override yield a single inherited winner. */
 static SHELL_NONNULL(1, 2, 3) bool pipe_shared_export_selection(
     const env_flow_context_t *ctx, const env_prefix_index_t *index,
     const uint32_t *owner) {
-  if (!ctx->flow || index->pipe_orders[0] != index->pipe_orders[1] ||
-      ctx->graph->nodes[owner[0]].cmd.kind != SHELL_COMMAND_SIMPLE ||
-      ctx->graph->nodes[owner[1]].cmd.kind != SHELL_COMMAND_SIMPLE ||
-      !ctx->graph->nodes[owner[0]].cmd.status_pipeline_launch_cohort ||
-      !ctx->graph->nodes[owner[1]].cmd.status_pipeline_launch_cohort)
+  if (index->pipe_orders[0] != index->pipe_orders[1] ||
+      !pipe_has_shared_launch_context(ctx, owner))
     return false;
   for (uint16_t order = index->pipe_orders[0] & ~PIPE_ENV_KEEP_EMPTY; order;
        order >>= 3u) {
@@ -35149,13 +35155,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) setting_evidence_t
 
 /* Launch directory lanes describe requests, not runtime aliases. Compare
  * the conservative product across independent endpoints; equally sized
- * covers are not evidence that the two commands observed the same lane. */
+ * covers alone do not link two endpoints. The common launch fact can
+ * relate two complete ordered views of the same parent directory. */
 static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
     pipe_lexical_directories(const shell_dep_graph_t *graph,
                              const uint32_t *owner,
                              const sg_effect_operand_bytes_t *values,
                              const sg_effect_operand_bytes_t *helper,
-                             unsigned helper_roles) {
+                             unsigned helper_roles, bool common_cwd) {
   effect_file_key_t key[2][2];
   sg_effect_operand_bytes_t identity[2][2], tail[2] = {0};
   unsigned count[2];
@@ -35209,9 +35216,12 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
           (sg_effect_operand_bytes_t){key[j][lane].bytes, key[j][lane].length};
     }
   }
+  bool aligned = common_cwd && count[0] == 2u && count[1] == 2u;
   unsigned grades = 0;
   for (unsigned i = 0; i < count[0]; ++i)
     for (unsigned j = 0; j < count[1]; ++j) {
+      if (aligned && i != j)
+        continue;
       sg_effect_operand_bytes_t left = identity[0][i], right = identity[1][j];
       bool left_tail = tail[0].data != NULL, right_tail = tail[1].data != NULL;
       bool equal = equal_operand_bytes(left, right);
@@ -35400,6 +35410,7 @@ typedef struct {
   const shell_dep_graph_t *graph;
   const sg_effect_operand_bytes_t *helper_directory;
   unsigned helper_roles;
+  bool common_cwd;
 } pipe_key_pair_projection_t;
 
 static SHELL_NONNULL(1, 2, 4) fact_truth_t
@@ -35416,7 +35427,8 @@ static SHELL_NONNULL(1, 2, 4) fact_truth_t
           projection->rule->pipe_key_lexical_directory
               ? pipe_lexical_directories(projection->graph, projection->owner,
                                          pair, projection->helper_directory,
-                                         projection->helper_roles)
+                                         projection->helper_roles,
+                                         projection->common_cwd)
               : pipe_values_compatible(pair[0], pair[1], projection->index);
       grades |= 1u << grade;
       if (grade == FACT_UNKNOWN || (grades & (grades - 1u)))
@@ -35522,8 +35534,18 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
                setting_named_rows(endpoint))
       return FACT_UNKNOWN;
   }
+  bool common_cwd = false;
+  if (rule->pipe_key_lexical_directory && !helper_roles &&
+      pipe_has_shared_launch_context(context, owner)) {
+    const shell_dep_cmd_t *left = &subjects->graph->nodes[owner[0]].cmd;
+    const shell_dep_cmd_t *right = &subjects->graph->nodes[owner[1]].cmd;
+    common_cwd = left->cwd_alternate &&
+                 left->cwd_alternate == right->cwd_alternate &&
+                 left->cwd_offset == right->cwd_offset;
+  }
   const pipe_key_pair_projection_t pair = {
-      rule, owner, index, subjects->graph, helper_directory, helper_roles};
+      rule,         owner,     index, subjects->graph, helper_directory,
+      helper_roles, common_cwd};
   if (fallback_roles == 3u &&
       pipe_shared_export_selection(context, index, owner)) {
     pipe_joint_export_projection_t joint = {.pair = &pair, .role = profile};

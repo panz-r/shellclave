@@ -6541,6 +6541,36 @@ static void test_pipe_effective_option_keys(void) {
   check_with_limits(gate, common_profile, &inherited_limits, SG_EFFECT_MATCH,
                     SG_VERDICT_DENY, joint.id);
 
+  sg_effect_rule_t cohort_directory = rule;
+  cohort_directory.id += 840u;
+  cohort_directory.pipe_environment_include_inherited = true;
+  cohort_directory.pipe_key_lexical_directory = true;
+  cohort_directory.first.environment_precedence = "OUT_LAYOUT";
+  cohort_directory.first.environment_precedence_length =
+      sizeof "OUT_LAYOUT" - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &cohort_directory, 1) == SG_OK);
+  const char both_directories[] =
+      "export OUT_LAYOUT=./work || exit 1; "
+      "if inspect_fixture; then cd /left || exit 1; "
+      "else cd /right || exit 1; fi; render_fixture --stdout | ingest_fixture "
+      "-Cwork";
+  check_with_limits(gate, both_directories, &inherited_limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  unsigned two_directories = 0u;
+  for (uint32_t j = 0; j < graph.node_count; ++j)
+    if (graph.nodes[j].type == SHELL_NODE_CMD &&
+        graph.nodes[j].cmd.status_pipeline_launch_cohort &&
+        graph.nodes[j].cmd.cwd_alternate)
+      ++two_directories;
+  CHECK(two_directories == 2u);
+  check_with_limits(gate,
+                    "export OUT_LAYOUT=./work || exit 1; "
+                    "if inspect_fixture; then cd /left || exit 1; "
+                    "else cd /right || exit 1; fi; "
+                    "render_fixture --stdout | ingest_fixture -C/left/work",
+                    &inherited_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+                    cohort_directory.id);
+
   enum { REPEATED_KEYS = 1024 };
   sg_effect_rule_t *repeated = malloc(REPEATED_KEYS * sizeof *repeated);
   CHECK(repeated);
