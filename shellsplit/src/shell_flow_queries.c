@@ -2601,6 +2601,129 @@ static inline SHELL_NONNULL(1) uint16_t
                                      : SHELL_FLOW_NO_POINT;
 }
 
+/* 0–1 shortest paths need no topological assumption. Finalize a point
+ * once; each directed edge can enqueue at most once from that point.
+ * A ring of 2V+1 entries covers all pending updates including stale
+ * duplicates without a heap or a second retained adjacency table. */
+static SHELL_NONNULL(1, 3, 4) void flow_count_min_cyclic(
+    const shell_flow_graph_t *graph, uint16_t start,
+    const shell_flow_point_set_t *must, uint16_t *distance) {
+  enum { QUEUE_SLOTS = 2u * SHELL_FLOW_MAX_POINTS + 1u };
+  uint16_t deque[QUEUE_SLOTS], head = 0, tail = 1u;
+  shell_flow_point_set_t final = {0};
+  deque[0] = start;
+  while (head != tail) {
+    uint16_t at = deque[head];
+    if (++head == QUEUE_SLOTS)
+      head = 0;
+    if (shell_flow_point_contains(&final, at))
+      continue;
+    shell_flow_point_insert(&final, at);
+    bool costs = shell_flow_point_contains(must, at);
+    uint16_t after = (uint16_t)(distance[at] + costs);
+    shell_flow_adjacency_t next = shell_flow_outgoing(graph, at);
+    for (uint16_t e = 0; e < next.count; ++e) {
+      uint16_t to = next.points[e];
+      if (distance[to] <= after)
+        continue;
+      distance[to] = after;
+      if (costs) {
+        deque[tail] = to;
+        if (++tail == QUEUE_SLOTS)
+          tail = 0;
+      } else {
+        head = head ? (uint16_t)(head - 1u) : QUEUE_SLOTS - 1u;
+        deque[head] = to;
+      }
+    }
+  }
+}
+
+static SHELL_NONNULL(1, 2, 3, 4) uint16_t
+    flow_count_max_cyclic(const shell_flow_graph_t *graph,
+                          const shell_flow_components_t *components,
+                          const shell_flow_point_set_t *may,
+                          const shell_flow_point_set_t *exits) {
+  uint16_t incoming[SHELL_FLOW_MAX_POINTS] = {0}, maximum = 0;
+  /* Components of the exact root closure are sink-first. A cycle that
+   * contains an observed point can spend arbitrarily much before leaving.
+   * Cycles without observations have zero marginal cost. */
+  for (uint16_t c = components->count; c-- > 0u;) {
+    uint16_t count = incoming[c];
+    uint16_t lo = components->offsets[c], hi = components->offsets[c + 1u];
+    for (uint16_t i = lo; i < hi && count != UINT16_MAX; ++i) {
+      if (shell_flow_point_contains(may, components->points[i]))
+        count = shell_flow_component_is_cyclic(components, c)
+                    ? UINT16_MAX
+                    : (uint16_t)(count + 1u);
+    }
+    for (uint16_t i = lo; i < hi; ++i) {
+      uint16_t at = components->points[i];
+      if (shell_flow_point_contains(exits, at) && maximum < count)
+        maximum = count;
+      shell_flow_adjacency_t next = shell_flow_outgoing(graph, at);
+      for (uint16_t e = 0; e < next.count; ++e) {
+        uint16_t to = components->component[next.points[e]];
+        if (to != c && incoming[to] < count)
+          incoming[to] = count;
+      }
+    }
+  }
+  return maximum;
+}
+
+void shell_flow_visit_count_range(const shell_flow_graph_t *graph,
+                                  uint16_t start,
+                                  const shell_flow_schedule_t *schedule,
+                                  const shell_flow_point_set_t *must,
+                                  const shell_flow_point_set_t *may,
+                                  const shell_flow_point_set_t *exits,
+                                  shell_flow_visit_count_range_t *out) {
+  uint16_t distance[SHELL_FLOW_MAX_POINTS];
+  memset(distance, 0xff, graph->point_count * sizeof distance[0]);
+  distance[start] = 0;
+  *out = (shell_flow_visit_count_range_t){0};
+  uint16_t minimum = UINT16_MAX, maximum = 0;
+  if (schedule->acyclic) {
+    uint16_t upper[SHELL_FLOW_MAX_POINTS] = {0};
+    for (uint16_t j = 0; j < schedule->order.count; ++j) {
+      uint16_t at = schedule->order.points[j];
+      uint16_t lo =
+          (uint16_t)(distance[at] + shell_flow_point_contains(must, at));
+      uint16_t hi = (uint16_t)(upper[at] + shell_flow_point_contains(may, at));
+      if (shell_flow_point_contains(exits, at)) {
+        if (minimum > lo)
+          minimum = lo;
+        if (maximum < hi)
+          maximum = hi;
+      }
+      shell_flow_adjacency_t next = shell_flow_outgoing(graph, at);
+      for (uint16_t e = 0; e < next.count; ++e) {
+        uint16_t to = next.points[e];
+        if (distance[to] > lo)
+          distance[to] = lo;
+        if (upper[to] < hi)
+          upper[to] = hi;
+      }
+    }
+  } else {
+    flow_count_min_cyclic(graph, start, must, distance);
+    for (uint16_t at = 0; at < graph->point_count; ++at) {
+      if (!shell_flow_point_contains(exits, at) || distance[at] == UINT16_MAX)
+        continue;
+      uint16_t lo =
+          (uint16_t)(distance[at] + shell_flow_point_contains(must, at));
+      if (minimum > lo)
+        minimum = lo;
+    }
+    if (minimum != UINT16_MAX)
+      maximum = flow_count_max_cyclic(graph, &schedule->components, may, exits);
+  }
+  if (minimum != UINT16_MAX)
+    *out = (shell_flow_visit_count_range_t){
+        .reached = true, .minimum = minimum, .maximum = maximum};
+}
+
 static uint32_t flow_umask_copy(uint32_t effect, uint32_t before) {
   uint32_t after = 0;
   bool executable =

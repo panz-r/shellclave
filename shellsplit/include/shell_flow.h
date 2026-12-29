@@ -2472,6 +2472,24 @@ void shell_flow_sparse_total_attempt_frontier(
     const shell_flow_point_set_t *completion_live, uint16_t out[UINT8_MAX + 1u])
     SHELL_NONNULL(1, 2, 4, 6);
 
+typedef struct {
+  bool reached;
+  uint16_t minimum, maximum;
+} shell_flow_visit_count_range_t;
+
+/* Extremal observed point visits along finite walks from start to any
+ * selected exit, inclusive. must is a subset of may; each member counts
+ * one encounter. UINT16_MAX maximum means an observable cycle can reach
+ * a selected exit. Infinite walks which never reach an exit are not
+ * compared. Supply the schedule of this exact unfiltered root closure,
+ * initialized bitsets, and separate output. O(points + edges) time and
+ * scratch, no allocation; the existing SCC partition is reused. */
+void shell_flow_visit_count_range(
+    const shell_flow_graph_t *graph, uint16_t start,
+    const shell_flow_schedule_t *schedule, const shell_flow_point_set_t *must,
+    const shell_flow_point_set_t *may, const shell_flow_point_set_t *exits,
+    shell_flow_visit_count_range_t *out) SHELL_NONNULL(1, 3, 4, 5, 6, 7);
+
 /* Same sparse layout and result index as sparse_label_attempt_limit,
  * but bound the count of distinct labels per walk. Repeated observations
  * of one label count once. Unrelated paths do not share their key sets.

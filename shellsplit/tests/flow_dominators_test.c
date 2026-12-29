@@ -3610,6 +3610,64 @@ static bool expect_brace_product_field(const char *field, size_t length,
   return !test->stop;
 }
 
+static void exit_visit_count_range_handles_branching_and_cycles(void) {
+  shell_flow_graph_t graph = {
+      .point_count = 6,
+      .points = {{.successor_count = 2, .successor = {3, 4}},
+                 {.successor_count = 0},
+                 {.successor_count = 0},
+                 {.successor_count = 1, .successor = {5}},
+                 {.successor_count = 1, .successor = {5}},
+                 {.successor_count = 1, .successor = {1}}}};
+  shell_flow_point_set_t reached, exits = {0}, must = {0}, may = {0};
+  shell_flow_schedule_t schedule;
+  shell_flow_visit_count_range_t count;
+  shell_flow_point_insert(&exits, 1);
+  shell_flow_point_insert(&must, 3);
+  shell_flow_point_insert(&may, 3);
+  shell_flow_point_insert(&may, 5);
+  shell_flow_forward_index(&graph, 0, &reached);
+  shell_flow_schedule_build(&graph, &reached, &schedule);
+  CHECK(schedule.acyclic);
+  shell_flow_visit_count_range(&graph, 0, &schedule, &must, &may, &exits,
+                               &count);
+  CHECK(count.reached && count.minimum == 0 && count.maximum == 2);
+  shell_flow_point_insert(&must, 4);
+  shell_flow_point_insert(&may, 4);
+  shell_flow_visit_count_range(&graph, 0, &schedule, &must, &may, &exits,
+                               &count);
+  CHECK(count.reached && count.minimum == 1 && count.maximum == 2);
+  graph.points[5].successor_count = 2;
+  graph.points[5].successor[1] = 3;
+  shell_flow_forward_index(&graph, 0, &reached);
+  shell_flow_schedule_build(&graph, &reached, &schedule);
+  CHECK(!schedule.acyclic);
+  shell_flow_visit_count_range(&graph, 0, &schedule, &must, &may, &exits,
+                               &count);
+  CHECK(count.reached && count.minimum == 1 && count.maximum == UINT16_MAX);
+  must = may = (shell_flow_point_set_t){0};
+  shell_flow_point_insert(&must, 1);
+  shell_flow_point_insert(&may, 1);
+  shell_flow_visit_count_range(&graph, 0, &schedule, &must, &may, &exits,
+                               &count);
+  CHECK(count.reached && count.minimum == 1 && count.maximum == 1);
+  exits = (shell_flow_point_set_t){0};
+  shell_flow_point_insert(&exits, 2);
+  shell_flow_visit_count_range(&graph, 0, &schedule, &must, &may, &exits,
+                               &count);
+  CHECK(!count.reached && !count.minimum && !count.maximum);
+  /* A reachable positive cycle that cannot reach the requested exit
+   * cannot make its event-count range unbounded. */
+  graph.points[0].successor[1] = 2;
+  graph.points[5].successor[0] = 5;
+  shell_flow_point_insert(&may, 3);
+  shell_flow_forward_index(&graph, 0, &reached);
+  shell_flow_schedule_build(&graph, &reached, &schedule);
+  shell_flow_visit_count_range(&graph, 0, &schedule, &must, &may, &exits,
+                               &count);
+  CHECK(count.reached && count.minimum == 0 && count.maximum == 0);
+}
+
 static void literal_brace_products_keep_each_tuple(void) {
   static shell_dep_graph_t dep;
   static const char *const first[] = {"east-small", "east-large", "west-small",
@@ -19013,6 +19071,7 @@ int main(void) {
   literal_printf_extent_keeps_the_final_newline_run();
   capture_replay_counts_loss_and_literal_replacement();
   literal_brace_products_keep_each_tuple();
+  exit_visit_count_range_handles_branching_and_cycles();
   path_words_keep_process_capability_origin();
   launch_literal_heredoc();
   launch_stdin_original_file();
