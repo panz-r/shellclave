@@ -4415,8 +4415,10 @@ typedef enum {
   SG_EFFECT_REQUIRE_ASSIGNED_READ_RECOVERY,
 
   /* One authored blocking FIFO at an exact absolute pathname. first is
-   * INPUT_OPEN, second OUTPUT_OPEN_TRUNCATE; both carry independent
-   * command-form policies and the same exact path. Count up to eight
+   * INPUT_OPEN, second OUTPUT_OPEN_TRUNCATE or OUTPUT_OPEN for either
+   * truncating or appending write-only opens. Read-write is not a credited
+   * peer. Both carry independent command-form policies and the same
+   * exact path. Count up to eight
    * unmatched async opens at any prefix. An opposite async open can
    * pair; an opposite foreground setup must pair before its body.
    * A wait or completion with an unmatched endpoint cannot pass.

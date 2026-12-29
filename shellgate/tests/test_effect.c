@@ -11951,6 +11951,16 @@ static void test_declared_fifo_requires_async_open_before_parent_peer(void) {
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check_with_limits(gate, "consume <fifo & produce >fifo & consume <fifo; wait",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.second.kind = SG_EFFECT_OUTPUT_OPEN;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "consume <fifo & produce >>fifo; wait", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "produce >>fifo & consume <fifo; wait", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "consume <fifo; produce >>fifo", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "consume <fifo & produce 3<>fifo; wait", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(reader);
   st_policy_free(writer);

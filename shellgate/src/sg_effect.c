@@ -6867,7 +6867,8 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
            !r->join && !r->invalidator;
   if (r->action == SG_EFFECT_REQUIRE_FIFO_RENDEZVOUS)
     return r->first.kind == SG_EFFECT_INPUT_OPEN &&
-           r->second.kind == SG_EFFECT_OUTPUT_OPEN_TRUNCATE &&
+           (r->second.kind == SG_EFFECT_OUTPUT_OPEN_TRUNCATE ||
+            r->second.kind == SG_EFFECT_OUTPUT_OPEN) &&
            r->first.owner_policy && r->second.owner_policy &&
            valid_clause(&r->first) && valid_clause(&r->second) &&
            r->first.path && r->first.path_length && r->first.path[0] == '/' &&
@@ -34027,12 +34028,16 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
       if (path == FACT_NO)
         continue;
       owner = here;
+      uint8_t mode = graph->nodes[doc].doc.path_open_mode;
+      bool blocking_direction =
+          input ? mode == SHELL_DEP_PATH_OPEN_READ
+                : mode == SHELL_DEP_PATH_OPEN_TRUNCATE ||
+                      (role->kind == SG_EFFECT_OUTPUT_OPEN &&
+                       mode == SHELL_DEP_PATH_OPEN_APPEND);
       if (path != FACT_YES || node->type != SHELL_NODE_CMD ||
           node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count ||
           node->cmd.group_depth || node->execution_ordinal ||
-          node->cmd.status_pipeline ||
-          graph->nodes[doc].doc.path_open_mode !=
-              (input ? SHELL_DEP_PATH_OPEN_READ : SHELL_DEP_PATH_OPEN_TRUNCATE))
+          node->cmd.status_pipeline || !blocking_direction)
         goto opaque;
       fact_truth_t subject =
           memoized_command_test(subjects, node, role->owner_policy, &error);
