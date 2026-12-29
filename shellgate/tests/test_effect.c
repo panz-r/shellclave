@@ -59994,6 +59994,40 @@ static void test_fixed_toolchain_path_list_with_cwd_alternatives(void) {
   check_with_limits(
       gate, "TOOL_OVERRIDE=/project/tool/bin /project/tool/bin/worker", &limits,
       SG_EFFECT_MATCH, SG_VERDICT_DENY, exact_directory.id);
+  exact_directory.first.path_list_executable_before_subtrees =
+      (sg_effect_operand_bytes_t){0};
+  char suffixes[] = "10:lib/compat,";
+  exact_directory.first.path_list_executable_before_directory_suffixes =
+      (sg_effect_operand_bytes_t){suffixes, sizeof suffixes - 1u};
+  CHECK(sg_gate_set_effect_rules(gate, &exact_directory, 1) == SG_OK);
+  suffixes[3] = 'X';
+  check_with_limits(gate,
+                    "TOOL_OVERRIDE=/project/tool/bin:/project/tool/lib/compat "
+                    "/project/tool/bin/worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "TOOL_OVERRIDE=/project/tool/lib/compat:/project/tool/bin "
+                    "/project/tool/bin/worker",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    exact_directory.id);
+  check_with_limits(
+      gate,
+      "TOOL_OVERRIDE=/project/tool/mylib/compat:/project/tool/bin "
+      "/project/tool/bin/worker",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "cd \"$unknown\"; TOOL_OVERRIDE=lib/compat:/project/tool/bin "
+      "/project/tool/bin/worker",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, exact_directory.id);
+  check_with_limits(gate,
+                    "cd \"$unknown\"; TOOL_OVERRIDE=compat:/project/tool/bin "
+                    "/project/tool/bin/worker",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+                    exact_directory.id);
+  exact_directory.first.path_list_executable_before_directory_suffixes =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("1:.,");
+  CHECK(sg_gate_set_effect_rules(gate, &exact_directory, 1) == SG_ERR_INVALID);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
 
   check_with_limits(gate,

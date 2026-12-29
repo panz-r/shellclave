@@ -4180,6 +4180,23 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
        !valid_anchored_path_root_frames(before_subtrees.data,
                                         before_subtrees.length, false)))
     return false;
+  sg_effect_operand_bytes_t before_suffixes =
+      c->path_list_executable_before_directory_suffixes;
+  if ((before_suffixes.data || before_suffixes.length) &&
+      (!c->path_list_includes_executable_directory || !before_suffixes.data ||
+       !valid_anchored_path_root_frames(before_suffixes.data,
+                                        before_suffixes.length, true)))
+    return false;
+  if (before_suffixes.length) {
+    shell_netstring_iter_t iter;
+    shell_netstring_iter_init(&iter,
+                              (const unsigned char *)before_suffixes.data,
+                              before_suffixes.length);
+    shell_netstring_view_t field;
+    while (shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK)
+      if (field.payload_length == 1u && field.payload[0] == '.')
+        return false;
+  }
   if (c->executable_request_form &&
       ((!fixed_env_path_list_kind(c->kind) && !executable_path_kind(c->kind) &&
         !executable_environment_roots_kind(c->kind) &&
@@ -7880,6 +7897,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) size_t
   text += clause->path_list_directory_suffix.length;
   text += clause->path_list_position_directory_suffixes.length;
   text += clause->path_list_executable_before_subtrees.length;
+  text += clause->path_list_executable_before_directory_suffixes.length;
   text += clause->helper_binding_descriptor_prefix.length;
   text += clause->helper_directory_prefix.length;
   text += clause->traversal_root_allowed_expansions.length;
@@ -7912,6 +7930,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) void compile_clause(
   copy_operand_bytes(&c->path_list_directory_suffix, next_text);
   copy_operand_bytes(&c->path_list_position_directory_suffixes, next_text);
   copy_operand_bytes(&c->path_list_executable_before_subtrees, next_text);
+  copy_operand_bytes(&c->path_list_executable_before_directory_suffixes,
+                     next_text);
   copy_operand_bytes(&c->helper_binding_descriptor_prefix, next_text);
   copy_operand_bytes(&c->helper_directory_prefix, next_text);
   copy_operand_bytes(&c->traversal_root_allowed_expansions, next_text);
@@ -19374,6 +19394,8 @@ typedef struct {
   size_t last_suffix;
   sg_effect_operand_bytes_t competitors[EFFECT_PATH_ROOT_LIMIT];
   size_t competitor_count;
+  sg_effect_operand_bytes_t competitor_suffixes[EFFECT_PATH_ROOT_LIMIT];
+  size_t competitor_suffix_count;
 } fixed_env_roots_t;
 
 #ifdef SHELLGATE_TEST_ALLOCATOR
@@ -19396,6 +19418,11 @@ static SHELL_NONNULL(3) void prepare_fixed_env_roots(
   out->competitor_count =
       barriers.length ? read_framed_path_roots(barriers.data, barriers.length,
                                                out->competitors)
+                      : 0u;
+  barriers = clause->path_list_executable_before_directory_suffixes;
+  out->competitor_suffix_count =
+      barriers.length ? read_framed_path_roots(barriers.data, barriers.length,
+                                               out->competitor_suffixes)
                       : 0u;
   if (!spec.data) {
     out->count = 0u;
@@ -19451,7 +19478,7 @@ static fact_truth_t search_directory_suffix(launch_environment_root_t root,
 static SHELL_NONNULL(1) bool ordered_executable_directory(
     const fixed_env_path_cover_t *test) {
   return test->clause->path_list_executable_precedes_relative ||
-         test->roots->competitor_count;
+         test->roots->competitor_count || test->roots->competitor_suffix_count;
 }
 
 /* Once a definite competitor appears, later components cannot supply an
@@ -19479,8 +19506,17 @@ static SHELL_NONNULL(1, 2) void note_fixed_path_placement(
           break;
         }
     }
-    lane->preceding_competitors = precedes;
   }
+  for (size_t j = 0;
+       j < test->roots->competitor_suffix_count && precedes != FACT_NO; ++j) {
+    fact_truth_t competitor =
+        search_directory_suffix(anchored, test->roots->competitor_suffixes[j]);
+    if (competitor == FACT_YES)
+      precedes = FACT_NO;
+    else if (competitor == FACT_UNKNOWN)
+      precedes = FACT_UNKNOWN;
+  }
+  lane->preceding_competitors = precedes;
   unsigned wanted = clause->path_list_executable_directory_position;
   if ((wanted && position != wanted) || precedes == FACT_NO ||
       (clause->path_list_executable_precedes_relative && !absolute_prefix))
@@ -19535,7 +19571,7 @@ static SHELL_NONNULL(1, 2, 3) void advance_fixed_path_lane(
      * the unanchored entry never supplies an ordering proof. */
     lane->verdict = FACT_UNKNOWN;
     ++lane->unknown_entries;
-    if (test->roots->competitor_count)
+    if (test->roots->competitor_count || test->roots->competitor_suffix_count)
       note_fixed_path_placement(test, lane, anchored, role, position,
                                 absolute_prefix);
     return;

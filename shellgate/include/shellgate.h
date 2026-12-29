@@ -2626,6 +2626,11 @@ typedef struct {
    * witness. A relative entry with an unproved anchor can be a possible
    * competitor. The list is copied on install and says nothing about lookup. */
   sg_effect_operand_bytes_t path_list_executable_before_subtrees;
+  /* Also treat directories ending in an authored complete-component
+   * suffix as competitors, regardless of which approved root supplies
+   * them. A framed relative suffix is not a substring or glob. The
+   * same executable directory may not be its own competing entry. */
+  sg_effect_operand_bytes_t path_list_executable_before_directory_suffixes;
 
   /* On fixed environment search lists and executable-request environment
    * lists admitting relative entries, interpret a zero-width component as the
