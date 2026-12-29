@@ -25233,7 +25233,6 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14) sg_error_t
         flow_schedule_cache_t *schedule) {
   shell_flow_edge_mask_t edges[SHELL_FLOW_MAX_POINTS];
   uint64_t seeds[SHELL_FLOW_MAX_POINTS];
-  uint16_t offsets[SHELL_FLOW_MAX_POINTS + 1u];
   uint8_t labels[64];
   unsigned count = 0;
   bool end = false;
@@ -25270,11 +25269,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14) sg_error_t
     }
     if (!count)
       break;
-    for (uint16_t p = 0; p <= flow->point_count; ++p)
-      offsets[p] = p <= at ? 0 : (uint16_t)count;
     ensure_flow_schedule(flow, reached, schedule);
-    if (shell_flow_mask_edge_barrier(flow, &schedule->value, seeds, offsets,
-                                     labels, edges, 1) != SHELL_FLOW_NO_POINT)
+    if (shell_flow_mask_edge_barrier_at(flow, &schedule->value, seeds, at,
+                                        labels, (uint16_t)count, edges,
+                                        1u) != SHELL_FLOW_NO_POINT)
       return SG_OK;
   } while (!end);
   *uncovered = false;
