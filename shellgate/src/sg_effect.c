@@ -40483,7 +40483,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
           (step->rule.second.kind == SG_EFFECT_NONE ||
            step->rule.second.kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
            step->rule.second.kind ==
-               SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE)) {
+               SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE ||
+           helper_workspace_launch_scope_rule(&step->rule))) {
         pipe_environment_flow_t lazy = {
             .context = {graph, NULL, NULL, &reached, &schedule},
             .work = &flow,
@@ -40560,9 +40561,10 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
             modeled ? &setup_umask : NULL, selected_covers, &setup_opens,
             &subjects, &visits, &best, &rank, &decided, &data_form);
       else {
-        env_flow_context_t context = {graph, modeled ? &flow : NULL,
-                                      modeled ? &commands : NULL, &reached,
-                                      &schedule};
+        env_flow_context_t context = {
+            graph, (modeled || mask_candidates) ? &flow : NULL,
+            (modeled || mask_candidates) ? &commands : NULL, &reached,
+            &schedule};
         workspace_launch_scope_t scope = {&context, &env_prefix, false};
         error = eval_required_umask(
             step, graph, modeled ? &commands : NULL,
@@ -40702,7 +40704,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
           (step->rule.second.kind == SG_EFFECT_NONE ||
            step->rule.second.kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
            step->rule.second.kind ==
-               SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE)) {
+               SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE ||
+           helper_workspace_launch_scope_rule(&step->rule))) {
         pipe_environment_flow_t lazy = {
             .context = {graph, NULL, NULL, &reached, &schedule},
             .work = &flow,
@@ -40827,9 +40830,10 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
                                       &setup_opens, &subjects, &visits, &best,
                                       &rank, &decided, &data_form);
       } else {
-        env_flow_context_t context = {graph, modeled ? &flow : NULL,
-                                      modeled ? &commands : NULL, &reached,
-                                      &schedule};
+        env_flow_context_t context = {
+            graph, (modeled || limit_candidates) ? &flow : NULL,
+            (modeled || limit_candidates) ? &commands : NULL, &reached,
+            &schedule};
         workspace_launch_scope_t scope = {&context, &env_prefix, false};
         error = eval_required_command(
             step, graph, modeled ? &commands : NULL, &visits, &best, &rank,

@@ -68144,6 +68144,86 @@ static void test_pipeline_launch_attributes_scope_admitted_helper(void) {
   st_policy_free(helper);
 }
 
+static void
+test_pipeline_launch_attributes_scope_effective_helper_workspace(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  st_policy_t *configuration = command_policy("ulimit -St *");
+  add_command_pattern(configuration, "umask *");
+  add_command_pattern(configuration, "export *");
+  st_policy_t *wrapper = command_policy("relay_fixture --directory * -- *");
+  st_policy_t *helper = command_policy("publish_fixture");
+  CHECK(sg_gate_add_policy_borrowed(gate, configuration, SG_VERDICT_ALLOW) ==
+        SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t dir_model = {
+      .shape_policy = wrapper,
+      .command = OPERAND_TEXT("relay_fixture"),
+      .argument = 1u,
+      .helper_window_marker = OPERAND_TEXT("--"),
+      .window_value_options = OPERAND_TEXT("11:--directory,"),
+  };
+  sg_effect_rule_t rule = {
+      .id = 61142,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+      .join = SG_EFFECT_JOIN_OWNER,
+      .first = {.kind = SG_EFFECT_COMMAND_CPU_SOFT_LIMIT,
+                .maximum_soft_limit = 5,
+                .owner_policy = wrapper},
+      .second = {.kind = SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_ENV_PATH_LIST,
+                 .owner_policy = wrapper,
+                 .peer_policy = helper,
+                 .operand_model = &dir_model,
+                 .helper_directory_argument = 2,
+                 .helper_directory_relative_to_wrapper = true,
+                 .relative_environment_root = true,
+                 .environment_name = "FIXTURE_ROOT",
+                 .environment_name_length = sizeof "FIXTURE_ROOT" - 1u},
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "ulimit -St 8 && export FIXTURE_ROOT=/project/jobs && "
+                    "relay_fixture --directory jobs/a -- publish_fixture | "
+                    "peer | [[ a == a ]]",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  shell_flow_graph_t launch;
+  CHECK(!shell_flow_graph_build(&graph, &launch));
+  CHECK(shell_flow_launch_environment_graph_build(&graph, &launch));
+  check_with_limits(
+      gate,
+      "ulimit -St 8 && export FIXTURE_ROOT=/project/jobs && "
+      "FIXTURE_ROOT=/project/away relay_fixture --directory jobs/a -- "
+      "publish_fixture | peer | [[ a == a ]]",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "ulimit -St 8 && FIXTURE_ROOT=$unknown "
+                    "relay_fixture --directory jobs/a -- publish_fixture | "
+                    "peer | [[ a == a ]]",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first = (sg_effect_clause_t){.kind = SG_EFFECT_COMMAND_UMASK,
+                                    .required_umask = 0077,
+                                    .owner_policy = wrapper};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "umask 022; export FIXTURE_ROOT=/project/jobs && "
+                    "relay_fixture --directory jobs/a -- publish_fixture | "
+                    "peer | [[ a == a ]]",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "umask 077; export FIXTURE_ROOT=/project/jobs && "
+                    "relay_fixture --directory jobs/a -- publish_fixture | "
+                    "peer | [[ a == a ]]",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(configuration);
+  st_policy_free(wrapper);
+  st_policy_free(helper);
+}
+
 static void test_pipeline_open_obligations_follow_original_cwd(void) {
   st_policy_t *commands;
   sg_gate_t *gate = pipeline_failure_gate(&commands);
@@ -68813,6 +68893,7 @@ int main(void) {
   test_pipeline_launch_resource_limit_uses_parent_state();
   test_pipeline_launch_umask_uses_parent_state();
   test_pipeline_launch_attributes_scope_admitted_helper();
+  test_pipeline_launch_attributes_scope_effective_helper_workspace();
   test_pipe_setup_failure_preservation();
   test_open_mode_selects_prior_metadata_requirement();
   test_pipe_passive_setup_path_scope();
