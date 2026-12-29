@@ -4449,6 +4449,13 @@ typedef struct {
    * fallback decodes the actual winning name in its authored vocabulary.
    * Retained graphs need capture_launch_env. Missing coverage stays unknown. */
   bool pipe_environment_include_inherited;
+  /* Ordered pipe environment compatibility with inherited capture. A
+   * selected nonempty winner must come from the specified source in
+   * each role (producer bit 0, consumer bit 1). Masks are disjoint.
+   * For KEEP_EMPTY, an empty winner still has a source. The origin of
+   * an unselected fallback row does not qualify or exclude the winner. */
+  uint8_t pipe_environment_local_roles;
+  uint8_t pipe_environment_inherited_roles;
   /* Layered setting rules: interpret a winning environment value as a
    * profile operand of this one-based authored opaque option, rather than
    * comparing it as the effective setting itself. The option comes from

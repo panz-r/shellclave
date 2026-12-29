@@ -5471,6 +5471,14 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   if (r->pipe_environment_include_inherited && !pipe_env_precedence_rule(r) &&
       !pipe_key_inherited_rule(r))
     return false;
+  unsigned pipe_origins =
+      r->pipe_environment_local_roles | r->pipe_environment_inherited_roles;
+  if (pipe_origins &&
+      ((pipe_origins & ~3u) ||
+       (r->pipe_environment_local_roles &
+        r->pipe_environment_inherited_roles) ||
+       !r->pipe_environment_include_inherited || !pipe_env_precedence_rule(r)))
+    return false;
   if ((traversal_unary_targets(&r->first) &&
        ((r->action != SG_EFFECT_REQUIRE && r->action != SG_EFFECT_DENY_IF) ||
         !unary_effect_rule(r))) ||
@@ -7784,6 +7792,9 @@ static SHELL_NONNULL(1, 2) bool same_pipe_evidence_projection(
   return shareable_pipe_evidence(b) &&
          a->pipe_environment_include_inherited ==
              b->pipe_environment_include_inherited &&
+         a->pipe_environment_local_roles == b->pipe_environment_local_roles &&
+         a->pipe_environment_inherited_roles ==
+             b->pipe_environment_inherited_roles &&
          a->pipe_key_lexical_directory == b->pipe_key_lexical_directory &&
          same_pipe_key_role(&a->first, &b->first) &&
          same_pipe_key_role(&a->second, &b->second) &&
@@ -23848,6 +23859,10 @@ static SHELL_NONNULL(1, 2) void prepare_pipe_env_compatibility(
       (active &&
        active->rule.pipe_environment_include_inherited ==
            step->rule.pipe_environment_include_inherited &&
+       active->rule.pipe_environment_local_roles ==
+           step->rule.pipe_environment_local_roles &&
+       active->rule.pipe_environment_inherited_roles ==
+           step->rule.pipe_environment_inherited_roles &&
        equal_operand_bytes(active->rule.pipe_environment_classes,
                            step->rule.pipe_environment_classes) &&
        equal_operand_bytes(active->rule.pipe_environment_pairs,
@@ -23942,31 +23957,44 @@ static SHELL_NONNULL(2) fact_truth_t
 
 /* Apply the role's authored precedence through the shared name census.
  * Reducers classify the winning bytes before the temporary row is reused. */
-static SHELL_NONNULL(1, 2, 5, 6, 8) bool reduce_pipe_role_exports(
-    const env_flow_context_t *ctx, env_prefix_index_t *index, uint8_t owner,
-    unsigned role, uint32_t *visits, sg_error_t *error,
-    effective_env_value_reducer_t reducer, const void *projection) {
+static SHELL_NONNULL(1, 2, 5, 6, 8) fact_truth_t
+    reduce_pipe_role_exports(const env_flow_context_t *ctx,
+                             env_prefix_index_t *index, uint8_t owner,
+                             unsigned role, uint32_t *visits, sg_error_t *error,
+                             effective_env_value_reducer_t reducer,
+                             const void *projection,
+                             enum env_binding_origin origin) {
   uint16_t order = index->pipe_orders[role];
   reducer.row_order = order & ~PIPE_ENV_KEEP_EMPTY;
   if (!reducer.row_order)
-    return false;
+    return FACT_UNKNOWN;
   fact_truth_t grade = reduce_effective_env_winners(
       ctx, index, owner, visits, error, reducer, projection,
-      (order & PIPE_ENV_KEEP_EMPTY) != 0u, FACT_UNKNOWN, NULL, ENV_BINDING_ANY);
-  return *error == SG_OK && grade == FACT_YES;
+      (order & PIPE_ENV_KEEP_EMPTY) != 0u, FACT_UNKNOWN, NULL, origin);
+  return *error == SG_OK ? grade : FACT_UNKNOWN;
+}
+
+static SHELL_NONNULL(1, 2, 5, 6, 7) fact_truth_t
+    grade_pipe_role_exports(const env_flow_context_t *ctx,
+                            env_prefix_index_t *index, uint8_t owner,
+                            unsigned role, uint32_t *visits, sg_error_t *error,
+                            pipe_export_values_t *out,
+                            enum env_binding_origin origin) {
+  out->count = 0;
+  pipe_export_values_t *slot = out;
+  fact_truth_t grade = reduce_pipe_role_exports(
+      ctx, index, owner, role, visits, error,
+      (effective_env_value_reducer_t){.test = collect_pipe_exports}, &slot,
+      origin);
+  return grade == FACT_YES && !out->count ? FACT_UNKNOWN : grade;
 }
 
 static SHELL_NONNULL(1, 2, 5, 6, 7) bool collect_pipe_role_exports(
     const env_flow_context_t *ctx, env_prefix_index_t *index, uint8_t owner,
     unsigned role, uint32_t *visits, sg_error_t *error,
     pipe_export_values_t *out) {
-  out->count = 0;
-  pipe_export_values_t *slot = out;
-  return reduce_pipe_role_exports(
-             ctx, index, owner, role, visits, error,
-             (effective_env_value_reducer_t){.test = collect_pipe_exports},
-             &slot) &&
-         out->count;
+  return grade_pipe_role_exports(ctx, index, owner, role, visits, error, out,
+                                 ENV_BINDING_ANY) == FACT_YES;
 }
 
 /* An admitted positive byte edge in this projection can only connect
@@ -24005,11 +24033,35 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
                                   const uint32_t *owner, uint32_t *visits,
                                   sg_error_t *error) {
   pipe_export_values_t values[2];
-  bool shared = pipe_shared_export_selection(ctx, index, owner);
-  for (unsigned role = 0; role < (shared ? 1u : 2u); ++role)
-    if (!collect_pipe_role_exports(ctx, index, (uint8_t)owner[role], role,
-                                   visits, error, &values[role]))
+  const sg_effect_rule_t *rule = &index->pipe_compatibility->rule;
+  unsigned origins = rule->pipe_environment_local_roles |
+                     rule->pipe_environment_inherited_roles;
+  bool shared = !origins && pipe_shared_export_selection(ctx, index, owner);
+  bool covered = true;
+  for (unsigned role = 0; role < (shared ? 1u : 2u); ++role) {
+    unsigned lane = 1u << role;
+    enum env_binding_origin origin =
+        (rule->pipe_environment_local_roles & lane) ? ENV_BINDING_LOCAL
+        : (rule->pipe_environment_inherited_roles & lane)
+            ? ENV_BINDING_INHERITED
+            : ENV_BINDING_ANY;
+    fact_truth_t grade =
+        grade_pipe_role_exports(ctx, index, (uint8_t)owner[role], role, visits,
+                                error, &values[role], origin);
+    /* A witnessed wrong origin violates the compatibility contract even
+     * if the other endpoint's bytes are unknown. */
+    if (*error != SG_OK)
       return FACT_UNKNOWN;
+    if (grade == FACT_NO)
+      return FACT_NO;
+    if (grade != FACT_YES) {
+      if (!(origins & ~((lane << 1u) - 1u)))
+        return FACT_UNKNOWN;
+      covered = false;
+    }
+  }
+  if (!covered)
+    return FACT_UNKNOWN;
   fact_truth_t proof = FACT_UNKNOWN;
   for (uint8_t i = 0; i < values[0].count; ++i) {
     const pipe_export_values_t *right = &values[!shared];
@@ -35417,7 +35469,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7) bool collect_pipe_role_export_keys(
                                   (effective_env_value_reducer_t){
                                       .classify = collect_pipe_role_profile_key,
                                       .profile_options = options},
-                                  projection) &&
+                                  projection, ENV_BINDING_ANY) == FACT_YES &&
          out->count;
 }
 

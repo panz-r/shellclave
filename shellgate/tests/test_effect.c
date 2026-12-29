@@ -7379,6 +7379,25 @@ static void test_pipe_environment_precedence(void) {
                     "export JOB_ALL=C || exit 1; "
                     "TRACE=${unconfigured:-none} sort_rows | join_rows",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, inherited.id);
+  sg_effect_rule_t role_origins = inherited;
+  role_origins.id += 106u;
+  role_origins.pipe_environment_inherited_roles = 1u;
+  role_origins.pipe_environment_local_roles = 2u;
+  CHECK(sg_gate_set_effect_rules(gate, &role_origins, 1) == SG_OK);
+  check_with_limits(gate,
+                    "export JOB_ALL=C || exit 1; "
+                    "sort_rows | JOB_ALL=C join_rows",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "export JOB_ALL=C || exit 1; sort_rows | join_rows",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, role_origins.id);
+  check_with_limits(gate,
+                    "export JOB_ALL=C || exit 1; "
+                    "JOB_ALL=C sort_rows | JOB_ALL=$other join_rows",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, role_origins.id);
+  role_origins.pipe_environment_local_roles |= 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &role_origins, 1) == SG_ERR_INVALID);
+  CHECK(sg_gate_set_effect_rules(gate, &inherited, 1) == SG_OK);
+
   const char across_export_alternatives[] =
       "if inspect; then export JOB_ALL=C || exit 1; "
       "else export JOB_ALL=POSIX || exit 1; fi; "
