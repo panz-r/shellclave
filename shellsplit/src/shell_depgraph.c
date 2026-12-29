@@ -14704,11 +14704,23 @@ static SHELL_NONNULL(1) uint8_t
         continue;
       case SHELL_WAIT_WORD_USAGE_ERROR:
         return SHELL_DEP_RETURN_FAILURE;
-      case SHELL_WAIT_WORD_RESULT_NEXT:
-        for (++i; i < tokens->count; ++i)
-          if (!dep_skip_nonargument(tokens, &i))
+      case SHELL_WAIT_WORD_RESULT_NEXT: {
+        const dep_token_t *result = NULL;
+        for (++i; i < tokens->count; ++i) {
+          if (dep_skip_nonargument(tokens, &i))
+            continue;
+          const dep_token_t *argument = &tokens->tokens[i];
+          if (result)
+            return shell_wait_option_word(argument->start, argument->len)
+                               .kind == SHELL_WAIT_WORD_END_OPTIONS
+                       ? SHELL_DEP_RETURN_FAILURE
+                       : SHELL_DEP_RETURN_UNPROVED;
+          if (!shell_wait_target_invalid(argument->start, argument->len))
             return SHELL_DEP_RETURN_UNPROVED;
+          result = argument;
+        }
         return SHELL_DEP_RETURN_FAILURE;
+      }
       case SHELL_WAIT_WORD_RESULT_ATTACHED:
         return SHELL_DEP_RETURN_UNPROVED;
       default:

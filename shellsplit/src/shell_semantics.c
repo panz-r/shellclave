@@ -694,6 +694,7 @@ typedef struct {
   bool wait_builtin;
   bool wait_options;
   bool wait_result_pending;
+  bool wait_result_invalid;
   bool registry_report;
   shell_builtin_registry_query_t registry;
   bool test_builtin;
@@ -790,6 +791,7 @@ static SHELL_NONNULL(1, 3, 4) bool semantic_set_builtin_target(
   state->wait_builtin = kind == SHELL_SOURCE_BUILTIN_WAIT;
   state->wait_options = state->wait_builtin;
   state->wait_result_pending = false;
+  state->wait_result_invalid = false;
   state->test_builtin =
       kind == SHELL_SOURCE_BUILTIN_TEST || kind == SHELL_SOURCE_BUILTIN_BRACKET;
   state->test.bracket = kind == SHELL_SOURCE_BUILTIN_BRACKET;
@@ -1800,8 +1802,25 @@ semantic_command_step(semantic_command_task_t *command,
     if (builtin.wait_builtin) {
       /* Redirections do not use up an argv position. Only a following
        * argument can complete this otherwise non-writing usage error. */
-      if (builtin.wait_result_pending)
-        SEMANTIC_COMMAND_DONE(true);
+      if (builtin.wait_result_pending) {
+        if (!shell_wait_target_invalid(input + token.position,
+                                       semantic_word_end - token.position))
+          SEMANTIC_COMMAND_DONE(true);
+        builtin.wait_result_pending = false;
+        builtin.wait_result_invalid = true;
+        continue;
+      }
+      if (builtin.wait_result_invalid) {
+        /* Bash validates the last -p operand after option processing.
+         * Require an explicit boundary before any remaining operands. */
+        if (shell_wait_option_word(input + token.position,
+                                   semantic_word_end - token.position)
+                .kind != SHELL_WAIT_WORD_END_OPTIONS)
+          SEMANTIC_COMMAND_DONE(true);
+        builtin.wait_options = false;
+        builtin.wait_builtin = false;
+        continue;
+      }
       if (builtin.wait_options) {
         if (semantic_word_has_dynamic_syntax(input, input_length, &token,
                                              semantic_word_end)) {

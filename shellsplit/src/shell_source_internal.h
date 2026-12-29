@@ -9058,6 +9058,34 @@ static inline SHELL_NONNULL(1) shell_wait_word_t
   return scan.word;
 }
 
+typedef struct {
+  bool seen;
+  bool bad;
+} shell_wait_target_scan_t;
+
+static inline SHELL_NONNULL(2) bool shell_wait_target_byte(unsigned char byte,
+                                                           void *context) {
+  shell_wait_target_scan_t *target = context;
+  /* Bash can interpret array designators and their subscripts. Do not
+   * infer an identifier error from the punctuation of an array operand. */
+  if (byte < ' ' || byte > '~' || byte == '[' || byte == ']')
+    return false;
+  target->bad |= !(shell_ascii_alnum(byte) || byte == '_') ||
+                 (!target->seen && shell_ascii_digit(byte));
+  target->seen = true;
+  return true;
+}
+
+/* This proves only that a static plain operand is not an identifier.
+ * A valid name is not necessarily a writable ordinary scalar. */
+static inline SHELL_NONNULL(1) bool shell_wait_target_invalid(const char *raw,
+                                                              size_t length) {
+  shell_wait_target_scan_t target = {0};
+  return shell_source_visit_static_argument(raw, length, shell_wait_target_byte,
+                                            &target) &&
+         (target.bad || !target.seen);
+}
+
 /* Static decimal transfer levels may have a leading plus and zeroes.
  * A level larger than the span capacity cannot name an enclosing loop. */
 typedef struct {
