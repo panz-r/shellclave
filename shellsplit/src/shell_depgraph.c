@@ -7638,21 +7638,26 @@ static SHELL_NONNULL(1, 2, 3, 4) dep_setup_bindings_t
   return affected;
 }
 
-/* A redirection-only exec with one literal auxiliary transfer can be
- * framed without knowing the incoming binding. Its setup can fail, so
- * this is an attempt certificate, never an inherited open or success. */
-static SHELL_NONNULL(1, 2) bool dep_persistent_single_aux_transfer(
-    const char *source, const dep_token_list_t *tokens) {
+/* The sole close or transfer of a literal auxiliary binding needs no
+ * assumption about the incoming table. A transfer can still fail. */
+static SHELL_NONNULL(1, 2) shell_dep_aux_edit_kind_t
+    dep_persistent_single_aux_edit(const char *source,
+                                   const dep_token_list_t *tokens) {
   if (tokens->count < 2u ||
       classify_redirect(&tokens->tokens[1]) != DEP_REDIRECT_DUP)
-    return false;
+    return SHELL_DEP_AUX_EDIT_NONE;
   uint32_t token = 1u;
-  dep_fd_op_t copy;
-  return dep_decode_dup_operation(source, tokens, &token, &copy) ==
-             DEP_DUP_PARSED &&
-         token + 1u == tokens->count && dep_fd_op_copies(copy.kind) &&
-         copy.fd >= 3u && copy.target_fd >= 3u && shell_dep_setup_fd(copy.fd) &&
-         shell_dep_setup_fd(copy.target_fd) && copy.fd != copy.target_fd;
+  dep_fd_op_t op;
+  if (dep_decode_dup_operation(source, tokens, &token, &op) != DEP_DUP_PARSED ||
+      token + 1u != tokens->count || op.fd < 3u || !shell_dep_setup_fd(op.fd))
+    return SHELL_DEP_AUX_EDIT_NONE;
+  if (op.kind == DEP_FD_OP_CLOSE)
+    return SHELL_DEP_AUX_EDIT_CLOSE;
+  if (!dep_fd_op_copies(op.kind) || op.target_fd < 3u ||
+      !shell_dep_setup_fd(op.target_fd) || op.fd == op.target_fd)
+    return SHELL_DEP_AUX_EDIT_NONE;
+  return op.kind == DEP_FD_OP_MOVE ? SHELL_DEP_AUX_EDIT_MOVE
+                                   : SHELL_DEP_AUX_EDIT_COPY;
 }
 
 typedef struct {
@@ -24572,6 +24577,7 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
       node->cmd.if_status_entry = SHELL_DEP_IF_LIST_NONE;
       node->cmd.status_file_redirections = false;
       node->cmd.status_stdin_copy_fd = 0;
+      node->cmd.status_persistent_single_aux_edit = SHELL_DEP_AUX_EDIT_NONE;
       node->cmd.status_background_path_opens = 0;
       node->cmd.status_background_path_reads = 0;
       node->cmd.status_async_atom = false;
@@ -39519,10 +39525,14 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         redirects_fd_zero |= (affected & 1u) != 0;
       }
     }
-    if (!file_redirections && setup_foreground && exec_local_setup &&
-        exec_analysis.persistent_redirects && !has_inline_input &&
-        dep_persistent_single_aux_transfer(cmd, tokens))
-      file_redirections = true;
+    shell_dep_aux_edit_kind_t single_aux_edit =
+        setup_foreground && exec_local_setup &&
+                exec_analysis.persistent_redirects && !has_inline_input
+            ? dep_persistent_single_aux_edit(cmd, tokens)
+            : SHELL_DEP_AUX_EDIT_NONE;
+    file_redirections |= single_aux_edit != SHELL_DEP_AUX_EDIT_NONE;
+    node->cmd.status_persistent_single_aux_edit =
+        range->group_depth ? SHELL_DEP_AUX_EDIT_NONE : single_aux_edit;
     node->cmd.status_file_redirections =
         setup_foreground && node->cmd.has_redirections && file_redirections &&
         !files.used_provisional_pipe;
@@ -41086,6 +41096,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
            dep_scoped_builtin_source(&node->cmd, command, tokens->count,
                                      expansion_outcomes)))
         node->cmd.status_builtin_return = exec_certificate;
+      if (node->cmd.status_builtin_return != SHELL_DEP_RETURN_SUCCESS)
+        node->cmd.status_persistent_single_aux_edit = SHELL_DEP_AUX_EDIT_NONE;
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "ulimit") &&
           command_resume->builtin_return == SHELL_DEP_RETURN_UNPROVED &&
@@ -41911,6 +41923,7 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
       node->cmd.status_file_test_polarity = 0;
       node->cmd.status_search_return = false;
       node->cmd.status_stdin_copy_fd = 0;
+      node->cmd.status_persistent_single_aux_edit = SHELL_DEP_AUX_EDIT_NONE;
       node->cmd.status_background_path_opens = 0;
       node->cmd.status_background_path_reads = 0;
       node->cmd.status_async_atom = false;
@@ -57674,6 +57687,14 @@ dep_validate_graph(const shell_dep_graph_t *g) {
              !dep_builtin_stdin_command(&n->cmd)))))
         dep_validation_error(&r, "CMD node %u: invalid launch stdin evidence",
                              i);
+      if (n->cmd.status_persistent_single_aux_edit &&
+          (n->execution_ordinal || n->cmd.group_depth ||
+           n->cmd.status_pipeline || n->cmd.token_count != 1u ||
+           n->cmd.effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT ||
+           !n->cmd.status_file_redirections ||
+           n->cmd.status_builtin_return != SHELL_DEP_RETURN_SUCCESS ||
+           !dep_descriptor_exec_return_shape(&n->cmd)))
+        dep_validation_error(&r, "CMD node %u: inconsistent auxiliary edit", i);
       uint8_t copy = n->cmd.status_stdin_copy_fd;
       if (copy &&
           (copy < 3 || !shell_dep_setup_fd(copy) || !n->cmd.has_redirections ||

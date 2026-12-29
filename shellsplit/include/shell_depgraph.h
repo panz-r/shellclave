@@ -869,6 +869,13 @@ typedef enum {
   SHELL_DEP_STATUS_CASE_PREVIOUS = 0x80,
 } shell_dep_if_list_entry_t;
 
+typedef enum {
+  SHELL_DEP_AUX_EDIT_NONE,
+  SHELL_DEP_AUX_EDIT_CLOSE,
+  SHELL_DEP_AUX_EDIT_COPY,
+  SHELL_DEP_AUX_EDIT_MOVE,
+} shell_dep_aux_edit_kind_t;
+
 typedef struct {
   shell_command_kind_t kind;
   /* Borrowed CONDITIONAL spans in source/expansion order, separate from argv.
@@ -1114,6 +1121,10 @@ typedef struct {
    * expose a launch environment; no member gets a raw
    * return from this aggregate. Opt-in launch environment capture. */
   bool status_pipeline_launch_cohort : 1;
+  /* Exact sole close, copy or move between literal auxiliary descriptor
+   * slots by a standalone parent exec. Consult the FD edges for operands;
+   * neither setup nor mutation is thereby guaranteed to have happened. */
+  uint8_t status_persistent_single_aux_edit : 2;
   /* No represented route enters this occurrence for expansion or setup.
    * Published by the same scoped execution analysis that suppresses its
    * dependency effects. False is not a reachability proof; source-only,

@@ -8701,6 +8701,47 @@ static void single_persistent_aux_move_retains_its_paired_source_close(void) {
   CHECK(setup == 1u);
 }
 
+static void persistent_aux_edit_certifies_only_a_sole_parent_operation(void) {
+  static shell_dep_graph_t dep;
+  static const struct {
+    const char *script;
+    shell_dep_aux_edit_kind_t edit;
+  } cases[] = {
+      {"exec 3>&-", SHELL_DEP_AUX_EDIT_CLOSE},
+      {"exec 3>writer; exec 4>&3", SHELL_DEP_AUX_EDIT_COPY},
+      {"exec 3<reader; exec 4<&3-", SHELL_DEP_AUX_EDIT_MOVE},
+      {"exec 3>writer", 0},
+      {"exec 3>writer 4>&3", 0},
+      {"exec 3>&- 4>&-", 0},
+      {"exec 3>writer; exec 2>&3", 0},
+      {"exec 4>writer; exec 4>&4", 0},
+      {"exec 3>writer; (exec 4>&3)", 0},
+      {"exec 3>writer; exec 4>&3 &", 0},
+      {"exec 3>writer; : 4>&3", 0},
+      {"exec 3>writer; exec bad 4>&3", 0},
+      {"exec 3>writer; exec -a 4>&3", 0},
+  };
+  for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+    const char *source = cases[i].script;
+    shell_dep_error_t code = shellsplit_test_dep_graph_parse(
+        source, strlen(source), "/project", NULL, &dep);
+    if (code != SHELL_DEP_OK)
+      fprintf(stderr, "cannot build auxiliary edit fixture %s: %d\n", source,
+              (int)code);
+    CHECK(code == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    unsigned edits = 0;
+    for (uint32_t j = 0; j < dep.node_count; ++j)
+      if (dep.nodes[j].type == SHELL_NODE_CMD &&
+          dep.nodes[j].cmd.status_persistent_single_aux_edit) {
+        ++edits;
+        CHECK(dep.nodes[j].cmd.status_persistent_single_aux_edit ==
+              cases[i].edit);
+      }
+    CHECK(edits == (unsigned)(cases[i].edit != SHELL_DEP_AUX_EDIT_NONE));
+  }
+}
+
 static void saved_decimal_capture_is_a_successful_store_not_a_command(void) {
   const char source[] = "[[ inv42 =~ inv([0123456789]+) ]]; "
                         "if saved=${BASH_REMATCH[1]}; then bill \"$saved\"; fi";
@@ -20286,6 +20327,7 @@ int main(void) {
   saved_capture_source_survives_later_register_replacement();
   single_persistent_aux_copy_has_fallible_setup_before_raw_return();
   single_persistent_aux_move_retains_its_paired_source_close();
+  persistent_aux_edit_certifies_only_a_sole_parent_operation();
   saved_decimal_capture_is_a_successful_store_not_a_command();
   optind_restart_has_its_own_successful_store_point();
   numeric_shift_routes();
