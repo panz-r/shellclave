@@ -2219,6 +2219,8 @@ typedef struct {
    * absolute request or '%' to require a relative request for that nonempty
    * path. Raw spelling is checked before crediting the canonical row, including
    * for typed environment profile requests. A different form stays opaque.
+   * A selector/path pair may have disjoint absolute and relative rows with
+   * different values. An unqualified row overlaps both and must stand alone.
    * Authored rows do not prove file contents, existence, identity or symlink
    * behavior. */
   bool setting_named_profile_lexical_path;
