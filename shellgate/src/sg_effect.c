@@ -129,6 +129,15 @@ static bool effective_env_profile_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_PRECEDENCE_IN_SET;
 }
 
+/* These unary policies test only the child's effective environment.
+ * A launch-only view cannot support exec setup, descriptor scope, or
+ * export's parent-shell report. */
+static bool launch_environment_only_kind(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_ENV_ABSENT ||
+         kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_LITERAL ||
+         effective_env_profile_kind(kind);
+}
+
 static bool env_profile_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE ||
          effective_env_profile_kind(kind);
@@ -40457,7 +40466,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
                                     modeled ? &commands : NULL, &reached,
                                     &schedule};
       const shell_flow_pipeline_launch_index_t *cohorts = NULL;
-      if (!modeled && step->rule.first.kind == SG_EFFECT_COMMAND_ENV_ABSENT &&
+      if (!modeled && launch_environment_only_kind(step->rule.first.kind) &&
           step->rule.second.kind == SG_EFFECT_NONE) {
         pipe_environment_flow_t lazy = {
             .context = context,

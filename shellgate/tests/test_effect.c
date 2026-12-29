@@ -5399,6 +5399,41 @@ static void test_effective_environment_precedence(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "export PRIMARY=on <fixture || publish_fixture",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60110);
+  check_with_limits(gate, "export PRIMARY=on && probe | publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export PRIMARY=off FALLBACK=on && probe | publish_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60110);
+  check_with_limits(
+      gate,
+      "export PRIMARY=off FALLBACK=on && probe | PRIMARY='' publish_fixture",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "export PRIMARY=on && probe | PRIMARY=$value publish_fixture",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60110);
+  check_with_limits(
+      gate,
+      "if probe; then export PRIMARY=on; else export PRIMARY=o'n'; fi "
+      "&& probe | publish_fixture",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "if probe; then export PRIMARY=on; else export PRIMARY=off; fi "
+      "&& probe | publish_fixture",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60110);
+  sg_effect_rule_t exact = rule;
+  exact.first = (sg_effect_clause_t){
+      .kind = SG_EFFECT_COMMAND_ENV_EFFECTIVE_LITERAL,
+      .owner_policy = owner,
+      .environment_assignment = "PRIMARY=on",
+      .environment_assignment_length = sizeof("PRIMARY=on") - 1u,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &exact, 1) == SG_OK);
+  check_with_limits(gate, "export PRIMARY=on && probe | publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "export PRIMARY=off && probe | publish_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60110);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   shell_dep_limits_t uncaptured = limits;
   uncaptured.capture_launch_env = false;
   static const char inherited_source[] = "export PRIMARY=on && publish_fixture";
