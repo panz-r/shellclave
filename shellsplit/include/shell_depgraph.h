@@ -3567,6 +3567,19 @@ typedef struct {
 typedef struct {
   const char *name; /* Borrowed literal source spelling. */
   size_t name_length;
+} shell_dep_printf_assignment_request_t;
+
+/* A canonical resolved Bash printf -v request with a plain destination.
+ * Also accepts unresolved whole quoted scalar data when the format uses
+ * only bare %s and constant runs. No proof of payload, storage binding,
+ * assignability or runtime success. On false leave out unchanged. */
+bool shell_dep_printf_assignment_request(
+    const shell_dep_graph_t *graph, uint32_t owner,
+    shell_dep_printf_assignment_request_t *out) SHELL_NONNULL(1, 3);
+
+typedef struct {
+  const char *name; /* Borrowed literal source spelling. */
+  size_t name_length;
   shell_dep_text_extent_t rendered;
 } shell_dep_printf_literal_assignment_t;
 

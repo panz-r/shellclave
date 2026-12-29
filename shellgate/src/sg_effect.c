@@ -14537,9 +14537,9 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) sg_error_t
       return error;
     if (subject == FACT_NO)
       continue;
-    shell_dep_printf_literal_assignment_t assignment;
+    shell_dep_printf_assignment_request_t assignment;
     fact_truth_t met =
-        !shell_dep_printf_literal_assignment(graph, owner, &assignment)
+        !shell_dep_printf_assignment_request(graph, owner, &assignment)
             ? FACT_UNKNOWN
         : assignment.name_length == target.length &&
                 !memcmp(assignment.name, target.data, target.length)

@@ -14060,7 +14060,14 @@ test_printf_assignment_destination_is_a_request_not_a_binding(void) {
         0);
   check(gate, "printf -v target red", SG_EFFECT_MATCH, SG_VERDICT_DENY,
         rule.id);
-  check(gate, "printf -v scratch '%s' \"$data\"", SG_EFFECT_UNKNOWN,
+  check(gate, "printf -v scratch '%s' \"$data\"", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "printf -v target '%s' \"$data\"", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "printf -v scratch \"$format\" \"$data\"", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "printf -v scratch '%b' \"$data\"", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "printf -v scratch '%s' \"$@\"", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, rule.id);
   check(gate, "printf red", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "/usr/bin/printf -v target red", SG_EFFECT_NO_MATCH, 0, 0);

@@ -34097,6 +34097,42 @@ static SHELL_NONNULL(1, 2, 3) bool dep_printf_assignment_target(
   return name + 1u + *after_options < cmd->token_count;
 }
 
+bool shell_dep_printf_assignment_request(
+    const shell_dep_graph_t *graph, uint32_t owner,
+    shell_dep_printf_assignment_request_t *out) {
+  const shell_dep_cmd_t *cmd =
+      dep_stdout_builtin_request(graph, owner, "printf");
+  uint32_t target;
+  bool after_options;
+  if (!cmd || !dep_printf_assignment_target(cmd, &target, &after_options))
+    return false;
+  uint32_t at = target + 1u + after_options;
+  shell_dep_text_extent_t rendered = {0};
+  if (!dep_printf_literal_shape_at(cmd, at, after_options, &rendered, NULL)) {
+    /* With bare %s, an unresolved whole quoted scalar contributes exactly
+     * one data field and cannot become a format or another destination. */
+    dep_token_t format = {cmd->tokens[at], cmd->token_lens[at]};
+    uint32_t fields = 0;
+    if (shell_source_argument_has_dynamic_syntax(format.start, format.len) ||
+        dep_printf_format_scan(&format, after_options, &fields, NULL, NULL,
+                               NULL) != DEP_PRINTF_DATA_FORMAT ||
+        !fields)
+      return false;
+    for (uint32_t j = at + 1u; j < cmd->token_count; ++j) {
+      const char *name;
+      size_t length, decoded;
+      if (!shell_word_quoted_named_parameter(cmd->tokens[j], cmd->token_lens[j],
+                                             &name, &length) &&
+          !shell_word_visit_static_argument(cmd->tokens[j], cmd->token_lens[j],
+                                            NULL, NULL, &decoded))
+        return false;
+    }
+  }
+  *out = (shell_dep_printf_assignment_request_t){
+      .name = cmd->tokens[target], .name_length = cmd->token_lens[target]};
+  return true;
+}
+
 bool shell_dep_printf_literal_assignment(
     const shell_dep_graph_t *graph, uint32_t owner,
     shell_dep_printf_literal_assignment_t *out) {

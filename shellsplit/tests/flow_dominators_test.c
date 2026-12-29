@@ -4777,6 +4777,40 @@ static void literal_printf_assignment_has_no_stdout_extent(void) {
   }
 }
 
+static void
+printf_assignment_request_is_independent_of_quoted_string_data(void) {
+  static shell_dep_graph_t dep;
+  static const struct {
+    const char *source;
+    bool covered;
+  } cases[] = {
+      {"printf -v scratch '%s' \"$value\"", true},
+      {"printf -v scratch '%s:%s' \"$value\" literal", true},
+      {"printf -v scratch '%b' \"$value\"", false},
+      {"printf -v scratch \"$format\" \"$value\"", false},
+      {"printf -v scratch '%s' \"$@\"", false},
+      {"printf -v scratch '%s' \"${value:-fallback}\"", false},
+  };
+  for (size_t j = 0; j < sizeof cases / sizeof *cases; ++j) {
+    const char *source = cases[j].source;
+    shell_dep_error_t parsed = shellsplit_test_dep_graph_parse(
+        source, strlen(source), "/project", NULL, &dep);
+    if (!cases[j].covered &&
+        (parsed == SHELL_DEP_EPARSE || parsed == SHELL_DEP_EUNMODELED))
+      continue;
+    CHECK(parsed == SHELL_DEP_OK);
+    shell_dep_printf_assignment_request_t out = {.name_length = 99u};
+    CHECK(shell_dep_printf_assignment_request(&dep, 0u, &out) ==
+          cases[j].covered);
+    CHECK(out.name_length == (cases[j].covered ? 7u : 99u));
+    if (cases[j].covered) {
+      CHECK(!memcmp(out.name, "scratch", 7u));
+      shell_dep_printf_literal_assignment_t value;
+      CHECK(!shell_dep_printf_literal_assignment(&dep, 0u, &value));
+    }
+  }
+}
+
 static void literal_stdout_extent_recognizes_exact_echo_fields(void) {
   static shell_dep_graph_t dep;
   static const struct {
@@ -20850,6 +20884,7 @@ int main(void) {
   literal_printf_extent_keeps_the_final_newline_run();
   literal_stdout_extent_recognizes_exact_echo_fields();
   literal_printf_assignment_has_no_stdout_extent();
+  printf_assignment_request_is_independent_of_quoted_string_data();
   literal_printf_first_line_uses_the_same_escaped_bytes();
   capture_replay_counts_loss_and_literal_replacement();
   literal_brace_products_keep_each_tuple();
