@@ -4339,6 +4339,11 @@ typedef enum {
    * contracts associate operands with actions; this is not broker state. */
   SG_EFFECT_REQUIRE_HANDLED_PENDING_PREFIX,
 
+  /* Require a selected prune key to be a known catalogue ID outside the
+   * transitive closure of all declared retention roots. Protects requested
+   * identities, not physical files or runtime catalogue integrity. */
+  SG_EFFECT_REQUIRE_SAFE_CATALOGUE_PRUNE,
+
   /* A COMMAND_HELPER_KEY labels a wrapper invocation for the same
    * route-local distinct-byte-key caps. Do not mix keys from exclusive
    * alternatives or treat several calls with one key as distinct. */
@@ -4415,6 +4420,16 @@ typedef struct {
   /* Logical argv positions after argv[0]; each is an unsigned decimal. */
   uint8_t from, to, count;
 } sg_effect_ordered_copy_t;
+
+typedef struct {
+  /* Exactly count ordered netstrings, with unique nonempty byte IDs. */
+  sg_effect_operand_bytes_t ids;
+  /* count masks; bit i denotes an immediate dependency on ids[i].
+   * Installation copies the IDs and consumes these masks to compute closure. */
+  const uint64_t *dependencies;
+  uint64_t roots;
+  uint8_t count; /* 1..64 */
+} sg_effect_retention_catalogue_t;
 
 typedef struct {
   uint64_t id;
@@ -4936,6 +4951,8 @@ typedef struct {
    * second is the acknowledgment COMMAND_KEY. */
   size_t pending_first;
   uint8_t pending_count;
+  /* SAFE_CATALOGUE_PRUNE only. first selects the prune COMMAND_KEY. */
+  sg_effect_retention_catalogue_t retention_catalogue;
 } sg_effect_rule_t;
 
 #define SG_EFFECT_MAX_ATTEMPTS 8u

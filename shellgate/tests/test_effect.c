@@ -11919,6 +11919,52 @@ static void test_final_newline_loss_through_capture_replay(void) {
   st_policy_free(producer);
 }
 
+static void test_catalogue_protects_transitive_backup_dependencies(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *prune = command_policy("prune *");
+  sg_effect_operand_model_t key = {
+      .shape_policy = prune, .command = OPERAND_TEXT("prune"), .argument = 1};
+  char ids[] = "1:A,1:B,1:C,1:D,1:E,";
+  uint64_t deps[] = {0, 1, 2, 2, 0};
+  sg_effect_rule_t rule = {
+      .id = 60678,
+      .first = {.kind = SG_EFFECT_COMMAND_KEY,
+                .owner_policy = prune,
+                .operand_model = &key},
+      .action = SG_EFFECT_REQUIRE_SAFE_CATALOGUE_PRUNE,
+      .outcome = SG_VERDICT_DENY,
+      .retention_catalogue = {{ids, sizeof ids - 1u}, deps, 12, 5},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  /* The configured roots and dependencies are retained independently of
+   * the caller's input storage and of retention commands in the script. */
+  ids[2] = 'Z';
+  deps[1] = 0;
+  check(gate, "retain C D; prune A", SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "retain C D; prune E", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "prune D", SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "false && prune A", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "prune X", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "prune \"$next\"", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "inspect A", SG_EFFECT_NO_MATCH, 0, 0);
+
+  ids[2] = 'A';
+  deps[1] = 1;
+  deps[0] = 4;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "prune A", SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "prune E", SG_EFFECT_NO_MATCH, 0, 0);
+  deps[0] = 32;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  deps[0] = 4;
+  ids[2] = 'B';
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(prune);
+}
+
 static void
 test_acknowledgment_requires_success_for_every_pending_offset(void) {
   sg_gate_t *gate = sg_gate_new();
@@ -70824,6 +70870,7 @@ int main(void) {
   test_ordered_copy_requires_intact_source();
   test_manifest_checks_prior_multiplicity_at_each_checkpoint();
   test_acknowledgment_requires_success_for_every_pending_offset();
+  test_catalogue_protects_transitive_backup_dependencies();
   test_final_newline_loss_through_capture_replay();
   test_cartesian_tuples_require_each_field_admitted();
   test_public_observation_count_must_not_depend_on_branch();

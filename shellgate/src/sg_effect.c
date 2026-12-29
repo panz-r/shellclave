@@ -5609,8 +5609,42 @@ static SHELL_NONNULL(1) bool pipe_key_inherited_rule(
           pipe_key_env_profile(&rule->second).length);
 }
 
+static bool valid_retention_catalogue(sg_effect_retention_catalogue_t table) {
+  if (!table.count || table.count > 64u || !table.dependencies ||
+      !table.ids.data || !table.ids.length || !table.roots ||
+      table.ids.length > 64u * (SG_EFFECT_MAX_OPERAND_TEXT + 5u))
+    return false;
+  uint64_t range = shell_flow_label_plane(1u, table.count);
+  if (table.roots & ~range)
+    return false;
+  shell_netstring_view_t seen[64];
+  shell_netstring_iter_t iter;
+  shell_netstring_iter_init(&iter, (const unsigned char *)table.ids.data,
+                            table.ids.length);
+  for (unsigned i = 0; i < table.count; ++i) {
+    if ((table.dependencies[i] & ~range) ||
+        shell_netstring_iter_next(&iter, &seen[i]) != SHELL_NETSTRING_OK ||
+        !seen[i].payload_length ||
+        seen[i].payload_length > SG_EFFECT_MAX_OPERAND_TEXT ||
+        memchr(seen[i].payload, 0, seen[i].payload_length))
+      return false;
+    for (unsigned j = 0; j < i; ++j)
+      if (seen[i].payload_length == seen[j].payload_length &&
+          !memcmp(seen[i].payload, seen[j].payload, seen[i].payload_length))
+        return false;
+  }
+  shell_netstring_view_t extra;
+  return shell_netstring_iter_next(&iter, &extra) == SHELL_NETSTRING_DONE;
+}
+
 static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
                                            uint8_t *pipe_rows) {
+  const sg_effect_retention_catalogue_t table = r->retention_catalogue;
+  if (r->action == SG_EFFECT_REQUIRE_SAFE_CATALOGUE_PRUNE
+          ? !valid_retention_catalogue(table)
+          : table.ids.data || table.ids.length || table.dependencies ||
+                table.roots || table.count)
+    return false;
   if (r->action == SG_EFFECT_REQUIRE_HANDLED_PENDING_PREFIX
           ? !r->pending_count || r->pending_count > 64u ||
                 r->pending_first > SIZE_MAX - (r->pending_count - 1u)
@@ -6629,6 +6663,11 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
            valid_clause(&r->second) &&
            !r->first.operand_model->route_key_relative_to_invocation &&
            !r->second.operand_model->route_key_relative_to_invocation;
+  if (r->action == SG_EFFECT_REQUIRE_SAFE_CATALOGUE_PRUNE)
+    return r->first.kind == SG_EFFECT_COMMAND_KEY && !r->invalidator &&
+           unary_effect_rule(r) && valid_clause(&r->first) &&
+           !r->first.operand_model->route_key_relative_to_invocation &&
+           !r->first.operand_model->command_key_from_explicit_executable;
   if (r->action == SG_EFFECT_REQUIRE_HANDLED_PENDING_PREFIX)
     return r->first.kind == SG_EFFECT_COMMAND_KEY &&
            r->second.kind == SG_EFFECT_COMMAND_KEY && !r->join &&
@@ -7702,7 +7741,8 @@ static SHELL_NONNULL(1) bool unary_cwd_match_rule(
 static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   if (rule->action == SG_EFFECT_REQUIRE_INVARIANT_INVOCATION_COUNT ||
       rule->action == SG_EFFECT_REQUIRE_PRIOR_MULTIPLICITY ||
-      rule->action == SG_EFFECT_REQUIRE_HANDLED_PENDING_PREFIX)
+      rule->action == SG_EFFECT_REQUIRE_HANDLED_PENDING_PREFIX ||
+      rule->action == SG_EFFECT_REQUIRE_SAFE_CATALOGUE_PRUNE)
     return SG_FLOW_UNARY_COMMAND;
   if (rule->action == SG_EFFECT_REQUIRE_ORDERED_COPY)
     return SG_FLOW_UNARY_COMMAND;
@@ -8583,6 +8623,27 @@ static SHELL_NONNULL(1, 2) void compile_pipe_compatibility(
   }
 }
 
+/* Every discovered entry expands at most once, including cycles. */
+static SHELL_NONNULL(1) uint64_t
+    catalogue_closure(const uint64_t *dependencies, uint64_t closure) {
+  uint64_t pending = closure;
+  while (pending) {
+    unsigned i = (unsigned)shell_ctz64(pending);
+    pending &= pending - 1u;
+    uint64_t added = dependencies[i] & ~closure;
+    closure |= added;
+    pending |= added;
+  }
+  return closure;
+}
+
+static SHELL_NONNULL(1, 2) void compile_retention_catalogue(
+    sg_effect_retention_catalogue_t *table, char **paths) {
+  table->roots = catalogue_closure(table->dependencies, table->roots);
+  table->dependencies = NULL;
+  copy_operand_bytes(&table->ids, paths);
+}
+
 sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
                              sg_effect_plan_t **out) {
   *out = NULL;
@@ -8615,6 +8676,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
                rules[i].background_completion_file.length +
                rules[i].background_completion_excluded_file_trees.length +
                rules[i].pathname_budget_checkpoint_workspace_prefix.length +
+               rules[i].retention_catalogue.ids.length +
                rows * sizeof(sg_pipe_compat_entry_t);
     sg_effect_clause_t second = rules[i].second;
     if (cleanup_shares_exact_path(&rules[i])) {
@@ -9003,6 +9065,8 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     copy_operand_bytes(&step->rule.pathname_budget_checkpoint_workspace_prefix,
                        &paths);
     compile_pipe_compatibility(step, &pipe_compat);
+    if (step->rule.action == SG_EFFECT_REQUIRE_SAFE_CATALOGUE_PRUNE)
+      compile_retention_catalogue(&step->rule.retention_catalogue, &paths);
     if (cleanup_shares_exact_path(&step->rule)) {
       /* Installation validates any explicitly repeated key, so all exact
        * cleanup forms can borrow the one installed key from the selector. */
@@ -27857,6 +27921,71 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t
   return SG_OK;
 }
 
+/* An unlisted ID is outside the catalogue, not evidence that the object
+ * is independent. Check the original immutable key frame, not source text. */
+static uint64_t catalogue_key_bit(sg_effect_retention_catalogue_t table,
+                                  sg_effect_operand_bytes_t key,
+                                  uint32_t *visits, sg_error_t *error) {
+  shell_netstring_iter_t iter;
+  shell_netstring_iter_init(&iter, (const unsigned char *)table.ids.data,
+                            table.ids.length);
+  shell_netstring_view_t field;
+  for (unsigned i = 0; i < table.count; ++i) {
+    if (*visits >= SG_EFFECT_MAX_VISITS) {
+      *error = SG_ERR_TRUNC;
+      return 0;
+    }
+    ++*visits;
+    if (shell_netstring_iter_next(&iter, &field) != SHELL_NETSTRING_OK)
+      break; /* Unreachable for compiled input. */
+    if (field.payload_length == key.length &&
+        !memcmp(field.payload, key.data, key.length))
+      return UINT64_C(1) << i;
+  }
+  return 0;
+}
+
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t
+    eval_catalogue_prune(const sg_effect_step_t *step,
+                         const shell_dep_graph_t *graph,
+                         const shell_flow_command_index_t *phases,
+                         command_subject_index_t *subjects, uint32_t *visits,
+                         sg_effect_result_t *best, int *rank) {
+  uint32_t next = 0;
+  while (next < graph->node_count) {
+    uint32_t owner = charge_effect_owner(
+        phases ? shell_flow_command_next_possible(phases, (uint8_t)next,
+                                                  (uint8_t)graph->node_count)
+               : next,
+        graph->node_count, &next, visits);
+    if (owner == EFFECT_OWNER_LIMIT)
+      return SG_ERR_TRUNC;
+    if (owner == EFFECT_OWNER_END)
+      break;
+    operand_storage_t storage;
+    sg_effect_operand_bytes_t key;
+    sg_error_t error = SG_OK;
+    fact_truth_t result =
+        selected_command_key(&graph->nodes[owner], &step->rule.first, &storage,
+                             &key, &error, subjects, NULL);
+    if (error != SG_OK)
+      return error;
+    if (result == FACT_YES) {
+      const sg_effect_retention_catalogue_t table =
+          step->rule.retention_catalogue;
+      uint64_t bit = catalogue_key_bit(table, key, visits, &error);
+      result = !bit ? FACT_UNKNOWN : table.roots & bit ? FACT_YES : FACT_NO;
+    }
+    if (error != SG_OK)
+      return error;
+    consider(best, rank, step, result, UINT32_MAX, UINT32_MAX, owner,
+             UINT32_MAX);
+    if (result == FACT_YES)
+      return SG_OK;
+  }
+  return SG_OK;
+}
+
 /* Credit only an admitted handler's definite raw success. For each
  * acknowledgment, check every still-missing offset with one word mask.
  * Per-offset absence flows independently, so mutually exclusive successes
@@ -41928,6 +42057,14 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
       error =
           eval_each_argument(step, graph, commands_indexed ? &commands : NULL,
                              arguments, &each_argument, &visits, &best, &rank);
+      if (error != SG_OK)
+        return error;
+      continue;
+    }
+    if (step->rule.action == SG_EFFECT_REQUIRE_SAFE_CATALOGUE_PRUNE) {
+      error =
+          eval_catalogue_prune(step, graph, commands_indexed ? &commands : NULL,
+                               &subjects, &visits, &best, &rank);
       if (error != SG_OK)
         return error;
       continue;
