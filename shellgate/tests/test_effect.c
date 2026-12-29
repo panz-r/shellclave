@@ -12918,7 +12918,18 @@ static void test_final_newline_loss_through_capture_replay(void) {
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate, "v=$(printf 'row\\n'); v=other :; printf '%s' \"$v\"",
         SG_EFFECT_NO_MATCH, 0, 0);
+  st_policy_t *echo = command_policy("echo *");
+  add_command_pattern(echo, "/bin/echo *");
+  rule.first.owner_policy = echo;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "printf '%s' \"$(echo row)\"", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "printf '%s\\n' \"$(echo row)\"", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "printf '%s\\n' \"$(echo $'row\\n')\"", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "printf '%s' \"$(/bin/echo row)\"", SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
+  st_policy_free(echo);
   st_policy_free(receiver);
   st_policy_free(producer);
 }

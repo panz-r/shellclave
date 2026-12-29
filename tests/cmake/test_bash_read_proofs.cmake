@@ -84,6 +84,10 @@ test "$item" = firstsecondthird
     shopt "$setting" xpg_echo
     IFS= read -r item < <(echo '' 'two words' '')
     test "$item" = ' two words '
+    captured=$(echo $'row\n')
+    test "$captured" = row
+    if IFS= read -r rest < <(printf '%s' "$captured"); then exit 35; fi
+    test "$rest" = row
   done
 )
 ]=]

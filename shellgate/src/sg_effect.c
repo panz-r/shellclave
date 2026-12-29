@@ -25656,7 +25656,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t eval_capture_newline_loss(
         continue;
       const shell_dep_edge_t *edge = &graph->edges[i];
       shell_dep_text_extent_t producer, captured;
-      if (!shell_dep_printf_literal_extent(graph, edge->from, &producer) ||
+      if (!shell_dep_literal_stdout_extent(graph, edge->from, &producer) ||
           !shell_dep_capture_trim_text_extent(producer, &captured))
         continue;
       size_t restored = replay.appended_newlines;
