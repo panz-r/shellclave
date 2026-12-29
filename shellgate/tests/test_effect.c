@@ -64995,6 +64995,22 @@ static void test_require_prior_pipeline_completion(void) {
         SG_VERDICT_DENY, 60303);
   check(gate, "! worker | [[ a != a ]] && proceed", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "worker | proceed", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60303);
+  st_policy_t *peer = command_policy("peer");
+  CHECK(sg_gate_add_policy_borrowed(gate, peer, SG_VERDICT_ALLOW) == SG_OK);
+  shell_dep_limits_t launch_limits = SHELL_DEP_LIMITS_DEFAULT;
+  launch_limits.capture_launch_env = true;
+  check_with_limits(gate, "worker | peer | true; proceed", &launch_limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "worker | peer | false || true; proceed",
+                    &launch_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+                    rule.id);
+  check_with_limits(gate, "worker | proceed | true", &launch_limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "worker | peer | true && proceed | peer",
+                    &launch_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "worker | peer | false || proceed | peer",
+                    &launch_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+                    rule.id);
   rule.action = SG_EFFECT_REQUIRE_PRIOR_FAILURE;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "worker | [[ -e probe ]] || proceed", SG_EFFECT_NO_MATCH, 0, 0);
@@ -65037,6 +65053,7 @@ static void test_require_prior_pipeline_completion(void) {
   check_with_limits(gate, "worker | [[ a != a ]]; proceed 7>>/outside/receipt",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
+  st_policy_free(peer);
   st_policy_free(commands);
   st_policy_free(worker);
   st_policy_free(proceed);

@@ -5463,6 +5463,16 @@ static SHELL_NONNULL(1) bool prior_pipeline_rule(const sg_effect_rule_t *r) {
           helper_wrapper_file_operand_kind(r->second.kind));
 }
 
+/* A prior aggregate can qualify a future possible launch without
+ * assuming that any particular member returned or opened a descriptor. */
+static SHELL_NONNULL(1) bool aggregate_launch_prior_rule(
+    const sg_effect_rule_t *rule) {
+  return prior_return_action(rule->action) &&
+         !rule->pipeline_completion_phase &&
+         rule->first.kind == SG_EFFECT_COMMAND &&
+         rule->second.kind == SG_EFFECT_COMMAND_PIPELINE_COMPLETION;
+}
+
 static SHELL_NONNULL(1) bool prior_helper_file_rule(const sg_effect_rule_t *r) {
   return prior_return_action(r->action) && r->join == SG_EFFECT_JOIN_FILE &&
          (helper_wrapper_file_operand_kind(r->first.kind) ||
@@ -8699,6 +8709,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     if (env_absence_kind(step->rule.first.kind) || exact_env ||
         completion_environment || pipe_inherited ||
         aggregate_launch_completion_rule(&step->rule) ||
+        aggregate_launch_prior_rule(&step->rule) ||
         (background_output_action(step->rule.action) &&
          workspace_path_set_kind(step->rule.second.kind)))
       plan->launch_captures |= SG_CAPTURE_LAUNCH_ENV;
@@ -24510,6 +24521,23 @@ static SHELL_NONNULL(1) void activate_pipe_environment_flow(
   }
 }
 
+static SHELL_NONNULL(1, 2, 3, 4) sg_error_t
+    prepare_launch_pipeline_status(pipe_environment_flow_t *lazy,
+                                   shell_flow_pipeline_status_index_t *status,
+                                   bool *ready, uint32_t *visits) {
+  activate_pipe_environment_flow(lazy);
+  if (!*lazy->launch_modeled || *ready)
+    return SG_OK;
+  unsigned charge = lazy->context.graph->node_count + lazy->work->point_count;
+  if (charge > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += charge;
+  shell_flow_pipeline_status_index_build(lazy->context.graph, lazy->work,
+                                         lazy->reached, status);
+  *ready = true;
+  return SG_OK;
+}
+
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) sg_error_t
     eval_pipe_properties(const sg_effect_step_t *step,
                          const shell_dep_graph_t *graph,
@@ -26706,7 +26734,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 11, 14) sg_error_t
                        const shell_flow_point_set_t *reached,
                        const shell_flow_pipeline_status_index_t *pipeline,
                        prior_pipeline_memo_t *pipeline_memo,
-                       const shell_flow_reverse_t *reverse) {
+                       const shell_flow_reverse_t *reverse, bool launch_only) {
   const sg_effect_clause_t *target = &step->rule.first;
   const st_policy_t *verifier = step->rule.second.owner_policy;
   bool open_target = setup_path_selector_kind(target->kind);
@@ -26796,6 +26824,29 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 11, 14) sg_error_t
           if (shell_flow_point_contains(&pipeline_memo->uncovered, at) &&
               (prior_success_at(&q, &flow->points[at]) || q.error != SG_OK))
             break;
+        }
+        if (launch_only && q.witness == SHELL_FLOW_NO_OWNER &&
+            q.error == SG_OK) {
+          if (g->node_count > SG_EFFECT_MAX_VISITS - *visits)
+            return SG_ERR_TRUNC;
+          *visits += g->node_count;
+          for (uint8_t owner = 0; owner < g->node_count; ++owner) {
+            const shell_dep_node_t *node = &g->nodes[owner];
+            if (node->type != SHELL_NODE_CMD ||
+                !node->cmd.status_pipeline_launch_cohort ||
+                node->cmd.kind != SHELL_COMMAND_SIMPLE ||
+                !node->cmd.token_count)
+              continue;
+            uint8_t head = pipeline->head[owner];
+            /* An aggregate cut is on outgoing continuations. Reaching
+             * this cohort's first status point without a prior cut
+             * still allows its child to launch before it completes. */
+            if ((head == SHELL_FLOW_NO_OWNER ||
+                 shell_flow_point_contains(&pipeline_memo->uncovered,
+                                           pipeline->first_completion[head])) &&
+                (prior_success_target(&q, owner) || q.error != SG_OK))
+              break;
+          }
         }
       } else {
         prior_success_trace_t *trace =
@@ -40102,12 +40153,35 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
         }
         pipeline_reverse = &cleanup_index.reverse;
       }
+      bool launch_prior = false;
+      if (!modeled && aggregate_launch_prior_rule(&step->rule)) {
+        pipe_environment_flow_t lazy = {
+            .context = {graph, NULL, NULL, &reached, &schedule},
+            .work = &flow,
+            .reached = &reached,
+            .commands = &commands,
+            .model_checked = &model_checked,
+            .modeled = &modeled,
+            .commands_indexed = &commands_indexed,
+            .launch_checked = &launch_environment_checked,
+            .launch_modeled = &launch_environment_modeled};
+        error = prepare_launch_pipeline_status(&lazy, &launch_pipeline_status,
+                                               &launch_pipeline_status_ready,
+                                               &visits);
+        if (error != SG_OK)
+          return error;
+        launch_prior = launch_pipeline_status_ready;
+      }
+      bool prior_flow = modeled || launch_prior;
       error = eval_prior_success(
-          step, graph, modeled ? &flow : NULL, &visits, &best, &rank, &traces,
-          &results, &subjects, commands_indexed ? &commands : NULL,
-          &setup_opens, modeled ? &reached : NULL,
-          pipeline_guard && modeled ? &pipeline_status : NULL,
-          &prior_pipeline_memo, pipeline_reverse);
+          step, graph, prior_flow ? &flow : NULL, &visits, &best, &rank,
+          &traces, &results, &subjects,
+          (commands_indexed || launch_prior) ? &commands : NULL, &setup_opens,
+          prior_flow ? &reached : NULL,
+          launch_prior                ? &launch_pipeline_status
+          : pipeline_guard && modeled ? &pipeline_status
+                                      : NULL,
+          &prior_pipeline_memo, pipeline_reverse, launch_prior);
       if (error != SG_OK)
         return error;
       continue;
@@ -40191,19 +40265,13 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
               .commands_indexed = &commands_indexed,
               .launch_checked = &launch_environment_checked,
               .launch_modeled = &launch_environment_modeled};
-          activate_pipe_environment_flow(&lazy);
-          if (launch_environment_modeled) {
-            if (!launch_pipeline_status_ready) {
-              unsigned charge = graph->node_count + flow.point_count;
-              if (charge > SG_EFFECT_MAX_VISITS - visits)
-                return SG_ERR_TRUNC;
-              visits += charge;
-              shell_flow_pipeline_status_index_build(graph, &flow, &reached,
-                                                     &launch_pipeline_status);
-              launch_pipeline_status_ready = true;
-            }
+          error = prepare_launch_pipeline_status(&lazy, &launch_pipeline_status,
+                                                 &launch_pipeline_status_ready,
+                                                 &visits);
+          if (error != SG_OK)
+            return error;
+          if (launch_pipeline_status_ready)
             normal_status = &launch_pipeline_status;
-          }
         }
         const shell_flow_pipeline_phase_status_t *selected_phase = NULL;
         if (modeled && step->rule.pipeline_completion_phase) {
