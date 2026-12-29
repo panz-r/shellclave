@@ -28620,15 +28620,28 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t eval_fresh_getopts_batch(
   return SG_OK;
 }
 
+enum { DECIMAL_SAVED_MEMO_WIDTH = 2 };
+
+typedef struct {
+  const char *name;
+  size_t length;
+  shell_flow_capture_source_t owners[SHELL_DEP_MAX_NODES];
+} decimal_saved_row_t;
+
+#ifdef SHELLGATE_TEST_ALLOCATOR
+static _Thread_local size_t decimal_saved_queries;
+
+size_t sg_test_decimal_saved_queries(void) { return decimal_saved_queries; }
+#endif
+
 typedef struct {
   bool ready;
   uint16_t register_origins[SHELL_FLOW_MAX_POINTS];
   /* Zero means no arrival was considered. NO_OWNER means unproved or
    * conflicting arrivals; otherwise contains a producer's biased owner. */
   uint8_t source[SHELL_DEP_MAX_NODES];
-  const char *saved_name;
-  size_t saved_length;
-  shell_flow_capture_source_t saved[SHELL_DEP_MAX_NODES];
+  uint8_t next_saved;
+  decimal_saved_row_t saved[DECIMAL_SAVED_MEMO_WIDTH];
 } decimal_capture_origin_memo_t;
 
 static SHELL_NONNULL(1, 2, 3, 4, 5) void index_decimal_capture_consumers(
@@ -28654,11 +28667,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) void index_decimal_capture_consumers(
   memo->ready = true;
 }
 
-static SHELL_NONNULL(1, 2, 3, 4, 5, 7) void index_saved_capture_consumers(
+static SHELL_NONNULL(1, 2, 3, 4, 5, 7, 8) void index_saved_capture_consumers(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
     const shell_flow_command_index_t *commands,
     const shell_flow_schedule_t *schedule, const char *name, size_t length,
-    decimal_capture_origin_memo_t *memo) {
+    const decimal_capture_origin_memo_t *memo, decimal_saved_row_t *row) {
+#ifdef SHELLGATE_TEST_ALLOCATOR
+  ++decimal_saved_queries;
+#endif
   shell_flow_capture_source_t sources[SHELL_FLOW_MAX_POINTS];
   shell_flow_owner_set_t seen = {0};
   shell_flow_saved_decimal_capture_sources(
@@ -28666,7 +28682,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 7) void index_saved_capture_consumers(
   for (uint16_t i = 0; i < commands->invocation_count; ++i) {
     uint16_t at = commands->invocation[i];
     uint8_t owner = flow->points[at].owner;
-    shell_flow_capture_source_t *saved = &memo->saved[owner];
+    shell_flow_capture_source_t *saved = &row->owners[owner];
     shell_flow_capture_source_t current = sources[at];
     if (!shell_flow_owner_contains(&seen, owner))
       *saved = current;
@@ -28674,8 +28690,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 7) void index_saved_capture_consumers(
       saved->owner = SHELL_FLOW_NO_OWNER;
     shell_flow_owner_insert(&seen, owner);
   }
-  memo->saved_name = name;
-  memo->saved_length = length;
+  row->name = name;
+  row->length = length;
 }
 
 static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
@@ -28761,17 +28777,26 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t
         met = FACT_UNKNOWN;
         uint8_t from = memo->source[owner];
         if (name) {
-          if (!memo->saved_name || memo->saved_length != name_length ||
-              memcmp(name, memo->saved_name, name_length)) {
+          decimal_saved_row_t *row = NULL;
+          for (unsigned i = 0; i < DECIMAL_SAVED_MEMO_WIDTH; ++i)
+            if (memo->saved[i].length == name_length &&
+                !memcmp(memo->saved[i].name, name, name_length)) {
+              row = &memo->saved[i];
+              break;
+            }
+          if (!row) {
             uint32_t charge = 4u * flow->point_count;
             if (charge > SG_EFFECT_MAX_VISITS - *visits)
               return SG_ERR_TRUNC;
             *visits += charge;
+            row = &memo->saved[memo->next_saved];
+            memo->next_saved =
+                (uint8_t)((memo->next_saved + 1u) % DECIMAL_SAVED_MEMO_WIDTH);
             index_saved_capture_consumers(graph, flow, commands,
                                           &schedule->value, name, name_length,
-                                          memo);
+                                          memo, row);
           }
-          shell_flow_capture_source_t saved = memo->saved[owner];
+          shell_flow_capture_source_t saved = row->owners[owner];
           if (saved.owner != SHELL_FLOW_NO_OWNER &&
               saved.slot != clause->decimal_capture_slot) {
             met = FACT_NO;

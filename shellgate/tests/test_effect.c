@@ -13451,6 +13451,41 @@ test_decimal_capture_operand_requires_its_live_declared_pattern(void) {
   st_policy_free(bill);
 }
 
+static void test_capture_policy_reuses_two_saved_names_across_large_plan(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  st_policy_t *commands[2] = {command_policy("bill"), command_policy("ship")};
+  enum { RULES = 5000 };
+  sg_effect_rule_t *rules = malloc(RULES * sizeof(*rules));
+  CHECK(rules);
+  for (unsigned j = 0; j < RULES; ++j)
+    rules[j] = (sg_effect_rule_t){
+        .id = j + 1u,
+        .first = {.kind = SG_EFFECT_COMMAND_DECIMAL_CAPTURE_ORIGIN,
+                  .owner_policy = commands[j & 1u],
+                  .decimal_capture_pattern = OPERAND_TEXT("inv([0123456789]+)"),
+                  .decimal_capture_argument = 1,
+                  .decimal_capture_slot = 1},
+        .action = SG_EFFECT_REQUIRE,
+        .outcome = SG_VERDICT_DENY,
+    };
+  CHECK(sg_gate_set_effect_rules(gate, rules, RULES) == SG_OK);
+  size_t before = sg_test_decimal_saved_queries();
+  check(gate,
+        "[[ inv42 =~ inv([0123456789]+) ]]; if a=${BASH_REMATCH[1]}; "
+        "then if b=${BASH_REMATCH[1]}; then bill \"$a\"; ship \"$b\"; fi; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  /* Two names once per entry point, not a rescan for each installed rule. */
+  CHECK(sg_test_decimal_saved_queries() - before == 4u);
+  sg_gate_free(gate);
+  free(rules);
+  st_policy_free(commands[0]);
+  st_policy_free(commands[1]);
+}
+
 static void test_positional_option_batch_needs_its_own_cursor_restart(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -72331,6 +72366,7 @@ int main(void) {
   test_explicit_option_batches_require_successful_cursor_reset();
   test_positional_option_batch_needs_its_own_cursor_restart();
   test_decimal_capture_operand_requires_its_live_declared_pattern();
+  test_capture_policy_reuses_two_saved_names_across_large_plan();
   test_acknowledgment_requires_success_for_every_pending_offset();
   test_catalogue_protects_transitive_backup_dependencies();
   test_declared_protocol_checks_intermediate_weight_totals();
