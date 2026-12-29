@@ -33312,6 +33312,58 @@ static void test_direct_traversal_erasure_guard(void) {
       "WORK_ROOTS=./jobs prune_fixture '--root='\"$ROOT\" -- jobs/stage/a",
       buffer, size, SG_EFFECT_MATCH, attached.id);
   fields.spelling = "\"$ROOT_WORD\"";
+  sg_effect_rule_t target_control = rule;
+  target_control.id += 199u;
+  target_control.first.traversal_target_requires_literal_prefix = true;
+  CHECK(sg_gate_set_effect_rules(gate, &target_control, 1) == SG_ERR_INVALID);
+  sg_effect_operand_model_t tagged = model;
+  tagged.traversal_target_prefix =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("--target=");
+  target_control.first.operand_model = &tagged;
+  target_control.first.path_tail_empty_requires_glob_erasure = false;
+  CHECK(sg_gate_set_effect_rules(gate, &target_control, 1) == SG_OK);
+  fields.spelling = "--target=\"$TARGET\"";
+  fields.fields = "21:--target=jobs/stage/a,";
+  check_source_fields(gate,
+                      "WORK_ROOTS=./jobs prune_fixture --root=jobs/stage -- "
+                      "--target=\"$TARGET\"",
+                      buffer, size, SG_EFFECT_NO_MATCH, 0);
+  fields.spelling = "\"$TARGET\"";
+  check_source_fields(
+      gate, "WORK_ROOTS=./jobs prune_fixture --root=jobs/stage -- \"$TARGET\"",
+      buffer, size, SG_EFFECT_MATCH, target_control.id);
+  check_source_fields(gate,
+                      "WORK_ROOTS=./jobs prune_fixture --root=jobs/stage --",
+                      buffer, size, SG_EFFECT_NO_MATCH, 0);
+  sg_effect_rule_t target_budget = target_control;
+  target_budget.action = SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS;
+  target_budget.max_attempts = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &target_budget, 1) == SG_OK);
+  const char certified_targets[] =
+      "WORK_ROOTS=./jobs prune_fixture --root=jobs/stage -- "
+      "--target=jobs/stage/a --target=jobs/stage/b";
+  const char uncertain_targets[] =
+      "WORK_ROOTS=./jobs prune_fixture --root=jobs/stage -- "
+      "--target=jobs/stage/a \"$TARGET\"";
+  check_source_fields(gate, certified_targets, buffer, size, SG_EFFECT_UNKNOWN,
+                      target_budget.id);
+  check_source_fields(gate, uncertain_targets, buffer, size, SG_EFFECT_UNKNOWN,
+                      target_budget.id);
+  target_budget.max_attempts = 2u;
+  CHECK(sg_gate_set_effect_rules(gate, &target_budget, 1) == SG_OK);
+  check_source_fields(gate, certified_targets, buffer, size, SG_EFFECT_NO_MATCH,
+                      0);
+  check_source_fields(gate, uncertain_targets, buffer, size, SG_EFFECT_UNKNOWN,
+                      target_budget.id);
+  target_budget.max_attempts = 1u;
+  target_budget.action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
+  CHECK(sg_gate_set_effect_rules(gate, &target_budget, 1) == SG_OK);
+  check_source_fields(gate, uncertain_targets, buffer, size, SG_EFFECT_NO_MATCH,
+                      0);
+  check_source_fields(gate, certified_targets, buffer, size, SG_EFFECT_MATCH,
+                      target_budget.id);
+  fields.spelling = "\"$ROOT_WORD\"";
+  fields.fields = "17:--root=jobs/stage,";
   rule.first.traversal_root_strict = true;
   rule.first.maximum_traversal_root_depth = 1u;
   rule.first.maximum_path_tail_depth = 2u;

@@ -3208,6 +3208,11 @@ typedef struct {
    * lexical normalization. The authored target prefix is not part of the
    * pathname. A proved empty window has no target to qualify. */
   uint8_t traversal_target_request_form; /* SG_EFFECT_PATH_LIST_REQUEST_* */
+  /* Require the authored attached prefix on each selected target to
+   * come from its own unquoted literal source word. A single resolved
+   * payload can remain dynamic. Targets outside the selected window,
+   * and an admitted empty window, supply no claim about this prefix. */
+  bool traversal_target_requires_literal_prefix;
   /* On declared traversal policies only: independently bound the root
    * declaration relative to its containing approved root or workspace.
    * Zero places no root-depth bound. Target depth is measured from the
