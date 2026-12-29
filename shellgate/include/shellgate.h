@@ -4559,6 +4559,9 @@ typedef struct {
   const sg_effect_timed_task_t *tasks;
   uint64_t maximum;
   uint8_t task_count;
+  /* Select timed task membership from the exact effective head.
+   * Each declared task still matches its independent full argv policy. */
+  bool scope_head_only;
 } sg_effect_timing_t;
 
 typedef struct {
@@ -5090,8 +5093,9 @@ typedef struct {
   sg_effect_retention_catalogue_t retention_catalogue;
   /* REQUIRE_PROTOCOL_INVARIANT only. first selects command membership. */
   sg_effect_protocol_t protocol;
-  /* REQUIRE_MODELED_TIME_BOUND only. A conservative all-join can charge
-   * modeled wait paths without promising that every child was reaped. */
+  /* REQUIRE_MODELED_TIME_BOUND only. A certified successful force-wait
+   * for an exact latest launch charges just that worker on acyclic paths.
+   * Other waits can charge an all-join. Neither observes actual reaping. */
   sg_effect_timing_t timing;
   /* REQUIRE_GLOBAL_LOCK_ORDER only. One-based first logical argv field and
    * consecutive lock count (2..8). Every earlier lock remains held until

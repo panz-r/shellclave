@@ -12599,6 +12599,31 @@ test_declared_maintenance_time_composes_parent_forks_and_waits(void) {
         0);
   tasks[1].selector = index;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  tasks[0].units = 10;
+  tasks[1].units = 1;
+  tasks[1].selector = compact;
+  sg_effect_timed_task_t expanded[] = {tasks[0], tasks[1], {publish, 6}};
+  add_command_pattern(scope, "publish");
+  rule.second = (sg_effect_clause_t){0};
+  rule.timing = (sg_effect_timing_t){.tasks = expanded,
+                                     .maximum = 10,
+                                     .task_count = 3,
+                                     .scope_head_only = true};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "reindex & compact & if wait -f \"$!\"; then publish; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "reindex & compact & if pid=$! && wait -f -- \"$pid\"; "
+        "then publish; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "reindex & compact & if wait -f; then publish; fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "reindex & compact & wait -f \"$!\"; publish", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "reindex & if pid=$!; then compact & if wait -f -- \"$pid\"; "
+        "then publish; fi; fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(publish);
   st_policy_free(compact);

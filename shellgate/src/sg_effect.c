@@ -5773,7 +5773,8 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   const sg_effect_timing_t timing = r->timing;
   if (r->action == SG_EFFECT_REQUIRE_MODELED_TIME_BOUND
           ? !valid_timing(timing)
-          : timing.tasks || timing.maximum || timing.task_count)
+          : timing.tasks || timing.maximum || timing.task_count ||
+                timing.scope_head_only)
     return false;
   const sg_effect_protocol_t protocol = r->protocol;
   if (r->action == SG_EFFECT_REQUIRE_PROTOCOL_INVARIANT
@@ -32458,6 +32459,11 @@ static SHELL_NONNULL(1, 2) sg_error_t
 }
 
 static SHELL_NONNULL(1, 2, 3) sg_error_t
+    prepare_outstanding_waits(const shell_dep_graph_t *graph,
+                              background_parent_cache_t *parent,
+                              uint32_t *visits);
+
+static SHELL_NONNULL(1, 2, 3) sg_error_t
     prepare_direct_wait_owners(const shell_dep_graph_t *graph,
                                background_parent_cache_t *parent,
                                uint32_t *visits) {
@@ -32517,9 +32523,9 @@ static SHELL_NONNULL(1, 2, 3, 5, 6) sg_error_t
   return SG_OK;
 }
 
-/* Time only declared tasks in the exact parent continuation. A possible
- * wait is conservatively an all-join: charging a subset instead cannot
- * increase the upper bound. This never credits a wait with actual reaping. */
+/* Time only declared tasks in the exact parent continuation. A successful
+ * force-wait can charge one worker when the latest instance is known.
+ * Other possible waits are conservatively all-joins. */
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
     eval_modeled_time_bound(const sg_effect_step_t *step,
                             const shell_dep_graph_t *graph,
@@ -32634,17 +32640,21 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
       effect_argv_cache_record(subjects, node, argv, &cursor);
     }
     fact_truth_t scope =
-        argv ? framed_command_test(node, step->rule.first.owner_policy, argv,
-                                   cursor.used, subjects, &error)
-             : FACT_UNKNOWN;
+        spec.scope_head_only
+            ? request_head_policy(&node->cmd, step->rule.first.owner_policy,
+                                  &error)
+        : argv ? framed_command_test(node, step->rule.first.owner_policy, argv,
+                                     cursor.used, subjects, &error)
+               : FACT_UNKNOWN;
     if (error != SG_OK)
       return error;
     if (scope == FACT_NO)
       continue;
     if (first == SHELL_FLOW_NO_OWNER)
       first = (uint8_t)owner;
-    if (scope != FACT_YES || (launch == SHELL_FLOW_NO_POINT &&
-                              status != SHELL_FLOW_INVOCATION_REACHED)) {
+    if (scope != FACT_YES || !argv ||
+        (launch == SHELL_FLOW_NO_POINT &&
+         status != SHELL_FLOW_INVOCATION_REACHED)) {
       witness = (uint8_t)owner;
       break;
     }
@@ -32677,15 +32687,29 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
     if (charge > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
     *visits += charge;
-    shell_flow_wait_termination_index_t waits;
-    shell_flow_wait_termination_index_build(graph, flow, &parent->commands,
-                                            &waits);
+    error = prepare_outstanding_waits(graph, parent, visits);
+    if (error != SG_OK)
+      return error;
+    const shell_flow_wait_termination_index_t *waits =
+        &parent->outstanding_waits;
     shell_flow_time_event_t events[SHELL_FLOW_MAX_POINTS] = {{0}};
     for (uint16_t at = 0; at < flow->point_count; ++at) {
       const shell_flow_point_t *point = &flow->points[at];
-      bool join = shell_flow_point_contains(&waits.all_success, at) ||
-                  shell_flow_point_contains(&waits.last_success, at) ||
-                  shell_flow_point_contains(&waits.may_have_retired, at);
+      bool last = shell_flow_point_contains(&waits->last_success, at);
+      bool join = last || shell_flow_point_contains(&waits->all_success, at) ||
+                  shell_flow_point_contains(&waits->may_have_retired, at);
+      bool exact_last = false;
+      if (last && schedule->acyclic && parent->complete_launch_index) {
+        if (shell_flow_point_contains(&waits->saved_success, at))
+          exact_last = true; /* Only exact saved-latest is in last_success. */
+        else {
+          error = prepare_direct_wait_owners(graph, parent, visits);
+          if (error != SG_OK)
+            return error;
+          exact_last =
+              parent->direct_wait.owner[point->owner] != SHELL_FLOW_NO_OWNER;
+        }
+      }
       uint8_t task =
           point->owner != SHELL_FLOW_NO_OWNER ? selected[point->owner] : 0u;
       if (task && (point->kind == SHELL_FLOW_INVOKE ||
@@ -32698,8 +32722,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
                                                point->kind == SHELL_FLOW_INVOKE
                                                    ? SHELL_FLOW_TIME_FOREGROUND
                                                    : SHELL_FLOW_TIME_LAUNCH};
+      } else if (point->kind == SHELL_FLOW_ASYNC_LAUNCH) {
+        /* Even a worker outside the authored duration scope replaces the
+         * latest launch. It has zero charge in this declared model. */
+        events[at].kind = SHELL_FLOW_TIME_LAUNCH;
       } else if (join) {
-        events[at].kind = SHELL_FLOW_TIME_JOIN_ALL;
+        events[at].kind =
+            exact_last ? SHELL_FLOW_TIME_JOIN_LATEST : SHELL_FLOW_TIME_JOIN_ALL;
       }
     }
     if (witness == SHELL_FLOW_NO_OWNER) {
