@@ -13145,25 +13145,6 @@ static SHELL_NONNULL(1) bool dep_printf_target_without_format(
   return phase != 0;
 }
 
-/* Conflicting -s/-u flags return before selecting or changing options. */
-static SHELL_NONNULL(1) bool dep_shopt_option_conflict(
-    const dep_token_list_t *tokens, uint32_t command) {
-  uint32_t seen = 0;
-  const uint32_t conflict =
-      (UINT32_C(1) << ('s' - 'a')) | (UINT32_C(1) << ('u' - 'a'));
-  for (uint32_t i = command + 1; i < tokens->count; ++i) {
-    if (dep_skip_nonargument(tokens, &i))
-      continue;
-    uint32_t flags = dep_static_short_flags(&tokens->tokens[i], "psuoq");
-    if (!flags)
-      return false;
-    seen |= flags;
-    if ((seen & conflict) == conflict)
-      return true;
-  }
-  return false;
-}
-
 typedef struct {
   unsigned phase;
   bool path;
@@ -13256,37 +13237,6 @@ static SHELL_NONNULL(2) bool dep_option_prefix_byte(unsigned char byte,
     prefix->dash = byte == '-';
   prefix->seen = true;
   return true;
-}
-
-/* Only a read-only query with a terminated option list is proved here. */
-static SHELL_NONNULL(1) bool dep_shopt_bad_query_name(
-    const dep_token_list_t *tokens, uint32_t command) {
-  bool end_options = false;
-  for (uint32_t i = command + 1; i < tokens->count; ++i) {
-    if (dep_skip_nonargument(tokens, &i))
-      continue;
-    const dep_token_t *word = &tokens->tokens[i];
-    if (!end_options) {
-      if (dep_token_static_equals(word, "--")) {
-        end_options = true;
-        continue;
-      }
-      if (dep_static_short_flags(word, "pqo"))
-        continue;
-    }
-    /* A proved non-option starts operand parsing just like explicit --. */
-    shell_shopt_word_t name = {0};
-    bool known = shell_source_visit_static_argument(
-        word->start, word->len, shell_shopt_word_byte, &name);
-    if (!end_options) {
-      if (!known || (name.length && name.name[0] == '-'))
-        return false;
-      end_options = true;
-    }
-    if (known && shell_shopt_word_name_impossible(&name))
-      return true;
-  }
-  return false;
 }
 
 /* A usage failure has no option transfer. A mutating flag with names
@@ -39485,12 +39435,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
              dep_jobs_option_conflict(tokens, effective_command))) ||
            (dep_token_static_equals(effective_builtin, "history") &&
             dep_bad_short_options(tokens, effective_command, "acdnpsrw", false,
-                                  "d")) ||
-           (!command_resume->builtin_return &&
-            dep_token_static_equals(effective_builtin, "shopt") &&
-            (dep_bad_short_options(tokens, effective_command, "psuoq", false,
-                                   NULL) ||
-             dep_shopt_option_conflict(tokens, effective_command)))))
+                                  "d"))))
         outcomes = DEP_STATUS_MAY_FAIL;
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "dirs") &&
@@ -39529,11 +39474,6 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "history") &&
           dep_history_missing_position(tokens, effective_command))
-        outcomes = DEP_STATUS_MAY_FAIL;
-      if (effective_builtin &&
-          dep_token_static_equals(effective_builtin, "shopt") &&
-          !command_resume->builtin_return &&
-          dep_shopt_bad_query_name(tokens, effective_command))
         outcomes = DEP_STATUS_MAY_FAIL;
       if (effective_builtin &&
           dep_token_static_equals(effective_builtin, "printf") &&

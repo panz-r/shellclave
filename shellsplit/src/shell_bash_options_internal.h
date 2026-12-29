@@ -99,7 +99,7 @@ typedef struct {
   char name[SHELL_SHOPT_NAME_CAP];
   size_t length;
   unsigned flags;
-  bool bad, impossible_name;
+  bool bad;
 } shell_shopt_word_t;
 
 typedef enum {
@@ -118,11 +118,6 @@ static inline SHELL_NONNULL(2) bool shell_shopt_word_byte(unsigned char byte,
   size_t i = word->length++;
   if (i < sizeof(word->name))
     word->name[i] = (char)byte;
-  /* A leading dash is never a name, but the set -o namespace admits
-   * internal hyphens (interactive-comments). Track other impossible
-   * bytes even beyond the bounded name buffer. */
-  word->impossible_name |=
-      (!i && byte == '-') || byte == '/' || byte == '.' || byte == '=';
   if (i && word->name[0] == '-') {
     switch (byte) {
     case 'p':
@@ -154,11 +149,6 @@ static inline SHELL_NONNULL(1) shell_shopt_word_kind_t
   if (word->length == 2u && word->name[1] == '-')
     return SHELL_SHOPT_END_OPTIONS;
   return word->bad ? SHELL_SHOPT_USAGE : SHELL_SHOPT_FLAGS;
-}
-
-static inline SHELL_NONNULL(1) bool shell_shopt_word_name_impossible(
-    const shell_shopt_word_t *word) {
-  return !word->length || word->impossible_name;
 }
 
 typedef struct {
