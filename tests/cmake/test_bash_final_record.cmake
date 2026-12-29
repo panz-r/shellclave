@@ -33,6 +33,10 @@ if IFS= read -r value < <(printf 'a\0123'); then rc=0; else rc=$?; fi
 [[ $rc == 0 && $value == a ]] || exit 96
 if IFS= read -r value < <(printf 'a\12'); then rc=0; else rc=$?; fi
 [[ $rc == 0 && $value == a ]] || exit 97
+if IFS= read -r value < <(printf 'a\u25%%\UAz'); then rc=0; else rc=$?; fi
+[[ $rc == 0 && $value == a%% ]] || exit 98
+value=$(printf 'row\u000a\U0000000A')
+[[ $value == row ]] || exit 99
 ]=]
   RESULT_VARIABLE status ERROR_VARIABLE diagnostic TIMEOUT 5)
 if(NOT "${status}" STREQUAL "0" OR NOT "${diagnostic}" STREQUAL "")

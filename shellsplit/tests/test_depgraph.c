@@ -20103,6 +20103,12 @@ TEST(read_local_process_line_keeps_a_partial_record_distinct_from_empty_eof) {
   } cases[] = {
       {"IFS= read -r item < <(printf record)", 6, true, false},
       {"IFS= read -r item < <(printf 'record\\n')", 6, true, true},
+      {"read -r item < <(printf 'a\\u000a')", 1, true, true},
+      {"read -r item < <(printf 'a\\U0000000A')", 1, true, true},
+      {"read -r item < <(printf 'a\\uA')", 1, true, true},
+      {"read -r item < <(printf 'a\\u25%%\\uAg')", 3, true, true},
+      {"read -r item < <(printf 'a\\u00e9')", 0, false, false},
+      {"read -r item < <(printf 'a\\u0000')", 0, false, false},
       {"read -r item < <(printf '')", 0, true, false},
       {"read -r item < <(printf '\\n')", 0, true, true},
       {"read -r item < <(printf '%s' record)", 0, false, false},

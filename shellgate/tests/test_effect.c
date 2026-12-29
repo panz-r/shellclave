@@ -12660,6 +12660,11 @@ static void test_final_newline_loss_through_capture_replay(void) {
       .outcome = SG_VERDICT_DENY,
   };
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "v=$(printf 'row\\u000a\\U0000000A'); printf '%s\\n' \"$v\" >fixture",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "v=$(printf 'row\\uA'); printf '%s\\n' \"$v\" >fixture",
+        SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "printf 'row\\n' >fixture", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "v=$(printf 'row\\n'); printf '%s' \"$v\" >fixture",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);

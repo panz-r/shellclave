@@ -33527,6 +33527,19 @@ static SHELL_NONNULL(1) bool dep_printf_literal_byte(
       return false;
     break;
   }
+  case DEP_PRINTF_UNICODE_ASCII: {
+    unsigned nibble = dep_printf_hex_nibble(byte);
+    if (nibble < 16u) {
+      unsigned value = format->field * 16u + nibble;
+      return value <= 0x7fu &&
+             (format->escape_left > 1u ||
+              dep_printf_literal_emit(format, (unsigned char)value));
+    }
+    if (!dep_printf_short_unicode_value(format->field) ||
+        !dep_printf_literal_emit(format, (unsigned char)format->field))
+      return false;
+    break; /* The next byte is plain format syntax, not escape data. */
+  }
   case DEP_PRINTF_TEXT:
     break;
   case DEP_PRINTF_PERCENT:
@@ -33542,6 +33555,8 @@ static SHELL_NONNULL(1) bool dep_printf_literal_byte(
     case '6':
     case '7':
     case 'x':
+    case 'u':
+    case 'U':
       return true; /* The shared automaton consumes the following digits. */
     case 'a':
       byte = '\a';
@@ -33635,6 +33650,7 @@ static SHELL_NONNULL(1) dep_printf_format_kind_t
     return DEP_PRINTF_INVALID_FORMAT;
   if ((extent || first) &&
       (format.state == DEP_PRINTF_HEX_SECOND ||
+       format.state == DEP_PRINTF_UNICODE_ASCII ||
        format.state == DEP_PRINTF_OCTAL_SECOND ||
        format.state == DEP_PRINTF_OCTAL_THIRD ||
        format.state == DEP_PRINTF_HIGH_OCTAL_SECOND ||
