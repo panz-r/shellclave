@@ -506,6 +506,12 @@ typedef enum {
   SHELL_DEP_EDGE_FLAG_METADATA_LANES = UINT32_C(15) << 26,
 } shell_dep_edge_flags_t;
 
+typedef enum {
+  SHELL_DEP_ENTRY_CHARACTERS_EITHER,
+  SHELL_DEP_ENTRY_CHARACTERS_C_POSIX,
+  SHELL_DEP_ENTRY_CHARACTERS_UTF8,
+} shell_dep_entry_character_mode_t;
+
 /**
  * Limits for depgraph parsing.
  * Set cwd_buf_size to 0 to use the default SHELL_DEP_CWD_BUF_SIZE (16384).
@@ -585,6 +591,8 @@ typedef struct {
   /* The caller enforces Bash errexit at entry and throughout execution.
    * This assertion never admits set -e or any other option mutation. */
   bool entry_fixed_errexit;
+  /* Optional caller-enforced frozen LC_ALL mode, not a locale mutation. */
+  uint8_t entry_character_mode; /* shell_dep_entry_character_mode_t */
 } shell_dep_limits_t;
 
 static const shell_dep_limits_t SHELL_DEP_LIMITS_DEFAULT = {
@@ -606,7 +614,8 @@ static const shell_dep_limits_t SHELL_DEP_LIMITS_DEFAULT = {
     0,
     false,
     false,
-    false};
+    false,
+    SHELL_DEP_ENTRY_CHARACTERS_EITHER};
 
 /**
  * Get human-readable error string for depgraph error code.
@@ -1890,6 +1899,7 @@ typedef struct {
   uint8_t entry_editor_options;
   /* Immutable caller assertion, copied only on successful source parse. */
   bool entry_fixed_errexit;
+  uint8_t entry_character_mode;
 } shell_dep_graph_t;
 
 /**

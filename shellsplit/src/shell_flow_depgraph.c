@@ -79,13 +79,18 @@ static SHELL_NONNULL(1, 2, 3) void control_entry_length_guard(
   if (node->type != SHELL_NODE_CMD ||
       !shell_dep_scalar_length_test(&node->cmd, &test) ||
       !shell_dep_doc_env_name_equals(doc, test.name, test.name_length) ||
-      !shell_dep_scalar_length_outcomes(&test, value, length, &outcomes) ||
-      outcomes.c_posix != outcomes.utf8)
+      !shell_dep_scalar_length_outcomes(&test, value, length, &outcomes))
     return;
+  uint8_t selected =
+      dep->entry_character_mode == SHELL_DEP_ENTRY_CHARACTERS_C_POSIX
+          ? outcomes.c_posix
+      : dep->entry_character_mode == SHELL_DEP_ENTRY_CHARACTERS_UTF8
+          ? outcomes.utf8
+          : outcomes.c_posix | outcomes.utf8;
   control_stage_t *guard = &model->stages[next - 1u];
   guard->flags = (uint8_t)(guard->flags & ~(CONTROL_RETURNS_SUCCESS |
                                             CONTROL_RETURNS_FAILURE)) |
-                 shell_flow_returning_flags(outcomes.c_posix);
+                 shell_flow_returning_flags(selected);
 }
 
 static SHELL_NONNULL(1) bool control_foreground_stage(

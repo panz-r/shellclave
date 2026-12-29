@@ -4830,6 +4830,39 @@ static void immediate_scalar_length_guard_prunes_only_agreeing_counts(void) {
   }
 }
 
+static void scalar_length_uses_only_the_attested_exec_locale_lane(void) {
+  static shell_dep_graph_t dep;
+  static const char source[] = "label=éé; [[ ${#label} -le 3 ]] && show";
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  static const uint8_t expected[] = {
+      SHELL_STATUS_EITHER,
+      SHELL_STATUS_FAILURE,
+      SHELL_STATUS_SUCCESS,
+  };
+  for (uint8_t mode = 0; mode < sizeof expected; ++mode) {
+    limits.entry_character_mode = mode;
+    CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u,
+                                          "/project", &limits,
+                                          &dep) == SHELL_DEP_OK);
+    CHECK(dep.entry_character_mode == mode);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    shell_flow_graph_t graph;
+    CHECK(shell_flow_graph_build(&dep, &graph));
+    unsigned predicates = 0;
+    for (uint16_t at = 0; at < graph.point_count; ++at) {
+      if (graph.points[at].kind == SHELL_FLOW_PREDICATE) {
+        ++predicates;
+        CHECK(graph.points[at].returning_status == expected[mode]);
+      }
+    }
+    CHECK(predicates == 1u);
+  }
+  limits.entry_character_mode = UINT8_MAX;
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        &limits, &dep) == SHELL_DEP_EINPUT);
+  CHECK(dep.entry_character_mode == SHELL_DEP_ENTRY_CHARACTERS_EITHER);
+}
+
 static void decimal_capture_agreement_keeps_recipe_not_occurrence(void) {
   static shell_dep_graph_t dep;
   static const struct {
@@ -21420,6 +21453,7 @@ int main(void) {
   scalar_length_predicate_keeps_both_routes_and_live_registers();
   entry_literal_scalar_store_is_one_source_owned_step();
   immediate_scalar_length_guard_prunes_only_agreeing_counts();
+  scalar_length_uses_only_the_attested_exec_locale_lane();
   retained_errexit_contract_controls_all_compatible_projections();
   barrier_origins_split_only_definite_wait_epochs();
   finite_protocol_checks_each_reached_commit();

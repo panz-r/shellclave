@@ -25201,6 +25201,7 @@ static SHELL_NONNULL(1) shell_dep_error_t
   out->entry_umask = 0;
   out->entry_editor_options = 0;
   out->entry_fixed_errexit = false;
+  out->entry_character_mode = SHELL_DEP_ENTRY_CHARACTERS_EITHER;
   out->sair_source = NULL;
   out->output_opens_captured = false;
   out->input_opens_captured = false;
@@ -48439,6 +48440,7 @@ static SHELL_NONNULL(1, 7) shell_dep_error_t dep_graph_parse_root(
   out->entry_umask = 0;
   out->entry_editor_options = 0;
   out->entry_fixed_errexit = false;
+  out->entry_character_mode = SHELL_DEP_ENTRY_CHARACTERS_EITHER;
   out->sair_source = NULL;
   out->output_opens_captured = false;
   out->input_opens_captured = false;
@@ -48456,6 +48458,7 @@ static SHELL_NONNULL(1, 7) shell_dep_error_t dep_graph_parse_root(
   if (limits->cwd_buf_size == 1 || cmd_len == 0 || cmd_len > UINT32_MAX ||
       limits->entry_umask > SHELL_DEP_UMASK_BITS + 1u ||
       !shell_editor_valid_request(limits->entry_editor_options) ||
+      limits->entry_character_mode > SHELL_DEP_ENTRY_CHARACTERS_UTF8 ||
       (entry_mode && (entry_count > SHELL_MAX_GROUPS ||
                       (entry != NULL) != (entry_count != 0)))) {
     out->node_count = out->edge_count = 0;
@@ -48575,6 +48578,7 @@ static SHELL_NONNULL(1, 7) shell_dep_error_t dep_graph_parse_root(
     out->entry_umask = limits->entry_umask;
     out->entry_editor_options = limits->entry_editor_options;
     out->entry_fixed_errexit = limits->entry_fixed_errexit;
+    out->entry_character_mode = limits->entry_character_mode;
   }
   if (unresolved_paths) {
     memset(unresolved_paths, 0, SHELL_DEP_MAX_NODES);
@@ -50262,6 +50266,7 @@ shell_dep_error_t shell_dep_graph_parse_resolved(
     out->entry_umask = 0;
     out->entry_editor_options = 0;
     out->entry_fixed_errexit = false;
+    out->entry_character_mode = SHELL_DEP_ENTRY_CHARACTERS_EITHER;
     out->sair_source = NULL;
     out->output_opens_captured = false;
     out->input_opens_captured = false;
@@ -57370,6 +57375,8 @@ dep_validate_graph(const shell_dep_graph_t *g) {
 
   if (!shell_editor_valid_request(g->entry_editor_options))
     dep_validation_error(&r, "invalid entry editor option values");
+  if (g->entry_character_mode > SHELL_DEP_ENTRY_CHARACTERS_UTF8)
+    dep_validation_error(&r, "invalid entry character-count mode");
 
   /* Counts are caller-controlled fields in front of fixed arrays. Validate
    * every bound before the node and edge walks below so this diagnostic helper
