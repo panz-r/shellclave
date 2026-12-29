@@ -3852,7 +3852,8 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
   if ((c->decimal_capture_pattern.data || c->decimal_capture_pattern.length ||
        c->decimal_capture_subject.data || c->decimal_capture_subject.length ||
        c->decimal_capture_value.data || c->decimal_capture_value.length ||
-       c->decimal_capture_argument || c->decimal_capture_slot) &&
+       c->decimal_capture_argument || c->decimal_capture_slot ||
+       c->decimal_capture_allow_agreement) &&
       c->kind != SG_EFFECT_COMMAND_DECIMAL_CAPTURE_ORIGIN)
     return false;
   if (c->auxiliary_operand_open_origin &&
@@ -28794,10 +28795,14 @@ typedef struct {
 static SHELL_NONNULL(1, 2, 3, 4, 5) void index_decimal_capture_consumers(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
     const shell_flow_command_index_t *commands,
-    const shell_flow_schedule_t *schedule,
-    decimal_capture_origin_memo_t *memo) {
-  shell_flow_decimal_capture_origins(dep, flow, schedule,
-                                     memo->register_origins);
+    const shell_flow_schedule_t *schedule, decimal_capture_origin_memo_t *memo,
+    bool agreement) {
+  if (agreement)
+    shell_flow_decimal_capture_agreement(dep, flow, schedule,
+                                         memo->register_origins);
+  else
+    shell_flow_decimal_capture_origins(dep, flow, schedule,
+                                       memo->register_origins);
   for (uint16_t i = 0; i < commands->invocation_count; ++i) {
     uint16_t at = commands->invocation[i], from = memo->register_origins[at];
     uint8_t owner = flow->points[at].owner, producer = SHELL_FLOW_NO_OWNER;
@@ -28918,8 +28923,9 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t
             return SG_ERR_TRUNC;
           *visits += charge;
           ensure_flow_schedule(flow, reached, schedule);
-          index_decimal_capture_consumers(graph, flow, commands,
-                                          &schedule->value, memo);
+          index_decimal_capture_consumers(
+              graph, flow, commands, &schedule->value, memo,
+              clause->decimal_capture_allow_agreement);
         }
         met = FACT_UNKNOWN;
         uint8_t from = memo->source[owner];
@@ -28990,8 +28996,9 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t
       }
     }
     fact_truth_t violation = requirement_violation(selected, met);
+    /* A recipe representative is not an execution witness. */
     consider(best, rank, step, violation, UINT32_MAX, UINT32_MAX, owner,
-             source);
+             clause->decimal_capture_allow_agreement ? UINT32_MAX : source);
     if (violation == FACT_YES)
       return SG_OK;
   }
@@ -44717,7 +44724,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
   literal_input_prefix_memo_t literal_stdin_memo = {0};
   printf_assignment_memo_t printf_assignment_memo;
   printf_assignment_memo.ready = false;
-  decimal_capture_origin_memo_t decimal_capture_memo = {0};
+  decimal_capture_origin_memo_t decimal_capture_memo[2] = {0};
   shell_flow_path_setup_index_t path_order;
   bool path_order_ready = false;
   sg_effect_result_t best = {.status = SG_EFFECT_NO_MATCH};
@@ -45828,7 +45835,9 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
         error = eval_decimal_capture_origin(
             step, graph, modeled ? &flow : NULL, modeled ? &reached : NULL,
             commands_indexed ? &commands : NULL, &schedule,
-            &decimal_capture_memo, &visits, &best, &rank);
+            &decimal_capture_memo[step->rule.first
+                                      .decimal_capture_allow_agreement],
+            &visits, &best, &rank);
         if (error != SG_OK)
           return error;
         continue;

@@ -13772,6 +13772,51 @@ test_decimal_capture_value_is_independent_of_producer_identity(void) {
   st_policy_free(bill);
 }
 
+static void test_capture_policy_explicitly_opts_into_recipe_agreement(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  st_policy_t *bill = command_policy("bill");
+  static const char pattern[] = "inv([024]+)";
+  sg_effect_rule_t receipt = {
+      .id = 60707u,
+      .first = {.kind = SG_EFFECT_COMMAND_DECIMAL_CAPTURE_ORIGIN,
+                .owner_policy = bill,
+                .decimal_capture_pattern = {pattern, sizeof pattern - 1u},
+                .decimal_capture_argument = 1u,
+                .decimal_capture_slot = 1u},
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+  };
+  static const char agreement[] =
+      "if probe; then [[ inv42 =~ inv([024]+) ]]; "
+      "else [[ 'inv42' =~ inv([024]+) ]]; fi; bill \"${BASH_REMATCH[1]}\"";
+  CHECK(sg_gate_set_effect_rules(gate, &receipt, 1) == SG_OK);
+  check(gate, agreement, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, receipt.id);
+  receipt.first.decimal_capture_allow_agreement = true;
+  CHECK(sg_gate_set_effect_rules(gate, &receipt, 1) == SG_OK);
+  check(gate, agreement, SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "if probe; then [[ inv42 =~ inv([024]+) ]]; "
+        "else [[ xinv42 =~ inv([024]+) ]]; fi; bill \"${BASH_REMATCH[1]}\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, receipt.id);
+  check(gate,
+        "if probe; then [[ inv42 =~ inv([024]+) ]]; "
+        "else [[ 'inv42' =~ inv([024]+) ]]; fi; "
+        "if saved=${BASH_REMATCH[1]}; then "
+        "[[ inv24 =~ inv([024]+) ]]; bill \"$saved\"; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  receipt.first.decimal_capture_value = (sg_effect_operand_bytes_t){"24", 2u};
+  CHECK(sg_gate_set_effect_rules(gate, &receipt, 1) == SG_OK);
+  sg_effect_result_t result =
+      check(gate, agreement, SG_EFFECT_MATCH, SG_VERDICT_DENY, receipt.id);
+  CHECK(result.second_owner == UINT32_MAX);
+  sg_gate_free(gate);
+  st_policy_free(bill);
+}
+
 static void test_capture_policy_reuses_two_saved_names_across_large_plan(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -72851,6 +72896,7 @@ int main(void) {
   test_positional_option_batch_needs_its_own_cursor_restart();
   test_decimal_capture_operand_requires_its_live_declared_pattern();
   test_decimal_capture_value_is_independent_of_producer_identity();
+  test_capture_policy_explicitly_opts_into_recipe_agreement();
   test_capture_policy_reuses_two_saved_names_across_large_plan();
   test_acknowledgment_requires_success_for_every_pending_offset();
   test_catalogue_protects_transitive_backup_dependencies();

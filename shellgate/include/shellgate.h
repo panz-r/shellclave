@@ -3465,6 +3465,10 @@ typedef struct {
    * install. This is separate from matching the producer's regex/subject:
    * the correct receipt may still carry an unapproved region or account. */
   sg_effect_operand_bytes_t decimal_capture_value;
+  /* Opt into matching equivalent capture recipes across routes without
+   * asserting one producing occurrence. Distinct subjects or patterns
+   * never agree merely because their selected bytes happen to match. */
+  bool decimal_capture_allow_agreement;
   uint8_t decimal_capture_argument, decimal_capture_slot;
   /* Nonzero delimiter byte, for COMMAND_ARG_NO_BYTE only. */
   uint8_t forbidden_operand_byte;
