@@ -1732,6 +1732,8 @@ static SHELL_NONNULL(1) sg_effect_operand_model_t
       .setting_controls_require_literal =
           model->setting_controls_require_literal,
       .setting_first_explicit_wins = model->setting_first_explicit_wins,
+      .setting_first_configuration_wins =
+          model->setting_first_configuration_wins,
       .setting_opaque_long_attached_optional =
           model->setting_opaque_long_attached_optional,
       .setting_opaque_long_equals_only = model->setting_opaque_long_equals_only,
@@ -2914,6 +2916,12 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
       !helper_last_setting_kind(c->kind) &&
       !setting_supports_state_sources(c->kind) &&
       c->kind != SG_EFFECT_COMMAND_LAST_OPTION_VALUE_IS)
+    return false;
+  if (model->setting_first_configuration_wins &&
+      ((!helper_last_setting_kind(c->kind) &&
+        !setting_supports_state_sources(c->kind)) ||
+       (!model->setting_opaque_markers.length &&
+        !model->setting_opaque_value_options.length)))
     return false;
   if (model->setting_allowed_prefixes && !setting_set_kind(c->kind) &&
       c->kind != SG_EFFECT_COMMAND_HELPER_LAST_OPTION_IN_SET)
@@ -6981,6 +6989,8 @@ static SHELL_NONNULL(1, 2) bool equal_operand_model(
           a->setting_controls_require_literal ==
               b->setting_controls_require_literal &&
           a->setting_first_explicit_wins == b->setting_first_explicit_wins &&
+          a->setting_first_configuration_wins ==
+              b->setting_first_configuration_wins &&
           a->setting_stop_at_operand == b->setting_stop_at_operand &&
           a->window_positional_data == b->window_positional_data &&
           a->window_stop_at_double_dash == b->window_stop_at_double_dash &&
@@ -13944,7 +13954,7 @@ typedef struct {
   setting_evidence_t last;
   sg_effect_operand_bytes_t opaque_value;
   uint8_t named_row;
-  bool opaque, opaque_wins, first_explicit;
+  bool opaque, opaque_wins, first_explicit, first_configuration;
 } setting_selection_t;
 
 static SHELL_NONNULL(1) bool add_short_setting_marker(
@@ -14112,7 +14122,9 @@ static SHELL_NONNULL(1) void apply_setting_marker(
     installed_setting_group_t values, bool eligible) {
   if (action == SETTING_SHORT_RESET) {
     *selection = (setting_selection_t){
-        .last = SETTING_ABSENT, .first_explicit = selection->first_explicit};
+        .last = SETTING_ABSENT,
+        .first_explicit = selection->first_explicit,
+        .first_configuration = selection->first_configuration};
   } else if (action == SETTING_SHORT_RESET_OVERRIDE) {
     replace_explicit_setting(selection, NULL, 0, SETTING_ABSENT);
   } else if (action == SETTING_SHORT_RESET_OPAQUE) {
@@ -14276,6 +14288,8 @@ static SHELL_NONNULL(1, 2) bool select_named_profile(
   if (slot > SETTING_PROFILE_EMPTY && slot < SETTING_PROFILE_FLAG &&
       !value.data)
     return false; /* Preserve malformed empty argv unless explicitly modeled. */
+  if (selection->first_configuration && selection->opaque)
+    return true;
   if (may_reset || (flags & SETTING_ROW_RESET_EXPLICIT)) {
     /* An uncertain reset cannot create an explicit choice where none
      * existed. With first-wins, that would mask a later known choice. */
@@ -14385,7 +14399,8 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
   shell_netstring_iter_init(&iter, frames, length);
   setting_selection_t selection = {
       .last = absent_marker ? SETTING_MATCH : SETTING_ABSENT,
-      .first_explicit = installed->spec.setting_first_explicit_wins};
+      .first_explicit = installed->spec.setting_first_explicit_wins,
+      .first_configuration = installed->spec.setting_first_configuration_wins};
   for (;;) {
     shell_netstring_view_t field;
     shell_netstring_status_t status = shell_netstring_iter_next(&iter, &field);

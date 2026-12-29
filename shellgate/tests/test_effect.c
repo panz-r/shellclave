@@ -49591,6 +49591,28 @@ static void test_named_profile_can_reset_prior_explicit_setting(void) {
                       size, SG_EFFECT_UNKNOWN, rule.id);
   check_source_fields(gate, "transport --profile=strict \"$SELECTOR\"", buffer,
                       size, SG_EFFECT_NO_MATCH, 0);
+  model.setting_first_configuration_wins = true;
+  model.setting_opaque_reset_markers =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("14:--clear-config,");
+  model.setting_fallback_markers =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("11:--clear-all,");
+  model.setting_named_profile_values = (sg_effect_operand_bytes_t)OPERAND_TEXT(
+      "8:--config,4:good,6:strict,8:--config,3:bad,3:old,"
+      "8:--config,4:omit,0:,9:~--config,5:clean,0:,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "transport --config=good -C bad", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport -C bad --config=good", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "PROFILE=strict transport --config=unknown --config=good",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "transport --config=omit --config=good", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "transport --config=good --config=clean", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "transport --config=bad --clear-config --config=good",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "transport --config=bad --clear-all --config=good",
+        SG_EFFECT_NO_MATCH, 0, 0);
   model.setting_named_profile_values = (sg_effect_operand_bytes_t)OPERAND_TEXT(
       "9:!--config,5:reset,0:,8:--config,5:reset,3:old,");
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);

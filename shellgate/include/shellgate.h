@@ -2241,6 +2241,13 @@ typedef struct {
    * but do not replace the first choice or its unknown evidence. An
    * ignored occurrence does not outrank a later configuration source. */
   bool setting_first_explicit_wins;
+  /* The first contributing configuration request, including an opaque
+   * one, owns that layer until an authored standalone configuration or full
+   * reset. Later selectors are consumed by the grammar but their profile
+   * rows cannot replace the selection or apply row-local resets. An omitted
+   * value does not acquire the layer. Explicit and environment precedence
+   * are otherwise unchanged. */
+  bool setting_first_configuration_wins;
   /* Require source-literal fields for selected setting grammar controls:
    * stop boundaries, resets, opaque option selectors and skipped value
    * options. The payload consumed by a skip is not itself a control.
