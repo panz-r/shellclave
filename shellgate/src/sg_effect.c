@@ -35216,7 +35216,11 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
           (sg_effect_operand_bytes_t){key[j][lane].bytes, key[j][lane].length};
     }
   }
-  bool aligned = common_cwd && count[0] == 2u && count[1] == 2u;
+  const shell_dep_cmd_t *head = &graph->nodes[owner[0]].cmd;
+  const shell_dep_cmd_t *peer = &graph->nodes[owner[1]].cmd;
+  bool aligned = common_cwd && count[0] == 2u && count[1] == 2u &&
+                 head->cwd_alternate == peer->cwd_alternate &&
+                 head->cwd_offset == peer->cwd_offset;
   unsigned grades = 0;
   for (unsigned i = 0; i < count[0]; ++i)
     for (unsigned j = 0; j < count[1]; ++j) {
@@ -35226,11 +35230,13 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
       bool left_tail = tail[0].data != NULL, right_tail = tail[1].data != NULL;
       bool equal = equal_operand_bytes(left, right);
       fact_truth_t same;
-      if (!left_tail && !right_tail)
+      if ((!left_tail && !right_tail) ||
+          (common_cwd && left_tail && right_tail))
         same = equal ? FACT_YES : FACT_NO;
       else {
-        /* Unknown absolute bases can precede either tail, but cannot
-         * change its component suffix. Equality is never established. */
+        /* Independent unknown bases can precede either tail, but cannot
+         * change its component suffix. A mixed relative/absolute request
+         * still needs an absolute origin before it can establish equality. */
         bool overlaps =
             (left_tail && canonical_component_suffix(right, left)) ||
             (right_tail && canonical_component_suffix(left, right));
@@ -35534,15 +35540,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
                setting_named_rows(endpoint))
       return FACT_UNKNOWN;
   }
-  bool common_cwd = false;
-  if (rule->pipe_key_lexical_directory && !helper_roles &&
-      pipe_has_shared_launch_context(context, owner)) {
-    const shell_dep_cmd_t *left = &subjects->graph->nodes[owner[0]].cmd;
-    const shell_dep_cmd_t *right = &subjects->graph->nodes[owner[1]].cmd;
-    common_cwd = left->cwd_alternate &&
-                 left->cwd_alternate == right->cwd_alternate &&
-                 left->cwd_offset == right->cwd_offset;
-  }
+  /* Both direct requests share the same parent base even when its
+   * absolute spelling isn't known. Applying an independent helper
+   * directory contract is not evidence that the relative base agrees. */
+  bool common_cwd = rule->pipe_key_lexical_directory && !helper_roles &&
+                    pipe_has_shared_launch_context(context, owner);
   const pipe_key_pair_projection_t pair = {
       rule,         owner,     index, subjects->graph, helper_directory,
       helper_roles, common_cwd};

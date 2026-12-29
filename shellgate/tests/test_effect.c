@@ -6571,6 +6571,25 @@ static void test_pipe_effective_option_keys(void) {
                     &inherited_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
                     cohort_directory.id);
 
+  CHECK(sg_gate_set_cwd(gate, ".") == SG_OK);
+  check_at_cwd_with_limits(
+      gate, ".",
+      "export OUT_LAYOUT=./work//sub || exit 1; "
+      "render_fixture --stdout | ingest_fixture -Cwork/sub",
+      &inherited_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_at_cwd_with_limits(gate, ".",
+                           "export OUT_LAYOUT=./build/work || exit 1; "
+                           "render_fixture --stdout | ingest_fixture -Cwork",
+                           &inherited_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                           cohort_directory.id);
+  check_at_cwd_with_limits(
+      gate, ".",
+      "export OUT_LAYOUT=./work || exit 1; "
+      "render_fixture --stdout | ingest_fixture -C/project/work",
+      &inherited_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+      cohort_directory.id);
+  CHECK(sg_gate_set_cwd(gate, "/project") == SG_OK);
+
   enum { REPEATED_KEYS = 1024 };
   sg_effect_rule_t *repeated = malloc(REPEATED_KEYS * sizeof *repeated);
   CHECK(repeated);
