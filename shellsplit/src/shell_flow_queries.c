@@ -2115,7 +2115,8 @@ void shell_flow_getopts_fresh_batches(const shell_dep_graph_t *dep,
         if (!forms[owner])
           forms[owner] = (uint8_t)shell_dep_getopts_form(cmd) + 1u;
         shell_dep_getopts_form_t form = forms[owner] - 1u;
-        if (form == SHELL_DEP_GETOPTS_EXPLICIT)
+        if (form == SHELL_DEP_GETOPTS_EXPLICIT ||
+            form == SHELL_DEP_GETOPTS_POSITIONAL)
           shell_flow_point_insert(&batches, at);
         if (form == SHELL_DEP_GETOPTS_REJECTED_BEFORE_SCAN ||
             (form == SHELL_DEP_GETOPTS_NOT_PARENT &&

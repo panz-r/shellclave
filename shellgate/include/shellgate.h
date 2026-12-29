@@ -4438,11 +4438,13 @@ typedef enum {
    * contents, elapsed time or whether a wait can succeed. */
   SG_EFFECT_REQUIRE_WAIT_RESULT_SOURCE,
 
-  /* A selected explicit Bash getopts batch must observe a successful
-   * OPTIND=1 store with no intervening cursor-consuming or opaque event on
-   * every modeled route. The COMMAND trie selects batch-start requests,
-   * not every iteration of the same batch. This does not predict an option,
-   * the result of a store, scanner success, or behavior in function frames. */
+  /* A selected Bash getopts batch must observe a successful OPTIND=1
+   * store with no intervening cursor-consuming or opaque event on every
+   * modeled route. The COMMAND trie selects batch-start requests, not
+   * every iteration in the same batch. Explicit literal arguments and
+   * implicit positional inputs share the cursor proof; the latter supplies
+   * no evidence of argument count or content. Neither form predicts an
+   * option, scanner success, or behavior in an unmodeled function frame. */
   SG_EFFECT_REQUIRE_FRESH_GETOPTS_BATCH,
 
   /* A COMMAND_HELPER_KEY labels a wrapper invocation for the same

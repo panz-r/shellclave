@@ -25,6 +25,15 @@ OPTIND=1 getopts q item -q
 if getopts q item -q; then exit 95; fi
 ( OPTIND=1; getopts q item -q; [[ $item == q ]] )
 if getopts q item -q; then exit 96; fi
+OPTIND=1
+set -- -q
+getopts q item
+[[ $OPTIND == 2 && $item == q ]] || exit 97
+set -- -q
+if getopts q item; then exit 98; fi
+OPTIND=1
+getopts q item
+[[ $OPTIND == 2 && $item == q ]] || exit 99
 ]=]
   RESULT_VARIABLE status ERROR_VARIABLE diagnostic TIMEOUT 5)
 if(NOT "${status}" STREQUAL "0" OR NOT "${diagnostic}" STREQUAL "")
