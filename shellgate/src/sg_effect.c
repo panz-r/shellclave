@@ -4795,6 +4795,7 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
            c->literal_stdin_prefix.data && c->literal_stdin_prefix.length &&
            c->literal_stdin_prefix.length <= SG_EFFECT_MAX_PATH;
   if (c->kind == SG_EFFECT_PROCESS_HANDOFF ||
+      c->kind == SG_EFFECT_COMMAND_STDIN_OPEN_ORIGIN ||
       c->kind == SG_EFFECT_COMMAND_ENTRY_POSITIONALS)
     return c->owner_policy && !c->path && !c->path_length && !c->peer_policy;
   if (c->kind == SG_EFFECT_COMMAND || c->kind == SG_EFFECT_ASYNC_COMMAND)
@@ -6574,6 +6575,14 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
     return r->first.kind == SG_EFFECT_PROCESS_HANDOFF &&
            prior_return_action(r->action) && !r->join && !r->invalidator &&
            r->second.kind == SG_EFFECT_COMMAND && r->second.owner_policy &&
+           valid_clause(&r->first) && valid_clause(&r->second);
+  if (r->join == SG_EFFECT_JOIN_OPEN_ORIGIN ||
+      r->first.kind == SG_EFFECT_COMMAND_STDIN_OPEN_ORIGIN ||
+      r->second.kind == SG_EFFECT_COMMAND_STDIN_OPEN_ORIGIN)
+    return r->join == SG_EFFECT_JOIN_OPEN_ORIGIN &&
+           lexical_key_route_exclusion(r->action) && !r->invalidator &&
+           r->first.kind == SG_EFFECT_COMMAND_STDIN_OPEN_ORIGIN &&
+           r->second.kind == SG_EFFECT_COMMAND_STDIN_OPEN_ORIGIN &&
            valid_clause(&r->first) && valid_clause(&r->second);
   if (r->join == SG_EFFECT_JOIN_SETUP_BEFORE)
     return (r->action == SG_EFFECT_DENY_IF ||
@@ -8623,7 +8632,8 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
                                     : SG_CAPTURE_LAUNCH_STDIN;
     }
     plan->launch_captures |= rule_launch_scope_open_captures(&step->rule);
-    if (step->rule.first.kind == SG_EFFECT_COMMAND_LITERAL_STDIN_PREFIX)
+    if (step->rule.first.kind == SG_EFFECT_COMMAND_LITERAL_STDIN_PREFIX ||
+        step->rule.first.kind == SG_EFFECT_COMMAND_STDIN_OPEN_ORIGIN)
       plan->launch_captures |= SG_CAPTURE_LAUNCH_STDIN;
     if (step->rule.first.kind ==
         SG_EFFECT_COMMAND_HELPER_WRAPPER_AUX_LACKS_FILE_IN_TREE)
@@ -39059,6 +39069,24 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint16_t
                              command_subject_index_t *subjects,
                              sg_error_t *error, bool proof_only) {
   const shell_dep_node_t *node = &graph->nodes[owner];
+  if (selector->kind == SG_EFFECT_COMMAND_STDIN_OPEN_ORIGIN) {
+    if (node->type != SHELL_NODE_CMD ||
+        node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
+      return 0;
+    fact_truth_t subject =
+        memoized_command_test(subjects, node, selector->owner_policy, error);
+    if (subject == FACT_NO)
+      return 0;
+    /* Both roles are in the same original-open namespace. Use that
+     * preexisting document ID directly as a route-plane label instead of
+     * interning a lexical path or assembling another descriptor graph. */
+    return subject == FACT_YES &&
+                   node->cmd.launch_stdin_routes ==
+                       SHELL_DEP_LAUNCH_STDIN_FILE &&
+                   node->cmd.launch_stdin_origin_document
+               ? node->cmd.launch_stdin_origin_document
+               : UINT16_MAX;
+  }
   if (route_binding_kind(selector->kind) ||
       helper_wrapper_file_operand_kind(selector->kind))
     return exclusion_binding_keys(graph, owner, selector, keys, subjects, error,

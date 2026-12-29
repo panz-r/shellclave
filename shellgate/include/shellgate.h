@@ -1794,6 +1794,11 @@ typedef enum {
    * tab stripping, not physical source indentation. Unknown or replaced
    * input cannot establish the property; no actual read is asserted. */
   SG_EFFECT_COMMAND_LITERAL_STDIN_PREFIX,
+  /* A selected scanner's fd-0 pathname-open occurrence, separate from a
+   * lexical pathname or file identity. For two such roles, JOIN_OPEN_ORIGIN
+   * works with REQUIRE_NO_SHARED_KEY_ROUTE or DENY_IF_SHARED_KEY_ROUTE.
+   * Neither the route nor the retained descriptor asserts actual reads. */
+  SG_EFFECT_COMMAND_STDIN_OPEN_ORIGIN,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -3426,6 +3431,9 @@ typedef enum {
    * earlier truncation may be effective even if the second open fails
    * before invocation. This checks order, not actual filesystem outcome. */
   SG_EFFECT_JOIN_SETUP_BEFORE = 1u << 5,
+  /* Join two selected stdin pathnames on the same original open event
+   * along a modeled route. Distinct opens of one path do not match. */
+  SG_EFFECT_JOIN_OPEN_ORIGIN = 1u << 6,
 } sg_effect_join_t;
 
 typedef enum {
