@@ -3502,6 +3502,29 @@ bool shell_dep_wait_named_job_request(const shell_dep_cmd_t *cmd,
     SHELL_NONNULL(1, 2, 3);
 
 typedef struct {
+  const char *name;
+  size_t length;
+} shell_dep_wait_scalar_t;
+
+typedef struct {
+  shell_dep_wait_scalar_t result;
+  shell_dep_wait_scalar_t named[2];
+  uint8_t named_count;
+  bool last_pid;
+  bool force;
+} shell_dep_wait_result_request_t;
+
+/* Borrow the plain result variable and requested candidates from a
+ * certified wait in its foreground owning shell. last_pid means one
+ * direct quoted $!; named_count lists one or two saved scalar selectors.
+ * When both are absent, all explicitly supplied selectors are empty.
+ * A request does not prove eligibility, a fresh result, or retirement.
+ * Leave out undisturbed when this shape is not certified. */
+bool shell_dep_wait_parent_result_request(const shell_dep_cmd_t *cmd,
+                                          shell_dep_wait_result_request_t *out)
+    SHELL_NONNULL(1, 2);
+
+typedef struct {
   size_t bytes;
   size_t trailing_newlines;
 } shell_dep_text_extent_t;

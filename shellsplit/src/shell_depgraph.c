@@ -9051,49 +9051,80 @@ static SHELL_NONNULL(1, 2, 3, 4) void dep_read_prepare(
         dep_prefix_assignment_contains(prefixes, &(dep_token_t){"IFS", 3});
 }
 
-static SHELL_NONNULL(1, 4) shell_wait_result_state_t
-    dep_wait_result_tail(const dep_token_list_t *tokens, uint32_t option,
-                         unsigned flags, const dep_token_t **target) {
+/* The source cursor omits redirects; a retained command already contains
+ * only the selected source argv occurrences. Neither view copies argv. */
+typedef struct {
+  const dep_token_list_t *source;
+  const shell_dep_cmd_t *retained;
+  uint32_t next;
+} dep_builtin_argv_t;
+
+static SHELL_NONNULL(1, 2) bool dep_builtin_take_word(dep_builtin_argv_t *argv,
+                                                      dep_token_t *word) {
+  if (argv->source) {
+    const dep_token_list_t *source = argv->source;
+    while (argv->next < source->count) {
+      uint32_t i = argv->next++;
+      if (dep_skip_nonargument(source, &i)) {
+        argv->next = i + 1u;
+        continue;
+      }
+      *word = source->tokens[i];
+      return true;
+    }
+  } else if (argv->next < argv->retained->token_count) {
+    uint32_t i = argv->next++;
+    *word =
+        (dep_token_t){argv->retained->tokens[i], argv->retained->token_lens[i]};
+    return true;
+  }
+  return false;
+}
+
+static shell_wait_result_state_t
+dep_wait_result_tail(dep_builtin_argv_t argv, unsigned flags,
+                     shell_dep_wait_result_request_t *request) {
   shell_wait_result_state_t state = SHELL_WAIT_RESULT_NAME;
-  *target = NULL;
-  for (uint32_t i = option + 1u; i < tokens->count; ++i) {
-    if (dep_skip_nonargument(tokens, &i))
-      continue;
-    const dep_token_t *word = &tokens->tokens[i];
+  dep_token_t word;
+  while (dep_builtin_take_word(&argv, &word)) {
     shell_wait_result_state_t next =
-        shell_wait_result_word(state, flags, word->start, word->len);
+        shell_wait_result_word(state, flags, word.start, word.len);
     if (next == SHELL_WAIT_RESULT_UNCOVERED)
       return next;
     if (state == SHELL_WAIT_RESULT_INVALID)
       return next; /* An explicit -- ends all option processing. */
-    if (next == SHELL_WAIT_RESULT_BOUNDARY)
-      *target = word;
+    if (request && next == SHELL_WAIT_RESULT_BOUNDARY)
+      request->result = (shell_dep_wait_scalar_t){word.start, word.len};
+    if (request && (next == SHELL_WAIT_RESULT_NAMED_ONE ||
+                    next == SHELL_WAIT_RESULT_NAMED_TWO)) {
+      shell_dep_wait_scalar_t *slot = &request->named[request->named_count++];
+      (void)shell_word_quoted_named_parameter(word.start, word.len, &slot->name,
+                                              &slot->length);
+    }
     state = next;
+  }
+  if (request) {
+    request->last_pid = state == SHELL_WAIT_RESULT_LAST;
+    request->force = (flags & SHELL_WAIT_FORCE) != 0;
   }
   return state;
 }
 
-static SHELL_NONNULL(1, 3) const dep_token_t *dep_wait_invocation_result(
-    const dep_token_list_t *tokens, uint32_t command,
-    shell_wait_result_state_t *form) {
+static SHELL_NONNULL(2) shell_wait_result_state_t
+    dep_wait_invocation_result(dep_builtin_argv_t argv,
+                               shell_dep_wait_result_request_t *request) {
   unsigned flags = 0;
-  for (uint32_t i = command + 1u; i < tokens->count; ++i) {
-    if (dep_skip_nonargument(tokens, &i))
-      continue;
-    const dep_token_t *word = &tokens->tokens[i];
-    shell_wait_word_t option = shell_wait_option_word(word->start, word->len);
+  dep_token_t word;
+  while (dep_builtin_take_word(&argv, &word)) {
+    shell_wait_word_t option = shell_wait_option_word(word.start, word.len);
     flags |= option.flags;
     if (option.kind == SHELL_WAIT_WORD_FLAGS)
       continue;
-    if (option.kind == SHELL_WAIT_WORD_RESULT_NEXT) {
-      const dep_token_t *target;
-      *form = dep_wait_result_tail(tokens, i, flags, &target);
-      if (*form == SHELL_WAIT_RESULT_EMPTY || shell_wait_result_selects(*form))
-        return target;
-    }
+    if (option.kind == SHELL_WAIT_WORD_RESULT_NEXT)
+      return dep_wait_result_tail(argv, flags, request);
     break;
   }
-  return NULL;
+  return SHELL_WAIT_RESULT_UNCOVERED;
 }
 
 /* Prepared tokens are source-ordered, preclassified command words (at most
@@ -9189,13 +9220,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) void dep_prepare_named_mutations(
    * temporary assignment for read and unset. */
   bool restores_prefixes = wrapper != SHELL_DEP_COMMAND_BUILTIN;
   if (builtin_kind == SHELL_SOURCE_BUILTIN_WAIT) {
-    shell_wait_result_state_t form;
-    const dep_token_t *target =
-        dep_wait_invocation_result(tokens, effective_command, &form);
-    if (target) {
+    shell_dep_wait_result_request_t request = {0};
+    shell_wait_result_state_t form = dep_wait_invocation_result(
+        (dep_builtin_argv_t){.source = tokens, .next = effective_command + 1u},
+        &request);
+    if (form == SHELL_WAIT_RESULT_EMPTY || shell_wait_result_selects(form)) {
       /* Bash clears the outer result even through a same-name prefix. */
       mutations->effects[mutations->count++] = (dep_named_effect_t){
-          .token = *target,
+          .token = {request.result.name, (uint32_t)request.result.length},
           .kind = DEP_NAMED_EFFECT_UNSET,
           .presence = shell_wait_result_selects(form)
                           ? SHELL_TEST_FALSE | SHELL_TEST_TRUE
@@ -14772,9 +14804,9 @@ static SHELL_NONNULL(1) uint8_t
       case SHELL_WAIT_WORD_USAGE_ERROR:
         return SHELL_DEP_RETURN_FAILURE;
       case SHELL_WAIT_WORD_RESULT_NEXT: {
-        const dep_token_t *target;
-        shell_wait_result_state_t state =
-            dep_wait_result_tail(tokens, i, flags, &target);
+        shell_wait_result_state_t state = dep_wait_result_tail(
+            (dep_builtin_argv_t){.source = tokens, .next = i + 1u}, flags,
+            NULL);
         if (shell_wait_result_selects(state))
           return SHELL_DEP_RETURN_EITHER;
         return (state == SHELL_WAIT_RESULT_NAME ||
@@ -14832,6 +14864,26 @@ bool shell_dep_read_plain_target(const shell_dep_cmd_t *cmd, const char **name,
     return false;
   *name = word;
   *length = width;
+  return true;
+}
+
+bool shell_dep_wait_parent_result_request(
+    const shell_dep_cmd_t *cmd, shell_dep_wait_result_request_t *out) {
+  if (!cmd->status_builtin_return || !cmd->effective_command_known ||
+      cmd->effective_command_wrapper == SHELL_DEP_COMMAND_EXEC ||
+      cmd->backgrounded || cmd->status_pipeline ||
+      (cmd->group_kinds & SHELL_GROUP_SUBSHELL))
+    return false;
+  uint32_t head = cmd->effective_command_token;
+  dep_token_t token = {cmd->tokens[head], cmd->token_lens[head]};
+  if (!dep_token_static_equals(&token, "wait"))
+    return false;
+  shell_dep_wait_result_request_t result = {0};
+  shell_wait_result_state_t form = dep_wait_invocation_result(
+      (dep_builtin_argv_t){.retained = cmd, .next = head + 1u}, &result);
+  if (form != SHELL_WAIT_RESULT_EMPTY && !shell_wait_result_selects(form))
+    return false;
+  *out = result;
   return true;
 }
 

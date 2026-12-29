@@ -3374,6 +3374,62 @@ static void wait_last_pid_preserves_options(void) {
                                         NULL, &graph) == SHELL_DEP_EPARSE);
 }
 
+static void wait_result_request_borrows_ordered_source_roles(void) {
+  static shell_dep_graph_t graph;
+  static const struct {
+    const char *source;
+    bool covered, force, last;
+    unsigned named;
+  } cases[] = {
+      {"wait -np winner -- ''", true, false, false, 0},
+      {"command wait -fn -p winner -- \"$!\" <input", true, true, true, 0},
+      {"builtin wait -np winner -- \"$first\"", true, false, false, 1},
+      {"wait '-fn' -p winner -- \"$first\" \"${second}\"", true, true, false,
+       2},
+      {"wait -np winner", false, false, false, 0},
+      {"wait -p invalid/name -- ''", false, false, false, 0},
+      {"( wait -np winner -- '' )", false, false, false, 0},
+      {"wait -n", false, false, false, 0},
+  };
+  for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
+    const char *source = cases[t].source;
+    shell_dep_error_t parsed = shellsplit_test_dep_graph_parse(
+        source, strlen(source), "/project", NULL, &graph);
+    if (t == 4u) {
+      CHECK(parsed == SHELL_DEP_EPARSE);
+      continue;
+    }
+    CHECK(parsed == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&graph).valid);
+    unsigned count = 0;
+    for (uint32_t i = 0; i < graph.node_count; ++i) {
+      const shell_dep_node_t *node = &graph.nodes[i];
+      if (node->type != SHELL_NODE_CMD)
+        continue;
+      shell_dep_wait_result_request_t request = {.named_count = 99u};
+      CHECK(shell_dep_wait_parent_result_request(&node->cmd, &request) ==
+            cases[t].covered);
+      if (cases[t].covered) {
+        CHECK(request.result.length == 6 &&
+              !memcmp(request.result.name, "winner", 6));
+        CHECK(request.force == cases[t].force);
+        CHECK(request.last_pid == cases[t].last);
+        CHECK(request.named_count == cases[t].named);
+        if (request.named_count)
+          CHECK(request.named[0].length == 5 &&
+                !memcmp(request.named[0].name, "first", 5));
+        if (request.named_count == 2)
+          CHECK(request.named[1].length == 6 &&
+                !memcmp(request.named[1].name, "second", 6));
+      } else {
+        CHECK(request.named_count == 99u);
+      }
+      ++count;
+    }
+    CHECK(count == 1u);
+  }
+}
+
 static void parent_last_job_wait_owner(void) {
   static const struct {
     const char *script, *owner;
@@ -19690,6 +19746,7 @@ int main(void) {
   many_mixed_pipelines();
   many_status_pipelines();
   wait_last_pid_preserves_options();
+  wait_result_request_borrows_ordered_source_roles();
   parent_last_job_wait_owner();
   parent_last_job_capture_stage();
   parent_saved_job_wait_owner();
