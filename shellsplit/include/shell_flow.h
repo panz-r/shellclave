@@ -2630,6 +2630,18 @@ shell_flow_exact_once_witness(const shell_flow_graph_t *graph, uint16_t start,
                               const shell_flow_point_set_t *completion_live)
     SHELL_NONNULL(1, 3, 4, 6, 7, 8);
 
+/* Exact-once within each interval ending at a selected checkpoint.
+ * Visits at the checkpoint count in the closing interval; its outgoing
+ * edges start with a fresh manifest. A suffix with no further checkpoint
+ * is not counted. Live sets are the entry and checkpoint closures. */
+uint16_t shell_flow_exact_once_checkpoint_witness(
+    const shell_flow_graph_t *graph, uint16_t start,
+    const shell_flow_schedule_t *schedule, const uint8_t *labels,
+    uint64_t required, const shell_flow_point_set_t *reached,
+    const shell_flow_point_set_t *checkpoints,
+    const shell_flow_point_set_t *checkpoint_live)
+    SHELL_NONNULL(1, 3, 4, 6, 7, 8);
+
 /* Like visit_count_range, excluding the final encounter of the selected
  * checkpoint. Earlier encounters of the same or another checkpoint still
  * count. A visited zero-length prefix at start has count zero. */

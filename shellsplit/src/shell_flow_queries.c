@@ -5368,6 +5368,7 @@ typedef struct {
   const shell_flow_graph_t *owners;
   const shell_flow_point_set_t *selected;
   const shell_flow_point_set_t *clear_all;
+  const shell_flow_point_set_t *stop_after;
   const uint64_t *const *transitions;
   uint64_t *emitted; /* Borrowed scratch only for mapped cyclic flow. */
 } flow_barrier_view_t;
@@ -5659,6 +5660,8 @@ static inline uint64_t flow_label_transfer(uint64_t before, uint64_t seed,
 static inline uint64_t flow_label_edge_transfer(flow_barrier_view_t barrier,
                                                 uint16_t at, uint16_t edge,
                                                 uint64_t bits) {
+  if (barrier.stop_after && shell_flow_point_contains(barrier.stop_after, at))
+    return 0u;
   return barrier.edges ? bits & ~barrier.edges[at].successor[edge] : bits;
 }
 
@@ -5891,13 +5894,14 @@ uint16_t shell_flow_mask_barrier_witness(const shell_flow_graph_t *graph,
                                 (flow_barrier_view_t){.masks = barrier}, 1u);
 }
 
-uint16_t
-shell_flow_exact_once_witness(const shell_flow_graph_t *graph, uint16_t start,
-                              const shell_flow_schedule_t *schedule,
-                              const uint8_t *labels, uint64_t required,
-                              const shell_flow_point_set_t *reached,
-                              const shell_flow_point_set_t *exits,
-                              const shell_flow_point_set_t *completion_live) {
+static SHELL_NONNULL(1, 3, 4, 6, 7, 8) uint16_t
+    exact_once_witness(const shell_flow_graph_t *graph, uint16_t start,
+                       const shell_flow_schedule_t *schedule,
+                       const uint8_t *labels, uint64_t required,
+                       const shell_flow_point_set_t *reached,
+                       const shell_flow_point_set_t *exits,
+                       const shell_flow_point_set_t *completion_live,
+                       bool reset_after) {
   if (!required || !shell_flow_point_contains(completion_live, start))
     return SHELL_FLOW_NO_POINT;
   uint64_t seeds[SHELL_FLOW_MAX_POINTS] = {0};
@@ -5908,26 +5912,59 @@ shell_flow_exact_once_witness(const shell_flow_graph_t *graph, uint16_t start,
         !shell_flow_point_contains(completion_live, at))
       continue;
     seen_here[at] = shell_flow_label_bit(labels[at], 1u) & required;
-    if (shell_flow_point_contains(exits, at))
+    if (shell_flow_point_contains(exits, at)) {
       observe[at] = required;
+      if (reset_after) {
+        shell_flow_adjacency_t next = shell_flow_outgoing(graph, at);
+        for (uint16_t e = 0; e < next.count; ++e)
+          seeds[next.points[e]] = required;
+      }
+    }
   }
   /* A still-missing bit reaches an exit only if no visit cleared it. */
   seeds[start] = required;
-  uint16_t witness = shell_flow_mask_barrier_witness(graph, schedule, seeds,
-                                                     observe, seen_here);
+  flow_barrier_view_t barrier = {.masks = seen_here,
+                                 .stop_after = reset_after ? exits : NULL};
+  uint16_t witness = label_barrier_observed(
+      graph, schedule, seeds, (flow_forward_observations_t){.masks = observe},
+      barrier, 1u);
   if (witness != SHELL_FLOW_NO_POINT)
     return witness;
   /* Start each seen label immediately after its observation. A repeat
    * can be on a different node or a positive-length revisit. */
-  seeds[start] = 0u;
+  memset(seeds, 0, graph->point_count * sizeof(*seeds));
   for (uint16_t at = 0; at < graph->point_count; ++at)
-    if (seen_here[at]) {
+    if (seen_here[at] &&
+        (!reset_after || !shell_flow_point_contains(exits, at))) {
       shell_flow_adjacency_t next = shell_flow_outgoing(graph, at);
       for (uint16_t e = 0; e < next.count; ++e)
         seeds[next.points[e]] |= seen_here[at];
     }
-  return shell_flow_mask_barrier_witness(graph, schedule, seeds, seen_here,
-                                         NULL);
+  barrier.masks = NULL;
+  return label_barrier_observed(
+      graph, schedule, seeds, (flow_forward_observations_t){.masks = seen_here},
+      barrier, 1u);
+}
+
+uint16_t
+shell_flow_exact_once_witness(const shell_flow_graph_t *graph, uint16_t start,
+                              const shell_flow_schedule_t *schedule,
+                              const uint8_t *labels, uint64_t required,
+                              const shell_flow_point_set_t *reached,
+                              const shell_flow_point_set_t *exits,
+                              const shell_flow_point_set_t *completion_live) {
+  return exact_once_witness(graph, start, schedule, labels, required, reached,
+                            exits, completion_live, false);
+}
+
+uint16_t shell_flow_exact_once_checkpoint_witness(
+    const shell_flow_graph_t *graph, uint16_t start,
+    const shell_flow_schedule_t *schedule, const uint8_t *labels,
+    uint64_t required, const shell_flow_point_set_t *reached,
+    const shell_flow_point_set_t *checkpoints,
+    const shell_flow_point_set_t *checkpoint_live) {
+  return exact_once_witness(graph, start, schedule, labels, required, reached,
+                            checkpoints, checkpoint_live, true);
 }
 
 uint16_t shell_flow_state_violation(const shell_flow_graph_t *graph,
