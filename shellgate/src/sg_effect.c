@@ -685,8 +685,12 @@ static bool marked_data_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL;
 }
 
+static bool scalar_byte_property(sg_effect_kind_t kind) {
+  return kind == SG_EFFECT_COMMAND_ARG_NO_BYTE;
+}
+
 static bool argv_property_kind(sg_effect_kind_t kind) {
-  return kind == SG_EFFECT_COMMAND_ARG_IS_DATA ||
+  return scalar_byte_property(kind) || kind == SG_EFFECT_COMMAND_ARG_IS_DATA ||
          kind == SG_EFFECT_COMMAND_ARG_TAIL_IS_DATA || marked_data_kind(kind) ||
          kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX ||
          literal_source_kind(kind) || kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
@@ -698,8 +702,9 @@ static bool argv_property_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_OCTAL_MODE_MASK;
 }
 
-static bool numeric_argv_bounds(sg_effect_kind_t kind) {
-  return source_field_bounds(kind) || helper_field_cardinality(kind) ||
+static bool bounded_argv_property(sg_effect_kind_t kind) {
+  return scalar_byte_property(kind) || source_field_bounds(kind) ||
+         helper_field_cardinality(kind) ||
          kind == SG_EFFECT_COMMAND_DECIMAL_IN_RANGE ||
          kind == SG_EFFECT_COMMAND_HELPER_DECIMAL_IN_RANGE ||
          kind == SG_EFFECT_COMMAND_LAST_OPTION_DECIMAL_RANGE ||
@@ -2952,7 +2957,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
   if (!valid_operand_model(model))
     return false;
   bool scalar_window =
-      c->kind == SG_EFFECT_COMMAND_KEY ||
+      scalar_byte_property(c->kind) || c->kind == SG_EFFECT_COMMAND_KEY ||
       c->kind == SG_EFFECT_COMMAND_OCTAL_MODE_MASK ||
       c->kind == SG_EFFECT_COMMAND_DECIMAL_IN_RANGE ||
       destination_kind(c->kind) || c->kind == SG_EFFECT_COMMAND_FILE_OPERAND ||
@@ -3656,6 +3661,9 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
             (model->path_window_marker.length
                  ? valid_tail_marker_option(model, model->path_window_marker)
                  : plain_file_model(model)));
+  if (c->kind == SG_EFFECT_COMMAND_ARG_NO_BYTE)
+    return c->owner_policy && c->forbidden_operand_byte && !c->path &&
+           !c->path_length && !model->no_file.length;
   if (c->kind == SG_EFFECT_COMMAND_OCTAL_MODE_MASK)
     return c->owner_policy && !model->no_file.length &&
            c->allowed_mode_bits <= 07777u &&
@@ -3816,6 +3824,8 @@ static SHELL_NONNULL(1) unsigned helper_binding_open_origin(
 /* For a pipe option key, validate the corresponding last-option grammar
  * without requiring the value predicate that the pipe comparison replaces. */
 static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
+  if (c->forbidden_operand_byte && c->kind != SG_EFFECT_COMMAND_ARG_NO_BYTE)
+    return false;
   if ((c->literal_stdin_prefix.data || c->literal_stdin_prefix.length) &&
       c->kind != SG_EFFECT_COMMAND_LITERAL_STDIN_PREFIX)
     return false;
@@ -7222,7 +7232,7 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   if (protected_parameter_kind(r->first.kind) ||
       literal_source_kind(r->first.kind) ||
       declared_setting_kind(r->first.kind) ||
-      numeric_argv_bounds(r->first.kind) || marked_data_kind(r->first.kind) ||
+      bounded_argv_property(r->first.kind) || marked_data_kind(r->first.kind) ||
       r->first.kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX)
     return (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
            unary_effect_rule(r);
@@ -7719,7 +7729,7 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
       rule->first.kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX ||
       rule->first.kind == SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IS ||
       rule->first.kind == SG_EFFECT_COMMAND_EXPLICIT_EXECUTABLE_PATH_IN_TREES ||
-      numeric_argv_bounds(rule->first.kind) ||
+      bounded_argv_property(rule->first.kind) ||
       soft_limit_kind(rule->first.kind) ||
       protected_parameter_kind(rule->first.kind) ||
       literal_source_kind(rule->first.kind) ||
@@ -8307,7 +8317,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) size_t
                           size_t *profiles, size_t *settings,
                           size_t *short_bytes) {
   size_t text =
-      numeric_argv_bounds(clause->kind) || soft_limit_kind(clause->kind)
+      bounded_argv_property(clause->kind) || soft_limit_kind(clause->kind)
           ? 0
           : clause->path_length;
   text += clause->executable_root_suffix.length;
@@ -8397,7 +8407,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) void compile_clause(
         short_size ? (const sg_installed_short_grammar_t *)*next_short : NULL;
     *next_short += short_size;
   }
-  if (!numeric_argv_bounds(c->kind) && c->path) {
+  if (!bounded_argv_property(c->kind) && c->path) {
     memcpy(*next_text, c->path, c->path_length);
     c->path = *next_text;
     *next_text += c->path_length;
@@ -11719,14 +11729,14 @@ static SHELL_NONNULL(1, 2, 5, 6) fact_truth_t
   return proof == FACT_NO && subject == FACT_YES ? FACT_YES : FACT_UNKNOWN;
 }
 
-/* Extract a nonempty value from a complete field with the declared marker.
+/* Extract a value from a complete field with the declared marker.
  * The opaque sentinel takes precedence over an attached operand prefix.
  * File identity, command behavior and operand type are not inferred. */
 static SHELL_NONNULL(1, 2, 3) bool modeled_operand_bytes(
     const sg_effect_operand_model_t *model, const char *word,
-    const operand_selection_t *selection, size_t *length) {
+    const operand_selection_t *selection, size_t *length, bool empty_ok) {
   size_t len = selection->length, skip = model->operand_prefix.length;
-  if (len == SIZE_MAX || len <= skip ||
+  if (len == SIZE_MAX || len < skip || (len == skip && !empty_ok) ||
       operand_prefix(word, len, model->unresolved_prefix) ||
       (skip && !operand_prefix(word, len, model->operand_prefix)))
     return false;
@@ -11899,7 +11909,8 @@ static fact_truth_t modeled_value_requirement(const shell_dep_node_t *node,
     return FACT_NO;
   size_t length;
   fact_truth_t proof = FACT_UNKNOWN;
-  if (modeled_operand_bytes(model, storage->data, &selection, &length)) {
+  if (modeled_operand_bytes(model, storage->data, &selection, &length,
+                            scalar_byte_property(c->kind))) {
     if (slot)
       *slot = selection.slot;
     const char *value = storage->data + model->operand_prefix.length;
@@ -11911,6 +11922,9 @@ static fact_truth_t modeled_value_requirement(const shell_dep_node_t *node,
     else if (c->kind == SG_EFFECT_COMMAND_OCTAL_MODE_MASK)
       proof = octal_mode_test(value, length, c->required_mode_bits,
                               c->allowed_mode_bits);
+    else if (c->kind == SG_EFFECT_COMMAND_ARG_NO_BYTE)
+      proof = memchr(value, (int)c->forbidden_operand_byte, length) ? FACT_NO
+                                                                    : FACT_YES;
     else
       proof = length == c->destination_length &&
                       !memcmp(value, c->destination, length)
@@ -18573,6 +18587,8 @@ static SHELL_NONNULL(1,
                                            a->protected_parameter_length},
                (sg_effect_operand_bytes_t){b->protected_parameter,
                                            b->protected_parameter_length});
+  if (a->kind == SG_EFFECT_COMMAND_ARG_NO_BYTE)
+    return a->forbidden_operand_byte == b->forbidden_operand_byte;
   if (a->kind == SG_EFFECT_COMMAND_OCTAL_MODE_MASK)
     return a->required_mode_bits == b->required_mode_bits &&
            a->allowed_mode_bits == b->allowed_mode_bits;
@@ -18782,6 +18798,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
       value = framed_argv_requirement(node, clause, storage, error, subjects,
                                       proved_helper_only, 0);
       break;
+    case SG_EFFECT_COMMAND_ARG_NO_BYTE:
     case SG_EFFECT_COMMAND_DECIMAL_IN_RANGE:
     case SG_EFFECT_COMMAND_OCTAL_MODE_MASK:
       value = modeled_value_requirement(node, clause, storage, error, subjects,
@@ -25472,7 +25489,7 @@ static SHELL_NONNULL(1, 2, 4) bool project_command_key_bytes(
     const sg_effect_operand_model_t *model, const char *word, size_t length,
     sg_effect_operand_bytes_t *key) {
   operand_selection_t selected = {.length = length};
-  if (!modeled_operand_bytes(model, word, &selected, &key->length))
+  if (!modeled_operand_bytes(model, word, &selected, &key->length, false))
     return false;
   key->data = word + model->operand_prefix.length;
   return strip_command_key_suffix(key, model->key_suffix);

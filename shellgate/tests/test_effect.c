@@ -11637,6 +11637,52 @@ static void test_entry_positional_forwarding(void) {
   st_policy_free(head);
 }
 
+static void test_raw_record_operand_excludes_actual_delimiter(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *raw = command_policy("encode --raw *");
+  sg_effect_operand_model_t model = {
+      .shape_policy = raw,
+      .command = OPERAND_TEXT("encode"),
+      .argument = 2,
+  };
+  sg_effect_rule_t rule = {
+      .id = 60653,
+      .first = {.kind = SG_EFFECT_COMMAND_ARG_NO_BYTE,
+                .owner_policy = raw,
+                .operand_model = &model,
+                .forbidden_operand_byte = '\n'},
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "encode --escape-lines $'a\\nb' >>audit", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "encode --raw $'a\\nb' >>audit", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "encode --raw 'a\\nb' >>audit", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "encode --raw $'a\\tb' >>audit", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "encode --raw \"$record\" >>audit", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "encode --raw '' >>audit", SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t delimiters[] = {rule, rule};
+  delimiters[1].id++;
+  delimiters[1].first.forbidden_operand_byte = '\t';
+  CHECK(sg_gate_set_effect_rules(gate, delimiters, 2) == SG_OK);
+  check(gate, "encode --raw $'a\\tb' >>audit", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        delimiters[1].id);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "encode --raw \"$record\" >>audit", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "encode --raw $'a\\nb' >>audit", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  rule.first.forbidden_operand_byte = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(raw);
+}
+
 static void test_seek_input_requires_admitted_literal_path_word(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -70270,6 +70316,7 @@ int main(void) {
   test_printf_cycle_preserves_supplied_pairs();
   test_short_preview_requires_declared_producer();
   test_seek_input_requires_admitted_literal_path_word();
+  test_raw_record_operand_excludes_actual_delimiter();
   test_accounting_before_process_handoff();
   test_prior_success();
   test_umask_policy();

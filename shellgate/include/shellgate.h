@@ -527,6 +527,12 @@ typedef enum {
    * values are unproved. The operand model may strip a declared prefix.
    * Units and interpretation belong to the policy, not the evaluator. */
   SG_EFFECT_COMMAND_DECIMAL_IN_RANGE,
+  /* Unary REQUIRE or DENY_IF. One independently declared operand must
+   * exclude forbidden_operand_byte after expansion and prefix removal.
+   * For example, scope the rule to an encoder's raw record form rather
+   * than assuming its escaping behavior. This checks represented operand
+   * bytes, not source spelling or bytes emitted at runtime. */
+  SG_EFFECT_COMMAND_ARG_NO_BYTE,
   /* Unary REQUIRE. A selected launch needs an inherited soft virtual memory
    * bound no greater than maximum_virtual_memory_kib on all modeled routes.
    * Units are KiB under the fixed Bash contract. */
@@ -3412,6 +3418,8 @@ typedef struct {
   /* Nonempty raw bytes for COMMAND_LITERAL_STDIN_PREFIX, copied at install.
    * May contain line breaks and tabs; comparison is byte-exact. */
   sg_effect_operand_bytes_t literal_stdin_prefix;
+  /* Nonzero delimiter byte, for COMMAND_ARG_NO_BYTE only. */
+  uint8_t forbidden_operand_byte;
 } sg_effect_clause_t;
 
 typedef enum {
