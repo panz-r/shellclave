@@ -4504,6 +4504,40 @@ static void capture_replay_counts_loss_and_literal_replacement(void) {
   CHECK(extent.bytes == 99 && extent.trailing_newlines == 99);
 }
 
+static void temporary_empty_ifs_read_keeps_literal_inline_setup(void) {
+  static shell_dep_graph_t dep;
+  static const struct {
+    const char *source;
+    bool covered;
+  } cases[] = {
+      {"IFS= read -r item <<< record || ingest \"$item\"", true},
+      {"IFS= read -r item <<'END'\n\trow\nEND", true},
+      {"IFS= read -r item <<< \"$input\" || ingest \"$item\"", false},
+      {"IFS= EXTRA=other read -r item <<< record", false},
+  };
+  for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
+    const char *source = cases[t].source;
+    shell_flow_graph_t graph;
+    CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    CHECK(shell_flow_graph_build(&dep, &graph) == cases[t].covered);
+    if (!cases[t].covered)
+      continue;
+    shell_flow_point_set_t reached;
+    shell_flow_command_index_t phases;
+    shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_command_index_build(&graph, &reached, &phases);
+    CHECK(phases.setup_count == 1u);
+    uint8_t owner = graph.points[phases.setup[0]].owner;
+    CHECK(dep.nodes[owner].cmd.read_input_origin_local);
+    bool raw_failure = false;
+    for (uint16_t at = 0; at < phases.failure_count; ++at)
+      raw_failure |= graph.points[phases.failure[at]].owner == owner;
+    CHECK(raw_failure);
+  }
+}
+
 static void literal_printf_extent_keeps_the_final_newline_run(void) {
   static shell_dep_graph_t dep;
   static const struct {
@@ -19973,6 +20007,7 @@ int main(void) {
   next_job_result_is_fresh_only_after_its_own_success();
   next_job_dispatch_excludes_its_own_unequal_candidate();
   printf_string_cycle_counts_supplied_fields();
+  temporary_empty_ifs_read_keeps_literal_inline_setup();
   literal_printf_extent_keeps_the_final_newline_run();
   capture_replay_counts_loss_and_literal_replacement();
   literal_brace_products_keep_each_tuple();

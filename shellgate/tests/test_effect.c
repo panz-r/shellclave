@@ -11975,6 +11975,8 @@ test_read_inline_delivery_waives_only_empty_or_complete_records(void) {
         rule.id);
   rule.read_recovery_assume_inline_delivery = true;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "IFS='' read -r line <<< 'ab cd'", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "IFS=$'' read -r line <<< 'ab cd'", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "read -r item <<< record", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "IFS= read -r item <<'END'\nEND", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "read -r item <<< ''", SG_EFFECT_NO_MATCH, 0, 0);

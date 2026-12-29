@@ -19979,6 +19979,9 @@ TEST(read_local_inline_line_does_not_infer_an_inherited_cursor) {
     unsigned command, bytes;
     bool covered, newline;
   } cases[] = {
+      {"IFS='' read -r line <<< 'ab cd'", 0, 5, true, true},
+      {"IFS=$'' read -r line <<< 'ab cd'", 0, 5, true, true},
+      {"IFS='x' read -r line <<< 'ab cd'", 0, 5, true, true},
       {"IFS= read -r line <<< ''", 0, 0, true, true},
       {"read -r line <<< 'ab cd'", 0, 5, true, true},
       {"read -r line <<< $'a\\nb'", 0, 1, true, true},
@@ -19996,6 +19999,8 @@ TEST(read_local_inline_line_does_not_infer_an_inherited_cursor) {
     ASSERT(shell_dep_graph_validate(&graph).valid);
     int owner = find_nth_cmd(&graph, cases[j].command);
     ASSERT(owner >= 0);
+    if (j < 3u)
+      ASSERT(graph.nodes[owner].cmd.status_file_redirections == (j < 2u));
     shell_dep_text_first_line_t line;
     bool covered =
         shell_dep_read_local_inline_line(&graph, (uint32_t)owner, &line);

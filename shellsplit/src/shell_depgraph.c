@@ -28034,6 +28034,14 @@ bool shell_dep_flow_scalar_string_predicate(const shell_dep_cmd_t *cmd) {
          shell_dep_scalar_string_comparison(cmd, &comparison);
 }
 
+bool shell_dep_read_empty_ifs_value(const char *text, size_t length) {
+  dep_static_word_t value;
+  return !length ||
+         (length <= UINT32_MAX &&
+          dep_static_word(&(dep_token_t){text, (uint32_t)length}, &value) &&
+          !value.length);
+}
+
 bool shell_dep_job_capture_document(const shell_dep_doc_t *doc) {
   return doc->kind == SHELL_DOC_ENVVAR && !doc->flags && doc->name &&
          doc->name_len && doc->value &&
@@ -39310,10 +39318,21 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
      * operands. Snapshot phases still exclude these own redirects from argv
      * expansion and exclude later redirects from earlier operand expansion. */
     uint32_t setup_token = 0;
+    /* The read's own decoded-empty IFS prefix is temporary and contains no
+     * expression effect. Publish its literal input setup as with an
+     * ordinary direct stage, without admitting arbitrary prefixes. */
+    bool empty_ifs_read =
+        command == 1u && effective_command == command && effective_builtin &&
+        dep_token_static_equals(effective_builtin, "read") &&
+        tokens->tokens[0].len >= 4u &&
+        !memcmp(tokens->tokens[0].start, "IFS=", 4) &&
+        shell_dep_read_empty_ifs_value(tokens->tokens[0].start + 4u,
+                                       tokens->tokens[0].len - 4u);
     bool input_setup =
         has_inline_input &&
         (setup_background ||
-         (setup_foreground && (compound_command || command == 0) &&
+         (setup_foreground &&
+          (compound_command || command == 0 || empty_ifs_read) &&
           argv_presence == DEP_ARGV_PRESENT && local_setup_owner));
     dep_setup_open_counts_t *inline_open_counts =
         setup_background ? &background_open_counts : NULL;
