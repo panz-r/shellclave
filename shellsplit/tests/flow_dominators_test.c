@@ -8742,6 +8742,55 @@ static void persistent_aux_edit_certifies_only_a_sole_parent_operation(void) {
   }
 }
 
+static void persistent_edits_require_their_original_descriptor_edges(void) {
+  static shell_dep_graph_t dep;
+  const char source[] = "exec 3>w; exec 5>&3; exec 7>&5-; exec 7>&-";
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        NULL, &dep) == SHELL_DEP_OK);
+  shell_flow_aux_edit_index_t edits;
+  shell_flow_aux_edit_index_build(&dep, &edits);
+  unsigned seen = 0;
+  for (uint32_t owner = 0; owner < dep.node_count; ++owner) {
+    shell_flow_aux_edit_t edit = shell_flow_aux_edit(&edits, (uint8_t)owner);
+    switch (edit.kind) {
+    case SHELL_DEP_AUX_EDIT_COPY:
+      CHECK(edit.source_fd == 3 && edit.target_fd == 5);
+      seen |= 1u;
+      break;
+    case SHELL_DEP_AUX_EDIT_MOVE:
+      CHECK(edit.source_fd == 5 && edit.target_fd == 7);
+      seen |= 2u;
+      break;
+    case SHELL_DEP_AUX_EDIT_CLOSE:
+      CHECK(edit.source_fd == 7 && edit.target_fd == SHELL_DEP_FD_NONE);
+      seen |= 4u;
+      break;
+    default:
+      CHECK(edit.source_fd == SHELL_DEP_FD_NONE);
+      CHECK(edit.target_fd == SHELL_DEP_FD_NONE);
+    }
+  }
+  CHECK(seen == 7u);
+  /* A copy and a separate close in one exec are not a sole move. */
+  const char compound[] = "exec 5>w; exec 7>&5 5>&-";
+  CHECK(shellsplit_test_dep_graph_parse(compound, sizeof compound - 1u,
+                                        "/project", NULL,
+                                        &dep) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&dep).valid);
+  shell_flow_aux_edit_index_build(&dep, &edits);
+  for (uint32_t j = 0; j < dep.edge_count; ++j) {
+    const shell_dep_edge_t *edge = &dep.edges[j];
+    if (edge->type == SHELL_EDGE_FD_OPEN &&
+        edge->flags == SHELL_DEP_EDGE_FLAG_FD_OPEN_DUP &&
+        edge->source_fd == 5 && edge->target_fd == 7) {
+      CHECK(shell_flow_aux_edit(&edits, edge->from).kind ==
+            SHELL_DEP_AUX_EDIT_NONE);
+      return;
+    }
+  }
+  CHECK(false);
+}
+
 static void saved_decimal_capture_is_a_successful_store_not_a_command(void) {
   const char source[] = "[[ inv42 =~ inv([0123456789]+) ]]; "
                         "if saved=${BASH_REMATCH[1]}; then bill \"$saved\"; fi";
@@ -20328,6 +20377,7 @@ int main(void) {
   single_persistent_aux_copy_has_fallible_setup_before_raw_return();
   single_persistent_aux_move_retains_its_paired_source_close();
   persistent_aux_edit_certifies_only_a_sole_parent_operation();
+  persistent_edits_require_their_original_descriptor_edges();
   saved_decimal_capture_is_a_successful_store_not_a_command();
   optind_restart_has_its_own_successful_store_point();
   numeric_shift_routes();

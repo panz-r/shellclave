@@ -833,6 +833,61 @@ bool shell_flow_project_owners(const shell_flow_graph_t *graph,
   return any;
 }
 
+void shell_flow_aux_edit_index_build(const shell_dep_graph_t *dep,
+                                     shell_flow_aux_edit_index_t *out) {
+  /* FD witnesses use 3..9, leaving zero available for a missing operand.
+   * Keep their independent close slot until a move's pair is checked. */
+  enum { AMBIGUOUS = 1u << 12 };
+  uint16_t binding[SHELL_DEP_MAX_NODES] = {0};
+  memset(out->packed, 0, dep->node_count);
+  for (uint32_t j = 0; j < dep->edge_count; ++j) {
+    const shell_dep_edge_t *edge = &dep->edges[j];
+    uint32_t owner = edge->from;
+    if (owner != edge->to || edge->dir != SHELL_DIR_FORWARD ||
+        dep->nodes[owner].type != SHELL_NODE_CMD ||
+        !dep->nodes[owner].cmd.status_persistent_single_aux_edit)
+      continue;
+    if (edge->source_fd < 3u || !shell_dep_setup_fd(edge->source_fd))
+      continue;
+    uint16_t *bits = &binding[owner];
+    if (edge->type == SHELL_EDGE_FD_CLOSE && !edge->flags &&
+        edge->target_fd == SHELL_DEP_FD_NONE) {
+      *bits |= *bits & 0x0f00u ? AMBIGUOUS : (uint16_t)edge->source_fd << 8;
+    } else if (edge->type == SHELL_EDGE_FD_OPEN &&
+               edge->flags == SHELL_DEP_EDGE_FLAG_FD_OPEN_DUP &&
+               edge->target_fd >= 3u && shell_dep_setup_fd(edge->target_fd) &&
+               edge->source_fd != edge->target_fd) {
+      *bits |= *bits & 0xffu ? AMBIGUOUS
+                             : edge->source_fd | (uint16_t)edge->target_fd << 4;
+    }
+  }
+  for (uint32_t owner = 0; owner < dep->node_count; ++owner) {
+    uint16_t bits = binding[owner];
+    if (!bits || (bits & AMBIGUOUS))
+      continue;
+    unsigned src = bits & 0xfu, dst = (bits >> 4) & 0xfu;
+    unsigned closed = (bits >> 8) & 0xfu;
+    unsigned kind = dep->nodes[owner].cmd.status_persistent_single_aux_edit;
+    if (kind == SHELL_DEP_AUX_EDIT_CLOSE
+            ? closed && !src
+            : src && dst &&
+                  (kind == SHELL_DEP_AUX_EDIT_MOVE ? closed == src : !closed))
+      out->packed[owner] = (uint8_t)((kind << 6) | ((dst ? dst - 3u : 0) << 3) |
+                                     ((src ? src : closed) - 3u));
+  }
+}
+
+shell_flow_aux_edit_t
+shell_flow_aux_edit(const shell_flow_aux_edit_index_t *index, uint8_t owner) {
+  unsigned packed = index->packed[owner];
+  shell_dep_aux_edit_kind_t kind = (shell_dep_aux_edit_kind_t)(packed >> 6);
+  return (shell_flow_aux_edit_t){
+      .kind = kind,
+      .source_fd = kind ? (packed & 7u) + 3u : SHELL_DEP_FD_NONE,
+      .target_fd = kind >= SHELL_DEP_AUX_EDIT_COPY ? ((packed >> 3) & 7u) + 3u
+                                                   : SHELL_DEP_FD_NONE};
+}
+
 /* When anchors is supplied, unnamed bits are unmodeled, not absent.
  * The reached bitmap is authoritative for all named invocation anchors. */
 static inline SHELL_NONNULL(1) uint8_t

@@ -875,6 +875,29 @@ void shell_flow_pipeline_launch_index_build(
     const shell_flow_point_set_t *reached,
     shell_flow_pipeline_launch_index_t *out) SHELL_NONNULL(1, 2, 3, 4);
 
+typedef struct {
+  uint8_t packed[SHELL_DEP_MAX_NODES];
+} shell_flow_aux_edit_index_t;
+
+typedef struct {
+  shell_dep_aux_edit_kind_t kind;
+  uint32_t source_fd, target_fd;
+} shell_flow_aux_edit_t;
+
+/* Associate a sole certified parent descriptor edit with its retained
+ * dependency witnesses. O(nodes + edges), one byte per owner retained, no
+ * heap. dep is unchanged and out is disjoint. This neither tests entry
+ * reachability nor says that setup succeeds; an unproved shape is NONE. */
+void shell_flow_aux_edit_index_build(const shell_dep_graph_t *dep,
+                                     shell_flow_aux_edit_index_t *out)
+    SHELL_NONNULL(1, 2);
+
+/* owner is in the index's original dependency owner domain. A close has no
+ * target; an unproved edit has neither source nor target. */
+shell_flow_aux_edit_t
+shell_flow_aux_edit(const shell_flow_aux_edit_index_t *index, uint8_t owner)
+    SHELL_NONNULL(1);
+
 /* Return the first reached invocation owner at or after start, or NO_OWNER.
  * start is in 0..SHELL_DEP_MAX_NODES (the upper bound is past the end).
  * This enumerates in dependency owner order, not CFG point order, without
