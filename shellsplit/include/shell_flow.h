@@ -1195,6 +1195,15 @@ shell_flow_time_bound_t shell_flow_time_bound_ordered(
     const shell_flow_time_event_t *events,
     const shell_flow_point_set_t *observed) SHELL_NONNULL(1, 2, 3, 4);
 
+/* Same declared maximum on a shared DAG or SCC schedule. An observable
+ * positive-time cycle yields UINT64_MAX; zero-cost loops and launch-only
+ * cycles do not serially charge work that can overlap. No per-walk limit or
+ * unrolling: both schedules take O(V+E) time and O(V) scratch. */
+shell_flow_time_bound_t shell_flow_time_bound(
+    const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
+    const shell_flow_time_event_t *events,
+    const shell_flow_point_set_t *observed) SHELL_NONNULL(1, 2, 3, 4);
+
 typedef struct {
   shell_flow_point_set_t all_success, last_success, may_have_retired;
 } shell_flow_wait_termination_index_t;

@@ -2760,14 +2760,20 @@ typedef struct {
   uint64_t parent, worker;
 } flow_time_prefix_t;
 
+static uint64_t flow_time_add(uint64_t base, uint32_t units) {
+  /* All finite sums fit by the graph-size contract. UINT64_MAX denotes an
+   * observable arbitrarily long walk in the estimated model. */
+  return base == UINT64_MAX ? base : base + units;
+}
+
 static flow_time_prefix_t flow_time_step(flow_time_prefix_t now,
                                          shell_flow_time_event_t event) {
   switch (event.kind) {
   case SHELL_FLOW_TIME_FOREGROUND:
-    now.parent += event.units;
+    now.parent = flow_time_add(now.parent, event.units);
     break;
   case SHELL_FLOW_TIME_LAUNCH: {
-    uint64_t completion = now.parent + event.units;
+    uint64_t completion = flow_time_add(now.parent, event.units);
     if (completion > now.worker)
       now.worker = completion;
     break;
@@ -2816,6 +2822,76 @@ shell_flow_time_bound_ordered(const shell_flow_graph_t *graph,
     shell_flow_adjacency_t next = shell_flow_outgoing(graph, at);
     for (uint16_t j = 0; j < next.count; ++j)
       flow_time_merge(now, &incoming[next.points[j]]);
+  }
+  return bound;
+}
+
+/* Every event in an SCC can be revisited before every exit edge.
+ * Parent time can grow only via a positive foreground event or by folding
+ * a positive independent launch back into the parent at a join. Otherwise
+ * a join can lift the parent to the incoming completion once, and launches
+ * contribute only the largest duration at that unchanged parent time. */
+static SHELL_NONNULL(1, 4) flow_time_prefix_t
+    flow_time_component_close(const uint16_t *points, uint16_t count,
+                              flow_time_prefix_t prefix,
+                              const shell_flow_time_event_t *events) {
+  uint32_t longest = 0;
+  bool launch = false, join = false;
+  for (uint16_t i = 0; i < count; ++i) {
+    shell_flow_time_event_t event = events[points[i]];
+    if (event.kind == SHELL_FLOW_TIME_FOREGROUND && event.units) {
+      prefix.parent = UINT64_MAX;
+      break;
+    }
+    if (event.kind == SHELL_FLOW_TIME_LAUNCH) {
+      launch = true;
+      if (event.units > longest)
+        longest = event.units;
+    }
+    join |= event.kind == SHELL_FLOW_TIME_JOIN_ALL;
+  }
+  if (join && longest)
+    prefix.parent = UINT64_MAX;
+  else if (join && prefix.worker > prefix.parent)
+    prefix.parent = prefix.worker;
+  if (launch) {
+    uint64_t completion = flow_time_add(prefix.parent, longest);
+    if (completion > prefix.worker)
+      prefix.worker = completion;
+  }
+  return prefix;
+}
+
+shell_flow_time_bound_t
+shell_flow_time_bound(const shell_flow_graph_t *graph,
+                      const shell_flow_schedule_t *schedule,
+                      const shell_flow_time_event_t *events,
+                      const shell_flow_point_set_t *observed) {
+  if (schedule->acyclic)
+    return shell_flow_time_bound_ordered(graph, &schedule->order, events,
+                                         observed);
+  const shell_flow_components_t *components = &schedule->components;
+  flow_time_prefix_t incoming[SHELL_FLOW_MAX_POINTS];
+  memset(incoming, 0, components->count * sizeof(*incoming));
+  shell_flow_time_bound_t bound = {0, SHELL_FLOW_NO_POINT};
+  for (uint16_t c = components->count; c-- > 0u;) {
+    uint16_t first = components->offsets[c], last = components->offsets[c + 1u];
+    flow_time_prefix_t now = incoming[c];
+    if (shell_flow_component_is_cyclic(components, c))
+      now = flow_time_component_close(components->points + first,
+                                      (uint16_t)(last - first), now, events);
+    else
+      now = flow_time_step(now, events[components->points[first]]);
+    for (uint16_t i = first; i < last; ++i) {
+      uint16_t at = components->points[i];
+      flow_time_observe(observed, &bound, at, now);
+      shell_flow_adjacency_t next = shell_flow_outgoing(graph, at);
+      for (uint16_t j = 0; j < next.count; ++j) {
+        uint16_t to = components->component[next.points[j]];
+        if (to != c)
+          flow_time_merge(now, &incoming[to]);
+      }
+    }
   }
   return bound;
 }

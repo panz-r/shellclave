@@ -3949,6 +3949,50 @@ static void declared_time_uses_max_for_forks_and_sum_for_sequences(void) {
   CHECK(bound.units == 5);
 }
 
+static void declared_time_only_charges_cycles_with_a_serial_dependency(void) {
+  shell_flow_graph_t graph = {
+      .point_count = 6,
+      .points = {{.successor_count = 1, .successor = {1}},
+                 {.successor_count = 1, .successor = {2}},
+                 {.successor_count = 1, .successor = {3}},
+                 {.successor_count = 2, .successor = {2, 4}},
+                 {.successor_count = 1, .successor = {5}},
+                 {.successor_count = 0}}};
+  shell_flow_time_event_t events[] = {
+      {0}, {8, SHELL_FLOW_TIME_LAUNCH},     {4, SHELL_FLOW_TIME_LAUNCH},
+      {0}, {2, SHELL_FLOW_TIME_FOREGROUND}, {0}};
+  shell_flow_point_set_t reached, exits = {0};
+  shell_flow_schedule_t schedule;
+  shell_flow_point_insert(&exits, 5);
+  shell_flow_forward_index(&graph, 0, &reached);
+  shell_flow_schedule_build(&graph, &reached, &schedule);
+  CHECK(!schedule.acyclic);
+  shell_flow_time_bound_t bound =
+      shell_flow_time_bound(&graph, &schedule, events, &exits);
+  CHECK(bound.point == 5 && bound.units == 8);
+  events[3].kind = SHELL_FLOW_TIME_JOIN_ALL;
+  bound = shell_flow_time_bound(&graph, &schedule, events, &exits);
+  CHECK(bound.units == UINT64_MAX);
+
+  /* The first iteration may consume the incoming task; repeating a
+   * zero-duration fork and join does not multiply that work. */
+  events[2].units = 0;
+  bound = shell_flow_time_bound(&graph, &schedule, events, &exits);
+  CHECK(bound.units == 10);
+  events[2] = (shell_flow_time_event_t){1, SHELL_FLOW_TIME_FOREGROUND};
+  bound = shell_flow_time_bound(&graph, &schedule, events, &exits);
+  CHECK(bound.units == UINT64_MAX);
+
+  /* A positive cycle outside the observed continuation is irrelevant. */
+  graph.points[0].successor_count = 2;
+  graph.points[0].successor[1] = 4;
+  graph.points[3].successor_count = 1;
+  shell_flow_forward_index(&graph, 0, &reached);
+  shell_flow_schedule_build(&graph, &reached, &schedule);
+  bound = shell_flow_time_bound(&graph, &schedule, events, &exits);
+  CHECK(bound.point == 5 && bound.units == 2);
+}
+
 static void prefix_visit_count_excludes_only_the_final_encounter(void) {
   shell_flow_graph_t graph = {
       .point_count = 4,
@@ -19389,6 +19433,7 @@ int main(void) {
   exit_visit_count_range_handles_branching_and_cycles();
   prefix_visit_count_excludes_only_the_final_encounter();
   declared_time_uses_max_for_forks_and_sum_for_sequences();
+  declared_time_only_charges_cycles_with_a_serial_dependency();
   finite_protocol_checks_each_reached_commit();
   plain_scalar_comparison_keeps_both_boolean_routes();
   wait_termination_index_separates_success_from_failed_setup();
