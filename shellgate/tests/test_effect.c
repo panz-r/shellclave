@@ -58104,6 +58104,7 @@ static void test_launch_files_under_effective_workspace(void) {
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *owner = command_policy("emit_fixture *");
   st_policy_t *commands = command_policy("emit_fixture *");
+  add_command_pattern(commands, "peer_fixture");
   add_command_pattern(commands, "cd *");
   add_command_pattern(commands, "exec");
   add_command_pattern(commands, "export *");
@@ -58165,6 +58166,24 @@ static void test_launch_files_under_effective_workspace(void) {
   check_with_limits(gate,
                     "JOB_ROOT=stage emit_fixture --output=stage/a 2>stage/log",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60140);
+  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
+  check_with_limits(gate,
+                    "export JOB_ROOT=/project/stage && cd ./stage && "
+                    "peer_fixture | emit_fixture --output=a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export JOB_ROOT=/project/stage && cd ./elsewhere && "
+                    "peer_fixture | emit_fixture --output=a",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[0].id);
+  check_with_limits(gate,
+                    "export JOB_ROOT=/elsewhere && cd ./stage && "
+                    "peer_fixture | JOB_ROOT=/project/stage "
+                    "emit_fixture --output=a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export JOB_ROOT=/project/stage && "
+                    "peer_fixture | emit_fixture --output=$name",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rules[0].id);
   sg_effect_rule_t local[] = {rules[0], rules[1]};
   local[0].id += 500;
   local[1].id += 500;

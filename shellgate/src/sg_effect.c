@@ -329,6 +329,7 @@ static SHELL_NONNULL(1) bool launch_environment_only_clause(
          kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_LITERAL ||
          effective_env_profile_kind(kind) || env_workspace_cwd_kind(kind) ||
          executable_environment_roots_kind(kind) ||
+         env_workspace_operand_kind(kind) ||
          (fixed_env_path_list_kind(kind) && !clause->path_list_at_exec_setup);
 }
 
