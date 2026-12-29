@@ -4787,7 +4787,8 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
   }
   if (cwd_kind(c->kind))
     return c->path && valid_path(c->path, c->path_length);
-  if (c->kind == SG_EFFECT_PROCESS_HANDOFF)
+  if (c->kind == SG_EFFECT_PROCESS_HANDOFF ||
+      c->kind == SG_EFFECT_COMMAND_ENTRY_POSITIONALS)
     return c->owner_policy && !c->path && !c->path_length && !c->peer_policy;
   if (c->kind == SG_EFFECT_COMMAND || c->kind == SG_EFFECT_ASYNC_COMMAND)
     return !c->path && !c->path_length;
@@ -6551,6 +6552,11 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
            r->second.kind == SG_EFFECT_COMMAND && r->second.owner_policy &&
            !r->join && !r->invalidator && valid_clause(&r->first) &&
            valid_clause(&r->second);
+  if (r->first.kind == SG_EFFECT_COMMAND_ENTRY_POSITIONALS ||
+      r->second.kind == SG_EFFECT_COMMAND_ENTRY_POSITIONALS)
+    return r->first.kind == SG_EFFECT_COMMAND_ENTRY_POSITIONALS &&
+           r->action == SG_EFFECT_REQUIRE && !r->invalidator &&
+           unary_effect_rule(r) && valid_clause(&r->first);
   if (r->first.kind == SG_EFFECT_PROCESS_HANDOFF ||
       r->second.kind == SG_EFFECT_PROCESS_HANDOFF)
     return r->first.kind == SG_EFFECT_PROCESS_HANDOFF &&
@@ -7563,6 +7569,8 @@ static SHELL_NONNULL(1) bool unary_cwd_match_rule(
 /* A step is immutable after installation. Choose its analysis queries
  * once; evaluating the policy still builds each needed index lazily. */
 static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
+  if (rule->first.kind == SG_EFFECT_COMMAND_ENTRY_POSITIONALS)
+    return SG_FLOW_UNARY_COMMAND;
   if (whole_background_action(rule->action))
     return 0; /* Workspace selection must use the parent continuation. */
   if (rule->first.kind == SG_EFFECT_EDITOR_OPTION_WRITE ||
@@ -13507,6 +13515,65 @@ static SHELL_NONNULL(1, 2, 3, 4, 6) fact_truth_t
   fact_truth_t subject = memoized_command_test(subjects, &graph->nodes[owner],
                                                clause->owner_policy, error);
   return subject < truth ? subject : truth;
+}
+
+/* This selector is over one statically represented command request. It
+ * uses the ordinary argv framing and trie, but never caches the head-only
+ * result as full-argv membership or treats it as executable identity. */
+static SHELL_NONNULL(1, 2, 3) fact_truth_t
+    positional_head_policy(const shell_dep_cmd_t *cmd,
+                           const st_policy_t *policy, sg_error_t *error) {
+  if (!cmd->effective_command_known)
+    return FACT_UNKNOWN;
+  char word[EFFECT_ARGV_CAPACITY];
+  size_t decoded;
+  if (!decode_arg(cmd, cmd->effective_command_token, word, sizeof word,
+                  &decoded, NULL))
+    return FACT_UNKNOWN;
+  unsigned char argv[EFFECT_ARGV_CAPACITY];
+  effect_argv_cursor_t cursor = {0};
+  if (!append_effect_word(argv, &cursor, NULL, word, decoded))
+    return FACT_UNKNOWN;
+  return match_effect_argv(policy, argv, cursor.used, error);
+}
+
+static SHELL_NONNULL(1, 2, 5, 6, 7) sg_error_t eval_entry_positionals(
+    const sg_effect_step_t *step, const shell_dep_graph_t *graph,
+    const shell_flow_graph_t *flow, const shell_flow_command_index_t *phases,
+    uint32_t *visits, sg_effect_result_t *best, int *rank) {
+  uint16_t entry =
+      flow ? shell_flow_entry_positional_invocation(flow) : SHELL_FLOW_NO_POINT;
+  uint8_t origin = entry == SHELL_FLOW_NO_POINT ? SHELL_FLOW_NO_OWNER
+                                                : flow->points[entry].owner;
+  uint32_t next = 0;
+  for (;;) {
+    uint32_t owner =
+        next_effect_owner(phases, graph->node_count, &next, visits);
+    if (owner == EFFECT_OWNER_LIMIT)
+      return SG_ERR_TRUNC;
+    if (owner == EFFECT_OWNER_END)
+      return SG_OK;
+    const shell_dep_node_t *node = &graph->nodes[owner];
+    if (node->type != SHELL_NODE_CMD ||
+        node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
+      continue;
+    shell_positional_word_t tail = shell_dep_positional_tail(node);
+    if (owner == origin && tail == SHELL_POSITIONAL_WORD_VECTOR)
+      continue;
+    sg_error_t error = SG_OK;
+    fact_truth_t subject = positional_head_policy(
+        &node->cmd, step->rule.first.owner_policy, &error);
+    if (error != SG_OK)
+      return error;
+    fact_truth_t predicate =
+        owner == origin && tail == SHELL_POSITIONAL_WORD_JOINED ? FACT_NO
+                                                                : FACT_UNKNOWN;
+    fact_truth_t violation = requirement_violation(subject, predicate);
+    consider(best, rank, step, violation, UINT32_MAX, UINT32_MAX, owner,
+             UINT32_MAX);
+    if (violation == FACT_YES)
+      return SG_OK;
+  }
 }
 
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
@@ -41144,6 +41211,14 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
       continue;
     }
     if (queries & (SG_FLOW_UNARY_COMMAND | SG_FLOW_SETUP_LIMIT)) {
+      if (step->rule.first.kind == SG_EFFECT_COMMAND_ENTRY_POSITIONALS) {
+        error = eval_entry_positionals(step, graph, modeled ? &flow : NULL,
+                                       modeled ? &commands : NULL, &visits,
+                                       &best, &rank);
+        if (error != SG_OK)
+          return error;
+        continue;
+      }
       const shell_flow_resource_limit_range_t *limit_index = NULL;
       shell_flow_resource_limit_range_t *launch_gap = NULL, *setup_gap = NULL;
       bool setup_limit = queries & SG_FLOW_SETUP_LIMIT;

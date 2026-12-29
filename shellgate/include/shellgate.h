@@ -1783,6 +1783,12 @@ typedef enum {
    * successful process handoff by the exec stage's argv. A failed
    * replacement, shell exit, or ordinary command return is not a handoff. */
   SG_EFFECT_PROCESS_HANDOFF,
+  /* Unary REQUIRE: the selected invocation must forward exactly the
+   * original entry positional vector, preserving empty and zero fields.
+   * For this clause only, owner_policy tests one exact effective command
+   * head field, not the unresolved argv suffix. Full command authorization
+   * is separate. A joined scalar cannot meet this universal requirement. */
+  SG_EFFECT_COMMAND_ENTRY_POSITIONALS,
 } sg_effect_kind_t;
 
 typedef struct {

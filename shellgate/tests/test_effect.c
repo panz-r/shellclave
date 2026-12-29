@@ -11518,6 +11518,37 @@ static void test_configurable_attempt_limit(void) {
   st_policy_free(commands);
 }
 
+static void test_entry_positional_forwarding(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *head = command_policy("forward");
+  sg_effect_rule_t rule = {
+      .id = 60648,
+      .first = {.kind = SG_EFFECT_COMMAND_ENTRY_POSITIONALS,
+                .owner_policy = head},
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "forward \"$@\"", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "forward \"${@}\" >report", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "forward \"$*\"", SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "forward \"${*}\"", SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "forward $@", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "forward extra \"$@\"", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "shift; forward \"$@\"", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "set -- forced; forward \"$@\"", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "other \"$*\"", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(head);
+}
+
 static void test_absent_status_is_not_generic_failure(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -69981,6 +70012,7 @@ int main(void) {
   test_proved_distinct_helper_key_lower_bound();
   test_configurable_attempt_limit();
   test_keyed_verification_reset();
+  test_entry_positional_forwarding();
   test_absent_status_is_not_generic_failure();
   test_accounting_before_process_handoff();
   test_prior_success();
