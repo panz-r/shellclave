@@ -41985,6 +41985,28 @@ static void test_declared_background_completion_boundary(void) {
   const char join_operand[] =
       "emit_fixture a & if finish_file_fixture ./a b; then read_fixture a & fi";
   check(gate, join_operand, SG_EFFECT_NO_MATCH, 0, 0);
+  const char separate_returns[] =
+      "emit_fixture a & if probe; then "
+      "if finish_file_fixture a b; then read_fixture a & true; else exit 1; "
+      "fi; "
+      "else if finish_file_fixture b a; then read_fixture a & exit 1; "
+      "else exit 1; fi; fi";
+  sg_effect_rule_t selected_return = file_operand_cut;
+  selected_return.id += 106u;
+  selected_return.route_conflict_exits = SG_EFFECT_CLEANUP_EXIT_SUCCESS;
+  selected_return.background_completion_phases =
+      SG_EFFECT_BACKGROUND_COMPLETION_RAW_SUCCESS;
+  CHECK(sg_gate_set_effect_rules(gate, &selected_return, 1) == SG_OK);
+  size_t selected_ports = sg_test_background_completion_projections();
+  check(gate, separate_returns, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_test_background_completion_projections() - selected_ports == 2u);
+  selected_return.route_conflict_exits = SG_EFFECT_CLEANUP_EXIT_TERMINATED;
+  CHECK(sg_gate_set_effect_rules(gate, &selected_return, 1) == SG_OK);
+  selected_ports = sg_test_background_completion_projections();
+  check(gate, separate_returns, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        selected_return.id);
+  CHECK(sg_test_background_completion_projections() - selected_ports == 2u);
+  CHECK(sg_gate_set_effect_rules(gate, &file_operand_cut, 1) == SG_OK);
   check(
       gate,
       "emit_fixture a & if finish_file_fixture b ./a; then read_fixture a & fi",

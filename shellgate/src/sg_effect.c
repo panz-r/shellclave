@@ -32069,14 +32069,7 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
       background_workspace_clause(parent->completion_workspace_name,
                                   parent->completion_workspace_precedence,
                                   parent->completion_workspace_origin);
-  if (parent->completion_tree_scope == BACKGROUND_TREE_WORKSPACE) {
-    bind_env_flow(paths->environment,
-                  parent->commands_ready ? &parent->graph : NULL);
-    sg_error_t error = prepare_workspace_path_names(
-        subjects->graph, &workspace_scope, paths->environment, paths->visits);
-    if (error != SG_OK)
-      return error;
-  }
+  bool workspace_names_ready = false;
   background_completion_cover_t owners[SHELL_DEP_MAX_NODES];
   memset(owners, ROUTE_KEY_UNRESOLVED, sizeof owners);
   bool cwd_tree = parent->completion_tree_scope == BACKGROUND_TREE_CWD;
@@ -32090,13 +32083,16 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
   bool finite_cover =
       cwd_tree || parent->completion_bound_file || selected_workspace ||
       parent->completion_tree_scope == BACKGROUND_TREE_WORKSPACE;
-  /* Project only published completion ports, not every parent point.
-   * Snapshot the union a byte at a time; a dual-grade port is visited once. */
+  /* Project only published completion ports that can reach a selected exit
+   * in the original graph. Cuts remove edges, so a port outside that
+   * closure cannot affect the answer or spend its bounded key arena. */
   for (unsigned byte = 0; byte < (count + 7u) / 8u; ++byte) {
     unsigned certain = parent->completion_cuts.edge[0].bits[byte];
     unsigned pending = certain;
     if (finite_cover)
       pending |= parent->completion_possible_only.bits[byte];
+    if (paths->completion_live)
+      pending &= paths->completion_live->bits[byte];
     while (pending) {
       unsigned bit = shell_ctz32(pending);
       pending &= pending - 1u;
@@ -32114,6 +32110,16 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
       unsigned label = owners[owner].certain;
       if (label == ROUTE_KEY_UNRESOLVED &&
           parent->completion_tree_scope == BACKGROUND_TREE_WORKSPACE) {
+        if (!workspace_names_ready) {
+          bind_env_flow(paths->environment,
+                        parent->commands_ready ? &parent->graph : NULL);
+          sg_error_t prepared =
+              prepare_workspace_path_names(subjects->graph, &workspace_scope,
+                                           paths->environment, paths->visits);
+          if (prepared != SG_OK)
+            return prepared;
+          workspace_names_ready = true;
+        }
         sg_error_t error = prepare_background_workspace_environment(
             parent, &env_context, paths->environment, owner, &workspace_scope,
             paths->visits);
