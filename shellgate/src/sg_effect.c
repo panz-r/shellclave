@@ -129,15 +129,6 @@ static bool effective_env_profile_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_PRECEDENCE_IN_SET;
 }
 
-/* These unary policies test only the child's effective environment.
- * A launch-only view cannot support exec setup, descriptor scope, or
- * export's parent-shell report. */
-static bool launch_environment_only_kind(sg_effect_kind_t kind) {
-  return kind == SG_EFFECT_COMMAND_ENV_ABSENT ||
-         kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_LITERAL ||
-         effective_env_profile_kind(kind);
-}
-
 static bool env_profile_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_ENV_PRECEDENCE ||
          effective_env_profile_kind(kind);
@@ -320,6 +311,20 @@ static bool fixed_env_path_list_kind(sg_effect_kind_t kind) {
 
 static bool env_path_list_kind(sg_effect_kind_t kind) {
   return fixed_env_path_list_kind(kind) || cwd_env_path_list_kind(kind);
+}
+
+/* These unary policies test only the child's effective environment.
+ * A launch-only view cannot support exec setup, descriptor scope, or
+ * export's parent-shell report. Lexical tool requests consume the same
+ * launch binding; they do not prove an executable was resolved or loaded. */
+static SHELL_NONNULL(1) bool launch_environment_only_clause(
+    const sg_effect_clause_t *clause) {
+  sg_effect_kind_t kind = clause->kind;
+  return kind == SG_EFFECT_COMMAND_ENV_ABSENT ||
+         kind == SG_EFFECT_COMMAND_ENV_EFFECTIVE_LITERAL ||
+         effective_env_profile_kind(kind) ||
+         executable_environment_roots_kind(kind) ||
+         (fixed_env_path_list_kind(kind) && !clause->path_list_at_exec_setup);
 }
 
 static bool exact_env_kind(sg_effect_kind_t kind) {
@@ -40474,7 +40479,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
                                     modeled ? &commands : NULL, &reached,
                                     &schedule};
       const shell_flow_pipeline_launch_index_t *cohorts = NULL;
-      bool launch_only = (launch_environment_only_kind(step->rule.first.kind) &&
+      bool launch_only = (launch_environment_only_clause(&step->rule.first) &&
                           (step->rule.second.kind == SG_EFFECT_NONE ||
                            environment_pipe_kind(step->rule.second.kind))) ||
                          ((queries & SG_FLOW_DECLARED_SETTING) &&

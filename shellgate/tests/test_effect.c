@@ -57607,6 +57607,7 @@ static void test_explicit_executable_request_under_effective_root_list(void) {
   add_command_pattern(owner, "tool");
   st_policy_t *commands = command_policy("export *");
   CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  add_command_pattern(commands, "probe");
   add_command_pattern(commands, "cd *");
   add_command_pattern(commands, "exit 1");
   CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
@@ -57630,6 +57631,22 @@ static void test_explicit_executable_request_under_effective_root_list(void) {
                     "TOOL_ROOTS=/project/release:/project/release/bin "
                     "./release/bin/tool",
                     &depth_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export TOOL_ROOTS=/project/release/bin && "
+                    "probe | ./release/bin/tool",
+                    &depth_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export TOOL_ROOTS=/project/release && "
+                    "probe | ./release/bin/tool",
+                    &depth_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate,
+      "export TOOL_ROOTS=/project/release/bin && "
+      "probe | TOOL_ROOTS=/project/development ./release/bin/tool",
+      &depth_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "export TOOL_ROOTS=/project/release/bin && probe | tool",
+                    &depth_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   rule.first.executable_environment_root_position = 1;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate,
@@ -60756,6 +60773,16 @@ static void test_fixed_toolchain_path_list_with_cwd_alternatives(void) {
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "cd ./tool; TOOL_PATH=bin: worker", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "export TOOL_PATH=./bin && cd ./vendor && probe | worker",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "export TOOL_PATH=./bin && cd ./elsewhere && probe | worker",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "export TOOL_PATH=./bin && if probe; then cd ./tool || "
+                    "exit 1; else cd ./elsewhere || exit 1; fi; probe | worker",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_effect_rule_t zero = rule;
   zero.id += 101;
   zero.first.path_list_empty_component_is_cwd = true;
