@@ -13531,20 +13531,40 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
   if (!opens->count || !opens->input_count ||
       (proof_only && (!opens->proved_classes || !opens->input_proved)))
     return SG_OK;
-  if (!prepare_setup_owner_lists(graph, opens, visits))
-    return SG_ERR_TRUNC;
-  /* Grade the input projection once per rule. The one-scope path cache
-   * stays warm through each directional scan instead of changing per pair. */
-  uint8_t input_grade[SHELL_DEP_MAX_EDGES];
+  /* Keep the last ordered input in each grade and a separate opaque
+   * witness. For a fixed output, any later input in a grade suffices, so
+   * its extremum subsumes all earlier inputs of the same original setup.
+   * Keep the two grades distinct: late uncertainty must not hide a proved
+   * match, and early certainty cannot substitute for a later candidate.
+   * The original-capture index is shared across rules; this projection is
+   * linear in the two open lanes even when one owner has many opens. */
+  enum { INPUT_EXACT, INPUT_POSSIBLE, INPUT_OPAQUE, INPUT_FRONTIERS };
+  uint16_t frontier[SHELL_DEP_MAX_NODES][INPUT_FRONTIERS] = {{0}};
   sg_error_t error = SG_OK;
   prepare_open_scope(opens, &step->rule.second);
   for (uint16_t i = 0; i < opens->input_count; ++i) {
     if (++*visits > SG_EFFECT_MAX_VISITS)
       return SG_ERR_TRUNC;
-    input_grade[i] = (uint8_t)ordered_open_grade(
-        graph, opens, &step->rule.second, subjects, opens->count + i, &error);
+    uint16_t slot = opens->count + i;
+    fact_truth_t grade = ordered_open_grade(graph, opens, &step->rule.second,
+                                            subjects, slot, &error);
     if (error != SG_OK)
       return error;
+    if (grade == FACT_NO || (proof_only && grade != FACT_YES))
+      continue;
+    const shell_dep_edge_t *edge = &graph->edges[opens->edges[slot]];
+    bool ordered = order->owner[edge->from] == edge->to + 1u;
+    if (proof_only && !ordered)
+      continue;
+    unsigned lane = !ordered            ? INPUT_OPAQUE
+                    : grade == FACT_YES ? INPUT_EXACT
+                                        : INPUT_POSSIBLE;
+    uint16_t *last = &frontier[edge->to][lane];
+    if (!*last || (ordered && shell_flow_path_setup_order(
+                                  graph, order,
+                                  graph->edges[opens->edges[*last - 1u]].from,
+                                  edge->from) == SHELL_FLOW_PATH_SETUP_BEFORE))
+      *last = slot + 1u;
   }
   prepare_open_scope(opens, &step->rule.first);
   for (uint16_t out = 0; out < opens->count; ++out) {
@@ -13558,13 +13578,13 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
       return error;
     if (output == FACT_NO || (proof_only && output != FACT_YES))
       continue;
-    for (uint16_t in = opens->owner_head[owner]; in;
-         in = opens->owner_next[in - 1u]) {
+    for (unsigned lane = 0; lane < INPUT_FRONTIERS; ++lane) {
+      uint16_t input = frontier[owner][lane];
+      if (!input)
+        continue;
       if (++*visits > SG_EFFECT_MAX_VISITS)
         return SG_ERR_TRUNC;
-      uint16_t slot = in - 1u;
-      if (slot < opens->count)
-        continue;
+      uint16_t slot = input - 1u;
       const shell_dep_edge_t *edge = &graph->edges[opens->edges[slot]];
       shell_flow_path_setup_order_t relation =
           shell_flow_path_setup_order(graph, order, document, edge->from);
@@ -13572,9 +13592,10 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9) sg_error_t
           relation == SHELL_FLOW_PATH_SETUP_SAME ||
           (proof_only && relation == SHELL_FLOW_PATH_SETUP_UNKNOWN))
         continue;
-      fact_truth_t truth = (fact_truth_t)input_grade[slot - opens->count];
-      if (relation == SHELL_FLOW_PATH_SETUP_UNKNOWN && truth == FACT_YES)
-        truth = FACT_UNKNOWN;
+      fact_truth_t truth =
+          lane == INPUT_EXACT && relation == SHELL_FLOW_PATH_SETUP_BEFORE
+              ? FACT_YES
+              : FACT_UNKNOWN;
       if (output < truth)
         truth = output;
       consider(best, rank, step, truth, opens->edges[out], opens->edges[slot],

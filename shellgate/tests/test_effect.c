@@ -22996,6 +22996,20 @@ static void test_truncation_before_input_open(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "convert_rows >report <other", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
+  /* One rule with many candidates at different descriptors. The latest
+   * matching input is after the protected output; unrelated writes and
+   * all earlier inputs do not supply the witness. */
+  rule.second.path = NULL;
+  rule.second.path_length = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  hit = check_with_limits(
+      gate, "convert_rows <first 3<second >report 4<third 5<last 6>other",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  CHECK(graph.edges[hit.second_edge].target_fd == 5);
+  check_with_limits(gate, "convert_rows <first 3<second 4<third 5<last >report",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.second.path = "/project/input";
+  rule.second.path_length = 14;
   rule.action = SG_EFFECT_RESTRICT_ON_MATCH;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate, "convert_rows >report <\"$INPUT\"", &limits,
