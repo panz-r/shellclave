@@ -3618,6 +3618,16 @@ bool shell_dep_printf_assignment_evidence(
     shell_dep_printf_literal_assignment_t *out, bool *extent_known)
     SHELL_NONNULL(1, 3, 4);
 
+/* Also admit one attached -v operand formed by a fixed prefix and one
+ * quoted scalar read. The caller establishes the scalar's exact value at
+ * this invocation. Its name must survive as a contiguous ordinary Bash
+ * identifier. Out borrows that caller value on success. */
+bool shell_dep_printf_bound_assignment_evidence(
+    const shell_dep_graph_t *graph, uint32_t owner, const char *name,
+    size_t name_length, const char *value, size_t value_length,
+    shell_dep_printf_literal_assignment_t *out, bool *extent_known)
+    SHELL_NONNULL(1, 3, 5, 7, 8);
+
 /* Conditional stdout extent for a covered Bash printf with literal text,
  * %%, escapes, and repeated finite cycles of literal bare %s fields.
  * A bare %b is covered only when its decoded input has no backslash.

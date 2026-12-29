@@ -34269,17 +34269,10 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_printf_assignment_target(
   return false;
 }
 
-bool shell_dep_printf_assignment_evidence(
-    const shell_dep_graph_t *graph, uint32_t owner,
-    shell_dep_printf_literal_assignment_t *out, bool *extent_known) {
-  const shell_dep_cmd_t *cmd =
-      dep_stdout_builtin_request(graph, owner, "printf");
-  uint32_t at;
-  dep_token_t identifier;
-  bool after_options;
-  if (!cmd ||
-      !dep_printf_assignment_target(cmd, &at, &identifier, &after_options))
-    return false;
+static SHELL_NONNULL(1, 5, 6) bool dep_printf_assignment_evidence_at(
+    const shell_dep_cmd_t *cmd, uint32_t at, bool after_options,
+    dep_token_t identifier, shell_dep_printf_literal_assignment_t *out,
+    bool *extent_known) {
   shell_dep_text_extent_t rendered = {0};
   bool exact =
       dep_printf_literal_shape_at(cmd, at, after_options, &rendered, NULL);
@@ -34309,6 +34302,53 @@ bool shell_dep_printf_assignment_evidence(
       .rendered = exact ? rendered : (shell_dep_text_extent_t){0}};
   *extent_known = exact;
   return true;
+}
+
+bool shell_dep_printf_assignment_evidence(
+    const shell_dep_graph_t *graph, uint32_t owner,
+    shell_dep_printf_literal_assignment_t *out, bool *extent_known) {
+  const shell_dep_cmd_t *cmd =
+      dep_stdout_builtin_request(graph, owner, "printf");
+  uint32_t at;
+  dep_token_t identifier;
+  bool after_options;
+  if (!cmd ||
+      !dep_printf_assignment_target(cmd, &at, &identifier, &after_options))
+    return false;
+  return dep_printf_assignment_evidence_at(cmd, at, after_options, identifier,
+                                           out, extent_known);
+}
+
+bool shell_dep_printf_bound_assignment_evidence(
+    const shell_dep_graph_t *graph, uint32_t owner, const char *name,
+    size_t name_length, const char *value, size_t value_length,
+    shell_dep_printf_literal_assignment_t *out, bool *extent_known) {
+  const shell_dep_cmd_t *cmd =
+      dep_stdout_builtin_request(graph, owner, "printf");
+  if (!cmd || !value_length || value_length > UINT32_MAX ||
+      !dep_logical_env_name_valid(value, value_length) ||
+      !shell_builtin_plain_scalar_name(value, value_length))
+    return false;
+  uint32_t option = cmd->effective_command_token + 1u;
+  if (option + 1u >= cmd->token_count)
+    return false;
+  const char *word = cmd->tokens[option];
+  uint32_t width = cmd->token_lens[option];
+  const char *read;
+  size_t read_length;
+  if (width < 6u || memcmp(word, "\"-v", 3u) || word[width - 1u] != '"' ||
+      !shell_source_word_parameter_name(word + 3u, width - 4u, &read,
+                                        &read_length) ||
+      read_length != name_length || memcmp(read, name, name_length))
+    return false;
+  uint32_t format = option + 1u;
+  bool end = dep_token_static_equals(
+      &(dep_token_t){cmd->tokens[format], cmd->token_lens[format]}, "--");
+  format += end;
+  return format < cmd->token_count &&
+         dep_printf_assignment_evidence_at(
+             cmd, format, end, (dep_token_t){value, (uint32_t)value_length},
+             out, extent_known);
 }
 
 bool shell_dep_printf_assignment_request(

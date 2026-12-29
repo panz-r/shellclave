@@ -4999,6 +4999,47 @@ static void decimal_range_attests_register_only_under_c_posix(void) {
                                        &length) == SHELL_DEP_CAPTURE_CLEARED);
 }
 
+static void bound_printf_attached_destination_requires_one_exact_scalar(void) {
+  static shell_dep_graph_t dep;
+  static const struct {
+    const char *source, *candidate;
+    bool covered, extent;
+    unsigned bytes;
+  } cases[] = {
+      {"printf \"-v$dest\" red", "scratch", true, true, 3},
+      {"command printf \"-v${dest}\" -- '%s' red", "scratch", true, true, 3},
+      {"printf \"-v$dest\" '%s' \"$data\"", "scratch", true, false, 0},
+      {"printf \"-v$dest\" red", "target[0]", false, false, 0},
+      {"printf \"-v$dest\" red", "PATH", false, false, 0},
+      {"printf \"-v$other\" red", "scratch", false, false, 0},
+      {"printf \"-v${dest}x\" red", "scratch", false, false, 0},
+      {"printf \"-v$dest\" \"$format\"", "scratch", false, false, 0},
+  };
+  for (size_t j = 0; j < sizeof cases / sizeof *cases; ++j) {
+    const char *source = cases[j].source, *value = cases[j].candidate;
+    shell_dep_error_t parsed = shellsplit_test_dep_graph_parse(
+        source, strlen(source), "/project", NULL, &dep);
+    if (!cases[j].covered &&
+        (parsed == SHELL_DEP_EPARSE || parsed == SHELL_DEP_EUNMODELED))
+      continue;
+    CHECK(parsed == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    shell_dep_printf_literal_assignment_t out = {.name_length = 113u};
+    bool extent_known = !cases[j].extent;
+    CHECK(shell_dep_printf_bound_assignment_evidence(
+              &dep, 0u, "dest", 4u, value, strlen(value), &out,
+              &extent_known) == cases[j].covered);
+    if (cases[j].covered) {
+      CHECK(out.name == value && out.name_length == strlen(value) &&
+            extent_known == cases[j].extent);
+      if (extent_known)
+        CHECK(out.rendered.bytes == cases[j].bytes);
+    } else {
+      CHECK(out.name_length == 113u && extent_known);
+    }
+  }
+}
+
 static void decimal_capture_agreement_keeps_recipe_not_occurrence(void) {
   static shell_dep_graph_t dep;
   static const struct {
@@ -21583,6 +21624,7 @@ int main(void) {
   decimal_capture_agreement_keeps_recipe_not_occurrence();
   tested_context_follows_normalized_lists();
   tested_context_keeps_pipeline_members_separate();
+  bound_printf_attached_destination_requires_one_exact_scalar();
   fixed_errexit_distinguishes_entered_failure_from_bypass();
   scalar_length_request_borrows_name_and_preserves_operator();
   scalar_length_retains_distinct_byte_and_character_outcomes();
