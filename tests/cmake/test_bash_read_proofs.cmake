@@ -90,6 +90,10 @@ test "$item" = firstsecondthird
     test "$rest" = row
   done
 )
+IFS= read -r item < <(printf '%b\n' row)
+test "$item" = row
+if IFS= read -r item < <(printf '%b\n' 'row\c'); then exit 35; fi
+test "$item" = row
 ]=]
   RESULT_VARIABLE status
   OUTPUT_VARIABLE output

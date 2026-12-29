@@ -3566,6 +3566,7 @@ typedef struct {
 
 /* Conditional stdout extent for a covered Bash printf with literal text,
  * %%, escapes, and repeated finite cycles of literal bare %s fields.
+ * A bare %b is covered only when its decoded input has no backslash.
  * An unsupplied string field emits no bytes and remains unsupplied in
  * argv proofs. Constant format fragments are summarized once.
  * No inferred output for external commands, variable formats, NUL or

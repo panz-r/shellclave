@@ -4713,6 +4713,10 @@ static void literal_printf_extent_keeps_the_final_newline_run(void) {
       {"printf \"$format\"", 0, 0, false},
       {"printf -v v 'row\\n'", 0, 0, false},
       {"/usr/bin/printf 'row\\n'", 0, 0, false},
+      {"printf '%b\\n' row", 4, 1, true},
+      {"printf '%b' $'row\\n\\n'", 5, 2, true},
+      {"printf '%b:%s\\n' a b c d", 8, 1, true},
+      {"printf '%b:%s\\n' a b 'c\\c' d", 0, 0, false},
   };
   for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
     const char *source = cases[t].script;
