@@ -8934,6 +8934,50 @@ static void successful_parent_rebind_releases_only_the_overwritten_alias(void) {
   }
 }
 
+static void parent_writer_seeds_only_successful_selected_pathname_opens(void) {
+  static shell_dep_graph_t dep;
+  static shell_flow_graph_t flow;
+  shell_flow_aux_edit_index_t edits;
+  shell_flow_point_set_t reached;
+  shell_flow_schedule_t schedule;
+  uint16_t state[SHELL_FLOW_MAX_POINTS];
+  const char source[] = "if verify; then exec 4>w && inspect; "
+                        "else exec 7>w && inspect; fi; wait -f";
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_input_opens = limits.capture_output_opens = true;
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        &limits, &dep) == SHELL_DEP_OK);
+  CHECK(shell_flow_parent_graph_build(&dep, &flow));
+  shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_schedule_build(&flow, &reached, &schedule);
+  shell_flow_aux_edit_index_build(&dep, &edits);
+  shell_flow_command_index_t commands;
+  shell_flow_command_index_build(&flow, &reached, &commands);
+  shell_flow_aux_writer_origins_t origins = {0};
+  unsigned count = 0;
+  for (uint8_t owner = 0; owner < dep.node_count; ++owner) {
+    if (shell_flow_aux_edit(&edits, owner).kind != SHELL_DEP_AUX_EDIT_REBIND)
+      continue;
+    shell_flow_owner_insert(&origins.writers, owner);
+    ++count;
+  }
+  CHECK(count == 2u);
+  shell_flow_parent_aux_writers(&flow, &schedule, &edits, &origins, state);
+  unsigned inspected = 0;
+  for (uint16_t j = 0; j < commands.invocation_count; ++j) {
+    uint16_t at = commands.invocation[j];
+    const shell_dep_cmd_t *cmd = &dep.nodes[flow.points[at].owner].cmd;
+    if (cmd->token_lens[0] == 7u && !memcmp(cmd->tokens[0], "inspect", 7u)) {
+      unsigned mask = state[at] & SHELL_FLOW_AUX_ALIAS_MASK;
+      CHECK(mask == 2u || mask == 16u);
+      inspected |= mask;
+    }
+  }
+  CHECK(inspected == (2u | 16u));
+  CHECK(state[commands.invocation[commands.invocation_count - 1u]] ==
+        (SHELL_FLOW_AUX_ALIAS_REACHED | 2u | 16u));
+}
+
 static void saved_decimal_capture_is_a_successful_store_not_a_command(void) {
   const char source[] = "[[ inv42 =~ inv([0123456789]+) ]]; "
                         "if saved=${BASH_REMATCH[1]}; then bill \"$saved\"; fi";
@@ -20525,6 +20569,7 @@ int main(void) {
   temporary_and_isolated_setup_do_not_poison_parent_aliases();
   parent_aliases_join_same_shell_arms_without_child_mutations();
   successful_parent_rebind_releases_only_the_overwritten_alias();
+  parent_writer_seeds_only_successful_selected_pathname_opens();
   saved_decimal_capture_is_a_successful_store_not_a_command();
   optind_restart_has_its_own_successful_store_point();
   numeric_shift_routes();

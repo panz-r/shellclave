@@ -925,6 +925,26 @@ void shell_flow_parent_aux_aliases(const shell_flow_graph_t *graph,
                                    uint16_t start, uint8_t fd, uint16_t *out)
     SHELL_NONNULL(1, 2, 3, 6);
 
+typedef struct {
+  shell_flow_owner_set_t writers, opaque;
+} shell_flow_aux_writer_origins_t;
+
+/* Project the possibly retained auxiliary descriptors of all selected
+ * parent pathname opens in one entry analysis. writers contains only IDs of
+ * witnessed REBIND edits from the same graph. opaque identifies unresolved
+ * possible writers at their modeled setup attempts. It contributes
+ * uncertainty only on continuations reached from those attempts. A selected
+ * successful rebind starts a fresh description; another rebind or close
+ * releases just that slot, not earlier aliases. Failed setup does not introduce
+ * a writer. The caller selects the relevant declared resource and access
+ * directions. The parent CFG, schedule, edit index and output obey the alias
+ * query contract; REACHED is from shell entry. */
+void shell_flow_parent_aux_writers(
+    const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
+    const shell_flow_aux_edit_index_t *edits,
+    const shell_flow_aux_writer_origins_t *origins, uint16_t *out)
+    SHELL_NONNULL(1, 2, 3, 4, 5);
+
 /* Return the first reached invocation owner at or after start, or NO_OWNER.
  * start is in 0..SHELL_DEP_MAX_NODES (the upper bound is past the end).
  * This enumerates in dependency owner order, not CFG point order, without

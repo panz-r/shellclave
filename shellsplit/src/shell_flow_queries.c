@@ -2770,21 +2770,26 @@ static inline SHELL_NONNULL(1) uint16_t
 
 static SHELL_NONNULL(1, 2, 4) void flow_aux_alias_step(
     const shell_flow_graph_t *graph, const shell_flow_aux_edit_index_t *edits,
-    uint16_t at, uint16_t *incoming, flow_scheduled_work_t *work) {
+    uint16_t at, uint16_t *incoming,
+    const shell_flow_aux_writer_origins_t *origins,
+    flow_scheduled_work_t *work) {
   uint16_t after = incoming[at];
   if (!after)
     return;
   const shell_flow_point_t *point = &graph->points[at];
-  if ((after & SHELL_FLOW_AUX_ALIAS_MASK) &&
-      (point->kind == SHELL_FLOW_FILE_SETUP ||
-       point->kind == SHELL_FLOW_RETURN_SUCCESS)) {
+  if (point->kind == SHELL_FLOW_FILE_SETUP) {
+    if (((after & SHELL_FLOW_AUX_ALIAS_MASK) &&
+         shell_flow_owner_contains(&edits->opaque, point->owner)) ||
+        (origins && shell_flow_owner_contains(&origins->opaque, point->owner)))
+      after |= SHELL_FLOW_AUX_ALIASES_UNKNOWN;
+  } else if (point->kind == SHELL_FLOW_RETURN_SUCCESS) {
     shell_flow_aux_edit_t edit = shell_flow_aux_edit(edits, point->owner);
-    if (point->kind == SHELL_FLOW_FILE_SETUP) {
-      if (shell_flow_owner_contains(&edits->opaque, point->owner))
-        after |= SHELL_FLOW_AUX_ALIASES_UNKNOWN;
-    } else if (edit.kind == SHELL_DEP_AUX_EDIT_REBIND) {
-      after &= (uint16_t)~(1u << (edit.target_fd - 3u));
-    } else if (edit.kind) {
+    if (edit.kind == SHELL_DEP_AUX_EDIT_REBIND) {
+      unsigned dest = 1u << (edit.target_fd - 3u);
+      after &= (uint16_t)~dest;
+      if (origins && shell_flow_owner_contains(&origins->writers, point->owner))
+        after |= (uint16_t)dest;
+    } else if (edit.kind && (after & SHELL_FLOW_AUX_ALIAS_MASK)) {
       unsigned source = 1u << (edit.source_fd - 3u);
       if (edit.kind == SHELL_DEP_AUX_EDIT_CLOSE)
         after &= (uint16_t)~source;
@@ -2808,22 +2813,40 @@ static SHELL_NONNULL(1, 2, 4) void flow_aux_alias_step(
   }
 }
 
-void shell_flow_parent_aux_aliases(const shell_flow_graph_t *graph,
-                                   const shell_flow_schedule_t *schedule,
-                                   const shell_flow_aux_edit_index_t *edits,
-                                   uint16_t start, uint8_t fd, uint16_t *out) {
+static SHELL_NONNULL(1, 2, 3, 7) void flow_aux_alias_index(
+    const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
+    const shell_flow_aux_edit_index_t *edits,
+    const shell_flow_aux_writer_origins_t *origins, uint16_t start,
+    uint16_t initial, uint16_t *out) {
   memset(out, 0, graph->point_count * sizeof(*out));
-  out[start] = (uint16_t)(SHELL_FLOW_AUX_ALIAS_REACHED | (1u << (fd - 3u)));
+  out[start] = SHELL_FLOW_AUX_ALIAS_REACHED | initial;
   if (schedule->acyclic) {
     for (uint16_t j = 0; j < schedule->order.count; ++j)
-      flow_aux_alias_step(graph, edits, schedule->order.points[j], out, NULL);
+      flow_aux_alias_step(graph, edits, schedule->order.points[j], out, origins,
+                          NULL);
   } else {
     flow_scheduled_work_t work;
     flow_scheduled_work_start(&work, graph->point_count, start,
                               &schedule->components);
     for (uint16_t at; (at = flow_scheduled_next(&work)) != SHELL_FLOW_NO_POINT;)
-      flow_aux_alias_step(graph, edits, at, out, &work);
+      flow_aux_alias_step(graph, edits, at, out, origins, &work);
   }
+}
+
+void shell_flow_parent_aux_aliases(const shell_flow_graph_t *graph,
+                                   const shell_flow_schedule_t *schedule,
+                                   const shell_flow_aux_edit_index_t *edits,
+                                   uint16_t start, uint8_t fd, uint16_t *out) {
+  flow_aux_alias_index(graph, schedule, edits, NULL, start,
+                       (uint16_t)(1u << (fd - 3u)), out);
+}
+
+void shell_flow_parent_aux_writers(
+    const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
+    const shell_flow_aux_edit_index_t *edits,
+    const shell_flow_aux_writer_origins_t *origins, uint16_t *out) {
+  flow_aux_alias_index(graph, schedule, edits, origins, SHELL_FLOW_ENTRY_ID, 0,
+                       out);
 }
 
 static SHELL_NONNULL(1, 3, 4) void flow_barrier_origin_step(
