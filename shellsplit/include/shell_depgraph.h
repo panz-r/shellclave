@@ -1119,6 +1119,9 @@ typedef struct {
   /* A definite modeled stdout pipe cannot also receive any retained
    * stderr write route. False includes missing proof, not just aliasing. */
   bool stdout_pipe_stderr_separate : 1;
+  /* The selected inline read uses its own original fd-0 setup, not an
+   * inherited input cursor. Published with read_input_origin_document. */
+  bool read_input_origin_local : 1;
   /* Every leading `!` belongs to this pipeline. The boolean is the effective
    * odd-count status inversion after all members have run. */
   uint32_t pipeline_negation_count;
@@ -3613,6 +3616,22 @@ shell_dep_command_path_word_origin(const shell_dep_graph_t *graph,
  * the call assigned it, what bytes it received, or its later value. */
 bool shell_dep_read_plain_target(const shell_dep_cmd_t *cmd, const char **name,
                                  size_t *length) SHELL_NONNULL(1, 2, 3);
+
+typedef struct {
+  size_t bytes; /* Supplied raw bytes before the first LF, excluding it. */
+  bool newline;
+} shell_dep_text_first_line_t;
+
+/* A certified, single-target Bash read -r of its own newly opened literal
+ * inline input on the default descriptor. Report its first framed line,
+ * before IFS processing, conditional on setup and delivery. A group or
+ * inherited open may already have been read; its origin is not a cursor.
+ * Never describes a pathname's contents or an actual read status. Use an
+ * unchanged, complete dependency graph and a valid owner index. */
+bool shell_dep_read_local_inline_line(const shell_dep_graph_t *graph,
+                                      uint32_t owner,
+                                      shell_dep_text_first_line_t *out)
+    SHELL_NONNULL(1, 3);
 
 typedef struct {
   const char *name;

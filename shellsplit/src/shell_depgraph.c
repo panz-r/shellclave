@@ -14902,6 +14902,49 @@ bool shell_dep_read_plain_target(const shell_dep_cmd_t *cmd, const char **name,
   return true;
 }
 
+static SHELL_NONNULL(1, 3) bool dep_read_line_prefix(const char *data,
+                                                     size_t length,
+                                                     void *context) {
+  shell_dep_text_first_line_t *line = context;
+  if (!line->newline) {
+    const char *lf = memchr(data, '\n', length);
+    line->bytes += lf ? (size_t)(lf - data) : length;
+    line->newline = lf != NULL;
+  }
+  return true;
+}
+
+bool shell_dep_read_local_inline_line(const shell_dep_graph_t *graph,
+                                      uint32_t owner,
+                                      shell_dep_text_first_line_t *out) {
+  const shell_dep_node_t *node = &graph->nodes[owner];
+  if (node->type != SHELL_NODE_CMD)
+    return false;
+  const shell_dep_cmd_t *cmd = &node->cmd;
+  const char *name;
+  size_t length;
+  if (!cmd->read_input_origin_document ||
+      cmd->read_plain_target_argument != 2u ||
+      cmd->token_count != cmd->effective_command_token + 3u ||
+      !shell_dep_read_plain_target(cmd, &name, &length))
+    return false;
+  unsigned arg = cmd->effective_command_token + 1u;
+  dep_token_t flag = {cmd->tokens[arg], cmd->token_lens[arg]};
+  if (!dep_token_static_equals(&flag, "-r"))
+    return false;
+  uint32_t origin = cmd->read_input_origin_document - 1u;
+  const shell_dep_doc_t *doc = &graph->nodes[origin].doc;
+  if (doc->kind != SHELL_DOC_HEREDOC && doc->kind != SHELL_DOC_HERESTRING)
+    return false;
+  if (!cmd->read_input_origin_local)
+    return false;
+  shell_dep_text_first_line_t line = {0};
+  if (!shell_dep_doc_visit_literal_input(doc, dep_read_line_prefix, &line))
+    return false;
+  *out = line;
+  return true;
+}
+
 bool shell_dep_wait_parent_result_request(
     const shell_dep_cmd_t *cmd, shell_dep_wait_result_request_t *out) {
   if (!cmd->status_builtin_return || !cmd->effective_command_known ||
@@ -21627,7 +21670,7 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7, 8) bool dep_publish_read_inputs(
     if (!plan->active)
       continue;
     uint8_t outcomes = 0, origin = 0;
-    bool different = false;
+    bool different = false, local = true;
     dep_route_iterator_t iterator =
         dep_route_iterator(&workspace->owner_route_state[owner]);
     uint32_t root;
@@ -21680,6 +21723,13 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7, 8) bool dep_publish_read_inputs(
             uint8_t found = dep_read_document_origin(graph, workspace, route);
             different = !found || (origin && origin != found);
             origin = found;
+            if (found) {
+              const shell_dep_edge_t *original =
+                  &workspace->original_edges[dep_resource_index(route.value)];
+              local &=
+                  original->to == owner && original->target_fd == 0u &&
+                  shell_dep_inline_input(graph->nodes[found - 1u].doc.kind);
+            }
           }
           if (dep_route_foreign(route, streams->depth))
             retained = dep_record_fd_import_use(streams, owner, display,
@@ -21775,8 +21825,10 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7, 8) bool dep_publish_read_inputs(
           !memcmp(target->start, cmd->tokens[index], target->len))
         cmd->read_plain_target_argument = plan->plain_target_argument;
     }
-    if (!different && !(outcomes & SHELL_DEP_READ_UNPROVED))
-      graph->nodes[owner].cmd.read_input_origin_document = origin;
+    if (!different && !(outcomes & SHELL_DEP_READ_UNPROVED)) {
+      cmd->read_input_origin_document = origin;
+      cmd->read_input_origin_local = origin && local;
+    }
   }
   return true;
 }
@@ -24394,6 +24446,7 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
       node->cmd.execution_excluded = false;
       node->cmd.stdout_pipe_stderr_separate = false;
       node->cmd.read_input_origin_document = node->cmd.read_outcomes = 0;
+      node->cmd.read_input_origin_local = false;
       node->cmd.read_plain_target_argument = 0;
       node->cmd.status_last_job_capture = false;
       node->cmd.status_redirect_only = false;
@@ -39228,6 +39281,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     node->cmd.stdout_pipe_stderr_separate = false;
     node->cmd.execution_excluded = false;
     node->cmd.read_input_origin_document = node->cmd.read_outcomes = 0;
+    node->cmd.read_input_origin_local = false;
     node->cmd.read_plain_target_argument = 0;
     node->cmd.cwd_offset = *range_cwd_offset;
     node->cmd.group_depth = range->group_depth;
@@ -39285,6 +39339,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       node->cmd.execution_excluded = false;
       node->cmd.stdout_pipe_stderr_separate = false;
       node->cmd.read_input_origin_document = node->cmd.read_outcomes = 0;
+      node->cmd.read_input_origin_local = false;
       node->cmd.read_plain_target_argument = 0;
       node->cmd.status_last_job_capture = false;
       node->cmd.status_redirect_only = false;
@@ -41519,6 +41574,7 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
       node->cmd.execution_excluded = false;
       node->cmd.stdout_pipe_stderr_separate = false;
       node->cmd.read_input_origin_document = node->cmd.read_outcomes = 0;
+      node->cmd.read_input_origin_local = false;
       node->cmd.read_plain_target_argument = 0;
       node->cmd.status_last_job_capture = false;
       node->cmd.status_umask = SHELL_DEP_UMASK_NONE;
@@ -57196,6 +57252,10 @@ dep_validate_graph(const shell_dep_graph_t *g) {
       }
       uint8_t read_origin = n->cmd.read_input_origin_document;
       if ((n->cmd.read_outcomes & ~SHELL_DEP_READ_ALL) ||
+          (n->cmd.read_input_origin_local &&
+           (!read_origin || read_origin > g->node_count ||
+            g->nodes[read_origin - 1u].type != SHELL_NODE_DOC ||
+            !shell_dep_inline_input(g->nodes[read_origin - 1u].doc.kind))) ||
           (n->cmd.read_outcomes && (n->cmd.execution_excluded ||
                                     n->cmd.kind != SHELL_COMMAND_SIMPLE)) ||
           (read_origin &&

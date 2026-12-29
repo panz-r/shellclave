@@ -19973,6 +19973,49 @@ TEST(read_retains_literal_inline_payload_and_its_original_open) {
   pass_count++;
 }
 
+TEST(read_local_inline_line_does_not_infer_an_inherited_cursor) {
+  static const struct {
+    const char *source;
+    unsigned command, bytes;
+    bool covered, newline;
+  } cases[] = {
+      {"IFS= read -r line <<< ''", 0, 0, true, true},
+      {"read -r line <<< 'ab cd'", 0, 5, true, true},
+      {"read -r line <<< $'a\\nb'", 0, 1, true, true},
+      {"read -r line <<'END'\nEND", 0, 0, true, false},
+      {"{ read -r line; read -r line; } <<'END'\nfirst\nEND", 1, 0, false,
+       false},
+      {"read -r line <queue", 0, 0, false, false},
+      {"read -r -u3 line 3<<< 'other'", 0, 0, false, false},
+      {"read line <<< 'no-raw-option'", 0, 0, false, false},
+      {"read -r line <<< 'overwritten' <queue", 0, 0, false, false},
+  };
+  for (size_t j = 0; j < sizeof cases / sizeof *cases; ++j) {
+    shell_dep_graph_t graph;
+    ASSERT(parse(cases[j].source, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int owner = find_nth_cmd(&graph, cases[j].command);
+    ASSERT(owner >= 0);
+    shell_dep_text_first_line_t line;
+    bool covered =
+        shell_dep_read_local_inline_line(&graph, (uint32_t)owner, &line);
+    if (covered != cases[j].covered)
+      fprintf(stderr,
+              "inline read scope mismatch for %s: local %u origin %u setup %u "
+              "target %u effective %u count %u\n",
+              cases[j].source, graph.nodes[owner].cmd.read_input_origin_local,
+              graph.nodes[owner].cmd.read_input_origin_document,
+              graph.nodes[owner].cmd.status_file_redirections,
+              graph.nodes[owner].cmd.read_plain_target_argument,
+              graph.nodes[owner].cmd.effective_command_token,
+              graph.nodes[owner].cmd.token_count);
+    ASSERT(covered == cases[j].covered);
+    if (cases[j].covered)
+      ASSERT(line.bytes == cases[j].bytes && line.newline == cases[j].newline);
+  }
+  pass_count++;
+}
+
 TEST(read_target_proof_excludes_split_or_restored_destinations) {
   static const char *scripts[] = {
       "read -r <queue",
@@ -42690,6 +42733,7 @@ int main(int argc, char **argv) {
   RUN(scoped_control_publishes_only_definite_excluded_execution);
   RUN(read_publication_distinguishes_failure_assignment_and_selected_origin);
   RUN(read_retains_literal_inline_payload_and_its_original_open);
+  RUN(read_local_inline_line_does_not_infer_an_inherited_cursor);
   RUN(read_target_proof_excludes_split_or_restored_destinations);
   RUN(validation_rejects_wrong_side_of_local_pipe);
   RUN(validation_rejects_list_neighbor_pipe_flow);
