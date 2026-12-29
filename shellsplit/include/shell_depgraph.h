@@ -3614,6 +3614,20 @@ shell_dep_command_path_word_origin(const shell_dep_graph_t *graph,
 bool shell_dep_read_plain_target(const shell_dep_cmd_t *cmd, const char **name,
                                  size_t *length) SHELL_NONNULL(1, 2, 3);
 
+typedef struct {
+  const char *name;
+  size_t name_length;
+  /* Raw predicate lane for an empty value, before either inversion.
+   * UNPROVED for comparisons against a nonempty literal. */
+  shell_dep_return_status_t empty_return;
+} shell_dep_scalar_string_test_t;
+
+/* The right-hand variable in a reversed comparison must be fully quoted
+ * to distinguish string equality from Bash pattern matching. */
+bool shell_dep_scalar_string_test(const shell_dep_cmd_t *cmd,
+                                  shell_dep_scalar_string_test_t *out)
+    SHELL_NONNULL(1, 2);
+
 /* Borrow the named operand of a certified passive scalar string test.
  * Only plain references and supported literal comparisons qualify. The
  * certificate classifies the operation, not the current scalar value. */

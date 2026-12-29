@@ -27850,14 +27850,20 @@ static SHELL_NONNULL(3, 4) bool dep_conditional_scalar(const char *word,
          shell_builtin_plain_scalar_name(*name, *length);
 }
 
+static SHELL_NONNULL(2) bool dep_scalar_literal_nonempty(unsigned char byte,
+                                                         void *context) {
+  (void)byte;
+  *(bool *)context = true;
+  return true;
+}
+
 /* [[ .. ]] suppresses field splitting and pathname expansion of its
  * operands. The executor freezes the option context; here one plain named
  * read and a fixed literal comparison need only both Boolean continuations,
  * not any guessed value. Keep parameter operators and pattern interpretation
  * outside this small source certificate. */
-bool shell_dep_scalar_string_test_name(const shell_dep_cmd_t *cmd,
-                                       const char **out_name,
-                                       size_t *out_length) {
+bool shell_dep_scalar_string_test(const shell_dep_cmd_t *cmd,
+                                  shell_dep_scalar_string_test_t *out) {
   if (!cmd->conditional_unresolved || cmd->conditional_arithmetic_unresolved ||
       cmd->kind != SHELL_COMMAND_CONDITIONAL ||
       cmd->conditional_truth != SHELL_CONDITIONAL_UNKNOWN)
@@ -27869,21 +27875,40 @@ bool shell_dep_scalar_string_test_name(const shell_dep_cmd_t *cmd,
        pred != SHELL_CONDITIONAL_STRING_NOT_EQUAL) ||
       cmd->conditional_operand_count != (unary ? 1u : 2u))
     return false;
-  const char *name;
-  size_t length;
+  shell_dep_scalar_string_test_t test = {0};
+  unsigned literal_side = 1u;
   if (!dep_conditional_scalar(cmd->conditional_operands[0],
-                              cmd->conditional_operand_lengths[0], &name,
-                              &length, false))
-    return false;
-  if (!unary) {
-    const char *literal = cmd->conditional_operands[1];
-    if (!literal || !shell_source_visit_static_argument(
-                        literal, cmd->conditional_operand_lengths[1],
-                        dep_single_argument_byte, NULL))
+                              cmd->conditional_operand_lengths[0], &test.name,
+                              &test.name_length, false)) {
+    if (unary || !dep_conditional_scalar(cmd->conditional_operands[1],
+                                         cmd->conditional_operand_lengths[1],
+                                         &test.name, &test.name_length, true))
       return false;
+    literal_side = 0u;
   }
-  *out_name = name;
-  *out_length = length;
+  bool nonempty = false;
+  if (!unary && !shell_source_visit_static_argument(
+                    cmd->conditional_operands[literal_side],
+                    cmd->conditional_operand_lengths[literal_side],
+                    dep_scalar_literal_nonempty, &nonempty))
+    return false;
+  if (!nonempty)
+    test.empty_return = pred == SHELL_CONDITIONAL_STRING_EMPTY ||
+                                pred == SHELL_CONDITIONAL_STRING_EQUAL
+                            ? SHELL_DEP_RETURN_SUCCESS
+                            : SHELL_DEP_RETURN_FAILURE;
+  *out = test;
+  return true;
+}
+
+bool shell_dep_scalar_string_test_name(const shell_dep_cmd_t *cmd,
+                                       const char **out_name,
+                                       size_t *out_length) {
+  shell_dep_scalar_string_test_t test;
+  if (!shell_dep_scalar_string_test(cmd, &test))
+    return false;
+  *out_name = test.name;
+  *out_length = test.name_length;
   return true;
 }
 

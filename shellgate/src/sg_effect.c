@@ -28285,17 +28285,15 @@ static SHELL_NONNULL(1, 2, 4) bool same_read_recovery_reached(
     }
     if (point->kind == SHELL_FLOW_PREDICATE) {
       const shell_dep_cmd_t *cmd = &graph->nodes[point->owner].cmd;
-      const char *target;
-      size_t bytes;
-      if (shell_dep_scalar_string_test_name(cmd, &target, &bytes)) {
-        bool nonempty =
-            cmd->conditional_predicate == SHELL_CONDITIONAL_STRING_NONEMPTY;
-        bool empty_test =
-            cmd->conditional_predicate == SHELL_CONDITIONAL_STRING_EMPTY;
-        if ((nonempty || empty_test) && bytes == length &&
-            !memcmp(name, target, bytes)) {
-          uint8_t empty =
-              empty_test ? SHELL_STATUS_SUCCESS : SHELL_STATUS_FAILURE;
+      shell_dep_scalar_string_test_t test;
+      if (shell_dep_scalar_string_test(cmd, &test)) {
+        uint8_t empty = test.empty_return == SHELL_DEP_RETURN_SUCCESS
+                            ? SHELL_STATUS_SUCCESS
+                        : test.empty_return == SHELL_DEP_RETURN_FAILURE
+                            ? SHELL_STATUS_FAILURE
+                            : 0u;
+        if (empty && test.name_length == length &&
+            !memcmp(name, test.name, length)) {
           for (uint8_t e = 0; e < sizeof(cuts.edge) / sizeof(*cuts.edge) &&
                               e < point->successor_count;
                ++e)
