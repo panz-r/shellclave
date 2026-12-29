@@ -36269,6 +36269,7 @@ static void test_traversal_root_uses_launch_workspace(void) {
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *owner = command_policy("prune_fixture * *");
   st_policy_t *flow = command_policy("cd *");
+  add_command_pattern(flow, "export *");
   add_command_pattern(flow, "exit 1");
   add_command_pattern(flow, "probe_fixture");
   CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
@@ -36308,6 +36309,23 @@ static void test_traversal_root_uses_launch_workspace(void) {
         "ROOTS=/project:/project/jobs "
         "prune_fixture /project/staging /project/staging/item",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  check_with_limits(gate,
+                    "export ROOTS=/project:/project/jobs && "
+                    "cd /project/jobs && probe_fixture | "
+                    "prune_fixture /project/jobs/stage /project/jobs/stage/a",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export ROOTS=/project:/project/jobs && "
+                    "cd /project/jobs && probe_fixture | "
+                    "prune_fixture /project/stage /project/stage/a",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "export ROOTS=/project:/project/jobs && "
+                    "cd /project/jobs && probe_fixture | "
+                    "prune_fixture /project/jobs/stage /project/jobs-other/a",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   const char twice[] =
       "cd /project/jobs || exit 1; ROOTS=/project:/project/jobs "
       "prune_fixture /project/jobs/stage /project/jobs/stage/a; "
