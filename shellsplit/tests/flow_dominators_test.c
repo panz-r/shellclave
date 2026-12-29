@@ -3339,6 +3339,7 @@ static void wait_last_pid_preserves_options(void) {
       {"worker & wait \"$!\"", true},
       {"worker & wait -f -- \"${!}\"", true},
       {"worker & wait -n \"$!\"", true},
+      {"worker & wait '-nf' '--' \"$!\"", true},
       {"worker & wait \"$!\" 42", false},
       {"worker & ( wait \"$!\" )", false},
       {"worker & pid=$!; wait -- \"$pid\"", false},

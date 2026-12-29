@@ -299,6 +299,7 @@ static void test_certified_wait_all_termination_request(void) {
       {"wait -f", true},          {"command -- wait '-f' --", true},
       {"builtin wait -ff", true}, {"wait", false},
       {"wait -n", false},         {"wait -fn", false},
+      {"wait '-ff' '--'", true},  {"wait '-ffn' '--'", false},
       {"wait -f 42", false},      {"wait -- -f", false},
       {"wait -f &", false},       {"(wait -f)", false},
       {"wait -f | cat", false},   {"printf 'wait -f'", false},

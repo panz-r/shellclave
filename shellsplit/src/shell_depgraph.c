@@ -14648,15 +14648,15 @@ static SHELL_NONNULL(1) bool dep_wait_all_bad_names(
       continue;
     const dep_token_t *word = &tokens->tokens[i];
     if (!end_options && !consumed) {
-      uint32_t flags = dep_static_short_flags(word, "fn");
-      if (flags) {
-        any_job |= (flags & (UINT32_C(1) << ('n' - 'a'))) != 0;
+      shell_wait_word_t option = shell_wait_option_word(word->start, word->len);
+      if (option.kind == SHELL_WAIT_WORD_FLAGS) {
+        any_job |= (option.flags & SHELL_WAIT_NEXT) != 0;
         continue;
       }
-    }
-    if (!end_options && !consumed && dep_token_static_equals(word, "--")) {
-      end_options = true;
-      continue;
+      if (option.kind == SHELL_WAIT_WORD_END_OPTIONS) {
+        end_options = true;
+        continue;
+      }
     }
     /* With -n Bash also tries bare names as job selectors. Only an
      * explicit empty selector rules out both a job and a numeric PID. */
@@ -14791,9 +14791,11 @@ bool shell_dep_wait_all_termination_request(const shell_dep_cmd_t *cmd) {
     word.len = cmd->token_lens[i];
     if (terminator)
       return false;
-    if (dep_token_static_equals(&word, "--"))
+    shell_wait_word_t option = shell_wait_option_word(word.start, word.len);
+    if (option.kind == SHELL_WAIT_WORD_END_OPTIONS)
       terminator = true;
-    else if (!dep_static_short_flags(&word, "f"))
+    else if (option.kind != SHELL_WAIT_WORD_FLAGS ||
+             option.flags != SHELL_WAIT_FORCE)
       return false;
     else
       termination = true;
@@ -14822,14 +14824,14 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_wait_job_reference(
   bool end_options = false, termination = false;
   for (uint32_t i = target + 1u; i < cmd->token_count; ++i) {
     word = (dep_token_t){cmd->tokens[i], cmd->token_lens[i]};
-    if (!end_options && dep_token_static_equals(&word, "--")) {
-      end_options = true;
-      continue;
-    }
     if (!end_options) {
-      uint32_t flags = dep_static_short_flags(&word, "fn");
-      if (flags) {
-        termination |= (flags & (UINT32_C(1) << ('f' - 'a'))) != 0;
+      shell_wait_word_t option = shell_wait_option_word(word.start, word.len);
+      if (option.kind == SHELL_WAIT_WORD_END_OPTIONS) {
+        end_options = true;
+        continue;
+      }
+      if (option.kind == SHELL_WAIT_WORD_FLAGS) {
+        termination |= (option.flags & SHELL_WAIT_FORCE) != 0;
         continue;
       }
     }
