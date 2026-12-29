@@ -337,6 +337,15 @@ typedef struct {
   uint8_t bits[(SHELL_FLOW_MAX_POINTS + 7u) / 8u];
 } shell_flow_point_set_t;
 
+/* Build the incoming adjacency of the induced subgraph on universe, keeping
+ * original point IDs and predecessor ordinals. Points outside universe have
+ * empty rows. The caller must seed traversals inside that universe. Useful for
+ * reusing one incoming index across queries confined to an entry closure. */
+void shell_flow_reverse_build_within(const shell_flow_graph_t *graph,
+                                     const shell_flow_point_set_t *universe,
+                                     shell_flow_reverse_t *out)
+    SHELL_NONNULL(1, 2, 3);
+
 static inline SHELL_NONNULL(1) void shell_flow_point_insert(
     shell_flow_point_set_t *set, uint16_t id) {
   set->bits[id / 8u] |= (uint8_t)(1u << (id % 8u));

@@ -119,27 +119,66 @@ bool shell_flow_walk(const shell_flow_graph_t *graph, uint16_t start,
 _Static_assert(2u * SHELL_FLOW_MAX_POINTS <= UINT16_MAX,
                "reverse edge offsets must fit uint16_t");
 
-void shell_flow_reverse_build(const shell_flow_graph_t *graph,
-                              shell_flow_reverse_t *out) {
+/* Both builds use identical CSR cursor storage, original IDs, and row order.
+ * The restricted build never examines the edges of an excluded source. */
+static inline SHELL_NONNULL(1, 4) void flow_reverse_record(
+    const shell_flow_graph_t *graph, uint16_t from,
+    const shell_flow_point_set_t *universe, shell_flow_reverse_t *out,
+    bool fill) {
+  const shell_flow_point_t *point = &graph->points[from];
+  for (uint8_t edge = 0; edge < point->successor_count; ++edge) {
+    uint16_t to = point->successor[edge];
+    if (universe && !shell_flow_point_contains(universe, to))
+      continue;
+    if (fill)
+      out->predecessors[out->offsets[to]++] = from;
+    else
+      ++out->offsets[to + 1u];
+  }
+}
+
+static inline SHELL_NONNULL(1, 3) void flow_reverse_pass(
+    const shell_flow_graph_t *graph, const shell_flow_point_set_t *universe,
+    shell_flow_reverse_t *out, bool fill) {
+  uint16_t n = graph->point_count;
+  if (!universe) {
+    for (uint16_t from = 0; from < n; ++from)
+      flow_reverse_record(graph, from, NULL, out, fill);
+    return;
+  }
+  unsigned bytes = (n + 7u) / 8u, tail = n % 8u;
+  for (unsigned byte = 0; byte < bytes; ++byte)
+    for (unsigned bits = flow_live_bits(universe, byte, bytes, tail); bits;
+         bits &= bits - 1u)
+      flow_reverse_record(graph, (uint16_t)(8u * byte + shell_ctz32(bits)),
+                          universe, out, fill);
+}
+
+static inline SHELL_NONNULL(1, 3) void flow_reverse_build(
+    const shell_flow_graph_t *graph, const shell_flow_point_set_t *universe,
+    shell_flow_reverse_t *out) {
   uint16_t n = graph->point_count;
   uint16_t *offset = out->offsets;
   memset(offset, 0, (n + 1u) * sizeof(*offset));
-  for (uint16_t from = 0; from < n; ++from) {
-    const shell_flow_point_t *point = &graph->points[from];
-    for (uint8_t i = 0; i < point->successor_count; ++i)
-      ++offset[point->successor[i] + 1u];
-  }
+  flow_reverse_pass(graph, universe, out, false);
   for (uint16_t v = 1; v <= n; ++v)
     offset[v] += offset[v - 1u];
-  for (uint16_t from = 0; from < n; ++from) {
-    const shell_flow_point_t *point = &graph->points[from];
-    for (uint8_t i = 0; i < point->successor_count; ++i)
-      out->predecessors[offset[point->successor[i]]++] = from;
-  }
+  flow_reverse_pass(graph, universe, out, true);
   /* Each cursor now equals the end of its segment. Shift the ends back to
    * their boundary slots, avoiding a separate per-point cursor array. */
   memmove(offset + 1, offset, n * sizeof(*offset));
   offset[0] = 0;
+}
+
+void shell_flow_reverse_build(const shell_flow_graph_t *graph,
+                              shell_flow_reverse_t *out) {
+  flow_reverse_build(graph, NULL, out);
+}
+
+void shell_flow_reverse_build_within(const shell_flow_graph_t *graph,
+                                     const shell_flow_point_set_t *universe,
+                                     shell_flow_reverse_t *out) {
+  flow_reverse_build(graph, universe, out);
 }
 
 enum { FLOW_SEARCH_BUDGET_EXHAUSTED = SHELL_FLOW_NO_POINT - 1u };

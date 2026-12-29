@@ -13553,6 +13553,39 @@ static void reverse_projection_skips_detached_ancestors_and_roots(void) {
            shell_flow_point_contains(&uncut, at)));
 }
 
+static void reverse_index_within_matches_induced_edges_in_source_order(void) {
+  shell_flow_graph_t graph = {.point_count = 132};
+  graph.points[0] =
+      (shell_flow_point_t){.successor = {131, 2}, .successor_count = 2u};
+  graph.points[2] =
+      (shell_flow_point_t){.successor = {131}, .successor_count = 1u};
+  graph.points[65] =
+      (shell_flow_point_t){.successor = {131, 131}, .successor_count = 2u};
+  graph.points[131] =
+      (shell_flow_point_t){.successor = {65}, .successor_count = 1u};
+  shell_flow_point_set_t scope = {0};
+  shell_flow_point_insert(&scope, 0);
+  shell_flow_point_insert(&scope, 65);
+  shell_flow_point_insert(&scope, 131);
+  scope.bits[16] |= 0xf0u; /* Padding is not a vertex. */
+  shell_flow_reverse_t full, filtered;
+  shell_flow_reverse_build(&graph, &full);
+  shell_flow_reverse_build_within(&graph, &scope, &filtered);
+  for (uint16_t at = 0; at < graph.point_count; ++at) {
+    uint16_t q = filtered.offsets[at];
+    for (uint16_t e = full.offsets[at]; e < full.offsets[at + 1u]; ++e) {
+      uint16_t from = full.predecessors[e];
+      if (shell_flow_point_contains(&scope, at) &&
+          shell_flow_point_contains(&scope, from)) {
+        CHECK(q < filtered.offsets[at + 1u]);
+        CHECK(filtered.predecessors[q++] == from);
+      }
+    }
+    CHECK(q == filtered.offsets[at + 1u]);
+  }
+  CHECK(filtered.offsets[graph.point_count] == 4u);
+}
+
 static void sparse_cut_roots_span_complete_words(void) {
   shell_flow_graph_t graph = {.point_count = 515};
   graph.points[0] =
@@ -17079,6 +17112,7 @@ int main(void) {
   positive_length_reachability_respects_edge_lanes();
   sparse_cut_roots_span_complete_words();
   reverse_projection_skips_detached_ancestors_and_roots();
+  reverse_index_within_matches_induced_edges_in_source_order();
   cut_matches_one_key_planes();
   cut_root_witness_preserves_lowest_id_and_masks_padding();
   edge_cut_planes_match_individual_byte_bitmap_walks();
