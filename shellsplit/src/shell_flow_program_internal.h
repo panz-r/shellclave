@@ -140,6 +140,9 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *graph,
  * Output does not overlap program. Only a complete graph publishes points. */
 bool shell_flow_program_emit(const control_shape_t *program,
                              shell_flow_graph_t *out) SHELL_NONNULL(1, 2);
+bool shell_flow_program_emit_fixed_errexit(const control_shape_t *program,
+                                           shell_flow_graph_t *out)
+    SHELL_NONNULL(1, 2);
 
 /* Rising into a continuation consumes the returned possibilities, not
  * an invocation or a raw-success anchor. */

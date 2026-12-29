@@ -247,6 +247,16 @@ shell_flow_command_test_context(const shell_flow_graph_t *flow, uint32_t owner)
 bool shell_flow_graph_build(const shell_dep_graph_t *graph,
                             shell_flow_graph_t *out) SHELL_NONNULL(1, 2);
 
+/* Counterpart for a caller-enforced, continuously enabled Bash errexit
+ * setting. Currently admits normalized top-level command/predicate lists
+ * and covered synchronous pipelines only. Untested failure can terminate
+ * before the next stage; ordinary failure and unsupported coverage stay
+ * separate. Does not recognize option mutations or infer executor state.
+ * Refusal leaves point_count zero. */
+bool shell_flow_fixed_errexit_graph_build(const shell_dep_graph_t *graph,
+                                          shell_flow_graph_t *out)
+    SHELL_NONNULL(1, 2);
+
 /* Same input, ownership, and failure rules, but also admits certified
  * synchronous external launch cohorts retained by capture_launch_env.
  * External members read one incoming parent export state at possible launch.

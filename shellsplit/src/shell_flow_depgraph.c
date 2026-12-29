@@ -1033,6 +1033,14 @@ bool shell_flow_graph_build(const shell_dep_graph_t *graph,
   return build_continuation_graph(graph, out, false, false, NULL);
 }
 
+bool shell_flow_fixed_errexit_graph_build(const shell_dep_graph_t *graph,
+                                          shell_flow_graph_t *out) {
+  control_shape_t shape = {0};
+  out->point_count = 0;
+  return shell_flow_program_from_depgraph(graph, &shape, false, false, NULL) &&
+         shell_flow_program_emit_fixed_errexit(&shape, out);
+}
+
 bool shell_flow_launch_environment_graph_build(const shell_dep_graph_t *graph,
                                                shell_flow_graph_t *out) {
   return build_continuation_graph(graph, out, false, true, NULL);

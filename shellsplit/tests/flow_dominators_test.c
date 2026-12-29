@@ -4492,6 +4492,57 @@ static void tested_context_keeps_pipeline_members_separate(void) {
   }
 }
 
+static void fixed_errexit_distinguishes_entered_failure_from_bypass(void) {
+  static shell_dep_graph_t dep;
+  static const struct {
+    const char *source;
+    bool enters, aborts, covered;
+  } cases[] = {
+      {"false; : after", false, true, true},
+      {"false && other; : after", true, false, true},
+      {"true && false; : after", false, true, true},
+      {"! ! false; : after", false, true, true},
+      {"! true; : after", true, false, true},
+      {"false || :; : after", true, false, true},
+      {"[[ x == x ]] | [[ x == y ]]; : after", false, true, true},
+      {"[[ x == y ]] | [[ x == x ]]; : after", true, false, true},
+      {"[[ x == x ]] | [[ x == y ]] && other; : after", true, false, true},
+      {"{ false && :; }; : after", false, false, false},
+      {"( false && : ); : after", false, false, false},
+      {"if false; then :; fi; : after", false, false, false},
+  };
+  for (size_t j = 0; j < sizeof cases / sizeof *cases; ++j) {
+    size_t n = strlen(cases[j].source);
+    CHECK(shellsplit_test_dep_graph_parse(cases[j].source, n, "/project", NULL,
+                                          &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    shell_flow_graph_t ordinary, fixed;
+    CHECK(shell_flow_graph_build(&dep, &ordinary));
+    CHECK(shell_flow_fixed_errexit_graph_build(&dep, &fixed) ==
+          cases[j].covered);
+    if (!cases[j].covered) {
+      CHECK(fixed.point_count == 0);
+      continue;
+    }
+    shell_flow_point_set_t reached;
+    shell_flow_forward_index(&fixed, SHELL_FLOW_ENTRY_ID, &reached);
+    uint16_t terminated = shell_flow_termination_point(&fixed);
+    CHECK(terminated != SHELL_FLOW_NO_POINT);
+    CHECK(shell_flow_point_contains(&reached, terminated) == cases[j].aborts);
+    bool after = false;
+    for (uint16_t at = 0; at < fixed.point_count; ++at) {
+      const shell_flow_point_t *point = &fixed.points[at];
+      if (point->kind != SHELL_FLOW_INVOKE ||
+          !shell_flow_point_contains(&reached, at))
+        continue;
+      const shell_dep_cmd_t *cmd = &dep.nodes[point->owner].cmd;
+      after |= cmd->token_count > 1u && cmd->token_lens[1] == 5u &&
+               !memcmp(cmd->tokens[1], "after", 5u);
+    }
+    CHECK(after == cases[j].enters);
+  }
+}
+
 static void decimal_capture_agreement_keeps_recipe_not_occurrence(void) {
   static shell_dep_graph_t dep;
   static const struct {
@@ -21076,6 +21127,7 @@ int main(void) {
   decimal_capture_agreement_keeps_recipe_not_occurrence();
   tested_context_follows_normalized_lists();
   tested_context_keeps_pipeline_members_separate();
+  fixed_errexit_distinguishes_entered_failure_from_bypass();
   barrier_origins_split_only_definite_wait_epochs();
   finite_protocol_checks_each_reached_commit();
   plain_scalar_comparison_keeps_both_boolean_routes();

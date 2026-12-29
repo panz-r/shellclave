@@ -15,6 +15,7 @@ typedef struct {
   const control_shape_t *shape;
   uint16_t terminated;
   bool observes_incoming;
+  bool fixed_errexit;
   uint16_t base[SHELL_DEP_MAX_NODES];
 } control_builder_t;
 
@@ -377,6 +378,11 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
         incoming =
             bypass | (invoked ? control_ordinary_completion(recipe) : 0u);
       bool setup = recipe.flags & CONTROL_SETUP;
+      /* A tested stage still needs its ordinary failure to choose a
+       * list continuation. Only the failure after entry into an untested
+       * stage aborts; routes which bypass that stage keep their target. */
+      if (b->fixed_errexit && !tested)
+        failure = b->terminated;
       /* Foreground compound setup can fail before the dispatcher, so
        * its failure bypasses both the body and normal result inversion. */
       uint16_t setup_failure = failure;
@@ -719,13 +725,16 @@ shell_flow_command_test_context(const shell_flow_graph_t *flow,
   return control_test_context(flow, owner, true);
 }
 
-bool shell_flow_program_emit(const control_shape_t *shape,
-                             shell_flow_graph_t *out) {
+static SHELL_NONNULL(1,
+                     2) bool control_program_emit(const control_shape_t *shape,
+                                                  shell_flow_graph_t *out,
+                                                  bool fixed_errexit) {
   out->point_count = 0;
   memset(out->tested_context, 0, sizeof out->tested_context);
-  control_builder_t build = {.out = out, .shape = shape};
+  control_builder_t build = {
+      .out = out, .shape = shape, .fixed_errexit = fixed_errexit};
   uint16_t used = 3;
-  bool has_termination = false;
+  bool has_termination = fixed_errexit && shape->stage_count != 0;
   out->points[SHELL_FLOW_ENTRY_ID] = (shell_flow_point_t){
       .kind = SHELL_FLOW_ENTRY, .owner = SHELL_FLOW_NO_OWNER};
   out->points[SHELL_FLOW_EXIT_SUCCESS_ID] = (shell_flow_point_t){
@@ -736,6 +745,12 @@ bool shell_flow_program_emit(const control_shape_t *shape,
     control_stage_t recipe = shape->stages[i];
     if (recipe.kind == CONTROL_NONE)
       continue;
+    /* Same-shell compound failures and child exits need different
+     * completion handling. Do not silently flatten them in this slice. */
+    if (fixed_errexit && recipe.kind != CONTROL_RETURN &&
+        recipe.kind != CONTROL_PREDICATE && recipe.kind != CONTROL_PIPELINE &&
+        recipe.kind != CONTROL_REDIRECT_ONLY)
+      return false;
     build.observes_incoming |= recipe.kind == CONTROL_SCOPED_EXIT &&
                                !shell_flow_returning_mask(recipe.flags);
     if (control_conditional(shape->connector[i]))
@@ -873,4 +888,14 @@ bool shell_flow_program_emit(const control_shape_t *shape,
     control_set_test_context(out, owner, true, context);
   }
   return true;
+}
+
+bool shell_flow_program_emit(const control_shape_t *shape,
+                             shell_flow_graph_t *out) {
+  return control_program_emit(shape, out, false);
+}
+
+bool shell_flow_program_emit_fixed_errexit(const control_shape_t *shape,
+                                           shell_flow_graph_t *out) {
+  return control_program_emit(shape, out, true);
 }
