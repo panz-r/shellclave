@@ -5424,23 +5424,51 @@ uint16_t shell_flow_sparse_weighted_selective_limit_ordered(
                                   (flow_key_cut_view_t){.point = key_cuts});
 }
 
+enum { CUT_FAMILY = 1u, SEEN_FAMILY = 2u };
+
+static SHELL_NONNULL(1, 4) void flow_partition_reset_families(
+    const shell_flow_graph_t *graph, flow_key_cut_view_t key_cuts,
+    const shell_flow_components_t *components, uint8_t *flags) {
+  uint16_t points = graph->point_count;
+  if (key_cuts.selected) {
+    unsigned bytes = (points + 7u) / 8u, tail = points % 8u;
+    for (unsigned lane = 0; lane < 2; ++lane)
+      for (unsigned byte = 0; byte < bytes; ++byte)
+        for (unsigned bits = flow_live_bits(&key_cuts.selected->edge[lane],
+                                            byte, bytes, tail);
+             bits; bits &= bits - 1u) {
+          uint16_t at = (uint16_t)(8u * byte + shell_ctz32(bits));
+          if (lane >= graph->points[at].successor_count ||
+              (components && components->component[at] == SHELL_FLOW_NO_POINT))
+            continue;
+          uint16_t cut = flow_key_cut_at(graph, key_cuts, at, lane);
+          flags[(uint8_t)cut] |= CUT_FAMILY;
+          flags[cut >> 8] |= CUT_FAMILY;
+        }
+    return;
+  }
+  for (uint16_t at = 0; at < points; ++at) {
+    if (components && components->component[at] == SHELL_FLOW_NO_POINT)
+      continue;
+    for (unsigned e = 0; e < graph->points[at].successor_count; ++e) {
+      uint16_t cut = flow_key_cut_at(graph, key_cuts, at, e);
+      flags[(uint8_t)cut] |= CUT_FAMILY;
+      flags[cut >> 8] |= CUT_FAMILY;
+    }
+  }
+}
+
 static SHELL_NONNULL(1, 3, 4, 5, 6) void partition_selective_keys(
     const shell_flow_graph_t *graph, flow_key_cut_view_t key_cuts,
     const uint16_t *offsets, const uint8_t *keys, uint8_t *packed,
     shell_flow_key_partition_t *result,
     const shell_flow_components_t *components, const uint8_t *weights,
     uint8_t limit) {
-  enum { CUT_FAMILY = 1u, SEEN_FAMILY = 2u };
   uint8_t flags[UINT8_MAX + 1u] = {0}, upper[UINT8_MAX + 1u] = {0};
   uint16_t points = graph->point_count;
   result->selective_count = 0;
   result->any_packed = result->wildcard = false;
-  for (uint16_t at = 0; at < points; ++at)
-    for (unsigned e = 0; e < graph->points[at].successor_count; ++e) {
-      uint16_t cut = flow_key_cut_at(graph, key_cuts, at, e);
-      flags[(uint8_t)cut] |= CUT_FAMILY;
-      flags[cut >> 8] |= CUT_FAMILY;
-    }
+  flow_partition_reset_families(graph, key_cuts, components, flags);
   for (uint16_t at = 0; at < points; ++at) {
     uint16_t component = components ? components->component[at] : 0u;
     bool repeats = components && component != SHELL_FLOW_NO_POINT &&
@@ -5737,7 +5765,7 @@ static SHELL_NONNULL(1, 2, 6, 7) void flow_family_projection_prepare(
             !shell_flow_point_contains(&out->reached, point->successor[1]))
           shell_flow_point_insert(&out->cuts.edge[1], at);
       }
-      if (index) {
+      if (index && !reset_keys.selected) {
         if (point->successor_count)
           flow_family_reset_index_edge(
               &out->cuts, index, at, 0,
@@ -5754,6 +5782,19 @@ static SHELL_NONNULL(1, 2, 6, 7) void flow_family_projection_prepare(
                        flow_key_cut_at(graph, reset_keys, at, 1u)))))
         out->owners[out->count++] = at;
     }
+  if (index && reset_keys.selected)
+    for (unsigned lane = 0; lane < 2u; ++lane)
+      for (unsigned byte = 0; byte < bytes; ++byte) {
+        unsigned selected = reset_keys.selected->edge[lane].bits[byte] &
+                            flow_live_bits(&out->reached, byte, bytes, tail);
+        for (; selected; selected &= selected - 1u) {
+          uint16_t at = (uint16_t)(8u * byte + shell_ctz32(selected));
+          if (lane < graph->points[at].successor_count)
+            flow_family_reset_index_edge(
+                &out->cuts, index, at, lane,
+                flow_key_cut_at(graph, reset_keys, at, lane));
+        }
+      }
 }
 
 /* Observation indices and NO_POINT occupy the full 16-bit return domain. */

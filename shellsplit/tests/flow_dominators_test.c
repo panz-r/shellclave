@@ -16736,6 +16736,48 @@ static void cyclic_family_intervals_borrow_selected_owner_cuts(void) {
   }
 }
 
+static void selective_cut_partition_excludes_unreached_raw_returns(void) {
+  const shell_flow_graph_t graph = {
+      .point_count = 4,
+      .points = {{.owner = 1u, .successor_count = 1, .successor = {1}},
+                 {.owner = 2u, .successor_count = 1, .successor = {1}},
+                 {.owner = 3u, .successor_count = 1, .successor = {2}},
+                 {.owner = 2u}}};
+  const uint16_t offsets[] = {0, 0, 1, 1, 1};
+  const uint8_t labels[] = {2u}, weights[] = {1u};
+  const uint16_t owner_keys[SHELL_DEP_MAX_NODES] = {[2] = 2u, [3] = 2u};
+  shell_flow_edge_cuts_t selected = {0};
+  shell_flow_point_insert(&selected.edge[0], 2u);
+  shell_flow_point_insert(&selected.edge[1], 1u); /* No such outgoing lane. */
+  shell_flow_point_insert(&selected.edge[0], 3u); /* No outgoing edge. */
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(&graph, 0u, &reached);
+  shell_flow_schedule_t schedule;
+  shell_flow_schedule_build(&graph, &reached, &schedule);
+  CHECK(!schedule.acyclic);
+  shell_flow_key_partition_t partition;
+  uint8_t packed;
+  shell_flow_partition_owner_selective_keys_for_limit(
+      &graph, &schedule.components, &selected, owner_keys, offsets, labels,
+      weights, 1u, &packed, &partition);
+  CHECK(partition.any_packed && partition.selective_count == 0u &&
+        packed == 2u);
+  CHECK(shell_flow_sparse_weighted_key_attempt_limit_on_schedule(
+            &graph, &schedule, NULL, offsets, &packed, weights, 1u) == 0u);
+  shell_flow_point_insert(&selected.edge[0], 1u);
+  shell_flow_partition_owner_selective_keys_for_limit(
+      &graph, &schedule.components, &selected, owner_keys, offsets, labels,
+      weights, 1u, &packed, &partition);
+  CHECK(!partition.any_packed && partition.selective_count == 1u && !packed);
+  uint32_t remaining = 100u;
+  uint16_t witness;
+  CHECK(shell_flow_sparse_owner_family_interval_limit_metered(
+      &graph, &reached, NULL, &selected, owner_keys, offsets, labels, weights,
+      partition.selective, partition.selective_count, 1u, false, NULL,
+      &remaining, &witness));
+  CHECK(witness == SHELL_FLOW_NO_POINT);
+}
+
 static void ordered_attempt_budget_skips_empty_prefix(void) {
   enum { POINTS = 192 };
   shell_flow_graph_t graph = {.point_count = POINTS};
@@ -17257,6 +17299,7 @@ int main(void) {
   metered_partial_closures_keep_only_witnessed_points();
   ordered_attempt_budget_skips_empty_prefix();
   cyclic_family_intervals_borrow_selected_owner_cuts();
+  selective_cut_partition_excludes_unreached_raw_returns();
   attempt_budget_skips_unobserved_terminal_regions();
   component_attempt_budget_skips_empty_prefix();
   sparse_distinct_product_oracle();
