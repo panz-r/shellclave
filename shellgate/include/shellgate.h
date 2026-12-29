@@ -4234,6 +4234,13 @@ typedef enum {
    * establishes completion, or asserts uniqueness of a runtime PID. */
   SG_EFFECT_REQUIRE_WAIT_LAUNCH_SOURCE,
 
+  /* A selected Bash printf stdout producer feeding a selected consumer
+   * directly must supply every slot of each fixed-width string cycle.
+   * Both clauses are COMMAND full-argv selectors. The authored width
+   * must match the supported format. It does not check escaping of
+   * record delimiters, stream completion, or external implementations. */
+  SG_EFFECT_REQUIRE_COMPLETE_PRINTF_CYCLES,
+
   /* A COMMAND_HELPER_KEY labels a wrapper invocation for the same
    * route-local distinct-byte-key caps. Do not mix keys from exclusive
    * alternatives or treat several calls with one key as distinct. */
@@ -4784,6 +4791,8 @@ typedef struct {
    * A missing or opaque field cannot certify a completion cut. */
   uint64_t background_completion_literal_argv;
   uint8_t prior_status_byte; /* SG_EFFECT_REQUIRE_PRIOR_EXACT_STATUS only. */
+  /* 1..SHELL_DEP_MAX_TOKENS for REQUIRE_COMPLETE_PRINTF_CYCLES only. */
+  uint8_t printf_cycle_width;
 } sg_effect_rule_t;
 
 #define SG_EFFECT_MAX_ATTEMPTS 8u

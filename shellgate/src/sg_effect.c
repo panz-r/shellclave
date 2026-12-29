@@ -5579,6 +5579,11 @@ static SHELL_NONNULL(1) bool pipe_key_inherited_rule(
 
 static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
                                            uint8_t *pipe_rows) {
+  if (r->action == SG_EFFECT_REQUIRE_COMPLETE_PRINTF_CYCLES
+          ? !r->printf_cycle_width ||
+                r->printf_cycle_width > SHELL_DEP_MAX_TOKENS
+          : r->printf_cycle_width != 0u)
+    return false;
   if (r->prior_status_byte && r->action != SG_EFFECT_REQUIRE_PRIOR_EXACT_STATUS)
     return false;
   if (r->pipe_environment_include_inherited && !pipe_env_precedence_rule(r) &&
@@ -6556,7 +6561,8 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
         file_observation_kind(r->second.kind)))
     return false;
   if (r->action == SG_EFFECT_REQUIRE_PRIOR_EXACT_STATUS ||
-      r->action == SG_EFFECT_REQUIRE_WAIT_LAUNCH_SOURCE)
+      r->action == SG_EFFECT_REQUIRE_WAIT_LAUNCH_SOURCE ||
+      r->action == SG_EFFECT_REQUIRE_COMPLETE_PRINTF_CYCLES)
     return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
            r->second.kind == SG_EFFECT_COMMAND && r->second.owner_policy &&
            !r->join && !r->invalidator && valid_clause(&r->first) &&
@@ -24668,6 +24674,81 @@ static SHELL_NONNULL(3, 4) bool pipe_visit(uint32_t edge_id,
   return true;
 }
 
+typedef struct {
+  uint8_t width[SHELL_DEP_MAX_NODES];
+  uint8_t shape[SHELL_DEP_MAX_NODES]; /* 0 untested, otherwise fact plus one. */
+} printf_cycle_memo_t;
+
+static SHELL_NONNULL(1, 3, 4) fact_truth_t
+    printf_cycle_proof(const shell_dep_graph_t *graph, uint32_t owner,
+                       printf_cycle_memo_t *memo, uint32_t *visits,
+                       uint8_t expected) {
+  if (!memo->shape[owner]) {
+    const shell_dep_node_t *node = &graph->nodes[owner];
+    uint32_t words = node->type == SHELL_NODE_CMD ? node->cmd.token_count : 0;
+    if (words > SG_EFFECT_MAX_VISITS - *visits) {
+      *visits = SG_EFFECT_MAX_VISITS + 1u;
+      return FACT_UNKNOWN;
+    }
+    *visits += words;
+    shell_dep_printf_string_cycle_t cycle;
+    fact_truth_t shape = FACT_UNKNOWN;
+    if (shell_dep_printf_string_cycle(graph, owner, &cycle)) {
+      memo->width[owner] = cycle.fields <= SHELL_DEP_MAX_TOKENS
+                               ? (uint8_t)cycle.fields
+                               : UINT8_MAX;
+      shape = cycle.missing ? FACT_NO : FACT_YES;
+    }
+    memo->shape[owner] = (uint8_t)shape + 1u;
+  }
+  fact_truth_t proof = (fact_truth_t)(memo->shape[owner] - 1u);
+  return proof == FACT_YES && memo->width[owner] != expected ? FACT_NO : proof;
+}
+
+/* The actual direct stdout lane supplies the witness. The semantic cycle
+ * is cached per producer and shared across different consumer rules and
+ * requested widths; there is no simulation of bytes or shell execution. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
+    eval_printf_cycles(const sg_effect_step_t *step,
+                       const shell_dep_graph_t *graph,
+                       pipe_endpoint_index_t *pipes, printf_cycle_memo_t *memo,
+                       command_subject_index_t *subjects, uint32_t *visits,
+                       sg_effect_result_t *best, int *rank) {
+  pipe_endpoint_prepare(graph, pipes);
+  const st_policy_t *policies[2] = {step->rule.first.owner_policy,
+                                    step->rule.second.owner_policy};
+  uint32_t next = 0;
+  unsigned count = pipes->streams.count[0];
+  for (unsigned j = 0; j <= count; ++j) {
+    uint32_t i =
+        j < count ? shell_dep_pipe_stream_edge(&pipes->streams, 0, (uint16_t)j)
+                  : graph->edge_count;
+    if (!pipe_visit(i, graph->edge_count, &next, visits))
+      return SG_ERR_TRUNC;
+    if (i == graph->edge_count)
+      break;
+    const shell_dep_edge_t *edge = &graph->edges[i];
+    uint32_t owners[2] = {edge->from, edge->to};
+    sg_error_t error = SG_OK;
+    fact_truth_t scope =
+        pipe_owner_scope(graph, owners, policies, subjects, &error);
+    if (error != SG_OK)
+      return error;
+    if (scope == FACT_NO)
+      continue;
+    uint32_t from = edge->from;
+    fact_truth_t proof = printf_cycle_proof(graph, from, memo, visits,
+                                            step->rule.printf_cycle_width);
+    if (*visits > SG_EFFECT_MAX_VISITS)
+      return SG_ERR_TRUNC;
+    fact_truth_t violation = requirement_violation(scope, proof);
+    consider(best, rank, step, violation, i, UINT32_MAX, from, edge->to);
+    if (violation == FACT_YES)
+      return SG_OK;
+  }
+  return SG_OK;
+}
+
 /* Observed routes select a producer or consumer and a peer command or
  * stderr sink. No matching retained route means no selected subject. They do
  * not prove launch or byte emission. The producer contract comes only from the
@@ -40701,6 +40782,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
                                       .argv_cache = argv_cache};
   background_output_memo_t background_outputs = {0};
   wait_launch_memo_t wait_launch = {0};
+  printf_cycle_memo_t printf_cycle = {0};
   background_parent_cache_t background_parent;
   background_parent.reset_schedule = reset_schedule;
   background_parent.checked = false;
@@ -40751,6 +40833,13 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
     if (step->rank < rank ||
         (step->rank == rank && best.status == SG_EFFECT_MATCH))
       break;
+    if (step->rule.action == SG_EFFECT_REQUIRE_COMPLETE_PRINTF_CYCLES) {
+      error = eval_printf_cycles(step, graph, &pipes, &printf_cycle, &subjects,
+                                 &visits, &best, &rank);
+      if (error != SG_OK)
+        return error;
+      continue;
+    }
     if (step->rule.action == SG_EFFECT_REQUIRE_WAIT_LAUNCH_SOURCE) {
       error =
           eval_wait_launch_source(step, graph, &background_parent, &wait_launch,

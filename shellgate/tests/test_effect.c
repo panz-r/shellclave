@@ -11637,6 +11637,53 @@ static void test_entry_positional_forwarding(void) {
   st_policy_free(head);
 }
 
+static void test_printf_cycle_preserves_supplied_pairs(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *producer = command_policy("printf *");
+  add_command_pattern(producer, "printf * *");
+  add_command_pattern(producer, "printf * * * *");
+  add_command_pattern(producer, "printf * * * * *");
+  add_command_pattern(producer, "/usr/bin/printf * * * *");
+  st_policy_t *consumer = command_policy("settings_import");
+  sg_effect_rule_t rule = {
+      .id = 60650,
+      .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = producer},
+      .second = {.kind = SG_EFFECT_COMMAND, .owner_policy = consumer},
+      .action = SG_EFFECT_REQUIRE_COMPLETE_PRINTF_CYCLES,
+      .printf_cycle_width = 2,
+      .outcome = SG_VERDICT_DENY,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "printf '%s=%s\\n' a 1 b 2 | settings_import", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "printf '%s=%s\\n' a 1 b | settings_import", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "printf '%s=%s\\n' | settings_import", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "printf '%s=%s\\n' a 1 b '' | settings_import",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "printf '%s=%s\\n' a 1 b | archive", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "printf '%s\\n' a | settings_import", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "/usr/bin/printf '%s=%s\\n' a 1 b | settings_import",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "printf '%s=%b\\n' a 1 b | settings_import", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  sg_effect_rule_t widths[] = {rule, rule};
+  widths[1].id++;
+  widths[1].printf_cycle_width = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, widths, 2) == SG_OK);
+  check(gate, "printf '%s=%s\\n' a 1 b 2 | settings_import", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, widths[1].id);
+  rule.printf_cycle_width = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(consumer);
+  st_policy_free(producer);
+}
+
 static void test_wait_source_is_same_shell_launch(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -70151,6 +70198,7 @@ int main(void) {
   test_entry_positional_forwarding();
   test_absent_status_is_not_generic_failure();
   test_wait_source_is_same_shell_launch();
+  test_printf_cycle_preserves_supplied_pairs();
   test_accounting_before_process_handoff();
   test_prior_success();
   test_umask_policy();
