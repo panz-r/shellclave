@@ -7071,6 +7071,22 @@ static void test_pipe_environment_precedence(void) {
                     "export JOB_COLLATE=POSIX || exit 1; "
                     "JOB_ALL= sort_rows | JOB_ALL=POSIX join_rows",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  const char across_export_alternatives[] =
+      "if inspect; then export JOB_ALL=C || exit 1; "
+      "else export JOB_ALL=POSIX || exit 1; fi; "
+      "sort_rows | JOB_ALL=C join_rows";
+  check_with_limits(gate, across_export_alternatives, &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, inherited.id);
+  check_with_limits(gate,
+                    "if inspect; then export JOB_ALL=C || exit 1; "
+                    "else export JOB_ALL=POSIX || exit 1; fi; "
+                    "sort_rows | JOB_ALL=off join_rows",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, inherited.id);
+  inherited.pipe_environment_classes =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("12:1:C,5:POSIX,,");
+  CHECK(sg_gate_set_effect_rules(gate, &inherited, 1) == SG_OK);
+  check_with_limits(gate, across_export_alternatives, &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   char scratch_names[] = "JOB_ALL:JOB_COLLATE:JOB_LANG";
   sg_effect_rule_t copied = rule;

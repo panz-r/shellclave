@@ -23895,54 +23895,62 @@ static SHELL_NONNULL(3) fact_truth_t
 }
 
 typedef struct {
-  char bytes[SG_EFFECT_MAX_OPERAND_TEXT];
-  size_t length;
-  bool present;
-} pipe_export_value_t;
+  char bytes[SHELL_FLOW_ENV_ALTERNATIVE_COUNT][SG_EFFECT_MAX_OPERAND_TEXT];
+  uint16_t length[SHELL_FLOW_ENV_ALTERNATIVE_COUNT];
+  uint8_t count;
+} pipe_export_values_t;
 
 static SHELL_NONNULL(2) fact_truth_t
-    collect_unique_pipe_export(sg_effect_operand_bytes_t value,
-                               const void *context) {
-  pipe_export_value_t *const *slot = context;
-  pipe_export_value_t *out = *slot;
-  if (out->present)
-    return equal_operand_bytes(
-               (sg_effect_operand_bytes_t){out->bytes, out->length}, value)
-               ? FACT_YES
-               : FACT_UNKNOWN;
-  if (value.length > sizeof out->bytes)
+    collect_pipe_exports(sg_effect_operand_bytes_t value, const void *context) {
+  pipe_export_values_t *const *slot = context;
+  pipe_export_values_t *out = *slot;
+  for (uint8_t i = 0; i < out->count; ++i)
+    if (equal_operand_bytes(
+            (sg_effect_operand_bytes_t){out->bytes[i], out->length[i]}, value))
+      return FACT_YES;
+  if (out->count == SHELL_FLOW_ENV_ALTERNATIVE_COUNT ||
+      value.length > sizeof out->bytes[0])
     return FACT_UNKNOWN;
-  memcpy(out->bytes, value.data, value.length);
-  out->length = value.length;
-  out->present = true;
+  uint8_t insert = out->count++;
+  memcpy(out->bytes[insert], value.data, value.length);
+  out->length[insert] = (uint16_t)value.length;
   return FACT_YES;
 }
 
-/* Compare only concrete winners in this first inherited mode. Two
- * independently reaching values cannot be unified by picking one. */
+/* The endpoints are independent unless a common winner is actually
+ * proved. Compare the finite product; mixed outcomes stay unknown. */
 static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
     pipe_export_values_compatible(const env_flow_context_t *ctx,
                                   env_prefix_index_t *index,
                                   const uint32_t *owner, uint32_t *visits,
                                   sg_error_t *error) {
-  pipe_export_value_t values[2];
+  pipe_export_values_t values[2];
   for (unsigned role = 0; role < 2; ++role) {
-    values[role].present = false;
-    pipe_export_value_t *slot = &values[role];
+    values[role].count = 0;
+    pipe_export_values_t *slot = &values[role];
     uint16_t order = index->pipe_orders[role];
     fact_truth_t grade = reduce_effective_env_winners(
         ctx, index, (uint8_t)owner[role], visits, error,
-        (effective_env_value_reducer_t){.test = collect_unique_pipe_export,
+        (effective_env_value_reducer_t){.test = collect_pipe_exports,
                                         .row_order =
                                             order & ~PIPE_ENV_KEEP_EMPTY},
         &slot, (order & PIPE_ENV_KEEP_EMPTY) != 0u, FACT_UNKNOWN, NULL,
         ENV_BINDING_ANY);
-    if (*error != SG_OK || grade != FACT_YES || !slot->present)
+    if (*error != SG_OK || grade != FACT_YES || !slot->count)
       return FACT_UNKNOWN;
   }
-  return pipe_values_compatible(
-      (sg_effect_operand_bytes_t){values[0].bytes, values[0].length},
-      (sg_effect_operand_bytes_t){values[1].bytes, values[1].length}, index);
+  fact_truth_t proof = FACT_UNKNOWN;
+  for (uint8_t i = 0; i < values[0].count; ++i)
+    for (uint8_t j = 0; j < values[1].count; ++j) {
+      fact_truth_t pair = pipe_values_compatible(
+          (sg_effect_operand_bytes_t){values[0].bytes[i], values[0].length[i]},
+          (sg_effect_operand_bytes_t){values[1].bytes[j], values[1].length[j]},
+          index);
+      if ((i || j) && proof != pair)
+        return FACT_UNKNOWN;
+      proof = pair;
+    }
+  return proof;
 }
 
 /* Use the same command selection and memoized argv checks for every
