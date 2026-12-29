@@ -4303,6 +4303,14 @@ typedef enum {
    * prove separation. This does not yet credit a wait as retiring a key. */
   SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_KEYS,
 
+  /* For two declared COMMAND_KEY background roles, require their
+   * authored exact-integer counter updates to commute if they can address
+   * the same key on one parent route. The contract is stated by the
+   * policy, not inferred from utility names. It assumes successful atomic
+   * application and observes final counter value only, not intermediate
+   * state, errors, service behavior or actual concurrency. */
+  SG_EFFECT_REQUIRE_COMMUTING_BACKGROUND_UPDATES,
+
   /* A COMMAND_HELPER_KEY labels a wrapper invocation for the same
    * route-local distinct-byte-key caps. Do not mix keys from exclusive
    * alternatives or treat several calls with one key as distinct. */
@@ -4356,6 +4364,17 @@ typedef enum {
   SG_EFFECT_PIPE_PEER_NEXT,
   SG_EFFECT_PIPE_PEER_PREVIOUS,
 } sg_effect_pipeline_peer_order_t;
+
+typedef enum {
+  SG_EFFECT_COUNTER_NONE,
+  SG_EFFECT_COUNTER_ADD,
+  SG_EFFECT_COUNTER_SET,
+} sg_effect_counter_update_kind_t;
+
+typedef struct {
+  sg_effect_counter_update_kind_t kind;
+  int64_t value;
+} sg_effect_counter_update_t;
 
 typedef struct {
   uint64_t id;
@@ -4858,6 +4877,10 @@ typedef struct {
   /* One-based position after the resolved head for the approved literal
    * pathname rule. Other actions must leave it zero. */
   uint8_t path_word_argument;
+  /* Applies only to REQUIRE_COMMUTING_BACKGROUND_UPDATES. Slots correspond
+   * to first and second; ADD translates by value, SET replaces with value.
+   * Each matched invocation asserts the declared constant transition. */
+  sg_effect_counter_update_t counter_update[2];
 } sg_effect_rule_t;
 
 #define SG_EFFECT_MAX_ATTEMPTS 8u

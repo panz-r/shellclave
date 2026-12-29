@@ -5142,6 +5142,23 @@ static bool command_route_exclusion(sg_effect_action_t action) {
          action == SG_EFFECT_DENY_IF_SHARED_COMMAND_ROUTE;
 }
 
+static bool background_key_route_action(sg_effect_action_t action) {
+  return action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_KEYS ||
+         action == SG_EFFECT_REQUIRE_COMMUTING_BACKGROUND_UPDATES;
+}
+
+static bool background_counter_law(sg_effect_counter_update_t a,
+                                   sg_effect_counter_update_t b) {
+  /* Exact translation and constant replacement. Equality and zero are
+   * enough; evaluating a + b could overflow a host representation even
+   * though the contract's mathematical operations commute. */
+  if (a.kind == SG_EFFECT_COUNTER_ADD && b.kind == SG_EFFECT_COUNTER_ADD)
+    return true;
+  if (a.kind == SG_EFFECT_COUNTER_SET && b.kind == SG_EFFECT_COUNTER_SET)
+    return a.value == b.value;
+  return a.kind == SG_EFFECT_COUNTER_ADD ? a.value == 0 : b.value == 0;
+}
+
 static bool route_exclusion_proof_only(sg_effect_action_t action) {
   return action == SG_EFFECT_DENY_IF_SHARED_COMMAND_ROUTE ||
          action == SG_EFFECT_DENY_IF_SHARED_KEY_ROUTE;
@@ -6580,7 +6597,17 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       !(prior_return_action(r->action) &&
         file_observation_kind(r->second.kind)))
     return false;
-  if (r->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_KEYS)
+  bool counter_updates =
+      r->action == SG_EFFECT_REQUIRE_COMMUTING_BACKGROUND_UPDATES;
+  for (unsigned i = 0; i < 2; ++i) {
+    const sg_effect_counter_update_t update = r->counter_update[i];
+    if (counter_updates
+            ? update.kind != SG_EFFECT_COUNTER_ADD &&
+                  update.kind != SG_EFFECT_COUNTER_SET
+            : update.kind != SG_EFFECT_COUNTER_NONE || update.value != 0)
+      return false;
+  }
+  if (background_key_route_action(r->action))
     return r->first.kind == SG_EFFECT_COMMAND_KEY &&
            r->second.kind == SG_EFFECT_COMMAND_KEY && !r->join &&
            !r->invalidator && valid_clause(&r->first) &&
@@ -39771,7 +39798,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t
     if (completion_live && !shell_flow_point_contains(completion_live, at))
       continue;
     uint8_t owner = flow ? flow->points[at].owner : (uint8_t)j;
-    if (!flow && rule->action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_KEYS &&
+    if (!flow && background_key_route_action(rule->action) &&
         !background_simple_invocation(&graph->nodes[owner]))
       continue;
     for (unsigned r = 0; r < 2; ++r) {
@@ -40167,8 +40194,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t shared_key_witness(
     command_subject_index_t *subjects,
     const shell_flow_point_set_t *completion_live) {
   *owner_out = SHELL_FLOW_NO_OWNER;
-  bool background =
-      step->rule.action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_KEYS;
+  bool background = background_key_route_action(step->rule.action);
   route_exclusion_phase_t phase =
       flow ? route_exclusion_phase(commands, background)
            : (route_exclusion_phase_t){0};
@@ -41442,7 +41468,11 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
         return error;
       continue;
     }
-    if (step->rule.action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_KEYS) {
+    if (background_key_route_action(step->rule.action)) {
+      if (step->rule.action == SG_EFFECT_REQUIRE_COMMUTING_BACKGROUND_UPDATES &&
+          background_counter_law(step->rule.counter_update[0],
+                                 step->rule.counter_update[1]))
+        continue;
       error = prepare_background_parent(graph, 1, &visits, &background_parent);
       if (error != SG_OK)
         return error;
