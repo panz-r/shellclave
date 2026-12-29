@@ -15464,6 +15464,24 @@ static SHELL_NONNULL(1) bool dep_pipeline_builtin_shape(
          dep_pipeline_literal_arguments(cmd);
 }
 
+/* Only initial plain scalar assignments with literal RHS bytes belong
+ * to this cohort exception. Do not admit compound setup, appending to an
+ * inherited value, redirects, or an expansion in a prefix. */
+static SHELL_NONNULL(1) bool dep_pipeline_literal_environment_prefix(
+    const dep_token_list_t *tokens, uint32_t first) {
+  for (uint32_t i = 0; i < first; ++i) {
+    const dep_token_t *word = &tokens->tokens[i];
+    shell_source_assignment_word_t assignment;
+    if (!shell_source_parse_scalar_assignment_word(word->start, word->len,
+                                                   &assignment) ||
+        assignment.append ||
+        shell_source_word_has_dynamic_syntax_in_context(
+            word->start, word->len, SHELL_SOURCE_WORD_ASSIGNMENT))
+      return false;
+  }
+  return true;
+}
+
 /* Shared admission for a scoped builtin. Operand semantics separately
  * establish a transfer or a termination lane. */
 static SHELL_NONNULL(1) bool dep_scoped_builtin_shape(
@@ -17038,6 +17056,7 @@ static SHELL_NONNULL(1, 2) void dep_publish_pipeline_status(
  * An opaque external invocation does not certify a Bash builtin result. */
 enum {
   DEP_PIPE_EXTERNAL_CANDIDATE = SHELL_DEP_RETURN_EITHER + 1,
+  DEP_PIPE_EXTERNAL_LITERAL_PREFIX,
   DEP_PIPE_FILE_POLARITY_BIAS = SHELL_DEP_TEST_FILE_ALL_FALSE,
   DEP_PIPE_CANDIDATE_BITS = 3,
   DEP_PIPE_CANDIDATE_MASK = (1u << DEP_PIPE_CANDIDATE_BITS) - 1u,
@@ -17094,7 +17113,7 @@ typedef struct {
   uint8_t all, last;
   uint8_t invoked_owner, invoked_candidate;
   bool eligible, negated, observable_member;
-  bool only_external_launch, launch_cohort;
+  bool only_external_launch, launch_cohort, needs_launch_cohort;
 } dep_status_pipeline_t;
 
 static SHELL_NONNULL(1, 2, 3) void dep_status_pipeline_event(
@@ -17111,6 +17130,7 @@ static SHELL_NONNULL(1, 2, 3) void dep_status_pipeline_event(
     run->observable_member = false;
     run->only_external_launch = context->capture_launch_env;
     run->launch_cohort = false;
+    run->needs_launch_cohort = false;
   }
   if (owner == UINT32_MAX || event < SHELL_MAX_GROUPS) {
     run->eligible = false;
@@ -17122,7 +17142,8 @@ static SHELL_NONNULL(1, 2, 3) void dep_status_pipeline_event(
   uint8_t candidate =
       context->range_pipeline_candidate[event - SHELL_MAX_GROUPS];
   uint8_t kind = candidate & DEP_PIPE_CANDIDATE_MASK;
-  bool external = kind == DEP_PIPE_EXTERNAL_CANDIDATE;
+  bool literal_prefix = kind == DEP_PIPE_EXTERNAL_LITERAL_PREFIX;
+  bool external = kind == DEP_PIPE_EXTERNAL_CANDIDATE || literal_prefix;
   uint8_t builtin_return = external ? SHELL_DEP_RETURN_UNPROVED : kind;
   uint8_t local = shell_flow_local_status(cmd);
   uint8_t raw = context->event_body_status[event];
@@ -17139,12 +17160,14 @@ static SHELL_NONNULL(1, 2, 3) void dep_status_pipeline_event(
   run->only_external_launch &= external && !cmd->has_redirections && !setup &&
                                raw == SHELL_STATUS_EITHER;
   run->launch_cohort |= run->observable_member && run->only_external_launch;
+  run->needs_launch_cohort |= literal_prefix;
   if ((!local && !invokes && !cmd->status_redirect_only) ||
       (builtin_return == SHELL_DEP_RETURN_EITHER &&
        raw != SHELL_STATUS_EITHER) ||
       ((invokes || setup) && run->observable_member &&
        !run->only_external_launch) ||
-      (run->launch_cohort && !run->only_external_launch) ||
+      ((run->launch_cohort || run->needs_launch_cohort) &&
+       !run->only_external_launch) ||
       (cmd->has_redirections && !setup) || !raw ||
       (raw & ~SHELL_STATUS_EITHER) ||
       (observed != returning && observed != completed) ||
@@ -39262,6 +39285,20 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         node->cmd.status_search_return =
             isolated_list || command_resume->search_external;
       }
+      /* A local literal environment can affect which bytes the child
+       * receives, but cannot change the parent export snapshot. This
+       * candidate is valid only inside a complete launch-only cohort. */
+      if (in_pipeline && parse_context.capture_launch_env && command &&
+          command < tokens->count && readonly_stop == UINT32_MAX &&
+          !expansion_outcomes && outcomes == DEP_STATUS_EITHER &&
+          !node->cmd.has_redirections &&
+          tokens->count - command == node->cmd.token_count &&
+          node->cmd.pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
+          dep_foreground_observation(&node->cmd) &&
+          dep_external_return_shape(&node->cmd,
+                                    command_resume->search_external) &&
+          dep_pipeline_literal_environment_prefix(tokens, command))
+        locals->range_pipeline_candidate[si] = DEP_PIPE_EXTERNAL_LITERAL_PREFIX;
       /* Nested source walks resume here with the saved exec analysis, not
        * the locals used before dispatching the child. */
       uint8_t exec_certificate = dep_literal_exec_certificate(exec_analysis);

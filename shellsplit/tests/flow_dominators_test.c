@@ -8300,6 +8300,31 @@ static void concurrent_pipeline_launch_inherits_one_export_snapshot(void) {
     CHECK(width == strlen(expected) && !memcmp(value, expected, width));
   }
   CHECK(cohort_members == 5u);
+  const char local[] = "export TRACK=first && TRACK=left producer | "
+                       "TRACK='' peer | TRACK=right consumer";
+  CHECK(shellsplit_test_dep_graph_parse(local, sizeof local - 1u, "/project",
+                                        &limits, &dep) == SHELL_DEP_OK);
+  CHECK(shell_flow_launch_environment_graph_build(&dep, &graph));
+  shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_command_index_build(&graph, &reached, &commands);
+  shell_flow_env_value_index_build(&dep, &graph, &commands, NULL, "TRACK", 5,
+                                   &environment);
+  cohort_members = 0;
+  for (uint8_t j = 0; j < dep.node_count; ++j) {
+    if (dep.nodes[j].type != SHELL_NODE_CMD ||
+        !dep.nodes[j].cmd.status_pipeline_launch_cohort)
+      continue;
+    const char *value;
+    size_t width;
+    CHECK(shell_flow_env_known_value(&environment, j, &value, &width));
+    CHECK(width == 5 && !memcmp(value, "first", width));
+    ++cohort_members;
+  }
+  CHECK(cohort_members == 3u);
+  const char append[] = "export TRACK=first && producer | TRACK+=x consumer";
+  CHECK(shellsplit_test_dep_graph_parse(append, sizeof append - 1u, "/project",
+                                        &limits, &dep) == SHELL_DEP_OK);
+  CHECK(!shell_flow_launch_environment_graph_build(&dep, &graph));
   const char unsupported[] = "export TRACK=first && producer | consumer >out";
   CHECK(shellsplit_test_dep_graph_parse(unsupported, sizeof unsupported - 1u,
                                         "/project", &limits,
