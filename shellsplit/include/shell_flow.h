@@ -1259,8 +1259,9 @@ typedef struct {
   uint8_t slot;
 } shell_flow_capture_source_t;
 
-/* A single reaching successful capture store for name supplies the match
- * register observed at that store, not at the later consumer. Name is a
+/* Successful stores of the same captured slot can agree at a merge:
+ * each supplies the match register observed at that store, not at the
+ * later consumer. Name is a
  * borrowed plain scalar identifier, and register_origins is the unchanged
  * point index for this graph. Mixed, clobbered, failure, and out-of-scope
  * routes provide no source. Writes point_count entries; uses one shared

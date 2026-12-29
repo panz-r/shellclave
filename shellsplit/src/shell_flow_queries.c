@@ -2684,8 +2684,10 @@ static inline SHELL_NONNULL(1) uint16_t
 static SHELL_NONNULL(1, 3, 4) void flow_barrier_origin_step(
     const shell_flow_graph_t *graph, uint16_t at,
     const shell_flow_point_set_t *barriers, uint16_t *origins,
-    flow_scheduled_work_t *work) {
-  uint16_t after = shell_flow_point_contains(barriers, at) ? at : origins[at];
+    const uint16_t *labels, flow_scheduled_work_t *work) {
+  uint16_t after = shell_flow_point_contains(barriers, at)
+                       ? (labels ? labels[at] : at)
+                       : origins[at];
   shell_flow_adjacency_t next = shell_flow_outgoing(graph, at);
   for (uint16_t j = 0; j < next.count; ++j) {
     uint16_t to = next.points[j];
@@ -2699,26 +2701,33 @@ static SHELL_NONNULL(1, 3, 4) void flow_barrier_origin_step(
   }
 }
 
-void shell_flow_barrier_origin_index(const shell_flow_graph_t *graph,
-                                     const shell_flow_schedule_t *schedule,
-                                     uint16_t start,
-                                     const shell_flow_point_set_t *barriers,
-                                     uint16_t *origins) {
+static SHELL_NONNULL(1, 2, 4, 5) void flow_barrier_index(
+    const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
+    uint16_t start, const shell_flow_point_set_t *barriers, uint16_t *origins,
+    const uint16_t *labels) {
   _Static_assert(SHELL_FLOW_MAX_POINTS < SHELL_FLOW_MIXED_ORIGIN,
                  "barrier origin sentinels must not alias a point");
   memset(origins, 0xff, graph->point_count * sizeof(*origins));
-  origins[start] = start;
+  origins[start] = labels ? SHELL_FLOW_MIXED_ORIGIN : start;
   if (schedule->acyclic) {
     for (uint16_t j = 0; j < schedule->order.count; ++j)
       flow_barrier_origin_step(graph, schedule->order.points[j], barriers,
-                               origins, NULL);
+                               origins, labels, NULL);
   } else {
     flow_scheduled_work_t work;
     flow_scheduled_work_start(&work, SHELL_FLOW_MAX_POINTS, start,
                               &schedule->components);
     for (uint16_t at; (at = flow_scheduled_next(&work)) != SHELL_FLOW_NO_POINT;)
-      flow_barrier_origin_step(graph, at, barriers, origins, &work);
+      flow_barrier_origin_step(graph, at, barriers, origins, labels, &work);
   }
+}
+
+void shell_flow_barrier_origin_index(const shell_flow_graph_t *graph,
+                                     const shell_flow_schedule_t *schedule,
+                                     uint16_t start,
+                                     const shell_flow_point_set_t *barriers,
+                                     uint16_t *origins) {
+  flow_barrier_index(graph, schedule, start, barriers, origins, NULL);
 }
 
 void shell_flow_decimal_capture_origins(const shell_dep_graph_t *dep,
@@ -3372,7 +3381,10 @@ void shell_flow_saved_decimal_capture_sources(
     const shell_flow_schedule_t *schedule, const uint16_t *register_origins,
     const char *name, size_t length, shell_flow_capture_source_t *out) {
   shell_flow_point_set_t barriers = {0};
-  uint16_t stores[SHELL_FLOW_MAX_POINTS];
+  uint16_t labels[SHELL_FLOW_MAX_POINTS] = {0};
+  uint16_t origins[SHELL_FLOW_MAX_POINTS];
+  _Static_assert(2u * SHELL_DEP_MAX_NODES < SHELL_FLOW_MIXED_ORIGIN,
+                 "packed capture labels must be disjoint from flow sentinels");
   for (uint16_t at = 0; at < flow->point_count; ++at) {
     const shell_flow_point_t *point = &flow->points[at];
     if (flow_job_clobbers_scalar(dep, point, name, length) ||
@@ -3383,20 +3395,17 @@ void shell_flow_saved_decimal_capture_sources(
       shell_flow_point_insert(&barriers, at);
     } else if (point->kind == SHELL_FLOW_PREDICATE) {
       const shell_dep_cmd_t *cmd = &dep->nodes[point->owner].cmd;
-      if (cmd->conditional_predicate != SHELL_CONDITIONAL_DECIMAL_CAPTURE &&
-          !shell_dep_flow_scalar_string_predicate(cmd))
-        shell_flow_point_insert(&barriers, at);
-    }
-  }
-  shell_flow_barrier_origin_index(flow, schedule, SHELL_FLOW_ENTRY_ID,
-                                  &barriers, stores);
-  for (uint16_t at = 0; at < flow->point_count; ++at) {
-    out[at] = (shell_flow_capture_source_t){.owner = SHELL_FLOW_NO_OWNER};
-    uint16_t store = stores[at];
-    if (store >= flow->point_count ||
-        flow->points[store].kind != SHELL_FLOW_DECIMAL_CAPTURE_SAVE)
+      if (cmd->conditional_predicate == SHELL_CONDITIONAL_DECIMAL_CAPTURE ||
+          shell_dep_flow_scalar_string_predicate(cmd))
+        continue;
+      shell_flow_point_insert(&barriers, at);
+    } else {
       continue;
-    uint16_t from = register_origins[store];
+    }
+    labels[at] = SHELL_FLOW_MIXED_ORIGIN;
+    if (point->kind != SHELL_FLOW_DECIMAL_CAPTURE_SAVE)
+      continue;
+    uint16_t from = register_origins[at];
     if (from >= flow->point_count ||
         flow->points[from].kind != SHELL_FLOW_PREDICATE)
       continue;
@@ -3405,9 +3414,20 @@ void shell_flow_saved_decimal_capture_sources(
     if (dep->nodes[owner].cmd.conditional_predicate ==
             SHELL_CONDITIONAL_DECIMAL_CAPTURE &&
         shell_dep_decimal_capture_save_document(
-            &dep->nodes[flow->points[store].decimal_capture_document].doc,
-            &slot))
-      out[at] = (shell_flow_capture_source_t){owner, (uint8_t)slot};
+            &dep->nodes[point->decimal_capture_document].doc, &slot))
+      labels[at] = (uint16_t)(2u * owner + slot);
+  }
+  /* A store's logical label is the producer and slot, not the syntactic
+   * store point. Distinct branches can agree without merging different
+   * captures or losing the pre-store failure lane. */
+  flow_barrier_index(flow, schedule, SHELL_FLOW_ENTRY_ID, &barriers, origins,
+                     labels);
+  for (uint16_t at = 0; at < flow->point_count; ++at) {
+    uint16_t origin = origins[at];
+    out[at] = origin >= SHELL_FLOW_MIXED_ORIGIN
+                  ? (shell_flow_capture_source_t){.owner = SHELL_FLOW_NO_OWNER}
+                  : (shell_flow_capture_source_t){(uint8_t)(origin / 2u),
+                                                  (uint8_t)(origin % 2u)};
   }
 }
 

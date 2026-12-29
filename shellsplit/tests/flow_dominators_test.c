@@ -8576,6 +8576,14 @@ static void saved_capture_source_survives_later_register_replacement(void) {
       {"[[ inv42 =~ inv([0123456789]+) ]]; saved=${BASH_REMATCH[1]}; "
        "[[ zone7 =~ zone([0123456789]+) ]]; bill \"$saved\"",
        "saved", false},
+      {"[[ inv42 =~ inv([0123456789]+) ]]; if probe; "
+       "then saved=${BASH_REMATCH[1]}; else saved=${BASH_REMATCH[1]}; "
+       "fi && bill \"$saved\"",
+       "saved", true},
+      {"[[ inv42 =~ inv([0123456789]+) ]]; if probe; "
+       "then saved=${BASH_REMATCH[1]}; else saved=${BASH_REMATCH[0]}; "
+       "fi && bill \"$saved\"",
+       "saved", false},
   };
   for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
     const char *source = cases[t].script;
@@ -8598,6 +8606,9 @@ static void saved_capture_source_survives_later_register_replacement(void) {
     unsigned found = 0;
     for (uint16_t at = 0; at < flow.point_count; ++at) {
       if (flow.points[at].kind != SHELL_FLOW_INVOKE)
+        continue;
+      const shell_dep_cmd_t *cmd = &dep.nodes[flow.points[at].owner].cmd;
+      if (cmd->token_lens[0] != 4u || memcmp(cmd->tokens[0], "bill", 4u))
         continue;
       ++found;
       CHECK((sources[at].owner != SHELL_FLOW_NO_OWNER) == cases[t].expected);
