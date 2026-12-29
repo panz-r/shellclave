@@ -6303,6 +6303,8 @@ static void test_pipe_effective_option_keys(void) {
   add_command_pattern(wrapper, "launch_fixture -- * * *");
   add_command_pattern(wrapper, "launch_fixture -- * * * *");
   add_command_pattern(wrapper, "launch_fixture * -- * *");
+  add_command_pattern(wrapper, "launch_fixture * * -- * *");
+  add_command_pattern(wrapper, "launch_fixture * * * * -- * *");
   st_policy_t *directory_change = command_policy("cd *");
   CHECK(sg_gate_add_policy_borrowed(gate, directory_change, SG_VERDICT_ALLOW) ==
         SG_OK);
@@ -6773,6 +6775,35 @@ static void test_pipe_effective_option_keys(void) {
   directory.pipe_environment_pairs =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("4:work,5:other,");
   CHECK(sg_gate_set_effect_rules(gate, &directory, 1) == SG_ERR_INVALID);
+  sg_effect_operand_model_t typed_helper = helper;
+  typed_helper.window_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("5:--cwd,6:--mode,");
+  typed_helper.setting_opaque_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("8:--config,");
+  typed_helper.setting_named_profile_lexical_path = true;
+  typed_helper.setting_named_profile_values =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT(
+          "8:--config,25:/project/team/profile.cfg,7:compact,"
+          "8:--config,27:/project/legacy/profile.cfg,6:packed,");
+  sg_effect_rule_t dynamic_profile = rule;
+  dynamic_profile.id += 120u;
+  dynamic_profile.first.operand_model = &typed_helper;
+  dynamic_profile.first.helper_directory_argument =
+      SG_EFFECT_HELPER_DIRECTORY_OPTION_FIELD;
+  dynamic_profile.first.helper_directory_split_option =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("--cwd");
+  dynamic_profile.first.helper_directory_relative_to_wrapper = true;
+  dynamic_profile.first.pipe_option_key_environment_profile = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &dynamic_profile, 1) == SG_OK);
+  check(gate,
+        "OUT_LAYOUT=profile.cfg launch_fixture --mode check --cwd team -- "
+        "render_fixture --stdout 2>&1 >out | ingest_fixture -Ccompact 3<&0 "
+        "<input",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "OUT_LAYOUT=profile.cfg launch_fixture --cwd legacy -- render_fixture "
+        "--stdout 2>&1 >out | ingest_fixture -Ccompact 3<&0 <input",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, dynamic_profile.id);
   rule.action = SG_EFFECT_DENY_IF_PIPE_KEYS_INCOMPATIBLE;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate,
@@ -51438,6 +51469,8 @@ static void test_helper_environment_profile_uses_its_own_directory(void) {
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *owner = command_policy("relay_fixture * -- * *");
   add_command_pattern(owner, "relay_fixture * * -- * *");
+  add_command_pattern(owner, "relay_fixture * * * -- * *");
+  add_command_pattern(owner, "relay_fixture * * * * -- * *");
   st_policy_t *peer = command_policy("transport_fixture *");
   st_policy_t *flow = command_policy("cd *");
   add_command_pattern(flow, "probe_fixture");
@@ -51556,6 +51589,63 @@ static void test_helper_environment_profile_uses_its_own_directory(void) {
   check(gate,
         "CONFIG=profile.cfg relay_fixture team legacy -- transport_fixture --",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, paired[1].id);
+  const sg_effect_operand_bytes_t old_window = model.window_value_options;
+  model.window_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("5:--cwd,6:--mode,");
+  sg_effect_rule_t dynamic_directory = rule;
+  dynamic_directory.id += 114u;
+  dynamic_directory.first.helper_directory_argument =
+      SG_EFFECT_HELPER_DIRECTORY_OPTION_FIELD;
+  dynamic_directory.first.helper_directory_split_option =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("--cwd");
+  CHECK(sg_gate_set_effect_rules(gate, &dynamic_directory, 1) == SG_OK);
+  check(gate,
+        "CONFIG=profile.cfg relay_fixture --cwd team -- transport_fixture --",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "CONFIG=profile.cfg relay_fixture --mode check --cwd team -- "
+        "transport_fixture --",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "CONFIG=profile.cfg relay_fixture --mode check --cwd legacy -- "
+        "transport_fixture --",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, dynamic_directory.id);
+  check(gate,
+        "CONFIG=profile.cfg relay_fixture --mode --cwd team -- "
+        "transport_fixture --",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, dynamic_directory.id);
+  const char grouped_directory[] =
+      "CONFIG=profile.cfg relay_fixture --cwd \"$DIR\" -- transport_fixture --";
+  glob_fields_fixture_t grouped_field = {
+      .spelling = "\"$DIR\"",
+      .fields = "4:team,5:extra,",
+      .distinct_word_offset = SIZE_MAX,
+  };
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_fixture_glob,
+                                        &grouped_field) == SG_OK);
+  buffer = malloc(bytes);
+  CHECK(buffer);
+  check_source_fields(gate, grouped_directory, buffer, bytes, SG_EFFECT_UNKNOWN,
+                      dynamic_directory.id);
+  free(buffer);
+  CHECK(sg_gate_set_expand_word_netargv(gate, NULL, NULL) == SG_OK);
+  dynamic_directory.first.helper_directory_split_option =
+      (sg_effect_operand_bytes_t){0};
+  dynamic_directory.first.helper_directory_prefix =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("--cwd=");
+  dynamic_directory.first.helper_directory_prefix_requires_literal = true;
+  dynamic_directory.first.helper_directory_prefix_requires_independent_option =
+      true;
+  CHECK(sg_gate_set_effect_rules(gate, &dynamic_directory, 1) == SG_OK);
+  check(gate,
+        "CONFIG=profile.cfg relay_fixture --mode check --cwd=team -- "
+        "transport_fixture --",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "CONFIG=profile.cfg relay_fixture --mode --cwd=team -- "
+        "transport_fixture --",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, dynamic_directory.id);
+  model.window_value_options = old_window;
   model.helper_file_relative_to_invocation = true;
   rule.first.helper_directory_argument = 0u;
   rule.first.helper_directory_relative_to_wrapper = false;

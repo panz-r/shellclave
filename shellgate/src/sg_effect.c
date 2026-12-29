@@ -3942,10 +3942,8 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
     return false;
   bool selected_directory_field =
       c->helper_directory_argument == SG_EFFECT_HELPER_DIRECTORY_OPTION_FIELD;
-  if (selected_directory_field &&
-      ((!split.length &&
-        !c->helper_directory_prefix_requires_independent_option) ||
-       helper_pathname_setting(c)))
+  if (selected_directory_field && !split.length &&
+      !c->helper_directory_prefix_requires_independent_option)
     return false;
   if (c->helper_directory_argument &&
       ((!helper_file_tail_kind(c->kind) &&
@@ -14520,6 +14518,7 @@ typedef struct {
   const shell_dep_graph_t *graph;
   sg_effect_operand_bytes_t profile_helper_directory;
   sg_effect_operand_bytes_t *key_helper_directory;
+  uint8_t *helper_directory_word;
   setting_evidence_t *alternate_evidence;
   bool *profile_cwd_read;
   bool profile_alternate, profile_in_helper;
@@ -15533,22 +15532,30 @@ static SHELL_NONNULL(1, 2) fact_truth_t
     helper_directory_source(const sg_effect_clause_t *clause,
                             const shell_dep_node_t *node,
                             const shell_command_arguments_t *arguments,
-                            size_t position) {
+                            size_t position, uint8_t *word) {
+  shell_command_field_cursor_t cursor = shell_command_field_cursor();
   if (clause->helper_directory_split_option.length) {
     fact_truth_t marker =
-        source_literal_argv_field(node, arguments, position - 1u);
+        source_literal_at_cursor(node, arguments, position - 1u, &cursor);
     if (marker != FACT_YES)
       return marker;
   }
-  if (clause->helper_directory_require_source_literal)
-    return source_literal_argv_field(node, arguments, position);
-  if (!clause->helper_directory_prefix_requires_literal)
+  if (!word && !clause->helper_directory_prefix_requires_literal &&
+      !clause->helper_directory_require_source_literal)
     return FACT_YES;
-  shell_command_field_cursor_t cursor = shell_command_field_cursor();
   if (!shell_command_seek_certified_field(node, arguments, position, &cursor))
     return FACT_UNKNOWN;
-  sg_effect_operand_bytes_t prefix = clause->helper_directory_prefix;
-  return raw_argv_source_prefix(node, &cursor, prefix) ? FACT_YES : FACT_NO;
+  if ((clause->helper_directory_require_source_literal &&
+       !admitted_static_source_word(cursor.value)) ||
+      (clause->helper_directory_prefix_requires_literal &&
+       !raw_argv_source_prefix(node, &cursor, clause->helper_directory_prefix)))
+    return FACT_NO;
+  if (word) {
+    if (shell_command_certified_field_count(cursor.value) != 1u)
+      return FACT_UNKNOWN;
+    *word = (uint8_t)cursor.token;
+  }
+  return FACT_YES;
 }
 
 /* index follows the marker and, for a helper, the declared inner offset.
@@ -15800,12 +15807,20 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
                                maximum_depth, false, false, fields);
 }
 
-enum { SETTING_EVIDENCE_BITS = 3, SETTING_EVIDENCE_MASK = 7 };
+enum {
+  SETTING_EVIDENCE_BITS = 3,
+  SETTING_EVIDENCE_MASK = 7,
+  SETTING_SUBJECT_BITS = 2,
+  SETTING_SUBJECT_MASK = 3,
+};
+_Static_assert(SHELL_DEP_MAX_TOKENS <= (1u << (8u - SETTING_SUBJECT_BITS)) &&
+                   (unsigned)FACT_YES <= SETTING_SUBJECT_MASK,
+               "selected source word and subject fit the existing projection");
 _Static_assert((unsigned)SETTING_WRONG_HELPER <= SETTING_EVIDENCE_MASK,
                "two CWD lane grades fit the existing evidence byte");
 typedef struct {
-  uint8_t evidence; /* primary grade, then optional alternate grade */
-  uint8_t subject;  /* fact_truth_t */
+  uint8_t evidence;     /* primary grade, then optional alternate grade */
+  uint8_t subject_word; /* subject grade, then optional directory word */
 } setting_projection_t;
 
 static SHELL_NONNULL(1, 2, 3, 4) setting_evidence_t
@@ -15838,10 +15853,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) setting_projection_t
   if (*error != SG_OK)
     return (setting_projection_t){SETTING_UNPROVED, FACT_UNKNOWN};
   setting_evidence_t alternate = SETTING_UNTESTED;
+  uint8_t helper_word = 0u;
   setting_origin_view_t origin = {.node = node,
                                   .arguments = subjects->arguments,
                                   .graph = subjects->graph,
-                                  .alternate_evidence = &alternate};
+                                  .alternate_evidence = &alternate,
+                                  .helper_directory_word = &helper_word};
   setting_evidence_t evidence =
       shape != FACT_YES ? SETTING_UNPROVED
       : helper_last_setting_kind(clause->kind)
@@ -15855,7 +15872,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) setting_projection_t
           : framed_command_test(node, clause->owner_policy, argv, cursor.used,
                                 subjects, error);
   return (setting_projection_t){
-      (uint8_t)(evidence | (alternate << SETTING_EVIDENCE_BITS)), subject};
+      (uint8_t)(evidence | (alternate << SETTING_EVIDENCE_BITS)),
+      (uint8_t)(subject | (helper_word << SETTING_SUBJECT_BITS))};
 }
 
 /* Start at one exact framed field. The wrapper and its admitted helper
@@ -16610,9 +16628,16 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
     size_t position;
     sg_effect_operand_bytes_t directory = helper_declared_directory_operand(
         clause, argv, head, origin.first, NULL, &position);
+    uint8_t local_word;
+    uint8_t *word =
+        profile_path && clause->helper_directory_argument ==
+                            SG_EFFECT_HELPER_DIRECTORY_OPTION_FIELD
+            ? (origin.helper_directory_word ? origin.helper_directory_word
+                                            : &local_word)
+            : NULL;
     if (!directory.data ||
-        helper_directory_source(clause, origin.node, origin.arguments,
-                                position) != FACT_YES) {
+        helper_directory_source(clause, origin.node, origin.arguments, position,
+                                word) != FACT_YES) {
       if (profile_path)
         return SETTING_UNPROVED;
     } else {
@@ -17057,7 +17082,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 11) fact_truth_t helper_argument_test(
        clause->kind == SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE))
     return FACT_UNKNOWN;
   fact_truth_t directory_origin = helper_directory_source(
-      clause, node, subjects->arguments, directory_position);
+      clause, node, subjects->arguments, directory_position, NULL);
   if (directory_origin != FACT_YES)
     return directory_origin;
   if (clause->kind == SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_TREE)
@@ -19546,7 +19571,7 @@ _Static_assert(FACT_YES + 1 <= ENV_PROFILE_GRADE_MASK,
  * journal; do not reconstruct the frame or retain a pathname per owner. */
 static SHELL_NONNULL(1, 2, 3) bool setting_profile_directory_origin(
     const sg_effect_clause_t *clause, setting_origin_view_t *origin,
-    char directory[SG_EFFECT_MAX_PATH + 1u]) {
+    char directory[SG_EFFECT_MAX_PATH + 1u], uint8_t word) {
   if (!helper_pathname_setting(clause))
     return true;
   origin->profile_in_helper =
@@ -19554,12 +19579,23 @@ static SHELL_NONNULL(1, 2, 3) bool setting_profile_directory_origin(
   if (!clause->helper_directory_argument)
     return true;
   size_t position = clause->helper_directory_argument, length;
-  shell_command_field_cursor_t cursor = shell_command_field_cursor();
-  if (!shell_command_seek_certified_field(origin->node, origin->arguments,
-                                          position, &cursor) ||
-      !copy_certified_field(&origin->node->cmd, cursor.token, cursor.value,
-                            directory, SG_EFFECT_MAX_PATH + 1u, &length,
-                            position - cursor.first, NULL))
+  const shell_dep_word_value_t *value;
+  size_t offset = 0u;
+  if (position == SG_EFFECT_HELPER_DIRECTORY_OPTION_FIELD) {
+    if (!word)
+      return false;
+    value = shell_command_argument_value(origin->node, origin->arguments, word);
+  } else {
+    shell_command_field_cursor_t cursor = shell_command_field_cursor();
+    if (!shell_command_seek_certified_field(origin->node, origin->arguments,
+                                            position, &cursor))
+      return false;
+    word = (uint8_t)cursor.token;
+    value = cursor.value;
+    offset = position - cursor.first;
+  }
+  if (!copy_certified_field(&origin->node->cmd, word, value, directory,
+                            SG_EFFECT_MAX_PATH + 1u, &length, offset, NULL))
     return false;
   origin->profile_helper_directory =
       helper_path_operand((sg_effect_operand_bytes_t){directory, length},
@@ -19572,7 +19608,7 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
                                  env_prefix_index_t *index, uint8_t owner,
                                  uint32_t *visits, sg_error_t *error,
                                  const shell_command_arguments_t *arguments,
-                                 unsigned lane) {
+                                 unsigned lane, uint8_t helper_word) {
   const sg_effect_clause_t *clause = index->profile_clause;
   const shell_dep_node_t *node = &ctx->graph->nodes[owner];
   bool cwd_read = false;
@@ -19586,7 +19622,8 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
       .named_rows = index->profile_named_rows,
       .skip_absent = index->profile_skip_absent};
   char directory[SG_EFFECT_MAX_PATH + 1u];
-  if (!setting_profile_directory_origin(clause, &request.origin, directory))
+  if (!setting_profile_directory_origin(clause, &request.origin, directory,
+                                        helper_word))
     return FACT_UNKNOWN;
   effective_env_value_reducer_t reducer = {
       .classify = test_environment_profile_request,
@@ -19618,10 +19655,10 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
                                env_prefix_index_t *index, uint8_t owner,
                                uint32_t *visits, sg_error_t *error,
                                const shell_command_arguments_t *arguments,
-                               unsigned lane) {
+                               unsigned lane, uint8_t helper_word) {
   if (index->profile_clause)
     return test_effective_named_profile(ctx, index, owner, visits, error,
-                                        arguments, lane);
+                                        arguments, lane, helper_word);
   return reduce_effective_env_winners(
       ctx, index, owner, visits, error,
       (effective_env_value_reducer_t){.test = test_effective_setting,
@@ -19687,14 +19724,14 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
                                     env_prefix_index_t *index, uint8_t owner,
                                     uint32_t *visits, sg_error_t *error,
                                     const shell_command_arguments_t *arguments,
-                                    unsigned lane) {
+                                    unsigned lane, uint8_t helper_word) {
   unsigned shift = lane * ENV_PROFILE_GRADE_BITS;
   uint8_t cached = index->profile_comparison[owner];
   unsigned grade = (cached >> shift) & ENV_PROFILE_GRADE_MASK;
   if (grade)
     return (fact_truth_t)(grade - 1u);
-  fact_truth_t proof = effective_env_profile_test(ctx, index, owner, visits,
-                                                  error, arguments, lane);
+  fact_truth_t proof = effective_env_profile_test(
+      ctx, index, owner, visits, error, arguments, lane, helper_word);
   if (*error == SG_OK)
     index->profile_comparison[owner] =
         cached | (uint8_t)((proof + 1u) << shift);
@@ -23423,8 +23460,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
       if (error != SG_OK)
         return error;
     } else if (profile) {
-      predicate = memoized_effective_profile_test(
-          ctx, index, (uint8_t)i, visits, &error, NULL, ENV_PROFILE_BOTH_LANES);
+      predicate = memoized_effective_profile_test(ctx, index, (uint8_t)i,
+                                                  visits, &error, NULL,
+                                                  ENV_PROFILE_BOTH_LANES, 0u);
       if (error != SG_OK)
         return error;
     } else if (presence_only) {
@@ -23575,7 +23613,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
         memo, clause, node, owner, &storage, &error, subjects);
     if (error != SG_OK)
       return error;
-    if (projection.subject == FACT_NO)
+    fact_truth_t subject = projection.subject_word & SETTING_SUBJECT_MASK;
+    uint8_t helper_word = projection.subject_word >> SETTING_SUBJECT_BITS;
+    if (subject == FACT_NO)
       continue;
     setting_evidence_t primary = projection.evidence & SETTING_EVIDENCE_MASK;
     setting_evidence_t alternate = projection.evidence >> SETTING_EVIDENCE_BITS;
@@ -23615,17 +23655,18 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
         proof = memoized_effective_profile_test(
             ctx, env, (uint8_t)owner, visits, &error, subjects->arguments,
             alternate == SETTING_UNTESTED ? ENV_PROFILE_BOTH_LANES
-                                          : ENV_PROFILE_PRIMARY_LANE);
+                                          : ENV_PROFILE_PRIMARY_LANE,
+            helper_word);
       else if (alternate == SETTING_ABSENT)
         other = memoized_effective_profile_test(
             ctx, env, (uint8_t)owner, visits, &error, subjects->arguments,
-            ENV_PROFILE_ALTERNATE_LANE);
+            ENV_PROFILE_ALTERNATE_LANE, helper_word);
       if (error != SG_OK)
         return error;
     }
     if (alternate != SETTING_UNTESTED && proof != other)
       proof = FACT_UNKNOWN;
-    fact_truth_t violation = requirement_violation(projection.subject, proof);
+    fact_truth_t violation = requirement_violation(subject, proof);
     if (workspace_scope && violation != FACT_NO) {
       fact_truth_t scope =
           workspace_launch_scope_grade(&project, &step->rule.second, subjects,
@@ -28461,7 +28502,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
                             helper_workspace_directory_kind(selector->kind)))
       return FACT_UNKNOWN;
     fact_truth_t directory_origin = helper_directory_source(
-        selector, node, subjects->arguments, directory_position);
+        selector, node, subjects->arguments, directory_position, NULL);
     if (selector->path_tail_workspace_include_helper_executable &&
         selector->helper_executable_require_source_literal)
       directory_origin = combine_path_tail_truth(
@@ -34725,7 +34766,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
           selector, argv, &head, position, NULL, &directory_position);
       if (!directory.data ||
           helper_directory_source(selector, node, subjects->arguments,
-                                  directory_position) != FACT_YES)
+                                  directory_position, NULL) != FACT_YES)
         return FACT_UNKNOWN;
     }
     if (path[0] != '/' && directory.data) {
@@ -34917,15 +34958,22 @@ static SHELL_NONNULL(1, 3) bool pipe_environment_profile_key_at_lane(
 static SHELL_NONNULL(1, 2, 4, 5) unsigned pipe_environment_profile_keys(
     const sg_effect_clause_t *clause, const shell_dep_node_t *node,
     sg_effect_operand_bytes_t request, command_subject_index_t *subjects,
-    sg_effect_operand_bytes_t *key, uint8_t option) {
+    sg_effect_operand_bytes_t *key, uint8_t option,
+    sg_effect_operand_bytes_t helper_directory) {
   bool cwd_read = false;
   setting_origin_view_t origin = {.node = node,
                                   .arguments = subjects->arguments,
                                   .graph = subjects->graph,
                                   .profile_cwd_read = &cwd_read};
   char directory[SG_EFFECT_MAX_PATH + 1u];
-  if (!setting_profile_directory_origin(clause, &origin, directory) ||
-      !pipe_environment_profile_key_at_lane(clause, request, key, origin,
+  if (helper_directory.data && helper_pathname_setting(clause)) {
+    origin.profile_in_helper = true;
+    origin.profile_helper_directory = helper_directory;
+  } else if (!setting_profile_directory_origin(clause, &origin, directory,
+                                               0u)) {
+    return 0u;
+  }
+  if (!pipe_environment_profile_key_at_lane(clause, request, key, origin,
                                             option))
     return 0u;
   if (!cwd_read || !node->cmd.cwd_alternate)
@@ -34971,10 +35019,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
     const shell_dep_node_t *node = &subjects->graph->nodes[owner[role]];
     if (option_key_kind(endpoint->kind)) {
       sg_effect_operand_bytes_t *directory = NULL;
-      if (endpoint->pipe_key_uses_helper_directory) {
+      if (endpoint->pipe_key_uses_helper_directory)
         helper_roles |= 1u << role;
+      if (endpoint->pipe_key_uses_helper_directory ||
+          helper_pathname_setting(endpoint))
         directory = &helper_directory[role];
-      }
       setting_evidence_t selected =
           selected_option_key(node, endpoint, &storage[role], error, subjects,
                               argv[role], &values[role][0], directory);
@@ -35005,7 +35054,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
         pipe_winning_profile_option(endpoint, winner, index->pipe_orders[role]);
     if (option) {
       widths[role] = pipe_environment_profile_keys(
-          endpoint, node, values[role][0], subjects, values[role], option);
+          endpoint, node, values[role][0], subjects, values[role], option,
+          helper_directory[role]);
       if (!widths[role])
         return FACT_UNKNOWN;
     } else if (endpoint->pipe_option_key_named_profile ||

@@ -2891,8 +2891,9 @@ typedef struct {
    * evidence, not proof of runtime behavior or executable lookup.
    * For a split or independently parsed attached option, use
    * SG_EFFECT_HELPER_DIRECTORY_OPTION_FIELD to select its actual resolved
-   * field instead of a fixed index. Pathname-profile selectors still use
-   * an explicit index so fallback can revisit that same field. */
+   * field instead of a fixed index. A dynamically selected pathname-profile
+   * directory must come from a single-field source word; fallback reuses
+   * that admitted contribution. */
   uint8_t helper_directory_argument;
   /* Optional exact attached option prefix on the independently declared
    * directory field, such as "--cwd=". The remaining bytes provide the
