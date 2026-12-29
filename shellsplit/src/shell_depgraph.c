@@ -7505,6 +7505,10 @@ static SHELL_NONNULL(1, 2, 3, 4) dep_dup_parse_t
 
 typedef struct {
   dep_setup_bindings_t read, write;
+  /* Only the launch-cohort candidate can use descriptors installed by the
+   * pipeline itself. Keep that provenance separate from a local FILE. */
+  dep_setup_bindings_t provisional_pipe;
+  bool used_provisional_pipe;
 } dep_setup_file_access_t;
 
 /* Update only the access evidence for this owner's freshly opened binding.
@@ -7512,6 +7516,7 @@ typedef struct {
 static SHELL_NONNULL(1) void dep_status_record_file_bindings(
     dep_setup_file_access_t *files, dep_redirect_t kind,
     dep_setup_bindings_t bindings) {
+  files->provisional_pipe &= (dep_setup_bindings_t)~bindings;
   files->read = (dep_setup_bindings_t)((files->read & ~bindings) |
                                        ((kind == DEP_REDIRECT_IN ||
                                          kind == DEP_REDIRECT_READ_WRITE)
@@ -7541,6 +7546,8 @@ static SHELL_NONNULL(1, 2, 3, 4) dep_setup_bindings_t
   if (op.kind == DEP_FD_OP_CLOSE) {
     if (!persistent_close && !((files->read | files->write) & dest))
       return 0;
+    files->used_provisional_pipe |= (files->provisional_pipe & dest) != 0u;
+    files->provisional_pipe &= (dep_setup_bindings_t)~dest;
     files->read &= (dep_setup_bindings_t)~dest;
     files->write &= (dep_setup_bindings_t)~dest;
     return dest;
@@ -7556,6 +7563,8 @@ static SHELL_NONNULL(1, 2, 3, 4) dep_setup_bindings_t
     return 0;
   bool move = op.kind == DEP_FD_OP_MOVE;
   dep_setup_bindings_t affected = dest | (move ? source : 0);
+  files->used_provisional_pipe |= (files->provisional_pipe & source) != 0u;
+  files->provisional_pipe &= (dep_setup_bindings_t)~affected;
   files->read = (dep_setup_bindings_t)((files->read & ~affected) |
                                        ((files->read & source) ? dest : 0));
   files->write = (dep_setup_bindings_t)((files->write & ~affected) |
@@ -15531,8 +15540,8 @@ static SHELL_NONNULL(2) bool dep_search_external_target(
 }
 
 static SHELL_NONNULL(1) bool dep_external_return_shape(
-    const shell_dep_cmd_t *cmd, bool search_external) {
-  if (!dep_pipeline_supported_setup(cmd))
+    const shell_dep_cmd_t *cmd, bool search_external, bool pipe_setup) {
+  if (!pipe_setup && !dep_pipeline_supported_setup(cmd))
     return false;
   if (cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT)
     return dep_pipeline_direct_argv(cmd) && dep_direct_external(cmd) &&
@@ -15557,7 +15566,7 @@ static SHELL_NONNULL(1) bool dep_validation_external_return(
     search_external =
         dep_search_external_target(cmd->effective_command_wrapper, &target);
   }
-  return dep_external_return_shape(cmd, search_external);
+  return dep_external_return_shape(cmd, search_external, false);
 }
 
 /* Shared with the scalar analysis: these names have Bash-defined behavior
@@ -17079,6 +17088,9 @@ enum {
   DEP_PIPE_FILE_POLARITY_BIAS = SHELL_DEP_TEST_FILE_ALL_FALSE,
   DEP_PIPE_CANDIDATE_BITS = 3,
   DEP_PIPE_CANDIDATE_MASK = (1u << DEP_PIPE_CANDIDATE_BITS) - 1u,
+  /* External kinds have no builtin payload. Until cohort publication
+   * this bit is only an in-progress setup certificate. */
+  DEP_PIPE_EXTERNAL_SETUP = 1u << DEP_PIPE_CANDIDATE_BITS,
   /* File-test orientation and editor writes are mutually exclusive.
    * Keep the existing per-range byte: reserve unused orientations for
    * three nonempty enable masks and three nonempty disable masks. */
@@ -17131,6 +17143,7 @@ typedef struct {
   int32_t scope;
   uint8_t all, last;
   uint8_t invoked_owner, invoked_candidate;
+  shell_flow_owner_set_t pipe_setup_members;
   bool eligible, negated, observable_member;
   bool launch_cohort_shape, launch_cohort, needs_launch_cohort;
 } dep_status_pipeline_t;
@@ -17150,6 +17163,7 @@ static SHELL_NONNULL(1, 2, 3) void dep_status_pipeline_event(
     run->launch_cohort_shape = context->capture_launch_env;
     run->launch_cohort = false;
     run->needs_launch_cohort = false;
+    run->pipe_setup_members = (shell_flow_owner_set_t){0};
   }
   if (owner == UINT32_MAX || event < SHELL_MAX_GROUPS) {
     run->eligible = false;
@@ -17167,7 +17181,8 @@ static SHELL_NONNULL(1, 2, 3) void dep_status_pipeline_event(
   uint8_t local = shell_flow_local_status(cmd);
   uint8_t raw = context->event_body_status[event];
   bool invokes = external || builtin_return != SHELL_DEP_RETURN_UNPROVED;
-  bool setup = cmd->status_file_redirections;
+  bool pipe_setup = external && (candidate & DEP_PIPE_EXTERNAL_SETUP);
+  bool setup = cmd->status_file_redirections || pipe_setup;
   uint8_t stage = raw | (setup ? SHELL_STATUS_FAILURE : 0);
   uint8_t observed = context->event_static_status[event];
   uint8_t returning = cmd->pipeline_negated ? shell_status_invert(raw) : raw;
@@ -17182,7 +17197,7 @@ static SHELL_NONNULL(1, 2, 3) void dep_status_pipeline_event(
   run->launch_cohort_shape &= external_launch || passive;
   run->launch_cohort |=
       run->observable_member && external_launch && run->launch_cohort_shape;
-  run->needs_launch_cohort |= readonly_prefix;
+  run->needs_launch_cohort |= readonly_prefix || pipe_setup;
   if ((!local && !invokes && !cmd->status_redirect_only) ||
       (builtin_return == SHELL_DEP_RETURN_EITHER &&
        raw != SHELL_STATUS_EITHER) ||
@@ -17205,6 +17220,8 @@ static SHELL_NONNULL(1, 2, 3) void dep_status_pipeline_event(
     run->invoked_candidate = builtin_return ? candidate : 0;
   }
   run->owners[run->count++] = (uint8_t)owner;
+  if (pipe_setup)
+    shell_flow_owner_insert(&run->pipe_setup_members, (uint8_t)owner);
   run->last = stage;
   run->all = shell_status_pipeline_append(run->all, stage);
   if (outgoing || run->count < 2 ||
@@ -17216,8 +17233,13 @@ static SHELL_NONNULL(1, 2, 3) void dep_status_pipeline_event(
       run->last, run->all, SHELL_PIPEFAIL_OFF, run->negated);
   dep_publish_pipeline_status(graph, run->owners, run->count, status);
   if (run->launch_cohort)
-    for (uint16_t i = 0; i < run->count; ++i)
-      graph->nodes[run->owners[i]].cmd.status_pipeline_launch_cohort = true;
+    for (uint16_t i = 0; i < run->count; ++i) {
+      uint8_t member = run->owners[i];
+      shell_dep_cmd_t *entry = &graph->nodes[member].cmd;
+      entry->status_pipeline_launch_cohort = true;
+      if (shell_flow_owner_contains(&run->pipe_setup_members, member))
+        entry->status_file_redirections = true;
+    }
   if (run->invoked_candidate) {
     shell_dep_cmd_t *invoked = &graph->nodes[run->invoked_owner].cmd;
     dep_pipeline_publish_builtin_payload(invoked, run->invoked_candidate);
@@ -37832,6 +37854,18 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       ++first_inline;
     const bool has_inline_input =
         first_inline < fast->count && execution->owner[first_inline] == si;
+    /* Bash installs the known input and output pipe descriptors before
+     * lexical redirects. Do not seed an inherited slot or fd 2 under |&:
+     * that implicit duplicate happens after explicit setup. */
+    if (parse_context.capture_launch_env && setup_in_pipeline &&
+        !range_backgrounded && range->kind == SHELL_COMMAND_SIMPLE &&
+        !has_inline_input) {
+      if (execution->pipeline.range_connector[si] == SHELL_TYPE_PIPELINE)
+        files.read = dep_status_file_binding(0u);
+      if (execution->pipeline.range_successor[si] == SHELL_TYPE_PIPELINE)
+        files.write = dep_status_file_binding(1u);
+      files.provisional_pipe = files.read | files.write;
+    }
     uint32_t async_event = SHELL_MAX_GROUPS + si;
     bool own_async_atom =
         !depth && range->kind == SHELL_COMMAND_SIMPLE &&
@@ -37875,7 +37909,11 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       }
     }
     node->cmd.status_file_redirections =
-        setup_foreground && node->cmd.has_redirections && file_redirections;
+        setup_foreground && node->cmd.has_redirections && file_redirections &&
+        !files.used_provisional_pipe;
+    if (setup_foreground && node->cmd.has_redirections && file_redirections &&
+        files.used_provisional_pipe)
+      locals->range_pipeline_candidate[si] = DEP_PIPE_EXTERNAL_SETUP;
     dep_publish_background_opens(
         &node->cmd, limits, background_open_counts,
         setup_background && node->cmd.has_redirections && file_redirections);
@@ -39289,24 +39327,26 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       if (in_pipeline)
         node->cmd.status_pipeline = SHELL_DEP_PIPE_STATUS_UNSUPPORTED;
       bool isolated_list = node->cmd.group_kinds & SHELL_GROUP_SUBSHELL;
+      bool pipe_setup = in_pipeline && (locals->range_pipeline_candidate[si] &
+                                        DEP_PIPE_EXTERNAL_SETUP);
       /* A child may perform a bounded pathname or PATH lookup just like
        * a direct invocation in the parent. Do not infer identity or status. */
       if ((in_pipeline || isolated_list ||
            (!cwd_isolated && command_resume->search_external)) &&
           command == 0 && !depth && !expansion_outcomes &&
           (tokens->count == node->cmd.token_count ||
-           node->cmd.status_file_redirections) &&
+           node->cmd.status_file_redirections || pipe_setup) &&
           outcomes == DEP_STATUS_EITHER &&
           node->cmd.pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
           dep_foreground_observation(&node->cmd) &&
-          dep_external_return_shape(&node->cmd,
-                                    command_resume->search_external)) {
+          dep_external_return_shape(&node->cmd, command_resume->search_external,
+                                    pipe_setup)) {
         if (in_pipeline)
-          locals->range_pipeline_candidate[si] = DEP_PIPE_EXTERNAL_CANDIDATE;
+          locals->range_pipeline_candidate[si] |= DEP_PIPE_EXTERNAL_CANDIDATE;
         /* Local launch evidence does not depend on a proof of the whole
          * pipeline's status or the behavior of another member. */
         node->cmd.status_search_return =
-            isolated_list || command_resume->search_external;
+            !pipe_setup && (isolated_list || command_resume->search_external);
       }
       /* A local read-only prefix can affect which bytes the child
        * receives, but cannot change the parent export snapshot. This
@@ -39315,13 +39355,13 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
           command < tokens->count && readonly_stop == UINT32_MAX &&
           !expansion_outcomes && outcomes == DEP_STATUS_EITHER &&
           (tokens->count - command == node->cmd.token_count ||
-           node->cmd.status_file_redirections) &&
+           node->cmd.status_file_redirections || pipe_setup) &&
           node->cmd.pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
           dep_foreground_observation(&node->cmd) &&
-          dep_external_return_shape(&node->cmd,
-                                    command_resume->search_external) &&
+          dep_external_return_shape(&node->cmd, command_resume->search_external,
+                                    pipe_setup) &&
           dep_pipeline_readonly_environment_prefix(tokens, command))
-        locals->range_pipeline_candidate[si] =
+        locals->range_pipeline_candidate[si] |=
             DEP_PIPE_EXTERNAL_READONLY_PREFIX;
       /* Nested source walks resume here with the saved exec analysis, not
        * the locals used before dispatching the child. */
