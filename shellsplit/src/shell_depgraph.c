@@ -15423,6 +15423,35 @@ static SHELL_NONNULL(1) bool dep_pipeline_builtin_shape(
          dep_pipeline_literal_arguments(cmd);
 }
 
+/* A whole quoted named scalar occupies one field and only reads the
+ * local shell value. Neither a positional parameter nor a parameter
+ * operator meets this bounded launch-only shape. */
+static SHELL_NONNULL(1) bool dep_pipeline_quoted_scalar(const char *text,
+                                                        size_t length) {
+  if (length < 3u || text[0] != '"' || text[length - 1u] != '"')
+    return false;
+  const char *name;
+  size_t width;
+  return shell_source_word_parameter_name(text + 1u, length - 2u, &name,
+                                          &width) &&
+         !shell_ascii_digit((unsigned char)name[0]);
+}
+
+static SHELL_NONNULL(1) bool dep_pipeline_readonly_arguments(
+    const shell_dep_cmd_t *cmd) {
+  for (uint32_t i = cmd->effective_command_token + 1u; i < cmd->token_count;
+       ++i) {
+    const char *word = cmd->tokens[i];
+    uint32_t length = cmd->token_lens[i];
+    if (!word || !length ||
+        (shell_source_word_has_dynamic_syntax_in_context(
+             word, length, SHELL_SOURCE_WORD_ARGUMENT) &&
+         !dep_pipeline_quoted_scalar(word, length)))
+      return false;
+  }
+  return true;
+}
+
 /* Allow a literal RHS or a whole plain named scalar read. The latter is
  * an opaque local value; reading a variable cannot change the parent's
  * export state. Appends, parameter operators and nested expansions are
@@ -15489,24 +15518,34 @@ static SHELL_NONNULL(2) bool dep_search_external_target(
          dep_external_prefix_target(wrapper, target->start, target->len);
 }
 
-static SHELL_NONNULL(1) bool dep_external_return_shape(
+static SHELL_NONNULL(1) bool dep_external_return_head(
     const shell_dep_cmd_t *cmd, bool search_external, bool pipe_setup) {
   if (!pipe_setup && !dep_pipeline_supported_setup(cmd))
     return false;
   if (cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT)
-    return dep_pipeline_direct_argv(cmd) && dep_direct_external(cmd) &&
-           dep_pipeline_literal_arguments(cmd);
+    return dep_pipeline_direct_argv(cmd) && dep_direct_external(cmd);
   return search_external &&
          cmd->effective_command_wrapper == SHELL_DEP_COMMAND_SEARCH &&
          cmd->token_count <= SHELL_DEP_MAX_TOKENS &&
-         cmd->effective_command_token < cmd->token_count &&
+         cmd->effective_command_token < cmd->token_count;
+}
+
+static SHELL_NONNULL(1) bool dep_external_return_shape(
+    const shell_dep_cmd_t *cmd, bool search_external, bool pipe_setup) {
+  return dep_external_return_head(cmd, search_external, pipe_setup) &&
          dep_pipeline_literal_arguments(cmd);
+}
+
+static SHELL_NONNULL(1) bool dep_external_launch_shape(
+    const shell_dep_cmd_t *cmd, bool search_external, bool pipe_setup) {
+  return dep_external_return_head(cmd, search_external, pipe_setup) &&
+         dep_pipeline_readonly_arguments(cmd);
 }
 
 /* Retained graphs cross a validation boundary; classify their borrowed
  * target instead of trusting a positive producer certificate. */
 static SHELL_NONNULL(1) bool dep_validation_external_return(
-    const shell_dep_cmd_t *cmd) {
+    const shell_dep_cmd_t *cmd, bool launch_only) {
   bool search_external = false;
   if (cmd->effective_command_wrapper == SHELL_DEP_COMMAND_SEARCH) {
     uint32_t head = cmd->effective_command_token;
@@ -15516,7 +15555,8 @@ static SHELL_NONNULL(1) bool dep_validation_external_return(
     search_external =
         dep_search_external_target(cmd->effective_command_wrapper, &target);
   }
-  return dep_external_return_shape(cmd, search_external, false);
+  return launch_only ? dep_external_launch_shape(cmd, search_external, false)
+                     : dep_external_return_shape(cmd, search_external, false);
 }
 
 /* Shared with the scalar analysis: these names have Bash-defined behavior
@@ -17034,7 +17074,7 @@ static SHELL_NONNULL(1, 2) void dep_publish_pipeline_status(
  * An opaque external invocation does not certify a Bash builtin result. */
 enum {
   DEP_PIPE_EXTERNAL_CANDIDATE = SHELL_DEP_RETURN_EITHER + 1,
-  DEP_PIPE_EXTERNAL_READONLY_PREFIX,
+  DEP_PIPE_EXTERNAL_LAUNCH_ONLY,
   DEP_PIPE_FILE_POLARITY_BIAS = SHELL_DEP_TEST_FILE_ALL_FALSE,
   DEP_PIPE_CANDIDATE_BITS = 3,
   DEP_PIPE_CANDIDATE_MASK = (1u << DEP_PIPE_CANDIDATE_BITS) - 1u,
@@ -17129,8 +17169,8 @@ static SHELL_NONNULL(1, 2, 3) void dep_status_pipeline_event(
   uint8_t candidate =
       context->range_pipeline_candidate[event - SHELL_MAX_GROUPS];
   uint8_t kind = candidate & DEP_PIPE_CANDIDATE_MASK;
-  bool readonly_prefix = kind == DEP_PIPE_EXTERNAL_READONLY_PREFIX;
-  bool external = kind == DEP_PIPE_EXTERNAL_CANDIDATE || readonly_prefix;
+  bool launch_only = kind == DEP_PIPE_EXTERNAL_LAUNCH_ONLY;
+  bool external = kind == DEP_PIPE_EXTERNAL_CANDIDATE || launch_only;
   uint8_t builtin_return = external ? SHELL_DEP_RETURN_UNPROVED : kind;
   uint8_t local = shell_flow_local_status(cmd);
   uint8_t raw = context->event_body_status[event];
@@ -17163,7 +17203,7 @@ static SHELL_NONNULL(1, 2, 3) void dep_status_pipeline_event(
   run->launch_cohort |=
       run->external_member && external_launch && run->launch_cohort_shape;
   run->external_member |= external_launch;
-  run->needs_launch_cohort |= readonly_prefix || pipe_setup;
+  run->needs_launch_cohort |= launch_only || pipe_setup;
   if ((!local && !invokes && !cmd->status_redirect_only) ||
       (builtin_return == SHELL_DEP_RETURN_EITHER &&
        raw != SHELL_STATUS_EITHER) ||
@@ -39320,21 +39360,22 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
         node->cmd.status_search_return =
             !pipe_setup && (isolated_list || command_resume->search_external);
       }
-      /* A local read-only prefix can affect which bytes the child
-       * receives, but cannot change the parent export snapshot. This
-       * candidate is valid only inside a complete launch-only cohort. */
-      if (in_pipeline && parse_context.capture_launch_env && command &&
+      /* A bounded local prefix or a plain quoted scalar argument can
+       * affect which bytes this child receives, not the parent state.
+       * Keep its launch-only candidate out of ordinary raw-return proofs. */
+      if (in_pipeline && parse_context.capture_launch_env &&
+          !(locals->range_pipeline_candidate[si] & DEP_PIPE_CANDIDATE_MASK) &&
           command < tokens->count && readonly_stop == UINT32_MAX &&
           !expansion_outcomes && outcomes == DEP_STATUS_EITHER &&
           (tokens->count - command == node->cmd.token_count ||
            node->cmd.status_file_redirections || pipe_setup) &&
           node->cmd.pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
           dep_foreground_observation(&node->cmd) &&
-          dep_external_return_shape(&node->cmd, command_resume->search_external,
+          dep_external_launch_shape(&node->cmd, command_resume->search_external,
                                     pipe_setup) &&
-          dep_pipeline_readonly_environment_prefix(tokens, command))
-        locals->range_pipeline_candidate[si] |=
-            DEP_PIPE_EXTERNAL_READONLY_PREFIX;
+          (!command ||
+           dep_pipeline_readonly_environment_prefix(tokens, command)))
+        locals->range_pipeline_candidate[si] |= DEP_PIPE_EXTERNAL_LAUNCH_ONLY;
       /* Nested source walks resume here with the saved exec analysis, not
        * the locals used before dispatching the child. */
       uint8_t exec_certificate = dep_literal_exec_certificate(exec_analysis);
@@ -56015,7 +56056,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
              !(n->cmd.group_kinds & SHELL_GROUP_SUBSHELL))) ||
            n->cmd.pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
            !dep_foreground_observation(&n->cmd) ||
-           !dep_validation_external_return(&n->cmd)))
+           !dep_validation_external_return(&n->cmd, false)))
         dep_validation_error(&r, "CMD node %u: invalid search return fact", i);
       if (n->cmd.status_pipeline_launch_cohort &&
           (n->execution_ordinal ||
@@ -56027,7 +56068,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
             : n->cmd.status_redirect_only ? !n->cmd.status_file_redirections
             : shell_dep_pipeline_cohort_external(&n->cmd)
                 ? !dep_foreground_observation(&n->cmd) ||
-                      !dep_validation_external_return(&n->cmd)
+                      !dep_validation_external_return(&n->cmd, true)
                 : !shell_flow_local_status(&n->cmd))))
         dep_validation_error(&r, "CMD node %u: invalid pipeline launch cohort",
                              i);
@@ -56038,7 +56079,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
              !n->cmd.status_builtin_return && !n->cmd.status_search_return) ||
             n->cmd.pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
             (!n->cmd.status_builtin_return && !n->cmd.status_search_return &&
-             !dep_validation_external_return(&n->cmd)))))
+             !dep_validation_external_return(&n->cmd, false)))))
         dep_validation_error(
             &r, "CMD node %u: invalid pipeline invocation fact", i);
       if (n->cmd.status_shell_exit && !dep_validation_shell_exit(n))

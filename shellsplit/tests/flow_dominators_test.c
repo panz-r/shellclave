@@ -8457,6 +8457,47 @@ static void concurrent_pipeline_launch_inherits_one_export_snapshot(void) {
     possible += reached_owner;
   }
   CHECK(anchored == 4u && possible == 2u);
+  const char quoted_argument[] =
+      "export TRACK=first && producer \"$PAYLOAD\" | consumer \"${OTHER}\"";
+  CHECK(shellsplit_test_dep_graph_parse(quoted_argument,
+                                        sizeof quoted_argument - 1u, "/project",
+                                        &limits, &dep) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&dep).valid);
+  CHECK(!shell_flow_graph_build(&dep, &graph));
+  CHECK(shell_flow_launch_environment_graph_build(&dep, &graph));
+  shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_command_index_build(&graph, &reached, &commands);
+  shell_flow_env_value_index_build(&dep, &graph, &commands, NULL, "TRACK", 5,
+                                   &environment);
+  external_count = 0u;
+  for (uint8_t owner = 0; owner < dep.node_count; ++owner) {
+    const shell_dep_node_t *node = &dep.nodes[owner];
+    if (node->type != SHELL_NODE_CMD ||
+        !shell_dep_pipeline_cohort_external(&node->cmd))
+      continue;
+    const char *value;
+    size_t width;
+    CHECK(shell_flow_env_known_value(&environment, owner, &value, &width));
+    CHECK(width == 5 && !memcmp(value, "first", width));
+    CHECK(shell_flow_command_invocation_status(&commands, owner) ==
+          SHELL_FLOW_INVOCATION_UNMODELED);
+    ++external_count;
+  }
+  CHECK(external_count == 2u);
+  const char *const opaque_arguments[] = {
+      "producer $PAYLOAD | consumer",
+      "producer \"${PAYLOAD:=fallback}\" | consumer",
+      "producer \"$1\" | consumer",
+  };
+  for (size_t i = 0; i < sizeof opaque_arguments / sizeof *opaque_arguments;
+       ++i) {
+    const char *script = opaque_arguments[i];
+    shell_dep_error_t parsed = shellsplit_test_dep_graph_parse(
+        script, strlen(script), "/project", &limits, &dep);
+    CHECK(parsed == SHELL_DEP_OK || parsed == SHELL_DEP_EPARSE);
+    if (parsed == SHELL_DEP_OK)
+      CHECK(!shell_flow_launch_environment_graph_build(&dep, &graph));
+  }
   const char not_cohort[] = "command true | producer";
   CHECK(shellsplit_test_dep_graph_parse(not_cohort, sizeof not_cohort - 1u,
                                         "/project", &limits,
