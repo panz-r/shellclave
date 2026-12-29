@@ -6739,6 +6739,30 @@ static void test_pipe_effective_option_keys(void) {
   directory.action = SG_EFFECT_DENY_IF_PIPE_KEYS_INCOMPATIBLE;
   CHECK(sg_gate_set_effect_rules(gate, &directory, 1) == SG_OK);
   check(gate,
+        "cd \"$unknown\"; launch_fixture -- render_fixture --layout=work/ "
+        "2>&1 >out | ingest_fixture -C/project/other 3<&0 <input",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, directory.id);
+  check(gate,
+        "cd \"$unknown\"; launch_fixture -- render_fixture --layout=work "
+        "2>&1 >out | ingest_fixture -C/project/work 3<&0 <input",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "cd \"$unknown\"; launch_fixture -- render_fixture --layout=job/work "
+        "2>&1 >out | ingest_fixture -Cother/work 3<&0 <input",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, directory.id);
+  check(gate,
+        "cd \"$unknown\"; launch_fixture -- render_fixture --layout=job/work "
+        "2>&1 >out | ingest_fixture -Cwork 3<&0 <input",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  helper_directory.pipe_key_lexical_directory = true;
+  helper_directory.action = SG_EFFECT_DENY_IF_PIPE_KEYS_INCOMPATIBLE;
+  CHECK(sg_gate_set_effect_rules(gate, &helper_directory, 1) == SG_OK);
+  check(gate,
+        "cd \"$unknown\"; launch_fixture job -- render_fixture --layout=work "
+        "2>&1 >out | ingest_fixture -C/project/other/work 3<&0 <input",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, helper_directory.id);
+  CHECK(sg_gate_set_effect_rules(gate, &directory, 1) == SG_OK);
+  check(gate,
         "cd /away; launch_fixture -- render_fixture --layout=./work 2>&1 "
         ">out | ingest_fixture -C/away/work 3<&0 <input",
         SG_EFFECT_NO_MATCH, 0, 0);

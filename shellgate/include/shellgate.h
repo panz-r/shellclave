@@ -4458,8 +4458,10 @@ typedef struct {
    * normalization rather than opaque bytes or a relation table. Relative
    * requests use that endpoint's represented launch CWD, unless a helper
    * endpoint explicitly uses its declared helper directory. Every
-   * covered pairing must agree. Parent components, empty keys or an
-   * unknown relative base supply no proof. No file identity is asserted. */
+   * covered pairing must agree. An unknown relative base supplies no
+   * equality, but a complete canonical suffix can prove disjointness.
+   * Parent components and empty keys remain unproved. No file identity
+   * is asserted. */
   bool pipe_key_lexical_directory;
 
   /* A proof-only background rule restricts only on a modeled, proved

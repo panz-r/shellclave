@@ -10627,11 +10627,10 @@ static inline SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
  * tail, but still does not identify its absolute origin. If that directory
  * cannot be conservatively normalized, the original parent-free operand tail
  * is still enough to eliminate incompatible absolute names. */
-static SHELL_NONNULL(1, 2, 3, 5, 6) fact_truth_t
-    relative_launch_file_tail(const shell_dep_graph_t *graph,
-                              const shell_dep_cmd_t *cmd, const char *word,
-                              size_t length, char path[SG_EFFECT_MAX_PATH + 1u],
-                              sg_effect_operand_bytes_t *out) {
+static SHELL_NONNULL(1, 2, 3, 5, 6) fact_truth_t relative_launch_request_tail(
+    const shell_dep_graph_t *graph, const shell_dep_cmd_t *cmd,
+    const char *word, size_t length, char path[SG_EFFECT_MAX_PATH + 1u],
+    sg_effect_operand_bytes_t *out, bool allow_directory) {
   if (cmd->cwd_known && !cmd->cwd_absolute) {
     const char *cwd = graph->cwd_buf.data + cmd->cwd_offset;
     size_t width = strlen(cwd);
@@ -10641,12 +10640,20 @@ static SHELL_NONNULL(1, 2, 3, 5, 6) fact_truth_t
       memcpy(joined, cwd, width);
       joined[width] = '/';
       memcpy(joined + width + 1u, word, length);
-      if (relative_file_tail(graph, joined, width + 1u + length, path, out) ==
-          FACT_YES)
+      if (relative_request_tail(graph, joined, width + 1u + length, path, out,
+                                allow_directory) == FACT_YES)
         return FACT_YES;
     }
   }
-  return relative_file_tail(graph, word, length, path, out);
+  return relative_request_tail(graph, word, length, path, out, allow_directory);
+}
+static SHELL_NONNULL(1, 2, 3, 5, 6) fact_truth_t
+    relative_launch_file_tail(const shell_dep_graph_t *graph,
+                              const shell_dep_cmd_t *cmd, const char *word,
+                              size_t length, char path[SG_EFFECT_MAX_PATH + 1u],
+                              sg_effect_operand_bytes_t *out) {
+  return relative_launch_request_tail(graph, cmd, word, length, path, out,
+                                      false);
 }
 
 static SHELL_NONNULL(1, 2, 4, 5, 6) fact_truth_t
@@ -34710,6 +34717,7 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
                              const sg_effect_operand_bytes_t *helper,
                              unsigned helper_roles) {
   effect_file_key_t key[2][2];
+  sg_effect_operand_bytes_t identity[2][2], tail[2] = {0};
   unsigned count[2];
   for (unsigned j = 0; j < 2; ++j) {
     const shell_dep_cmd_t *cmd = &graph->nodes[owner[j]].cmd;
@@ -34724,8 +34732,24 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
         relative && (!in_helper || helper[j].data[0] != '/');
     uint16_t alternate = needs_wrapper_base ? cmd->cwd_alternate : 0u;
     if (needs_wrapper_base && !alternate &&
-        (!cmd->cwd_known || !cmd->cwd_absolute))
-      return FACT_UNKNOWN;
+        (!cmd->cwd_known || !cmd->cwd_absolute)) {
+      char joined[2u * SG_EFFECT_MAX_PATH + 2u];
+      if (in_helper) {
+        size_t width = helper_directory_request(value.data, value.length,
+                                                helper[j], joined);
+        if (!width)
+          return FACT_UNKNOWN;
+        value = (sg_effect_operand_bytes_t){joined, width};
+      }
+      if (relative_launch_request_tail(graph, cmd, value.data, value.length,
+                                       key[j][0].bytes, &tail[j],
+                                       true) != FACT_YES ||
+          !tail[j].length)
+        return FACT_UNKNOWN;
+      identity[j][0] = tail[j];
+      count[j] = 1u;
+      continue;
+    }
     count[j] = alternate ? 2u : 1u;
     for (unsigned lane = 0; lane < count[j]; ++lane) {
       uint32_t offset = lane ? alternate - 1u : cmd->cwd_offset;
@@ -34741,17 +34765,28 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
                                          &key[j][lane])) {
         return FACT_UNKNOWN;
       }
+      identity[j][lane] =
+          (sg_effect_operand_bytes_t){key[j][lane].bytes, key[j][lane].length};
     }
   }
   unsigned grades = 0;
   for (unsigned i = 0; i < count[0]; ++i)
     for (unsigned j = 0; j < count[1]; ++j) {
-      effect_file_key_t *left = &key[0][i], *right = &key[1][j];
-      fact_truth_t same =
-          left->length == right->length &&
-                  !memcmp(left->bytes, right->bytes, left->length)
-              ? FACT_YES
-              : FACT_NO;
+      sg_effect_operand_bytes_t left = identity[0][i], right = identity[1][j];
+      bool left_tail = tail[0].data != NULL, right_tail = tail[1].data != NULL;
+      bool equal = equal_operand_bytes(left, right);
+      fact_truth_t same;
+      if (!left_tail && !right_tail)
+        same = equal ? FACT_YES : FACT_NO;
+      else {
+        /* Unknown absolute bases can precede either tail, but cannot
+         * change its component suffix. Equality is never established. */
+        bool overlaps =
+            (left_tail && canonical_component_suffix(right, left)) ||
+            (right_tail && canonical_component_suffix(left, right));
+        same = overlaps || (equal && left_tail && right_tail) ? FACT_UNKNOWN
+                                                              : FACT_NO;
+      }
       grades |= 1u << same;
     }
   return resolve_route_grades(grades);
