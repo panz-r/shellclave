@@ -15828,8 +15828,6 @@ static SHELL_NONNULL(1) bool dep_validation_external_return(
 
 /* Shared with the scalar analysis: these names have Bash-defined behavior
  * beyond the ordinary scalar and export-attribute contract. */
-static SHELL_NONNULL(1) bool dep_loop_plain_scalar_name_allowed(
-    const char *name, size_t length);
 
 /* Return the identifier width for an emitted environment binding. PATH is
  * admissible here because only export membership and its literal bytes are
@@ -15846,7 +15844,7 @@ static SHELL_NONNULL(1) uint16_t
   if (!name || name > SHELL_DEP_ENV_LENGTH_BITS || memchr(word, '\\', name) ||
       (name == 1 && word[0] == '_') ||
       (!(name == 4u && !memcmp(word, "PATH", 4u)) &&
-       !dep_loop_plain_scalar_name_allowed(word, name)))
+       !shell_builtin_plain_scalar_name(word, name)))
     return 0;
   if (name != end && (!with_value || word[name] != '=' ||
                       shell_source_word_has_dynamic_syntax_in_context(
@@ -27683,48 +27681,6 @@ static bool dep_fact_excludes(shell_dep_scalar_fact_kind_t kind) {
          kind == SHELL_DEP_SCALAR_NONEMPTY_EXCLUDES;
 }
 
-static SHELL_NONNULL(1) bool dep_loop_extra_scalar_name_allowed(
-    const char *name, size_t length) {
-  static const struct {
-    const char *name;
-    size_t length;
-  } excluded[] = {
-#define DEP_LOOP_SPECIAL(s) {s, sizeof(s) - 1}
-      DEP_LOOP_SPECIAL("LANG"),
-      DEP_LOOP_SPECIAL("LANGUAGE"),
-      DEP_LOOP_SPECIAL("IFS"),
-      DEP_LOOP_SPECIAL("PATH"),
-      DEP_LOOP_SPECIAL("BASH_ENV"),
-      DEP_LOOP_SPECIAL("ENV"),
-      /* These change lookup, truncate a history file, or change $0. */
-      DEP_LOOP_SPECIAL("EXECIGNORE"),
-      DEP_LOOP_SPECIAL("HISTFILESIZE"),
-      DEP_LOOP_SPECIAL("BASH_ARGV0"),
-      /* Setting a nonempty GLOBIGNORE implicitly enables dotglob. */
-      DEP_LOOP_SPECIAL("GLOBIGNORE"),
-#undef DEP_LOOP_SPECIAL
-  };
-  /* The scalar proofs cover byte and UTF-8 locales only. */
-  if (length >= 3 && !memcmp(name, "LC_", 3))
-    return false;
-  for (size_t i = 0; i < sizeof(excluded) / sizeof(*excluded); ++i)
-    if (length == excluded[i].length && !memcmp(name, excluded[i].name, length))
-      return false;
-  return true;
-}
-
-/* The entry boundary has already established a contiguous ordinary identifier.
- * Do not pass an arbitrarily long identifier through the shell word decoder
- * merely to test membership in the small special-variable registry. */
-static SHELL_NONNULL(1) bool dep_loop_plain_scalar_name_allowed(
-    const char *name, size_t length) {
-  for (size_t i = 0; i < SHELL_BUILTIN_VARIABLE_NAMES; ++i)
-    if (length == shell_builtin_variable_names[i].length &&
-        !memcmp(name, shell_builtin_variable_names[i].name, length))
-      return false;
-  return dep_loop_extra_scalar_name_allowed(name, length);
-}
-
 /* [[ .. ]] suppresses field splitting and pathname expansion of its
  * operands. The executor freezes the option context; here one plain named
  * read and a fixed literal comparison need only both Boolean continuations,
@@ -27750,7 +27706,7 @@ bool shell_dep_scalar_string_test_name(const shell_dep_cmd_t *cmd,
       !(shell_word_quoted_named_parameter(word, width, &name, &length) ||
         shell_source_word_parameter_name(word, width, &name, &length)) ||
       shell_ascii_digit((unsigned char)name[0]) ||
-      !dep_loop_plain_scalar_name_allowed(name, length))
+      !shell_builtin_plain_scalar_name(name, length))
     return false;
   if (!unary) {
     const char *literal = cmd->conditional_operands[1];
@@ -27773,7 +27729,7 @@ bool shell_dep_flow_scalar_string_predicate(const shell_dep_cmd_t *cmd) {
 bool shell_dep_job_capture_document(const shell_dep_doc_t *doc) {
   return doc->kind == SHELL_DOC_ENVVAR && !doc->flags && doc->name &&
          doc->name_len && doc->value &&
-         dep_loop_plain_scalar_name_allowed(doc->name, doc->name_len) &&
+         shell_builtin_plain_scalar_name(doc->name, doc->name_len) &&
          (shell_word_special_reference(doc->value, doc->value_len, "!",
                                        false) ||
           shell_word_special_reference(doc->value, doc->value_len, "!", true));
@@ -27782,7 +27738,7 @@ bool shell_dep_job_capture_document(const shell_dep_doc_t *doc) {
 static SHELL_NONNULL(1) bool dep_loop_scalar_name_allowed(const char *name,
                                                           size_t length) {
   return !shell_builtin_name_index(name, length) &&
-         dep_loop_extra_scalar_name_allowed(name, length);
+         shell_builtin_plain_scalar_extra_name(name, length);
 }
 
 static SHELL_NONNULL(1) size_t
@@ -28005,7 +27961,7 @@ static SHELL_NONNULL(4) bool dep_entry_scalars_index(
       if (!(shell_ascii_alnum((unsigned char)fact->name[j]) ||
             fact->name[j] == '_'))
         return false;
-    if (!dep_loop_plain_scalar_name_allowed(fact->name, fact->name_len) ||
+    if (!shell_builtin_plain_scalar_name(fact->name, fact->name_len) ||
         (fact->kind == SHELL_DEP_SCALAR_EXACT &&
          !dep_entry_span_valid(&spans, fact->value, fact->value_len, charge)))
       return false;
@@ -33483,7 +33439,7 @@ bool shell_dep_printf_capture_replay(
       return false;
     capture = &graph->nodes[document - 1u].doc;
     if (capture->flags || !capture->value || !capture->name ||
-        !dep_loop_plain_scalar_name_allowed(capture->name, capture->name_len))
+        !shell_builtin_plain_scalar_name(capture->name, capture->name_len))
       return false;
     dep_token_t rhs = {capture->value, capture->value_len};
     if (!dep_whole_capture_contains_producer(&rhs, producer, false))

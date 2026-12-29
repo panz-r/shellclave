@@ -246,6 +246,48 @@ static inline SHELL_NONNULL(1) uint8_t
   return shell_builtin_variable_index(&scan);
 }
 
+static inline SHELL_NONNULL(1) bool shell_builtin_plain_scalar_extra_name(
+    const char *name, size_t length) {
+  static const struct {
+    const char *name;
+    size_t length;
+  } excluded[] = {
+#define SHELL_PLAIN_SPECIAL(s) {s, sizeof(s) - 1}
+      SHELL_PLAIN_SPECIAL("LANG"),
+      SHELL_PLAIN_SPECIAL("LANGUAGE"),
+      SHELL_PLAIN_SPECIAL("IFS"),
+      SHELL_PLAIN_SPECIAL("PATH"),
+      SHELL_PLAIN_SPECIAL("BASH_ENV"),
+      SHELL_PLAIN_SPECIAL("ENV"),
+      /* These change lookup, truncate a history file, or change $0. */
+      SHELL_PLAIN_SPECIAL("EXECIGNORE"),
+      SHELL_PLAIN_SPECIAL("HISTFILESIZE"),
+      SHELL_PLAIN_SPECIAL("BASH_ARGV0"),
+      /* Setting a nonempty GLOBIGNORE implicitly enables dotglob. */
+      SHELL_PLAIN_SPECIAL("GLOBIGNORE"),
+#undef SHELL_PLAIN_SPECIAL
+  };
+  /* The scalar proofs cover byte and UTF-8 locales only. */
+  if (length >= 3 && !memcmp(name, "LC_", 3))
+    return false;
+  for (size_t i = 0; i < sizeof(excluded) / sizeof(*excluded); ++i)
+    if (length == excluded[i].length && !memcmp(name, excluded[i].name, length))
+      return false;
+  return true;
+}
+
+/* The entry boundary has already established a contiguous ordinary identifier.
+ * Do not pass an arbitrarily long identifier through the shell word decoder
+ * merely to test membership in the small special-variable registry. */
+static inline SHELL_NONNULL(1) bool shell_builtin_plain_scalar_name(
+    const char *name, size_t length) {
+  for (size_t i = 0; i < SHELL_BUILTIN_VARIABLE_NAMES; ++i)
+    if (length == shell_builtin_variable_names[i].length &&
+        !memcmp(name, shell_builtin_variable_names[i].name, length))
+      return false;
+  return shell_builtin_plain_scalar_extra_name(name, length);
+}
+
 /* Source preparation retains candidate writes to resettable special names;
  * only the execution version knows whether a preceding unset removed their
  * assignment restriction. Permanent restrictions can be resolved here. */
