@@ -3848,23 +3848,35 @@ static void finite_protocol_checks_each_reached_commit(void) {
   const uint64_t *transfer[] = {NULL, one_step, NULL, one_step, interim};
   shell_flow_point_set_t reached;
   shell_flow_schedule_t schedule;
+  shell_flow_state_observation_t observation = {.always = 8};
   shell_flow_forward_index(&graph, 0, &reached);
   shell_flow_schedule_build(&graph, &reached, &schedule);
   CHECK(schedule.acyclic);
-  CHECK(shell_flow_state_violation(&graph, &schedule, 0, 1, 8, transfer) ==
-        SHELL_FLOW_NO_POINT);
+  CHECK(shell_flow_state_violation(&graph, &schedule, 0, 1, observation,
+                                   transfer) == SHELL_FLOW_NO_POINT);
   transfer[1] = interim;
-  CHECK(shell_flow_state_violation(&graph, &schedule, 0, 1, 8, transfer) == 1);
+  CHECK(shell_flow_state_violation(&graph, &schedule, 0, 1, observation,
+                                   transfer) == 1);
+  shell_flow_point_set_t checkpoints = {0};
+  shell_flow_point_insert(&checkpoints, 3);
+  shell_flow_state_observation_t at_end = {.at_selected = 8,
+                                           .selected = &checkpoints};
+  CHECK(shell_flow_state_violation(&graph, &schedule, 0, 1, at_end, transfer) ==
+        SHELL_FLOW_NO_POINT);
+  transfer[3] = NULL;
+  CHECK(shell_flow_state_violation(&graph, &schedule, 0, 1, at_end, transfer) ==
+        3);
   transfer[1] = one_step;
   /* Distinct paired histories merge as state IDs, not as componentwise
    * combinations. Only the exact second input can trigger this row. */
   const uint64_t correlated[] = {1, 2, 8, 8};
   transfer[3] = correlated;
-  CHECK(shell_flow_state_violation(&graph, &schedule, 0, 1, 8, transfer) ==
-        SHELL_FLOW_NO_POINT);
+  CHECK(shell_flow_state_violation(&graph, &schedule, 0, 1, observation,
+                                   transfer) == SHELL_FLOW_NO_POINT);
   const uint64_t uncertain[] = {2 | 4, 2, 4, 8};
   transfer[1] = uncertain;
-  CHECK(shell_flow_state_violation(&graph, &schedule, 0, 1, 8, transfer) == 3);
+  CHECK(shell_flow_state_violation(&graph, &schedule, 0, 1, observation,
+                                   transfer) == 3);
 
   /* Re-enter a transition with a state its own previous visit produced.
    * It must apply the mapping again instead of deduplicating the input. */
@@ -3876,11 +3888,12 @@ static void finite_protocol_checks_each_reached_commit(void) {
   const uint64_t advance[] = {2, 4, 8, 8};
   transfer[1] = advance;
   transfer[3] = one_step;
-  CHECK(shell_flow_state_violation(&graph, &schedule, 0, 1, 8, transfer) == 1);
+  CHECK(shell_flow_state_violation(&graph, &schedule, 0, 1, observation,
+                                   transfer) == 1);
   const uint64_t cut[] = {0, 0, 0, 0};
   transfer[1] = cut;
-  CHECK(shell_flow_state_violation(&graph, &schedule, 0, 1, 8, transfer) ==
-        SHELL_FLOW_NO_POINT);
+  CHECK(shell_flow_state_violation(&graph, &schedule, 0, 1, observation,
+                                   transfer) == SHELL_FLOW_NO_POINT);
 }
 
 static void prefix_visit_count_excludes_only_the_final_encounter(void) {

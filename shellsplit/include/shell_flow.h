@@ -2671,20 +2671,27 @@ uint16_t shell_flow_mask_barrier_witness(const shell_flow_graph_t *graph,
                                          const uint64_t *barrier)
     SHELL_NONNULL(1, 2, 3, 4);
 
+typedef struct {
+  uint64_t always, at_selected;
+  /* Required only for a nonzero at_selected mask. */
+  const shell_flow_point_set_t *selected;
+} shell_flow_state_observation_t;
+
 /* Project a caller-authored finite protocol onto the shared rooted
  * schedule. Each point borrows either one input-to-output row table or
  * NULL for identity; table[state] is the possible output mask, possibly
  * zero to end that modeled route. Every non-identity table has a row for
  * all states reachable at that point, and every bit denotes a state in the
  * same 0..63 namespace. No transition is inferred from utility names.
- * Return a point whose post-transition mask intersects forbidden, or
+ * Return a point whose post-transition mask intersects the always mask
+ * or, at a selected point, its additional observation mask. Return
  * NO_POINT. Initial is the pre-transition mask at start. The schedule
  * covers the forward closure of start. Scratch is linear in points, no
  * path enumeration; cyclic propagation discovers each output bit once. */
 uint16_t shell_flow_state_violation(const shell_flow_graph_t *graph,
                                     const shell_flow_schedule_t *schedule,
                                     uint16_t start, uint64_t initial,
-                                    uint64_t forbidden,
+                                    shell_flow_state_observation_t observe,
                                     const uint64_t *const *transitions)
     SHELL_NONNULL(1, 2, 6);
 

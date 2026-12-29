@@ -5413,6 +5413,8 @@ typedef struct {
   const uint16_t *offsets;
   const uint64_t *masks;
   uint64_t uniform_mask; /* Nonzero: same observation at every point. */
+  uint64_t selected_mask;
+  const shell_flow_point_set_t *selected;
   uint16_t point, count; /* Nonzero count: observe only this point. */
 } flow_forward_observations_t;
 
@@ -5421,8 +5423,12 @@ static inline uint16_t flow_forward_observe(flow_forward_observations_t obs,
                                             unsigned base) {
   if (obs.masks)
     return routes & obs.masks[at] ? at : SHELL_FLOW_NO_POINT;
-  if (obs.uniform_mask)
-    return routes & obs.uniform_mask ? at : SHELL_FLOW_NO_POINT;
+  if (obs.uniform_mask || obs.selected_mask) {
+    uint64_t mask = obs.uniform_mask;
+    if (obs.selected_mask && shell_flow_point_contains(obs.selected, at))
+      mask |= obs.selected_mask;
+    return routes & mask ? at : SHELL_FLOW_NO_POINT;
+  }
   if (!obs.count)
     return flow_matching_observation(obs.labels, obs.offsets, at, routes, base);
   if (!routes || at != obs.point)
@@ -5634,16 +5640,18 @@ uint16_t shell_flow_mask_barrier_witness(const shell_flow_graph_t *graph,
 uint16_t shell_flow_state_violation(const shell_flow_graph_t *graph,
                                     const shell_flow_schedule_t *schedule,
                                     uint16_t start, uint64_t initial,
-                                    uint64_t forbidden,
+                                    shell_flow_state_observation_t observe,
                                     const uint64_t *const *transitions) {
-  if (!initial || !forbidden)
+  if (!initial || !(observe.always | observe.at_selected))
     return SHELL_FLOW_NO_POINT;
   uint64_t seeds[SHELL_FLOW_MAX_POINTS] = {0};
   seeds[start] = initial;
   uint64_t emitted[SHELL_FLOW_MAX_POINTS];
   return label_barrier_observed(
       graph, schedule, seeds,
-      (flow_forward_observations_t){.uniform_mask = forbidden},
+      (flow_forward_observations_t){.uniform_mask = observe.always,
+                                    .selected_mask = observe.at_selected,
+                                    .selected = observe.selected},
       (flow_barrier_view_t){.transitions = transitions, .emitted = emitted},
       1u);
 }

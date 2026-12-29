@@ -28118,9 +28118,10 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t eval_protocol_invariant(
         if (event->phase == lane + SG_EFFECT_PROTOCOL_INVOCATION)
           transitions[at] = event->next;
       }
+    shell_flow_state_observation_t observe = {.always = spec.forbidden};
     uint16_t at =
         shell_flow_state_violation(flow, &schedule->value, SHELL_FLOW_ENTRY_ID,
-                                   spec.initial, spec.forbidden, transitions);
+                                   spec.initial, observe, transitions);
     if (at != SHELL_FLOW_NO_POINT)
       witness = flow->points[at].owner;
   }
