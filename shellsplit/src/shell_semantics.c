@@ -1361,7 +1361,7 @@ semantic_command_step(semantic_command_task_t *command,
       size_t content_length;
       shell_tokenizer_arithmetic_content(&token, true, &content,
                                          &content_length);
-      if (!shell_arithmetic_analyze(content, content_length).supported)
+      if (!shell_arithmetic_analyze_command(content, content_length).supported)
         SEMANTIC_COMMAND_DONE(true);
       command_start = false;
       compound_end = true;

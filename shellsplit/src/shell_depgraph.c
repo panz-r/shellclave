@@ -29338,6 +29338,25 @@ static SHELL_NONNULL(1, 3) bool dep_for_parse_parameter_expansion(
 
 bool shell_dep_scalar_length_test(const shell_dep_cmd_t *cmd,
                                   shell_dep_scalar_length_test_t *out) {
+
+  if (cmd->kind == SHELL_COMMAND_ARITHMETIC) {
+    shell_arithmetic_length_comparison_t arithmetic;
+    if (!cmd->arithmetic_expression ||
+        !shell_arithmetic_length_comparison(cmd->arithmetic_expression,
+                                            cmd->arithmetic_expression_length,
+                                            &arithmetic))
+      return false;
+    *out = (shell_dep_scalar_length_test_t){
+        .name = arithmetic.name,
+        .name_length = arithmetic.name_length,
+        .limit = arithmetic.limit,
+        .length_on_left = arithmetic.length_on_left,
+        .predicate =
+            (shell_conditional_predicate_t)(SHELL_CONDITIONAL_NUMERIC_EQUAL +
+                                            arithmetic.comparison -
+                                            SHELL_NUMERIC_EQUAL)};
+    return true;
+  }
   shell_conditional_predicate_t predicate = cmd->conditional_predicate;
   if (cmd->kind != SHELL_COMMAND_CONDITIONAL ||
       cmd->conditional_operand_count != 2u ||
@@ -39632,7 +39651,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       (void)shell_source_arithmetic_command(cmd, cmd_len, range->start,
                                             &arithmetic_content,
                                             &arithmetic_end, &arithmetic_after);
-      arithmetic = shell_arithmetic_analyze(
+      arithmetic = shell_arithmetic_analyze_command(
           cmd + arithmetic_content, arithmetic_end - arithmetic_content);
       /* Without traversal storage the walker stops without a verdict. */
       if (shell_source_allocation_failed())
@@ -40083,6 +40102,15 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       node->cmd.arithmetic_expression = cmd + arithmetic_content;
       node->cmd.arithmetic_expression_length =
           (uint32_t)(arithmetic_end - arithmetic_content);
+      shell_arithmetic_length_comparison_t length_test;
+      if (shell_arithmetic_length_comparison(
+              node->cmd.arithmetic_expression,
+              node->cmd.arithmetic_expression_length, &length_test)) {
+        dep_parameter_reads_t reads = {out, cmd_node_idx, max_nodes, max_edges};
+        dep_parameter_read(length_test.name, length_test.name_length, &reads);
+        if (out->status & SHELL_DEP_STATUS_TRUNCATED)
+          return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
+      }
       node->cmd.arithmetic_truth =
           arithmetic.nonzero_without_value || arithmetic.value
               ? SHELL_ARITHMETIC_NONZERO
@@ -57686,7 +57714,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
         continue;
       }
       if (n->cmd.kind == SHELL_COMMAND_ARITHMETIC) {
-        shell_arithmetic_result_t arithmetic = shell_arithmetic_analyze(
+        shell_arithmetic_result_t arithmetic = shell_arithmetic_analyze_command(
             n->cmd.arithmetic_expression, n->cmd.arithmetic_expression_length);
         if (!arithmetic.supported ||
             n->cmd.arithmetic_truth !=
@@ -59935,13 +59963,26 @@ dep_validate_graph(const shell_dep_graph_t *g) {
              dep_doc_env_read_valid(&g->nodes[e->from].doc);
         break;
       }
+      bool arithmetic_length_read = false;
+      if (e->flags == SHELL_DEP_EDGE_FLAG_ENV_READ && ft == SHELL_NODE_DOC &&
+          tt == SHELL_NODE_CMD &&
+          g->nodes[e->to].cmd.kind == SHELL_COMMAND_ARITHMETIC) {
+        shell_dep_scalar_length_test_t test;
+        const shell_dep_doc_t *doc = &g->nodes[e->from].doc;
+        arithmetic_length_read =
+            dep_doc_env_read_valid(doc) &&
+            shell_dep_scalar_length_test(&g->nodes[e->to].cmd, &test) &&
+            doc->name_len == test.name_length &&
+            !memcmp(doc->name, test.name, test.name_length);
+      }
       ok =
           ft == SHELL_NODE_DOC && tt == SHELL_NODE_CMD &&
           g->nodes[e->from].doc.kind == SHELL_DOC_ENVVAR &&
           e->source_fd == SHELL_DEP_FD_NONE &&
           e->target_fd == SHELL_DEP_FD_NONE &&
           (e->flags == SHELL_DEP_EDGE_FLAG_ENV_READ
-               ? dep_file_observer_cached(g, observer_cache, e->to) &&
+               ? (arithmetic_length_read ||
+                  dep_file_observer_cached(g, observer_cache, e->to)) &&
                      g->nodes[e->from].doc.value == NULL &&
                      g->nodes[e->from].doc.flags == 0
                : (e->flags == 0 || e->flags == SHELL_DEP_EDGE_FLAG_ENV_PREFIX ||

@@ -1,5 +1,6 @@
 #include "shell_arithmetic_internal.h"
 #include "shell_bits_internal.h"
+#include "shell_builtin_internal.h"
 #include "shell_source_internal.h"
 
 typedef struct {
@@ -2126,6 +2127,111 @@ shell_arithmetic_result_t shell_arithmetic_analyze(const char *source,
                                !value.known && truth_nonzero(value),
       .value = exact ? value.value : 0,
   };
+}
+
+static SHELL_NONNULL(1, 3) void length_comparison_space(const char *source,
+                                                        size_t length,
+                                                        size_t *at) {
+  while (*at < length &&
+         (source[*at] == ' ' || source[*at] == '\t' || source[*at] == '\n'))
+    ++*at;
+}
+
+static SHELL_NONNULL(1, 3, 4) bool length_comparison_scalar(
+    const char *source, size_t length, size_t *at,
+    shell_arithmetic_length_comparison_t *test) {
+  if (length - *at < 5u || memcmp(source + *at, "${#", 3u))
+    return false;
+  size_t from = *at + 3u, end = from;
+  if (!shell_ascii_alpha((unsigned char)source[end]) && source[end] != '_')
+    return false;
+  while (end < length &&
+         (shell_ascii_alnum((unsigned char)source[end]) || source[end] == '_'))
+    ++end;
+  if (end == length || source[end] != '}' ||
+      !shell_builtin_plain_scalar_name(source + from, end - from))
+    return false;
+  test->name = source + from;
+  test->name_length = end - from;
+  *at = end + 1u;
+  return true;
+}
+
+static SHELL_NONNULL(1, 3, 4) bool length_comparison_bound(
+    const char *source, size_t length, size_t *at,
+    shell_arithmetic_length_comparison_t *test) {
+  size_t from = *at;
+  while (*at < length && shell_ascii_digit((unsigned char)source[*at]))
+    ++*at;
+  if (from == *at || *at - from > 20u)
+    return false;
+  shell_arithmetic_result_t value =
+      shell_arithmetic_analyze(source + from, *at - from);
+  if (!value.supported || !value.known || value.value < 0)
+    return false;
+  test->limit = (uint64_t)value.value;
+  return true;
+}
+
+bool shell_arithmetic_length_comparison(
+    const char *source, size_t length,
+    shell_arithmetic_length_comparison_t *out) {
+  if (!length || length > 256u || !shell_source_work_charge(length))
+    return false;
+  size_t at = 0;
+  length_comparison_space(source, length, &at);
+  if (at == length)
+    return false;
+  shell_arithmetic_length_comparison_t test = {.length_on_left =
+                                                   source[at] == '$'};
+  if (!(test.length_on_left
+            ? length_comparison_scalar(source, length, &at, &test)
+            : length_comparison_bound(source, length, &at, &test)))
+    return false;
+  length_comparison_space(source, length, &at);
+  if (at == length)
+    return false;
+  char op = source[at++];
+  bool equal = at < length && source[at] == '=';
+  at += equal;
+  switch (op) {
+  case '=':
+    test.comparison = equal ? SHELL_NUMERIC_EQUAL : SHELL_NUMERIC_NONE;
+    break;
+  case '!':
+    test.comparison = equal ? SHELL_NUMERIC_NOT_EQUAL : SHELL_NUMERIC_NONE;
+    break;
+  case '<':
+    test.comparison = equal ? SHELL_NUMERIC_LESS_EQUAL : SHELL_NUMERIC_LESS;
+    break;
+  case '>':
+    test.comparison =
+        equal ? SHELL_NUMERIC_GREATER_EQUAL : SHELL_NUMERIC_GREATER;
+    break;
+  default:
+    return false;
+  }
+  if (test.comparison == SHELL_NUMERIC_NONE)
+    return false;
+  length_comparison_space(source, length, &at);
+  if (!(test.length_on_left
+            ? length_comparison_bound(source, length, &at, &test)
+            : length_comparison_scalar(source, length, &at, &test)))
+    return false;
+  length_comparison_space(source, length, &at);
+  if (at != length)
+    return false;
+  *out = test;
+  return true;
+}
+
+shell_arithmetic_result_t shell_arithmetic_analyze_command(const char *source,
+                                                           size_t length) {
+  shell_arithmetic_length_comparison_t test;
+  if (memchr(source, '$', length) &&
+      shell_arithmetic_length_comparison(source, length, &test))
+    return (shell_arithmetic_result_t){.supported = true};
+  return shell_arithmetic_analyze(source, length);
 }
 
 static SHELL_NONNULL(1) shell_arithmetic_scalar_result_t

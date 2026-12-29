@@ -14058,8 +14058,9 @@ test_byte_policy_respects_attested_character_guard_reachability(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
-  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
-                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(
+            gate, SG_REJECT_MASK_DEFAULT &
+                      ~(SHELL_FEAT_CONDITIONALS | SHELL_FEAT_ARITH)) == SG_OK);
   st_policy_t *label = command_policy("label *");
   sg_effect_operand_model_t model = {
       .shape_policy = label,
@@ -14116,6 +14117,14 @@ test_byte_policy_respects_attested_character_guard_reachability(void) {
                     "value=éé; if [[ ${#value} -le 3 ]]; "
                     "then label \"$value\"; fi",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  static const char arithmetic[] =
+      "value=éé; (( ${#value} <= 3 )) && label \"$value\"";
+  check_with_limits(gate, arithmetic, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_entry_character_mode(
+            gate, SHELL_DEP_ENTRY_CHARACTERS_UTF8) == SG_OK);
+  limits.entry_character_mode = SHELL_DEP_ENTRY_CHARACTERS_UTF8;
+  check_with_limits(gate, arithmetic, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    rule.id);
   sg_gate_free(gate);
   st_policy_free(label);
 }

@@ -3818,7 +3818,7 @@ typedef struct {
   bool negated;
 } shell_dep_scalar_length_test_t;
 
-/* A passive [[ numeric comparison of the Bash character count of one
+/* A passive [[ or (( comparison of the Bash character count of one
  * ordinary named scalar and a nonnegative literal arithmetic bound.
  * Borrow the name. Does not determine its value, locale, binding type
  * or runtime outcome. The enclosing pipeline's inversion is separate. */

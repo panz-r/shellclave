@@ -2,6 +2,7 @@
 #define SHELL_ARITHMETIC_INTERNAL_H
 
 #include "shell_contract.h"
+#include "shell_numeric_predicate_internal.h"
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -24,6 +25,25 @@ typedef struct {
 shell_arithmetic_result_t shell_arithmetic_analyze(const char *source,
                                                    size_t length)
     SHELL_NONNULL(1);
+typedef struct {
+  const char *name;
+  size_t name_length;
+  uint64_t limit;
+  shell_numeric_comparison_t comparison;
+  bool length_on_left;
+} shell_arithmetic_length_comparison_t;
+
+/* A single bounded comparison between a plain scalar's length expansion
+ * and a nonnegative literal integer. This cannot interpret the scalar's
+ * contents as arithmetic text. Not admission for arithmetic word expansion. */
+bool shell_arithmetic_length_comparison(
+    const char *source, size_t length,
+    shell_arithmetic_length_comparison_t *out) SHELL_NONNULL(1, 3);
+
+shell_arithmetic_result_t shell_arithmetic_analyze_command(const char *source,
+                                                           size_t length)
+    SHELL_NONNULL(1);
+
 /* Expanded arithmetic values may read scalar names. Shell expansion syntax
  * and backslash escapes are not interpreted at this boundary. Their recursively
  * interpreted values remain unresolved; the observer records direct reads, not
