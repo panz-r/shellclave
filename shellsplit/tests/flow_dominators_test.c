@@ -4646,6 +4646,49 @@ static void scalar_length_request_borrows_name_and_preserves_operator(void) {
   }
 }
 
+static void scalar_length_retains_distinct_byte_and_character_outcomes(void) {
+  static const struct {
+    const char *value;
+    shell_conditional_predicate_t predicate;
+    unsigned limit;
+    bool left, invert;
+    uint8_t c, utf8;
+  } cases[] = {
+      {"éé", SHELL_CONDITIONAL_NUMERIC_LESS_EQUAL, 3, true, false,
+       SHELL_STATUS_FAILURE, SHELL_STATUS_SUCCESS},
+      {"🦊", SHELL_CONDITIONAL_NUMERIC_EQUAL, 1, true, false,
+       SHELL_STATUS_FAILURE, SHELL_STATUS_SUCCESS},
+      {"e\xcc\x81", SHELL_CONDITIONAL_NUMERIC_EQUAL, 2, true, false,
+       SHELL_STATUS_FAILURE, SHELL_STATUS_SUCCESS},
+      {"abc", SHELL_CONDITIONAL_NUMERIC_LESS, 3, false, true,
+       SHELL_STATUS_SUCCESS, SHELL_STATUS_SUCCESS},
+      {"", SHELL_CONDITIONAL_NUMERIC_GREATER, 0, false, false,
+       SHELL_STATUS_FAILURE, SHELL_STATUS_FAILURE},
+      {"\xff", SHELL_CONDITIONAL_NUMERIC_EQUAL, 1, true, false,
+       SHELL_STATUS_SUCCESS, SHELL_STATUS_EITHER},
+      {"é", SHELL_CONDITIONAL_NUMERIC_NOT_EQUAL, 2, false, true,
+       SHELL_STATUS_SUCCESS, SHELL_STATUS_FAILURE},
+  };
+  for (size_t j = 0; j < sizeof cases / sizeof *cases; ++j) {
+    shell_dep_scalar_length_test_t test = {.predicate = cases[j].predicate,
+                                           .length_on_left = cases[j].left,
+                                           .negated = cases[j].invert,
+                                           .limit = cases[j].limit};
+    const char *value = cases[j].value;
+    shell_dep_scalar_length_outcomes_t outcomes;
+    CHECK(shell_dep_scalar_length_outcomes(&test, value, strlen(value),
+                                           &outcomes));
+    CHECK(outcomes.c_posix == cases[j].c && outcomes.utf8 == cases[j].utf8);
+  }
+  shell_dep_scalar_length_test_t test = {.predicate =
+                                             SHELL_CONDITIONAL_NUMERIC_EQUAL,
+                                         .limit = 2,
+                                         .length_on_left = true};
+  shell_dep_scalar_length_outcomes_t outcomes = {0};
+  CHECK(!shell_dep_scalar_length_outcomes(&test, "a\0b", 3u, &outcomes));
+  CHECK(!outcomes.c_posix && !outcomes.utf8);
+}
+
 static void decimal_capture_agreement_keeps_recipe_not_occurrence(void) {
   static shell_dep_graph_t dep;
   static const struct {
@@ -21232,6 +21275,7 @@ int main(void) {
   tested_context_keeps_pipeline_members_separate();
   fixed_errexit_distinguishes_entered_failure_from_bypass();
   scalar_length_request_borrows_name_and_preserves_operator();
+  scalar_length_retains_distinct_byte_and_character_outcomes();
   retained_errexit_contract_controls_all_compatible_projections();
   barrier_origins_split_only_definite_wait_epochs();
   finite_protocol_checks_each_reached_commit();

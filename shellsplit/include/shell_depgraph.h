@@ -3816,6 +3816,21 @@ bool shell_dep_scalar_length_test(const shell_dep_cmd_t *cmd,
                                   shell_dep_scalar_length_test_t *out)
     SHELL_NONNULL(1, 2);
 
+typedef struct {
+  uint8_t c_posix;
+  uint8_t utf8;
+} shell_dep_scalar_length_outcomes_t;
+
+/* Evaluate one certified length observation on caller-provided exact bytes.
+ * Keep C/POSIX byte counting and UTF-8 character counting separate; malformed
+ * UTF-8 keeps both outcomes for that lane. These masks already include the
+ * [[ condition's internal negation, not an enclosing pipeline inversion.
+ * This does not resolve a scalar or assume either executor locale. */
+bool shell_dep_scalar_length_outcomes(
+    const shell_dep_scalar_length_test_t *test, const char *value,
+    size_t length, shell_dep_scalar_length_outcomes_t *out)
+    SHELL_NONNULL(1, 2, 4);
+
 typedef enum {
   SHELL_DEP_WAIT_NOT_OWNING,
   SHELL_DEP_WAIT_OTHER,

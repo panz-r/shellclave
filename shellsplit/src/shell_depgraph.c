@@ -29378,6 +29378,52 @@ bool shell_dep_scalar_length_test(const shell_dep_cmd_t *cmd,
   return false;
 }
 
+static SHELL_NONNULL(1) uint8_t
+    dep_scalar_length_outcome(const shell_dep_scalar_length_test_t *test,
+                              uint64_t count) {
+  uint64_t left = test->length_on_left ? count : test->limit;
+  uint64_t right = test->length_on_left ? test->limit : count;
+  bool yes;
+  switch (test->predicate) {
+  case SHELL_CONDITIONAL_NUMERIC_EQUAL:
+    yes = left == right;
+    break;
+  case SHELL_CONDITIONAL_NUMERIC_NOT_EQUAL:
+    yes = left != right;
+    break;
+  case SHELL_CONDITIONAL_NUMERIC_LESS:
+    yes = left < right;
+    break;
+  case SHELL_CONDITIONAL_NUMERIC_LESS_EQUAL:
+    yes = left <= right;
+    break;
+  case SHELL_CONDITIONAL_NUMERIC_GREATER:
+    yes = left > right;
+    break;
+  case SHELL_CONDITIONAL_NUMERIC_GREATER_EQUAL:
+    yes = left >= right;
+    break;
+  default:
+    return SHELL_STATUS_EITHER;
+  }
+  return yes != test->negated ? SHELL_STATUS_SUCCESS : SHELL_STATUS_FAILURE;
+}
+
+bool shell_dep_scalar_length_outcomes(
+    const shell_dep_scalar_length_test_t *test, const char *value,
+    size_t length, shell_dep_scalar_length_outcomes_t *out) {
+  if (!shell_conditional_numeric(test->predicate) || memchr(value, 0, length))
+    return false;
+  shell_scalar_character_bounds_t bounds;
+  if (!shell_scalar_character_bounds(value, length, &bounds))
+    return false;
+  *out = (shell_dep_scalar_length_outcomes_t){
+      .c_posix = dep_scalar_length_outcome(test, length),
+      .utf8 = bounds.utf8_valid ? dep_scalar_length_outcome(test, bounds.lower)
+                                : SHELL_STATUS_EITHER};
+  return true;
+}
+
 /* Validate the logical name without retaining temporary storage. */
 static SHELL_NONNULL(1) bool dep_loop_parameter_name_allowed(
     const dep_loop_parameter_t *parameter) {
