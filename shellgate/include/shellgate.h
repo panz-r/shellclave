@@ -2501,7 +2501,10 @@ typedef struct {
    * key. A direct FILE_TAIL_IN_ENV_PATH_LIST per-workspace pathname budget
    * may also choose its invocation/checkpoint key by CWD. A direct
    * TARGET_TAIL_BELOW_WORKSPACE can require the declared traversal root
-   * to use the launch's workspace rather than selecting its own.
+   * to use the launch's workspace rather than selecting its own. Its
+   * helper counterpart selects from the admitted helper directory, not
+   * the wrapper's CWD. A standalone checkpoint still selects from its
+   * own CWD; relative root declarations at that checkpoint use that CWD.
    * For these tails depth and strictness constrain the path roles, not
    * the CWD used to choose. Equal-depth roots keep authored order;
    * an unrepresented CWD cannot prove ownership. */

@@ -36072,6 +36072,91 @@ static void test_direct_traversal_root_in_workspace(void) {
   st_policy_free(owner);
 }
 
+static void test_helper_traversal_uses_admitted_directory_workspace(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("relay_fixture --directory * -- * * *");
+  st_policy_t *helper = command_policy("prune_fixture * *");
+  st_policy_t *flow = command_policy("cd *");
+  add_command_pattern(flow, "exit 1");
+  add_command_pattern(flow, "checkpoint_fixture named");
+  st_policy_t *checkpoint = command_policy("checkpoint_fixture named");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, flow, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("relay_fixture"),
+      .argument = 1u,
+      .helper_window_marker = OPERAND_TEXT("--"),
+      .window_value_options = OPERAND_TEXT("11:--directory,"),
+      .helper_path_prefix = OPERAND_TEXT("--root="),
+      .helper_second_path_prefix = OPERAND_TEXT("--target="),
+  };
+  sg_effect_rule_t rule = {
+      .id = 62781,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_WORKSPACE,
+                .owner_policy = owner,
+                .peer_policy = helper,
+                .operand_model = &model,
+                .helper_path_argument = 1u,
+                .helper_second_path_argument = 2u,
+                .helper_directory_argument = 2u,
+                .helper_directory_relative_to_wrapper = true,
+                .helper_environment_root_at_declared_directory = true,
+                .relative_environment_root = true,
+                .environment_name = "ROOTS",
+                .environment_name_length = 5u,
+                .workspace_cwd_most_specific_root = true},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "ROOTS=/project:. relay_fixture --directory jobs -- "
+        "prune_fixture --root=stage --target=stage/item",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "ROOTS=/project:. relay_fixture --directory jobs -- "
+        "prune_fixture --root=/project/stage --target=/project/stage/item",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "cd \"$unknown\" || exit 1; ROOTS=/project:. relay_fixture "
+        "--directory /project/jobs -- prune_fixture --root=stage "
+        "--target=stage/item",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "cd \"$unknown\" || exit 1; ROOTS=/project:. relay_fixture "
+        "--directory jobs -- prune_fixture --root=stage --target=stage/item",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
+  rule.max_attempts = 1u;
+  rule.pathname_budget_per_workspace = true;
+  rule.pathname_budget_checkpoint = checkpoint;
+  rule.pathname_budget_checkpoint_per_workspace = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "ROOTS=/project:. relay_fixture --directory jobs -- "
+        "prune_fixture --root=stage --target=stage/a; "
+        "ROOTS=/project:. checkpoint_fixture named || exit 1; "
+        "ROOTS=/project:. relay_fixture --directory jobs -- "
+        "prune_fixture --root=stage --target=stage/b",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "ROOTS=/project:. relay_fixture --directory jobs -- "
+        "prune_fixture --root=stage --target=stage/a; "
+        "cd /project/jobs || exit 1; "
+        "ROOTS=/project:. checkpoint_fixture named || exit 1; "
+        "ROOTS=/project:. relay_fixture --directory . -- "
+        "prune_fixture --root=stage --target=stage/b",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(checkpoint);
+  st_policy_free(flow);
+  st_policy_free(helper);
+  st_policy_free(owner);
+}
+
 static void test_helper_traversal_root_in_workspace(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -66674,6 +66759,7 @@ int main(void) {
   test_background_declared_helper_paths();
   test_helper_budget_retains_incomplete_alternate_lane();
   test_helper_traversal_root_in_workspace();
+  test_helper_traversal_uses_admitted_directory_workspace();
   test_direct_traversal_root_in_workspace();
   test_traversal_root_uses_launch_workspace();
   test_direct_traversal_erasure_guard();

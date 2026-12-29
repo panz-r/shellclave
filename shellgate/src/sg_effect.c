@@ -4375,7 +4375,10 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
   if (c->workspace_cwd_most_specific_root &&
       ((c->kind != SG_EFFECT_COMMAND_CWD_IN_ENV_PATH_LIST &&
         c->kind != SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST &&
-        c->kind != SG_EFFECT_COMMAND_TARGET_TAIL_BELOW_WORKSPACE) ||
+        c->kind != SG_EFFECT_COMMAND_TARGET_TAIL_BELOW_WORKSPACE &&
+        c->kind != SG_EFFECT_COMMAND_HELPER_TARGET_TAIL_BELOW_WORKSPACE) ||
+       (helper_workspace_traversal_kind(c->kind) &&
+        !c->helper_directory_argument) ||
        c->workspace_root_position ||
        c->path_tail_common_most_specific_workspace))
     return false;
@@ -21840,6 +21843,23 @@ static SHELL_NONNULL(1, 2, 5) document_key_view_t
                                scratch->has_parent_component};
 }
 
+/* Invocation ownership can belong to the independently declared helper
+ * context. A separate raw checkpoint is a direct command, not a wrapper. */
+static SHELL_NONNULL(1, 2, 5) sg_effect_operand_bytes_t
+    workspace_selection_directory(const shell_dep_graph_t *graph,
+                                  const shell_dep_cmd_t *cmd,
+                                  sg_effect_operand_bytes_t helper,
+                                  uint32_t offset, effect_file_key_t *scratch) {
+  if (!helper.data)
+    return offset == UINT32_MAX ? canonical_command_cwd(graph, cmd)
+                                : canonical_workspace_lane_cwd(graph, offset);
+  document_key_view_t file =
+      workspace_helper_directory(graph, cmd, helper, offset, scratch);
+  return file.length != FILE_KEY_UNKNOWN && !file.parent
+             ? (sg_effect_operand_bytes_t){file.path, file.length}
+             : (sg_effect_operand_bytes_t){0};
+}
+
 /* A helper directory and the environment value have independent
  * provenance. Use the same lexical anchor for unary and route queries. */
 static SHELL_NONNULL(1, 2, 3, 6) sg_effect_operand_bytes_t
@@ -22049,10 +22069,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 8, 9) fact_truth_t
                                 ? clause->executable_environment_root_position
                                 : clause->workspace_root_position;
     sg_effect_operand_bytes_t launch = {0};
+    effect_file_key_t launch_scratch;
     if (clause->workspace_cwd_most_specific_root)
-      launch = offset == UINT32_MAX
-                   ? canonical_command_cwd(graph, cmd)
-                   : canonical_workspace_lane_cwd(graph, offset);
+      launch = workspace_selection_directory(graph, cmd, tail->directory,
+                                             offset, &launch_scratch);
     for (uint8_t j = 0; j < count; ++j) {
       prepare_batch_workspace_root(&declared[j], roots[j], cwd, launch, clause,
                                    lists, root_position, visits);
@@ -28600,7 +28620,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
         const env_flow_context_t *ctx, const shell_dep_node_t *node,
         const sg_effect_clause_t *selector, env_prefix_index_t *environment,
         workspace_tail_winners_t *winners, workspace_owner_roots_t *scope,
-        uint32_t *visits, sg_effect_operand_bytes_t helper) {
+        uint32_t *visits, sg_effect_operand_bytes_t helper, bool checkpoint) {
   const shell_dep_graph_t *graph = ctx->graph;
   uint8_t owner = (uint8_t)(node - graph->nodes);
   sg_error_t error = SG_OK;
@@ -28663,8 +28683,20 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
     uint32_t offset = cmd->cwd_alternate
                           ? lane ? cmd->cwd_alternate - 1u : cmd->cwd_offset
                           : UINT32_MAX;
-    sg_effect_operand_bytes_t cwd = workspace_tail_root_anchor(
-        graph, cmd, selector, helper, offset, &scope->helper_anchor[lane]);
+    sg_effect_operand_bytes_t launch = {0};
+    effect_file_key_t launch_scratch;
+    if (selector->workspace_cwd_most_specific_root)
+      launch = workspace_selection_directory(graph, cmd, helper, offset,
+                                             &launch_scratch);
+    sg_effect_operand_bytes_t cwd =
+        checkpoint && selector->workspace_cwd_most_specific_root
+            ? (offset == UINT32_MAX
+                   ? (selector->relative_environment_root
+                          ? canonical_command_cwd(graph, cmd)
+                          : (sg_effect_operand_bytes_t){0})
+                   : workspace_lane_cwd(graph, selector, offset))
+            : workspace_tail_root_anchor(graph, cmd, selector, helper, offset,
+                                         &scope->helper_anchor[lane]);
     for (uint8_t j = 0; j < winners->count; ++j) {
       launch_environment_root_list_t *roots = &scope->roots[lane][j];
       fact_truth_t shape = project_selected_workspace_roots(
@@ -28673,9 +28705,6 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
           selector->workspace_root_position);
       if (selector->workspace_cwd_most_specific_root && shape == FACT_YES &&
           roots->count) {
-        sg_effect_operand_bytes_t launch =
-            offset == UINT32_MAX ? canonical_command_cwd(graph, cmd)
-                                 : canonical_workspace_lane_cwd(graph, offset);
         shape = narrow_workspace_to_launch(roots, launch, visits);
         if (*visits > SG_EFFECT_MAX_VISITS)
           return SG_ERR_TRUNC;
@@ -28710,7 +28739,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8, 10, 11) sg_error_t
   workspace_owner_roots_t scope;
   error =
       prepare_workspace_owner_roots(ctx, node, selector, environment, &winners,
-                                    &scope, visits, tail.directory);
+                                    &scope, visits, tail.directory, false);
   if (error != SG_OK)
     return error;
   if (scope.excluded) {
@@ -32791,7 +32820,7 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) sg_error_t project_open_route_stream(
         if (scope_needed) {
           error = prepare_workspace_owner_roots(
               &workspace->context, node, operand, workspace->index, &winners,
-              &scope_view, workspace->visits, tail.directory);
+              &scope_view, workspace->visits, tail.directory, false);
           if (error != SG_OK)
             return error;
           if (scope_view.excluded)
@@ -33357,7 +33386,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 6) sg_error_t
   workspace_owner_roots_t roots;
   sg_error_t error = prepare_workspace_owner_roots(
       &workspace->context, node, selector, workspace->index, &winners, &roots,
-      workspace->visits, (sg_effect_operand_bytes_t){0});
+      workspace->visits, (sg_effect_operand_bytes_t){0}, true);
   if (error != SG_OK)
     return error;
   *out = 0u;
