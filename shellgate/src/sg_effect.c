@@ -32196,7 +32196,8 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t eval_required_umask(
     const shell_flow_umask_index_t *umask,
     const shell_flow_umask_cover_t *covers, command_subject_index_t *subjects,
     uint32_t *visits, sg_effect_result_t *best, int *rank, bool *decided,
-    argv_property_memo_t *memo, workspace_launch_scope_t *workspace) {
+    argv_property_memo_t *memo, workspace_launch_scope_t *workspace,
+    const shell_flow_owner_set_t *candidates) {
   const sg_effect_clause_t *clause = &step->rule.first;
   bool proof_only = step->rule.action == SG_EFFECT_DENY_IF;
   bool helper_scope = helper_launch_umask_scope_rule(&step->rule);
@@ -32204,8 +32205,8 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t eval_required_umask(
   sg_error_t error = SG_OK;
   uint32_t next = 0;
   for (;;) {
-    uint32_t owner =
-        next_effect_owner(reachable, graph->node_count, &next, visits);
+    uint32_t owner = next_environment_owner(candidates, reachable,
+                                            graph->node_count, &next, visits);
     if (owner == EFFECT_OWNER_LIMIT)
       return SG_ERR_TRUNC;
     if (owner == EFFECT_OWNER_END)
@@ -40476,6 +40477,38 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
       continue;
     }
     if (queries & SG_FLOW_UMASK) {
+      bool setup = step->rule.first.kind == SG_EFFECT_FILE_SETUP_UMASK;
+      const shell_flow_owner_set_t *mask_candidates = NULL;
+      if (!modeled && !setup && step->rule.second.kind == SG_EFFECT_NONE) {
+        pipe_environment_flow_t lazy = {
+            .context = {graph, NULL, NULL, &reached, &schedule},
+            .work = &flow,
+            .reached = &reached,
+            .commands = &commands,
+            .model_checked = &model_checked,
+            .modeled = &modeled,
+            .commands_indexed = &commands_indexed,
+            .launch_checked = &launch_environment_checked,
+            .launch_modeled = &launch_environment_modeled};
+        error = prepare_launch_candidates(&lazy, &environment_cohorts,
+                                          &environment_candidates,
+                                          &environment_cohorts_ready, &visits);
+        if (error != SG_OK)
+          return error;
+        if (launch_environment_modeled) {
+          mask_candidates = &environment_candidates;
+          if (!umask_indexed) {
+            if (flow.point_count > SG_EFFECT_MAX_VISITS - visits)
+              return SG_ERR_TRUNC;
+            visits += flow.point_count;
+            ensure_flow_schedule(&flow, &reached, &schedule);
+            shell_flow_umask_index_build_launches(graph, &flow, &commands,
+                                                  &schedule.value, &reached,
+                                                  &umask, covers);
+            umask_indexed = true;
+          }
+        }
+      }
       if (modeled && !umask_indexed) {
         if (covers)
           shell_flow_umask_index_build_covered(
@@ -40487,12 +40520,13 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
               &umask, plan->setup_umask ? &setup_umask : NULL);
         umask_indexed = true;
       }
-      bool setup = step->rule.first.kind == SG_EFFECT_FILE_SETUP_UMASK;
       const shell_flow_umask_cover_t *selected_covers =
-          modeled && covers && step->rule.first.umask_cover_violations
+          (modeled || mask_candidates) && covers &&
+                  step->rule.first.umask_cover_violations
               ? setup ? covers->setup : covers->launch
               : NULL;
-      if (step->rule.action == SG_EFFECT_DENY_IF && !selected_covers) {
+      if (step->rule.action == SG_EFFECT_DENY_IF && !selected_covers &&
+          !mask_candidates) {
         unsigned bit = 1u << setup;
         if (!(umask_union_indexed & bit)) {
           any_umask[setup] =
@@ -40527,10 +40561,11 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
                                       &schedule};
         workspace_launch_scope_t scope = {&context, &env_prefix, false};
         error = eval_required_umask(
-            step, graph, modeled ? &commands : NULL, modeled ? &umask : NULL,
-            selected_covers, &subjects, &visits, &best, &rank, &decided,
-            &data_form,
-            helper_workspace_launch_scope_rule(&step->rule) ? &scope : NULL);
+            step, graph, modeled ? &commands : NULL,
+            modeled || mask_candidates ? &umask : NULL, selected_covers,
+            &subjects, &visits, &best, &rank, &decided, &data_form,
+            helper_workspace_launch_scope_rule(&step->rule) ? &scope : NULL,
+            mask_candidates);
       }
       if (error != SG_OK)
         return error;
