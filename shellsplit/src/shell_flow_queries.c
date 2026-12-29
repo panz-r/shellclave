@@ -3648,6 +3648,56 @@ static SHELL_NONNULL(1, 2, 3) bool flow_job_clobbers_scalar(
               &dep->nodes[point->owner].cmd, name, length));
 }
 
+void shell_flow_entry_scalar_index_build(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule,
+    shell_flow_entry_scalar_index_t *out) {
+  *out = (shell_flow_entry_scalar_index_t){.document = SHELL_FLOW_NO_OWNER};
+  const shell_flow_point_t *entry = &flow->points[SHELL_FLOW_ENTRY_ID];
+  if (entry->successor_count != 1u)
+    return;
+  uint16_t store = entry->successor[0];
+  const shell_flow_point_t *first = &flow->points[store];
+  if (first->kind != SHELL_FLOW_ENTRY_SCALAR_STORE)
+    return;
+  const shell_dep_doc_t *doc = &dep->nodes[first->entry_scalar_document].doc;
+  out->document = first->entry_scalar_document;
+  shell_flow_point_set_t barriers = {0};
+  uint16_t origins[SHELL_FLOW_MAX_POINTS];
+  shell_flow_point_insert(&barriers, store);
+  for (uint16_t at = 0; at < flow->point_count; ++at) {
+    const shell_flow_point_t *point = &flow->points[at];
+    const shell_dep_node_t *node =
+        point->owner < dep->node_count ? &dep->nodes[point->owner] : NULL;
+    bool child = node && ((node->type == SHELL_NODE_CMD &&
+                           (node->cmd.group_kinds & SHELL_GROUP_SUBSHELL)) ||
+                          (node->type == SHELL_NODE_GROUP &&
+                           node->group.kind == SHELL_GROUP_SUBSHELL));
+    if (child ||
+        flow_job_clobbers_scalar(dep, point, doc->name, doc->name_len) ||
+        point->kind == SHELL_FLOW_SCOPE_ENTRY ||
+        point->kind == SHELL_FLOW_SCOPE_RESTORE ||
+        point->kind == SHELL_FLOW_FILE_SETUP ||
+        point->kind == SHELL_FLOW_TEMP_OPTIND_SETUP ||
+        point->kind == SHELL_FLOW_PIPELINE_STATUS)
+      shell_flow_point_insert(&barriers, at);
+  }
+  shell_flow_barrier_origin_index(flow, schedule, SHELL_FLOW_ENTRY_ID,
+                                  &barriers, origins);
+  shell_flow_owner_set_t changed = {0};
+  for (uint16_t j = 0; j < commands->invocation_count; ++j) {
+    uint16_t at = commands->invocation[j];
+    uint8_t owner = flow->points[at].owner;
+    const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
+    bool exact = origins[at] == store && !cmd->status_pipeline &&
+                 !(cmd->group_kinds & SHELL_GROUP_SUBSHELL);
+    shell_flow_owner_insert(exact ? &out->live : &changed, owner);
+  }
+  for (size_t j = 0; j < sizeof out->live.bits; ++j)
+    out->live.bits[j] &= (uint8_t)~changed.bits[j];
+}
+
 void shell_flow_saved_decimal_capture_sources(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
     const shell_flow_schedule_t *schedule, const uint16_t *register_origins,

@@ -4863,6 +4863,54 @@ static void scalar_length_uses_only_the_attested_exec_locale_lane(void) {
   CHECK(dep.entry_character_mode == SHELL_DEP_ENTRY_CHARACTERS_EITHER);
 }
 
+static void entry_scalar_origin_is_shared_until_any_possible_write(void) {
+  static shell_dep_graph_t dep;
+  static const struct {
+    const char *source;
+    bool live;
+  } cases[] = {
+      {"label='éé'; [[ ${#label} -le 3 ]] && show \"$label\"", true},
+      {"label=abc; maybe; :; show \"$label\"", true},
+      {"label=abc; printf -v label data; show \"$label\"", false},
+      {"label=abc; maybe && printf -v label data; show \"$label\"", false},
+      {"label=abc; show \"$label\" >report", false},
+      {"label=abc; if maybe; then printf -v label data; fi; show \"$label\"",
+       false},
+      {"label=abc; if maybe; then :; fi; show \"$label\"", true},
+      {"label=abc; ( show fixed )", false},
+  };
+  for (size_t j = 0; j < sizeof cases / sizeof *cases; ++j) {
+    size_t n = strlen(cases[j].source);
+    CHECK(shellsplit_test_dep_graph_parse(cases[j].source, n, "/project", NULL,
+                                          &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    shell_flow_graph_t flow;
+    CHECK(shell_flow_graph_build(&dep, &flow));
+    shell_flow_point_set_t reached;
+    shell_flow_schedule_t schedule;
+    shell_flow_command_index_t commands;
+    shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_schedule_build(&flow, &reached, &schedule);
+    shell_flow_command_index_build(&flow, &reached, &commands);
+    shell_flow_entry_scalar_index_t scalar;
+    shell_flow_entry_scalar_index_build(&dep, &flow, &commands, &schedule,
+                                        &scalar);
+    CHECK(scalar.document < dep.node_count);
+    CHECK(shell_dep_doc_env_name_equals(&dep.nodes[scalar.document].doc,
+                                        "label", 5u));
+    unsigned found = 0;
+    for (uint16_t at = 0; at < commands.invocation_count; ++at) {
+      uint8_t owner = flow.points[commands.invocation[at]].owner;
+      const shell_dep_cmd_t *cmd = &dep.nodes[owner].cmd;
+      if (cmd->token_lens[0] != 4u || memcmp(cmd->tokens[0], "show", 4u))
+        continue;
+      ++found;
+      CHECK(shell_flow_owner_contains(&scalar.live, owner) == cases[j].live);
+    }
+    CHECK(found == 1u);
+  }
+}
+
 static void decimal_capture_agreement_keeps_recipe_not_occurrence(void) {
   static shell_dep_graph_t dep;
   static const struct {
@@ -21454,6 +21502,7 @@ int main(void) {
   entry_literal_scalar_store_is_one_source_owned_step();
   immediate_scalar_length_guard_prunes_only_agreeing_counts();
   scalar_length_uses_only_the_attested_exec_locale_lane();
+  entry_scalar_origin_is_shared_until_any_possible_write();
   retained_errexit_contract_controls_all_compatible_projections();
   barrier_origins_split_only_definite_wait_epochs();
   finite_protocol_checks_each_reached_commit();

@@ -1398,6 +1398,21 @@ void shell_flow_saved_decimal_capture_sources(
     SHELL_NONNULL(1, 2, 3, 4, 5, 7);
 
 typedef struct {
+  uint8_t document; /* ENVVAR literal store; NO_OWNER when unavailable. */
+  shell_flow_owner_set_t live;
+} shell_flow_entry_scalar_index_t;
+
+/* Borrow the one admitted, known initial literal store and project where
+ * its value survives on every incoming route to an invocation. Joins
+ * reject mixed origins; opaque scopes/setup/possible writes cannot supply
+ * a proof. No expansion or value copying is performed here. */
+void shell_flow_entry_scalar_index_build(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule, shell_flow_entry_scalar_index_t *out)
+    SHELL_NONNULL(1, 2, 3, 4, 5);
+
+typedef struct {
   shell_flow_point_set_t all_success, last_success, may_have_retired;
   shell_flow_point_set_t saved_success; /* Candidate until provenance agrees. */
 } shell_flow_wait_termination_index_t;
