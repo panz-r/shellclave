@@ -67368,6 +67368,10 @@ static void test_pipe_setup_masking_in_open_working_tree(void) {
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60295);
   check_with_limits(gate, "[[ a == a ]] | >>logs/receipt", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "[[ a == a ]] | >>logs/receipt; false | true",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60295);
+  check_with_limits(gate, "[[ a == a ]] | >>other; false | true", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
   rule.first.path = "/logs";
   rule.first.path_length = sizeof("/logs") - 1u;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
