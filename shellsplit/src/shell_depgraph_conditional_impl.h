@@ -186,6 +186,7 @@ static bool dep_condition_flow_primary(shell_conditional_predicate_t predicate,
           predicate == SHELL_CONDITIONAL_OPTION_SET ||
           predicate == SHELL_CONDITIONAL_POSITIONAL_SET ||
           predicate == SHELL_CONDITIONAL_VARIABLE_NAMEREF ||
+          predicate == SHELL_CONDITIONAL_DECIMAL_CAPTURE ||
           shell_conditional_order(predicate));
 }
 

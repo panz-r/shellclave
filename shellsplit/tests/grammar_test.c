@@ -18732,7 +18732,6 @@ TEST(unsupported_conditional_lexical_identity) {
   static const char *const cases[] = {
       "[[ inv42 =~ inv([0123456789]+) && case ]]",
       "[[ $value =~ inv([0123456789]+) ]]",
-      "[[ inv42 =~ inv([0-9]+) ]]",
       "[[ 42 =~ ([0-9]+) || case ]]",
       "[[ inv42z =~ ^inv([0-9]+)z$ && while ]]",
       "[[ x =~ y ]]",
@@ -18781,6 +18780,10 @@ TEST(unsupported_conditional_lexical_identity) {
   CHECK(shell_process_validate_supported_source(direct, sizeof direct - 1u,
                                                 NULL) == SHELL_PROCESS_OK);
   const char captured[] = "[[ inv42 =~ inv([0-9]+) ]]; echo tail";
+  CHECK(!shell_tokenizer_has_unsupported_semantics(captured,
+                                                   sizeof captured - 1u));
+  CHECK(shell_process_validate_supported_source(captured, sizeof captured - 1u,
+                                                NULL) == SHELL_PROCESS_OK);
   CHECK(shell_parse_fast(captured, sizeof(captured) - 1, NULL, &fast) ==
         SHELL_OK);
   CHECK(fast.count == 2 && fast.cmds[0].kind == SHELL_COMMAND_CONDITIONAL &&

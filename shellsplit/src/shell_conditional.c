@@ -295,8 +295,9 @@ static SHELL_NONNULL(1, 4, 5) bool conditional_decimal_capture_word(
       !shell_source_space((unsigned char)s[start + recipe.end]))
     return false;
   *end = start + recipe.end;
-  *portable =
-      !recipe.digit_range && conditional_decimal_affixes(s + start, &recipe);
+  *portable = conditional_decimal_affixes(s + start, &recipe);
+  /* Framing a bounded range is safe even if its locale-specific truth
+   * isn't known yet. The matcher still refuses without a C/POSIX proof. */
   return true;
 }
 

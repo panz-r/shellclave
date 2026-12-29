@@ -271,11 +271,12 @@ static inline SHELL_NONNULL(1) uint8_t
   case SHELL_CONDITIONAL_STRING_EQUAL:
   case SHELL_CONDITIONAL_STRING_NOT_EQUAL:
   case SHELL_CONDITIONAL_PATTERN_MATCH:
-  case SHELL_CONDITIONAL_DECIMAL_CAPTURE:
   case SHELL_CONDITIONAL_PATTERN_NOT_MATCH:
     return truth == SHELL_CONDITIONAL_UNKNOWN
                ? 0
                : shell_flow_predicate_flags(truth, negated);
+  case SHELL_CONDITIONAL_DECIMAL_CAPTURE:
+    return shell_flow_predicate_flags(truth, negated);
   case SHELL_CONDITIONAL_VARIABLE_SET:
   case SHELL_CONDITIONAL_VARIABLE_NAMEREF:
     return shell_flow_scalar_read_flag(predicate) |
