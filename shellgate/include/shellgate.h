@@ -4462,8 +4462,9 @@ typedef enum {
 
   /* At each selected same-shell force-wait for all children, require that
    * no selected parent pathname writer or copied alias is still held.
-   * first selects original OUTPUT_OPEN_TRUNCATE at one exact absolute
-   * pathname (optional original auxiliary descriptor) and its command
+   * first selects OUTPUT_OPEN (including append and read-write) or
+   * OUTPUT_OPEN_TRUNCATE at one exact absolute pathname, with optional
+   * original auxiliary descriptor or open-mode filters and a command
    * policy; second selects the Bash wait invocation with a separate
    * command policy. Unknown persistent descriptor effects cannot pass.
    * The writer cohort is authored, not inferred from pathname identity.

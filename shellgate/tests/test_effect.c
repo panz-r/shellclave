@@ -11802,6 +11802,33 @@ static void test_parent_writer_and_all_aliases_release_before_force_wait(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "drain & exec 3>channel && log", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "drain & exec 3>>channel && wait -f", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.kind = SG_EFFECT_OUTPUT_OPEN;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "drain & exec 3>>channel && wait -f", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "drain & exec 3<>channel && wait -f", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "drain & exec 3<channel && wait -f", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "drain & exec 3>>channel && exec 3>&- && wait -f",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.path_open_modes = 1u << SHELL_DEP_PATH_OPEN_APPEND;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "drain & exec 3<>channel && wait -f", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "drain & exec 3>>channel && wait -f", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.original_open_descriptor_plus_one = 5u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "drain & exec 3>>channel && wait -f", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "drain & exec 4>>channel && wait -f", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.path_open_modes = 0u;
+  rule.first.original_open_descriptor_plus_one = 0u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate,
                     "if probe; then exec 3>channel 4>other; else wait -f; fi",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);

@@ -5869,6 +5869,7 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       traversal_unary_targets(&r->second) ||
       (r->invalidator && traversal_unary_targets(r->invalidator)))
     return false;
+  bool writer_release = r->action == SG_EFFECT_REQUIRE_PARENT_WRITER_RELEASE;
   bool setup_lifecycle = r->action == SG_EFFECT_REQUIRE_CLEANUP_ATTEMPT ||
                          r->action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED;
   if ((direct_open_scope_kind(r->first.kind) &&
@@ -5876,7 +5877,7 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
        r->action != SG_EFFECT_DENY_IF &&
        r->action != SG_EFFECT_RESTRICT_ON_MATCH &&
        !open_budget_action(r->action) && !prior_return_action(r->action) &&
-       !pipeline_setup_open_rule(r) && !setup_lifecycle) ||
+       !pipeline_setup_open_rule(r) && !setup_lifecycle && !writer_release) ||
       (pathname_budget_kind(r->first.kind) &&
        r->first.original_open_descriptor_plus_one &&
        !open_budget_action(r->action) && !prior_return_action(r->action) &&
@@ -6428,7 +6429,7 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
     return false;
   if ((direct_open_scope_kind(r->first.kind) && r->first.path_open_modes &&
        !pipeline_setup_open_rule(r) && !combined_open_budget(r) &&
-       !prior_return_action(r->action) && !setup_lifecycle &&
+       !prior_return_action(r->action) && !setup_lifecycle && !writer_release &&
        !((r->action == SG_EFFECT_DENY_IF ||
           r->action == SG_EFFECT_RESTRICT_ON_MATCH) &&
          unary_effect_rule(r))) ||
@@ -6852,7 +6853,8 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
            !r->first.operand_model->route_key_relative_to_invocation &&
            !r->second.operand_model->route_key_relative_to_invocation;
   if (r->action == SG_EFFECT_REQUIRE_PARENT_WRITER_RELEASE)
-    return r->first.kind == SG_EFFECT_OUTPUT_OPEN_TRUNCATE &&
+    return (r->first.kind == SG_EFFECT_OUTPUT_OPEN ||
+            r->first.kind == SG_EFFECT_OUTPUT_OPEN_TRUNCATE) &&
            r->second.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
            r->second.owner_policy && valid_clause(&r->first) &&
            valid_clause(&r->second) && r->first.path && r->first.path_length &&
@@ -33820,8 +33822,15 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
     const shell_dep_edge_t *edge = &graph->edges[opens->edges[j]];
     const shell_dep_node_t *node = &graph->nodes[edge->from];
     uint8_t doc = (uint8_t)edge->to;
-    if (graph->nodes[doc].doc.path_open_mode != SHELL_DEP_PATH_OPEN_TRUNCATE ||
-        (node->type == SHELL_NODE_CMD && node->cmd.execution_excluded))
+    unsigned mode = graph->nodes[doc].doc.path_open_mode;
+    if (node->type == SHELL_NODE_CMD && node->cmd.execution_excluded)
+      continue;
+    if (scope->kind == SG_EFFECT_OUTPUT_OPEN_TRUNCATE &&
+        mode != SHELL_DEP_PATH_OPEN_TRUNCATE)
+      continue;
+    fact_truth_t open_mode =
+        original_open_mode_grade(mode, scope->path_open_modes);
+    if (open_mode == FACT_NO)
       continue;
     fact_truth_t path = cached_open_document(graph, opens, scope, doc, NULL);
     fact_truth_t descriptor = original_open_descriptor_grade(
@@ -33835,7 +33844,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
     if (subject == FACT_NO)
       continue;
     bool exact = path == FACT_YES && descriptor == FACT_YES &&
-                 subject == FACT_YES && node->type == SHELL_NODE_CMD &&
+                 open_mode == FACT_YES && subject == FACT_YES &&
+                 node->type == SHELL_NODE_CMD &&
                  node->cmd.status_persistent_single_aux_edit ==
                      SHELL_DEP_AUX_EDIT_REBIND;
     shell_flow_owner_insert(exact ? &origins.writers : &origins.opaque,
