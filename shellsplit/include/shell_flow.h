@@ -1323,6 +1323,27 @@ bool shell_flow_wait_fresh_result_region(const shell_dep_graph_t *dep,
                                          shell_flow_point_set_t *fresh)
     SHELL_NONNULL(1, 2, 3, 5);
 
+enum {
+  SHELL_FLOW_WAIT_CANDIDATE_FIRST = 1u << 0,
+  SHELL_FLOW_WAIT_CANDIDATE_SECOND = 1u << 1,
+  SHELL_FLOW_WAIT_UNQUALIFIED = 1u << 2,
+};
+
+/* Project incoming result alternatives before each point of the same
+ * acyclic parent CFG. INVOCATION and SUCCESS identify the selected wait's
+ * reached INVOKE and raw-success ports. An unqualified route has no fresh
+ * result from that port; zero excludes a point in this projection only.
+ * On unequal tests against a still-identical saved operand, exclude that
+ * candidate. Distinct launch owners do not prove distinct runtime PID
+ * numbers. Supply point_count separate output slots; outputs are usable
+ * on true. O(points + edges) time and linear scratch on demand. */
+bool shell_flow_wait_result_routes(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule, uint16_t invocation,
+    uint16_t success, shell_flow_wait_result_candidates_t *candidates,
+    uint8_t *routes) SHELL_NONNULL(1, 2, 3, 4, 7, 8);
+
 typedef struct {
   /* Bitset of exact option configurations: bit n denotes enable mask n.
    * Zero excludes the invocation in this projection. Only structurally

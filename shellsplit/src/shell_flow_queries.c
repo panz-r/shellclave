@@ -3222,6 +3222,16 @@ static SHELL_NONNULL(1, 2, 3) bool flow_job_capture_matches(
   return length == doc->name_len && !memcmp(name, doc->name, length);
 }
 
+static SHELL_NONNULL(1, 2, 3) bool flow_job_clobbers_scalar(
+    const shell_dep_graph_t *dep, const shell_flow_point_t *point,
+    const char *name, size_t length) {
+  return (point->kind == SHELL_FLOW_JOB_CAPTURE &&
+          flow_job_capture_matches(dep, point, name, length)) ||
+         (point->kind == SHELL_FLOW_INVOKE &&
+          !shell_dep_job_analysis_preserves_scalar(
+              &dep->nodes[point->owner].cmd, name, length));
+}
+
 static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph, uint16_t at,
     flow_job_state_t *state, flow_scheduled_work_t *work) {
@@ -3354,11 +3364,12 @@ void shell_flow_saved_job_wait_index_build(
   flow_job_wait_index(dep, graph, commands, schedule, &state, out);
 }
 
-bool shell_flow_wait_result_candidate_owners(
+static SHELL_NONNULL(1, 2, 3, 4, 6) bool flow_wait_result_candidates(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
     const shell_flow_command_index_t *commands,
     const shell_flow_schedule_t *schedule, uint16_t invocation,
-    shell_flow_wait_result_candidates_t *out) {
+    shell_flow_wait_result_candidates_t *out,
+    uint8_t (*captures)[SHELL_FLOW_MAX_POINTS]) {
   const shell_flow_point_t *point = &graph->points[invocation];
   shell_flow_wait_result_candidates_t selected = {
       .owners = {SHELL_FLOW_NO_OWNER, SHELL_FLOW_NO_OWNER}};
@@ -3382,7 +3393,7 @@ bool shell_flow_wait_result_candidate_owners(
       flow_job_state_t state = {0};
       if (!selected.request.last_pid) {
         const shell_dep_wait_scalar_t *candidate = &selected.request.named[i];
-        state.saved = saved;
+        state.saved = captures ? captures[i] : saved;
         state.name = candidate->name;
         state.length = candidate->length;
       }
@@ -3394,6 +3405,15 @@ bool shell_flow_wait_result_candidate_owners(
   }
   *out = selected;
   return true;
+}
+
+bool shell_flow_wait_result_candidate_owners(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule, uint16_t invocation,
+    shell_flow_wait_result_candidates_t *out) {
+  return flow_wait_result_candidates(dep, graph, commands, schedule, invocation,
+                                     out, NULL);
 }
 
 bool shell_flow_wait_fresh_result_region(const shell_dep_graph_t *dep,
@@ -3425,17 +3445,99 @@ bool shell_flow_wait_fresh_result_region(const shell_dep_graph_t *dep,
     const shell_flow_point_t *point = &graph->points[at];
     if (at == success)
       after = FRESH;
-    else if (before & FRESH) {
-      if ((point->kind == SHELL_FLOW_JOB_CAPTURE &&
-           flow_job_capture_matches(dep, point, name, length)) ||
-          (point->kind == SHELL_FLOW_INVOKE &&
-           !shell_dep_job_analysis_preserves_scalar(
-               &dep->nodes[point->owner].cmd, name, length)))
-        after = STALE;
-    }
+    else if ((before & FRESH) &&
+             flow_job_clobbers_scalar(dep, point, name, length))
+      after = STALE;
     shell_flow_adjacency_t next = shell_flow_outgoing(graph, at);
     for (uint16_t e = 0; e < next.count; ++e)
       facts[next.points[e]] |= after;
+  }
+  return true;
+}
+
+static SHELL_NONNULL(1, 3) bool flow_wait_same_scalar(
+    const char *name, size_t length, const shell_dep_wait_scalar_t *role) {
+  return length == role->length && !memcmp(name, role->name, length);
+}
+
+static SHELL_NONNULL(1, 2, 4) unsigned flow_wait_operand_candidates(
+    const shell_flow_wait_result_candidates_t *candidates,
+    uint8_t captures[2][SHELL_FLOW_MAX_POINTS], uint16_t at, const char *name,
+    size_t length) {
+  unsigned result = 0;
+  for (unsigned k = 0; k < candidates->request.named_count; ++k)
+    if (captures[k][at] == candidates->owners[k] + 1u &&
+        flow_wait_same_scalar(name, length, &candidates->request.named[k]))
+      result |= 1u << k;
+  return result;
+}
+
+bool shell_flow_wait_result_routes(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule, uint16_t invocation,
+    uint16_t success, shell_flow_wait_result_candidates_t *candidates,
+    uint8_t *routes) {
+  shell_flow_point_set_t fresh;
+  if (graph->points[success].owner != graph->points[invocation].owner ||
+      !shell_flow_wait_fresh_result_region(dep, graph, schedule, success,
+                                           &fresh))
+    return false;
+  uint8_t captures[2][SHELL_FLOW_MAX_POINTS] = {{0}};
+  if (!flow_wait_result_candidates(dep, graph, commands, schedule, invocation,
+                                   candidates, captures))
+    return false;
+  unsigned count =
+      candidates->request.last_pid ? 1u : candidates->request.named_count;
+  unsigned selected = (1u << count) - 1u;
+  for (unsigned i = 0; i < count; ++i)
+    if (candidates->owners[i] == SHELL_FLOW_NO_OWNER)
+      return false;
+  memset(routes, 0, graph->point_count * sizeof routes[0]);
+  routes[SHELL_FLOW_ENTRY_ID] = SHELL_FLOW_WAIT_UNQUALIFIED;
+  for (uint16_t i = 0; i < schedule->order.count; ++i) {
+    uint16_t at = schedule->order.points[i];
+    unsigned before = routes[at];
+    if (!before)
+      continue;
+    const shell_flow_point_t *point = &graph->points[at];
+    bool exact = shell_flow_point_contains(&fresh, at);
+    unsigned after = at == success ? selected
+                     : exact       ? before
+                                   : SHELL_FLOW_WAIT_UNQUALIFIED;
+    routes[at] = exact ? before : SHELL_FLOW_WAIT_UNQUALIFIED;
+    unsigned equal_candidates = 0;
+    bool invert = false;
+    if (exact && point->kind == SHELL_FLOW_PREDICATE) {
+      const shell_dep_cmd_t *cmd = &dep->nodes[point->owner].cmd;
+      shell_dep_scalar_comparison_t comparison;
+      if (shell_dep_scalar_string_comparison(cmd, &comparison)) {
+        const shell_dep_wait_scalar_t *result = &candidates->request.result;
+        if (flow_wait_same_scalar(comparison.left, comparison.left_length,
+                                  result))
+          equal_candidates = flow_wait_operand_candidates(
+              candidates, captures, at, comparison.right,
+              comparison.right_length);
+        else if (flow_wait_same_scalar(comparison.right,
+                                       comparison.right_length, result))
+          equal_candidates = flow_wait_operand_candidates(
+              candidates, captures, at, comparison.left,
+              comparison.left_length);
+        invert = comparison.unequal ^ cmd->conditional_negated ^
+                 cmd->pipeline_negated;
+      }
+    }
+    for (uint8_t e = 0; e < point->successor_count; ++e) {
+      unsigned edge = after;
+      /* A captured operand's own result cannot be unequal to its
+       * unchanged numeric value. Do not assume another capture's number
+       * differs merely because its source owner differs. */
+      if (equal_candidates &&
+          shell_flow_predicate_edge_status(point, e) ==
+              (invert ? SHELL_STATUS_SUCCESS : SHELL_STATUS_FAILURE))
+        edge &= ~equal_candidates;
+      routes[point->successor[e]] |= (uint8_t)edge;
+    }
   }
   return true;
 }
