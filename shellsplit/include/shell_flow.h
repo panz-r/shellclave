@@ -1204,6 +1204,15 @@ shell_flow_time_bound_t shell_flow_time_bound(
     const shell_flow_time_event_t *events,
     const shell_flow_point_set_t *observed) SHELL_NONNULL(1, 2, 3, 4);
 
+/* Observe only the parent clock on the same schedule. Outstanding
+ * worker completion contributes at a declared join, not at every
+ * observation. Points observe their post-event parent clock; select an
+ * untimed milestone to read the clock at arrival. */
+shell_flow_time_bound_t shell_flow_time_bound_parent(
+    const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
+    const shell_flow_time_event_t *events,
+    const shell_flow_point_set_t *observed) SHELL_NONNULL(1, 2, 3, 4);
+
 #define SHELL_FLOW_MIXED_ORIGIN (UINT16_MAX - 1u)
 
 /* Most recent selected barrier on every modeled route to each point

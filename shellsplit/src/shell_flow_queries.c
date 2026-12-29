@@ -2877,12 +2877,34 @@ static inline SHELL_NONNULL(2) void flow_time_merge(flow_time_prefix_t now,
 
 static inline SHELL_NONNULL(1, 2) void flow_time_observe(
     const shell_flow_point_set_t *observed, shell_flow_time_bound_t *bound,
-    uint16_t at, flow_time_prefix_t now) {
+    uint16_t at, flow_time_prefix_t now, bool parent_only) {
   if (shell_flow_point_contains(observed, at)) {
-    uint64_t completion = now.worker > now.parent ? now.worker : now.parent;
+    uint64_t completion =
+        parent_only || now.parent > now.worker ? now.parent : now.worker;
     if (bound->point == SHELL_FLOW_NO_POINT || completion > bound->units)
       *bound = (shell_flow_time_bound_t){completion, at};
   }
+}
+
+static SHELL_NONNULL(1, 2, 3, 4) shell_flow_time_bound_t
+    flow_time_bound_ordered(const shell_flow_graph_t *graph,
+                            const shell_flow_order_t *order,
+                            const shell_flow_time_event_t *events,
+                            const shell_flow_point_set_t *observed,
+                            bool parent_only) {
+  flow_time_prefix_t incoming[SHELL_FLOW_MAX_POINTS];
+  memset(incoming, 0, graph->point_count * sizeof(*incoming));
+  shell_flow_time_bound_t bound = {0, SHELL_FLOW_NO_POINT};
+  for (uint16_t i = 0; i < order->count; ++i) {
+    uint16_t at = order->points[i];
+    flow_time_prefix_t now = flow_time_step(incoming[at], events[at]);
+    flow_time_observe(observed, &bound, at, now, parent_only);
+    /* Each max-plus transfer commutes with the lane-wise maximum. */
+    shell_flow_adjacency_t next = shell_flow_outgoing(graph, at);
+    for (uint16_t j = 0; j < next.count; ++j)
+      flow_time_merge(now, &incoming[next.points[j]]);
+  }
+  return bound;
 }
 
 shell_flow_time_bound_t
@@ -2890,19 +2912,7 @@ shell_flow_time_bound_ordered(const shell_flow_graph_t *graph,
                               const shell_flow_order_t *order,
                               const shell_flow_time_event_t *events,
                               const shell_flow_point_set_t *observed) {
-  flow_time_prefix_t incoming[SHELL_FLOW_MAX_POINTS];
-  memset(incoming, 0, graph->point_count * sizeof(*incoming));
-  shell_flow_time_bound_t bound = {0, SHELL_FLOW_NO_POINT};
-  for (uint16_t i = 0; i < order->count; ++i) {
-    uint16_t at = order->points[i];
-    flow_time_prefix_t now = flow_time_step(incoming[at], events[at]);
-    flow_time_observe(observed, &bound, at, now);
-    /* Each max-plus transfer commutes with the lane-wise maximum. */
-    shell_flow_adjacency_t next = shell_flow_outgoing(graph, at);
-    for (uint16_t j = 0; j < next.count; ++j)
-      flow_time_merge(now, &incoming[next.points[j]]);
-  }
-  return bound;
+  return flow_time_bound_ordered(graph, order, events, observed, false);
 }
 
 /* Every event in an SCC can be revisited before every exit edge.
@@ -2941,14 +2951,14 @@ static SHELL_NONNULL(1, 4) flow_time_prefix_t
   return prefix;
 }
 
-shell_flow_time_bound_t
-shell_flow_time_bound(const shell_flow_graph_t *graph,
-                      const shell_flow_schedule_t *schedule,
-                      const shell_flow_time_event_t *events,
-                      const shell_flow_point_set_t *observed) {
+static SHELL_NONNULL(1, 2, 3, 4) shell_flow_time_bound_t
+    flow_time_bound(const shell_flow_graph_t *graph,
+                    const shell_flow_schedule_t *schedule,
+                    const shell_flow_time_event_t *events,
+                    const shell_flow_point_set_t *observed, bool parent_only) {
   if (schedule->acyclic)
-    return shell_flow_time_bound_ordered(graph, &schedule->order, events,
-                                         observed);
+    return flow_time_bound_ordered(graph, &schedule->order, events, observed,
+                                   parent_only);
   const shell_flow_components_t *components = &schedule->components;
   flow_time_prefix_t incoming[SHELL_FLOW_MAX_POINTS];
   memset(incoming, 0, components->count * sizeof(*incoming));
@@ -2963,7 +2973,7 @@ shell_flow_time_bound(const shell_flow_graph_t *graph,
       now = flow_time_step(now, events[components->points[first]]);
     for (uint16_t i = first; i < last; ++i) {
       uint16_t at = components->points[i];
-      flow_time_observe(observed, &bound, at, now);
+      flow_time_observe(observed, &bound, at, now, parent_only);
       shell_flow_adjacency_t next = shell_flow_outgoing(graph, at);
       for (uint16_t j = 0; j < next.count; ++j) {
         uint16_t to = components->component[next.points[j]];
@@ -2973,6 +2983,22 @@ shell_flow_time_bound(const shell_flow_graph_t *graph,
     }
   }
   return bound;
+}
+
+shell_flow_time_bound_t
+shell_flow_time_bound(const shell_flow_graph_t *graph,
+                      const shell_flow_schedule_t *schedule,
+                      const shell_flow_time_event_t *events,
+                      const shell_flow_point_set_t *observed) {
+  return flow_time_bound(graph, schedule, events, observed, false);
+}
+
+shell_flow_time_bound_t
+shell_flow_time_bound_parent(const shell_flow_graph_t *graph,
+                             const shell_flow_schedule_t *schedule,
+                             const shell_flow_time_event_t *events,
+                             const shell_flow_point_set_t *observed) {
+  return flow_time_bound(graph, schedule, events, observed, true);
 }
 
 static uint32_t flow_umask_copy(uint32_t effect, uint32_t before) {
