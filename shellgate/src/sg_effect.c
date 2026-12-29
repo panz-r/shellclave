@@ -5611,6 +5611,11 @@ static SHELL_NONNULL(1) bool pipe_key_inherited_rule(
 
 static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
                                            uint8_t *pipe_rows) {
+  if (r->action == SG_EFFECT_REQUIRE_HANDLED_PENDING_PREFIX
+          ? !r->pending_count || r->pending_count > 64u ||
+                r->pending_first > SIZE_MAX - (r->pending_count - 1u)
+          : r->pending_first || r->pending_count)
+    return false;
   const sg_effect_ordered_copy_t copy = r->ordered_copy;
   if (r->action != SG_EFFECT_REQUIRE_ORDERED_COPY &&
       (copy.direction || copy.from || copy.to || copy.count))
@@ -6624,6 +6629,15 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
            valid_clause(&r->second) &&
            !r->first.operand_model->route_key_relative_to_invocation &&
            !r->second.operand_model->route_key_relative_to_invocation;
+  if (r->action == SG_EFFECT_REQUIRE_HANDLED_PENDING_PREFIX)
+    return r->first.kind == SG_EFFECT_COMMAND_KEY &&
+           r->second.kind == SG_EFFECT_COMMAND_KEY && !r->join &&
+           !r->invalidator && valid_clause(&r->first) &&
+           valid_clause(&r->second) &&
+           !r->first.operand_model->route_key_relative_to_invocation &&
+           !r->second.operand_model->route_key_relative_to_invocation &&
+           !r->first.operand_model->command_key_from_explicit_executable &&
+           !r->second.operand_model->command_key_from_explicit_executable;
   if (r->action == SG_EFFECT_REQUIRE_PRIOR_MULTIPLICITY)
     return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
            r->second.kind == SG_EFFECT_COMMAND && r->second.owner_policy &&
@@ -7687,7 +7701,8 @@ static SHELL_NONNULL(1) bool unary_cwd_match_rule(
  * once; evaluating the policy still builds each needed index lazily. */
 static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
   if (rule->action == SG_EFFECT_REQUIRE_INVARIANT_INVOCATION_COUNT ||
-      rule->action == SG_EFFECT_REQUIRE_PRIOR_MULTIPLICITY)
+      rule->action == SG_EFFECT_REQUIRE_PRIOR_MULTIPLICITY ||
+      rule->action == SG_EFFECT_REQUIRE_HANDLED_PENDING_PREFIX)
     return SG_FLOW_UNARY_COMMAND;
   if (rule->action == SG_EFFECT_REQUIRE_ORDERED_COPY)
     return SG_FLOW_UNARY_COMMAND;
@@ -27842,6 +27857,100 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t
   return SG_OK;
 }
 
+/* Credit only an admitted handler's definite raw success. For each
+ * acknowledgment, check every still-missing offset with one word mask.
+ * Per-offset absence flows independently, so mutually exclusive successes
+ * for different offsets cannot manufacture a completed prefix at a join. */
+static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t eval_handled_prefix(
+    const sg_effect_step_t *step, const shell_dep_graph_t *graph,
+    const shell_flow_graph_t *flow, const shell_flow_point_set_t *reached,
+    const shell_flow_command_index_t *commands, flow_schedule_cache_t *schedule,
+    command_subject_index_t *subjects, uint32_t *visits,
+    sg_effect_result_t *best, int *rank) {
+  uint32_t charge = 2u * graph->node_count;
+  if (charge > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += charge;
+  uint64_t observed[SHELL_DEP_MAX_NODES] = {0};
+  uint64_t covered[SHELL_FLOW_MAX_POINTS] = {0};
+  uint64_t seed = 0;
+  size_t first = step->rule.pending_first;
+  size_t last = first + (step->rule.pending_count - 1u);
+  uint8_t witness = SHELL_FLOW_NO_OWNER;
+  for (uint32_t owner = 0; owner < graph->node_count; ++owner) {
+    const shell_dep_node_t *node = &graph->nodes[owner];
+    shell_flow_invocation_status_t status =
+        commands
+            ? shell_flow_command_invocation_status(commands, (uint8_t)owner)
+            : SHELL_FLOW_INVOCATION_UNMODELED;
+    if (status == SHELL_FLOW_INVOCATION_UNREACHED)
+      continue;
+    operand_storage_t storage;
+    sg_effect_operand_bytes_t key;
+    sg_error_t error = SG_OK;
+    fact_truth_t ack = selected_command_key(node, &step->rule.second, &storage,
+                                            &key, &error, subjects, NULL);
+    if (error != SG_OK)
+      return error;
+    if (ack == FACT_NO)
+      continue;
+    size_t offset;
+    if (!flow || status != SHELL_FLOW_INVOCATION_REACHED || ack != FACT_YES ||
+        !key.length ||
+        decimal_interval(key.data, key.length, first, last, &offset) !=
+            FACT_YES) {
+      witness = (uint8_t)owner;
+      break;
+    }
+    unsigned index = (unsigned)(offset - first);
+    uint64_t prefix = shell_flow_label_plane(1u, (uint8_t)(index + 1u));
+    seed |= prefix;
+    /* Command anchors map owner to point only in the phase census. Keep
+     * the packed prefix on that owner until projecting the phase. */
+    observed[owner] = prefix;
+  }
+  if (witness == SHELL_FLOW_NO_OWNER && seed) {
+    ensure_flow_schedule(flow, reached, schedule);
+    charge =
+        (3u * flow->point_count) *
+        (schedule->value.acyclic ? 1u : (unsigned)step->rule.pending_count);
+    if (charge > SG_EFFECT_MAX_VISITS - *visits)
+      return SG_ERR_TRUNC;
+    *visits += charge;
+    for (uint16_t j = 0; j < commands->success_count; ++j) {
+      uint16_t at = commands->success[j];
+      uint8_t owner = flow->points[at].owner;
+      const shell_dep_node_t *node = &graph->nodes[owner];
+      sg_error_t error = SG_OK;
+      operand_storage_t storage;
+      sg_effect_operand_bytes_t key;
+      fact_truth_t handled = selected_command_key(
+          node, &step->rule.first, &storage, &key, &error, subjects, NULL);
+      if (error != SG_OK)
+        return error;
+      size_t offset;
+      if (handled == FACT_YES && key.length &&
+          decimal_interval(key.data, key.length, first, last, &offset) ==
+              FACT_YES)
+        covered[at] = UINT64_C(1) << (offset - first);
+    }
+    uint64_t observations[SHELL_FLOW_MAX_POINTS] = {0};
+    for (uint16_t j = 0; j < commands->invocation_count; ++j) {
+      uint16_t at = commands->invocation[j];
+      observations[at] = observed[flow->points[at].owner];
+    }
+    uint64_t seeds[SHELL_FLOW_MAX_POINTS] = {[SHELL_FLOW_ENTRY_ID] = seed};
+    uint16_t at = shell_flow_mask_barrier_witness(flow, &schedule->value, seeds,
+                                                  observations, covered);
+    if (at != SHELL_FLOW_NO_POINT)
+      witness = flow->points[at].owner;
+  }
+  if (witness != SHELL_FLOW_NO_OWNER)
+    consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, witness,
+             UINT32_MAX);
+  return SG_OK;
+}
+
 /* Project two roles onto the shared command phase index and reuse the SCC
  * count kernel. A possible checkpoint is queried too; its absence is not
  * a lower count for the routes on which it is actually visited. */
@@ -41819,6 +41928,15 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
       error =
           eval_each_argument(step, graph, commands_indexed ? &commands : NULL,
                              arguments, &each_argument, &visits, &best, &rank);
+      if (error != SG_OK)
+        return error;
+      continue;
+    }
+    if (step->rule.action == SG_EFFECT_REQUIRE_HANDLED_PENDING_PREFIX) {
+      error = eval_handled_prefix(step, graph, modeled ? &flow : NULL,
+                                  modeled ? &reached : NULL,
+                                  commands_indexed ? &commands : NULL,
+                                  &schedule, &subjects, &visits, &best, &rank);
       if (error != SG_OK)
         return error;
       continue;

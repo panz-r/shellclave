@@ -4333,6 +4333,12 @@ typedef enum {
    * requested. Independent rules describe a finite manifest. */
   SG_EFFECT_REQUIRE_PRIOR_MULTIPLICITY,
 
+  /* Bound a pending interval to 1..64 exact decimal offsets. A selected
+   * acknowledgment requires a selected handler raw success for each offset
+   * from pending_first through its requested offset. The policy's command
+   * contracts associate operands with actions; this is not broker state. */
+  SG_EFFECT_REQUIRE_HANDLED_PENDING_PREFIX,
+
   /* A COMMAND_HELPER_KEY labels a wrapper invocation for the same
    * route-local distinct-byte-key caps. Do not mix keys from exclusive
    * alternatives or treat several calls with one key as distinct. */
@@ -4926,6 +4932,10 @@ typedef struct {
   /* REQUIRE_PRIOR_MULTIPLICITY only. Zero requires no prior contribution. */
   uint16_t prior_multiplicity;
   bool prior_multiplicity_raw_success;
+  /* REQUIRE_HANDLED_PENDING_PREFIX only; first is the handler COMMAND_KEY,
+   * second is the acknowledgment COMMAND_KEY. */
+  size_t pending_first;
+  uint8_t pending_count;
 } sg_effect_rule_t;
 
 #define SG_EFFECT_MAX_ATTEMPTS 8u

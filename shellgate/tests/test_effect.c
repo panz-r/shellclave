@@ -11919,6 +11919,65 @@ static void test_final_newline_loss_through_capture_replay(void) {
   st_policy_free(producer);
 }
 
+static void
+test_acknowledgment_requires_success_for_every_pending_offset(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *handle = command_policy("handle *");
+  st_policy_t *ack = command_policy("ack *");
+  sg_effect_operand_model_t handler = {
+      .shape_policy = handle, .command = OPERAND_TEXT("handle"), .argument = 1};
+  sg_effect_operand_model_t acknowledgment = {
+      .shape_policy = ack, .command = OPERAND_TEXT("ack"), .argument = 1};
+  sg_effect_rule_t rule = {
+      .id = 60682,
+      .first = {.kind = SG_EFFECT_COMMAND_KEY,
+                .owner_policy = handle,
+                .operand_model = &handler},
+      .second = {.kind = SG_EFFECT_COMMAND_KEY,
+                 .owner_policy = ack,
+                 .operand_model = &acknowledgment},
+      .action = SG_EFFECT_REQUIRE_HANDLED_PENDING_PREFIX,
+      .outcome = SG_VERDICT_DENY,
+      .pending_first = 1,
+      .pending_count = 64,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "handle 3 && handle 1 && ack 1", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "handle 3 && handle 1 && ack 3", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "handle 3 && handle 1 && handle 2 && ack 3", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "handle 3 && handle 1 && handle 1 && ack 3", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "handle 1; ack 1", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "handle 1 <missing || ack 1", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  check(gate,
+        "if probe; then handle 1 || exit; else handle 2 || exit; fi; ack 2",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "handle 1 && ack 64", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "handle 1 && ack 65", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "handle 1 && ack \"$next\"", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "false && ack 7", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.pending_first = 7;
+  rule.pending_count = 1;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "handle 7 && ack 7", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.pending_count = 65;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.pending_count = 2;
+  rule.pending_first = SIZE_MAX;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(ack);
+  st_policy_free(handle);
+}
+
 static void test_manifest_checks_prior_multiplicity_at_each_checkpoint(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -70764,6 +70823,7 @@ int main(void) {
   test_label_bounds_actual_argv_bytes();
   test_ordered_copy_requires_intact_source();
   test_manifest_checks_prior_multiplicity_at_each_checkpoint();
+  test_acknowledgment_requires_success_for_every_pending_offset();
   test_final_newline_loss_through_capture_replay();
   test_cartesian_tuples_require_each_field_admitted();
   test_public_observation_count_must_not_depend_on_branch();
