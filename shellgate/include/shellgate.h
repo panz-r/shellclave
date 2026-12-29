@@ -2891,6 +2891,11 @@ typedef struct {
    * option or a long option with "=". Effective equal bytes are insufficient.
    */
   bool helper_directory_prefix_requires_literal;
+  /* Also require that the literal attached long option occur as an
+   * independent control in the outer grammar, not as another option's
+   * payload. A prior split occurrence of the same option prevents this
+   * first-control contract from selecting a later attached spelling. */
+  bool helper_directory_prefix_requires_independent_option;
   /* On helper directory, executable and pathname-selected setting
    * selectors, and unary effective helper pathname tails, require it to
    * be an independent source-literal argv field.

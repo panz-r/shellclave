@@ -489,6 +489,8 @@ static SHELL_NONNULL(1, 2) bool same_helper_directory_contract(
              b->helper_directory_split_option_uses_last &&
          a->helper_directory_prefix_requires_literal ==
              b->helper_directory_prefix_requires_literal &&
+         a->helper_directory_prefix_requires_independent_option ==
+             b->helper_directory_prefix_requires_independent_option &&
          a->helper_directory_relative_to_wrapper ==
              b->helper_directory_relative_to_wrapper &&
          a->helper_directory_require_source_literal ==
@@ -3909,6 +3911,15 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
       (c->helper_directory_require_source_literal ||
        !valid_literal_attached_option_prefix(c->helper_directory_prefix)))
     return false;
+  if (c->helper_directory_prefix_requires_independent_option) {
+    sg_effect_operand_bytes_t prefix = c->helper_directory_prefix;
+    if (!c->helper_directory_prefix_requires_literal || prefix.length < 4u ||
+        !c->operand_model || c->operand_model->from_end ||
+        !setting_named_slot(
+            c->operand_model->window_value_options,
+            (sg_effect_operand_bytes_t){prefix.data, prefix.length - 1u}))
+      return false;
+  }
   if ((c->helper_directory_relative_to_wrapper ||
        helper_directory_kind(c->kind)) &&
       !c->helper_directory_argument)
@@ -15770,6 +15781,7 @@ typedef enum {
   OPTION_WINDOW_TAIL,
   OPTION_WINDOW_FIRST_VALUE,
   OPTION_WINDOW_LAST_VALUE,
+  OPTION_WINDOW_FIRST_LONG_ATTACHED,
 } option_window_projection_t;
 
 static SHELL_NONNULL(1, 2, 5) fact_truth_t
@@ -15814,8 +15826,20 @@ static SHELL_NONNULL(1, 2, 5) fact_truth_t
                     window_short_cluster_value_offset(short_values, &field) ==
                         field.payload_length &&
                     field.payload_length > 0u);
-    if ((capture_option_value == expect_value) &&
-        same_operand_word(field.payload, field.payload_length, marker)) {
+    if (projection == OPTION_WINDOW_FIRST_LONG_ATTACHED) {
+      if (field.payload_length >= marker.length &&
+          operand_prefix((const char *)field.payload, field.payload_length,
+                         marker)) {
+        if (field_index)
+          *field_index = index;
+        *first = field;
+        return FACT_YES;
+      }
+      if (expect_value && field.payload_length + 1u == marker.length &&
+          !memcmp(field.payload, marker.data, field.payload_length))
+        return FACT_NO;
+    } else if ((capture_option_value == expect_value) &&
+               same_operand_word(field.payload, field.payload_length, marker)) {
       if (field_index)
         *field_index = index + 1u;
       if (shell_netstring_iter_next(&iter, first) != SHELL_NETSTRING_OK)
@@ -16760,18 +16784,23 @@ static SHELL_NONNULL(1, 2, 3) sg_effect_operand_bytes_t
   if (!position || position >= head_index)
     return (sg_effect_operand_bytes_t){0};
   sg_effect_operand_bytes_t split = clause->helper_directory_split_option;
-  if (split.length) {
+  bool attached = clause->helper_directory_prefix_requires_independent_option;
+  if (split.length || attached) {
     const sg_effect_operand_model_t *model = clause->operand_model;
+    sg_effect_operand_bytes_t marker =
+        attached ? clause->helper_directory_prefix : split;
+    option_window_projection_t mode =
+        attached ? OPTION_WINDOW_FIRST_LONG_ATTACHED
+        : clause->helper_directory_split_option_uses_last
+            ? OPTION_WINDOW_LAST_VALUE
+            : OPTION_WINDOW_FIRST_VALUE;
     shell_netstring_view_t start;
     size_t index;
     if (!framed_operand_view((const char *)argv, outer_length, model->argument,
                              &start, NULL) ||
-        scan_option_window(model, start.record,
-                           outer_length - (size_t)(start.record - argv),
-                           model->argument, &field, split, &index,
-                           clause->helper_directory_split_option_uses_last
-                               ? OPTION_WINDOW_LAST_VALUE
-                               : OPTION_WINDOW_FIRST_VALUE) != FACT_YES ||
+        scan_option_window(
+            model, start.record, outer_length - (size_t)(start.record - argv),
+            model->argument, &field, marker, &index, mode) != FACT_YES ||
         index != position)
       return (sg_effect_operand_bytes_t){0};
   } else if (!framed_operand_view((const char *)argv, outer_length, position,
