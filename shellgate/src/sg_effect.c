@@ -3841,6 +3841,10 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
   if ((c->literal_stdin_prefix.data || c->literal_stdin_prefix.length) &&
       c->kind != SG_EFFECT_COMMAND_LITERAL_STDIN_PREFIX)
     return false;
+  if ((c->decimal_capture_pattern.data || c->decimal_capture_pattern.length ||
+       c->decimal_capture_argument || c->decimal_capture_slot) &&
+      c->kind != SG_EFFECT_COMMAND_DECIMAL_CAPTURE_ORIGIN)
+    return false;
   if (c->auxiliary_operand_open_origin &&
       ((c->kind != SG_EFFECT_AUX_FD_FILE_IS_OPERAND &&
         c->kind != SG_EFFECT_COMMAND_DESCRIPTOR_FILE_IN_OPERAND_TREE &&
@@ -4812,6 +4816,15 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
   }
   if (cwd_kind(c->kind))
     return c->path && valid_path(c->path, c->path_length);
+  if (c->kind == SG_EFFECT_COMMAND_DECIMAL_CAPTURE_ORIGIN) {
+    sg_effect_operand_bytes_t pattern = c->decimal_capture_pattern;
+    return c->owner_policy && !c->path && !c->path_length && !c->peer_policy &&
+           !c->operand_model && pattern.data && pattern.length &&
+           pattern.length <= 64u && !memchr(pattern.data, 0, pattern.length) &&
+           c->decimal_capture_argument &&
+           c->decimal_capture_argument < SHELL_DEP_MAX_TOKENS &&
+           c->decimal_capture_slot <= 1u;
+  }
   if (c->kind == SG_EFFECT_COMMAND_LITERAL_STDIN_PREFIX)
     return c->owner_policy && !c->path && !c->path_length && !c->peer_policy &&
            c->literal_stdin_prefix.data && c->literal_stdin_prefix.length &&
@@ -6945,6 +6958,11 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
            r->second.kind == SG_EFFECT_COMMAND && r->second.owner_policy &&
            !r->join && !r->invalidator && valid_clause(&r->first) &&
            valid_clause(&r->second);
+  if (r->first.kind == SG_EFFECT_COMMAND_DECIMAL_CAPTURE_ORIGIN ||
+      r->second.kind == SG_EFFECT_COMMAND_DECIMAL_CAPTURE_ORIGIN)
+    return r->first.kind == SG_EFFECT_COMMAND_DECIMAL_CAPTURE_ORIGIN &&
+           r->action == SG_EFFECT_REQUIRE && !r->invalidator &&
+           unary_effect_rule(r) && valid_clause(&r->first);
   if (r->first.kind == SG_EFFECT_COMMAND_LITERAL_STDIN_PREFIX ||
       r->second.kind == SG_EFFECT_COMMAND_LITERAL_STDIN_PREFIX)
     return r->first.kind == SG_EFFECT_COMMAND_LITERAL_STDIN_PREFIX &&
@@ -7991,7 +8009,8 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
       rule->action == SG_EFFECT_REQUIRE_EACH_ARGUMENT_ADMITTED)
     return SG_FLOW_UNARY_COMMAND;
   if (rule->first.kind == SG_EFFECT_COMMAND_ENTRY_POSITIONALS ||
-      rule->first.kind == SG_EFFECT_COMMAND_LITERAL_STDIN_PREFIX)
+      rule->first.kind == SG_EFFECT_COMMAND_LITERAL_STDIN_PREFIX ||
+      rule->first.kind == SG_EFFECT_COMMAND_DECIMAL_CAPTURE_ORIGIN)
     return SG_FLOW_UNARY_COMMAND;
   if (whole_background_action(rule->action))
     return 0; /* Workspace selection must use the parent continuation. */
@@ -8706,6 +8725,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) size_t
   text += clause->traversal_excluded_subtrees.length;
   text += clause->traversal_allowed_subtrees.length;
   text += clause->literal_stdin_prefix.length;
+  text += clause->decimal_capture_pattern.length;
   if (!clause->operand_model)
     return text;
   ++*models;
@@ -8742,6 +8762,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) void compile_clause(
   copy_operand_bytes(&c->traversal_excluded_subtrees, next_text);
   copy_operand_bytes(&c->traversal_allowed_subtrees, next_text);
   copy_operand_bytes(&c->literal_stdin_prefix, next_text);
+  copy_operand_bytes(&c->decimal_capture_pattern, next_text);
   if (c->operand_model) {
     sg_installed_operand_model_t *installed = (*next_model)++;
     sg_effect_operand_model_t *model = &installed->spec;
@@ -28589,6 +28610,136 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t eval_fresh_getopts_batch(
   return SG_OK;
 }
 
+typedef struct {
+  bool ready;
+  /* Zero means no arrival was considered. NO_OWNER means unproved or
+   * conflicting arrivals; otherwise contains a producer's biased owner. */
+  uint8_t source[SHELL_DEP_MAX_NODES];
+} decimal_capture_origin_memo_t;
+
+static SHELL_NONNULL(1, 2, 3, 4, 5) void index_decimal_capture_consumers(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule,
+    decimal_capture_origin_memo_t *memo) {
+  uint16_t origins[SHELL_FLOW_MAX_POINTS];
+  shell_flow_decimal_capture_origins(dep, flow, schedule, origins);
+  for (uint16_t i = 0; i < commands->invocation_count; ++i) {
+    uint16_t at = commands->invocation[i], from = origins[at];
+    uint8_t owner = flow->points[at].owner, producer = SHELL_FLOW_NO_OWNER;
+    if (from < flow->point_count &&
+        flow->points[from].kind == SHELL_FLOW_PREDICATE) {
+      uint8_t candidate = flow->points[from].owner;
+      if (dep->nodes[candidate].cmd.conditional_predicate ==
+          SHELL_CONDITIONAL_DECIMAL_CAPTURE)
+        producer = (uint8_t)(candidate + 1u);
+    }
+    uint8_t *saved = &memo->source[owner];
+    *saved = !*saved || *saved == producer ? producer : SHELL_FLOW_NO_OWNER;
+  }
+  memo->ready = true;
+}
+
+static SHELL_NONNULL(1, 2) fact_truth_t
+    decimal_capture_argument_matches(const shell_dep_cmd_t *cmd,
+                                     const sg_effect_clause_t *clause) {
+  unsigned at = clause->decimal_capture_argument;
+  if (!cmd->effective_command_known || cmd->effective_command_token != 0 ||
+      cmd->effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT ||
+      cmd->backgrounded || cmd->status_pipeline ||
+      (cmd->group_kinds & SHELL_GROUP_SUBSHELL))
+    return FACT_UNKNOWN;
+  for (unsigned j = 1u; j < at && j < cmd->token_count; ++j) {
+    size_t width;
+    if (!shell_word_visit_static_argument(cmd->tokens[j], cmd->token_lens[j],
+                                          NULL, NULL, &width))
+      return FACT_UNKNOWN;
+  }
+  if (at >= cmd->token_count)
+    return FACT_NO;
+  unsigned slot;
+  if (shell_word_quoted_match_reference(cmd->tokens[at], cmd->token_lens[at],
+                                        &slot))
+    return slot == clause->decimal_capture_slot ? FACT_YES : FACT_NO;
+  size_t width;
+  return shell_word_visit_static_argument(cmd->tokens[at], cmd->token_lens[at],
+                                          NULL, NULL, &width)
+             ? FACT_NO
+             : FACT_UNKNOWN;
+}
+
+static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t
+    eval_decimal_capture_origin(
+        const sg_effect_step_t *step, const shell_dep_graph_t *graph,
+        const shell_flow_graph_t *flow, const shell_flow_point_set_t *reached,
+        const shell_flow_command_index_t *commands,
+        flow_schedule_cache_t *schedule, decimal_capture_origin_memo_t *memo,
+        uint32_t *visits, sg_effect_result_t *best, int *rank) {
+  uint32_t cursor = 0;
+  const sg_effect_clause_t *clause = &step->rule.first;
+  for (;;) {
+    uint32_t owner =
+        next_effect_owner(commands, graph->node_count, &cursor, visits);
+    if (owner == EFFECT_OWNER_LIMIT)
+      return SG_ERR_TRUNC;
+    if (owner == EFFECT_OWNER_END)
+      return SG_OK;
+    const shell_dep_node_t *node = &graph->nodes[owner];
+    if (node->type != SHELL_NODE_CMD ||
+        node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count)
+      continue;
+    sg_error_t error = SG_OK;
+    fact_truth_t selected =
+        request_head_policy(&node->cmd, clause->owner_policy, &error);
+    if (error != SG_OK)
+      return error;
+    if (selected == FACT_NO)
+      continue;
+    fact_truth_t met = FACT_UNKNOWN;
+    uint32_t source = UINT32_MAX;
+    if (selected == FACT_YES && commands &&
+        shell_flow_command_invocation_status(commands, (uint8_t)owner) ==
+            SHELL_FLOW_INVOCATION_REACHED) {
+      met = decimal_capture_argument_matches(&node->cmd, clause);
+      if (met == FACT_YES) {
+        if (!memo->ready) {
+          uint32_t charge = 4u * flow->point_count;
+          if (charge > SG_EFFECT_MAX_VISITS - *visits)
+            return SG_ERR_TRUNC;
+          *visits += charge;
+          ensure_flow_schedule(flow, reached, schedule);
+          index_decimal_capture_consumers(graph, flow, commands,
+                                          &schedule->value, memo);
+        }
+        met = FACT_UNKNOWN;
+        uint8_t from = memo->source[owner];
+        if (from && from != SHELL_FLOW_NO_OWNER) {
+          source = from - 1u;
+          const shell_dep_cmd_t *producer = &graph->nodes[source].cmd;
+          const char *value;
+          size_t length;
+          shell_dep_capture_state_t state = shell_dep_decimal_capture_slot(
+              producer, clause->decimal_capture_slot, &value, &length);
+          if (state != SHELL_DEP_CAPTURE_UNPROVED)
+            met = state == SHELL_DEP_CAPTURE_SET &&
+                          equal_operand_bytes(
+                              clause->decimal_capture_pattern,
+                              (sg_effect_operand_bytes_t){
+                                  producer->conditional_operands[1],
+                                  producer->conditional_operand_lengths[1]})
+                      ? FACT_YES
+                      : FACT_NO;
+        }
+      }
+    }
+    fact_truth_t violation = requirement_violation(selected, met);
+    consider(best, rank, step, violation, UINT32_MAX, UINT32_MAX, owner,
+             source);
+    if (violation == FACT_YES)
+      return SG_OK;
+  }
+}
+
 /* A caller supplies one event ID (zero is absent) per command phase.
  * Resolve phase ports through the same reached sparse census for both
  * authored protocols and policy-generated transition tables. */
@@ -44062,6 +44213,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
   effect_incidence_t incidence;
   incidence.ready = false;
   literal_input_prefix_memo_t literal_stdin_memo = {0};
+  decimal_capture_origin_memo_t decimal_capture_memo = {0};
   shell_flow_path_setup_index_t path_order;
   bool path_order_ready = false;
   sg_effect_result_t best = {.status = SG_EFFECT_NO_MATCH};
@@ -45147,6 +45299,15 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
       continue;
     }
     if (queries & (SG_FLOW_UNARY_COMMAND | SG_FLOW_SETUP_LIMIT)) {
+      if (step->rule.first.kind == SG_EFFECT_COMMAND_DECIMAL_CAPTURE_ORIGIN) {
+        error = eval_decimal_capture_origin(
+            step, graph, modeled ? &flow : NULL, modeled ? &reached : NULL,
+            commands_indexed ? &commands : NULL, &schedule,
+            &decimal_capture_memo, &visits, &best, &rank);
+        if (error != SG_OK)
+          return error;
+        continue;
+      }
       if (step->rule.first.kind == SG_EFFECT_COMMAND_LITERAL_STDIN_PREFIX) {
         error = eval_literal_stdin_prefix(
             step, graph, modeled ? &commands : NULL, &subjects,

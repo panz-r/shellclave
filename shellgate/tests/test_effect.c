@@ -13365,6 +13365,52 @@ static void test_explicit_option_batches_require_successful_cursor_reset(void) {
   st_policy_free(batch);
 }
 
+static void
+test_decimal_capture_operand_requires_its_live_declared_pattern(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  st_policy_t *bill = command_policy("bill");
+  char pattern[] = "inv([0123456789]+)";
+  const sg_effect_rule_t rule = {
+      .id = 60699,
+      .first = {.kind = SG_EFFECT_COMMAND_DECIMAL_CAPTURE_ORIGIN,
+                .owner_policy = bill,
+                .decimal_capture_pattern = {pattern, sizeof pattern - 1u},
+                .decimal_capture_argument = 1,
+                .decimal_capture_slot = 1},
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  pattern[0] = 'x'; /* Compiled text is owned by the installed policy. */
+  check(gate, "[[ inv42 =~ inv([0123456789]+) ]]; bill \"${BASH_REMATCH[1]}\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "[[ inv42 =~ inv([0123456789]+) ]]; "
+        "[[ zone7 =~ zone([0123456789]+) ]]; bill \"${BASH_REMATCH[1]}\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "[[ ! zone7 =~ inv([0123456789]+) ]]; bill \"${BASH_REMATCH[1]}\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "bill \"${BASH_REMATCH[1]}\"", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "[[ inv42 =~ inv([0123456789]+) ]]; bill 42", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "[[ inv42 =~ inv([0123456789]+) ]]; "
+        "( [[ zone7 =~ zone([0123456789]+) ]] ); bill \"${BASH_REMATCH[1]}\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "[[ inv42 =~ inv([0123456789]+) ]]; "
+        "( bill \"${BASH_REMATCH[1]}\" )",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(bill);
+}
+
 static void test_positional_option_batch_needs_its_own_cursor_restart(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -72244,6 +72290,7 @@ int main(void) {
   test_manifest_checks_prior_multiplicity_at_each_checkpoint();
   test_explicit_option_batches_require_successful_cursor_reset();
   test_positional_option_batch_needs_its_own_cursor_restart();
+  test_decimal_capture_operand_requires_its_live_declared_pattern();
   test_acknowledgment_requires_success_for_every_pending_offset();
   test_catalogue_protects_transitive_backup_dependencies();
   test_declared_protocol_checks_intermediate_weight_totals();

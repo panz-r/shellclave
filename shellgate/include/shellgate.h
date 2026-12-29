@@ -1817,6 +1817,9 @@ typedef enum {
    * not its inherited fd 0. The selector matches the exact effective head.
    * No result or actual consumption is assumed. */
   SG_EFFECT_COMMAND_READ_OPEN_ORIGIN,
+  /* A selected data operand must read a certified live Bash match slot
+   * from the independently declared regex, not from an earlier match. */
+  SG_EFFECT_COMMAND_DECIMAL_CAPTURE_ORIGIN,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -3432,6 +3435,12 @@ typedef struct {
   /* Nonempty raw bytes for COMMAND_LITERAL_STDIN_PREFIX, copied at install.
    * May contain line breaks and tabs; comparison is byte-exact. */
   sg_effect_operand_bytes_t literal_stdin_prefix;
+  /* COMMAND_DECIMAL_CAPTURE_ORIGIN only. The exact source regex is copied
+   * at install. Select an ordinary one-based argv ordinal after the
+   * direct head; preceding operands must each occupy one field. Slot 0
+   * selects the whole match, slot 1 the captured decimal run. */
+  sg_effect_operand_bytes_t decimal_capture_pattern;
+  uint8_t decimal_capture_argument, decimal_capture_slot;
   /* Nonzero delimiter byte, for COMMAND_ARG_NO_BYTE only. */
   uint8_t forbidden_operand_byte;
 } sg_effect_clause_t;
