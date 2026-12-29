@@ -2985,6 +2985,10 @@ typedef struct {
    * Expanded data cannot silently occupy a reserved control position.
    * This neither matches the footer's content nor proves its runtime use. */
   bool path_tail_requires_literal_footer;
+  /* A source word contributing any target field must contribute all its
+   * fields inside the declared data window. This does not require independent
+   * source words for every target or forbid a separately produced footer. */
+  bool path_tail_requires_whole_source_words;
   /* Direct or helper source-word guards: require a selected lexical
    * occurrence in the proved window. A missing occurrence is distinct
    * from a selected word that erased, or unavailable argv evidence. */

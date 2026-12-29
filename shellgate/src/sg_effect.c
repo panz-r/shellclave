@@ -2664,6 +2664,7 @@ static SHELL_NONNULL(1) bool pathname_window_has_field_contract(
          clause->path_tail_minimum_pathname_matches ||
          clause->path_tail_requires_literal_or_pathname_match ||
          clause->path_tail_requires_literal_footer ||
+         clause->path_tail_requires_whole_source_words ||
          clause->path_tail_minimum_matching_words ||
          clause->path_tail_minimum_resolved_pathname_words ||
          clause->path_tail_requires_each_allowed_expansion ||
@@ -17022,6 +17023,8 @@ static SHELL_NONNULL(1, 2) bool same_pathname_window_contract(
              b->path_tail_minimum_pathname_matches &&
          a->path_tail_minimum_matching_words ==
              b->path_tail_minimum_matching_words &&
+         a->path_tail_requires_whole_source_words ==
+             b->path_tail_requires_whole_source_words &&
          a->path_tail_requires_literal_footer ==
              b->path_tail_requires_literal_footer &&
          a->path_tail_requires_literal_or_pathname_match ==
@@ -17950,6 +17953,9 @@ static SHELL_NONNULL(1, 2) fact_truth_t
     }
     size_t last = field + width;
     if (fields && field < end && width && last > first) {
+      if (clause->path_tail_requires_whole_source_words &&
+          (field < first || last > end))
+        return FACT_NO;
       if (literal_footer && last > end && !admitted_static_source_word(value))
         return FACT_NO;
       size_t low = field > first ? field : first;

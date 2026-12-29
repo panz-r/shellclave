@@ -33661,6 +33661,26 @@ static void test_fixed_pathname_tails_require_glob_evidence(void) {
     fields.fields = "16:/jobs/in.fixture,17:/jobs/out.fixture,";
     fields.pathname_evidence =
         SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES_WITH_LITERALS;
+    sg_effect_rule_t whole = rule;
+    whole.id += 103u;
+    whole.first.path_footer_fields = 1u;
+    whole.first.path_tail_requires_whole_source_words = true;
+    CHECK(sg_gate_set_effect_rules(gate, &whole, 1) == SG_OK);
+    fields.fields = "16:/jobs/in.fixture,17:/jobs/out.fixture,";
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES;
+    check_source_fields(gate, before_footer[j], buffer, size,
+                        SG_EFFECT_NO_MATCH, 0);
+    check_source_fields(gate, script[j], buffer, size, SG_EFFECT_MATCH,
+                        whole.id);
+    /* A separately produced footer is permitted: ownership of data words,
+     * not whether unused fields are dynamic, is the requested invariant. */
+    fields.fields = "4:note,";
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED;
+    check_source_fields(gate, expanded_footer[j], buffer, size,
+                        SG_EFFECT_NO_MATCH, 0);
+    fields.fields = "16:/jobs/in.fixture,17:/jobs/out.fixture,";
+    fields.pathname_evidence =
+        SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES_WITH_LITERALS;
     sg_effect_rule_t enough = rule;
     enough.first.path_tail_empty_requires_glob_erasure = false;
     enough.first.path_tail_allow_empty = false;
