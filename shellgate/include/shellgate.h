@@ -2567,6 +2567,12 @@ typedef struct {
   uint8_t
       path_tail_workspace_directories; /* sg_effect_workspace_directory_scope_t
                                           bits. */
+  /* Include the independently admitted helper's explicit executable
+   * pathname in the common workspace proof, even for an empty target tail.
+   * Relative requests need the declared helper or invocation directory.
+   * Bare names stay unproved; this does not assert lookup or a file identity.
+   */
+  bool path_tail_workspace_include_helper_executable;
 
   /* On an unscoped fixed ENV_PATH_LIST_IN_TREES common-root rule, require
    * the selected explicit executable request to be a strict lexical
@@ -2846,7 +2852,8 @@ typedef struct {
    * environment roots and redirections retain the wrapper's own anchors.
    * This neither changes the process directory nor proves on-disk identity. */
   bool helper_directory_relative_to_wrapper;
-  /* On helper executable request selectors, require that the independently
+  /* On helper executable request selectors and a helper executable in a
+   * common workspace proof, require that the independently
    * admitted helper head come from a static source word. Exact expanded
    * bytes alone do not prove executable provenance, even if they name the
    * same allowed lexical path. This does not certify runtime lookup. */

@@ -3805,7 +3805,8 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
          helper_executable_key(c))))
     return false;
   if (c->helper_executable_require_source_literal &&
-      !helper_executable_kind(c->kind))
+      !helper_executable_kind(c->kind) &&
+      !c->path_tail_workspace_include_helper_executable)
     return false;
   if ((c->helper_directory_prefix.length && !c->helper_directory_argument) ||
       !valid_operand_bytes(c->helper_directory_prefix))
@@ -4252,6 +4253,11 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
       c->kind != SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_ENV_PATH_LIST &&
       c->kind != SG_EFFECT_AUX_FD_FILES_IN_ENV_PATH_LIST &&
       !workspace_traversal_kind(c->kind))
+    return false;
+  if (c->path_tail_workspace_include_helper_executable &&
+      (!c->path_tail_common_root ||
+       (c->kind != SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_ENV_PATH_LIST &&
+        !helper_workspace_traversal_kind(c->kind))))
     return false;
   if (c->path_tail_common_most_specific_workspace &&
       (!c->path_tail_common_root || c->workspace_root_position ||
@@ -5457,6 +5463,11 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   bool unary_path =
       (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
       r->second.kind == SG_EFFECT_NONE;
+  if ((r->first.path_tail_workspace_include_helper_executable && !unary_path) ||
+      r->second.path_tail_workspace_include_helper_executable ||
+      (r->invalidator &&
+       r->invalidator->path_tail_workspace_include_helper_executable))
+    return false;
   if ((r->first.path_tail_common_most_specific_workspace && !unary_path) ||
       r->second.path_tail_common_most_specific_workspace ||
       (r->invalidator &&
@@ -14916,7 +14927,7 @@ typedef struct {
   shell_netstring_view_t field;
   shell_netstring_iter_t remainder;
   size_t remaining;
-  sg_effect_operand_bytes_t prefix, declared_root, directory;
+  sg_effect_operand_bytes_t prefix, declared_root, directory, helper_executable;
   bool absolute_only, disproved_launch_origin;
   fact_truth_t target_origin, root_origin;
   uint8_t erased_lower, erased_upper;
@@ -17230,6 +17241,11 @@ static SHELL_NONNULL(1, 2) bool same_pathname_window_contract(
          a->path_tail_workspace_stdio == b->path_tail_workspace_stdio &&
          a->path_tail_workspace_directories ==
              b->path_tail_workspace_directories &&
+         a->path_tail_workspace_include_helper_executable ==
+             b->path_tail_workspace_include_helper_executable &&
+         (!a->path_tail_workspace_include_helper_executable ||
+          a->helper_executable_require_source_literal ==
+              b->helper_executable_require_source_literal) &&
          a->path_tail_allow_empty == b->path_tail_allow_empty &&
          a->path_tail_requires_no_glob_fallback ==
              b->path_tail_requires_no_glob_fallback &&
@@ -21868,6 +21884,49 @@ static SHELL_NONNULL(1, 2, 3, 5) void seed_workspace_tail_directories(
   }
 }
 
+/* Only the explicit admitted helper head is considered here. The wrapper's
+ * executable is not substituted, and a bare request cannot certify its
+ * directory. This uses the same canonical projection as other helper roles. */
+static SHELL_NONNULL(1, 2, 3, 4, 5) void seed_workspace_helper_executable(
+    const shell_dep_graph_t *graph, const shell_dep_cmd_t *cmd,
+    const sg_effect_clause_t *clause, const path_tail_t *tail,
+    batch_workspace_root_t *declared, uint8_t count, uint32_t offset,
+    bool symbolic_basis) {
+  sg_effect_operand_bytes_t request = tail->helper_executable;
+  document_key_view_t file = {.length = FILE_KEY_UNKNOWN};
+  bool symbolic = false;
+  effect_file_key_t key;
+  if (request.length && memchr(request.data, '/', request.length)) {
+    if (symbolic_basis && request.data[0] != '/' && !tail->absolute_only) {
+      shell_dep_doc_t doc =
+          operand_file_document(cmd, request.data, (uint32_t)request.length);
+      symbolic = symbolic_workspace_path_key(graph, &doc, clause,
+                                             tail->directory, &key, false);
+      if (symbolic)
+        file = (document_key_view_t){key.bytes, key.length, false};
+    } else {
+      sg_effect_operand_bytes_t path = helper_file_lane_request(
+          graph, clause, request,
+          (helper_path_lane_t){
+              .directory = tail->directory,
+              .offset = offset == UINT32_MAX ? cmd->cwd_offset : offset,
+              .known_absolute = offset != UINT32_MAX ||
+                                (cmd->cwd_known && cmd->cwd_absolute)},
+          &key);
+      if (path.data)
+        file = (document_key_view_t){path.data, path.length, false};
+    }
+  }
+  sg_effect_clause_t role = *clause;
+  role.path_tail_strict = true;
+  role.maximum_path_tail_depth = 0u;
+  for (uint8_t j = 0; j < count; ++j) {
+    batch_workspace_root_t *entry = &declared[j];
+    if (entry->validity == FACT_YES && entry->result != FACT_NO)
+      entry->result = batch_workspace_common_root(entry, file, &role, symbolic);
+  }
+}
+
 enum {
   WORKSPACE_WINNER_CAP = ENV_PREFIX_WIDTH * SHELL_FLOW_ENV_ALTERNATIVE_COUNT
 };
@@ -21989,6 +22048,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 8, 9) fact_truth_t
         seed_workspace_tail_directories(graph, cmd, clause, tail->directory,
                                         declared, count, offset);
     }
+    if (clause->path_tail_workspace_include_helper_executable)
+      seed_workspace_helper_executable(graph, cmd, clause, tail, declared,
+                                       count, offset, symbolic_basis);
     if (aux) {
       /* A wrapper-provided capability must share the workspace root,
        * not the traversal target's relative depth or strictness. */
@@ -22243,6 +22305,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 7) fact_truth_t
       bindings = &live;
   }
   if (!tail.remaining && !bindings &&
+      !clause->path_tail_workspace_include_helper_executable &&
       !clause->path_tail_workspace_directories &&
       !workspace_traversal_kind(clause->kind))
     return FACT_YES;
@@ -22258,7 +22321,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 7) fact_truth_t
   if (origin == FACT_NO)
     return FACT_NO;
   fact_truth_t path;
-  if (!bindings && !clause->path_tail_workspace_directories &&
+  if (!bindings && !clause->path_tail_workspace_include_helper_executable &&
+      !clause->path_tail_workspace_directories &&
       try_symbolic_helper_workspace(ctx, index, clause, owner, &node->cmd,
                                     &tail, visits, error, &path))
     return combine_path_tail_truth(origin, path);
@@ -27747,6 +27811,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
       return FACT_UNKNOWN;
     fact_truth_t directory_origin =
         helper_directory_source(selector, node, subjects->arguments);
+    if (selector->path_tail_workspace_include_helper_executable &&
+        selector->helper_executable_require_source_literal)
+      directory_origin = combine_path_tail_truth(
+          directory_origin,
+          source_literal_argv_field(node, subjects->arguments, index));
     if (helper_workspace_directory_kind(selector->kind)) {
       /* Grade the directory as the whole requested path, not as the
        * prefix of an operand in the independently admitted suffix. */
@@ -27810,6 +27879,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
                                           .directory = directory,
                                           .root_origin = root_origin}
                           : (path_tail_t){.directory = directory};
+        tail->helper_executable = (sg_effect_operand_bytes_t){
+            (const char *)head.payload, head.payload_length};
         tail->disproved_launch_origin = directory_origin == FACT_NO;
         fact_truth_t origin = measure_selected_pathname_tail(
             selector, node, subjects->arguments, start, 0, cursor.fields, tail,
@@ -27843,6 +27914,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
                        ? model->helper_second_path_prefix
                        : model->helper_path_prefix;
     tail->directory = directory;
+    tail->helper_executable = (sg_effect_operand_bytes_t){
+        (const char *)head.payload, head.payload_length};
     tail->absolute_only =
         !directory.data && !model->helper_file_relative_to_invocation;
     return fields ? FACT_YES : record_empty_pathname_origin(origin, tail);

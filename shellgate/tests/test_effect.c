@@ -57775,6 +57775,10 @@ static void test_helper_directory_shares_target_workspace(void) {
   add_command_pattern(owner, "wrap_fixture * -- * --");
   st_policy_t *helper = command_policy("worker_fixture -- *");
   add_command_pattern(helper, "worker_fixture --");
+  add_command_pattern(helper, "./worker_fixture -- *");
+  add_command_pattern(helper, "/project/a/worker_fixture -- *");
+  add_command_pattern(helper, "/project/a/worker_fixture --");
+
   CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
   const sg_effect_operand_model_t model = {
       .shape_policy = owner,
@@ -57835,6 +57839,47 @@ static void test_helper_directory_shares_target_workspace(void) {
                     "ROOTS=/project:/project/a "
                     "wrap_fixture a -- worker_fixture -- out",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, assigned.id);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  sg_effect_rule_t executable = assigned;
+  executable.id += 210u;
+  executable.first.path_tail_workspace_directories =
+      SG_EFFECT_WORKSPACE_DIRECTORY_HELPER;
+  executable.first.path_tail_workspace_include_helper_executable = true;
+  CHECK(sg_gate_set_effect_rules(gate, &executable, 1) == SG_OK);
+  check_with_limits(gate,
+                    "ROOTS=/project/a:/project/a/cache "
+                    "wrap_fixture a/cache -- ./worker_fixture -- out",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "ROOTS=/project/a:/project/a/cache "
+                    "wrap_fixture a/cache -- /project/a/worker_fixture -- out",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, executable.id);
+  check_with_limits(gate,
+                    "ROOTS=/project/a:/project/a/cache "
+                    "wrap_fixture a/cache -- /project/a/worker_fixture --",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, executable.id);
+  check_with_limits(gate,
+                    "ROOTS=/project/a:/project/a/cache "
+                    "wrap_fixture a/cache -- worker_fixture -- out",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, executable.id);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  executable.first.helper_executable_require_source_literal = true;
+  CHECK(sg_gate_set_effect_rules(gate, &executable, 1) == SG_OK);
+  glob_fields_fixture_t helper_head = {.spelling = "\"$EXEC\"",
+                                       .distinct_word_offset = SIZE_MAX,
+                                       .fields = "16:./worker_fixture,"};
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_fixture_glob,
+                                        &helper_head) == SG_OK);
+  size_t workspace_bytes = sg_gate_evaluate_size_hint(192u);
+  char *workspace_buffer = malloc(workspace_bytes);
+  CHECK(workspace_buffer);
+  check_source_fields(
+      gate,
+      "ROOTS=/project/a:/project/a/cache wrap_fixture a/cache -- "
+      "\"$EXEC\" -- out",
+      workspace_buffer, workspace_bytes, SG_EFFECT_MATCH, executable.id);
+  CHECK(sg_gate_set_expand_word_netargv(gate, NULL, NULL) == SG_OK);
+  free(workspace_buffer);
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   /* An absolute child directory does not make the wrapper's relative
    * redirection independent of the wrapper's covered launch directories. */
