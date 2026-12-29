@@ -68713,6 +68713,58 @@ static void test_many_proof_only_launch_limits_share_range_extrema(void) {
   st_policy_free(worker);
 }
 
+static void
+test_aggregate_launch_selects_admitted_helpers_and_passive_members(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~(SHELL_FEAT_CONDITIONALS |
+                                            SHELL_FEAT_BACKGROUND)) == SG_OK);
+  st_policy_t *wrapper = command_policy("relay_fixture -- *");
+  st_policy_t *helper = command_policy("publish_fixture");
+  CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = wrapper,
+      .command = OPERAND_TEXT("relay_fixture"),
+      .argument = 1u,
+  };
+  sg_effect_rule_t rule = {
+      .id = 61154,
+      .outcome = SG_VERDICT_DENY,
+      .action = SG_EFFECT_REQUIRE_PIPELINE_NORMAL_SUCCESS,
+      .first = {.kind = SG_EFFECT_COMMAND_ARGV_TAIL,
+                .owner_policy = wrapper,
+                .peer_policy = helper,
+                .operand_model = &model,
+                .argument_marker = "--",
+                .argument_marker_length = 2},
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "worker & relay_fixture -- publish_fixture | peer | false",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "worker & relay_fixture -- inspect_fixture | peer | false",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "worker & relay_fixture -- \"$helper\" | peer | false",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first = (sg_effect_clause_t){.kind = SG_EFFECT_PIPE_CONDITIONAL_BODY};
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "worker & peer | proceed | [[ a == b ]]", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "worker & ! peer | proceed | [[ a == b ]]", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "worker & peer | proceed | false", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(wrapper);
+  st_policy_free(helper);
+}
+
 static void test_pipeline_open_obligations_follow_original_cwd(void) {
   st_policy_t *commands;
   sg_gate_t *gate = pipeline_failure_gate(&commands);
@@ -69386,6 +69438,7 @@ int main(void) {
   test_many_proof_only_launch_limits_share_range_extrema();
   test_aggregate_prior_success_qualifies_background_launch();
   test_foreground_normal_pipeline_status_with_background_launch();
+  test_aggregate_launch_selects_admitted_helpers_and_passive_members();
   test_background_helper_launch_uses_its_effective_workspace();
   test_background_launch_environment_uses_launch_snapshot();
   test_pipeline_launch_resource_limit_uses_parent_state();

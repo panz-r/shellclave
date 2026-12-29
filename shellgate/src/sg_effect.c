@@ -1107,7 +1107,9 @@ static SHELL_NONNULL(1) bool aggregate_launch_completion_rule(
     const sg_effect_rule_t *rule) {
   return pipeline_completion_action(rule->action) &&
          !rule->pipeline_completion_phase &&
-         rule->first.kind == SG_EFFECT_COMMAND;
+         (rule->first.kind == SG_EFFECT_COMMAND ||
+          rule->first.kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
+          passive_pipeline_body_kind(rule->first.kind));
 }
 
 static bool pipeline_raw_phase(sg_effect_pipeline_completion_phase_t phase) {
