@@ -1101,6 +1101,15 @@ static bool pipeline_completion_action(sg_effect_action_t action) {
          action == SG_EFFECT_DENY_IF_PIPELINE_NORMAL_SUCCESS;
 }
 
+/* No member raw-return or setup phase is needed for this query. The
+ * selected external command qualifies the source pipeline, not its tail. */
+static SHELL_NONNULL(1) bool aggregate_launch_completion_rule(
+    const sg_effect_rule_t *rule) {
+  return pipeline_completion_action(rule->action) &&
+         !rule->pipeline_completion_phase &&
+         rule->first.kind == SG_EFFECT_COMMAND;
+}
+
 static bool pipeline_raw_phase(sg_effect_pipeline_completion_phase_t phase) {
   return phase == SG_EFFECT_PIPELINE_AFTER_RAW_SUCCESS ||
          phase == SG_EFFECT_PIPELINE_AFTER_RAW_FAILURE ||
@@ -8689,6 +8698,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
         exact_env || completion_environment || pipe_inherited;
     if (env_absence_kind(step->rule.first.kind) || exact_env ||
         completion_environment || pipe_inherited ||
+        aggregate_launch_completion_rule(&step->rule) ||
         (background_output_action(step->rule.action) &&
          workspace_path_set_kind(step->rule.second.kind)))
       plan->launch_captures |= SG_CAPTURE_LAUNCH_ENV;
@@ -39836,6 +39846,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
   pipeline_failure_cache_t pipeline_failure_cache[SG_PIPE_QUERY_COUNT] = {0};
   prior_pipeline_memo_t prior_pipeline_memo = {0};
   shell_flow_pipeline_status_index_t pipeline_status;
+  shell_flow_pipeline_status_index_t launch_pipeline_status;
+  bool launch_pipeline_status_ready = false;
   bool pipeline_status_ready = false, pipeline_members_ready = false;
   shell_flow_pipeline_member_index_t pipeline_members;
   enum { PASSIVE_RAW_PHASE_BASE = 5, PIPE_PHASE_CACHE_SLOTS = 7 };
@@ -40124,7 +40136,9 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
     if (queries & SG_FLOW_PIPE_FAILURE) {
       uint8_t query = step->pipeline_query;
       bool proved = query & SG_PIPE_PROVED;
-      if (!modeled && proved)
+      bool launch_completion =
+          !modeled && aggregate_launch_completion_rule(&step->rule);
+      if (!modeled && proved && !launch_completion)
         continue;
       if (query & SG_PIPE_MEMBER_PAIR) {
         if (!pipeline_status_ready) {
@@ -40164,6 +40178,33 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
         continue;
       }
       if (query & SG_PIPE_COMPLETION) {
+        const shell_flow_pipeline_status_index_t *normal_status =
+            modeled ? &pipeline_status : NULL;
+        if (launch_completion) {
+          pipe_environment_flow_t lazy = {
+              .context = {graph, NULL, NULL, &reached, &schedule},
+              .work = &flow,
+              .reached = &reached,
+              .commands = &commands,
+              .model_checked = &model_checked,
+              .modeled = &modeled,
+              .commands_indexed = &commands_indexed,
+              .launch_checked = &launch_environment_checked,
+              .launch_modeled = &launch_environment_modeled};
+          activate_pipe_environment_flow(&lazy);
+          if (launch_environment_modeled) {
+            if (!launch_pipeline_status_ready) {
+              unsigned charge = graph->node_count + flow.point_count;
+              if (charge > SG_EFFECT_MAX_VISITS - visits)
+                return SG_ERR_TRUNC;
+              visits += charge;
+              shell_flow_pipeline_status_index_build(graph, &flow, &reached,
+                                                     &launch_pipeline_status);
+              launch_pipeline_status_ready = true;
+            }
+            normal_status = &launch_pipeline_status;
+          }
+        }
         const shell_flow_pipeline_phase_status_t *selected_phase = NULL;
         if (modeled && step->rule.pipeline_completion_phase) {
           unsigned raw = step->rule.pipeline_completion_phase - 1u;
@@ -40195,10 +40236,10 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
           }
           selected_phase = &pipeline_phase_status[slot];
         }
-        error = eval_pipeline_normal(
-            step, graph, modeled ? &pipeline_status : NULL, selected_phase,
-            &subjects, &visits, &best, &rank, modeled ? &commands : NULL,
-            &setup_opens, &pipeline_open_scopes);
+        error = eval_pipeline_normal(step, graph, normal_status, selected_phase,
+                                     &subjects, &visits, &best, &rank,
+                                     modeled ? &commands : NULL, &setup_opens,
+                                     &pipeline_open_scopes);
         if (error != SG_OK)
           return error;
         continue;

@@ -65394,12 +65394,32 @@ static void test_pipeline_normal_completion_policy(void) {
   check(gate, "worker | [[ -e probe ]]; worker | [[ a != a ]]", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, 60301);
   check(gate, "worker; false", SG_EFFECT_NO_MATCH, 0, 0);
+  st_policy_t *peer = command_policy("peer");
+  CHECK(sg_gate_add_policy_borrowed(gate, peer, SG_VERDICT_ALLOW) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  check_with_limits(gate, "worker | peer | true", &limits, SG_EFFECT_NO_MATCH,
+                    0, 0);
+  check_with_limits(gate, "worker | peer | false || true", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "! worker | peer | false", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "worker | peer | true <missing", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "false && worker | peer | false", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
   rule.action = SG_EFFECT_DENY_IF_PIPELINE_NORMAL_FAILURE;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "worker | [[ -e probe ]]", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "! worker | [[ a == a ]]", SG_EFFECT_MATCH, SG_VERDICT_DENY,
         60301);
   check(gate, "true | [[ a != a ]]", SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "worker | peer | false", &limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, rule.id);
+  rule.pipeline_completion_phase = SG_EFFECT_PIPELINE_AFTER_RAW_SUCCESS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "worker | peer | false", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.pipeline_completion_phase = SG_EFFECT_PIPELINE_ANY_NORMAL_COMPLETION;
   rule.action = SG_EFFECT_REQUIRE_PIPELINE_NORMAL_SUCCESS;
   rule.pipeline_completion_phase = SG_EFFECT_PIPELINE_AFTER_RAW_SUCCESS;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
@@ -65423,6 +65443,7 @@ static void test_pipeline_normal_completion_policy(void) {
   rule.action = SG_EFFECT_DENY_IF_PIPE_FAILURE_MASKED;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
+  st_policy_free(peer);
   st_policy_free(worker);
   st_policy_free(commands);
 }
