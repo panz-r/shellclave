@@ -3338,7 +3338,7 @@ static void wait_last_pid_preserves_options(void) {
   } cases[] = {
       {"worker & wait \"$!\"", true},
       {"worker & wait -f -- \"${!}\"", true},
-      {"worker & wait -n \"$!\"", false},
+      {"worker & wait -n \"$!\"", true},
       {"worker & wait \"$!\" 42", false},
       {"worker & ( wait \"$!\" )", false},
       {"worker & pid=$!; wait -- \"$pid\"", false},
@@ -3506,6 +3506,8 @@ static void parent_saved_job_wait_owner(void) {
       {"first & if probe; then pid=$!; fi; wait -- \"$pid\"", NULL},
       {"first & pid=$! && wait -- \"$other\"", NULL},
       {"first & if pid=$!; then set -- value; wait -- \"$pid\"; fi", NULL},
+      {"first & pid=$! && wait -nf -- \"$pid\"", "first"},
+      {"first & pid=$! && wait -nf -- \"$pid\" \"$pid\"", NULL},
   };
   for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
     const char *source = cases[t].script;
@@ -3537,7 +3539,7 @@ static void parent_saved_job_wait_owner(void) {
       ++waits;
       CHECK(!shell_flow_owner_contains(&cold.saved_is_latest, owner));
       CHECK(shell_flow_owner_contains(&ordered.saved_is_latest, owner) ==
-            (t == 0u || t == 2u));
+            (t == 0u || t == 2u || t == 7u));
       if (!cases[t].owner) {
         CHECK(ordered.owner[owner] == SHELL_FLOW_NO_OWNER);
         continue;

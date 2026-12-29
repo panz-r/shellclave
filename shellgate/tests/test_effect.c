@@ -12078,6 +12078,20 @@ static void test_background_outstanding_limit_retires_at_most_one_child(void) {
         "render a & render b & if pid=$! && pid=99 && wait -f -- \"$pid\"; "
         "then render c & fi",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "render a & render b & if wait -nf \"$!\"; then render c & fi; wait",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "render a & render b & if pid=$! && wait -n -f -- \"$pid\"; "
+        "then render c & fi; wait",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "render a & render b & if wait -nf; then render c & fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "render a & render b & if wait -nf \"$!\" \"$!\"; then render c & fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "render a & render b & if wait -n \"$!\"; then render c & fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   rule.max_attempts = 0;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);

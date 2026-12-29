@@ -14776,8 +14776,10 @@ bool shell_dep_wait_all_termination_request(const shell_dep_cmd_t *cmd) {
 }
 
 /* last_pid receives true for a raw "$!" read. A named argument is safe
- * only when option parsing had already stopped locally. Keep a single
- * decoder for the two request kinds. */
+ * only when option parsing had already stopped locally. A next-job
+ * selector still names that one candidate when exactly one operand
+ * survives; a multi-candidate or unrestricted -n request is not this
+ * relation. Keep a single decoder for the two request kinds. */
 static SHELL_NONNULL(1, 2, 3, 4) bool dep_wait_job_reference(
     const shell_dep_cmd_t *cmd, bool *last_pid, const char **name,
     size_t *length, bool *force) {
@@ -14798,9 +14800,12 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_wait_job_reference(
       end_options = true;
       continue;
     }
-    if (!end_options && dep_static_short_flags(&word, "f")) {
-      termination = true;
-      continue;
+    if (!end_options) {
+      uint32_t flags = dep_static_short_flags(&word, "fn");
+      if (flags) {
+        termination |= (flags & (UINT32_C(1) << ('f' - 'a'))) != 0;
+        continue;
+      }
     }
     if (i + 1u != cmd->token_count)
       return false;
