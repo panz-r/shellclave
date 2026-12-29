@@ -2205,6 +2205,9 @@ enum {
   SETTING_ROW_RESET_PROFILE = 4u,
   SETTING_ROW_ABSOLUTE_REQUEST = 8u,
   SETTING_ROW_RELATIVE_REQUEST = 16u,
+  SETTING_ROW_ARGV_SOURCE = 32u,
+  SETTING_ROW_ENV_SOURCE = 64u,
+  SETTING_ROW_SOURCE = SETTING_ROW_ARGV_SOURCE | SETTING_ROW_ENV_SOURCE,
   SETTING_ROW_REQUEST_FORM =
       SETTING_ROW_ABSOLUTE_REQUEST | SETTING_ROW_RELATIVE_REQUEST,
 };
@@ -2217,6 +2220,11 @@ typedef struct {
 static unsigned setting_profile_request_forms(uint8_t flags) {
   unsigned forms = flags & SETTING_ROW_REQUEST_FORM;
   return forms ? forms : SETTING_ROW_REQUEST_FORM;
+}
+
+static unsigned setting_profile_sources(uint8_t flags) {
+  unsigned sources = flags & SETTING_ROW_SOURCE;
+  return sources ? sources : SETTING_ROW_SOURCE;
 }
 
 static SHELL_NONNULL(1, 2) bool read_setting_profile(
@@ -2249,6 +2257,13 @@ static SHELL_NONNULL(1, 2) bool read_setting_profile(
       (entry->option.data[0] == '^' || entry->option.data[0] == '%')) {
     entry->flags |= entry->option.data[0] == '^' ? SETTING_ROW_ABSOLUTE_REQUEST
                                                  : SETTING_ROW_RELATIVE_REQUEST;
+    ++entry->option.data;
+    --entry->option.length;
+  }
+  if (entry->option.length &&
+      (entry->option.data[0] == '+' || entry->option.data[0] == '@')) {
+    entry->flags |= entry->option.data[0] == '+' ? SETTING_ROW_ARGV_SOURCE
+                                                 : SETTING_ROW_ENV_SOURCE;
     ++entry->option.data;
     --entry->option.length;
   }
@@ -2384,6 +2399,9 @@ static SHELL_NONNULL(1) bool valid_setting_named_profiles(
       return false;
     uint8_t slot = setting_profile_slot(model, row);
     if (!slot ||
+        ((row->flags & SETTING_ROW_ENV_SOURCE) &&
+         (slot >= SETTING_PROFILE_FLAG ||
+          (!row->profile.length && slot < SETTING_PROFILE_EMPTY))) ||
         ((row->flags & SETTING_ROW_REQUEST_FORM) &&
          (!model->setting_named_profile_lexical_path || !row->profile.length ||
           slot >= SETTING_PROFILE_EMPTY)) ||
@@ -2412,7 +2430,9 @@ static SHELL_NONNULL(1) bool valid_setting_named_profiles(
       if (equal_operand_bytes(row->option, table[j].option) &&
           equal_operand_bytes(row->profile, table[j].profile) &&
           (setting_profile_request_forms(row->flags) &
-           setting_profile_request_forms(table[j].flags)))
+           setting_profile_request_forms(table[j].flags)) &&
+          (setting_profile_sources(row->flags) &
+           setting_profile_sources(table[j].flags)))
         return false;
     ++count;
   }
@@ -2466,7 +2486,8 @@ static SHELL_NONNULL(1) bool setting_profile_slots_have_rows(
     if (!read_setting_profile(&iter, &row))
       return false;
     uint8_t slot = setting_profile_slot(model, &row);
-    if (slot && slot < SETTING_PROFILE_FLAG)
+    if (slot && slot < SETTING_PROFILE_FLAG &&
+        !(row.flags & SETTING_ROW_ARGV_SOURCE))
       canonical &= ~(1u << (slot % SETTING_PROFILE_EMPTY));
   }
   return !canonical;
@@ -14102,9 +14123,10 @@ static SHELL_NONNULL(1) uint8_t
   return slot;
 }
 
-static SHELL_NONNULL(1, 5) const sg_installed_profile_t *find_named_profile(
+static SHELL_NONNULL(1, 6) const sg_installed_profile_t *find_named_profile(
     const sg_installed_operand_model_t *installed, uint8_t slot,
-    sg_effect_operand_bytes_t profile, unsigned request_form, bool *may_reset) {
+    sg_effect_operand_bytes_t profile, unsigned request_form, unsigned source,
+    bool *may_reset) {
   const char *base = installed->spec.setting_named_profile_values.data;
   bool incompatible_reset = false;
   for (unsigned j = 0; j < installed->profile_count; ++j) {
@@ -14113,7 +14135,8 @@ static SHELL_NONNULL(1, 5) const sg_installed_profile_t *find_named_profile(
         (profile.length &&
          memcmp(base + row->profile_offset, profile.data, profile.length)))
       continue;
-    if (setting_profile_request_forms(row->flags) & request_form)
+    if ((setting_profile_request_forms(row->flags) & request_form) &&
+        (setting_profile_sources(row->flags) & source))
       return row;
     incompatible_reset |= (row->flags & SETTING_ROW_RESET_EXPLICIT) != 0u;
   }
@@ -14461,11 +14484,12 @@ static SHELL_NONNULL(1) bool profile_tail_matches_reset(
   return false;
 }
 
-static SHELL_NONNULL(1, 5) const sg_installed_profile_t
+static SHELL_NONNULL(1, 6) const sg_installed_profile_t
     *lookup_requested_profile(const sg_installed_operand_model_t *model,
                               uint8_t canonical,
                               sg_effect_operand_bytes_t bytes,
-                              setting_origin_view_t origin, bool *may_reset) {
+                              setting_origin_view_t origin, unsigned source,
+                              bool *may_reset) {
   if (bytes.length && model->spec.setting_named_profile_lexical_path) {
     char path[SG_EFFECT_MAX_PATH + 1u];
     size_t width, tail_width = 0u;
@@ -14484,10 +14508,10 @@ static SHELL_NONNULL(1, 5) const sg_installed_profile_t
                                              : SETTING_ROW_RELATIVE_REQUEST;
     return find_named_profile(model, canonical,
                               (sg_effect_operand_bytes_t){path, width},
-                              spelling, may_reset);
+                              spelling, source, may_reset);
   }
   return find_named_profile(model, canonical, bytes, SETTING_ROW_REQUEST_FORM,
-                            may_reset);
+                            source, may_reset);
 }
 
 /* Apply a configuration selection only after decoding the full operand.
@@ -14498,8 +14522,8 @@ static SHELL_NONNULL(1, 2) bool select_named_profile(
     setting_origin_view_t origin) {
   uint8_t canonical = canonical_profile_slot(model, slot);
   bool may_reset = false;
-  const sg_installed_profile_t *row =
-      lookup_requested_profile(model, canonical, profile, origin, &may_reset);
+  const sg_installed_profile_t *row = lookup_requested_profile(
+      model, canonical, profile, origin, SETTING_ROW_ARGV_SOURCE, &may_reset);
   uint8_t flags = row ? row->flags : 0u;
   sg_effect_operand_bytes_t value = {0};
   uint8_t named_row = 0u;
@@ -19152,8 +19176,8 @@ static SHELL_NONNULL(2) unsigned test_environment_profile_request(
   uint8_t slot = canonical_profile_slot(
       model, option + (!request.length ? SETTING_PROFILE_EMPTY : 0u));
   bool unresolved = false;
-  const sg_installed_profile_t *row =
-      lookup_requested_profile(model, slot, request, test->origin, &unresolved);
+  const sg_installed_profile_t *row = lookup_requested_profile(
+      model, slot, request, test->origin, SETTING_ROW_ENV_SOURCE, &unresolved);
   if (!row)
     return 1u << FACT_UNKNOWN;
   if (!row->value_length && !(row->flags & SETTING_ROW_PRESENT_EMPTY))
@@ -34420,8 +34444,8 @@ static SHELL_NONNULL(1, 3) bool pipe_environment_profile_key_at_lane(
   uint8_t slot = canonical_profile_slot(
       model, option + (!request.length ? SETTING_PROFILE_EMPTY : 0u));
   bool may_reset = false;
-  const sg_installed_profile_t *row =
-      lookup_requested_profile(model, slot, request, origin, &may_reset);
+  const sg_installed_profile_t *row = lookup_requested_profile(
+      model, slot, request, origin, SETTING_ROW_ENV_SOURCE, &may_reset);
   if (!row ||
       (!row->value_length && !(row->flags & SETTING_ROW_PRESENT_EMPTY)) ||
       !setting_named_row_allowed(setting_named_rows(clause),

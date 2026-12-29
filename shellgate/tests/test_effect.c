@@ -51261,6 +51261,19 @@ static void test_helper_environment_profile_uses_its_own_directory(void) {
       "8:--config,25:/project/team/profile.cfg,3:old,"
       "9:%--config,25:/project/team/profile.cfg,6:strict,");
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  model.setting_named_profile_values = (sg_effect_operand_bytes_t)OPERAND_TEXT(
+      "10:%+--config,25:/project/team/profile.cfg,3:old,"
+      "10:%@--config,25:/project/team/profile.cfg,6:strict,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "CONFIG=profile.cfg relay_fixture team -- transport_fixture --",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "CONFIG=profile.cfg relay_fixture team -- transport_fixture "
+        "--config=profile.cfg",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  model.setting_named_profile_values = (sg_effect_operand_bytes_t)OPERAND_TEXT(
+      "10:%+--config,25:/project/team/profile.cfg,6:strict,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   model.setting_named_profile_lexical_path = false;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);

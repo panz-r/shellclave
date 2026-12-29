@@ -2191,6 +2191,10 @@ typedef struct {
    * mode. A plain zero-contribution row remains a no-op in overlay mode.
    * A reset row selected through typed environment fallback is not an
    * omission that may expose the next profile.
+   * After any reset, empty-value, and pathname-form prefixes, '+' limits
+   * a row to an argv selector and '@' limits it to a typed environment
+   * request. Unqualified rows accept both. Disjoint channels can declare
+   * different values for the same key; the wrong channel stays opaque.
    * An undeclared profile remains opaque. Short flags in
    * admitted clusters are evaluated in order. This does not inspect any file.
    */
