@@ -190,6 +190,60 @@ static SHELL_NONNULL(1, 5) bool comparison_rhs(
     const char *s, size_t n, size_t p, size_t end,
     shell_conditional_predicate_t *predicate);
 
+typedef struct {
+  size_t prefix, suffix, end;
+  bool anchored_start, anchored_end, digit_range;
+} conditional_decimal_recipe_t;
+
+/* The scanner and matcher share the frame so a capture cannot use regex
+ * syntax different from what the shell lexer retained. The recipe is bounded;
+ * only the surrounding grammar decides whether its ending is a word boundary.
+ */
+static SHELL_NONNULL(1, 4) bool conditional_decimal_capture_recipe(
+    const char *s, size_t n, size_t start, conditional_decimal_recipe_t *out) {
+  static const char range[] = "([0-9]+)";
+  static const char digits[] = "([0123456789]+)";
+  size_t at = start;
+  bool anchored_start = at < n && s[at] == '^';
+  at += anchored_start;
+  while (at < n && at - start < 64u &&
+         (shell_ascii_alnum((unsigned char)s[at]) || s[at] == '_'))
+    ++at;
+  size_t prefix = at;
+  bool digit_range =
+      n - at >= sizeof range - 1u && !memcmp(s + at, range, sizeof range - 1u);
+  if (!digit_range && (n - at < sizeof digits - 1u ||
+                       memcmp(s + at, digits, sizeof digits - 1u)))
+    return false;
+  at += digit_range ? sizeof range - 1u : sizeof digits - 1u;
+  size_t suffix = at;
+  while (at < n && at - start < 64u &&
+         (shell_ascii_alnum((unsigned char)s[at]) || s[at] == '_'))
+    ++at;
+  bool anchored_end = at < n && s[at] == '$';
+  at += anchored_end;
+  SHELL_SOURCE_WORD_SCAN(at - start);
+  if (at - start > 64u || shell_source_work_exhausted())
+    return false;
+  *out = (conditional_decimal_recipe_t){
+      prefix, suffix, at, anchored_start, anchored_end, digit_range};
+  return true;
+}
+
+/* Bash switches word framing on the RHS of =~: the bounded parentheses
+ * surround a decimal run and do not end the shell word. */
+static SHELL_NONNULL(1, 4) bool conditional_decimal_capture_word(const char *s,
+                                                                 size_t n,
+                                                                 size_t start,
+                                                                 size_t *end) {
+  conditional_decimal_recipe_t recipe;
+  if (!conditional_decimal_capture_recipe(s, n, start, &recipe) ||
+      recipe.end == n || !shell_source_space((unsigned char)s[recipe.end]))
+    return false;
+  *end = recipe.end;
+  return true;
+}
+
 /* Capture even an unfinished operand so draft collection can retain its
  * received executable children. Successful framing refines its exact span. */
 static SHELL_NONNULL(1, 5, 6) bool operand(const char *s, size_t n, size_t p,
@@ -445,12 +499,19 @@ static SHELL_NONNULL(1, 5) shell_conditional_primary_t
        * the word. Ordinary word framing cannot establish their grammar;
        * leave it unsupported rather than asserting a missing operand. */
       if (unmodeled_operator && *spelling == '=' &&
-          (s[p] == '(' || s[p] == '|')) {
-        r.frame = SHELL_CONDITIONAL_UNSUPPORTED;
-        return r;
+          conditional_decimal_capture_word(s, n, p, &end)) {
+        r.operand_count = 2;
+        r.operands[1] = p;
+        r.operand_lengths[1] = end - p;
+      } else {
+        if (unmodeled_operator && *spelling == '=' &&
+            (s[p] == '(' || s[p] == '|')) {
+          r.frame = SHELL_CONDITIONAL_UNSUPPORTED;
+          return r;
+        }
+        if (!operand(s, n, p, 1, &r, &end))
+          return r;
       }
-      if (!operand(s, n, p, 1, &r, &end))
-        return r;
       if (unmodeled_operator && *spelling == '=' && end < n &&
           !shell_source_space((unsigned char)s[end]))
         return r; /* Regex punctuation may be part of the operand. */

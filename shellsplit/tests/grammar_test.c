@@ -18729,6 +18729,9 @@ TEST(public_iterator_malformed_case_group_recovery) {
  * connectors and operands are not outer list operators or reserved words. */
 TEST(unsupported_conditional_lexical_identity) {
   static const char *const cases[] = {
+      "[[ inv42 =~ inv([0-9]+) ]]",
+      "[[ 42 =~ ([0-9]+) || case ]]",
+      "[[ inv42z =~ ^inv([0-9]+)z$ && while ]]",
       "[[ x =~ y ]]",
       "[[ x =~ y || case ]]",
       "[[ x =~ y && while ]]",
@@ -18768,6 +18771,11 @@ TEST(unsupported_conditional_lexical_identity) {
         SHELL_OK);
   CHECK(fast.count == 2 && fast.cmds[0].kind == SHELL_COMMAND_CONDITIONAL &&
         fast.cmds[1].start == strlen("[[ x =~ y || case ]]; "));
+  const char captured[] = "[[ inv42 =~ inv([0-9]+) ]]; echo tail";
+  CHECK(shell_parse_fast(captured, sizeof(captured) - 1, NULL, &fast) ==
+        SHELL_OK);
+  CHECK(fast.count == 2 && fast.cmds[0].kind == SHELL_COMMAND_CONDITIONAL &&
+        fast.cmds[1].start == strlen("[[ inv42 =~ inv([0-9]+) ]]; "));
   const char unframed[] = "[[ x =~ a|b ]]; echo tail";
   CHECK(shell_parse_fast(unframed, sizeof(unframed) - 1, NULL, &fast) ==
         SHELL_EPARSE);
