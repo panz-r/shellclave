@@ -3013,7 +3013,7 @@ typedef struct {
    * An unproved helper directory gives no relative key. Absolute keys
    * do not depend on it. No actual chdir or filesystem identity is proved. */
   bool pipe_key_uses_helper_directory;
-  /* Type an option-key endpoint's local environment fallback as a named
+  /* Type an option-key endpoint's environment fallback as a named
    * profile request in this one-based opaque option vocabulary. Decode
    * only the actual precedence winner. Unknown and empty noncontributing
    * profiles do not expose a lower source. Zero compares raw bytes. */
@@ -4443,11 +4443,11 @@ typedef struct {
    */
   sg_effect_operand_bytes_t pipe_environment_pairs;
   /* Ordered pipe environment compatibility or a standard pipe key with
-   * raw environment fallback. Opt into the modeled export state for names
+   * declared environment fallback. Opt into modeled export state for names
    * without a local assignment. An explicit selected option takes priority;
-   * an opaque option or local setting cannot borrow a lower value. Typed
-   * environment profiles still use explicit-prefix evaluation. Retained
-   * graphs need capture_launch_env. Missing coverage remains unknown. */
+   * an opaque option or local setting cannot borrow a lower value. A typed
+   * fallback decodes the actual winning name in its authored vocabulary.
+   * Retained graphs need capture_launch_env. Missing coverage stays unknown. */
   bool pipe_environment_include_inherited;
   /* Layered setting rules: interpret a winning environment value as a
    * profile operand of this one-based authored opaque option, rather than

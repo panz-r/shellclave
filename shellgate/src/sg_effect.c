@@ -5458,34 +5458,20 @@ static SHELL_NONNULL(1) unsigned setting_environment_rows(
 }
 
 /* Only rules with a represented environment endpoint gain a fallback.
- * Typed fallback grammars and retained descriptor receivers remain in
- * their explicit-prefix mode until they carry equivalent launch evidence. */
-static SHELL_NONNULL(1) bool pipe_key_raw_inherited_rule(
+ * Retained descriptor receivers remain in explicit-prefix mode until
+ * their launch recipe carries equivalent environment evidence. */
+static SHELL_NONNULL(1) bool pipe_key_inherited_rule(
     const sg_effect_rule_t *rule) {
-  if (!pipe_key_action(rule->action) || rule->second.pipe_receiver_descriptor)
-    return false;
-  const sg_effect_clause_t *roles[] = {&rule->first, &rule->second};
-  bool any = false;
-  for (unsigned j = 0; j < 2; ++j) {
-    const sg_effect_clause_t *role = roles[j];
-    if (!pipe_key_env_profile(role).length)
-      continue;
-    any = true;
-    if (role->pipe_option_key_environment_profile ||
-        role->pipe_option_key_named_profile || setting_named_rows(role))
-      return false;
-    for (size_t i = 0;
-         i < sizeof role->pipe_option_key_environment_profile_by_name; ++i)
-      if (role->pipe_option_key_environment_profile_by_name[i])
-        return false;
-  }
-  return any;
+  return pipe_key_action(rule->action) &&
+         !rule->second.pipe_receiver_descriptor &&
+         (pipe_key_env_profile(&rule->first).length ||
+          pipe_key_env_profile(&rule->second).length);
 }
 
 static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
                                            uint8_t *pipe_rows) {
   if (r->pipe_environment_include_inherited && !pipe_env_precedence_rule(r) &&
-      !pipe_key_raw_inherited_rule(r))
+      !pipe_key_inherited_rule(r))
     return false;
   if ((traversal_unary_targets(&r->first) &&
        ((r->action != SG_EFFECT_REQUIRE && r->action != SG_EFFECT_DENY_IF) ||
@@ -23956,25 +23942,33 @@ static SHELL_NONNULL(2) fact_truth_t
   return FACT_YES;
 }
 
-/* Both operand fallbacks and raw environment profiles ask the same
- * launch index, retaining the role's authored precedence and empty mode. */
+/* Apply the role's authored precedence through the shared name census.
+ * Reducers classify the winning bytes before the temporary row is reused. */
+static SHELL_NONNULL(1, 2, 5, 6, 8) bool reduce_pipe_role_exports(
+    const env_flow_context_t *ctx, env_prefix_index_t *index, uint8_t owner,
+    unsigned role, uint32_t *visits, sg_error_t *error,
+    effective_env_value_reducer_t reducer, const void *projection) {
+  uint16_t order = index->pipe_orders[role];
+  reducer.row_order = order & ~PIPE_ENV_KEEP_EMPTY;
+  if (!reducer.row_order)
+    return false;
+  fact_truth_t grade = reduce_effective_env_winners(
+      ctx, index, owner, visits, error, reducer, projection,
+      (order & PIPE_ENV_KEEP_EMPTY) != 0u, FACT_UNKNOWN, NULL, ENV_BINDING_ANY);
+  return *error == SG_OK && grade == FACT_YES;
+}
+
 static SHELL_NONNULL(1, 2, 5, 6, 7) bool collect_pipe_role_exports(
     const env_flow_context_t *ctx, env_prefix_index_t *index, uint8_t owner,
     unsigned role, uint32_t *visits, sg_error_t *error,
     pipe_export_values_t *out) {
   out->count = 0;
   pipe_export_values_t *slot = out;
-  uint16_t order = index->pipe_orders[role];
-  if (!(order & ~PIPE_ENV_KEEP_EMPTY))
-    return false;
-  fact_truth_t grade = reduce_effective_env_winners(
-      ctx, index, owner, visits, error,
-      (effective_env_value_reducer_t){.test = collect_pipe_exports,
-                                      .row_order =
-                                          order & ~PIPE_ENV_KEEP_EMPTY},
-      &slot, (order & PIPE_ENV_KEEP_EMPTY) != 0u, FACT_UNKNOWN, NULL,
-      ENV_BINDING_ANY);
-  return *error == SG_OK && grade == FACT_YES && out->count;
+  return reduce_pipe_role_exports(
+             ctx, index, owner, role, visits, error,
+             (effective_env_value_reducer_t){.test = collect_pipe_exports},
+             &slot) &&
+         out->count;
 }
 
 /* An admitted positive byte edge inside the launch-environment graph
@@ -35321,6 +35315,69 @@ static SHELL_NONNULL(1) uint8_t
   return 0u;
 }
 
+typedef struct {
+  const sg_effect_clause_t *endpoint;
+  const shell_dep_node_t *node;
+  command_subject_index_t *subjects;
+  sg_effect_operand_bytes_t helper_directory;
+  pipe_export_values_t *keys;
+} pipe_export_profile_projection_t;
+
+/* Classify the actual precedence winner, not the first name that can
+ * look like a profile. Its unknown or noncontributing profile blocks
+ * proof just as in the explicit-prefix contract. */
+static SHELL_NONNULL(2) unsigned collect_pipe_role_profile_key(
+    sg_effect_operand_bytes_t request, const void *opaque, uint8_t option) {
+  const pipe_export_profile_projection_t *projection = opaque;
+  const sg_effect_clause_t *endpoint = projection->endpoint;
+  pipe_export_values_t *slot = projection->keys;
+  if (!option) {
+    if (endpoint->pipe_option_key_named_profile || setting_named_rows(endpoint))
+      return 1u << FACT_UNKNOWN;
+    return 1u << collect_pipe_exports(request, &slot);
+  }
+  sg_effect_operand_bytes_t keys[2];
+  unsigned n = pipe_environment_profile_keys(
+      endpoint, projection->node, request, projection->subjects, keys, option,
+      projection->helper_directory);
+  if (!n)
+    return 1u << FACT_UNKNOWN;
+  for (unsigned j = 0; j < n; ++j)
+    if (collect_pipe_exports(keys[j], &slot) != FACT_YES)
+      return 1u << FACT_UNKNOWN;
+  return 1u << FACT_YES;
+}
+
+/* Place authored option numbers in census order, independent of the
+ * order in which either endpoint originally listed its names. */
+static SHELL_NONNULL(1, 2, 5, 6, 7) bool collect_pipe_role_export_keys(
+    const env_flow_context_t *ctx, env_prefix_index_t *index, uint8_t owner,
+    unsigned role, uint32_t *visits, sg_error_t *error,
+    const pipe_export_profile_projection_t *projection) {
+  const sg_effect_clause_t *endpoint = projection->endpoint;
+  uint16_t order = index->pipe_orders[role] & ~PIPE_ENV_KEEP_EMPTY;
+  uint32_t options = 0u;
+  for (unsigned j = 0; order; ++j, order >>= 3u) {
+    unsigned row = (order & 7u) - 1u;
+    unsigned option = endpoint->pipe_option_key_environment_profile;
+    if (!option)
+      option = endpoint->pipe_option_key_environment_profile_by_name[j];
+    options |= (uint32_t)option << (8u * row);
+  }
+  pipe_export_values_t *out = projection->keys;
+  if (!options && !endpoint->pipe_option_key_named_profile &&
+      !setting_named_rows(endpoint))
+    return collect_pipe_role_exports(ctx, index, owner, role, visits, error,
+                                     out);
+  out->count = 0;
+  return reduce_pipe_role_exports(ctx, index, owner, role, visits, error,
+                                  (effective_env_value_reducer_t){
+                                      .classify = collect_pipe_role_profile_key,
+                                      .profile_options = options},
+                                  projection) &&
+         out->count;
+}
+
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
     pipe_key_compatibility_with_exports(
         const sg_effect_rule_t *rule, const uint32_t *owner,
@@ -35366,8 +35423,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
     }
     if (exports) {
       pipe_export_values_t *alternative = &exports[role];
-      if (!collect_pipe_role_exports(context, index, (uint8_t)owner[role], role,
-                                     visits, error, alternative))
+      pipe_export_profile_projection_t projection = {
+          endpoint, node, subjects, helper_directory[role], alternative};
+      if (!collect_pipe_role_export_keys(context, index, (uint8_t)owner[role],
+                                         role, visits, error, &projection))
         return FACT_UNKNOWN;
       widths[role] = alternative->count;
       for (uint8_t i = 0; i < alternative->count; ++i)
