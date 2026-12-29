@@ -11997,6 +11997,58 @@ static void test_background_outstanding_limit_retires_at_most_one_child(void) {
   st_policy_free(submit);
 }
 
+static void test_finite_background_updates_compare_both_serializations(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_BACKGROUND) == SG_OK);
+  st_policy_t *toggle = command_policy("toggle *");
+  st_policy_t *modify = command_policy("modify *");
+  sg_effect_operand_model_t a = {
+      .shape_policy = toggle, .command = OPERAND_TEXT("toggle"), .argument = 1};
+  sg_effect_operand_model_t b = {
+      .shape_policy = modify, .command = OPERAND_TEXT("modify"), .argument = 1};
+  sg_effect_rule_t rule = {
+      .id = 606700,
+      .first = {.kind = SG_EFFECT_COMMAND_KEY,
+                .owner_policy = toggle,
+                .operand_model = &a},
+      .second = {.kind = SG_EFFECT_COMMAND_KEY,
+                 .owner_policy = modify,
+                 .operand_model = &b},
+      .action = SG_EFFECT_REQUIRE_COMMUTING_BACKGROUND_STATE_MAPS,
+      .outcome = SG_VERDICT_DENY,
+      .background_state_count = 4,
+      .background_state_map = {0x2301u, 0x1032u}, /* Toggle separate bits. */
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "toggle inventory & modify inventory & wait", SG_EFFECT_NO_MATCH,
+        0, 0);
+  rule.background_state_map[1] = 0x2200u; /* Clear the bit that toggle flips. */
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "toggle inventory & modify inventory & wait", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "toggle inventory & modify other & wait", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate,
+        "if probe; then toggle inventory & else modify inventory & fi; wait",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "toggle inventory & if wait -f; then modify inventory & fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.background_keys_credit_wait_all = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "toggle inventory & if wait -f; then modify inventory & fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.background_state_map[1] = 0x2204u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.background_state_map[1] = 0x12200u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(toggle);
+  st_policy_free(modify);
+}
+
 static void test_declared_counter_updates_commute_on_shared_routes(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -71674,6 +71726,7 @@ int main(void) {
   test_public_observation_count_must_not_depend_on_branch();
   test_async_parent_routes_preserve_declared_counter_keys();
   test_declared_counter_updates_commute_on_shared_routes();
+  test_finite_background_updates_compare_both_serializations();
   test_background_outstanding_limit_retires_at_most_one_child();
   test_accounting_before_process_handoff();
   test_prior_success();

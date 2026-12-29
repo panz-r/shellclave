@@ -4326,6 +4326,12 @@ typedef enum {
    * state, errors, service behavior or actual concurrency. */
   SG_EFFECT_REQUIRE_COMMUTING_BACKGROUND_UPDATES,
 
+  /* As for constant counter updates, but each command class declares a
+   * complete deterministic finite-state map. Two same-key background
+   * roles need separation only if their two serializations can differ.
+   * Compares final authored state only, not intermediate visibility. */
+  SG_EFFECT_REQUIRE_COMMUTING_BACKGROUND_STATE_MAPS,
+
   /* Bound selected COMMAND launches still outstanding in the parent
    * scope on every modeled prefix (max_attempts 1..255). Credit an ordinary
    * successful wait -f of all children, or one decrement for successful
@@ -5053,6 +5059,11 @@ typedef struct {
    * to first and second; ADD translates by value, SET replaces with value.
    * Each matched invocation asserts the declared constant transition. */
   sg_effect_counter_update_t counter_update[2];
+  /* COMMUTING_BACKGROUND_STATE_MAPS only. 1..16 states numbered from
+   * zero; nibble i stores the next state for input i. Unused bits must
+   * be zero. The two maps correspond to first and second. */
+  uint64_t background_state_map[2];
+  uint8_t background_state_count;
   /* Retire all earlier keys only on the ordinary success of a certified
    * same-shell wait -f without job operands. Background key exclusion
    * and commutation only. Setup failure, nonzero return, a specific job

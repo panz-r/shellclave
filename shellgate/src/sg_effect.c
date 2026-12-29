@@ -107,6 +107,7 @@ typedef struct {
     uint16_t env_profile_lengths[ENV_PREFIX_WIDTH];
     uint16_t pipe_profile_lengths[2u * ENV_PREFIX_WIDTH];
   };
+  bool background_updates_commute;
 } sg_effect_step_t;
 
 struct sg_effect_plan {
@@ -5155,7 +5156,8 @@ static bool command_route_exclusion(sg_effect_action_t action) {
 
 static bool background_key_route_action(sg_effect_action_t action) {
   return action == SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_KEYS ||
-         action == SG_EFFECT_REQUIRE_COMMUTING_BACKGROUND_UPDATES;
+         action == SG_EFFECT_REQUIRE_COMMUTING_BACKGROUND_UPDATES ||
+         action == SG_EFFECT_REQUIRE_COMMUTING_BACKGROUND_STATE_MAPS;
 }
 
 static bool background_counter_law(sg_effect_counter_update_t a,
@@ -5168,6 +5170,35 @@ static bool background_counter_law(sg_effect_counter_update_t a,
   if (a.kind == SG_EFFECT_COUNTER_SET && b.kind == SG_EFFECT_COUNTER_SET)
     return a.value == b.value;
   return a.kind == SG_EFFECT_COUNTER_ADD ? a.value == 0 : b.value == 0;
+}
+
+static unsigned state_map_at(uint64_t map, unsigned state) {
+  return (unsigned)((map >> (state * 4u)) & 15u);
+}
+
+static bool valid_background_state_maps(const sg_effect_rule_t *rule) {
+  unsigned n = rule->background_state_count;
+  if (!n || n > 16u)
+    return false;
+  for (unsigned role = 0; role < 2; ++role) {
+    uint64_t map = rule->background_state_map[role];
+    if (n < 16u && (map >> (n * 4u)))
+      return false;
+    for (unsigned i = 0; i < n; ++i)
+      if (state_map_at(map, i) >= n)
+        return false;
+  }
+  return true;
+}
+
+/* Composition only touches validated finite state numbers. The law is
+ * decided at install time, independently of any shell script or key. */
+static bool state_maps_commute(uint64_t a, uint64_t b, unsigned count) {
+  for (unsigned i = 0; i < count; ++i)
+    if (state_map_at(a, state_map_at(b, i)) !=
+        state_map_at(b, state_map_at(a, i)))
+      return false;
+  return true;
 }
 
 static bool route_exclusion_proof_only(sg_effect_action_t action) {
@@ -6751,6 +6782,11 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
     return false;
   if (r->background_keys_credit_wait_all &&
       !background_key_route_action(r->action))
+    return false;
+  if (r->action == SG_EFFECT_REQUIRE_COMMUTING_BACKGROUND_STATE_MAPS
+          ? !valid_background_state_maps(r)
+          : r->background_state_count || r->background_state_map[0] ||
+                r->background_state_map[1])
     return false;
   bool counter_updates =
       r->action == SG_EFFECT_REQUIRE_COMMUTING_BACKGROUND_UPDATES;
@@ -8952,6 +8988,16 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
   for (size_t i = 0; i < count; ++i) {
     sg_effect_step_t *step = &plan->steps[i];
     step->rule = rules[i];
+    step->background_updates_commute =
+        step->rule.action == SG_EFFECT_REQUIRE_COMMUTING_BACKGROUND_UPDATES
+            ? background_counter_law(step->rule.counter_update[0],
+                                     step->rule.counter_update[1])
+        : step->rule.action == SG_EFFECT_REQUIRE_COMMUTING_BACKGROUND_STATE_MAPS
+            ? state_maps_commute(step->rule.background_state_map[0],
+                                 step->rule.background_state_map[1],
+                                 step->rule.background_state_count)
+            : false;
+
     if (step->rule.protocol.event_count)
       compile_protocol(&step->rule.protocol, &events, &protocol_rows);
     if (step->rule.timing.task_count) {
@@ -43623,9 +43669,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
       continue;
     }
     if (background_key_route_action(step->rule.action)) {
-      if (step->rule.action == SG_EFFECT_REQUIRE_COMMUTING_BACKGROUND_UPDATES &&
-          background_counter_law(step->rule.counter_update[0],
-                                 step->rule.counter_update[1]))
+      if (step->background_updates_commute)
         continue;
       error = prepare_background_parent(graph, 1, &visits, &background_parent);
       if (error != SG_OK)
