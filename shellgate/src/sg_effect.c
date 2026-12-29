@@ -35323,23 +35323,30 @@ typedef struct {
   pipe_export_values_t *keys;
 } pipe_export_profile_projection_t;
 
-/* Classify the actual precedence winner, not the first name that can
- * look like a profile. Its unknown or noncontributing profile blocks
- * proof just as in the explicit-prefix contract. */
+/* Keep the selected raw occurrence until the typed request resolves.
+ * An unknown or noncontributing profile blocks proof, never falls through. */
+static SHELL_NONNULL(1, 4) unsigned map_pipe_export_profile_request(
+    const pipe_export_profile_projection_t *projection,
+    sg_effect_operand_bytes_t request, uint8_t option,
+    sg_effect_operand_bytes_t keys[2]) {
+  const sg_effect_clause_t *endpoint = projection->endpoint;
+  if (option)
+    return pipe_environment_profile_keys(endpoint, projection->node, request,
+                                         projection->subjects, keys, option,
+                                         projection->helper_directory);
+  if (endpoint->pipe_option_key_named_profile || setting_named_rows(endpoint))
+    return 0u;
+  keys[0] = request;
+  return 1u;
+}
+
 static SHELL_NONNULL(2) unsigned collect_pipe_role_profile_key(
     sg_effect_operand_bytes_t request, const void *opaque, uint8_t option) {
   const pipe_export_profile_projection_t *projection = opaque;
-  const sg_effect_clause_t *endpoint = projection->endpoint;
   pipe_export_values_t *slot = projection->keys;
-  if (!option) {
-    if (endpoint->pipe_option_key_named_profile || setting_named_rows(endpoint))
-      return 1u << FACT_UNKNOWN;
-    return 1u << collect_pipe_exports(request, &slot);
-  }
   sg_effect_operand_bytes_t keys[2];
-  unsigned n = pipe_environment_profile_keys(
-      endpoint, projection->node, request, projection->subjects, keys, option,
-      projection->helper_directory);
+  unsigned n =
+      map_pipe_export_profile_request(projection, request, option, keys);
   if (!n)
     return 1u << FACT_UNKNOWN;
   for (unsigned j = 0; j < n; ++j)
@@ -35350,12 +35357,10 @@ static SHELL_NONNULL(2) unsigned collect_pipe_role_profile_key(
 
 /* Place authored option numbers in census order, independent of the
  * order in which either endpoint originally listed its names. */
-static SHELL_NONNULL(1, 2, 5, 6, 7) bool collect_pipe_role_export_keys(
-    const env_flow_context_t *ctx, env_prefix_index_t *index, uint8_t owner,
-    unsigned role, uint32_t *visits, sg_error_t *error,
-    const pipe_export_profile_projection_t *projection) {
-  const sg_effect_clause_t *endpoint = projection->endpoint;
-  uint16_t order = index->pipe_orders[role] & ~PIPE_ENV_KEEP_EMPTY;
+static SHELL_NONNULL(1) uint32_t
+    pipe_profile_options_by_census_row(const sg_effect_clause_t *endpoint,
+                                       uint16_t order) {
+  order &= ~PIPE_ENV_KEEP_EMPTY;
   uint32_t options = 0u;
   for (unsigned j = 0; order; ++j, order >>= 3u) {
     unsigned row = (order & 7u) - 1u;
@@ -35364,6 +35369,16 @@ static SHELL_NONNULL(1, 2, 5, 6, 7) bool collect_pipe_role_export_keys(
       option = endpoint->pipe_option_key_environment_profile_by_name[j];
     options |= (uint32_t)option << (8u * row);
   }
+  return options;
+}
+
+static SHELL_NONNULL(1, 2, 5, 6, 7) bool collect_pipe_role_export_keys(
+    const env_flow_context_t *ctx, env_prefix_index_t *index, uint8_t owner,
+    unsigned role, uint32_t *visits, sg_error_t *error,
+    const pipe_export_profile_projection_t *projection) {
+  const sg_effect_clause_t *endpoint = projection->endpoint;
+  uint32_t options =
+      pipe_profile_options_by_census_row(endpoint, index->pipe_orders[role]);
   pipe_export_values_t *out = projection->keys;
   if (!options && !endpoint->pipe_option_key_named_profile &&
       !setting_named_rows(endpoint))
@@ -35376,6 +35391,63 @@ static SHELL_NONNULL(1, 2, 5, 6, 7) bool collect_pipe_role_export_keys(
                                       .profile_options = options},
                                   projection) &&
          out->count;
+}
+
+typedef struct {
+  const sg_effect_rule_t *rule;
+  const uint32_t *owner;
+  const env_prefix_index_t *index;
+  const shell_dep_graph_t *graph;
+  const sg_effect_operand_bytes_t *helper_directory;
+  unsigned helper_roles;
+} pipe_key_pair_projection_t;
+
+static SHELL_NONNULL(1, 2, 4) fact_truth_t
+    compare_pipe_key_covers(const pipe_key_pair_projection_t *projection,
+                            const sg_effect_operand_bytes_t *left,
+                            unsigned left_count,
+                            const sg_effect_operand_bytes_t *right,
+                            unsigned right_count) {
+  unsigned grades = 0u;
+  for (unsigned a = 0; a < left_count; ++a)
+    for (unsigned b = 0; b < right_count; ++b) {
+      const sg_effect_operand_bytes_t pair[] = {left[a], right[b]};
+      fact_truth_t grade =
+          projection->rule->pipe_key_lexical_directory
+              ? pipe_lexical_directories(projection->graph, projection->owner,
+                                         pair, projection->helper_directory,
+                                         projection->helper_roles)
+              : pipe_values_compatible(pair[0], pair[1], projection->index);
+      grades |= 1u << grade;
+      if (grade == FACT_UNKNOWN || (grades & (grades - 1u)))
+        return FACT_UNKNOWN;
+    }
+  return resolve_route_grades(grades);
+}
+
+typedef struct {
+  const pipe_key_pair_projection_t *pair;
+  const pipe_export_profile_projection_t *role;
+  uint32_t options[2];
+} pipe_joint_export_projection_t;
+
+/* A shared raw request is mapped by each role's own grammar before
+ * comparing their keys. Do not mix the result of reading one config
+ * choice with the result of reading a different, mutually exclusive one. */
+static SHELL_NONNULL(2) unsigned test_joint_pipe_export_keys(
+    sg_effect_operand_bytes_t request, const void *opaque, uint8_t row) {
+  const pipe_joint_export_projection_t *joint = opaque;
+  sg_effect_operand_bytes_t keys[2][2];
+  unsigned widths[2];
+  for (unsigned role = 0; role < 2; ++role) {
+    uint8_t option = (uint8_t)(joint->options[role] >> (8u * (row - 1u)));
+    widths[role] = map_pipe_export_profile_request(&joint->role[role], request,
+                                                   option, keys[role]);
+    if (!widths[role])
+      return 1u << FACT_UNKNOWN;
+  }
+  return 1u << compare_pipe_key_covers(joint->pair, keys[0], widths[0], keys[1],
+                                       widths[1]);
 }
 
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
@@ -35393,6 +35465,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
   sg_effect_operand_bytes_t helper_directory[2] = {0};
   unsigned helper_roles = 0u;
   unsigned widths[2] = {1u, 1u};
+  unsigned fallback_roles = 0u;
+  pipe_export_profile_projection_t profile[2];
   const sg_effect_clause_t *selector[] = {&rule->first, &rule->second};
   for (unsigned role = 0; role < 2; ++role) {
     const sg_effect_clause_t *endpoint = selector[role];
@@ -35422,16 +35496,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
       continue;
     }
     if (exports) {
-      pipe_export_values_t *alternative = &exports[role];
-      pipe_export_profile_projection_t projection = {
-          endpoint, node, subjects, helper_directory[role], alternative};
-      if (!collect_pipe_role_export_keys(context, index, (uint8_t)owner[role],
-                                         role, visits, error, &projection))
-        return FACT_UNKNOWN;
-      widths[role] = alternative->count;
-      for (uint8_t i = 0; i < alternative->count; ++i)
-        values[role][i] = (sg_effect_operand_bytes_t){alternative->bytes[i],
-                                                      alternative->length[i]};
+      fallback_roles |= 1u << role;
+      profile[role] = (pipe_export_profile_projection_t){
+          endpoint, node, subjects, helper_directory[role], &exports[role]};
       continue;
     }
     uint8_t winner;
@@ -35455,24 +35522,41 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
                setting_named_rows(endpoint))
       return FACT_UNKNOWN;
   }
-  /* Connected endpoints may have independent possible CWDs. Use the
-   * complete small product, never a zip by ordinal or a probable lane. */
-  unsigned grades = 0u;
-  for (unsigned left = 0; left < widths[0]; ++left)
-    for (unsigned right = 0; right < widths[1]; ++right) {
-      const sg_effect_operand_bytes_t pair[2] = {values[0][left],
-                                                 values[1][right]};
-      fact_truth_t grade =
-          rule->pipe_key_lexical_directory
-              ? pipe_lexical_directories(subjects->graph, owner, pair,
-                                         helper_directory, helper_roles)
-              : pipe_values_compatible(pair[0], pair[1], index);
-      /* A mixed or unresolved grade can never become certain afterward. */
-      grades |= 1u << grade;
-      if (grade == FACT_UNKNOWN || (grades & (grades - 1u)))
-        return FACT_UNKNOWN;
-    }
-  return resolve_route_grades(grades);
+  const pipe_key_pair_projection_t pair = {
+      rule, owner, index, subjects->graph, helper_directory, helper_roles};
+  if (fallback_roles == 3u &&
+      pipe_shared_export_selection(context, index, owner)) {
+    pipe_joint_export_projection_t joint = {.pair = &pair, .role = profile};
+    for (unsigned role = 0; role < 2; ++role)
+      joint.options[role] = pipe_profile_options_by_census_row(
+          profile[role].endpoint, index->pipe_orders[role]);
+    uint32_t rows = 0u;
+    for (unsigned row = 0; row < index->count; ++row)
+      rows |= (uint32_t)(row + 1u) << (8u * row);
+    uint16_t order = index->pipe_orders[0];
+    return reduce_effective_env_winners(
+        context, index, (uint8_t)owner[0], visits, error,
+        (effective_env_value_reducer_t){.classify = test_joint_pipe_export_keys,
+                                        .row_order =
+                                            order & ~PIPE_ENV_KEEP_EMPTY,
+                                        .profile_options = rows},
+        &joint, (order & PIPE_ENV_KEEP_EMPTY) != 0u, FACT_UNKNOWN, NULL,
+        ENV_BINDING_ANY);
+  }
+  for (unsigned role = 0; role < 2; ++role) {
+    if (!(fallback_roles & (1u << role)))
+      continue;
+    if (!collect_pipe_role_export_keys(context, index, (uint8_t)owner[role],
+                                       role, visits, error, &profile[role]))
+      return FACT_UNKNOWN;
+    const pipe_export_values_t *alternative = profile[role].keys;
+    widths[role] = alternative->count;
+    for (uint8_t j = 0; j < alternative->count; ++j)
+      values[role][j] = (sg_effect_operand_bytes_t){alternative->bytes[j],
+                                                    alternative->length[j]};
+  }
+  return compare_pipe_key_covers(&pair, values[0], widths[0], values[1],
+                                 widths[1]);
 }
 
 /* Only rules with inherited fallback need the temporary finite key cover.

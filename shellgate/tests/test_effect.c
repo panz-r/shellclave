@@ -6499,6 +6499,48 @@ static void test_pipe_effective_option_keys(void) {
       "render_fixture --stdout | ingest_fixture -Cpacked",
       &inherited_limits, SG_EFFECT_NO_MATCH, 0, 0);
 
+  sg_effect_operand_model_t joint_producer = producer;
+  joint_producer.setting_named_profile_values =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT(
+          "8:--config,7:managed,7:compact,8:--config,6:backup,6:packed,");
+  sg_effect_operand_model_t joint_consumer = consumer;
+  joint_consumer.setting_opaque_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("8:--config,");
+  joint_consumer.setting_named_profile_values =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT(
+          "8:--config,7:managed,6:common,8:--config,6:backup,6:strict,");
+  sg_effect_rule_t joint = rule;
+  joint.id += 839u;
+  joint.pipe_environment_include_inherited = true;
+  joint.first.operand_model = &joint_producer;
+  joint.second.operand_model = &joint_consumer;
+  joint.first.environment_precedence = joint.second.environment_precedence =
+      "OUT_PROFILE";
+  joint.first.environment_precedence_length =
+      joint.second.environment_precedence_length = sizeof "OUT_PROFILE" - 1u;
+  joint.first.pipe_option_key_environment_profile = 1u;
+  joint.second.pipe_option_key_environment_profile = 1u;
+  joint.pipe_environment_pairs = (sg_effect_operand_bytes_t)OPERAND_TEXT(
+      "7:compact,6:common,6:packed,6:strict,");
+  CHECK(sg_gate_set_effect_rules(gate, &joint, 1) == SG_OK);
+  const char common_profile[] =
+      "if inspect_fixture; then export OUT_PROFILE=managed || exit 1; "
+      "else export OUT_PROFILE=backup || exit 1; fi; "
+      "render_fixture --stdout | ingest_fixture --stdin";
+  check_with_limits(gate, common_profile, &inherited_limits, SG_EFFECT_NO_MATCH,
+                    0, 0);
+  check_with_limits(
+      gate,
+      "if inspect_fixture; then export OUT_PROFILE=managed || exit 1; "
+      "else export OUT_PROFILE=backup || exit 1; fi; "
+      "render_fixture --stdout | OUT_PROFILE=backup ingest_fixture --stdin",
+      &inherited_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, joint.id);
+  joint.pipe_environment_pairs = (sg_effect_operand_bytes_t)OPERAND_TEXT(
+      "7:compact,6:strict,6:packed,6:common,");
+  CHECK(sg_gate_set_effect_rules(gate, &joint, 1) == SG_OK);
+  check_with_limits(gate, common_profile, &inherited_limits, SG_EFFECT_MATCH,
+                    SG_VERDICT_DENY, joint.id);
+
   enum { REPEATED_KEYS = 1024 };
   sg_effect_rule_t *repeated = malloc(REPEATED_KEYS * sizeof *repeated);
   CHECK(repeated);
