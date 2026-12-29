@@ -2170,6 +2170,14 @@ void shell_flow_partition_selective_keys_for_limit(
     const uint8_t *weights, uint8_t limit, uint8_t *packed,
     shell_flow_key_partition_t *result) SHELL_NONNULL(1, 2, 3, 4, 5, 8, 9);
 
+/* Same partition with selective lanes borrowing packed source-owner pairs. */
+void shell_flow_partition_owner_selective_keys_for_limit(
+    const shell_flow_graph_t *graph, const shell_flow_components_t *components,
+    const shell_flow_edge_cuts_t *selected, const uint16_t *owner_keys,
+    const uint16_t *offsets, const uint8_t *keys, const uint8_t *weights,
+    uint8_t limit, uint8_t *packed, shell_flow_key_partition_t *result)
+    SHELL_NONNULL(1, 2, 3, 4, 5, 6, 9, 10);
+
 /* Test one key family under shared resets and an additional reset on
  * each edge whose low or high byte equals key. Zero means no keyed reset;
  * 255 is reserved for unknown observations, never a reset label. Branches
@@ -2227,6 +2235,20 @@ bool shell_flow_sparse_family_interval_limit_metered(
     bool include_unresolved, const shell_flow_point_set_t *completion_live,
     uint32_t *remaining, uint16_t *witness)
     SHELL_NONNULL(1, 2, 4, 5, 6, 8, 13, 14);
+
+/* Same metered cyclic-family query without a dense per-edge key copy.
+ * The selected raw lanes and owner key pairs are the same projection
+ * supplied to shell_flow_sparse_weighted_owner_key_selective_limit_ordered.
+ * Whole-route cuts remain separate. */
+bool shell_flow_sparse_owner_family_interval_limit_metered(
+    const shell_flow_graph_t *graph, const shell_flow_point_set_t *reached,
+    const shell_flow_edge_cuts_t *resets,
+    const shell_flow_edge_cuts_t *selected, const uint16_t *owner_keys,
+    const uint16_t *offsets, const uint8_t *keys, const uint8_t *weights,
+    const uint8_t *families, unsigned family_count, uint8_t limit,
+    bool include_unresolved, const shell_flow_point_set_t *completion_live,
+    uint32_t *remaining, uint16_t *witness)
+    SHELL_NONNULL(1, 2, 4, 5, 6, 7, 9, 14, 15);
 
 /* Acyclic weighted intervals propagate packed pre-reset histories. Supply
  * the retained topological order (all reached points) when global resets
