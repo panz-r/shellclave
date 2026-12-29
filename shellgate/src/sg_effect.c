@@ -26620,7 +26620,8 @@ static SHELL_NONNULL(1, 2, 6) fact_truth_t
       if (build >= limit - *visits)
         return FACT_UNKNOWN;
       *visits += build;
-      shell_flow_reverse_build(&cache->graph, &cache->reverse);
+      shell_flow_reverse_build_within(&cache->graph, &cache->reached,
+                                      &cache->reverse);
       cache->reverse_indexed = true;
     }
     uint32_t available = limit - *visits;
@@ -29171,7 +29172,8 @@ static SHELL_NONNULL(1, 2) sg_error_t
     return SG_ERR_TRUNC;
   *visits += charge;
   if (!parent->reverse_indexed) {
-    shell_flow_reverse_build(&parent->graph, &parent->reverse);
+    shell_flow_reverse_build_within(&parent->graph, &parent->reached,
+                                    &parent->reverse);
     parent->reverse_indexed = true;
   }
   return SG_OK;
