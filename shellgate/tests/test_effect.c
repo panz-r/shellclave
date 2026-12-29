@@ -58639,6 +58639,7 @@ static void test_helper_executable_under_effective_toolchain(void) {
   add_command_pattern(commands, "wrap_cli --tag * -- * *");
   add_command_pattern(commands, "wrap_cli * -- * *");
   add_command_pattern(commands, "export *");
+  add_command_pattern(commands, "probe");
   add_command_pattern(commands, "cd *");
   add_command_pattern(commands, "exit 1");
   st_policy_t *helper = command_policy("/native/cc task");
@@ -58691,6 +58692,32 @@ static void test_helper_executable_under_effective_toolchain(void) {
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check_with_limits(gate, "TOOLS=/project/native wrap_cli -- native/cc task",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate, "export TOOLS=/native && probe | wrap_cli -- /native/cc task",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "export TOOLS=/native && probe | wrap_cli -- /native2/cc task",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "export TOOLS=/native && probe | TOOLS=/classic "
+                    "wrap_cli -- /native/cc task",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate, "export TOOLS=/native && probe | wrap_cli -- /native/cc other",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_effect_rule_t directory = rule;
+  directory.first.kind = SG_EFFECT_COMMAND_HELPER_DIRECTORY_IN_ENV_PATH_LIST;
+  directory.first.helper_directory_argument = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &directory, 1) == SG_OK);
+  check_with_limits(gate,
+                    "export TOOLS=/native && probe | "
+                    "wrap_cli /native/jobs -- /native/cc task",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export TOOLS=/native && probe | "
+                    "wrap_cli /outside -- /native/cc task",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   model.helper_file_relative_to_invocation = true;
   sg_effect_rule_t requests[] = {rule, rule};
   requests[0].first.executable_request_form =
