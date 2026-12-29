@@ -19220,6 +19220,39 @@ static void trace_oracle_walk(const shell_flow_graph_t *g, uint16_t at,
                       first, length, agrees);
 }
 
+static void bare_case_selector_retains_exclusive_arm_routes(void) {
+  static shell_dep_graph_t dep;
+  static const char *selectors[] = {"$state", "${state}", "\"$state\""};
+  for (size_t t = 0; t < sizeof selectors / sizeof *selectors; ++t) {
+    char source[128];
+    int length =
+        snprintf(source, sizeof source,
+                 "case %s in urgent) page_team ;; normal) enqueue ;; esac",
+                 selectors[t]);
+    CHECK(length > 0 && (size_t)length < sizeof source);
+    CHECK(shellsplit_test_dep_graph_parse(source, length, "/project", NULL,
+                                          &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    shell_flow_graph_t graph;
+    shell_flow_point_set_t reached, selected = {0}, exits = {0};
+    shell_flow_schedule_t schedule;
+    shell_flow_command_index_t commands;
+    CHECK(shell_flow_graph_build(&dep, &graph));
+    shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_schedule_build(&graph, &reached, &schedule);
+    shell_flow_command_index_build(&graph, &reached, &commands);
+    CHECK(commands.invocation_count == 2);
+    for (unsigned i = 0; i < commands.invocation_count; ++i)
+      shell_flow_point_insert(&selected, commands.invocation[i]);
+    shell_flow_point_insert(&exits, SHELL_FLOW_EXIT_SUCCESS_ID);
+    shell_flow_point_insert(&exits, SHELL_FLOW_EXIT_FAILURE_ID);
+    shell_flow_visit_count_range_t count;
+    shell_flow_visit_count_range(&graph, SHELL_FLOW_ENTRY_ID, &schedule,
+                                 &selected, &selected, &exits, &count);
+    CHECK(count.reached && count.minimum == 0 && count.maximum == 1);
+  }
+}
+
 static void ordered_observations_compare_complete_walks(void) {
   shell_flow_graph_t g = {.point_count = 6};
   g.points[0] = (shell_flow_point_t){.successor = {1, 2}, .successor_count = 2};
@@ -19265,6 +19298,7 @@ static void ordered_observations_compare_complete_walks(void) {
 
 int main(void) {
   ordered_observations_compare_complete_walks();
+  bare_case_selector_retains_exclusive_arm_routes();
   metered_certified_argv_seek_resumes_without_recount();
   selective_family_batches_share_only_topology();
   selective_family_topology_summary_is_not_a_proof();

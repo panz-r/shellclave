@@ -26148,8 +26148,14 @@ static SHELL_NONNULL(1, 2, 3) uint16_t
 static SHELL_NONNULL(1) bool dep_case_status_scalar(const dep_token_t *word) {
   const char *name;
   size_t length;
+  /* A case subject is one word even without quotes: Bash does not split
+   * fields or expand pathname globs here. Admit only the same whole
+   * named-scalar role, never arbitrary operators or compound expansions. */
   return shell_word_quoted_named_parameter(word->start, word->len, &name,
-                                           &length);
+                                           &length) ||
+         (shell_source_word_parameter_name(word->start, word->len, &name,
+                                           &length) &&
+          !shell_ascii_digit((unsigned char)name[0]));
 }
 
 static SHELL_NONNULL(1, 2, 4, 5) shell_dep_error_t

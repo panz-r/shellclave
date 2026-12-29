@@ -11518,6 +11518,32 @@ static void test_configurable_attempt_limit(void) {
   st_policy_free(commands);
 }
 
+static void
+test_case_handler_policy_distinguishes_exclusive_and_forced_arms(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CASE) == SG_OK);
+  st_policy_t *urgent = command_policy("page_team");
+  st_policy_t *ordinary = command_policy("enqueue");
+  sg_effect_rule_t rule = {
+      .id = 60648,
+      .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = urgent},
+      .second = {.kind = SG_EFFECT_COMMAND, .owner_policy = ordinary},
+      .action = SG_EFFECT_REQUIRE_DISJOINT_COMMAND_ROUTES,
+      .outcome = SG_VERDICT_DENY,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "case $state in urgent) page_team ;; normal) enqueue ;; esac",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "case urgent in urgent) page_team ;& normal) enqueue ;; esac",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(urgent);
+  st_policy_free(ordinary);
+}
+
 static void test_public_trace_keeps_labels_and_order(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -71577,6 +71603,7 @@ int main(void) {
   test_declared_fifo_requires_async_open_before_parent_peer();
   test_declared_restore_pops_the_latest_save_key();
   test_public_trace_keeps_labels_and_order();
+  test_case_handler_policy_distinguishes_exclusive_and_forced_arms();
   test_literal_recipe_input_prefix();
   test_entry_positional_forwarding();
   test_absent_status_is_not_generic_failure();
