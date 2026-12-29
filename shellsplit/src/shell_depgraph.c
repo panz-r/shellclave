@@ -28140,6 +28140,26 @@ bool shell_dep_scalar_string_test(const shell_dep_cmd_t *cmd,
   return true;
 }
 
+shell_dep_capture_state_t
+shell_dep_decimal_capture_slot(const shell_dep_cmd_t *cmd, unsigned slot,
+                               const char **value, size_t *length) {
+  if (slot > 1u ||
+      cmd->conditional_predicate != SHELL_CONDITIONAL_DECIMAL_CAPTURE ||
+      cmd->conditional_truth == SHELL_CONDITIONAL_UNKNOWN)
+    return SHELL_DEP_CAPTURE_UNPROVED;
+  bool matched = (cmd->conditional_truth == SHELL_CONDITIONAL_TRUE) !=
+                 cmd->conditional_negated;
+  if (!matched)
+    return SHELL_DEP_CAPTURE_CLEARED;
+  unsigned first = cmd->conditional_capture_bounds[slot * 2u];
+  unsigned after = cmd->conditional_capture_bounds[slot * 2u + 1u];
+  if (first == after)
+    return SHELL_DEP_CAPTURE_UNPROVED;
+  *value = cmd->conditional_operands[0] + first;
+  *length = after - first;
+  return SHELL_DEP_CAPTURE_SET;
+}
+
 bool shell_dep_scalar_string_test_name(const shell_dep_cmd_t *cmd,
                                        const char **out_name,
                                        size_t *out_length) {
@@ -39506,6 +39526,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     node->cmd.conditional_expression_length = 0;
     node->cmd.conditional_operand_count = 0;
     node->cmd.conditional_predicate = SHELL_CONDITIONAL_PREDICATE_NONE;
+    memset(node->cmd.conditional_capture_bounds, 0,
+           sizeof node->cmd.conditional_capture_bounds);
     node->cmd.conditional_negated = false;
     node->cmd.conditional_unresolved = false;
     node->cmd.conditional_arithmetic_unresolved = false;
@@ -52951,8 +52973,30 @@ static bool dep_static_conditional_truth_valid(const shell_dep_cmd_t *cmd) {
   shell_source_suspension_t previous;
   shell_source_operation_suspend(&previous);
   shell_source_operation_begin(source, left + right);
-  bool known = shell_conditional_evaluate(source, &primary, values, &truth,
-                                          SHELL_BASH_OPTION_CLEAN_DEPENDENCY);
+  bool known;
+  if (primary.predicate == SHELL_CONDITIONAL_DECIMAL_CAPTURE) {
+    shell_decimal_capture_t capture;
+    shell_decimal_capture_result_t result = shell_conditional_decimal_capture(
+        source + left, right, source, left, false, &capture);
+    bool matched = result == SHELL_DECIMAL_CAPTURE_MATCH;
+    uint8_t bounds[4] = {0};
+    if (matched && capture.whole_end <= UINT8_MAX) {
+      bounds[0] = (uint8_t)capture.whole_start;
+      bounds[1] = (uint8_t)capture.whole_end;
+      bounds[2] = (uint8_t)capture.group_start;
+      bounds[3] = (uint8_t)capture.group_end;
+    }
+    known = result != SHELL_DECIMAL_CAPTURE_UNCOVERED &&
+            (!matched || capture.whole_end <= UINT8_MAX) &&
+            memcmp(bounds, cmd->conditional_capture_bounds, sizeof bounds) == 0;
+    truth = matched != primary.negated;
+    shell_source_operation_end();
+    shell_source_operation_restore(&previous);
+    return known && cmd->conditional_truth == (truth ? SHELL_CONDITIONAL_TRUE
+                                                     : SHELL_CONDITIONAL_FALSE);
+  }
+  known = shell_conditional_evaluate(source, &primary, values, &truth,
+                                     SHELL_BASH_OPTION_CLEAN_DEPENDENCY);
   /* A decoded literal terminal descriptor, option name or positional index
    * can be unknown because its state belongs to the executor. A definite
    * result in that case is not a proof from the retained expression. Dynamic

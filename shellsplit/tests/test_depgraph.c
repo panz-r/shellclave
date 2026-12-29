@@ -19999,6 +19999,20 @@ TEST(literal_decimal_regex_publishes_typed_conditional_status) {
     ASSERT(cmd->conditional_predicate == SHELL_CONDITIONAL_DECIMAL_CAPTURE);
     ASSERT(cmd->conditional_truth ==
            (i ? SHELL_CONDITIONAL_FALSE : SHELL_CONDITIONAL_TRUE));
+    const char *capture;
+    size_t bytes;
+    shell_dep_capture_state_t state =
+        shell_dep_decimal_capture_slot(cmd, 1, &capture, &bytes);
+    ASSERT(state ==
+           (i == 1u ? SHELL_DEP_CAPTURE_CLEARED : SHELL_DEP_CAPTURE_SET));
+    if (state == SHELL_DEP_CAPTURE_SET) {
+      ASSERT(bytes == 2u && memcmp(capture, "42", 2) == 0);
+      ASSERT(shell_dep_decimal_capture_slot(cmd, 0, &capture, &bytes) ==
+             SHELL_DEP_CAPTURE_SET);
+      ASSERT(bytes == 5u && memcmp(capture, "inv42", 5) == 0);
+      graph.nodes[owner].cmd.conditional_capture_bounds[3]--;
+      ASSERT(!shell_dep_graph_validate(&graph).valid);
+    }
   }
   pass_count++;
 }

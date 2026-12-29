@@ -963,6 +963,9 @@ typedef struct {
    * one primary retains the summary. */
   uint8_t conditional_operand_count;
   shell_conditional_predicate_t conditional_predicate;
+  /* First and one-past-last byte in the literal subject for slots 0 and
+   * 1. Zeroed on a miss or on a command with no certified capture. */
+  uint8_t conditional_capture_bounds[4];
   bool conditional_negated; /* Single-primary ! parity; false for compounds. */
   shell_conditional_truth_t conditional_truth;
   /* A reached expanded operand remains unknown. Unknown collation or option
@@ -3670,6 +3673,21 @@ typedef struct {
 bool shell_dep_scalar_string_test(const shell_dep_cmd_t *cmd,
                                   shell_dep_scalar_string_test_t *out)
     SHELL_NONNULL(1, 2);
+
+typedef enum {
+  SHELL_DEP_CAPTURE_UNPROVED,
+  SHELL_DEP_CAPTURE_CLEARED,
+  SHELL_DEP_CAPTURE_SET,
+} shell_dep_capture_state_t;
+
+/* The action on BASH_REMATCH if this exact conditional occurrence executes.
+ * A miss clears both slots, even if the predicate was negated. SET borrows
+ * an exact nonempty source span for slot zero or one; all other results
+ * leave the outputs unchanged. This is not a reaching-register query. */
+shell_dep_capture_state_t
+shell_dep_decimal_capture_slot(const shell_dep_cmd_t *cmd, unsigned slot,
+                               const char **value, size_t *length)
+    SHELL_NONNULL(1, 3, 4);
 
 /* Borrow the named operand of a certified passive scalar string test.
  * Only plain references and supported literal comparisons qualify. The

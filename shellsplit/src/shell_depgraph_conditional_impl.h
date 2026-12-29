@@ -355,14 +355,35 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
     literal_only = !shell_conditional_word_dynamic(
         operation->operands[i].source.start, operation->operands[i].source.len);
   bool truth = false;
-  bool known =
-      literal_only && shell_conditional_numeric(primary->predicate)
-          ? shell_conditional_evaluate_intrinsic_numeric(ctx->context->cmd,
-                                                         primary, &truth)
-          : (qualified || literal_only) &&
-                shell_conditional_evaluate(ctx->context->cmd, primary,
-                                           operation->values, &truth,
-                                           SHELL_BASH_OPTION_CLEAN_DEPENDENCY);
+  bool known;
+  if ((qualified || literal_only) &&
+      primary->predicate == SHELL_CONDITIONAL_DECIMAL_CAPTURE) {
+    shell_decimal_capture_t capture;
+    const char *source = ctx->context->cmd;
+    shell_decimal_capture_result_t match = shell_conditional_decimal_capture(
+        source + primary->operands[1], primary->operand_lengths[1],
+        source + primary->operands[0], primary->operand_lengths[0], false,
+        &capture);
+    bool matched = match == SHELL_DECIMAL_CAPTURE_MATCH;
+    known = match != SHELL_DECIMAL_CAPTURE_UNCOVERED;
+    truth = matched != primary->negated;
+    if (matched) {
+      uint8_t *bounds =
+          ctx->graph->nodes[ctx->owner].cmd.conditional_capture_bounds;
+      bounds[0] = (uint8_t)capture.whole_start;
+      bounds[1] = (uint8_t)capture.whole_end;
+      bounds[2] = (uint8_t)capture.group_start;
+      bounds[3] = (uint8_t)capture.group_end;
+    }
+  } else {
+    known = literal_only && shell_conditional_numeric(primary->predicate)
+                ? shell_conditional_evaluate_intrinsic_numeric(
+                      ctx->context->cmd, primary, &truth)
+                : (qualified || literal_only) &&
+                      shell_conditional_evaluate(
+                          ctx->context->cmd, primary, operation->values, &truth,
+                          SHELL_BASH_OPTION_CLEAN_DEPENDENCY);
+  }
   result->intrinsic = literal_only && known;
   result->covered = qualified && !operation->operands[0].dynamic &&
                     !operation->operands[1].dynamic &&
