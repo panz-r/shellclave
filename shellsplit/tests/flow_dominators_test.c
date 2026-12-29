@@ -19200,7 +19200,71 @@ static void metered_certified_argv_seek_resumes_without_recount(void) {
   CHECK(cursor.token == 3u);
 }
 
+/* Enumerate the tiny acyclic graph's paths independently of the
+ * analysis. Compare labels as bytes, not length or unordered counts. */
+static void trace_oracle_walk(const shell_flow_graph_t *g, uint16_t at,
+                              const uint8_t *labels, uint16_t exits,
+                              uint8_t *bytes, uint8_t used, uint8_t *first,
+                              uint8_t *length, bool *agrees) {
+  if (labels[at])
+    bytes[used++] = labels[at];
+  if (exits & (1u << at)) {
+    if (*length == 255u) {
+      *length = used;
+      memcpy(first, bytes, used);
+    } else if (*length != used || memcmp(first, bytes, used))
+      *agrees = false;
+  }
+  for (uint8_t e = 0; e < g->points[at].successor_count; ++e)
+    trace_oracle_walk(g, g->points[at].successor[e], labels, exits, bytes, used,
+                      first, length, agrees);
+}
+
+static void ordered_observations_compare_complete_walks(void) {
+  shell_flow_graph_t g = {.point_count = 6};
+  g.points[0] = (shell_flow_point_t){.successor = {1, 2}, .successor_count = 2};
+  g.points[1] = (shell_flow_point_t){.successor = {3}, .successor_count = 1};
+  g.points[2] = (shell_flow_point_t){.successor = {4}, .successor_count = 1};
+  g.points[3] = (shell_flow_point_t){.successor = {5}, .successor_count = 1};
+  g.points[4] = g.points[3];
+  shell_flow_point_set_t exits = {0}, reached, live;
+  shell_flow_schedule_t schedule;
+  shell_flow_reverse_t reverse;
+  const uint16_t target = 5;
+  shell_flow_point_insert(&exits, target);
+  shell_flow_forward_index(&g, 0, &reached);
+  shell_flow_schedule_build(&g, &reached, &schedule);
+  shell_flow_reverse_build(&g, &reverse);
+  shell_flow_reverse_index(&g, &reverse, &target, 1, &live);
+  for (unsigned values = 0; values < 729u; ++values) {
+    unsigned code = values;
+    uint8_t labels[6], bytes[6], first[6], length = 255u;
+    bool agrees = true;
+    for (unsigned i = 0; i < 6u; ++i, code /= 3u)
+      labels[i] = (uint8_t)(code % 3u);
+    trace_oracle_walk(&g, 0, labels, 1u << target, bytes, 0, first, &length,
+                      &agrees);
+    CHECK(shell_flow_observation_trace_agrees(&g, 0, &schedule, labels, &exits,
+                                              &live) == agrees);
+  }
+  /* A repeatable silent wait lane keeps the same visible word. Moving
+   * one observation into that cycle makes exit words differ in length. */
+  g.points[1] = (shell_flow_point_t){.successor = {1, 5}, .successor_count = 2};
+  g.points[2] = (shell_flow_point_t){.successor = {5}, .successor_count = 1};
+  shell_flow_forward_index(&g, 0, &reached);
+  shell_flow_schedule_build(&g, &reached, &schedule);
+  shell_flow_reverse_build(&g, &reverse);
+  shell_flow_reverse_index(&g, &reverse, &target, 1, &live);
+  uint8_t labels[6] = {0, 0, 0, 7, 9, 8};
+  CHECK(shell_flow_observation_trace_agrees(&g, 0, &schedule, labels, &exits,
+                                            &live));
+  labels[1] = 4;
+  CHECK(!shell_flow_observation_trace_agrees(&g, 0, &schedule, labels, &exits,
+                                             &live));
+}
+
 int main(void) {
+  ordered_observations_compare_complete_walks();
   metered_certified_argv_seek_resumes_without_recount();
   selective_family_batches_share_only_topology();
   selective_family_topology_summary_is_not_a_proof();

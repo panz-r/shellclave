@@ -2592,6 +2592,20 @@ void shell_flow_visit_count_range(
     const shell_flow_point_set_t *may, const shell_flow_point_set_t *exits,
     shell_flow_visit_count_range_t *out) SHELL_NONNULL(1, 3, 4, 5, 6, 7);
 
+/* Compare the ordered observation words of all finite walks ending at
+ * the selected targets. Zero label means a silent point. Nonzero labels
+ * are caller-assigned equivalence classes. Completion_live is the
+ * backward closure of the given targets on this topology; the schedule
+ * covers the entry closure. Empty target coverage is vacuous agreement.
+ * Observable cycles on a completed walk make lengths disagree; a
+ * silent cycle cannot itself create an observation. O(points + edges)
+ * time and scratch; no trace enumeration or retained path copies. */
+bool shell_flow_observation_trace_agrees(
+    const shell_flow_graph_t *graph, uint16_t start,
+    const shell_flow_schedule_t *schedule, const uint8_t *labels,
+    const shell_flow_point_set_t *exits,
+    const shell_flow_point_set_t *completion_live) SHELL_NONNULL(1, 3, 4, 5, 6);
+
 /* Like visit_count_range, excluding the final encounter of the selected
  * checkpoint. Earlier encounters of the same or another checkpoint still
  * count. A visited zero-length prefix at start has count zero. */

@@ -2722,12 +2722,12 @@ static SHELL_NONNULL(1, 2, 3, 4) uint16_t
   return maximum;
 }
 
-static SHELL_NONNULL(1, 3, 4, 5, 6, 8) void flow_count_range(
+static SHELL_NONNULL(1, 3, 4, 5, 6, 8, 9) void flow_count_range(
     const shell_flow_graph_t *graph, uint16_t start,
     const shell_flow_schedule_t *schedule, const shell_flow_point_set_t *must,
     const shell_flow_point_set_t *may, const shell_flow_point_set_t *exits,
-    bool include_exit, shell_flow_visit_count_range_t *out) {
-  uint16_t distance[SHELL_FLOW_MAX_POINTS];
+    bool include_exit, uint16_t *distance,
+    shell_flow_visit_count_range_t *out) {
   memset(distance, 0xff, graph->point_count * sizeof distance[0]);
   distance[start] = 0;
   *out = (shell_flow_visit_count_range_t){0};
@@ -2783,7 +2783,9 @@ void shell_flow_visit_count_range(const shell_flow_graph_t *graph,
                                   const shell_flow_point_set_t *may,
                                   const shell_flow_point_set_t *exits,
                                   shell_flow_visit_count_range_t *out) {
-  flow_count_range(graph, start, schedule, must, may, exits, true, out);
+  uint16_t distance[SHELL_FLOW_MAX_POINTS];
+  flow_count_range(graph, start, schedule, must, may, exits, true, distance,
+                   out);
 }
 
 void shell_flow_prefix_count_range(const shell_flow_graph_t *graph,
@@ -2793,7 +2795,44 @@ void shell_flow_prefix_count_range(const shell_flow_graph_t *graph,
                                    const shell_flow_point_set_t *may,
                                    const shell_flow_point_set_t *exits,
                                    shell_flow_visit_count_range_t *out) {
-  flow_count_range(graph, start, schedule, must, may, exits, false, out);
+  uint16_t distance[SHELL_FLOW_MAX_POINTS];
+  flow_count_range(graph, start, schedule, must, may, exits, false, distance,
+                   out);
+}
+
+bool shell_flow_observation_trace_agrees(
+    const shell_flow_graph_t *graph, uint16_t start,
+    const shell_flow_schedule_t *schedule, const uint8_t *labels,
+    const shell_flow_point_set_t *exits,
+    const shell_flow_point_set_t *completion_live) {
+  if (!shell_flow_point_contains(completion_live, start))
+    return true;
+  uint16_t distance[SHELL_FLOW_MAX_POINTS];
+  shell_flow_point_set_t observed = {0};
+  for (uint16_t at = 0; at < graph->point_count; ++at)
+    if (labels[at] && shell_flow_point_contains(completion_live, at))
+      shell_flow_point_insert(&observed, at);
+  shell_flow_visit_count_range_t range;
+  flow_count_range(graph, start, schedule, &observed, &observed, exits, true,
+                   distance, &range);
+  if (!range.reached)
+    return true;
+  if (range.minimum != range.maximum || range.maximum == UINT16_MAX)
+    return false;
+  /* An observable point on a complete walk cannot occur at two different
+   * ordinals: following any shared suffix would then produce exit traces
+   * of different lengths. The shared minimum prefix count is therefore
+   * its unique ordinal. Compare the label for each reached ordinal. */
+  uint8_t ordinal[SHELL_FLOW_MAX_POINTS] = {0};
+  for (uint16_t at = 0; at < graph->point_count; ++at)
+    if (distance[at] != UINT16_MAX &&
+        shell_flow_point_contains(&observed, at)) {
+      uint16_t i = distance[at];
+      if (ordinal[i] && ordinal[i] != labels[at])
+        return false;
+      ordinal[i] = labels[at];
+    }
+  return true;
 }
 
 typedef struct {
