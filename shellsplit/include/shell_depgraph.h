@@ -3487,6 +3487,18 @@ bool shell_dep_capture_trim_text_extent(shell_dep_text_extent_t source,
                                         shell_dep_text_extent_t *captured)
     SHELL_NONNULL(2);
 
+/* Sparse predecessor-independent facts for a direct, assignment-only
+ * capture followed immediately by one ordinary sequence successor.
+ * O(nodes + edges), immutable input and separate output required. */
+typedef struct {
+  uint8_t assignment[SHELL_DEP_MAX_NODES];
+  uint8_t next[SHELL_DEP_MAX_NODES];
+} shell_dep_capture_relay_index_t;
+
+void shell_dep_capture_relay_index_build(const shell_dep_graph_t *graph,
+                                         shell_dep_capture_relay_index_t *out)
+    SHELL_NONNULL(1, 2);
+
 typedef struct {
   uint8_t receiver;
   size_t appended_newlines;
@@ -3494,13 +3506,15 @@ typedef struct {
 
 /* A direct command capture is replayed by a known Bash printf of one
  * quoted captured field, with exactly %s followed by zero or more LF
- * bytes. Reject collectors, pathname captures, process substitutions,
- * and composed data words. On true this identifies the request and suffix,
+ * bytes. Also accept an unchanged whole scalar received through a sole
+ * assignment and its immediate ordinary sequence successor. Reject
+ * collectors, pathname captures, process substitutions, and composed
+ * data words. On true this identifies the replay request and suffix,
  * not whether it runs or reaches any file. Out is unchanged on false. */
-bool shell_dep_printf_capture_replay(const shell_dep_graph_t *graph,
-                                     uint32_t edge_id,
-                                     shell_dep_printf_capture_replay_t *out)
-    SHELL_NONNULL(1, 3);
+bool shell_dep_printf_capture_replay(
+    const shell_dep_graph_t *graph,
+    const shell_dep_capture_relay_index_t *index, uint32_t edge_id,
+    shell_dep_printf_capture_replay_t *out) SHELL_NONNULL(1, 2, 4);
 
 typedef struct {
   uint32_t fields;   /* Bare %s conversions per repeatable format cycle. */

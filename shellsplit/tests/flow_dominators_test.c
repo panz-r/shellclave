@@ -3602,6 +3602,8 @@ static void capture_replay_counts_loss_and_literal_replacement(void) {
     size_t trailing, restored;
     bool covered;
   } cases[] = {
+      {"v=$(printf 'row\\n'); printf '%s' \"$v\" >fixture", 1, 0, true},
+      {"v=$(printf 'row\\n\\n'); printf '%s\\n' \"$v\" >fixture", 2, 1, true},
       {"printf '%s\\n\\n' \"$(printf 'row\\n\\n')\" >fixture", 2, 2, true},
       {"printf '%s' \"$(printf 'row')\"", 0, 0, true},
       {"printf '%s' \"$(printf 'one\\n'; printf 'two\\n')\"", 0, 0, false},
@@ -3609,6 +3611,8 @@ static void capture_replay_counts_loss_and_literal_replacement(void) {
       {"printf '%s' $(printf 'row\\n')", 0, 0, false},
       {"printf '%s' \"$(printf 'row\\n')\" more", 0, 0, false},
       {"printf '%sX' \"$(printf 'row\\n')\"", 0, 0, false},
+      {"v=$(printf 'row\\n'); work; printf '%s' \"$v\"", 0, 0, false},
+      {"v=$(printf 'row\\n'); printf '%s' \"$other\"", 0, 0, false},
       {"cat <(printf 'row\\n')", 0, 0, false},
       {"printf 'row\\n' | cat", 0, 0, false},
   };
@@ -3617,10 +3621,12 @@ static void capture_replay_counts_loss_and_literal_replacement(void) {
     CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
                                           NULL, &dep) == SHELL_DEP_OK);
     CHECK(shell_dep_graph_validate(&dep).valid);
+    shell_dep_capture_relay_index_t relays;
+    shell_dep_capture_relay_index_build(&dep, &relays);
     unsigned found = 0;
     for (uint32_t e = 0; e < dep.edge_count; ++e) {
       shell_dep_printf_capture_replay_t replay;
-      if (!shell_dep_printf_capture_replay(&dep, e, &replay))
+      if (!shell_dep_printf_capture_replay(&dep, &relays, e, &replay))
         continue;
       ++found;
       CHECK(replay.appended_newlines == cases[t].restored);

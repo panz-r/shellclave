@@ -33035,14 +33035,37 @@ bool shell_dep_capture_trim_text_extent(shell_dep_text_extent_t source,
   return true;
 }
 
+void shell_dep_capture_relay_index_build(const shell_dep_graph_t *graph,
+                                         shell_dep_capture_relay_index_t *out) {
+  *out = (shell_dep_capture_relay_index_t){0};
+  if (graph->status != SHELL_DEP_STATUS_OK || graph->sair_source)
+    return;
+  for (uint32_t i = 0; i < graph->edge_count; ++i) {
+    const shell_dep_edge_t *edge = &graph->edges[i];
+    if (edge->type == SHELL_EDGE_ENV && !edge->flags &&
+        graph->nodes[edge->from].type == SHELL_NODE_DOC &&
+        graph->nodes[edge->from].doc.kind == SHELL_DOC_ENVVAR) {
+      uint8_t *document = &out->assignment[edge->to];
+      *document = *document ? UINT8_MAX : (uint8_t)(edge->from + 1u);
+    }
+    if (edge->type == SHELL_EDGE_SEQ || edge->type == SHELL_EDGE_AND ||
+        edge->type == SHELL_EDGE_OR || edge->type == SHELL_EDGE_BACKGROUND) {
+      uint8_t *next = &out->next[edge->from];
+      *next = !*next && edge->type == SHELL_EDGE_SEQ ? (uint8_t)(edge->to + 1u)
+                                                     : UINT8_MAX;
+    }
+  }
+}
+
 static SHELL_NONNULL(1, 2) bool dep_whole_capture_contains_producer(
-    const dep_token_t *word, const shell_dep_cmd_t *producer) {
+    const dep_token_t *word, const shell_dep_cmd_t *producer,
+    bool quoted_required) {
   size_t end = word->len, start = 0, open, after;
   if (end > 2u && word->start[0] == '"' && word->start[end - 1u] == '"') {
     start = 1u;
     --end;
   }
-  if (!start ||
+  if ((quoted_required && !start) ||
       !shell_source_dollar_parentheses_open(word->start, end, start, &open) ||
       !shell_source_find_balanced_parentheses(word->start, end, open, &after) ||
       after != end || !producer->token_count)
@@ -33065,15 +33088,34 @@ static SHELL_NONNULL(3) bool dep_capture_replay_format_byte(unsigned char byte,
   return dep_loop_printf_format_byte(byte, position - 2u, context);
 }
 
-bool shell_dep_printf_capture_replay(const shell_dep_graph_t *graph,
-                                     uint32_t edge_id,
-                                     shell_dep_printf_capture_replay_t *out) {
+bool shell_dep_printf_capture_replay(
+    const shell_dep_graph_t *graph,
+    const shell_dep_capture_relay_index_t *index, uint32_t edge_id,
+    shell_dep_printf_capture_replay_t *out) {
   if (graph->status != SHELL_DEP_STATUS_OK || graph->sair_source ||
       !dep_direct_stdout_capture(graph, edge_id))
     return false;
   const shell_dep_edge_t *edge = &graph->edges[edge_id];
+  const shell_dep_node_t *destination = &graph->nodes[edge->to];
   const shell_dep_cmd_t *producer = &graph->nodes[edge->from].cmd;
+  const shell_dep_doc_t *capture = NULL;
   uint32_t target = edge->to;
+  if (!destination->cmd.token_count) {
+    uint8_t document = index->assignment[target], next = index->next[target];
+    if (!document || document == UINT8_MAX || !next || next == UINT8_MAX ||
+        destination->cmd.kind != SHELL_COMMAND_SIMPLE ||
+        destination->cmd.has_redirections || destination->cmd.backgrounded ||
+        destination->cmd.status_pipeline || destination->cmd.pipeline_negated)
+      return false;
+    capture = &graph->nodes[document - 1u].doc;
+    if (capture->flags || !capture->value || !capture->name ||
+        !dep_loop_plain_scalar_name_allowed(capture->name, capture->name_len))
+      return false;
+    dep_token_t rhs = {capture->value, capture->value_len};
+    if (!dep_whole_capture_contains_producer(&rhs, producer, false))
+      return false;
+    target = next - 1u;
+  }
   uint32_t at;
   bool after_options;
   const shell_dep_cmd_t *formatter =
@@ -33083,7 +33125,16 @@ bool shell_dep_printf_capture_replay(const shell_dep_graph_t *graph,
     return false;
   dep_token_t data = {formatter->tokens[at + 1u],
                       formatter->token_lens[at + 1u]};
-  if (!dep_whole_capture_contains_producer(&data, producer)) {
+  if (capture) {
+    const char *name;
+    size_t length;
+    if (formatter->group_depth != destination->cmd.group_depth ||
+        formatter->group_kinds != destination->cmd.group_kinds ||
+        !shell_word_quoted_named_parameter(data.start, data.len, &name,
+                                           &length) ||
+        length != capture->name_len || memcmp(name, capture->name, length))
+      return false;
+  } else if (!dep_whole_capture_contains_producer(&data, producer, true)) {
     return false;
   }
   shell_dep_text_extent_t suffix = {0};
