@@ -56413,6 +56413,26 @@ static void test_declared_file_tail_depth_under_effective_workspace(void) {
         "cd /workspace && { cd /other; JOB_ROOT=./job:./cache clean_paths -- "
         "job/a job/b; }",
         SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t assigned = rule;
+  assigned.id += 191u;
+  assigned.first.path_tail_common_most_specific_workspace = true;
+  assigned.first.path_tail_strict = false;
+  assigned.first.maximum_path_tail_depth = 0u;
+  CHECK(sg_gate_set_effect_rules(gate, &assigned, 1) == SG_OK);
+  check(gate,
+        "JOB_ROOT=./job:./job/cache clean_paths -- job/cache/item job/output",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, assigned.id);
+  check(gate,
+        "JOB_ROOT=./job/cache:./job clean_paths -- job/cache/item "
+        "job/cache/second",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  assigned.first.path_tail_strict = true;
+  CHECK(sg_gate_set_effect_rules(gate, &assigned, 1) == SG_OK);
+  check(gate,
+        "JOB_ROOT=./job:./job/cache clean_paths -- job/cache job/cache/second",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, assigned.id);
+  assigned.first.workspace_root_position = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &assigned, 1) == SG_ERR_INVALID);
   rule.first.path_tail_common_root = false;
   rule.action = SG_EFFECT_DENY_IF;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
@@ -57008,6 +57028,17 @@ static void test_helper_file_tail_under_effective_workspace(void) {
                     "JOB_ROOTS=/one:/two wrap_fixture -- worker_fixture "
                     "-- out=/one/a out=/one/b",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.path_tail_common_most_specific_workspace = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "JOB_ROOTS=/one:/one/cache wrap_fixture -- worker_fixture "
+                    "-- out=/one/cache/a out=/one/b",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "JOB_ROOTS=/one:/one/cache wrap_fixture -- worker_fixture "
+                    "-- out=/one/cache/a out=/one/cache/b",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.path_tail_common_most_specific_workspace = false;
   rule.first.path_tail_common_root = false;
   rule.first.path_footer_fields = 1u;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);

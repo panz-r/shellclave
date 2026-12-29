@@ -2505,6 +2505,13 @@ typedef struct {
    * use a different approved root. Strict membership and depth still
    * apply to each request relative to that root. */
   bool path_tail_common_root;
+  /* On unary direct or admitted-helper effective workspace tails, each
+   * requested path belongs to its most-specific lexical containing root,
+   * with authored order breaking ties. All selected paths must have the
+   * same owner. A broader root cannot substitute when the owning root
+   * fails strictness or depth. Unanchored competitors leave ownership
+   * uncertain. This is not on-disk containment. */
+  bool path_tail_common_most_specific_workspace;
   /* On direct or independently admitted helper effective root-list tails
    * with path_tail_common_root, include surviving auxiliary file slots
    * selected by auxiliary_descriptor/open_modes. Traversal tails use the

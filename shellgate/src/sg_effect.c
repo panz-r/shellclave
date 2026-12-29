@@ -4219,6 +4219,14 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
       c->kind != SG_EFFECT_AUX_FD_FILES_IN_ENV_PATH_LIST &&
       !workspace_traversal_kind(c->kind))
     return false;
+  if (c->path_tail_common_most_specific_workspace &&
+      (!c->path_tail_common_root || c->workspace_root_position ||
+       c->path_tail_workspace_directories ||
+       c->path_tail_include_auxiliary_files || c->path_tail_workspace_stdio ||
+       c->path_tail_workspace_setup_modes ||
+       (c->kind != SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST &&
+        c->kind != SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_ENV_PATH_LIST)))
+    return false;
   if ((c->path_tail_strict || c->maximum_path_tail_depth) &&
       (c->kind == SG_EFFECT_COMMAND_PATH_TAIL_OUTSIDE_TREES ||
        c->kind == SG_EFFECT_COMMAND_HELPER_FILE_TAIL_OUTSIDE_TREES ||
@@ -5413,6 +5421,11 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   bool unary_path =
       (r->action == SG_EFFECT_REQUIRE || r->action == SG_EFFECT_DENY_IF) &&
       r->second.kind == SG_EFFECT_NONE;
+  if ((r->first.path_tail_common_most_specific_workspace && !unary_path) ||
+      r->second.path_tail_common_most_specific_workspace ||
+      (r->invalidator &&
+       r->invalidator->path_tail_common_most_specific_workspace))
+    return false;
   if ((r->first.helper_directory_require_source_literal &&
        helper_workspace_tail_kind(r->first.kind) && !unary_path &&
        !(directory_budget && unary_effect_rule(r) &&
@@ -17076,6 +17089,8 @@ static SHELL_NONNULL(1, 2) bool same_pathname_window_contract(
          a->path_footer_fields == b->path_footer_fields &&
          a->path_tail_strict == b->path_tail_strict &&
          a->path_tail_common_root == b->path_tail_common_root &&
+         a->path_tail_common_most_specific_workspace ==
+             b->path_tail_common_most_specific_workspace &&
          a->path_tail_include_auxiliary_files ==
              b->path_tail_include_auxiliary_files &&
          a->traversal_workspace_auxiliary_descriptor ==
@@ -19833,11 +19848,59 @@ typedef struct {
   uint8_t possible, proved;
 } workspace_root_masks_t;
 
+/* Compute ownership against the full effective list, even when earlier
+ * arguments removed candidates for a common owner. A deeper known root
+ * still shadows an approved ancestor. Every unanchored possible claimant
+ * remains conservative: it cannot certify either ownership or exclusion. */
+static SHELL_NONNULL(2, 3) workspace_root_masks_t
+    most_specific_workspace_path(document_key_view_t file,
+                                 const launch_environment_root_list_t *roots,
+                                 const sg_effect_clause_t *clause,
+                                 uint8_t candidates, bool symbolic) {
+  workspace_root_masks_t mask = {0, 0};
+  if (file.length == FILE_KEY_UNKNOWN)
+    return (workspace_root_masks_t){candidates, 0u};
+  uint8_t best = UINT8_MAX, unknown = 0u;
+  size_t longest = 0u;
+  for (uint8_t i = 0; i < roots->count; ++i) {
+    launch_environment_root_t root = roots->members[i];
+    fact_truth_t grade =
+        workspace_path_membership(file, root, LAUNCH_PATH_TREE, 0u, symbolic);
+    if (grade == FACT_UNKNOWN) {
+      unknown |= (uint8_t)(1u << i);
+    } else if (grade == FACT_YES) {
+      size_t width = symbolic ? 1u : root.base.length;
+      if (root.relative.length)
+        width += (width != 1u) + root.relative.length;
+      if (best == UINT8_MAX || width > longest) {
+        best = i;
+        longest = width;
+      }
+    }
+  }
+  mask.possible = unknown & candidates;
+  if (best != UINT8_MAX) {
+    uint8_t bit = (uint8_t)(1u << best);
+    if ((bit & candidates) &&
+        (!clause->path_tail_strict || file.length > longest) &&
+        relative_target_depth_allowed(file.path, file.length, longest,
+                                      clause->maximum_path_tail_depth)) {
+      mask.possible |= bit;
+      if (!unknown)
+        mask.proved = bit;
+    }
+  }
+  return mask;
+}
+
 static SHELL_NONNULL(2, 3) workspace_root_masks_t
     workspace_path_root_masks(document_key_view_t file,
                               const launch_environment_root_list_t *roots,
                               const sg_effect_clause_t *clause,
                               uint8_t candidates, bool symbolic) {
+  if (clause->path_tail_common_most_specific_workspace)
+    return most_specific_workspace_path(file, roots, clause, candidates,
+                                        symbolic);
   workspace_root_masks_t mask = {0, 0};
   for (uint8_t i = 0; candidates; ++i, candidates >>= 1) {
     if (!(candidates & 1u))
