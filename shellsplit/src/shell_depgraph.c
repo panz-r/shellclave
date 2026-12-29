@@ -33516,6 +33516,11 @@ format_text:
   return true;
 }
 
+typedef struct {
+  const shell_dep_cmd_t *command;
+  uint32_t next;
+} dep_printf_literal_args_t;
+
 /* Static literals and these conversions only consume data. In particular
  * there are no variable assignments or option operands in this subset. */
 typedef struct {
@@ -33528,7 +33533,7 @@ typedef struct {
   size_t string_fields;
   shell_dep_text_extent_t *literal_extent;
   shell_dep_text_first_line_t *literal_first_line;
-  const dep_token_t *literal_string;
+  dep_printf_literal_args_t *literal_args;
 } dep_printf_format_t;
 
 static SHELL_NONNULL(1) void dep_text_extent_append(
@@ -33560,13 +33565,18 @@ static SHELL_NONNULL(3) bool dep_printf_string_byte(unsigned char byte,
 
 static SHELL_NONNULL(1) bool dep_printf_literal_string(
     dep_printf_format_t *format) {
-  const dep_token_t *data = format->literal_string;
+  dep_printf_literal_args_t *data = format->literal_args;
   if (!data)
     return false;
-  format->literal_string = NULL;
+  /* Bash uses an empty string for an unsupplied bare %s. This is emitted
+   * output framing, not evidence that the author supplied an argv field. */
+  if (data->next == data->command->token_count)
+    return true;
+  uint32_t at = data->next++;
   size_t decoded;
   return shell_word_visit_static_argument(
-      data->start, data->len, dep_printf_string_byte, format, &decoded);
+      data->command->tokens[at], data->command->token_lens[at],
+      dep_printf_string_byte, format, &decoded);
 }
 
 /* Observe bytes only for the literal subset of the existing formatter
@@ -33708,16 +33718,15 @@ static SHELL_NONNULL(1) dep_printf_format_kind_t
     dep_printf_format_scan(const dep_token_t *word, bool after_options,
                            uint32_t *fields, shell_dep_text_extent_t *extent,
                            shell_dep_text_first_line_t *first,
-                           const dep_token_t *data) {
+                           dep_printf_literal_args_t *data) {
   dep_printf_format_t format = {.only_dashes = true,
                                 .literal_extent = extent,
                                 .literal_first_line = first,
-                                .literal_string = data};
+                                .literal_args = data};
   size_t decoded;
   if (!shell_word_visit_static_value(word->start, word->len,
                                      dep_loop_printf_format_byte, &format,
                                      &decoded) ||
-      format.literal_string ||
       (format.state != DEP_PRINTF_TEXT &&
        format.state != DEP_PRINTF_OCTAL_SECOND &&
        format.state != DEP_PRINTF_OCTAL_THIRD &&
@@ -33956,18 +33965,15 @@ static SHELL_NONNULL(1) bool dep_printf_literal_shape(
   bool after_options;
   const shell_dep_cmd_t *cmd =
       dep_printf_request(graph, owner, &at, &after_options);
-  if (!cmd || cmd->token_count - at > 2u)
+  if (!cmd)
     return false;
-  bool supplied = at + 1u < cmd->token_count;
-  dep_token_t data;
-  if (supplied)
-    data = (dep_token_t){cmd->tokens[at + 1u], cmd->token_lens[at + 1u]};
+  dep_printf_literal_args_t args = {cmd, at + 1u};
   dep_token_t format = {cmd->tokens[at], cmd->token_lens[at]};
   if (shell_source_argument_has_dynamic_syntax(format.start, format.len))
     return false;
   return dep_printf_format_scan(&format, after_options, NULL, extent, first,
-                                supplied ? &data : NULL) ==
-         DEP_PRINTF_DATA_FORMAT;
+                                &args) == DEP_PRINTF_DATA_FORMAT &&
+         args.next == cmd->token_count;
 }
 
 bool shell_dep_printf_literal_extent(const shell_dep_graph_t *graph,

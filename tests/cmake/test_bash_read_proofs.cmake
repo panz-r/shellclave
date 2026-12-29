@@ -71,6 +71,10 @@ if IFS= read -r item < <(printf '%s' ''); then exit 32; fi
 test -z "$item"
 IFS= read -r item < <(printf 'prefix:%s' $'row\ntail')
 test "$item" = prefix:row
+IFS= read -r item < <(printf '%s=%s\n' label)
+test "$item" = label=
+if IFS= read -r item < <(printf '%s'); then exit 33; fi
+test -z "$item"
 ]=]
   RESULT_VARIABLE status
   OUTPUT_VARIABLE output
