@@ -1820,6 +1820,12 @@ typedef enum {
   /* A selected data operand must read a certified live Bash match slot
    * from the independently declared regex, not from an earlier match. */
   SG_EFFECT_COMMAND_DECIMAL_CAPTURE_ORIGIN,
+  /* Unary REQUIRE: the selected effective head must be a covered Bash
+   * printf -v request naming the authored plain destination. This checks
+   * the request, not the binding, write success, nameref or caller scope.
+   * The command policy matches the head so opaque operands cannot bypass
+   * the restriction. Full invocation authorization is separate. */
+  SG_EFFECT_COMMAND_PRINTF_ASSIGNMENT,
 } sg_effect_kind_t;
 
 typedef struct {
@@ -3435,6 +3441,8 @@ typedef struct {
   /* Nonempty raw bytes for COMMAND_LITERAL_STDIN_PREFIX, copied at install.
    * May contain line breaks and tabs; comparison is byte-exact. */
   sg_effect_operand_bytes_t literal_stdin_prefix;
+  /* COMMAND_PRINTF_ASSIGNMENT only: exact ordinary destination spelling. */
+  sg_effect_operand_bytes_t printf_assignment_target;
   /* COMMAND_DECIMAL_CAPTURE_ORIGIN only. The exact source regex is copied
    * at install. Select an ordinary one-based argv ordinal after the
    * direct head; preceding operands must each occupy one field. The

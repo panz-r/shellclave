@@ -3839,6 +3839,10 @@ static bool open_origin_kind(sg_effect_kind_t kind);
 static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
   if (c->forbidden_operand_byte && c->kind != SG_EFFECT_COMMAND_ARG_NO_BYTE)
     return false;
+  if ((c->printf_assignment_target.data ||
+       c->printf_assignment_target.length) &&
+      c->kind != SG_EFFECT_COMMAND_PRINTF_ASSIGNMENT)
+    return false;
   if ((c->literal_stdin_prefix.data || c->literal_stdin_prefix.length) &&
       c->kind != SG_EFFECT_COMMAND_LITERAL_STDIN_PREFIX)
     return false;
@@ -4833,6 +4837,12 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
            c->decimal_capture_argument < SHELL_DEP_MAX_TOKENS &&
            c->decimal_capture_slot <= 1u;
   }
+  if (c->kind == SG_EFFECT_COMMAND_PRINTF_ASSIGNMENT)
+    return c->owner_policy && !c->path && !c->path_length && !c->peer_policy &&
+           !c->operand_model && c->printf_assignment_target.data &&
+           c->printf_assignment_target.length <= SG_EFFECT_MAX_PATH &&
+           valid_environment_name(c->printf_assignment_target.data,
+                                  c->printf_assignment_target.length);
   if (c->kind == SG_EFFECT_COMMAND_LITERAL_STDIN_PREFIX)
     return c->owner_policy && !c->path && !c->path_length && !c->peer_policy &&
            c->literal_stdin_prefix.data && c->literal_stdin_prefix.length &&
@@ -6984,6 +6994,11 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
            r->second.kind == SG_EFFECT_COMMAND && r->second.owner_policy &&
            !r->join && !r->invalidator && valid_clause(&r->first) &&
            valid_clause(&r->second);
+  if (r->first.kind == SG_EFFECT_COMMAND_PRINTF_ASSIGNMENT ||
+      r->second.kind == SG_EFFECT_COMMAND_PRINTF_ASSIGNMENT)
+    return r->first.kind == SG_EFFECT_COMMAND_PRINTF_ASSIGNMENT &&
+           r->action == SG_EFFECT_REQUIRE && !r->invalidator &&
+           unary_effect_rule(r) && valid_clause(&r->first);
   if (r->first.kind == SG_EFFECT_COMMAND_DECIMAL_CAPTURE_ORIGIN ||
       r->second.kind == SG_EFFECT_COMMAND_DECIMAL_CAPTURE_ORIGIN)
     return r->first.kind == SG_EFFECT_COMMAND_DECIMAL_CAPTURE_ORIGIN &&
@@ -8036,7 +8051,8 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
     return SG_FLOW_UNARY_COMMAND;
   if (rule->first.kind == SG_EFFECT_COMMAND_ENTRY_POSITIONALS ||
       rule->first.kind == SG_EFFECT_COMMAND_LITERAL_STDIN_PREFIX ||
-      rule->first.kind == SG_EFFECT_COMMAND_DECIMAL_CAPTURE_ORIGIN)
+      rule->first.kind == SG_EFFECT_COMMAND_DECIMAL_CAPTURE_ORIGIN ||
+      rule->first.kind == SG_EFFECT_COMMAND_PRINTF_ASSIGNMENT)
     return SG_FLOW_UNARY_COMMAND;
   if (rule->action == SG_EFFECT_REQUIRE_PARENT_WRITER_RELEASE)
     return 0;
@@ -8753,6 +8769,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) size_t
   text += clause->traversal_excluded_subtrees.length;
   text += clause->traversal_allowed_subtrees.length;
   text += clause->literal_stdin_prefix.length;
+  text += clause->printf_assignment_target.length;
   text += clause->decimal_capture_pattern.length;
   text += clause->decimal_capture_subject.length;
   if (!clause->operand_model)
@@ -8791,6 +8808,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) void compile_clause(
   copy_operand_bytes(&c->traversal_excluded_subtrees, next_text);
   copy_operand_bytes(&c->traversal_allowed_subtrees, next_text);
   copy_operand_bytes(&c->literal_stdin_prefix, next_text);
+  copy_operand_bytes(&c->printf_assignment_target, next_text);
   copy_operand_bytes(&c->decimal_capture_pattern, next_text);
   copy_operand_bytes(&c->decimal_capture_subject, next_text);
   if (c->operand_model) {
@@ -14491,6 +14509,49 @@ typedef struct {
   sg_effect_operand_bytes_t prefix;
   uint8_t result[SHELL_DEP_MAX_NODES];
 } literal_input_prefix_memo_t;
+
+static SHELL_NONNULL(1, 2, 4, 5, 6) sg_error_t
+    eval_printf_assignment_target(const sg_effect_step_t *step,
+                                  const shell_dep_graph_t *graph,
+                                  const shell_flow_command_index_t *phases,
+                                  uint32_t *visits, sg_effect_result_t *best,
+                                  int *rank) {
+  sg_effect_operand_bytes_t target = step->rule.first.printf_assignment_target;
+  uint32_t next = 0;
+  for (;;) {
+    uint32_t owner =
+        next_effect_owner(phases, graph->node_count, &next, visits);
+    if (owner == EFFECT_OWNER_LIMIT)
+      return SG_ERR_TRUNC;
+    if (owner == EFFECT_OWNER_END)
+      return SG_OK;
+    const shell_dep_node_t *node = &graph->nodes[owner];
+    if (node->type != SHELL_NODE_CMD ||
+        node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count ||
+        node->cmd.execution_excluded)
+      continue;
+    sg_error_t error = SG_OK;
+    fact_truth_t subject =
+        request_head_policy(&node->cmd, step->rule.first.owner_policy, &error);
+    if (error != SG_OK)
+      return error;
+    if (subject == FACT_NO)
+      continue;
+    shell_dep_printf_literal_assignment_t assignment;
+    fact_truth_t met =
+        !shell_dep_printf_literal_assignment(graph, owner, &assignment)
+            ? FACT_UNKNOWN
+        : assignment.name_length == target.length &&
+                !memcmp(assignment.name, target.data, target.length)
+            ? FACT_YES
+            : FACT_NO;
+    fact_truth_t violation = requirement_violation(subject, met);
+    consider(best, rank, step, violation, UINT32_MAX, UINT32_MAX, owner,
+             UINT32_MAX);
+    if (violation == FACT_YES)
+      return SG_OK;
+  }
+}
 
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t eval_literal_stdin_prefix(
     const sg_effect_step_t *step, const shell_dep_graph_t *graph,
@@ -45682,6 +45743,14 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
       continue;
     }
     if (queries & (SG_FLOW_UNARY_COMMAND | SG_FLOW_SETUP_LIMIT)) {
+      if (step->rule.first.kind == SG_EFFECT_COMMAND_PRINTF_ASSIGNMENT) {
+        error = eval_printf_assignment_target(
+            step, graph, commands_indexed ? &commands : NULL, &visits, &best,
+            &rank);
+        if (error != SG_OK)
+          return error;
+        continue;
+      }
       if (step->rule.first.kind == SG_EFFECT_COMMAND_DECIMAL_CAPTURE_ORIGIN) {
         error = eval_decimal_capture_origin(
             step, graph, modeled ? &flow : NULL, modeled ? &reached : NULL,
