@@ -4734,6 +4734,49 @@ static void literal_printf_extent_keeps_the_final_newline_run(void) {
   }
 }
 
+static void literal_printf_assignment_has_no_stdout_extent(void) {
+  static shell_dep_graph_t dep;
+  static const struct {
+    const char *source;
+    size_t bytes, final_lf;
+    bool covered;
+  } cases[] = {
+      {"printf -v target 'red\\n'", 4u, 1u, true},
+      {"printf -v target -- '-%s' red", 4u, 0u, true},
+      {"builtin printf -v target '%s\\n' a b", 4u, 1u, true},
+      {"printf -v target ''", 0u, 0u, true},
+      {"printf -v 'target[0]' 'red'", 0u, 0u, false},
+      {"printf -v LC_ALL C", 0u, 0u, false},
+      {"printf -v \"$name\" red", 0u, 0u, false},
+      {"printf -v target \"$format\"", 0u, 0u, false},
+      {"printf -v target '%s' \"$data\"", 0u, 0u, false},
+      {"printf -v target --", 0u, 0u, false},
+      {"/usr/bin/printf -v target red", 0u, 0u, false},
+  };
+  for (size_t j = 0; j < sizeof cases / sizeof *cases; ++j) {
+    const char *source = cases[j].source;
+    shell_dep_error_t parsed = shellsplit_test_dep_graph_parse(
+        source, strlen(source), "/project", NULL, &dep);
+    if (!cases[j].covered &&
+        (parsed == SHELL_DEP_EPARSE || parsed == SHELL_DEP_EUNMODELED))
+      continue; /* A semantic refusal cannot expose an assignment request. */
+    CHECK(parsed == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    shell_dep_printf_literal_assignment_t out = {.name_length = 99u};
+    CHECK(shell_dep_printf_literal_assignment(&dep, 0u, &out) ==
+          cases[j].covered);
+    if (!cases[j].covered) {
+      CHECK(out.name_length == 99u);
+      continue;
+    }
+    CHECK(out.name_length == 6u && !memcmp(out.name, "target", 6u));
+    CHECK(out.rendered.bytes == cases[j].bytes &&
+          out.rendered.trailing_newlines == cases[j].final_lf);
+    shell_dep_text_extent_t stdout_extent;
+    CHECK(!shell_dep_literal_stdout_extent(&dep, 0u, &stdout_extent));
+  }
+}
+
 static void literal_stdout_extent_recognizes_exact_echo_fields(void) {
   static shell_dep_graph_t dep;
   static const struct {
@@ -20806,6 +20849,7 @@ int main(void) {
   read_literal_process_separates_setup_and_private_writer();
   literal_printf_extent_keeps_the_final_newline_run();
   literal_stdout_extent_recognizes_exact_echo_fields();
+  literal_printf_assignment_has_no_stdout_extent();
   literal_printf_first_line_uses_the_same_escaped_bytes();
   capture_replay_counts_loss_and_literal_replacement();
   literal_brace_products_keep_each_tuple();

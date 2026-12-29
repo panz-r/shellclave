@@ -3564,6 +3564,21 @@ typedef struct {
   size_t trailing_newlines;
 } shell_dep_text_extent_t;
 
+typedef struct {
+  const char *name; /* Borrowed literal source spelling. */
+  size_t name_length;
+  shell_dep_text_extent_t rendered;
+} shell_dep_printf_literal_assignment_t;
+
+/* A canonical resolved Bash printf -v plain-name request with a literal
+ * format and covered literal arguments. The rendered summary is conditional:
+ * it is not stdout, nor proof that the destination exists, is writable,
+ * is not a nameref, or belongs to any particular scope. On false out is
+ * unchanged. graph and its source are unchanged and out is separate. */
+bool shell_dep_printf_literal_assignment(
+    const shell_dep_graph_t *graph, uint32_t owner,
+    shell_dep_printf_literal_assignment_t *out) SHELL_NONNULL(1, 3);
+
 /* Conditional stdout extent for a covered Bash printf with literal text,
  * %%, escapes, and repeated finite cycles of literal bare %s fields.
  * A bare %b is covered only when its decoded input has no backslash.

@@ -34052,15 +34052,9 @@ static SHELL_NONNULL(1, 3) bool dep_printf_literal_cycles(
   return true;
 }
 
-static SHELL_NONNULL(1) bool dep_printf_literal_shape(
-    const shell_dep_graph_t *graph, uint32_t owner,
+static SHELL_NONNULL(1) bool dep_printf_literal_shape_at(
+    const shell_dep_cmd_t *cmd, uint32_t at, bool after_options,
     shell_dep_text_extent_t *extent, shell_dep_text_first_line_t *first) {
-  uint32_t at;
-  bool after_options;
-  const shell_dep_cmd_t *cmd =
-      dep_printf_request(graph, owner, &at, &after_options);
-  if (!cmd)
-    return false;
   dep_printf_literal_args_t args = {.command = cmd, .next = at + 1u};
   dep_token_t format = {cmd->tokens[at], cmd->token_lens[at]};
   if (shell_source_argument_has_dynamic_syntax(format.start, format.len))
@@ -34071,6 +34065,56 @@ static SHELL_NONNULL(1) bool dep_printf_literal_shape(
   return dep_printf_format_scan(&format, after_options, NULL, extent, first,
                                 &args) == DEP_PRINTF_DATA_FORMAT &&
          args.next == cmd->token_count;
+}
+
+static SHELL_NONNULL(1) bool dep_printf_literal_shape(
+    const shell_dep_graph_t *graph, uint32_t owner,
+    shell_dep_text_extent_t *extent, shell_dep_text_first_line_t *first) {
+  uint32_t at;
+  bool after_options;
+  const shell_dep_cmd_t *cmd =
+      dep_printf_request(graph, owner, &at, &after_options);
+  return cmd &&
+         dep_printf_literal_shape_at(cmd, at, after_options, extent, first);
+}
+
+static SHELL_NONNULL(1, 2, 3) bool dep_printf_assignment_target(
+    const shell_dep_cmd_t *cmd, uint32_t *target, bool *after_options) {
+  uint32_t first = cmd->effective_command_token + 1u;
+  if (first + 2u >= cmd->token_count ||
+      !dep_token_static_equals(
+          &(dep_token_t){cmd->tokens[first], cmd->token_lens[first]}, "-v"))
+    return false;
+  uint32_t name = first + 1u;
+  const char *spelling = cmd->tokens[name];
+  size_t length = cmd->token_lens[name];
+  if (!dep_logical_env_name_valid(spelling, length) ||
+      !shell_builtin_plain_scalar_name(spelling, length))
+    return false;
+  *target = name;
+  *after_options = dep_token_static_equals(
+      &(dep_token_t){cmd->tokens[name + 1u], cmd->token_lens[name + 1u]}, "--");
+  return name + 1u + *after_options < cmd->token_count;
+}
+
+bool shell_dep_printf_literal_assignment(
+    const shell_dep_graph_t *graph, uint32_t owner,
+    shell_dep_printf_literal_assignment_t *out) {
+  const shell_dep_cmd_t *cmd =
+      dep_stdout_builtin_request(graph, owner, "printf");
+  uint32_t target;
+  bool after_options;
+  if (!cmd || !dep_printf_assignment_target(cmd, &target, &after_options))
+    return false;
+  shell_dep_text_extent_t rendered = {0};
+  if (!dep_printf_literal_shape_at(cmd, target + 1u + after_options,
+                                   after_options, &rendered, NULL))
+    return false;
+  *out = (shell_dep_printf_literal_assignment_t){.name = cmd->tokens[target],
+                                                 .name_length =
+                                                     cmd->token_lens[target],
+                                                 .rendered = rendered};
+  return true;
 }
 
 bool shell_dep_printf_literal_extent(const shell_dep_graph_t *graph,
