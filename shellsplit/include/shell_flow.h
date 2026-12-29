@@ -222,6 +222,37 @@ bool shell_flow_launch_environment_graph_build(const shell_dep_graph_t *graph,
 bool shell_flow_parent_graph_build(const shell_dep_graph_t *graph,
                                    shell_flow_graph_t *out) SHELL_NONNULL(1, 2);
 
+/* Demand-built index of pathname redirects owned by a certified setup.
+ * A document is indexed once even for a combined or read-write redirect.
+ * Zero is unindexed; nonzero entries are owner IDs plus one. */
+typedef struct {
+  uint8_t owner[SHELL_DEP_MAX_NODES];
+} shell_flow_path_setup_index_t;
+
+/* Visit retained edges once. The graph must be unchanged and valid; the
+ * index does not overlap it. Without both open-capture lanes (or outside
+ * the ordinary certified source projection), the index is empty. */
+void shell_flow_path_setup_index_build(const shell_dep_graph_t *graph,
+                                       shell_flow_path_setup_index_t *out)
+    SHELL_NONNULL(1, 2);
+
+typedef enum {
+  SHELL_FLOW_PATH_SETUP_UNKNOWN,
+  SHELL_FLOW_PATH_SETUP_SAME,
+  SHELL_FLOW_PATH_SETUP_BEFORE,
+  SHELL_FLOW_PATH_SETUP_AFTER,
+} shell_flow_path_setup_order_t;
+
+/* Compare two document IDs in the same original command or group setup.
+ * BEFORE means the earlier open must succeed before that same setup
+ * can start the later open. It does not imply either open was attempted,
+ * that the command launched, or any ordering across owners/executions.
+ * Missing origins or coincident source spans of distinct documents are
+ * unknown. The index must have been built for exactly this graph. */
+shell_flow_path_setup_order_t shell_flow_path_setup_order(
+    const shell_dep_graph_t *graph, const shell_flow_path_setup_index_t *index,
+    uint32_t first, uint32_t second) SHELL_NONNULL(1, 2);
+
 /* Optional terminal sink for certified early exits. graph must be the result
  * of a successful build. NO_POINT means no early exit was represented, not
  * that all runtime paths return normally. */

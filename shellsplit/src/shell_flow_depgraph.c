@@ -86,6 +86,53 @@ static SHELL_NONNULL(1) bool control_file_owner(const shell_dep_node_t *node) {
   return node->type == SHELL_NODE_GROUP && node->group.status_file_redirections;
 }
 
+void shell_flow_path_setup_index_build(const shell_dep_graph_t *graph,
+                                       shell_flow_path_setup_index_t *out) {
+  memset(out->owner, 0, sizeof out->owner);
+  if (graph->status != SHELL_DEP_STATUS_OK || graph->sair_source ||
+      !graph->input_opens_captured || !graph->output_opens_captured)
+    return;
+  for (uint32_t i = 0; i < graph->edge_count; ++i) {
+    const shell_dep_edge_t *edge = &graph->edges[i];
+    if (edge->type != SHELL_EDGE_FD_OPEN || edge->dir != SHELL_DIR_FORWARD ||
+        (edge->flags & SHELL_DEP_EDGE_FLAG_FD_OPEN_DUP))
+      continue;
+
+    bool input = graph->nodes[edge->from].type == SHELL_NODE_DOC;
+    uint32_t document = input ? edge->from : edge->to;
+    uint32_t owner = input ? edge->to : edge->from;
+    const shell_dep_node_t *node = &graph->nodes[document];
+    if (node->type != SHELL_NODE_DOC || node->doc.kind != SHELL_DOC_FILE ||
+        node->doc.path_open_mode == SHELL_DEP_PATH_OPEN_NONE ||
+        !control_file_owner(&graph->nodes[owner]))
+      continue;
+    uint8_t encoded = (uint8_t)(owner + 1u);
+    uint8_t *slot = &out->owner[document];
+    *slot = !*slot || *slot == encoded ? encoded : SHELL_FLOW_NO_OWNER;
+  }
+  /* Extra owner evidence must not silently pick one occurrence. */
+  for (uint32_t i = 0; i < graph->node_count; ++i)
+    if (out->owner[i] == SHELL_FLOW_NO_OWNER)
+      out->owner[i] = 0;
+}
+
+shell_flow_path_setup_order_t
+shell_flow_path_setup_order(const shell_dep_graph_t *graph,
+                            const shell_flow_path_setup_index_t *index,
+                            uint32_t first, uint32_t second) {
+  if (!index->owner[first] || index->owner[first] != index->owner[second])
+    return SHELL_FLOW_PATH_SETUP_UNKNOWN;
+  if (first == second)
+    return SHELL_FLOW_PATH_SETUP_SAME;
+  /* Retained PATH is the spelling in original source, not decoded VALUE or
+   * the final descriptor's route. Each original setup has one source. */
+  uintptr_t a = (uintptr_t)graph->nodes[first].doc.path;
+  uintptr_t b = (uintptr_t)graph->nodes[second].doc.path;
+  if (a == b)
+    return SHELL_FLOW_PATH_SETUP_UNKNOWN;
+  return a < b ? SHELL_FLOW_PATH_SETUP_BEFORE : SHELL_FLOW_PATH_SETUP_AFTER;
+}
+
 /* A retained prefix precedes argv and has no expansion or append effect. */
 static SHELL_NONNULL(1, 2) bool control_literal_command_prefix(
     const shell_dep_node_t *from, const shell_dep_cmd_t *owner) {

@@ -5171,6 +5171,51 @@ static void compact_routes(void) {
   CHECK(invokes == BODIES && edges == 2 + 4 * BODIES);
 }
 
+/* Preserve the order of the actual open occurrences even with identical
+ * final descriptor routing. This is setup evidence, not converter behavior. */
+static void ordered_path_setup(void) {
+  static const struct {
+    const char *script;
+    shell_flow_path_setup_order_t expected;
+  } cases[] = {
+      {"convert_rows <input >report", SHELL_FLOW_PATH_SETUP_BEFORE},
+      {"convert_rows >report <input", SHELL_FLOW_PATH_SETUP_AFTER},
+      {"convert_rows <input; convert_rows >report",
+       SHELL_FLOW_PATH_SETUP_UNKNOWN},
+      {"convert_rows <input &>report", SHELL_FLOW_PATH_SETUP_BEFORE},
+      {"convert_rows <>input >report", SHELL_FLOW_PATH_SETUP_BEFORE},
+      {"convert_rows <input >report \">not a redirect\"",
+       SHELL_FLOW_PATH_SETUP_BEFORE},
+  };
+  static shell_dep_graph_t dep;
+  for (unsigned i = 0; i < sizeof cases / sizeof *cases; ++i) {
+    shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+    limits.capture_input_opens = limits.capture_output_opens = true;
+    CHECK(shellsplit_test_dep_graph_parse(cases[i].script,
+                                          strlen(cases[i].script), "/project",
+                                          &limits, &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    uint32_t input = UINT32_MAX, report = UINT32_MAX;
+    for (uint32_t node = 0; node < dep.node_count; ++node) {
+      const shell_dep_node_t *item = &dep.nodes[node];
+      if (item->type != SHELL_NODE_DOC || item->doc.kind != SHELL_DOC_FILE)
+        continue;
+      if (item->doc.path_len == 5 && !memcmp(item->doc.path, "input", 5))
+        input = node;
+      if (item->doc.path_len == 6 && !memcmp(item->doc.path, "report", 6))
+        report = node;
+    }
+    CHECK(input != UINT32_MAX && report != UINT32_MAX);
+    shell_flow_path_setup_index_t index;
+    shell_flow_path_setup_index_build(&dep, &index);
+    CHECK(shell_flow_path_setup_order(&dep, &index, input, report) ==
+          cases[i].expected);
+    if (cases[i].expected != SHELL_FLOW_PATH_SETUP_UNKNOWN)
+      CHECK(shell_flow_path_setup_order(&dep, &index, report, report) ==
+            SHELL_FLOW_PATH_SETUP_SAME);
+  }
+}
+
 /* A later substitution suspends the outer parse between setup admission
  * and publication of its compound census. The evidence must survive it. */
 static void resumed_literal_group_setup(void) {
@@ -18258,6 +18303,7 @@ int main(void) {
   nested_local_predicate();
   unknown_local_predicates();
   resumed_ordered_group_setup();
+  ordered_path_setup();
   resumed_literal_group_setup();
   resumed_compound_setup();
   negated_file_setup();
