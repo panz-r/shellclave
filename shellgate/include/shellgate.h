@@ -2785,6 +2785,10 @@ typedef struct {
    * path scope is still checked, and a retained word does not credit a
    * required match or erasure. Unclassified output remains unproved. */
   uint8_t path_tail_allowed_retained_expansions;
+  /* Bound the number of retained unmatched fields per admitted spelling.
+   * Zero disables the row limit; one excludes its retained fields. Only
+   * fields in the selected window count, independent of actual matches. */
+  uint16_t path_tail_expansion_fallback_maximum_plus_one[8];
   /* Quantitative shape by authored spelling row: total actual matched
    * fields inside the located window, summed over its occurrences.
    * Zero minimum has no effect; maximum_plus_one of one forbids matches

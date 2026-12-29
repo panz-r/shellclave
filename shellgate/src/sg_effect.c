@@ -2703,6 +2703,15 @@ static SHELL_NONNULL(1) unsigned pathname_spelling_bound_rows(
   return rows;
 }
 
+static SHELL_NONNULL(1) unsigned pathname_spelling_fallback_bound_rows(
+    const sg_effect_clause_t *clause) {
+  unsigned rows = 0u;
+  for (unsigned j = 0; j < EFFECT_SETTING_SET_LIMIT; ++j)
+    if (clause->path_tail_expansion_fallback_maximum_plus_one[j])
+      rows |= 1u << j;
+  return rows;
+}
+
 static SHELL_NONNULL(1) bool pathname_window_has_field_contract(
     const sg_effect_clause_t *clause) {
   return clause->path_tail_requires_no_glob_fallback ||
@@ -4042,6 +4051,8 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
   unsigned erased_rows = c->path_tail_required_erased_expansions;
   unsigned bound_rows = pathname_spelling_bound_rows(c);
   unsigned retained_rows = c->path_tail_allowed_retained_expansions;
+  if (pathname_spelling_fallback_bound_rows(c) & ~retained_rows)
+    return false;
   if (retained_rows && (!c->path_tail_requires_no_glob_fallback ||
                         c->path_tail_requires_pathname_matches ||
                         c->path_tail_requires_literal_or_pathname_match))
@@ -17393,6 +17404,9 @@ static SHELL_NONNULL(1, 2) bool same_pathname_window_contract(
              b->path_tail_required_erased_expansions &&
          a->path_tail_allowed_retained_expansions ==
              b->path_tail_allowed_retained_expansions &&
+         !memcmp(a->path_tail_expansion_fallback_maximum_plus_one,
+                 b->path_tail_expansion_fallback_maximum_plus_one,
+                 sizeof(a->path_tail_expansion_fallback_maximum_plus_one)) &&
          !memcmp(a->path_tail_expansion_match_bounds,
                  b->path_tail_expansion_match_bounds,
                  sizeof(a->path_tail_expansion_match_bounds)) &&
@@ -18254,6 +18268,10 @@ static SHELL_NONNULL(1, 2) fact_truth_t
   source_field_count_t row_fields[EFFECT_SETTING_SET_LIMIT];
   if (bound_rows)
     memset(row_fields, 0, sizeof row_fields);
+  unsigned fallback_rows = pathname_spelling_fallback_bound_rows(clause);
+  source_field_count_t row_fallbacks[EFFECT_SETTING_SET_LIMIT];
+  if (fallback_rows)
+    memset(row_fallbacks, 0, sizeof row_fallbacks);
   pathname_spelling_cover_t coverage = {0};
   bool all_erasures =
       clause->path_tail_requires_all_erasures_certified || spellings.count;
@@ -18322,12 +18340,19 @@ static SHELL_NONNULL(1, 2) fact_truth_t
         return FACT_NO;
       size_t low = field > first ? field : first;
       size_t high = last < end ? last : end;
+      unsigned spelling = pathname_spelling_bits(spellings, source);
+      unsigned allow = clause->path_tail_allowed_retained_expansions;
+      bool count_retained = (spelling & allow) ||
+                            cap_kind == SG_EFFECT_PATHNAME_WINDOW_CAP_FALLBACKS;
+      source_field_count_t retained =
+          count_retained ? source_window_pathname_count(value, low - field,
+                                                        high - low, true)
+                         : (source_field_count_t){0};
       if (clause->path_tail_requires_no_glob_fallback) {
+        /* Compare source provenance, not returned bytes, before charging
+         * a retained field to a spelling. The same slice feeds both caps. */
         fact_truth_t proof;
-        unsigned allow = clause->path_tail_allowed_retained_expansions;
-        if (allow && (pathname_spelling_bits(spellings, source) & allow)) {
-          source_field_count_t retained = source_window_pathname_count(
-              value, low - field, high - low, true);
+        if (spelling & allow) {
           proof = retained.lower == retained.upper ? FACT_YES : FACT_UNKNOWN;
         } else {
           proof = traversal_target_origin(
@@ -18347,7 +18372,7 @@ static SHELL_NONNULL(1, 2) fact_truth_t
         source_field_count_t local =
             source_window_pathname_count(value, low - field, high - low, false);
         if (spellings.count && local.upper) {
-          unsigned bits = pathname_spelling_bits(spellings, source);
+          unsigned bits = spelling;
           if (!bits) {
             if (local.lower)
               return FACT_NO;
@@ -18371,10 +18396,14 @@ static SHELL_NONNULL(1, 2) fact_truth_t
         matched.upper += local.upper;
       }
       if (cap_kind == SG_EFFECT_PATHNAME_WINDOW_CAP_FALLBACKS) {
-        source_field_count_t local =
-            source_window_pathname_count(value, low - field, high - low, true);
-        capped.lower += local.lower;
-        capped.upper += local.upper;
+        capped.lower += retained.lower;
+        capped.upper += retained.upper;
+      }
+      for (unsigned pending = spelling & fallback_rows; pending;
+           pending &= pending - 1u) {
+        unsigned row = shell_ctz32(pending);
+        row_fallbacks[row].lower += retained.lower;
+        row_fallbacks[row].upper += retained.upper;
       }
       if (cap_kind == SG_EFFECT_PATHNAME_WINDOW_CAP_LITERAL_FIELDS ||
           cap_kind == SG_EFFECT_PATHNAME_WINDOW_CAP_GLOB_FIELDS) {
@@ -18442,6 +18471,14 @@ static SHELL_NONNULL(1, 2) fact_truth_t
   }
   if (resolved.upper < minimum_resolved)
     return FACT_NO;
+  for (unsigned pending = fallback_rows; pending; pending &= pending - 1u) {
+    unsigned row = shell_ctz32(pending);
+    unsigned limit = clause->path_tail_expansion_fallback_maximum_plus_one[row];
+    if (row_fallbacks[row].lower >= limit)
+      return FACT_NO;
+    if (row_fallbacks[row].upper >= limit)
+      result = FACT_UNKNOWN;
+  }
   if (resolved.lower < minimum_resolved)
     result = FACT_UNKNOWN;
   if (matched.upper < minimum_matches || words.upper < minimum_words ||

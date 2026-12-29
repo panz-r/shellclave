@@ -33854,6 +33854,18 @@ static void test_fixed_pathname_tails_require_glob_evidence(void) {
     fields.pathname_evidence = SHELL_EXPAND_RESOLVED;
     check_source_fields(gate, script[j], buffer, size, SG_EFFECT_UNKNOWN,
                         retained.id);
+    retained.first.path_tail_expansion_fallback_maximum_plus_one[0] = 2u;
+    CHECK(sg_gate_set_effect_rules(gate, &retained, 1) == SG_OK);
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_UNMATCHED;
+    check_source_fields(gate, script[j], buffer, size, SG_EFFECT_NO_MATCH, 0);
+    check_source_fields(gate, all_erased[j], buffer, size, SG_EFFECT_MATCH,
+                        retained.id);
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED;
+    check_source_fields(gate, all_erased[j], buffer, size, SG_EFFECT_UNKNOWN,
+                        retained.id);
+    retained.first.path_tail_expansion_fallback_maximum_plus_one[1] = 2u;
+    CHECK(sg_gate_set_effect_rules(gate, &retained, 1) == SG_ERR_INVALID);
+    retained.first.path_tail_expansion_fallback_maximum_plus_one[1] = 0u;
     const char *other_pattern[] = {
         "prune_fixture --data /jobs/*.other",
         "relay_fixture -- prune_fixture --data /jobs/*.other"};
