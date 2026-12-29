@@ -4469,13 +4469,21 @@ typedef struct {
   const uint64_t *masks;
   const shell_flow_edge_mask_t *edges;
   uint64_t observed; /* Exact one-plane census for mask exit queries. */
+  const shell_flow_graph_t *owners;
+  const shell_flow_point_set_t *selected;
 } flow_barrier_view_t;
 
 static inline uint64_t flow_stop_mask(flow_barrier_view_t stop, uint16_t point,
                                       unsigned base) {
-  return stop.labels  ? shell_flow_label_bit(stop.labels[point], base)
-         : stop.masks ? stop.masks[point]
-                      : 0;
+  if (stop.labels)
+    return shell_flow_label_bit(stop.labels[point], base);
+  if (!stop.masks)
+    return 0;
+  if (!stop.owners)
+    return stop.masks[point];
+  return shell_flow_point_contains(stop.selected, point)
+             ? stop.masks[stop.owners->points[point].owner]
+             : 0;
 }
 
 static inline SHELL_NONNULL(1, 2, 3, 4) uint16_t
@@ -4641,14 +4649,13 @@ uint16_t shell_flow_sparse_label_exit_bypass(
                                         label_count, offsets, false, 1);
 }
 
-uint16_t shell_flow_mask_exit_observed(
+static SHELL_NONNULL(1, 2, 4, 6) uint16_t flow_mask_exit_projected(
     const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
     const shell_flow_reverse_t *reverse, const shell_flow_point_set_t *exits,
-    const uint16_t *offsets, const uint8_t *observe, const uint64_t *stop,
-    uint8_t first_label, uint64_t observed, bool after_stop) {
-  if (!observed)
+    const uint16_t *offsets, const uint8_t *observe, flow_barrier_view_t view,
+    uint8_t first_label, bool after_stop) {
+  if (!view.observed)
     return SHELL_FLOW_NO_POINT;
-  flow_barrier_view_t view = {.masks = stop, .observed = observed};
   return schedule->acyclic
              ? flow_label_exit_ordered(graph, &schedule->order, exits, observe,
                                        view, first_label, offsets, after_stop,
@@ -4656,6 +4663,32 @@ uint16_t shell_flow_mask_exit_observed(
              : flow_label_exit_worklist(graph, reverse, &schedule->components,
                                         exits, observe, view, first_label,
                                         offsets, after_stop, first_label);
+}
+
+uint16_t shell_flow_mask_exit_observed(
+    const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
+    const shell_flow_reverse_t *reverse, const shell_flow_point_set_t *exits,
+    const uint16_t *offsets, const uint8_t *observe, const uint64_t *stop,
+    uint8_t first_label, uint64_t observed, bool after_stop) {
+  return flow_mask_exit_projected(
+      graph, schedule, reverse, exits, offsets, observe,
+      (flow_barrier_view_t){.masks = stop, .observed = observed}, first_label,
+      after_stop);
+}
+
+uint16_t shell_flow_owner_mask_exit_observed(
+    const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
+    const shell_flow_reverse_t *reverse, const shell_flow_point_set_t *exits,
+    const uint16_t *offsets, const uint8_t *observe,
+    const shell_flow_point_set_t *selected, const uint64_t *owner_masks,
+    uint8_t first_label, uint64_t observed, bool after_stop) {
+  return flow_mask_exit_projected(graph, schedule, reverse, exits, offsets,
+                                  observe,
+                                  (flow_barrier_view_t){.masks = owner_masks,
+                                                        .observed = observed,
+                                                        .owners = graph,
+                                                        .selected = selected},
+                                  first_label, after_stop);
 }
 
 static SHELL_NONNULL(1, 2, 4, 6, 7) uint16_t

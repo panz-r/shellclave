@@ -16931,6 +16931,28 @@ static void sparse_cleanup_oracle(void) {
       CHECK(shell_flow_mask_exit_observed(
                 &graph, &schedule, reverse_input, &exits, offsets, observe,
                 masks, (uint8_t)base, 0u, false) == SHELL_FLOW_NO_POINT);
+      /* Different phases of one command deliberately share an owner. The
+       * graph projection must never apply a selected barrier to its peer. */
+      shell_flow_point_set_t selected = {0};
+      uint64_t per_owner[SHELL_DEP_MAX_NODES] = {0}, concrete[POINTS] = {0};
+      for (uint16_t at = 0; at < n; ++at) {
+        graph.points[at].owner = (uint8_t)(at / 2u);
+        per_owner[at / 2u] |= masks[at];
+        if ((at + sample) % 3u)
+          shell_flow_point_insert(&selected, at);
+      }
+      for (uint16_t at = 0; at < n; ++at)
+        if (shell_flow_point_contains(&selected, at))
+          concrete[at] = per_owner[at / 2u];
+      for (unsigned after = 0; after <= 1u; ++after) {
+        uint64_t active = observed.bits[(base - 1u) / 64u];
+        CHECK(shell_flow_mask_exit_observed(&graph, &schedule, reverse_input,
+                                            &exits, offsets, observe, concrete,
+                                            (uint8_t)base, active, after) ==
+              shell_flow_owner_mask_exit_observed(
+                  &graph, &schedule, reverse_input, &exits, offsets, observe,
+                  &selected, per_owner, (uint8_t)base, active, after));
+      }
       CHECK(found == SHELL_FLOW_NO_POINT
                 ? !any
                 : found < offsets[n] && witness[found]);

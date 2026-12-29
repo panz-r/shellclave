@@ -2341,6 +2341,19 @@ uint16_t shell_flow_mask_exit_observed(
     uint8_t first_label, uint64_t observed, bool after_stop)
     SHELL_NONNULL(1, 2, 4, 6, 7);
 
+/* Project the barrier of a selected control-flow point from its existing
+ * command-owner ID. The owner_masks table is indexed by the graph's owner
+ * IDs (SHELL_DEP_MAX_NODES entries); only selected command phases read it.
+ * Unselected phases of the same command have no barrier. Observation plane
+ * and before/after-stop semantics are identical to mask_exit_observed. */
+uint16_t shell_flow_owner_mask_exit_observed(
+    const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
+    const shell_flow_reverse_t *reverse, const shell_flow_point_set_t *exits,
+    const uint16_t *offsets, const uint8_t *observe,
+    const shell_flow_point_set_t *selected, const uint64_t *owner_masks,
+    uint8_t first_label, uint64_t observed, bool after_stop)
+    SHELL_NONNULL(1, 2, 4, 6, 7, 8);
+
 /* Same sparse exit bypass restricted to one aligned plane. first_label is
  * 1, 65, 129 or 193 and no greater than label_count. Bit k in stop[point]
  * cuts label first_label+k at that point. Each point has one initialized
