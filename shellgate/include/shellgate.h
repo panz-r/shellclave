@@ -4504,6 +4504,12 @@ typedef enum {
    * EOF. This is the parent-side release prerequisite for a declared drain. */
   SG_EFFECT_REQUIRE_PARENT_WRITER_RELEASE,
 
+  /* Require the selected COMMAND's status context, including a tested
+   * enclosing compound. Without modeled context, satisfaction is unknown.
+   * Neither action claims the script enabled errexit or handles failure. */
+  SG_EFFECT_REQUIRE_TESTED_COMMAND,
+  SG_EFFECT_REQUIRE_UNTESTED_COMMAND,
+
   /* A COMMAND_HELPER_KEY labels a wrapper invocation for the same
    * route-local distinct-byte-key caps. Do not mix keys from exclusive
    * alternatives or treat several calls with one key as distinct. */

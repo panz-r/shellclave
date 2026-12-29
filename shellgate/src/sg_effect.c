@@ -265,6 +265,11 @@ static bool env_workspace_output_kind(sg_effect_kind_t kind) {
          env_workspace_output_mode_kind(kind);
 }
 
+static bool command_test_context_action(sg_effect_action_t action) {
+  return action == SG_EFFECT_REQUIRE_TESTED_COMMAND ||
+         action == SG_EFFECT_REQUIRE_UNTESTED_COMMAND;
+}
+
 static bool whole_background_action(sg_effect_action_t action) {
   return action == SG_EFFECT_REQUIRE_BACKGROUND_JOIN_AT_COMPLETION ||
          action == SG_EFFECT_REQUIRE_BACKGROUND_PENDING_LIMIT;
@@ -7004,6 +7009,9 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
            r->second.kind == SG_EFFECT_COMMAND && r->second.owner_policy &&
            !r->join && !r->invalidator && valid_clause(&r->first) &&
            valid_clause(&r->second);
+  if (command_test_context_action(r->action))
+    return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
+           !r->invalidator && unary_effect_rule(r) && valid_clause(&r->first);
   if (r->first.kind == SG_EFFECT_COMMAND_PRINTF_ASSIGNMENT ||
       r->second.kind == SG_EFFECT_COMMAND_PRINTF_ASSIGNMENT)
     return r->first.kind == SG_EFFECT_COMMAND_PRINTF_ASSIGNMENT &&
@@ -8054,7 +8062,8 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
       rule->action == SG_EFFECT_REQUIRE_FRESH_GETOPTS_BATCH ||
       rule->action == SG_EFFECT_REQUIRE_ASSIGNED_READ_RECOVERY)
     return SG_FLOW_UNARY_COMMAND;
-  if (rule->action == SG_EFFECT_REQUIRE_ORDERED_COPY)
+  if (rule->action == SG_EFFECT_REQUIRE_ORDERED_COPY ||
+      command_test_context_action(rule->action))
     return SG_FLOW_UNARY_COMMAND;
   if (rule->action == SG_EFFECT_REQUIRE_APPROVED_LITERAL_PATH_WORD ||
       rule->action == SG_EFFECT_REQUIRE_EACH_ARGUMENT_ADMITTED)
@@ -14537,6 +14546,53 @@ typedef struct {
   shell_dep_printf_assignment_request_t request[SHELL_DEP_MAX_NODES];
   size_t extent[SHELL_DEP_MAX_NODES];
 } printf_assignment_memo_t;
+
+static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t eval_command_test_context(
+    const sg_effect_step_t *step, const shell_dep_graph_t *graph,
+    const shell_flow_graph_t *flow, const shell_flow_command_index_t *phases,
+    command_subject_index_t *subjects, uint32_t *visits,
+    sg_effect_result_t *best, int *rank) {
+  shell_flow_test_context_t required =
+      step->rule.action == SG_EFFECT_REQUIRE_TESTED_COMMAND
+          ? SHELL_FLOW_TEST_CONTEXT_TESTED
+          : SHELL_FLOW_TEST_CONTEXT_UNTESTED;
+  uint32_t next = 0;
+  while (next < graph->node_count) {
+    uint32_t owner = charge_effect_owner(
+        phases ? shell_flow_command_next_possible(phases, (uint8_t)next,
+                                                  (uint8_t)graph->node_count)
+               : next,
+        graph->node_count, &next, visits);
+    if (owner == EFFECT_OWNER_LIMIT)
+      return SG_ERR_TRUNC;
+    if (owner == EFFECT_OWNER_END)
+      break;
+    const shell_dep_node_t *node = &graph->nodes[owner];
+    if (node->type != SHELL_NODE_CMD ||
+        node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count ||
+        node->cmd.execution_excluded)
+      continue;
+    sg_error_t error = SG_OK;
+    fact_truth_t subject = memoized_command_test(
+        subjects, node, step->rule.first.owner_policy, &error);
+    if (error != SG_OK)
+      return error;
+    if (subject == FACT_NO)
+      continue;
+    shell_flow_test_context_t context =
+        flow ? shell_flow_command_test_context(flow, owner)
+             : SHELL_FLOW_TEST_CONTEXT_UNKNOWN;
+    fact_truth_t met = context == SHELL_FLOW_TEST_CONTEXT_UNKNOWN ? FACT_UNKNOWN
+                       : context == required                      ? FACT_YES
+                                                                  : FACT_NO;
+    fact_truth_t violation = requirement_violation(subject, met);
+    consider(best, rank, step, violation, UINT32_MAX, UINT32_MAX, owner,
+             UINT32_MAX);
+    if (violation == FACT_YES)
+      break;
+  }
+  return SG_OK;
+}
 
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t eval_printf_assignment_target(
     const sg_effect_step_t *step, const shell_dep_graph_t *graph,
@@ -45823,6 +45879,14 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
       continue;
     }
     if (queries & (SG_FLOW_UNARY_COMMAND | SG_FLOW_SETUP_LIMIT)) {
+      if (command_test_context_action(step->rule.action)) {
+        error = eval_command_test_context(step, graph, modeled ? &flow : NULL,
+                                          commands_indexed ? &commands : NULL,
+                                          &subjects, &visits, &best, &rank);
+        if (error != SG_OK)
+          return error;
+        continue;
+      }
       if (step->rule.first.kind == SG_EFFECT_COMMAND_PRINTF_ASSIGNMENT) {
         error = eval_printf_assignment_target(
             step, graph, commands_indexed ? &commands : NULL,

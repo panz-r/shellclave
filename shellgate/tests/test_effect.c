@@ -14357,6 +14357,44 @@ static void test_printf_cycle_preserves_supplied_pairs(void) {
   st_policy_free(producer);
 }
 
+static void test_command_policy_requires_actual_tested_context(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  st_policy_t *prepare = command_policy("prepare");
+  sg_effect_rule_t rule = {
+      .id = 60708u,
+      .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = prepare},
+      .action = SG_EFFECT_REQUIRE_TESTED_COMMAND,
+      .outcome = SG_VERDICT_DENY,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "prepare && activate", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "prepare || recover", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "if { prepare; :; }; then activate; fi", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "if :; then prepare; fi", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "try && prepare; activate", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "false && prepare", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "prepare; activate", SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "prepare | [[ x == x ]]", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "[[ x == x ]] | prepare", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "[[ x == x ]] | prepare && activate", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_REQUIRE_UNTESTED_COMMAND;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "prepare && activate", SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "prepare; activate", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.join = SG_EFFECT_JOIN_OWNER;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(prepare);
+}
+
 static void test_wait_source_is_same_shell_launch(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -72882,6 +72920,7 @@ int main(void) {
   test_entry_positional_forwarding();
   test_absent_status_is_not_generic_failure();
   test_wait_source_is_same_shell_launch();
+  test_command_policy_requires_actual_tested_context();
   test_printf_assignment_destination_is_a_request_not_a_binding();
   test_printf_assignment_memo_reuses_selected_source_facts();
   test_printf_assignment_requires_enclosing_parentheses();
