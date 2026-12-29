@@ -5345,7 +5345,8 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
     return false;
   if ((r->pathname_budget_checkpoint_workspace_argument &&
        !r->pathname_budget_checkpoint_per_workspace) ||
-      (r->pathname_budget_checkpoint_workspace_require_source_literal &&
+      ((r->pathname_budget_checkpoint_workspace_require_source_literal ||
+        r->pathname_budget_checkpoint_workspace_requires_effective_root) &&
        !r->pathname_budget_checkpoint_workspace_argument))
     return false;
   sg_effect_operand_bytes_t checkpoint_prefix =
@@ -33101,7 +33102,7 @@ typedef struct {
   uint16_t workspace_keys[SHELL_DEP_MAX_NODES];
   uint16_t edge;
   uint8_t phases, result_cap, smallest_passing, root_argument;
-  bool proof_only, has_cuts, selective, literal_root;
+  bool proof_only, has_cuts, selective, literal_root, effective_root;
 } pathname_checkpoint_memo_t;
 
 typedef struct {
@@ -33379,7 +33380,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 6) sg_error_t
                               const shell_dep_node_t *node,
                               const sg_effect_clause_t *selector,
                               route_keys_t *keys, bool proof_only,
-                              uint16_t *out) {
+                              uint16_t *out, const uint8_t *requested) {
   workspace_tail_winners_t winners;
   workspace_owner_roots_t roots;
   sg_error_t error = prepare_workspace_owner_roots(
@@ -33390,11 +33391,21 @@ static SHELL_NONNULL(1, 2, 3, 4, 6) sg_error_t
   *out = 0u;
   if (roots.excluded || (!proof_only && roots.possibly_excluded))
     return SG_OK;
+  unsigned lanes = 1u + !!node->cmd.cwd_alternate;
   if (roots.opaque || !roots.count) {
-    *out = proof_only ? UINT16_MAX : 0u;
+    if (proof_only) {
+      if (!requested || requested[0] == ROUTE_KEY_UNRESOLVED ||
+          (lanes == 2u && requested[1] == ROUTE_KEY_UNRESOLVED))
+        *out = UINT16_MAX;
+      else {
+        *out = requested[0] ? requested[0] : requested[lanes - 1u];
+        if (lanes == 2u && requested[0] && requested[1] &&
+            requested[0] != requested[1])
+          *out |= (uint16_t)requested[1] << 8;
+      }
+    }
     return SG_OK;
   }
-  unsigned lanes = 1u + !!node->cmd.cwd_alternate;
   uint8_t first = 0u, second = 0u, constant = 0u;
   for (unsigned lane = 0; lane < lanes; ++lane)
     for (unsigned world = 0; world < roots.count; ++world) {
@@ -33405,6 +33416,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 6) sg_error_t
                   !roots.roots[lane][world].count
               ? 0u
               : workspace_world_budget_key(&roots, keys, lane, world, false);
+      if (requested) {
+        uint8_t ask = requested[lane];
+        if (key == ROUTE_KEY_UNRESOLVED)
+          key = proof_only ? ask : 0u;
+        else if (ask != key && !(proof_only && ask == ROUTE_KEY_UNRESOLVED))
+          key = 0u;
+      }
       if (key == ROUTE_KEY_UNRESOLVED) {
         *out = proof_only ? UINT16_MAX : 0u;
         return SG_OK;
@@ -33432,37 +33450,52 @@ static SHELL_NONNULL(1, 2, 3, 4, 6) sg_error_t
  * from the same exact argument contribution used for command admission.
  * For a relative request keep the represented CWD lanes separate; a
  * numbered label names only an already observed lexical workspace. */
-static SHELL_NONNULL(1, 2, 3, 4) uint16_t workspace_checkpoint_operand_keys(
-    const shell_dep_graph_t *graph, const shell_dep_node_t *node,
-    const pathname_checkpoint_memo_t *checkpoint, route_keys_t *keys,
-    const shell_command_arguments_t *arguments) {
+static SHELL_NONNULL(1, 2, 4, 6) fact_truth_t read_workspace_checkpoint_operand(
+    const shell_dep_node_t *node, const pathname_checkpoint_memo_t *checkpoint,
+    const shell_command_arguments_t *arguments, char *directory,
+    size_t capacity, shell_dep_doc_t *request) {
   const shell_dep_cmd_t *cmd = &node->cmd;
   size_t position = checkpoint->root_argument;
-  uint16_t unresolved = checkpoint->proof_only ? UINT16_MAX : 0u;
   shell_command_field_cursor_t cursor = shell_command_field_cursor();
   if (!direct_operand_owner(cmd) ||
       !shell_command_seek_certified_field(node, arguments, position, &cursor))
-    return unresolved;
+    return FACT_UNKNOWN;
   if (checkpoint->literal_root && !admitted_static_source_word(cursor.value))
-    return 0u;
-  char directory[SG_EFFECT_MAX_PATH + SG_EFFECT_MAX_OPERAND_TEXT + 1u];
+    return FACT_NO;
   size_t length;
   if (!copy_certified_field(cmd, cursor.token, cursor.value, directory,
-                            sizeof directory, &length, position - cursor.first,
-                            NULL) ||
+                            capacity, &length, position - cursor.first, NULL) ||
       !length)
-    return unresolved;
+    return FACT_UNKNOWN;
   size_t prefix = checkpoint->root_prefix.length;
   if (prefix && (length <= prefix ||
                  memcmp(directory, checkpoint->root_prefix.data, prefix)))
-    return 0u;
-  shell_dep_doc_t request = operand_file_document_at(
+    return FACT_NO;
+  *request = operand_file_document_at(
       directory + prefix, (uint32_t)(length - prefix), cmd->cwd_offset,
       cmd->cwd_known, cmd->cwd_absolute);
-  bool one_identity = false;
-  uint16_t labels = operand_file_route_label_cover(
-      graph, &request, cmd->cwd_alternate, keys, false, &one_identity);
-  return checkpoint->proof_only || one_identity ? labels : 0u;
+  return FACT_YES;
+}
+
+/* Retain a possible operand key per represented directory lane. A
+ * known absolute operand has the same spelling in both lanes. */
+static SHELL_NONNULL(1, 2, 3, 4) void workspace_checkpoint_request_lanes(
+    const shell_dep_graph_t *graph, const shell_dep_doc_t *request,
+    route_keys_t *keys, uint8_t out[static 2]) {
+  effect_file_key_t scratch[2];
+  scratch[0].length = FILE_KEY_UNREAD;
+  resolve_file_key(graph, request, &scratch[0]);
+  original_file_cover_t cover = lexical_file_cover(
+      graph, request,
+      (document_key_view_t){scratch[0].bytes, scratch[0].length,
+                            scratch[0].has_parent_component},
+      scratch);
+  for (unsigned lane = 0; lane < 2; ++lane) {
+    document_key_view_t file = cover.file[cover.count == 1u ? 0u : lane];
+    out[lane] = file.length == FILE_KEY_UNKNOWN || file.parent
+                    ? ROUTE_KEY_UNRESOLVED
+                    : route_key_lookup(keys, file.path, (uint16_t)file.length);
+  }
 }
 
 /* Return only on the already selected raw phase in this shell context. */
@@ -33516,14 +33549,39 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8, 9, 10) sg_error_t
 #ifdef SHELLGATE_TEST_ALLOCATOR
         ++test_workspace_checkpoint_projections;
 #endif
+        uint8_t requested[2] = {ROUTE_KEY_UNRESOLVED, ROUTE_KEY_UNRESOLVED};
+        bool evaluate_workspace = !checkpoint->root_argument;
         if (checkpoint->root_argument) {
           if (node->cmd.token_count > SG_EFFECT_MAX_VISITS - *visits)
             return SG_ERR_TRUNC;
           *visits += node->cmd.token_count;
-          checkpoint->workspace_keys[owner] = workspace_checkpoint_operand_keys(
-              workspace->context.graph, node, checkpoint, &memo->stream.keys,
-              subjects->arguments);
-        } else {
+          char directory[SG_EFFECT_MAX_PATH + SG_EFFECT_MAX_OPERAND_TEXT + 1u];
+          shell_dep_doc_t request;
+          fact_truth_t grade = read_workspace_checkpoint_operand(
+              node, checkpoint, subjects->arguments, directory,
+              sizeof directory, &request);
+          checkpoint->workspace_keys[owner] = 0u;
+          if (checkpoint->effective_root) {
+            evaluate_workspace = grade == FACT_YES || (checkpoint->proof_only &&
+                                                       grade == FACT_UNKNOWN);
+            if (grade == FACT_YES) {
+              request.cwd_alternate = node->cmd.cwd_alternate;
+              workspace_checkpoint_request_lanes(workspace->context.graph,
+                                                 &request, &memo->stream.keys,
+                                                 requested);
+            }
+          } else if (grade == FACT_YES) {
+            bool one_identity = false;
+            uint16_t labels = operand_file_route_label_cover(
+                workspace->context.graph, &request, node->cmd.cwd_alternate,
+                &memo->stream.keys, false, &one_identity);
+            if (checkpoint->proof_only || one_identity)
+              checkpoint->workspace_keys[owner] = labels;
+          } else if (grade == FACT_UNKNOWN && checkpoint->proof_only) {
+            checkpoint->workspace_keys[owner] = UINT16_MAX;
+          }
+        }
+        if (evaluate_workspace) {
           if (!names_ready) {
             error = prepare_workspace_path_names(
                 workspace->context.graph, selector, workspace->index, visits);
@@ -33533,7 +33591,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8, 9, 10) sg_error_t
           }
           error = workspace_checkpoint_keys(
               workspace, node, selector, &memo->stream.keys,
-              checkpoint->proof_only, &checkpoint->workspace_keys[owner]);
+              checkpoint->proof_only, &checkpoint->workspace_keys[owner],
+              checkpoint->effective_root ? requested : NULL);
           if (error != SG_OK)
             return error;
         }
@@ -33622,6 +33681,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8, 9, 11) sg_error_t
       step->rule.pathname_budget_checkpoint_workspace_argument;
   bool literal_root =
       step->rule.pathname_budget_checkpoint_workspace_require_source_literal;
+  bool effective_root =
+      step->rule.pathname_budget_checkpoint_workspace_requires_effective_root;
   sg_effect_operand_bytes_t root_prefix =
       step->rule.pathname_budget_checkpoint_workspace_prefix;
   uint64_t literal_argv = step->rule.pathname_budget_checkpoint_literal_argv;
@@ -33631,18 +33692,21 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8, 9, 11) sg_error_t
       checkpoint->proof_only != proof_only ||
       checkpoint->root_argument != root_argument ||
       checkpoint->literal_root != literal_root ||
+      checkpoint->effective_root != effective_root ||
       !equal_operand_bytes(checkpoint->root_prefix, root_prefix)) {
     if (flow->point_count > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
     *visits += flow->point_count;
-    *checkpoint = (pathname_checkpoint_memo_t){.policy = policy,
-                                               .phases = phases,
-                                               .literal_argv = literal_argv,
-                                               .proof_only = proof_only,
-                                               .selective = selective,
-                                               .root_argument = root_argument,
-                                               .root_prefix = root_prefix,
-                                               .literal_root = literal_root};
+    *checkpoint =
+        (pathname_checkpoint_memo_t){.policy = policy,
+                                     .phases = phases,
+                                     .literal_argv = literal_argv,
+                                     .proof_only = proof_only,
+                                     .selective = selective,
+                                     .root_argument = root_argument,
+                                     .root_prefix = root_prefix,
+                                     .literal_root = literal_root,
+                                     .effective_root = effective_root};
     for (uint16_t at = 0; at < flow->point_count; ++at) {
       const shell_flow_point_t *point = &flow->points[at];
       if (point->kind != SHELL_FLOW_RETURN_SUCCESS &&

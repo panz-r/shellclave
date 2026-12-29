@@ -28355,6 +28355,31 @@ static void test_path_attempts_are_bounded_by_lexical_workspace(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, operand_checkpoint, SG_EFFECT_NO_MATCH, 0, 0);
   sg_effect_rule_t positions[] = {rule, rule};
+  sg_effect_rule_t same_root = rule;
+  same_root.id += 50u;
+  same_root.pathname_budget_checkpoint_workspace_requires_effective_root = true;
+  sg_effect_rule_t distinct_scopes[] = {rule, same_root};
+  CHECK(sg_gate_set_effect_rules(gate, distinct_scopes, 2) == SG_OK);
+  check(gate, operand_checkpoint, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        same_root.id);
+  const char both_agree[] =
+      "ROOTS=/shared:blue publish_fixture blue/a; "
+      "if ROOTS=/shared:blue checkpoint_fixture ./blue unused; then "
+      "ROOTS=/shared:blue publish_fixture blue/b; true; else false; fi";
+  check(gate, both_agree, SG_EFFECT_NO_MATCH, 0, 0);
+  same_root.action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED;
+  CHECK(sg_gate_set_effect_rules(gate, &same_root, 1) == SG_OK);
+  check(gate, operand_checkpoint, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        same_root.id);
+  check(gate, both_agree, SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "ROOTS=/shared:blue publish_fixture blue/a; "
+        "if ROOTS=\"$unknown\" checkpoint_fixture ./green unused; then "
+        "ROOTS=/shared:blue publish_fixture blue/b; true; else false; fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, same_root.id);
+  same_root.pathname_budget_checkpoint_workspace_argument = 0u;
+  CHECK(sg_gate_set_effect_rules(gate, &same_root, 1) == SG_ERR_INVALID);
+
   positions[1].id++;
   positions[1].pathname_budget_checkpoint_workspace_argument = 2u;
   CHECK(sg_gate_set_effect_rules(gate, positions, 2) == SG_OK);

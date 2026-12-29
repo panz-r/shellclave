@@ -4327,6 +4327,11 @@ typedef struct {
    * unproved slot cannot clear an upper-bound history. */
   uint8_t pathname_budget_checkpoint_workspace_argument;
   bool pathname_budget_checkpoint_workspace_require_source_literal;
+  /* Require the declared root operand to equal the checkpoint's own
+   * selected effective workspace in the same represented CWD lane.
+   * Without this option the operand selects the workspace independently.
+   * Unknown agreement never clears a required upper-bound history. */
+  bool pathname_budget_checkpoint_workspace_requires_effective_root;
   /* Optional exact leading bytes on that argv field, such as --workspace=.
    * Only the remaining nonempty lexical path can reset a workspace.
    * The argument and its prefix belong to the independently admitted
