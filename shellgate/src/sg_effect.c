@@ -21287,26 +21287,6 @@ static SHELL_NONNULL(1, 2) fact_truth_t
   return launch_env_values_test(actual, test_workspace_winner, &test, absence);
 }
 
-/* Root and descriptor summaries are independently widened. Test their
- * product rather than guessing that alternatives are correlated. This
- * scratch is acquired only when a compact multi-path witness is needed. */
-static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t workspace_binding_alternatives(
-    const shell_dep_graph_t *graph, const sg_effect_clause_t *clause,
-    const shell_flow_env_alternatives_t *roots, uint16_t alternatives,
-    document_key_context_t *keys, sg_effect_operand_bytes_t cwd) {
-  effect_file_key_t first_scratch, second_scratch;
-  document_key_view_t first = retained_document_key(
-      graph, (uint8_t)alternatives - 1u, keys, &first_scratch);
-  uint8_t second = (uint8_t)(alternatives >> 8);
-  if (!second)
-    return launch_environment_predicate(clause, roots, first, NULL, cwd.data,
-                                        cwd.length);
-  document_key_view_t other =
-      retained_document_key(graph, second - 1u, keys, &second_scratch);
-  return launch_environment_predicate(clause, roots, first, &other, cwd.data,
-                                      cwd.length);
-}
-
 typedef struct {
   workspace_winner_t lane[2];
 } workspace_lanes_t;
@@ -21617,34 +21597,6 @@ static SHELL_NONNULL(1) bool descriptor_needs_workspace_cover(
     return false;
   return split_roots || (docs >> 8) ||
          graph->nodes[(uint8_t)docs - 1u].doc.cwd_alternate;
-}
-
-/* Retain each descriptor alternative for this owner only. As with a
- * single environment name, the independent path and setting choices are
- * checked as a product, not correlated by their array positions. */
-static SHELL_NONNULL(1, 2, 3, 8, 9, 10) fact_truth_t workspace_winners_test(
-    const env_flow_context_t *ctx, env_prefix_index_t *index,
-    const sg_effect_clause_t *clause, uint8_t owner, document_key_view_t path,
-    const document_key_view_t *other_path, uint16_t alternatives,
-    document_key_context_t *keys, uint32_t *visits, sg_error_t *error,
-    sg_effect_operand_bytes_t cwd) {
-  effect_file_key_t first_scratch, second_scratch;
-  document_key_view_t other;
-  workspace_winner_t test = {clause, path, other_path, cwd};
-  if (alternatives && alternatives != UINT16_MAX) {
-    test.path = retained_document_key(ctx->graph, (uint8_t)alternatives - 1u,
-                                      keys, &first_scratch);
-    uint8_t second = (uint8_t)(alternatives >> 8);
-    if (second) {
-      other =
-          retained_document_key(ctx->graph, second - 1u, keys, &second_scratch);
-      test.other = &other;
-    }
-  }
-  return effective_env_winners_with_origin(
-      ctx, index, owner, visits, error, test_workspace_winner, &test, true,
-      protected_workspace_path_kind(clause->kind) ? FACT_UNKNOWN : FACT_NO,
-      NULL, workspace_binding_origin(clause));
 }
 
 /* Keep complete root alternatives separate. One root list may reject
@@ -23452,7 +23404,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
       if (request == FACT_YES)
         path = (document_key_view_t){scratch.bytes, length, false};
     }
-    uint16_t path_alternatives = 0, descriptor_documents = 0;
+    uint16_t descriptor_documents = 0;
     bool input_workspace = env_workspace_input_kind(c->kind);
     if (input_workspace || env_workspace_output_kind(c->kind)) {
       uint16_t file =
@@ -23475,15 +23427,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
         file = SHELL_DEP_LAUNCH_FILE_UNKNOWN;
       }
       path_disproved = file == SHELL_DEP_LAUNCH_FILE_NONE;
-      if (file && !path_disproved)
-        path = retained_document_key(graph, file - 1u, subjects->document_keys,
-                                     &scratch);
-      else if (!path_disproved)
-        path_alternatives = input_workspace
-                                ? whole_launch_stdin_pair(&node->cmd)
+      descriptor_documents = launch_binding_documents(
+          file, input_workspace ? whole_launch_stdin_pair(&node->cmd)
                                 : whole_launch_output_pair(
-                                      &node->cmd, c->output_descriptor - 1u);
-      descriptor_documents = launch_binding_documents(file, path_alternatives);
+                                      &node->cmd, c->output_descriptor - 1u));
+      /* Two-file bindings go through descriptor_workspace_cover below. */
+      if (descriptor_documents && descriptor_documents <= UINT8_MAX)
+        path = retained_document_key(graph, descriptor_documents - 1u,
+                                     subjects->document_keys, &scratch);
     }
     if (c->kind == SG_EFFECT_COMMAND_AUX_FILE_IS_ENV_PATH) {
       uint32_t slot = c->auxiliary_descriptor - SHELL_DEP_LAUNCH_FD_FIRST;
@@ -23591,10 +23542,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
               ? workspace_auxiliary_predicate(
                     ctx, index, &node->cmd, c, NULL, subjects->document_keys,
                     (uint8_t)i, visits, &error, cwd, opens)
-              : workspace_winners_test(ctx, index, c, (uint8_t)i, path,
-                                       other_path, path_alternatives,
-                                       subjects->document_keys, visits, &error,
-                                       cwd);
+              : workspace_values_test(
+                    ctx, index, c, (uint8_t)i, visits, &error,
+                    test_workspace_winner,
+                    &(workspace_winner_t){c, path, other_path, cwd}, 0);
       if (error != SG_OK)
         return error;
     } else {
@@ -23617,10 +23568,6 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12) sg_error_t
                       ctx, index, &node->cmd, c, &actual,
                       subjects->document_keys, (uint8_t)i, visits, &error,
                       wanted, opens)
-            : path_alternatives && path_alternatives != UINT16_MAX
-                ? workspace_binding_alternatives(
-                      graph, c, &actual, path_alternatives,
-                      subjects->document_keys, wanted)
                 : launch_environment_predicate(c, &actual, path, other_path,
                                                wanted.data, wanted.length);
     }
