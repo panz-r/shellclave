@@ -533,6 +533,11 @@ typedef enum {
    * than assuming its escaping behavior. This checks represented operand
    * bytes, not source spelling or bytes emitted at runtime. */
   SG_EFFECT_COMMAND_ARG_NO_BYTE,
+  /* Unary REQUIRE or DENY_IF. Exact decoded bytes of one declared operand,
+   * excluding its authored prefix, must fit the inclusive byte interval.
+   * Empty is a real length; missing or opaque is not zero. Neither UTF-8
+   * code points nor the shell's locale-sensitive \${#value} are consulted. */
+  SG_EFFECT_COMMAND_ARG_BYTE_COUNT,
   /* Unary REQUIRE. A selected launch needs an inherited soft virtual memory
    * bound no greater than maximum_virtual_memory_kib on all modeled routes.
    * Units are KiB under the fixed Bash contract. */
@@ -3350,6 +3355,7 @@ typedef struct {
     /* Inclusive field-count bounds for WORD_FIELDS. Zero is a count. */
     size_t minimum_fields;
     size_t minimum_decimal;
+    size_t minimum_operand_bytes;
     size_t required_mode_bits;
     /* Logical NAME, '=', and literal value bytes, copied at installation.
      * Each component is bounded by SG_EFFECT_MAX_OPERAND_TEXT. The value
@@ -3367,6 +3373,7 @@ typedef struct {
     /* SIZE_MAX means no upper bound for WORD_FIELDS. */
     size_t maximum_fields;
     size_t maximum_decimal;
+    size_t maximum_operand_bytes;
     size_t allowed_mode_bits;
     /* Inclusive lower bound for COMMAND_*_SOFT_LIMIT. Zero preserves an
      * upper-bound-only rule. REQUIRE needs the modeled range contained

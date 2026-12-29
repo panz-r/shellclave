@@ -686,7 +686,8 @@ static bool marked_data_kind(sg_effect_kind_t kind) {
 }
 
 static bool scalar_byte_property(sg_effect_kind_t kind) {
-  return kind == SG_EFFECT_COMMAND_ARG_NO_BYTE;
+  return kind == SG_EFFECT_COMMAND_ARG_NO_BYTE ||
+         kind == SG_EFFECT_COMMAND_ARG_BYTE_COUNT;
 }
 
 static bool argv_property_kind(sg_effect_kind_t kind) {
@@ -3661,6 +3662,10 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
             (model->path_window_marker.length
                  ? valid_tail_marker_option(model, model->path_window_marker)
                  : plain_file_model(model)));
+  if (c->kind == SG_EFFECT_COMMAND_ARG_BYTE_COUNT)
+    return c->owner_policy &&
+           c->minimum_operand_bytes <= c->maximum_operand_bytes &&
+           !model->no_file.length;
   if (c->kind == SG_EFFECT_COMMAND_ARG_NO_BYTE)
     return c->owner_policy && c->forbidden_operand_byte && !c->path &&
            !c->path_length && !model->no_file.length;
@@ -11922,6 +11927,11 @@ static fact_truth_t modeled_value_requirement(const shell_dep_node_t *node,
     else if (c->kind == SG_EFFECT_COMMAND_OCTAL_MODE_MASK)
       proof = octal_mode_test(value, length, c->required_mode_bits,
                               c->allowed_mode_bits);
+    else if (c->kind == SG_EFFECT_COMMAND_ARG_BYTE_COUNT)
+      proof = length >= c->minimum_operand_bytes &&
+                      length <= c->maximum_operand_bytes
+                  ? FACT_YES
+                  : FACT_NO;
     else if (c->kind == SG_EFFECT_COMMAND_ARG_NO_BYTE)
       proof = memchr(value, (int)c->forbidden_operand_byte, length) ? FACT_NO
                                                                     : FACT_YES;
@@ -18587,6 +18597,9 @@ static SHELL_NONNULL(1,
                                            a->protected_parameter_length},
                (sg_effect_operand_bytes_t){b->protected_parameter,
                                            b->protected_parameter_length});
+  if (a->kind == SG_EFFECT_COMMAND_ARG_BYTE_COUNT)
+    return a->minimum_operand_bytes == b->minimum_operand_bytes &&
+           a->maximum_operand_bytes == b->maximum_operand_bytes;
   if (a->kind == SG_EFFECT_COMMAND_ARG_NO_BYTE)
     return a->forbidden_operand_byte == b->forbidden_operand_byte;
   if (a->kind == SG_EFFECT_COMMAND_OCTAL_MODE_MASK)
@@ -18799,6 +18812,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
                                       proved_helper_only, 0);
       break;
     case SG_EFFECT_COMMAND_ARG_NO_BYTE:
+    case SG_EFFECT_COMMAND_ARG_BYTE_COUNT:
     case SG_EFFECT_COMMAND_DECIMAL_IN_RANGE:
     case SG_EFFECT_COMMAND_OCTAL_MODE_MASK:
       value = modeled_value_requirement(node, clause, storage, error, subjects,

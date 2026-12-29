@@ -11637,6 +11637,46 @@ static void test_entry_positional_forwarding(void) {
   st_policy_free(head);
 }
 
+static void test_label_bounds_actual_argv_bytes(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *label = command_policy("label *");
+  sg_effect_operand_model_t model = {
+      .shape_policy = label,
+      .command = OPERAND_TEXT("label"),
+      .argument = 1u,
+  };
+  sg_effect_rule_t rule = {
+      .id = 60654,
+      .first = {.kind = SG_EFFECT_COMMAND_ARG_BYTE_COUNT,
+                .owner_policy = label,
+                .operand_model = &model,
+                .maximum_operand_bytes = 3u},
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "label 'éa'", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "label 'éé'", SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "label $'\\xc3\\xa9\\xc3\\xa9'", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "label \"$value\"", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_effect_rule_t bounds[] = {rule, rule};
+  bounds[1].id++;
+  bounds[1].first.maximum_operand_bytes = 2u;
+  CHECK(sg_gate_set_effect_rules(gate, bounds, 2) == SG_OK);
+  check(gate, "label 'éa'", SG_EFFECT_MATCH, SG_VERDICT_DENY, bounds[1].id);
+  model.operand_prefix = (sg_effect_operand_bytes_t)OPERAND_TEXT("--label=");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "label --label='éa'", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "label --label='éé'", SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.first.minimum_operand_bytes = 4;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(label);
+}
+
 static void test_raw_record_operand_excludes_actual_delimiter(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -70317,6 +70357,7 @@ int main(void) {
   test_short_preview_requires_declared_producer();
   test_seek_input_requires_admitted_literal_path_word();
   test_raw_record_operand_excludes_actual_delimiter();
+  test_label_bounds_actual_argv_bytes();
   test_accounting_before_process_handoff();
   test_prior_success();
   test_umask_policy();
