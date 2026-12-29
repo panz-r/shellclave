@@ -33278,6 +33278,7 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
   }
   if (*state == DEP_PRINTF_OCTAL_SECOND || *state == DEP_PRINTF_OCTAL_THIRD) {
     if (byte >= '0' && byte <= '7') {
+      *field = *field * 8u + (unsigned)(byte - '0');
       *state = *state == DEP_PRINTF_OCTAL_SECOND ? DEP_PRINTF_OCTAL_THIRD
                                                  : DEP_PRINTF_TEXT;
       return true;
@@ -33348,6 +33349,7 @@ static SHELL_NONNULL(2, 3, 4, 5) bool dep_loop_printf_byte(
     /* Start a bounded octal byte escape. Another format byte or the end
      * of the format establishes the boundary of a short escape. */
     if (byte >= '0' && byte <= '3') {
+      *field = (unsigned)(byte - '0');
       *state = DEP_PRINTF_OCTAL_SECOND;
       return true;
     }
@@ -33412,6 +33414,20 @@ static SHELL_NONNULL(1) bool dep_printf_literal_emit(
 static SHELL_NONNULL(1) bool dep_printf_literal_byte(
     dep_printf_format_t *format, unsigned char byte) {
   switch (format->state) {
+  case DEP_PRINTF_OCTAL_SECOND:
+  case DEP_PRINTF_HIGH_OCTAL_SECOND:
+  case DEP_PRINTF_OCTAL_THIRD:
+  case DEP_PRINTF_HIGH_OCTAL_THIRD:
+    if (byte >= '0' && byte <= '7') {
+      if (format->state == DEP_PRINTF_OCTAL_SECOND ||
+          format->state == DEP_PRINTF_HIGH_OCTAL_SECOND)
+        return true;
+      return dep_printf_literal_emit(
+          format, (unsigned char)(format->field * 8u + (unsigned)(byte - '0')));
+    }
+    if (!dep_printf_literal_emit(format, (unsigned char)format->field))
+      return false;
+    break;
   case DEP_PRINTF_HEX_FIRST:
     return dep_printf_hex_nibble(byte) < 16u;
   case DEP_PRINTF_HEX_SECOND: {
@@ -33431,6 +33447,14 @@ static SHELL_NONNULL(1) bool dep_printf_literal_byte(
     return byte == '%' && dep_printf_literal_emit(format, byte);
   case DEP_PRINTF_ESCAPE:
     switch (byte) {
+    case '0':
+    case '1':
+    case '2':
+    case '3':
+    case '4':
+    case '5':
+    case '6':
+    case '7':
     case 'x':
       return true; /* The shared automaton consumes the following digits. */
     case 'a':
@@ -33487,8 +33511,12 @@ static SHELL_NONNULL(3) bool dep_loop_printf_format_byte(unsigned char byte,
       format->other_conversion = true;
   }
   if ((format->literal_extent || format->literal_first_line) &&
-      !dep_printf_literal_byte(format, byte))
+      !dep_printf_literal_byte(format, byte)) {
+    /* A rejected final digit must not look like a completed short escape
+     * when the word visitor stops at that byte. */
+    format->state = DEP_PRINTF_BAD;
     return false;
+  }
   return dep_loop_printf_byte(byte, &format->state, &format->field,
                               &format->escape_left, &format->modifier);
 }
@@ -33519,7 +33547,12 @@ static SHELL_NONNULL(1) dep_printf_format_kind_t
        !(format.state == DEP_PRINTF_UNICODE_ASCII &&
          dep_printf_short_unicode_value(format.field))))
     return DEP_PRINTF_INVALID_FORMAT;
-  if ((extent || first) && format.state == DEP_PRINTF_HEX_SECOND &&
+  if ((extent || first) &&
+      (format.state == DEP_PRINTF_HEX_SECOND ||
+       format.state == DEP_PRINTF_OCTAL_SECOND ||
+       format.state == DEP_PRINTF_OCTAL_THIRD ||
+       format.state == DEP_PRINTF_HIGH_OCTAL_SECOND ||
+       format.state == DEP_PRINTF_HIGH_OCTAL_THIRD) &&
       !dep_printf_literal_emit(&format, (unsigned char)format.field))
     return DEP_PRINTF_INVALID_FORMAT;
   if (after_options || !format.leading_dash) {
