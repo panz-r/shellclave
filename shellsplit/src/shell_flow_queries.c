@@ -5401,12 +5401,15 @@ static inline uint64_t flow_label_edge_transfer(flow_barrier_view_t barrier,
 typedef struct {
   const uint8_t *labels;
   const uint16_t *offsets;
+  const uint64_t *masks;
   uint16_t point, count; /* Nonzero count: observe only this point. */
 } flow_forward_observations_t;
 
 static inline uint16_t flow_forward_observe(flow_forward_observations_t obs,
                                             uint16_t at, uint64_t routes,
                                             unsigned base) {
+  if (obs.masks)
+    return routes & obs.masks[at] ? at : SHELL_FLOW_NO_POINT;
   if (!obs.count)
     return flow_matching_observation(obs.labels, obs.offsets, at, routes, base);
   if (!routes || at != obs.point)
@@ -5589,6 +5592,16 @@ uint16_t shell_flow_sparse_mask_barrier(
   flow_barrier_view_t view = {.masks = barrier};
   return sparse_label_barrier(graph, schedule, seeds, offsets, observe, view,
                               first_label);
+}
+
+uint16_t shell_flow_mask_barrier_witness(const shell_flow_graph_t *graph,
+                                         const shell_flow_schedule_t *schedule,
+                                         const uint64_t *seeds,
+                                         const uint64_t *observe,
+                                         const uint64_t *barrier) {
+  return label_barrier_observed(graph, schedule, seeds,
+                                (flow_forward_observations_t){.masks = observe},
+                                (flow_barrier_view_t){.masks = barrier}, 1u);
 }
 
 uint16_t shell_flow_sparse_owner_mask_barrier(

@@ -2657,6 +2657,20 @@ uint16_t shell_flow_sparse_mask_barrier(
     const uint64_t *barrier, uint8_t first_label)
     SHELL_NONNULL(1, 2, 3, 4, 5, 6);
 
+/* Project observations and barriers directly from one bit mask per
+ * point. Return the first modeled observation point which sees any seeded
+ * bit that survived the barriers, or NO_POINT. Arrays have point_count
+ * initialized entries; masks share their own 0..63 namespace. This is the
+ * same scheduled propagation as the sparse barrier, with no expanded
+ * label entries for observations that require many bits at once. A NULL
+ * barrier supplies the empty barrier everywhere. */
+uint16_t shell_flow_mask_barrier_witness(const shell_flow_graph_t *graph,
+                                         const shell_flow_schedule_t *schedule,
+                                         const uint64_t *seeds,
+                                         const uint64_t *observe,
+                                         const uint64_t *barrier)
+    SHELL_NONNULL(1, 2, 3, 4);
+
 /* Same forward sparse query with masks held by command owner. Only a
  * selected raw phase may read the owner mask; the same owner's ordinary
  * invocation and other return phase keep the existing incoming facts. */
