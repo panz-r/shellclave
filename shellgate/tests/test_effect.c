@@ -7386,6 +7386,19 @@ static void test_pipe_environment_precedence(void) {
                     "export JOB_ALL=C || exit 1; "
                     "TRACE=${unconfigured:-none} sort_rows | join_rows",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, inherited.id);
+  check_with_limits(gate,
+                    "export JOB_ALL=C || exit 1; "
+                    "command false | sort_rows | join_rows",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export JOB_ALL=C || exit 1; "
+                    "command false | sort_rows | JOB_ALL=POSIX join_rows | "
+                    "command true",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, inherited.id);
+  check_with_limits(gate,
+                    "export JOB_ALL=C || exit 1; "
+                    "sort_rows | command true | JOB_ALL=POSIX join_rows",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_effect_rule_t role_origins = inherited;
   role_origins.id += 106u;
   role_origins.pipe_environment_inherited_roles = 1u;

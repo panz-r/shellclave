@@ -17093,8 +17093,11 @@ typedef struct {
   int32_t scope;
   uint8_t all, last;
   uint8_t invoked_owner, invoked_candidate;
+  /* The candidate is borrowed only until the run is certified. Zero
+   * means this owner is external or passive, not a fixed builtin. */
+  uint8_t fixed_candidates[SHELL_DEP_MAX_NODES];
   shell_flow_owner_set_t pipe_setup_members;
-  bool eligible, negated, observable_member;
+  bool eligible, negated, observable_member, external_member;
   bool launch_cohort_shape, launch_cohort, needs_launch_cohort;
 } dep_status_pipeline_t;
 
@@ -17110,6 +17113,7 @@ static SHELL_NONNULL(1, 2, 3) void dep_status_pipeline_event(
     run->negated = false;
     run->invoked_candidate = SHELL_DEP_RETURN_UNPROVED;
     run->observable_member = false;
+    run->external_member = false;
     run->launch_cohort_shape = context->capture_launch_env;
     run->launch_cohort = false;
     run->needs_launch_cohort = false;
@@ -17144,17 +17148,16 @@ static SHELL_NONNULL(1, 2, 3) void dep_status_pipeline_event(
                  !cmd->has_redirections && !setup;
   bool external_launch = external && (!cmd->has_redirections || setup) &&
                          raw == SHELL_STATUS_EITHER;
-  /* A source-certified fixed Bash tail can determine the aggregate
-   * result of a cohort already known to contain multiple external
-   * candidates. The child builtin supplies no separate launch or raw
-   * phase, and any local shell state cannot escape this pipeline. */
-  bool fixed_tail = run->launch_cohort && !outgoing && !cmd->has_redirections &&
-                    !setup &&
-                    (builtin_return == SHELL_DEP_RETURN_SUCCESS ||
-                     builtin_return == SHELL_DEP_RETURN_FAILURE);
-  run->launch_cohort_shape &= external_launch || passive || fixed_tail;
+  /* A source-certified fixed Bash stage is local to its pipeline. Keep
+   * its status without attributing a launch environment or a raw
+   * return to it. Do not mistake this stage for a second external member. */
+  bool fixed = !cmd->has_redirections && !setup &&
+               (builtin_return == SHELL_DEP_RETURN_SUCCESS ||
+                builtin_return == SHELL_DEP_RETURN_FAILURE);
+  run->launch_cohort_shape &= external_launch || passive || fixed;
   run->launch_cohort |=
-      run->observable_member && external_launch && run->launch_cohort_shape;
+      run->external_member && external_launch && run->launch_cohort_shape;
+  run->external_member |= external_launch;
   run->needs_launch_cohort |= readonly_prefix || pipe_setup;
   if ((!local && !invokes && !cmd->status_redirect_only) ||
       (builtin_return == SHELL_DEP_RETURN_EITHER &&
@@ -17172,16 +17175,20 @@ static SHELL_NONNULL(1, 2, 3) void dep_status_pipeline_event(
     return;
   }
   run->negated = cmd->pipeline_negated;
+  run->needs_launch_cohort |= (invokes || setup) && run->observable_member;
   run->observable_member |= invokes || setup;
   if (invokes) {
     run->invoked_owner = (uint8_t)owner;
     run->invoked_candidate = builtin_return ? candidate : 0;
   }
+  run->fixed_candidates[run->count] = fixed ? candidate : 0;
   run->owners[run->count++] = (uint8_t)owner;
   if (pipe_setup)
     shell_flow_owner_insert(&run->pipe_setup_members, (uint8_t)owner);
   run->last = stage;
   run->all = shell_status_pipeline_append(run->all, stage);
+  /* A provisional multi-observation run needs two external members.
+   * Without a cohort it cannot publish a single ordered invocation. */
   if (outgoing || run->count < 2 ||
       (run->needs_launch_cohort && !run->launch_cohort))
     return;
@@ -17190,15 +17197,17 @@ static SHELL_NONNULL(1, 2, 3) void dep_status_pipeline_event(
   uint8_t status = shell_status_pipeline_complete(
       run->last, run->all, SHELL_PIPEFAIL_OFF, run->negated);
   dep_publish_pipeline_status(graph, run->owners, run->count, status);
-  if (run->launch_cohort)
+  if (run->launch_cohort) {
     for (uint16_t i = 0; i < run->count; ++i) {
       uint8_t member = run->owners[i];
       shell_dep_cmd_t *entry = &graph->nodes[member].cmd;
       entry->status_pipeline_launch_cohort = true;
       if (shell_flow_owner_contains(&run->pipe_setup_members, member))
         entry->status_file_redirections = true;
+      if (run->fixed_candidates[i])
+        dep_pipeline_publish_builtin_payload(entry, run->fixed_candidates[i]);
     }
-  if (run->invoked_candidate) {
+  } else if (run->invoked_candidate) {
     shell_dep_cmd_t *invoked = &graph->nodes[run->invoked_owner].cmd;
     dep_pipeline_publish_builtin_payload(invoked, run->invoked_candidate);
   }
@@ -56010,7 +56019,6 @@ dep_validate_graph(const shell_dep_graph_t *g) {
            (n->cmd.has_redirections && !n->cmd.status_file_redirections) ||
            (n->cmd.status_builtin_return
                 ? n->cmd.has_redirections ||
-                      !shell_dep_pipeline_tail(n->cmd.status_pipeline) ||
                       n->cmd.status_builtin_return > SHELL_DEP_RETURN_FAILURE
             : n->cmd.kind == SHELL_COMMAND_SIMPLE
                 ? !dep_foreground_observation(&n->cmd) ||

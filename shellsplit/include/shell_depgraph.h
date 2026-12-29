@@ -1093,8 +1093,8 @@ typedef struct {
    * inherited background member never gets this bit. */
   bool status_async_atom : 1;
   /* A source-certified member of a synchronous launch cohort containing
-   * multiple external candidates, optional passive predicates, and an
-   * optional source-certified fixed Bash tail. Only external members
+   * multiple external candidates, optional passive predicates, and optional
+   * source-certified fixed Bash stages. Only external members
    * expose a launch environment; no member gets a raw
    * return from this aggregate. Opt-in launch environment capture. */
   bool status_pipeline_launch_cohort : 1;

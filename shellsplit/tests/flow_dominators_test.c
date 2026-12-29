@@ -8395,6 +8395,51 @@ static void concurrent_pipeline_launch_inherits_one_export_snapshot(void) {
     }
   }
   CHECK(builtin_count == 1u && external_count == 4u);
+  const char *const fixed_child_cases[] = {
+      "export TRACK=first && command false | producer | consumer",
+      "export TRACK=first && producer | command false | consumer",
+      ("export TRACK=first && command false | producer | command false | "
+       "consumer"),
+  };
+  for (size_t i = 0; i < sizeof fixed_child_cases / sizeof *fixed_child_cases;
+       ++i) {
+    const char *script = fixed_child_cases[i];
+    CHECK(shellsplit_test_dep_graph_parse(script, strlen(script), "/project",
+                                          &limits, &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    CHECK(!shell_flow_graph_build(&dep, &graph));
+    CHECK(shell_flow_launch_environment_graph_build(&dep, &graph));
+    shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_command_index_build(&graph, &reached, &commands);
+    shell_flow_env_value_index_build(&dep, &graph, &commands, NULL, "TRACK", 5,
+                                     &environment);
+    builtin_count = external_count = 0;
+    for (uint8_t j = 0; j < dep.node_count; ++j) {
+      const shell_dep_node_t *node = &dep.nodes[j];
+      if (node->type != SHELL_NODE_CMD ||
+          !node->cmd.status_pipeline_launch_cohort)
+        continue;
+      const char *value;
+      size_t width;
+      bool known = shell_flow_env_known_value(&environment, j, &value, &width);
+      CHECK(shell_flow_command_invocation_status(&commands, j) ==
+            SHELL_FLOW_INVOCATION_UNMODELED);
+      if (node->cmd.status_builtin_return) {
+        CHECK(node->cmd.status_builtin_return == SHELL_DEP_RETURN_FAILURE);
+        CHECK(!known);
+        ++builtin_count;
+      } else {
+        CHECK(known && width == 5 && !memcmp(value, "first", width));
+        ++external_count;
+      }
+    }
+    CHECK(builtin_count == (i == 2 ? 2u : 1u) && external_count == 2u);
+  }
+  const char not_cohort[] = "command true | producer";
+  CHECK(shellsplit_test_dep_graph_parse(not_cohort, sizeof not_cohort - 1u,
+                                        "/project", &limits,
+                                        &dep) == SHELL_DEP_OK);
+  CHECK(!shell_flow_launch_environment_graph_build(&dep, &graph));
   const char setup[] =
       "export TRACK=first && producer <in | peer 2>diagnostics | consumer >out";
   CHECK(shellsplit_test_dep_graph_parse(setup, sizeof setup - 1u, "/project",
