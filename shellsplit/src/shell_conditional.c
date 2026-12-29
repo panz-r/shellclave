@@ -244,6 +244,49 @@ static SHELL_NONNULL(1, 4) bool conditional_decimal_capture_word(const char *s,
   return true;
 }
 
+shell_decimal_capture_result_t shell_conditional_decimal_capture(
+    const char *pattern, size_t pattern_length, const char *text,
+    size_t text_length, bool c_locale, shell_decimal_capture_t *capture) {
+  conditional_decimal_recipe_t r;
+  if (!conditional_decimal_capture_recipe(pattern, pattern_length, 0, &r) ||
+      r.end != pattern_length || (!c_locale && r.digit_range))
+    return SHELL_DECIMAL_CAPTURE_UNCOVERED;
+  size_t pre = r.prefix - r.anchored_start;
+  size_t post = r.end - r.suffix - r.anchored_end;
+  /* A numeric affix may need backtracking inside a digit run. This tier
+   * only compares affixes between runs. Refusal is not a failed match. */
+  if ((pre && shell_ascii_digit((unsigned char)pattern[r.prefix - 1u])) ||
+      (post && shell_ascii_digit((unsigned char)pattern[r.suffix])))
+    return SHELL_DECIMAL_CAPTURE_UNCOVERED;
+  SHELL_SOURCE_WORD_SCAN(text_length);
+  if (shell_source_work_exhausted())
+    return SHELL_DECIMAL_CAPTURE_UNCOVERED;
+  if (!c_locale)
+    for (size_t i = 0; i < text_length; ++i)
+      if ((unsigned char)text[i] >= 128u)
+        return SHELL_DECIMAL_CAPTURE_UNCOVERED;
+  for (size_t cursor = 0; cursor < text_length;) {
+    if (!shell_ascii_digit((unsigned char)text[cursor])) {
+      ++cursor;
+      continue;
+    }
+    size_t start = cursor++;
+    while (cursor < text_length &&
+           shell_ascii_digit((unsigned char)text[cursor]))
+      ++cursor;
+    if (start < pre || text_length - cursor < post ||
+        (r.anchored_start && start != pre) ||
+        (r.anchored_end && text_length - cursor != post) ||
+        memcmp(text + start - pre, pattern + r.anchored_start, pre) ||
+        memcmp(text + cursor, pattern + r.suffix, post))
+      continue;
+    *capture =
+        (shell_decimal_capture_t){start - pre, cursor + post, start, cursor};
+    return SHELL_DECIMAL_CAPTURE_MATCH;
+  }
+  return SHELL_DECIMAL_CAPTURE_MISS;
+}
+
 /* Capture even an unfinished operand so draft collection can retain its
  * received executable children. Successful framing refines its exact span. */
 static SHELL_NONNULL(1, 5, 6) bool operand(const char *s, size_t n, size_t p,

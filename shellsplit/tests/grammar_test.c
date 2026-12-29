@@ -1,6 +1,7 @@
 /* Grammar: how sources are tokenized and parsed, the fast parser's ranges and
  * groups, the inherited boundaries between commands, and the corpus of sources
  * the parsers must agree on. */
+#include "../src/shell_conditional_internal.h"
 #include "../src/shell_pipeline_internal.h"
 #include "../src/shell_processor_internal.h"
 #include "../src/shell_semantics_internal.h"
@@ -18787,6 +18788,52 @@ TEST(unsupported_conditional_lexical_identity) {
   return true;
 }
 
+TEST(decimal_capture_preserves_leftmost_full_and_group_ranges) {
+  static const struct {
+    const char *pattern, *subject;
+    shell_decimal_capture_result_t result;
+    size_t ws, we, gs, ge;
+  } cases[] = {
+      {"inv([0-9]+)", "xinv42 inv999", SHELL_DECIMAL_CAPTURE_MATCH, 1, 6, 4, 6},
+      {"^inv([0-9]+)$", "inv4242", SHELL_DECIMAL_CAPTURE_MATCH, 0, 7, 3, 7},
+      {"([0-9]+)z", "18k002z", SHELL_DECIMAL_CAPTURE_MATCH, 3, 7, 3, 6},
+      {"^inv([0-9]+)$", "xinv42", SHELL_DECIMAL_CAPTURE_MISS, 0, 0, 0, 0},
+      {"inv([0-9]+)", "Inv42", SHELL_DECIMAL_CAPTURE_MISS, 0, 0, 0, 0},
+      {"([0-9]+)", "", SHELL_DECIMAL_CAPTURE_MISS, 0, 0, 0, 0},
+      {"inv([0-9]+)2", "inv4242", SHELL_DECIMAL_CAPTURE_UNCOVERED, 0, 0, 0, 0},
+      {"inv([0-9]+)|zone", "inv42", SHELL_DECIMAL_CAPTURE_UNCOVERED, 0, 0, 0,
+       0},
+  };
+  for (size_t i = 0; i < ARRAY_COUNT(cases); ++i) {
+    shell_decimal_capture_t offsets = {99, 99, 99, 99};
+    CHECK(shell_conditional_decimal_capture(
+              cases[i].pattern, strlen(cases[i].pattern), cases[i].subject,
+              strlen(cases[i].subject), true, &offsets) == cases[i].result);
+    if (cases[i].result == SHELL_DECIMAL_CAPTURE_MATCH) {
+      CHECK(offsets.whole_start == cases[i].ws &&
+            offsets.whole_end == cases[i].we);
+      CHECK(offsets.group_start == cases[i].gs &&
+            offsets.group_end == cases[i].ge);
+    } else {
+      CHECK(offsets.group_start == 99 && offsets.group_end == 99);
+    }
+  }
+  const char listed[] = "inv([0123456789]+)";
+  const char ranged[] = "inv([0-9]+)";
+  shell_decimal_capture_t offsets = {0};
+  CHECK(shell_conditional_decimal_capture(listed, sizeof listed - 1u, "inv42",
+                                          5u, false, &offsets) ==
+        SHELL_DECIMAL_CAPTURE_MATCH);
+  CHECK(offsets.group_start == 3 && offsets.group_end == 5);
+  CHECK(shell_conditional_decimal_capture(ranged, sizeof ranged - 1u, "inv42",
+                                          5u, false, &offsets) ==
+        SHELL_DECIMAL_CAPTURE_UNCOVERED);
+  CHECK(shell_conditional_decimal_capture(
+            listed, sizeof listed - 1u, "inv42\xc3\xa9", 7u, false, &offsets) ==
+        SHELL_DECIMAL_CAPTURE_UNCOVERED);
+  return true;
+}
+
 /* Regression coverage for empty compounds, deferred document features and
  * metadata agreement. These assertions run in production and instrumented
  * builds; the graph-validated anomaly tests also check zero byte rescans. */
@@ -19009,6 +19056,7 @@ static int run_corpus(int argc, char **argv) {
   RUN(public_iterator_compound_group_metadata);
   RUN(public_iterator_malformed_case_group_recovery);
   RUN(unsupported_conditional_lexical_identity);
+  RUN(decimal_capture_preserves_leftmost_full_and_group_ranges);
   RUN(empty_compound_pipeline_time_word);
   RUN(empty_compound_group_io_budget);
   RUN(compound_tail_anomaly_substitutions);

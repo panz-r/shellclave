@@ -532,6 +532,27 @@ void shell_conditional_parse_into(const char *source, size_t length,
  * only on success. A false return establishes neither empty nor nonempty. */
 bool shell_conditional_static_empty(const char *word, size_t length,
                                     bool *empty) SHELL_NONNULL(1, 3);
+typedef enum {
+  SHELL_DECIMAL_CAPTURE_UNCOVERED,
+  SHELL_DECIMAL_CAPTURE_MISS,
+  SHELL_DECIMAL_CAPTURE_MATCH,
+} shell_decimal_capture_result_t;
+
+typedef struct {
+  size_t whole_start, whole_end;
+  size_t group_start, group_end;
+} shell_decimal_capture_t;
+
+/* Bounded unquoted single-capture recipe, with literal ASCII affixes and
+ * optional start/end anchors. The caller establishes case-sensitive matching.
+ * A range requires certified C/POSIX collation. Without that contract,
+ * admit only the explicit digit list, and only on an ASCII subject. Offsets
+ * into the NUL-free subject are half-open and written only on MATCH. */
+shell_decimal_capture_result_t shell_conditional_decimal_capture(
+    const char *pattern, size_t pattern_length, const char *text,
+    size_t text_length, bool c_locale, shell_decimal_capture_t *capture)
+    SHELL_NONNULL(1, 3, 6);
+
 bool shell_conditional_word_dynamic(const char *word, size_t length)
     SHELL_NONNULL(1);
 

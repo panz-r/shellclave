@@ -510,6 +510,12 @@ if(BUILD_TESTING)
         -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/test_bash_final_record.cmake)
     set_tests_properties(shellsplit_bash_final_record PROPERTIES
       LABELS shellsplit TIMEOUT 10)
+    add_test(NAME shellsplit_bash_decimal_capture
+      COMMAND ${CMAKE_COMMAND}
+        -DSHELLCLAVE_BASH=${SHELLCLAVE_BASH_EXECUTABLE}
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/test_bash_decimal_capture.cmake)
+    set_tests_properties(shellsplit_bash_decimal_capture PROPERTIES
+      LABELS shellsplit TIMEOUT 10)
     add_test(NAME shellsplit_bash_getopts_cursor
       COMMAND ${CMAKE_COMMAND}
         -DSHELLCLAVE_BASH=${SHELLCLAVE_BASH_EXECUTABLE}
