@@ -13763,6 +13763,17 @@ static void edge_cut_planes_match_individual_byte_bitmap_walks(void) {
     CHECK(any == (actual != SHELL_FLOW_NO_POINT));
     if (any)
       CHECK(actual < used && expected[actual]);
+    uint16_t target = (uint16_t)(trial % graph.point_count);
+    uint16_t begin = offsets[target], end = offsets[target + 1u];
+    bool target_witness = false;
+    for (uint16_t j = begin; j < end; ++j)
+      target_witness |= expected[j];
+    actual = shell_flow_mask_edge_barrier_at(
+        &graph, &schedule, seeds, target, observe + begin,
+        (uint16_t)(end - begin), cuts, base);
+    CHECK(target_witness == (actual != SHELL_FLOW_NO_POINT));
+    if (target_witness)
+      CHECK(actual < end - begin && expected[begin + actual]);
   }
 }
 

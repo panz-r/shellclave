@@ -1842,6 +1842,17 @@ uint16_t shell_flow_mask_edge_barrier(
     const shell_flow_edge_mask_t *edge_cut, uint8_t first_label)
     SHELL_NONNULL(1, 2, 3, 5, 6);
 
+/* Same seeded edge-barrier query, observing one selected point. The
+ * observation slots belong to a compact vector of label_count entries,
+ * none to another point. Returns an index into that vector or NO_POINT.
+ * The DAG walk can stop at the target, and the SCC walk cannot use seeds
+ * or edges strictly downstream of its component. */
+uint16_t shell_flow_mask_edge_barrier_at(
+    const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
+    const uint64_t *seeds, uint16_t target, const uint8_t *observe,
+    uint16_t label_count, const shell_flow_edge_mask_t *edge_cut,
+    uint8_t first_label) SHELL_NONNULL(1, 2, 3, 5, 7);
+
 /* Find a point that can be the second distinct nonzero label on a route
  * from start, or NO_POINT if no such route exists. labels has one value
  * per point, in 0..253; zero means this point consumes no label. IDs and

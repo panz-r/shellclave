@@ -4753,21 +4753,38 @@ static inline uint64_t flow_label_edge_transfer(flow_barrier_view_t barrier,
   return barrier.edges ? bits & ~barrier.edges[at].successor[edge] : bits;
 }
 
-static inline SHELL_NONNULL(1, 2, 3, 4) uint16_t
-    flow_label_barrier_ordered(const shell_flow_graph_t *graph,
-                               const shell_flow_order_t *order,
-                               const uint64_t *seeds, const uint8_t *observe,
-                               flow_barrier_view_t barrier, uint8_t first_label,
-                               const uint16_t *offsets) {
+typedef struct {
+  const uint8_t *labels;
+  const uint16_t *offsets;
+  uint16_t point, count; /* Nonzero count: observe only this point. */
+} flow_forward_observations_t;
+
+static inline uint16_t flow_forward_observe(flow_forward_observations_t obs,
+                                            uint16_t at, uint64_t routes,
+                                            unsigned base) {
+  if (!obs.count)
+    return flow_matching_observation(obs.labels, obs.offsets, at, routes, base);
+  if (!routes || at != obs.point)
+    return SHELL_FLOW_NO_POINT;
+  for (uint16_t j = 0; j < obs.count; ++j)
+    if (routes & shell_flow_label_bit(obs.labels[j], base))
+      return j;
+  return SHELL_FLOW_NO_POINT;
+}
+
+static inline SHELL_NONNULL(1, 2, 3) uint16_t flow_label_barrier_ordered(
+    const shell_flow_graph_t *graph, const shell_flow_order_t *order,
+    const uint64_t *seeds, flow_forward_observations_t observe,
+    flow_barrier_view_t barrier, uint8_t first_label) {
   uint64_t incoming[SHELL_FLOW_MAX_POINTS];
   memset(incoming, 0, graph->point_count * sizeof(*incoming));
   for (uint16_t j = 0; j < order->count; ++j) {
     uint16_t id = order->points[j];
     uint64_t bits =
         flow_label_transfer(incoming[id], seeds[id], barrier, id, first_label);
-    uint16_t witness =
-        flow_matching_observation(observe, offsets, id, bits, first_label);
-    if (witness != SHELL_FLOW_NO_POINT)
+    uint16_t witness = flow_forward_observe(observe, id, bits, first_label);
+    if (witness != SHELL_FLOW_NO_POINT ||
+        (observe.count && id == observe.point))
       return witness;
     if (!bits)
       continue;
@@ -4786,22 +4803,28 @@ uint16_t shell_flow_label_barrier_ordered(const shell_flow_graph_t *graph,
                                           const uint8_t *barrier,
                                           uint8_t first_label) {
   flow_barrier_view_t view = {.labels = barrier};
-  return flow_label_barrier_ordered(graph, order, seeds, observe, view,
-                                    first_label, NULL);
+  return flow_label_barrier_ordered(
+      graph, order, seeds, (flow_forward_observations_t){.labels = observe},
+      view, first_label);
 }
 
 /* Either an ordinary closure or its component index selects the admitted
  * points. The state transition does not depend on how work is scheduled. */
-static SHELL_NONNULL(1, 4, 5) uint16_t
-    flow_label_barrier_worklist(const shell_flow_graph_t *graph,
-                                const shell_flow_point_set_t *reached,
-                                const shell_flow_components_t *index,
-                                const uint64_t *seeds, const uint8_t *observe,
-                                flow_barrier_view_t barrier,
-                                uint8_t first_label, const uint16_t *offsets) {
+static SHELL_NONNULL(1, 4) uint16_t flow_label_barrier_worklist(
+    const shell_flow_graph_t *graph, const shell_flow_point_set_t *reached,
+    const shell_flow_components_t *index, const uint64_t *seeds,
+    flow_forward_observations_t observe, flow_barrier_view_t barrier,
+    uint8_t first_label) {
   /* The worklist stores the state after the point barrier, rather than
    * queuing poisoned arrivals only to discard them when the point pops.
    * Static seeds use the same filter. An edge cut applies first. */
+  uint16_t target_component = 0;
+  bool targeted = index && observe.count;
+  if (targeted) {
+    target_component = index->component[observe.point];
+    if (target_component == SHELL_FLOW_NO_POINT)
+      return SHELL_FLOW_NO_POINT;
+  }
   uint64_t after[SHELL_FLOW_MAX_POINTS];
   uint16_t n = graph->point_count;
   memset(after, 0, n * sizeof(*after));
@@ -4810,6 +4833,8 @@ static SHELL_NONNULL(1, 4, 5) uint16_t
   for (uint16_t id = 0; id < n; ++id) {
     if (!seeds[id] || !(index ? index->component[id] != SHELL_FLOW_NO_POINT
                               : shell_flow_point_contains(reached, id)))
+      continue;
+    if (targeted && index->component[id] < target_component)
       continue;
     uint64_t seed = flow_label_transfer(0, seeds[id], barrier, id, first_label);
     if (seed) {
@@ -4821,13 +4846,14 @@ static SHELL_NONNULL(1, 4, 5) uint16_t
   uint16_t id;
   while ((id = flow_scheduled_next(&work)) != SHELL_FLOW_NO_POINT) {
     uint64_t bits = after[id];
-    uint16_t witness =
-        flow_matching_observation(observe, offsets, id, bits, first_label);
+    uint16_t witness = flow_forward_observe(observe, id, bits, first_label);
     if (witness != SHELL_FLOW_NO_POINT)
       return witness;
     shell_flow_adjacency_t next = shell_flow_outgoing(graph, id);
     for (uint16_t e = 0; e < next.count; ++e) {
       uint16_t to = next.points[e];
+      if (targeted && index->component[to] < target_component)
+        continue;
       uint64_t added =
           flow_label_edge_transfer(barrier, id, e, bits) & ~after[to];
       if (!added)
@@ -4847,8 +4873,9 @@ uint16_t shell_flow_label_barrier(const shell_flow_graph_t *graph,
                                   const uint64_t *seeds, const uint8_t *observe,
                                   const uint8_t *barrier, uint8_t first_label) {
   flow_barrier_view_t view = {.labels = barrier};
-  return flow_label_barrier_worklist(graph, reached, NULL, seeds, observe, view,
-                                     first_label, NULL);
+  return flow_label_barrier_worklist(
+      graph, reached, NULL, seeds,
+      (flow_forward_observations_t){.labels = observe}, view, first_label);
 }
 
 uint16_t shell_flow_label_barrier_components(
@@ -4856,23 +4883,35 @@ uint16_t shell_flow_label_barrier_components(
     const uint64_t *seeds, const uint8_t *observe, const uint8_t *barrier,
     uint8_t first_label) {
   flow_barrier_view_t view = {.labels = barrier};
-  return flow_label_barrier_worklist(graph, NULL, index, seeds, observe, view,
-                                     first_label, NULL);
+  return flow_label_barrier_worklist(
+      graph, NULL, index, seeds,
+      (flow_forward_observations_t){.labels = observe}, view, first_label);
 }
 
-static SHELL_NONNULL(1, 2, 3, 4, 5) uint16_t
+static SHELL_NONNULL(1, 2, 3) uint16_t
+    label_barrier_observed(const shell_flow_graph_t *graph,
+                           const shell_flow_schedule_t *schedule,
+                           const uint64_t *seeds,
+                           flow_forward_observations_t observe,
+                           flow_barrier_view_t barrier, uint8_t first_label) {
+  return schedule->acyclic
+             ? flow_label_barrier_ordered(graph, &schedule->order, seeds,
+                                          observe, barrier, first_label)
+             : flow_label_barrier_worklist(graph, NULL, &schedule->components,
+                                           seeds, observe, barrier,
+                                           first_label);
+}
+
+static SHELL_NONNULL(1, 2, 3, 5) uint16_t
     sparse_label_barrier(const shell_flow_graph_t *graph,
                          const shell_flow_schedule_t *schedule,
                          const uint64_t *seeds, const uint16_t *offsets,
                          const uint8_t *observe, flow_barrier_view_t barrier,
                          uint8_t first_label) {
-  return schedule->acyclic
-             ? flow_label_barrier_ordered(graph, &schedule->order, seeds,
-                                          observe, barrier, first_label,
-                                          offsets)
-             : flow_label_barrier_worklist(graph, NULL, &schedule->components,
-                                           seeds, observe, barrier, first_label,
-                                           offsets);
+  return label_barrier_observed(
+      graph, schedule, seeds,
+      (flow_forward_observations_t){.labels = observe, .offsets = offsets},
+      barrier, first_label);
 }
 
 uint16_t shell_flow_sparse_label_barrier(
@@ -4911,6 +4950,22 @@ uint16_t shell_flow_mask_edge_barrier(
   flow_barrier_view_t view = {.edges = edge_cut};
   return sparse_label_barrier(graph, schedule, seeds, offsets, observe, view,
                               first_label);
+}
+
+uint16_t shell_flow_mask_edge_barrier_at(const shell_flow_graph_t *graph,
+                                         const shell_flow_schedule_t *schedule,
+                                         const uint64_t *seeds, uint16_t target,
+                                         const uint8_t *observe,
+                                         uint16_t label_count,
+                                         const shell_flow_edge_mask_t *edge_cut,
+                                         uint8_t first_label) {
+  if (!label_count)
+    return SHELL_FLOW_NO_POINT;
+  return label_barrier_observed(
+      graph, schedule, seeds,
+      (flow_forward_observations_t){
+          .labels = observe, .point = target, .count = label_count},
+      (flow_barrier_view_t){.edges = edge_cut}, first_label);
 }
 
 typedef struct {
