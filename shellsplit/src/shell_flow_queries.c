@@ -3757,9 +3757,10 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
   }
   if (exec_entry)
     return;
-  /* The shared status point for a setup-free external launch cohort
-   * has the original incoming parent state. Project it to each member,
-   * without installing fake sequential invocation or raw-return points. */
+  /* The shared status point of a certified cohort has the incoming
+   * parent state: any supported local setup belongs to its own child.
+   * Publish the environment at possible launch, without adding sequential
+   * invocation or raw-return points. */
   uint8_t heads[SHELL_DEP_MAX_NODES];
   bool heads_ready = false;
   for (uint16_t at = 0; at < graph->point_count; ++at) {

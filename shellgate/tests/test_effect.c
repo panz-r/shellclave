@@ -6407,6 +6407,29 @@ static void test_pipe_effective_option_keys(void) {
       &inherited_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
       inherited_option.id);
 
+  check_with_limits(
+      gate,
+      "export OUT_LAYOUT=compact || exit 1; "
+      "render_fixture --stdout <input | ingest_fixture -Ccompact >out",
+      &inherited_limits, SG_EFFECT_NO_MATCH, 0, 0);
+
+  check_with_limits(gate,
+                    "export OUT_LAYOUT=packed || exit 1; "
+                    "<input OUT_LAYOUT=compact render_fixture --stdout | "
+                    "ingest_fixture -Ccompact >out",
+                    &inherited_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export OUT_LAYOUT=packed || exit 1; "
+                    "<input TRACE=$unconfigured render_fixture --stdout | "
+                    "ingest_fixture -Ccompact >out",
+                    &inherited_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    inherited_option.id);
+  check_with_limits(gate,
+                    "export OUT_LAYOUT=compact || exit 1; "
+                    "<input OUT_LAYOUT=$unconfigured render_fixture --stdout | "
+                    "ingest_fixture -Ccompact >out",
+                    &inherited_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+                    inherited_option.id);
   const char choice_prefix[] =
       "if inspect_fixture; then export OUT_LAYOUT=compact || exit 1; "
       "else export OUT_LAYOUT=packed || exit 1; fi; "

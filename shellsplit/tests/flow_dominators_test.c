@@ -8325,7 +8325,35 @@ static void concurrent_pipeline_launch_inherits_one_export_snapshot(void) {
   CHECK(shellsplit_test_dep_graph_parse(append, sizeof append - 1u, "/project",
                                         &limits, &dep) == SHELL_DEP_OK);
   CHECK(!shell_flow_launch_environment_graph_build(&dep, &graph));
-  const char unsupported[] = "export TRACK=first && producer | consumer >out";
+  const char setup[] =
+      "export TRACK=first && producer <in | peer 2>diagnostics | consumer >out";
+  CHECK(shellsplit_test_dep_graph_parse(setup, sizeof setup - 1u, "/project",
+                                        &limits, &dep) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&dep).valid);
+  CHECK(!shell_flow_graph_build(&dep, &graph));
+  CHECK(shell_flow_launch_environment_graph_build(&dep, &graph));
+  shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_command_index_build(&graph, &reached, &commands);
+  shell_flow_env_value_index_build(&dep, &graph, &commands, NULL, "TRACK", 5,
+                                   &environment);
+  CHECK(commands.setup_count == 0u);
+  unsigned setup_members = 0u;
+  for (uint8_t j = 0; j < dep.node_count; ++j) {
+    if (dep.nodes[j].type != SHELL_NODE_CMD ||
+        !dep.nodes[j].cmd.status_pipeline_launch_cohort)
+      continue;
+    CHECK(dep.nodes[j].cmd.status_file_redirections);
+    CHECK(shell_flow_command_invocation_status(&commands, j) ==
+          SHELL_FLOW_INVOCATION_UNMODELED);
+    const char *value;
+    size_t width;
+    CHECK(shell_flow_env_known_value(&environment, j, &value, &width));
+    CHECK(width == 5 && !memcmp(value, "first", width));
+    ++setup_members;
+  }
+  CHECK(setup_members == 3u);
+  const char unsupported[] =
+      "export TRACK=first && producer | consumer >\"$out\"";
   CHECK(shellsplit_test_dep_graph_parse(unsupported, sizeof unsupported - 1u,
                                         "/project", &limits,
                                         &dep) == SHELL_DEP_OK);

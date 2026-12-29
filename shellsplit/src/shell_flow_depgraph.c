@@ -358,13 +358,18 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
         model->stages[i] = recipe;
       }
       bool invokes = shell_dep_pipeline_invocation(&node->cmd);
+      /* On the launch-only projection keep descriptor effects as
+       * dependency observations. Neither their success nor their order
+       * across the concurrent children becomes a control-flow fact. */
+      bool setup = node->cmd.status_file_redirections &&
+                   !node->cmd.status_pipeline_launch_cohort;
       uint32_t head_id = open_pipe - 1u;
-      if (invokes || node->cmd.status_file_redirections) {
+      if (invokes || setup) {
         if (model->pipeline_phase_owner[head_id])
           return false;
         model->pipeline_phase_owner[head_id] = (uint8_t)(i + 1u);
       }
-      if (node->cmd.status_file_redirections)
+      if (setup)
         model->stages[head_id].flags |= CONTROL_SETUP;
       if (invokes) {
         uint8_t kind = CONTROL_PIPE_INDEPENDENT_RETURN;
@@ -376,7 +381,7 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
           kind = node->cmd.pipeline_negated ? CONTROL_PIPE_TAIL_INVERTED
                                             : CONTROL_PIPE_TAIL_RETURN;
         model->stages[head_id].pipeline_kind = kind;
-        if (node->cmd.status_file_redirections &&
+        if (setup &&
             (kind == CONTROL_PIPE_FIXED_SUCCESS ||
              kind == CONTROL_PIPE_FIXED_FAILURE) &&
             shell_dep_pipeline_tail(pipe)) {
@@ -389,8 +394,7 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
       if (shell_dep_pipeline_tail(pipe)) {
         control_stage_t *head = &model->stages[head_id];
         uint8_t body = (uint8_t)(pipe - SHELL_DEP_PIPE_STATUS_MIDDLE);
-        if (!invokes && node->cmd.status_file_redirections &&
-            body == SHELL_STATUS_EITHER) {
+        if (!invokes && setup && body == SHELL_STATUS_EITHER) {
           /* A passive tail's failed setup has one status. Its successful
            * setup retains the body's already parsed truth. */
           uint8_t raw = SHELL_STATUS_SUCCESS;

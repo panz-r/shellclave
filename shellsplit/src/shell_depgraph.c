@@ -15470,7 +15470,13 @@ static SHELL_NONNULL(1) bool dep_pipeline_builtin_shape(
  * not admitted by this recipe. */
 static SHELL_NONNULL(1) bool dep_pipeline_readonly_environment_prefix(
     const dep_token_list_t *tokens, uint32_t first) {
+  bool assigned = false;
   for (uint32_t i = 0; i < first; ++i) {
+    /* The independent descriptor setup already owns these tokens. A
+     * detached operand must not be mistaken for an assignment word. */
+    if (dep_skip_nonargument(tokens, &i))
+      continue;
+    assigned = true;
     const dep_token_t *word = &tokens->tokens[i];
     shell_source_assignment_word_t assignment;
     if (!shell_source_parse_scalar_assignment_word(word->start, word->len,
@@ -15492,7 +15498,7 @@ static SHELL_NONNULL(1) bool dep_pipeline_readonly_environment_prefix(
         shell_ascii_digit((unsigned char)name[0]))
       return false;
   }
-  return true;
+  return assigned;
 }
 
 /* Shared admission for a scoped builtin. Operand semantics separately
@@ -17169,8 +17175,9 @@ static SHELL_NONNULL(1, 2, 3) void dep_status_pipeline_event(
       cmd->pipeline_negated ? shell_status_invert(stage) : stage;
   /* Do not project a strong ordering or per-member raw return for a
    * pipeline of multiple independent external candidates. Admit only
-   * complete, synchronous, setup-free cohorts through the shared census. */
-  run->only_external_launch &= external && !cmd->has_redirections && !setup &&
+   * complete synchronous cohorts through the shared census. Independent
+   * supported setup can fail without transferring shell state to a peer. */
+  run->only_external_launch &= external && (!cmd->has_redirections || setup) &&
                                raw == SHELL_STATUS_EITHER;
   run->launch_cohort |= run->observable_member && run->only_external_launch;
   run->needs_launch_cohort |= readonly_prefix;
@@ -39304,8 +39311,8 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       if (in_pipeline && parse_context.capture_launch_env && command &&
           command < tokens->count && readonly_stop == UINT32_MAX &&
           !expansion_outcomes && outcomes == DEP_STATUS_EITHER &&
-          !node->cmd.has_redirections &&
-          tokens->count - command == node->cmd.token_count &&
+          (tokens->count - command == node->cmd.token_count ||
+           node->cmd.status_file_redirections) &&
           node->cmd.pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
           dep_foreground_observation(&node->cmd) &&
           dep_external_return_shape(&node->cmd,
@@ -56009,7 +56016,7 @@ dep_validate_graph(const shell_dep_graph_t *g) {
           (n->execution_ordinal ||
            n->cmd.status_pipeline < SHELL_DEP_PIPE_STATUS_HEAD ||
            n->cmd.status_pipeline > SHELL_DEP_PIPE_STATUS_EITHER ||
-           n->cmd.has_redirections || n->cmd.status_file_redirections ||
+           (n->cmd.has_redirections && !n->cmd.status_file_redirections) ||
            n->cmd.status_builtin_return ||
            !dep_foreground_observation(&n->cmd) ||
            !dep_validation_external_return(&n->cmd)))

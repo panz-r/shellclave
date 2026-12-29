@@ -200,9 +200,10 @@ bool shell_flow_graph_build(const shell_dep_graph_t *graph,
 
 /* Same input, ownership, and failure rules, but also admits certified
  * synchronous external launch cohorts retained by capture_launch_env.
- * All members read one incoming parent export state. Use this projection
- * for launch environment indexes, not to infer invocation or raw-return
- * coverage for those members. No ordering between their effects is implied. */
+ * All members read one incoming parent export state at possible launch.
+ * Supported descriptor setup remains in the dependency graph; this
+ * projection does not establish its success, member invocation or raw
+ * return coverage, or the order of effects across members. */
 bool shell_flow_launch_environment_graph_build(const shell_dep_graph_t *graph,
                                                shell_flow_graph_t *out)
     SHELL_NONNULL(1, 2);
