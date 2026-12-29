@@ -6178,8 +6178,14 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   if ((completion_file.data || completion_file.length) &&
       (!completion || !completion_file.data ||
        (!r->background_completion_file_tree && completion_file.length <= 1u) ||
-       !valid_path_components(completion_file.data, completion_file.length,
-                              true)))
+       !(r->background_completion_file_tree_union
+             ? valid_path_root_frames(completion_file.data,
+                                      completion_file.length)
+             : valid_path_components(completion_file.data,
+                                     completion_file.length, true))))
+    return false;
+  if (r->background_completion_file_tree_union &&
+      !r->background_completion_file_tree)
     return false;
   if (r->background_completion_at_cwd_tree &&
       (!completion || completion_file.length ||
@@ -21693,7 +21699,8 @@ typedef struct {
   char bytes[ROUTE_KEY_BYTES];
   uint16_t used;
   uint8_t count;
-  sg_effect_operand_bytes_t scope_root;
+  const sg_effect_operand_bytes_t *scope_roots;
+  size_t scope_root_count;
   uint16_t scope_maximum_depth, scope_minimum_depth;
   uint64_t scope_keys[ROUTE_KEY_PLANES];
   route_key_exclusions_t *exclusions;
@@ -21703,7 +21710,8 @@ typedef struct {
 
 static SHELL_NONNULL(1) void route_keys_init(route_keys_t *keys) {
   keys->used = keys->count = 0;
-  keys->scope_root = (sg_effect_operand_bytes_t){0};
+  keys->scope_roots = NULL;
+  keys->scope_root_count = 0u;
   keys->scope_maximum_depth = keys->scope_minimum_depth = 0u;
   keys->slot_by_label = NULL;
   keys->exclusions = NULL;
@@ -21743,15 +21751,18 @@ static SHELL_NONNULL(1, 2) uint8_t
   keys->used += len;
   if (keys->slot_by_label)
     keys->slot_by_label[label - 1u] = (uint16_t)slot;
-  if (keys->scope_root.length &&
-      file_tree_membership(bytes, len, false, keys->scope_root.data,
-                           keys->scope_root.length, true) == FACT_YES &&
-      relative_target_depth_allowed(bytes, len, keys->scope_root.length,
-                                    keys->scope_maximum_depth) &&
-      relative_target_depth_at_least(bytes, len, keys->scope_root.length,
-                                     keys->scope_minimum_depth)) {
+  for (size_t j = 0; j < keys->scope_root_count; ++j) {
+    sg_effect_operand_bytes_t root = keys->scope_roots[j];
+    if (file_tree_membership(bytes, len, false, root.data, root.length, true) !=
+            FACT_YES ||
+        !relative_target_depth_allowed(bytes, len, root.length,
+                                       keys->scope_maximum_depth) ||
+        !relative_target_depth_at_least(bytes, len, root.length,
+                                        keys->scope_minimum_depth))
+      continue;
     unsigned bit = label - 1u;
     keys->scope_keys[bit / 64u] |= UINT64_C(1) << (bit % 64u);
+    break;
   }
   if (keys->exclusions &&
       path_in_root_union(bytes, len, keys->exclusions->roots,
@@ -27168,6 +27179,12 @@ static SHELL_NONNULL(1,
 }
 
 enum {
+  BACKGROUND_FIXED_EXACT,
+  BACKGROUND_FIXED_SINGLE_TREE,
+  BACKGROUND_FIXED_TREE_UNION,
+};
+
+enum {
   BACKGROUND_TREE_NONE,
   BACKGROUND_TREE_CWD,
   BACKGROUND_TREE_WORKSPACE,
@@ -27272,8 +27289,8 @@ typedef struct {
   shell_flow_point_set_t completion_possible_only, completion_raw[2];
   bool completion_raw_ready;
   bool has_completion_cuts, has_possible_completion;
-  bool completion_bound_file, completion_file_tree;
-  uint8_t completion_tree_scope;
+  bool completion_bound_file;
+  uint8_t completion_file_tree, completion_tree_scope;
   bool completion_workspace_precedence;
   uint8_t completion_workspace_origin; /* enum env_binding_origin */
   uint8_t completion_workspace_rows;
@@ -27484,8 +27501,8 @@ typedef struct {
   uint32_t first, second;
   uint64_t completion_literal_argv;
   uint8_t captures, completion_phases;
-  bool uses_parent, completion_bound_file, completion_file_tree;
-  uint8_t completion_tree_scope;
+  bool uses_parent, completion_bound_file;
+  uint8_t completion_file_tree, completion_tree_scope;
   uint16_t completion_file_tree_maximum_depth,
       completion_file_tree_minimum_depth;
   bool completion_workspace_precedence;
@@ -29488,8 +29505,8 @@ static SHELL_NONNULL(1, 3, 4) sg_error_t
   cache->completion_possible_only = (shell_flow_point_set_t){0};
   cache->completion_raw_ready = false;
   cache->has_possible_completion = false;
-  cache->has_completion_cuts = cache->completion_bound_file =
-      cache->completion_file_tree = false;
+  cache->has_completion_cuts = cache->completion_bound_file = false;
+  cache->completion_file_tree = BACKGROUND_FIXED_EXACT;
   cache->completion_tree_scope = BACKGROUND_TREE_NONE;
   cache->completion_workspace_precedence = false;
   cache->completion_workspace_origin = ENV_BINDING_ANY;
@@ -29759,7 +29776,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) sg_error_t prepare_background_completion(
     sg_effect_operand_bytes_t cwd_trees,
     sg_effect_operand_bytes_t workspace_name,
     sg_effect_operand_bytes_t completion_file, bool completion_bound_file,
-    bool completion_file_tree, uint8_t completion_tree_scope,
+    uint8_t completion_file_tree, uint8_t completion_tree_scope,
     bool workspace_precedence, enum env_binding_origin workspace_origin,
     uint8_t workspace_rows, bool wait_all) {
   if ((policy || helper) && !phases)
@@ -29961,7 +29978,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
       rule->background_completion_cwd_trees,
       rule->background_completion_workspace_name,
       rule->background_completion_file, rule->background_completion_bound_file,
-      rule->background_completion_file_tree,
+      rule->background_completion_file_tree_union ? BACKGROUND_FIXED_TREE_UNION
+      : rule->background_completion_file_tree     ? BACKGROUND_FIXED_SINGLE_TREE
+                                                  : BACKGROUND_FIXED_EXACT,
       rule->background_completion_at_workspace_tree ? BACKGROUND_TREE_WORKSPACE
       : rule->background_completion_at_cwd_tree     ? BACKGROUND_TREE_CWD
       : rule->background_completion_bound_subtree   ? BACKGROUND_TREE_BOUND
@@ -32046,7 +32065,8 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
       has_cut ? parent->completion_file : (sg_effect_operand_bytes_t){0};
   uint64_t literal_argv = has_cut ? parent->completion_literal_argv : 0u;
   bool bound_file = has_cut && parent->completion_bound_file;
-  bool file_tree = has_cut && parent->completion_file_tree;
+  uint8_t file_tree =
+      has_cut ? parent->completion_file_tree : BACKGROUND_FIXED_EXACT;
   uint16_t tree_depth = has_cut && (file_tree || parent->completion_tree_scope)
                             ? maximum_depth
                             : 0u;
@@ -32126,8 +32146,16 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 9) sg_error_t background_output_conflict(
     memset(exclusion_keys.excluded, 0, sizeof exclusion_keys.excluded);
     paths.keys.exclusions = &exclusion_keys;
   }
+  sg_effect_operand_bytes_t fixed_roots[EFFECT_PATH_ROOT_LIMIT];
   if (file_tree) {
-    paths.keys.scope_root = completion_file;
+    if (file_tree == BACKGROUND_FIXED_TREE_UNION) {
+      paths.keys.scope_root_count = read_framed_path_roots(
+          completion_file.data, completion_file.length, fixed_roots);
+      paths.keys.scope_roots = fixed_roots;
+    } else {
+      paths.keys.scope_root_count = 1u;
+      paths.keys.scope_roots = &completion_file;
+    }
     paths.keys.scope_maximum_depth = tree_depth;
     paths.keys.scope_minimum_depth = tree_minimum;
     memset(paths.keys.scope_keys, 0, sizeof paths.keys.scope_keys);

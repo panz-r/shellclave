@@ -4587,6 +4587,11 @@ typedef struct {
    * below that root. Unknown paths or adjacent prefix spellings never
    * use the cut. Incompatible with background_completion_bound_file. */
   bool background_completion_file_tree;
+  /* With a fixed tree cut, interpret background_completion_file as
+   * up to eight framed canonical absolute roots. One root must cover the
+   * key and its depth band together. Keys in the gaps, excluded trees,
+   * and unresolved identities remain uncut. */
+  bool background_completion_file_tree_union;
   /* For fixed, CWD, workspace, or bound lexical completion trees, limit
    * the key's relative component depth in each possible root. Zero is
    * unbounded. A deeper key retains its uncut route in that root. */

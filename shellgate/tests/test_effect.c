@@ -41268,6 +41268,44 @@ static void test_declared_background_completion_boundary(void) {
       "emit_fixture inside/deep/a & if finish_jobs_fixture; then "
       "read_fixture inside/deep/a & fi";
   check(gate, deeper, SG_EFFECT_MATCH, SG_VERDICT_DENY, bounded_tree.id);
+  sg_effect_rule_t tree_union = bounded_tree;
+  tree_union.id += 141u;
+  tree_union.background_completion_file_tree_union = true;
+  tree_union.background_completion_file =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT(
+          "15:/project/inside,16:/project/outside,20:/project/inside/deep,");
+  CHECK(sg_gate_set_effect_rules(gate, &tree_union, 1) == SG_OK);
+  check(gate, descendant, SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, deeper, SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "emit_fixture outside/a & if finish_jobs_fixture; then read_fixture "
+        "outside/a & fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "emit_fixture inside-other/a & if finish_jobs_fixture; then "
+        "read_fixture inside-other/a & fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, tree_union.id);
+  check(gate,
+        "emit_fixture outside & if finish_jobs_fixture; then read_fixture "
+        "outside & fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, tree_union.id);
+  check(gate,
+        "emit_fixture outside/deep/a & if finish_jobs_fixture; then "
+        "read_fixture outside/deep/a & fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, tree_union.id);
+  tree_union.background_completion_excluded_file_trees =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("16:/project/outside,");
+  CHECK(sg_gate_set_effect_rules(gate, &tree_union, 1) == SG_OK);
+  check(gate,
+        "emit_fixture outside/a & if finish_jobs_fixture; then read_fixture "
+        "outside/a & fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, tree_union.id);
+  tree_union.background_completion_file_tree = false;
+  CHECK(sg_gate_set_effect_rules(gate, &tree_union, 1) == SG_ERR_INVALID);
+  tree_union.background_completion_file_tree = true;
+  tree_union.background_completion_file =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("15:/project/inside,4:../x,");
+  CHECK(sg_gate_set_effect_rules(gate, &tree_union, 1) == SG_ERR_INVALID);
   both[0] = both[1] = bounded_tree;
   both[0].background_completion_file_tree_maximum_depth = 0u;
   both[0].outcome = SG_VERDICT_DENY_ESCALATE;
