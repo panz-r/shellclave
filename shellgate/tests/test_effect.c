@@ -11958,7 +11958,9 @@ test_read_inline_delivery_waives_only_empty_or_complete_records(void) {
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   CHECK(sg_gate_set_reject_mask(
             gate, SG_REJECT_MASK_DEFAULT &
-                      ~(SHELL_FEAT_HERESTRING | SHELL_FEAT_HEREDOC)) == SG_OK);
+                      ~(SHELL_FEAT_HERESTRING | SHELL_FEAT_HEREDOC |
+                        SHELL_FEAT_PROCESS_SUB | SHELL_FEAT_CONDITIONALS)) ==
+        SG_OK);
   st_policy_t *read = command_policy("read");
   st_policy_t *recover = command_policy("ingest");
   sg_effect_rule_t rule = {
@@ -11977,6 +11979,10 @@ test_read_inline_delivery_waives_only_empty_or_complete_records(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "IFS='' read -r line <<< 'ab cd'", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "IFS=$'' read -r line <<< 'ab cd'", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "IFS='' read -r item < <(printf record) || ingest \"$item\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "IFS='x' read -r item < <(printf record) || ingest \"$item\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "read -r item <<< record", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "IFS= read -r item <<'END'\nEND", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "read -r item <<< ''", SG_EFFECT_NO_MATCH, 0, 0);
@@ -11986,6 +11992,19 @@ test_read_inline_delivery_waives_only_empty_or_complete_records(void) {
         SG_VERDICT_DENY, rule.id);
   check(gate, "read -r item <queue", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
         rule.id);
+  check(gate, "IFS= read -r item < <(printf record) || ingest \"$item\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "IFS= read -r item < <(printf record)", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "IFS= read -r item < <(printf 'record\\n')", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "IFS= read -r item < <(printf '')", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "IFS= read -r item < <(printf '%s' record)", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "IFS= read -r item < <(printf 'record\\n') <queue",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "IFS= read -r item < <(printf record) || ingest \"$other\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   rule.read_recovery_preserve_scalar = false;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);

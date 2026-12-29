@@ -28368,7 +28368,8 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t eval_assigned_read_recovery(
         continue;
       if (step->rule.read_recovery_assume_inline_delivery) {
         shell_dep_text_first_line_t line;
-        if (shell_dep_read_local_inline_line(graph, owner, &line) &&
+        if ((shell_dep_read_local_inline_line(graph, owner, &line) ||
+             shell_dep_read_local_process_line(graph, owner, &line)) &&
             (line.newline || !line.bytes))
           continue;
       }
