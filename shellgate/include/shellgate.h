@@ -4324,7 +4324,9 @@ typedef enum {
    * successful wait -f of all children, or one decrement for successful
    * wait -f "$!" when that selected most-recent child is still definitely
    * pending. Repeated waits never pay down another launch. No claim about
-   * actual concurrent processes or waits for saved/opaque numeric values. */
+   * actual concurrent processes or waits for opaque numeric values.
+   * A force-wait on a saved handle can also qualify when its captured
+   * instance still equals the latest launch on every incoming route. */
   SG_EFFECT_REQUIRE_BACKGROUND_OUTSTANDING_LIMIT,
 
   /* Require an admitted same-object ordered copy not to overwrite its

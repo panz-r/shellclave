@@ -29983,6 +29983,8 @@ typedef struct {
     uint8_t exits;
   } pending_completion[2];
   bool complete_launch_index, ordered, reverse_indexed;
+  bool outstanding_waits_ready;
+  shell_flow_wait_termination_index_t outstanding_waits;
   shell_flow_owner_set_t enclosing_setup, candidate_launches, reached_launches;
   shell_flow_owner_set_t checked_roles, possible_writers, possible_readers;
   shell_flow_owner_set_t unjoined_launches, optimistically_unjoined_launches;
@@ -32195,6 +32197,7 @@ static SHELL_NONNULL(1, 3, 4) sg_error_t
   cache->schedule.singleton_count = cache->schedule.singleton_cyclic =
       cache->schedule.cold_route_misses = 0;
   cache->commands_ready = false;
+  cache->outstanding_waits_ready = false;
   cache->ordered = cache->reverse_indexed = false;
   cache->pair.forward_grade = cache->pair.reverse_grade =
       BACKGROUND_CLOSURE_NONE;
@@ -32729,6 +32732,62 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
   return SG_OK;
 }
 
+/* One reached parent schedule and raw wait census serve all pending caps.
+ * Query a captured scalar only when its successful forced wait exists,
+ * and never equate cyclic source owners with one launch instance. */
+static SHELL_NONNULL(1, 2, 3) sg_error_t
+    prepare_outstanding_waits(const shell_dep_graph_t *graph,
+                              background_parent_cache_t *parent,
+                              uint32_t *visits) {
+  if (parent->outstanding_waits_ready)
+    return SG_OK;
+  unsigned points = parent->graph.point_count;
+  if (points > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += points;
+  shell_flow_wait_termination_index_t *waits = &parent->outstanding_waits;
+  shell_flow_wait_termination_index_build(graph, &parent->graph,
+                                          &parent->commands, waits);
+  bool acyclic = parent->schedule.value.acyclic;
+  shell_flow_point_set_t remaining = waits->saved_success;
+  for (uint16_t i = 0; acyclic && i < parent->commands.success_count; ++i) {
+    uint16_t at = parent->commands.success[i];
+    if (!shell_flow_point_contains(&remaining, at))
+      continue;
+    uint8_t owner = parent->graph.points[at].owner;
+    const char *name;
+    size_t length;
+    if (!shell_dep_wait_named_job_request(&graph->nodes[owner].cmd, &name,
+                                          &length))
+      continue;
+    unsigned charge = 13u * points;
+    if (charge > SG_EFFECT_MAX_VISITS - *visits)
+      return SG_ERR_TRUNC;
+    *visits += charge;
+    shell_flow_last_job_wait_index_t relation;
+    shell_flow_saved_job_wait_index_build(
+        graph, &parent->graph, &parent->commands, &parent->schedule.value, name,
+        length, &relation);
+    for (uint16_t j = i; j < parent->commands.success_count; ++j) {
+      uint16_t match = parent->commands.success[j];
+      if (!shell_flow_point_contains(&remaining, match))
+        continue;
+      uint8_t who = parent->graph.points[match].owner;
+      const char *other;
+      size_t bytes;
+      if (!shell_dep_wait_named_job_request(&graph->nodes[who].cmd, &other,
+                                            &bytes) ||
+          bytes != length || memcmp(name, other, length))
+        continue;
+      remaining.bits[match / 8u] &= (uint8_t)~(1u << (match % 8u));
+      if (shell_flow_owner_contains(&relation.saved_is_latest, who))
+        shell_flow_point_insert(&waits->last_success, match);
+    }
+  }
+  parent->outstanding_waits_ready = true;
+  return SG_OK;
+}
+
 /* Bound a single parent scope over modeled prefixes. Do not equate
  * selected source launches with currently running OS processes. */
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
@@ -32777,9 +32836,6 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
     if (error != SG_OK)
       return error;
     unsigned points = parent->graph.point_count;
-    if (points > SG_EFFECT_MAX_VISITS - *visits)
-      return SG_ERR_TRUNC;
-    *visits += points;
     ensure_flow_schedule(&parent->graph, &parent->reached, &parent->schedule);
     const shell_flow_schedule_t *order = &parent->schedule.value;
     unsigned charge =
@@ -32787,11 +32843,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
     if (charge > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
     *visits += charge;
-    shell_flow_wait_termination_index_t waits;
-    shell_flow_wait_termination_index_build(graph, &parent->graph,
-                                            &parent->commands, &waits);
+    error = prepare_outstanding_waits(graph, parent, visits);
+    if (error != SG_OK)
+      return error;
     uint16_t at = shell_flow_pending_launch_limit(
-        graph, &parent->graph, order, &must, &may, &waits,
+        graph, &parent->graph, order, &must, &may, &parent->outstanding_waits,
         (uint8_t)step->rule.max_attempts);
     if (at == SHELL_FLOW_NO_POINT)
       return SG_OK;
