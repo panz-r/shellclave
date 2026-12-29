@@ -2756,6 +2756,70 @@ void shell_flow_prefix_count_range(const shell_flow_graph_t *graph,
   flow_count_range(graph, start, schedule, must, may, exits, false, out);
 }
 
+typedef struct {
+  uint64_t parent, worker;
+} flow_time_prefix_t;
+
+static flow_time_prefix_t flow_time_step(flow_time_prefix_t now,
+                                         shell_flow_time_event_t event) {
+  switch (event.kind) {
+  case SHELL_FLOW_TIME_FOREGROUND:
+    now.parent += event.units;
+    break;
+  case SHELL_FLOW_TIME_LAUNCH: {
+    uint64_t completion = now.parent + event.units;
+    if (completion > now.worker)
+      now.worker = completion;
+    break;
+  }
+  case SHELL_FLOW_TIME_JOIN_ALL:
+    if (now.worker > now.parent)
+      now.parent = now.worker;
+    break;
+  case SHELL_FLOW_TIME_NONE:
+    break;
+  }
+  return now;
+}
+
+static inline SHELL_NONNULL(2) void flow_time_merge(flow_time_prefix_t now,
+                                                    flow_time_prefix_t *to) {
+  if (now.parent > to->parent)
+    to->parent = now.parent;
+  if (now.worker > to->worker)
+    to->worker = now.worker;
+}
+
+static inline SHELL_NONNULL(1, 2) void flow_time_observe(
+    const shell_flow_point_set_t *observed, shell_flow_time_bound_t *bound,
+    uint16_t at, flow_time_prefix_t now) {
+  if (shell_flow_point_contains(observed, at)) {
+    uint64_t completion = now.worker > now.parent ? now.worker : now.parent;
+    if (bound->point == SHELL_FLOW_NO_POINT || completion > bound->units)
+      *bound = (shell_flow_time_bound_t){completion, at};
+  }
+}
+
+shell_flow_time_bound_t
+shell_flow_time_bound_ordered(const shell_flow_graph_t *graph,
+                              const shell_flow_order_t *order,
+                              const shell_flow_time_event_t *events,
+                              const shell_flow_point_set_t *observed) {
+  flow_time_prefix_t incoming[SHELL_FLOW_MAX_POINTS];
+  memset(incoming, 0, graph->point_count * sizeof(*incoming));
+  shell_flow_time_bound_t bound = {0, SHELL_FLOW_NO_POINT};
+  for (uint16_t i = 0; i < order->count; ++i) {
+    uint16_t at = order->points[i];
+    flow_time_prefix_t now = flow_time_step(incoming[at], events[at]);
+    flow_time_observe(observed, &bound, at, now);
+    /* Each max-plus transfer commutes with the lane-wise maximum. */
+    shell_flow_adjacency_t next = shell_flow_outgoing(graph, at);
+    for (uint16_t j = 0; j < next.count; ++j)
+      flow_time_merge(now, &incoming[next.points[j]]);
+  }
+  return bound;
+}
+
 static uint32_t flow_umask_copy(uint32_t effect, uint32_t before) {
   uint32_t after = 0;
   bool executable =

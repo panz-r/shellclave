@@ -3896,6 +3896,59 @@ static void finite_protocol_checks_each_reached_commit(void) {
                                    transfer) == SHELL_FLOW_NO_POINT);
 }
 
+static void declared_time_uses_max_for_forks_and_sum_for_sequences(void) {
+  shell_flow_graph_t graph = {
+      .point_count = 6,
+      .points = {{.successor_count = 1, .successor = {1}},
+                 {.successor_count = 1, .successor = {2}},
+                 {.successor_count = 1, .successor = {3}},
+                 {.successor_count = 1, .successor = {4}},
+                 {.successor_count = 1, .successor = {5}},
+                 {.successor_count = 0}}};
+  shell_flow_time_event_t events[] = {{0},
+                                      {4, SHELL_FLOW_TIME_LAUNCH},
+                                      {5, SHELL_FLOW_TIME_LAUNCH},
+                                      {0, SHELL_FLOW_TIME_JOIN_ALL},
+                                      {2, SHELL_FLOW_TIME_FOREGROUND},
+                                      {0}};
+  shell_flow_point_set_t reached, exits = {0};
+  shell_flow_schedule_t schedule;
+  shell_flow_point_insert(&exits, 5);
+  shell_flow_forward_index(&graph, 0, &reached);
+  shell_flow_schedule_build(&graph, &reached, &schedule);
+  CHECK(schedule.acyclic);
+  shell_flow_time_bound_t bound =
+      shell_flow_time_bound_ordered(&graph, &schedule.order, events, &exits);
+  CHECK(bound.point == 5 && bound.units == 7);
+  events[1].kind = events[2].kind = SHELL_FLOW_TIME_FOREGROUND;
+  bound =
+      shell_flow_time_bound_ordered(&graph, &schedule.order, events, &exits);
+  CHECK(bound.point == 5 && bound.units == 11);
+  events[1].units = events[2].units = UINT32_MAX;
+  bound =
+      shell_flow_time_bound_ordered(&graph, &schedule.order, events, &exits);
+  CHECK(bound.units == 2 * (uint64_t)UINT32_MAX + 2);
+
+  /* Two equal-phase alternatives never pay both costs. */
+  graph.points[0].successor_count = 2;
+  graph.points[0].successor[1] = 2;
+  graph.points[1].successor[0] = 3;
+  shell_flow_forward_index(&graph, 0, &reached);
+  shell_flow_schedule_build(&graph, &reached, &schedule);
+  bound =
+      shell_flow_time_bound_ordered(&graph, &schedule.order, events, &exits);
+  CHECK(bound.units == (uint64_t)UINT32_MAX + 2);
+
+  /* Without a join the foreground task overlaps both workers, but a
+   * declared whole-work observation still includes their completion. */
+  events[1] = (shell_flow_time_event_t){4, SHELL_FLOW_TIME_LAUNCH};
+  events[2] = (shell_flow_time_event_t){5, SHELL_FLOW_TIME_LAUNCH};
+  events[3].kind = SHELL_FLOW_TIME_NONE;
+  bound =
+      shell_flow_time_bound_ordered(&graph, &schedule.order, events, &exits);
+  CHECK(bound.units == 5);
+}
+
 static void prefix_visit_count_excludes_only_the_final_encounter(void) {
   shell_flow_graph_t graph = {
       .point_count = 4,
@@ -19335,6 +19388,7 @@ int main(void) {
   literal_brace_products_keep_each_tuple();
   exit_visit_count_range_handles_branching_and_cycles();
   prefix_visit_count_excludes_only_the_final_encounter();
+  declared_time_uses_max_for_forks_and_sum_for_sequences();
   finite_protocol_checks_each_reached_commit();
   plain_scalar_comparison_keeps_both_boolean_routes();
   wait_termination_index_separates_success_from_failed_setup();

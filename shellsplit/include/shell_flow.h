@@ -1164,6 +1164,37 @@ void shell_flow_umask_index_build(const shell_dep_graph_t *dep,
                                   shell_flow_umask_setup_index_t *setup)
     SHELL_NONNULL(1, 2, 3, 5);
 
+typedef enum {
+  SHELL_FLOW_TIME_NONE,
+  SHELL_FLOW_TIME_FOREGROUND,
+  SHELL_FLOW_TIME_LAUNCH,
+  SHELL_FLOW_TIME_JOIN_ALL,
+} shell_flow_time_kind_t;
+
+typedef struct {
+  uint32_t units; /* Duration of a foreground task or independent launch. */
+  shell_flow_time_kind_t kind;
+} shell_flow_time_event_t;
+
+typedef struct {
+  uint64_t units;
+  uint16_t point; /* Observed point attaining the bound, or NO_POINT. */
+} shell_flow_time_bound_t;
+
+/* Exact maximum under a declared independent-worker model on an acyclic
+ * schedule: a foreground event advances the parent clock; a launch
+ * contributes its earliest start plus its declared duration; an all-join
+ * waits for the latest prior task. Maxima across alternative paths do not
+ * sum time spent in mutually exclusive lanes. The mask selects observation
+ * points in the rooted schedule; each observation includes outstanding
+ * workers. The event array is indexed by the graph's points. Units never
+ * measure runtime, waiting overhead, resource contention, or hidden work.
+ * O(V+E) time and O(V) scratch; the graph is not changed. */
+shell_flow_time_bound_t shell_flow_time_bound_ordered(
+    const shell_flow_graph_t *graph, const shell_flow_order_t *order,
+    const shell_flow_time_event_t *events,
+    const shell_flow_point_set_t *observed) SHELL_NONNULL(1, 2, 3, 4);
+
 typedef struct {
   shell_flow_point_set_t all_success, last_success, may_have_retired;
 } shell_flow_wait_termination_index_t;
