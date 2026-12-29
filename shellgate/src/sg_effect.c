@@ -5760,7 +5760,8 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       (!r->read_recovery_preserve_scalar ||
        r->read_recovery_scalar_argument >= SHELL_DEP_MAX_TOKENS))
     return false;
-  if (r->read_recovery_assume_inline_delivery &&
+  if ((r->read_recovery_assume_inline_delivery ||
+       r->read_recovery_require_assigned_origin) &&
       !r->read_recovery_preserve_scalar)
     return false;
   if (r->read_recovery_preserve_scalar && !r->read_recovery_head_only)
@@ -28321,16 +28322,77 @@ static SHELL_NONNULL(1, 2, 4) bool same_read_recovery_reached(
          SHELL_FLOW_NO_POINT;
 }
 
+/* The inverse recovery obligation uses the common last-barrier query:
+ * every consumption needs an assigned-only raw failure since the most
+ * recent setup, invocation, unqualified return, or scope transition. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) uint8_t
+    read_recovery_origin_witness(const shell_dep_graph_t *graph,
+                                 const shell_flow_graph_t *flow,
+                                 const shell_flow_command_index_t *commands,
+                                 const shell_flow_schedule_t *schedule,
+                                 const shell_flow_owner_set_t *failures,
+                                 const shell_flow_owner_set_t *handlers,
+                                 const sg_effect_rule_t *rule) {
+  shell_flow_point_set_t barriers = {0}, origins = {0};
+  for (uint16_t at = 0; at < flow->point_count; ++at) {
+    const shell_flow_point_t *point = &flow->points[at];
+    switch ((shell_flow_point_kind_t)point->kind) {
+    case SHELL_FLOW_FILE_SETUP:
+    case SHELL_FLOW_INVOKE:
+    case SHELL_FLOW_RETURN_SUCCESS:
+    case SHELL_FLOW_SCOPE_ENTRY:
+    case SHELL_FLOW_SCOPE_RESTORE:
+    case SHELL_FLOW_ASYNC_LAUNCH:
+    case SHELL_FLOW_SETUP_COMPLETE:
+    case SHELL_FLOW_PIPELINE_STATUS:
+    case SHELL_FLOW_JOB_CAPTURE:
+      shell_flow_point_insert(&barriers, at);
+      break;
+    case SHELL_FLOW_RETURN_FAILURE:
+      shell_flow_point_insert(&barriers, at);
+      if (shell_flow_owner_contains(failures, point->owner) &&
+          !(graph->nodes[point->owner].cmd.read_outcomes &
+            SHELL_DEP_READ_UNASSIGNED_FAILURE))
+        shell_flow_point_insert(&origins, at);
+      break;
+    default:
+      break;
+    }
+  }
+  uint16_t reaching[SHELL_FLOW_MAX_POINTS];
+  shell_flow_barrier_origin_index(flow, schedule, SHELL_FLOW_ENTRY_ID,
+                                  &barriers, reaching);
+  for (uint16_t i = 0; i < commands->invocation_count; ++i) {
+    uint16_t at = commands->invocation[i];
+    uint8_t owner = flow->points[at].owner;
+    if (!shell_flow_owner_contains(handlers, owner))
+      continue;
+    uint16_t source = reaching[at];
+    const char *name;
+    size_t length;
+    if (source >= flow->point_count ||
+        !shell_flow_point_contains(&origins, source) ||
+        !shell_dep_read_plain_target(
+            &graph->nodes[flow->points[source].owner].cmd, &name, &length) ||
+        !read_recovery_same_operand(&graph->nodes[owner].cmd, name, length,
+                                    rule->read_recovery_scalar_argument))
+      return owner;
+  }
+  return SHELL_FLOW_NO_OWNER;
+}
+
 /* An assigned failure is one possible raw read outcome, not proof of
  * payload bytes. Follow even the unassigned lanes that share that raw
  * return conservatively. Only successful setup can reach the seed.
  * A subsequent read is an observation barrier for the previous record,
  * even when a later recovery would otherwise dominate script exit. */
-static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t eval_assigned_read_recovery(
-    const sg_effect_step_t *step, const shell_dep_graph_t *graph,
-    const shell_flow_graph_t *flow, const shell_flow_command_index_t *commands,
-    command_subject_index_t *subjects, uint32_t *visits,
-    sg_effect_result_t *best, int *rank) {
+static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t
+    eval_assigned_read_recovery(
+        const sg_effect_step_t *step, const shell_dep_graph_t *graph,
+        const shell_flow_graph_t *flow, const shell_flow_point_set_t *reached,
+        const shell_flow_command_index_t *commands,
+        flow_schedule_cache_t *schedule, command_subject_index_t *subjects,
+        uint32_t *visits, sg_effect_result_t *best, int *rank) {
   uint32_t charge =
       2u * graph->node_count + (flow ? 4u * flow->point_count : 0);
   if (charge > SG_EFFECT_MAX_VISITS - *visits)
@@ -28383,7 +28445,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t eval_assigned_read_recovery(
         first = owner;
       continue;
     }
-    if (!commands)
+    if (!commands && !step->rule.read_recovery_require_assigned_origin)
       continue;
     fact_truth_t recovery =
         step->rule.read_recovery_head_only
@@ -28393,6 +28455,12 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t eval_assigned_read_recovery(
                                     step->rule.second.owner_policy, &error);
     if (error != SG_OK)
       return error;
+    if (recovery != FACT_NO &&
+        step->rule.read_recovery_require_assigned_origin &&
+        (recovery != FACT_YES || status != SHELL_FLOW_INVOCATION_REACHED)) {
+      witness = owner;
+      break;
+    }
     if (recovery == FACT_YES && status == SHELL_FLOW_INVOCATION_REACHED)
       shell_flow_owner_insert(&handlers, owner);
   }
@@ -28424,7 +28492,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t eval_assigned_read_recovery(
           break;
         }
       }
-      goto report;
+      goto verify_origin;
     }
 
     shell_flow_project_owners(flow, commands->invocation,
@@ -28443,7 +28511,19 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t eval_assigned_read_recovery(
         break;
       }
   }
-report:
+verify_origin:
+  if (flow && witness == SHELL_FLOW_NO_OWNER &&
+      step->rule.read_recovery_require_assigned_origin &&
+      shell_flow_owner_next(&handlers, 0) != SHELL_FLOW_NO_OWNER) {
+    unsigned charge = 4u * flow->point_count;
+    if (charge > SG_EFFECT_MAX_VISITS - *visits)
+      return SG_ERR_TRUNC;
+    *visits += charge;
+    ensure_flow_schedule(flow, reached, schedule);
+    witness =
+        read_recovery_origin_witness(graph, flow, commands, &schedule->value,
+                                     &failures, &handlers, &step->rule);
+  }
   if (witness != SHELL_FLOW_NO_OWNER)
     consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, witness,
              UINT32_MAX);
@@ -44287,9 +44367,10 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
       continue;
     }
     if (step->rule.action == SG_EFFECT_REQUIRE_ASSIGNED_READ_RECOVERY) {
-      error = eval_assigned_read_recovery(step, graph, modeled ? &flow : NULL,
-                                          commands_indexed ? &commands : NULL,
-                                          &subjects, &visits, &best, &rank);
+      error = eval_assigned_read_recovery(
+          step, graph, modeled ? &flow : NULL, modeled ? &reached : NULL,
+          commands_indexed ? &commands : NULL, &schedule, &subjects, &visits,
+          &best, &rank);
       if (error != SG_OK)
         return error;
       continue;

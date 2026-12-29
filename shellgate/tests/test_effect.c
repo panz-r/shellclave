@@ -11952,6 +11952,46 @@ static void test_declared_read_recovery_is_required_on_assigned_failure(void) {
 }
 
 static void
+test_recovery_origin_does_not_confuse_setup_and_assigned_failure(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  st_policy_t *read = command_policy("read");
+  st_policy_t *ingest = command_policy("ingest");
+  sg_effect_rule_t rule = {
+      .id = 606572,
+      .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = read},
+      .second = {.kind = SG_EFFECT_COMMAND, .owner_policy = ingest},
+      .action = SG_EFFECT_REQUIRE_ASSIGNED_READ_RECOVERY,
+      .outcome = SG_VERDICT_DENY,
+      .read_recovery_head_only = true,
+      .read_recovery_preserve_scalar = true,
+      .read_recovery_require_assigned_origin = true,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "read -r item || ingest \"$item\"", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "read -r item || { [[ -z $item ]] || ingest \"$item\"; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "read -r item <list || ingest \"$item\"", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "false | true", SG_EFFECT_NO_MATCH, 0, 0);
+  shell_flow_graph_t unsupported;
+  CHECK(!shell_flow_graph_build(&graph, &unsupported));
+  check(gate, "false | true; ingest literal", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "ingest literal", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "read -r item || { ingest \"$item\"; ingest \"$item\"; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "read -r item; ingest \"$item\"", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(read);
+  st_policy_free(ingest);
+}
+
+static void
 test_read_inline_delivery_waives_only_empty_or_complete_records(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -72071,6 +72111,7 @@ int main(void) {
   test_configurable_attempt_limit();
   test_keyed_verification_reset();
   test_scans_require_independent_stdin_opens();
+  test_recovery_origin_does_not_confuse_setup_and_assigned_failure();
   test_read_inline_delivery_waives_only_empty_or_complete_records();
   test_declared_worker_does_not_consume_read_input_description();
   test_declared_read_recovery_is_required_on_assigned_failure();

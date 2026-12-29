@@ -5163,6 +5163,10 @@ typedef struct {
    * Only a proved complete first line or exact empty EOF can waive the
    * partial-record obligation. No pathname content is assumed. */
   bool read_recovery_assume_inline_delivery;
+  /* Also require each recovery invocation to be the first consumer of an
+   * eligible assigned-only raw failure. A setup failure or continuation
+   * after another invocation cannot supply that failure's record. */
+  bool read_recovery_require_assigned_origin;
 } sg_effect_rule_t;
 
 #define SG_EFFECT_MAX_ATTEMPTS 8u
