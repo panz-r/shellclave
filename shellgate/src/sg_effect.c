@@ -5706,6 +5706,11 @@ static bool valid_timing(sg_effect_timing_t timing) {
 
 static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
                                            uint8_t *pipe_rows) {
+  if (r->action == SG_EFFECT_REQUIRE_EXACT_DISPATCH_IDS
+          ? !valid_id_list(r->exact_dispatch_ids, r->exact_dispatch_count)
+          : r->exact_dispatch_ids.data || r->exact_dispatch_ids.length ||
+                r->exact_dispatch_count)
+    return false;
   for (unsigned role = 0; role < 2; ++role)
     if ((unsigned)r->restore_phase[role] > SG_EFFECT_PROTOCOL_RAW_FAILURE ||
         (r->restore_phase[role] && r->action != SG_EFFECT_REQUIRE_LIFO_RESTORE))
@@ -6797,7 +6802,8 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   if (r->action == SG_EFFECT_REQUIRE_PROTOCOL_INVARIANT)
     return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
            !r->invalidator && unary_effect_rule(r) && valid_clause(&r->first);
-  if (r->action == SG_EFFECT_REQUIRE_INVARIANT_INVOCATION_TRACE)
+  if (r->action == SG_EFFECT_REQUIRE_EXACT_DISPATCH_IDS ||
+      r->action == SG_EFFECT_REQUIRE_INVARIANT_INVOCATION_TRACE)
     return r->first.kind == SG_EFFECT_COMMAND_KEY && unary_effect_rule(r) &&
            !r->invalidator && valid_clause(&r->first) &&
            !r->first.operand_model->lexical_absolute_route_key &&
@@ -7894,7 +7900,8 @@ static SHELL_NONNULL(1) bool unary_cwd_match_rule(
 /* A step is immutable after installation. Choose its analysis queries
  * once; evaluating the policy still builds each needed index lazily. */
 static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
-  if (rule->action == SG_EFFECT_REQUIRE_INVARIANT_INVOCATION_TRACE ||
+  if (rule->action == SG_EFFECT_REQUIRE_EXACT_DISPATCH_IDS ||
+      rule->action == SG_EFFECT_REQUIRE_INVARIANT_INVOCATION_TRACE ||
       rule->action == SG_EFFECT_REQUIRE_LIFO_RESTORE ||
       rule->action == SG_EFFECT_REQUIRE_INVARIANT_INVOCATION_COUNT ||
       rule->action == SG_EFFECT_REQUIRE_PRIOR_MULTIPLICITY ||
@@ -8877,6 +8884,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
                rules[i].background_completion_excluded_file_trees.length +
                rules[i].pathname_budget_checkpoint_workspace_prefix.length +
                rules[i].retention_catalogue.ids.length +
+               rules[i].exact_dispatch_ids.length +
                events * sizeof(sg_effect_protocol_event_t) +
                tasks * sizeof(sg_effect_timed_task_t) +
                protocol_rows * sizeof(uint64_t) +
@@ -9286,6 +9294,7 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     compile_pipe_compatibility(step, &pipe_compat);
     if (step->rule.action == SG_EFFECT_REQUIRE_SAFE_CATALOGUE_PRUNE)
       compile_retention_catalogue(step, &paths);
+    copy_operand_bytes(&step->rule.exact_dispatch_ids, &paths);
     if (cleanup_shares_exact_path(&step->rule)) {
       /* Installation validates any explicitly repeated key, so all exact
        * cleanup forms can borrow the one installed key from the selector. */
@@ -39198,6 +39207,92 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint8_t
   return create && !key ? ROUTE_KEY_UNRESOLVED : key;
 }
 
+static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t
+    eval_exact_dispatch_ids(const sg_effect_step_t *step,
+                            const shell_dep_graph_t *graph,
+                            const shell_flow_graph_t *flow,
+                            const shell_flow_point_set_t *reached,
+                            const shell_flow_command_index_t *commands,
+                            flow_schedule_cache_t *schedule,
+                            cleanup_flow_index_t *exits,
+                            command_subject_index_t *subjects, uint32_t *visits,
+                            sg_effect_result_t *best, int *rank) {
+  uint32_t charge = graph->node_count + (flow ? 12u * flow->point_count : 0u);
+  if (charge > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += charge;
+  uint8_t first = SHELL_FLOW_NO_OWNER;
+  const sg_effect_clause_t *selector = &step->rule.first;
+  for (uint32_t j = 0; j < graph->node_count; ++j) {
+    const shell_dep_node_t *node = &graph->nodes[j];
+    if (node->type != SHELL_NODE_CMD ||
+        node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count ||
+        node->cmd.execution_excluded)
+      continue;
+    if (first == SHELL_FLOW_NO_OWNER)
+      first = (uint8_t)j;
+    if (commands &&
+        shell_flow_command_invocation_status(commands, (uint8_t)j) !=
+            SHELL_FLOW_INVOCATION_UNMODELED)
+      continue;
+    sg_error_t error = SG_OK;
+    fact_truth_t subject =
+        memoized_command_test(subjects, node, selector->owner_policy, &error);
+    if (error != SG_OK)
+      return error;
+    if (subject != FACT_NO) {
+      first = (uint8_t)j;
+      goto unproved;
+    }
+  }
+  if (!flow)
+    goto unproved;
+  const shell_flow_point_set_t *live = cleanup_uncut(flow, exits);
+  if (!shell_flow_point_contains(live, SHELL_FLOW_ENTRY_ID))
+    return SG_OK;
+  uint8_t labels[SHELL_FLOW_MAX_POINTS] = {0};
+  for (uint16_t i = 0; i < commands->invocation_count; ++i) {
+    uint16_t at = commands->invocation[i];
+    if (!shell_flow_point_contains(live, at))
+      continue;
+    uint8_t owner = flow->points[at].owner;
+    operand_storage_t scratch;
+    sg_effect_operand_bytes_t key;
+    sg_error_t error = SG_OK;
+    fact_truth_t picked = selected_command_key(
+        &graph->nodes[owner], selector, &scratch, &key, &error, subjects, NULL);
+    if (error != SG_OK)
+      return error;
+    if (picked == FACT_NO)
+      continue;
+    uint64_t bit = picked == FACT_YES
+                       ? declared_id_bit(step->rule.exact_dispatch_ids,
+                                         step->rule.exact_dispatch_count, key,
+                                         visits, &error)
+                       : 0;
+    if (error != SG_OK)
+      return error;
+    if (!bit) {
+      first = owner;
+      goto unproved;
+    }
+    labels[at] = (uint8_t)(shell_ctz64(bit) + 1u);
+  }
+  ensure_flow_schedule(flow, reached, schedule);
+  uint16_t at = shell_flow_exact_once_witness(
+      flow, SHELL_FLOW_ENTRY_ID, &schedule->value, labels,
+      shell_flow_label_plane(1u, step->rule.exact_dispatch_count), reached,
+      &exits->exit_points, live);
+  if (at == SHELL_FLOW_NO_POINT)
+    return SG_OK;
+  if (flow->points[at].owner != SHELL_FLOW_NO_OWNER)
+    first = flow->points[at].owner;
+unproved:
+  consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX,
+           first == SHELL_FLOW_NO_OWNER ? UINT32_MAX : first, UINT32_MAX);
+  return SG_OK;
+}
+
 /* A selected but unmodeled invocation cannot be silently erased. Only
  * known reached invocation points use the shared completion projection;
  * an absent point supplies no evidence that the effect cannot complete. */
@@ -43633,6 +43728,19 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
           step, graph, modeled ? &flow : NULL, modeled ? &reached : NULL,
           commands_indexed ? &commands : NULL, &schedule, &subjects, &visits,
           &best, &rank);
+      if (error != SG_OK)
+        return error;
+      continue;
+    }
+    if (step->rule.action == SG_EFFECT_REQUIRE_EXACT_DISPATCH_IDS) {
+      if (modeled && select_cleanup_exits(&cleanup_index, 0)) {
+        cleanup_memo.create = NULL;
+        open_attempts.cleanup = NULL;
+      }
+      error = eval_exact_dispatch_ids(
+          step, graph, modeled ? &flow : NULL, modeled ? &reached : NULL,
+          commands_indexed ? &commands : NULL, &schedule, &cleanup_index,
+          &subjects, &visits, &best, &rank);
       if (error != SG_OK)
         return error;
       continue;

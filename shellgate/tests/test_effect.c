@@ -11518,6 +11518,49 @@ static void test_configurable_attempt_limit(void) {
   st_policy_free(commands);
 }
 
+static void test_sparse_dispatch_requires_each_authored_id_once(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *dispatch = command_policy("dispatch *");
+  sg_effect_operand_model_t id = {.shape_policy = dispatch,
+                                  .command = OPERAND_TEXT("dispatch"),
+                                  .argument = 1};
+  char ids[] = "1:2,1:5,";
+  sg_effect_rule_t rule = {
+      .id = 606591,
+      .first = {.kind = SG_EFFECT_COMMAND_KEY,
+                .owner_policy = dispatch,
+                .operand_model = &id},
+      .action = SG_EFFECT_REQUIRE_EXACT_DISPATCH_IDS,
+      .outcome = SG_VERDICT_DENY,
+      .exact_dispatch_ids = {ids, sizeof ids - 1u},
+      .exact_dispatch_count = 2,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  ids[2] = '7'; /* Installed policy still owns the original manifest. */
+  check(gate, "dispatch 2; dispatch 5", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "dispatch 5; dispatch 2", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "dispatch 2; dispatch 0", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "dispatch 2; dispatch 2; dispatch 5", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "dispatch 2", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "if probe; then dispatch 2; else dispatch 5; fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "if probe; then dispatch 5; dispatch 2; "
+        "else dispatch 2; dispatch 5; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "prepare", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "dispatch 2; dispatch \"$unknown\"", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  rule.exact_dispatch_ids = (sg_effect_operand_bytes_t)OPERAND_TEXT("1:2,1:2,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(dispatch);
+}
+
 static void
 test_case_handler_policy_distinguishes_exclusive_and_forced_arms(void) {
   sg_gate_t *gate = sg_gate_new();
@@ -71604,6 +71647,7 @@ int main(void) {
   test_declared_restore_pops_the_latest_save_key();
   test_public_trace_keeps_labels_and_order();
   test_case_handler_policy_distinguishes_exclusive_and_forced_arms();
+  test_sparse_dispatch_requires_each_authored_id_once();
   test_literal_recipe_input_prefix();
   test_entry_positional_forwarding();
   test_absent_status_is_not_generic_failure();

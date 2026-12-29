@@ -4410,6 +4410,12 @@ typedef enum {
    * The rule does not infer a utility's behavior from its spelling. */
   SG_EFFECT_REQUIRE_LIFO_RESTORE,
 
+  /* Before every modeled completion, dispatch each declared identifier
+   * exactly once. first selects the invocation and its COMMAND_KEY.
+   * Different dispatch keys may be visited in any order; a missing,
+   * repeated, phantom or unproved ID cannot satisfy the manifest. */
+  SG_EFFECT_REQUIRE_EXACT_DISPATCH_IDS,
+
   /* A COMMAND_HELPER_KEY labels a wrapper invocation for the same
    * route-local distinct-byte-key caps. Do not mix keys from exclusive
    * alternatives or treat several calls with one key as distinct. */
@@ -5081,6 +5087,10 @@ typedef struct {
    * is a caller-supplied platform/executor assumption, never a measurement. */
   const st_policy_t *atomic_record_form;
   uint32_t maximum_record_bytes, pipe_atomic_bytes;
+  /* EXACT_DISPATCH_IDS only. 1..64 distinct nonempty byte IDs as a
+   * strict netstring list. The compiled rule takes a private copy. */
+  sg_effect_operand_bytes_t exact_dispatch_ids;
+  uint8_t exact_dispatch_count;
   /* LIFO_RESTORE only. Save and restore phases independently default to
    * invocation. A raw-success effect does not credit failed setup or an
    * attempted call that returned failure; the converse applies to
