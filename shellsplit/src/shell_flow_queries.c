@@ -3268,6 +3268,27 @@ static SHELL_NONNULL(1, 3) bool flow_wait_job_selected(
          size == state->length && !memcmp(name, candidate, size);
 }
 
+/* Both saved-handle consumers and next-job requests use the same parent
+ * capture transfer. No candidate indexes are retained per program point. */
+static SHELL_NONNULL(1, 2, 4) void flow_job_propagate(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_schedule_t *schedule, flow_job_state_t *state) {
+  state->last[SHELL_FLOW_ENTRY_ID] = SHELL_FLOW_NO_OWNER;
+  if (state->saved)
+    state->saved[SHELL_FLOW_ENTRY_ID] = SHELL_FLOW_NO_OWNER;
+  if (schedule && schedule->acyclic) {
+    const shell_flow_order_t *order = &schedule->order;
+    for (uint16_t i = 0; i < order->count; ++i)
+      flow_last_job_step(dep, graph, order->points[i], state, NULL);
+  } else {
+    flow_scheduled_work_t work;
+    flow_scheduled_work_start(&work, graph->point_count, SHELL_FLOW_ENTRY_ID,
+                              schedule ? &schedule->components : NULL);
+    for (uint16_t at; (at = flow_scheduled_next(&work)) != SHELL_FLOW_NO_POINT;)
+      flow_last_job_step(dep, graph, at, state, &work);
+  }
+}
+
 static SHELL_NONNULL(1, 2, 3, 5, 6) void flow_job_wait_index(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
     const shell_flow_command_index_t *commands,
@@ -3294,20 +3315,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6) void flow_job_wait_index(
   }
   if (!requested)
     return;
-  state->last[SHELL_FLOW_ENTRY_ID] = SHELL_FLOW_NO_OWNER;
-  if (state->saved)
-    state->saved[SHELL_FLOW_ENTRY_ID] = SHELL_FLOW_NO_OWNER;
-  if (schedule && schedule->acyclic) {
-    const shell_flow_order_t *order = &schedule->order;
-    for (uint16_t i = 0; i < order->count; ++i)
-      flow_last_job_step(dep, graph, order->points[i], state, NULL);
-  } else {
-    flow_scheduled_work_t work;
-    flow_scheduled_work_start(&work, graph->point_count, SHELL_FLOW_ENTRY_ID,
-                              schedule ? &schedule->components : NULL);
-    for (uint16_t at; (at = flow_scheduled_next(&work)) != SHELL_FLOW_NO_POINT;)
-      flow_last_job_step(dep, graph, at, state, &work);
-  }
+  flow_job_propagate(dep, graph, schedule, state);
   const uint8_t *incoming = state->saved ? state->saved : state->last;
   for (uint16_t i = 0; i < commands->invocation_count; ++i) {
     uint16_t at = commands->invocation[i];
@@ -3339,6 +3347,48 @@ void shell_flow_saved_job_wait_index_build(
   uint8_t saved[SHELL_FLOW_MAX_POINTS] = {0};
   flow_job_state_t state = {.saved = saved, .name = name, .length = length};
   flow_job_wait_index(dep, graph, commands, schedule, &state, out);
+}
+
+bool shell_flow_wait_result_candidate_owners(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule, uint16_t invocation,
+    shell_flow_wait_result_candidates_t *out) {
+  const shell_flow_point_t *point = &graph->points[invocation];
+  shell_flow_wait_result_candidates_t selected = {
+      .owners = {SHELL_FLOW_NO_OWNER, SHELL_FLOW_NO_OWNER}};
+  if (!shell_dep_wait_parent_result_request(&dep->nodes[point->owner].cmd,
+                                            &selected.request))
+    return false;
+  unsigned count =
+      selected.request.last_pid ? 1u : selected.request.named_count;
+  /* Cycles can reenter a source owner with a different process instance.
+   * Keep the request but don't attach an exact instance to that owner. */
+  if (count && schedule->acyclic && commands->async_launch_count) {
+    for (uint16_t i = 0; i < commands->invocation_count; ++i) {
+      uint8_t owner = graph->points[commands->invocation[i]].owner;
+      if (!shell_dep_job_analysis_preserves_parent(&dep->nodes[owner].cmd)) {
+        *out = selected;
+        return true;
+      }
+    }
+    for (unsigned i = 0; i < count; ++i) {
+      uint8_t saved[SHELL_FLOW_MAX_POINTS] = {0};
+      flow_job_state_t state = {0};
+      if (!selected.request.last_pid) {
+        const shell_dep_wait_scalar_t *candidate = &selected.request.named[i];
+        state.saved = saved;
+        state.name = candidate->name;
+        state.length = candidate->length;
+      }
+      flow_job_propagate(dep, graph, schedule, &state);
+      uint8_t owner = (state.saved ? state.saved : state.last)[invocation];
+      if (owner && owner != SHELL_FLOW_NO_OWNER)
+        selected.owners[i] = (uint8_t)(owner - 1u);
+    }
+  }
+  *out = selected;
+  return true;
 }
 
 static SHELL_NONNULL(1, 2) uint8_t

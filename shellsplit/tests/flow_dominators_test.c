@@ -3660,6 +3660,65 @@ static void parent_wait_result_only_disturbs_its_own_saved_handle(void) {
   }
 }
 
+static void next_job_candidates_use_pre_invocation_capture_owners(void) {
+  static shell_dep_graph_t dep;
+  static const struct {
+    const char *source;
+    const char *expected[2];
+  } cases[] = {
+      {"first & if a=$!; then second & if b=$!; then "
+       "wait -fn -p winner -- \"$a\" \"$b\"; fi; fi",
+       {"first", "second"}},
+      {"first & if a=$!; then second & if b=$!; then "
+       "wait -fn -p b -- \"$b\" \"$a\"; fi; fi",
+       {"second", "first"}},
+      {"first & if a=$!; then second & b=$!; "
+       "wait -fn -p winner -- \"$a\" \"$b\"; fi",
+       {"first", NULL}},
+      {"first & a=$!; second & b=$!; "
+       "wait -fn -p winner -- \"$a\" \"$b\"",
+       {NULL, NULL}},
+      {"first & second & wait -fn -p winner -- \"$!\"", {"second", NULL}},
+  };
+  for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
+    const char *source = cases[t].source;
+    shell_flow_graph_t graph;
+    shell_flow_point_set_t reached;
+    shell_flow_command_index_t commands;
+    shell_flow_schedule_t schedule;
+    CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    CHECK(shell_flow_parent_graph_build(&dep, &graph));
+    shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_command_index_build(&graph, &reached, &commands);
+    shell_flow_schedule_build(&graph, &reached, &schedule);
+    unsigned found = 0;
+    for (uint16_t i = 0; i < commands.invocation_count; ++i) {
+      uint16_t at = commands.invocation[i];
+      shell_flow_wait_result_candidates_t candidates;
+      if (!shell_flow_wait_result_candidate_owners(&dep, &graph, &commands,
+                                                   &schedule, at, &candidates))
+        continue;
+      for (unsigned e = 0; e < 2; ++e) {
+        const char *expected = cases[t].expected[e];
+        uint8_t owner = candidates.owners[e];
+        if (!expected) {
+          CHECK(owner == SHELL_FLOW_NO_OWNER);
+          continue;
+        }
+        CHECK(owner < dep.node_count);
+        const shell_dep_cmd_t *job = &dep.nodes[owner].cmd;
+        CHECK(job->backgrounded && job->token_count);
+        CHECK(job->token_lens[0] == strlen(expected));
+        CHECK(!memcmp(job->tokens[0], expected, job->token_lens[0]));
+      }
+      ++found;
+    }
+    CHECK(found == 1u);
+  }
+}
+
 static void path_words_keep_process_capability_origin(void) {
   static shell_dep_graph_t dep;
   static const struct {
@@ -19751,6 +19810,7 @@ int main(void) {
   parent_last_job_capture_stage();
   parent_saved_job_wait_owner();
   parent_wait_result_only_disturbs_its_own_saved_handle();
+  next_job_candidates_use_pre_invocation_capture_owners();
   printf_string_cycle_counts_supplied_fields();
   literal_printf_extent_keeps_the_final_newline_run();
   capture_replay_counts_loss_and_literal_replacement();

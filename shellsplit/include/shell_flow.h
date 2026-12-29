@@ -1289,6 +1289,26 @@ void shell_flow_last_job_wait_index_build(
     shell_flow_last_job_wait_index_t *out) SHELL_NONNULL(1, 2, 3, 5);
 
 typedef struct {
+  shell_dep_wait_result_request_t request;
+  /* Corresponding source launch owners, or NO_OWNER where unproved.
+   * A raw last PID uses element zero. These are not retirement credits. */
+  uint8_t owners[2];
+} shell_flow_wait_result_candidates_t;
+
+/* Work on one reached INVOKE point in the unchanged parent CFG and its
+ * matching command census and schedule rooted at entry. Borrow request
+ * operands on true; no exact candidate is proved on cyclic schedules.
+ * Candidate identity comes from a same-shell launch and successful
+ * reaching capture, not liveness, assignability or the return's winner.
+ * Up to two demand projections, each linear in the graph with linear
+ * scratch. Leave out unchanged when there is no certified result form. */
+bool shell_flow_wait_result_candidate_owners(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule, uint16_t invocation,
+    shell_flow_wait_result_candidates_t *out) SHELL_NONNULL(1, 2, 3, 4, 6);
+
+typedef struct {
   /* Bitset of exact option configurations: bit n denotes enable mask n.
    * Zero excludes the invocation in this projection. Only structurally
    * reached owners are written. */
