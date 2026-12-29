@@ -28241,12 +28241,14 @@ bool shell_dep_scalar_string_comparison(const shell_dep_cmd_t *cmd,
   return true;
 }
 
-bool shell_dep_flow_scalar_string_predicate(const shell_dep_cmd_t *cmd) {
+bool shell_dep_flow_passive_scalar_predicate(const shell_dep_cmd_t *cmd) {
   const char *name;
   size_t length;
   shell_dep_scalar_comparison_t comparison;
+  shell_dep_scalar_length_test_t length_test;
   return shell_dep_scalar_string_test_name(cmd, &name, &length) ||
-         shell_dep_scalar_string_comparison(cmd, &comparison);
+         shell_dep_scalar_string_comparison(cmd, &comparison) ||
+         shell_dep_scalar_length_test(cmd, &length_test);
 }
 
 bool shell_dep_read_empty_ifs_value(const char *text, size_t length) {
@@ -57732,7 +57734,8 @@ dep_validate_graph(const shell_dep_graph_t *g) {
           n->cmd.conditional_unresolved &&
           shell_conditional_numeric(n->cmd.conditional_predicate) &&
           !(g->status & SHELL_DEP_STATUS_TRUNCATED) &&
-          !n->cmd.conditional_arithmetic_unresolved)
+          !n->cmd.conditional_arithmetic_unresolved &&
+          !shell_dep_flow_passive_scalar_predicate(&n->cmd))
         dep_validation_error(
             &r, "CMD node %u: missing numeric expansion coverage", i);
       if (n->cmd.kind == SHELL_COMMAND_CONDITIONAL &&

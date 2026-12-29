@@ -4689,6 +4689,62 @@ static void scalar_length_retains_distinct_byte_and_character_outcomes(void) {
   CHECK(!outcomes.c_posix && !outcomes.utf8);
 }
 
+static void scalar_length_predicate_keeps_both_routes_and_live_registers(void) {
+  static shell_dep_graph_t dep;
+  static const char source[] =
+      "[[ inv42 =~ inv([024]+) ]]; if [[ \"${#label}\" -le 3 ]]; "
+      "then short; else tall; fi; inspect";
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        NULL, &dep) == SHELL_DEP_OK);
+  CHECK(dep.status == SHELL_DEP_STATUS_OK);
+  CHECK(shell_dep_graph_validate(&dep).valid);
+  shell_flow_graph_t graph;
+  CHECK(shell_flow_graph_build(&dep, &graph));
+  shell_flow_point_set_t reached;
+  shell_flow_schedule_t schedule;
+  uint16_t origins[SHELL_FLOW_MAX_POINTS];
+  shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_schedule_build(&graph, &reached, &schedule);
+  shell_flow_decimal_capture_origins(&dep, &graph, &schedule, origins);
+  unsigned branches = 0, retained = 0, length_tests = 0;
+  for (uint16_t at = 0; at < graph.point_count; ++at) {
+    const shell_flow_point_t *point = &graph.points[at];
+    if (!shell_flow_point_contains(&reached, at) ||
+        point->owner >= dep.node_count)
+      continue;
+    const shell_dep_node_t *node = &dep.nodes[point->owner];
+    if (node->type != SHELL_NODE_CMD)
+      continue;
+    if (point->kind == SHELL_FLOW_PREDICATE) {
+      shell_dep_scalar_length_test_t test;
+      if (shell_dep_scalar_length_test(&node->cmd, &test)) {
+        ++length_tests;
+        CHECK(point->successor_count == 2u);
+        CHECK(point->returning_status == SHELL_STATUS_EITHER);
+      }
+    }
+    if (point->kind != SHELL_FLOW_INVOKE || !node->cmd.token_count)
+      continue;
+    const char *head = node->cmd.tokens[0];
+    size_t width = node->cmd.token_lens[0];
+    if ((width == 5u && !memcmp(head, "short", 5u)) ||
+        (width == 4u && !memcmp(head, "tall", 4u)))
+      ++branches;
+    if (width == 7u && !memcmp(head, "inspect", 7u)) {
+      CHECK(origins[at] < graph.point_count);
+      const shell_flow_point_t *producer = &graph.points[origins[at]];
+      const char *value;
+      size_t length;
+      CHECK(shell_dep_decimal_capture_slot(&dep.nodes[producer->owner].cmd, 1u,
+                                           &value,
+                                           &length) == SHELL_DEP_CAPTURE_SET);
+      CHECK(length == 2u && !memcmp(value, "42", 2u));
+      ++retained;
+    }
+  }
+  CHECK(branches == 2u && retained == 1u && length_tests == 1u);
+}
+
 static void decimal_capture_agreement_keeps_recipe_not_occurrence(void) {
   static shell_dep_graph_t dep;
   static const struct {
@@ -21276,6 +21332,7 @@ int main(void) {
   fixed_errexit_distinguishes_entered_failure_from_bypass();
   scalar_length_request_borrows_name_and_preserves_operator();
   scalar_length_retains_distinct_byte_and_character_outcomes();
+  scalar_length_predicate_keeps_both_routes_and_live_registers();
   retained_errexit_contract_controls_all_compatible_projections();
   barrier_origins_split_only_definite_wait_epochs();
   finite_protocol_checks_each_reached_commit();

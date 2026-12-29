@@ -2224,7 +2224,8 @@ void shell_flow_getopts_fresh_batches(const shell_dep_graph_t *dep,
     case SHELL_FLOW_PREDICATE:
       if (point->owner < dep->node_count &&
           dep->nodes[point->owner].type == SHELL_NODE_CMD &&
-          shell_dep_flow_scalar_string_predicate(&dep->nodes[point->owner].cmd))
+          shell_dep_flow_passive_scalar_predicate(
+              &dep->nodes[point->owner].cmd))
         continue;
       break;
     case SHELL_FLOW_TEMP_OPTIND_SETUP:
@@ -3009,7 +3010,7 @@ static SHELL_NONNULL(1, 2, 3, 5) void flow_decimal_capture_origins(
       break;
     case SHELL_FLOW_PREDICATE:
       if (cmd &&
-          (shell_dep_flow_scalar_string_predicate(cmd) ||
+          (shell_dep_flow_passive_scalar_predicate(cmd) ||
            (cmd->kind == SHELL_COMMAND_CONDITIONAL &&
             cmd->conditional_predicate >= SHELL_CONDITIONAL_STRING_NONEMPTY &&
             cmd->conditional_predicate <= SHELL_CONDITIONAL_PATTERN_NOT_MATCH &&
@@ -3667,7 +3668,7 @@ void shell_flow_saved_decimal_capture_sources(
     } else if (point->kind == SHELL_FLOW_PREDICATE) {
       const shell_dep_cmd_t *cmd = &dep->nodes[point->owner].cmd;
       if (cmd->conditional_predicate == SHELL_CONDITIONAL_DECIMAL_CAPTURE ||
-          shell_dep_flow_scalar_string_predicate(cmd))
+          shell_dep_flow_passive_scalar_predicate(cmd))
         continue;
       shell_flow_point_insert(&barriers, at);
     } else {

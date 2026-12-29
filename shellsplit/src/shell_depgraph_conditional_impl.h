@@ -297,8 +297,11 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
   result->end = (uint32_t)primary->end;
   /* Bash expands both operands before interpreting either arithmetic
    * value. The coverage barrier starts after those visible effects. */
-  if (operation->arithmetic_unresolved) {
-    ctx->graph->nodes[ctx->owner].cmd.conditional_arithmetic_unresolved = true;
+  shell_dep_cmd_t *owner = &ctx->graph->nodes[ctx->owner].cmd;
+  shell_dep_scalar_length_test_t length_test;
+  if (operation->arithmetic_unresolved &&
+      !shell_dep_scalar_length_test(owner, &length_test)) {
+    owner->conditional_arithmetic_unresolved = true;
     dep_record_arithmetic_status(ctx->graph);
     shell_test_forget_condition_presence(ctx->program);
     dep_lower_coverage_boundary(ctx->context, (uint32_t)primary->end);

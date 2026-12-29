@@ -237,11 +237,10 @@ static inline SHELL_NONNULL(1) uint8_t
     return shell_flow_predicate_flags(shell_flow_certified_local_truth(cmd),
                                       negated);
   }
-  if (cmd->kind != SHELL_COMMAND_CONDITIONAL ||
-      cmd->conditional_arithmetic_unresolved)
+  if (cmd->kind != SHELL_COMMAND_CONDITIONAL)
     return 0;
-  if (cmd->conditional_unresolved)
-    return shell_dep_flow_scalar_string_predicate(cmd)
+  if (cmd->conditional_unresolved || cmd->conditional_arithmetic_unresolved)
+    return shell_dep_flow_passive_scalar_predicate(cmd)
                ? CONTROL_SCALAR_READ | shell_flow_predicate_flags(
                                            SHELL_CONDITIONAL_UNKNOWN, negated)
                : 0;
