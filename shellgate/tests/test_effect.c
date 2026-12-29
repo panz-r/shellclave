@@ -11637,6 +11637,48 @@ static void test_entry_positional_forwarding(void) {
   st_policy_free(head);
 }
 
+static void test_background_outstanding_limit_retires_at_most_one_child(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_BACKGROUND) == SG_OK);
+  st_policy_t *submit = command_policy("render *");
+  sg_effect_rule_t rule = {
+      .id = 60660,
+      .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = submit},
+      .max_attempts = 2,
+      .action = SG_EFFECT_REQUIRE_BACKGROUND_OUTSTANDING_LIMIT,
+      .outcome = SG_VERDICT_DENY,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "render a & render b & render c & wait", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "render a & render b & if wait -f \"$!\"; then render c & fi; wait",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "render a & render b & wait -f \"$!\"; render c & wait",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "render a & render b & if wait -f \"$!\"; then if wait -f \"$!\"; "
+        "then render c & render d & fi; fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "render a & render b & if wait -f; then render c & render d & fi; wait",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "render a & render b & if wait -f \"$!\"; then other c & fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "render a & render b & other c & wait", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "render a & render b & other c & if wait -f \"$!\"; then "
+        "render d & fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.max_attempts = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(submit);
+}
+
 static void test_declared_counter_updates_commute_on_shared_routes(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -70603,6 +70645,7 @@ int main(void) {
   test_public_observation_count_must_not_depend_on_branch();
   test_async_parent_routes_preserve_declared_counter_keys();
   test_declared_counter_updates_commute_on_shared_routes();
+  test_background_outstanding_limit_retires_at_most_one_child();
   test_accounting_before_process_handoff();
   test_prior_success();
   test_umask_policy();

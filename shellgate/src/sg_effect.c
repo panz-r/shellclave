@@ -6617,6 +6617,10 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
            valid_clause(&r->second) &&
            !r->first.operand_model->route_key_relative_to_invocation &&
            !r->second.operand_model->route_key_relative_to_invocation;
+  if (r->action == SG_EFFECT_REQUIRE_BACKGROUND_OUTSTANDING_LIMIT)
+    return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
+           r->max_attempts && r->max_attempts <= UINT8_MAX && !r->invalidator &&
+           unary_effect_rule(r) && valid_clause(&r->first);
   if (r->action == SG_EFFECT_REQUIRE_INVARIANT_INVOCATION_COUNT)
     return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
            !r->invalidator && unary_effect_rule(r) && valid_clause(&r->first);
@@ -31244,6 +31248,79 @@ static SHELL_NONNULL(1, 2) sg_error_t
   return SG_OK;
 }
 
+/* Bound a single parent scope over modeled prefixes. Do not equate
+ * selected source launches with currently running OS processes. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
+    eval_outstanding_background_limit(const sg_effect_step_t *step,
+                                      const shell_dep_graph_t *graph,
+                                      background_parent_cache_t *parent,
+                                      command_subject_index_t *subjects,
+                                      uint32_t *visits,
+                                      sg_effect_result_t *best, int *rank) {
+  sg_error_t error = prepare_background_parent(graph, 1, visits, parent);
+  if (error != SG_OK)
+    return error;
+  if (!parent->candidates)
+    return SG_OK;
+  bool modeled = parent->available && parent->complete_launch_index;
+  const shell_flow_owner_set_t *candidates =
+      modeled ? &parent->reached_launches : &parent->candidate_launches;
+  shell_flow_owner_set_t must = {0}, may = {0};
+  uint8_t first = SHELL_FLOW_NO_OWNER;
+  for (uint8_t owner = shell_flow_owner_next(candidates, 0);
+       owner != SHELL_FLOW_NO_OWNER;
+       owner = shell_flow_owner_next(candidates, (uint8_t)(owner + 1u))) {
+    if (*visits >= SG_EFFECT_MAX_VISITS)
+      return SG_ERR_TRUNC;
+    ++*visits;
+    const shell_dep_node_t *node = &graph->nodes[owner];
+    if (node->cmd.group_kinds & SHELL_GROUP_SUBSHELL)
+      continue;
+    fact_truth_t subject = memoized_command_test(
+        subjects, node, step->rule.first.owner_policy, &error);
+    if (error != SG_OK)
+      return error;
+    if (subject == FACT_NO)
+      continue;
+    if (first == SHELL_FLOW_NO_OWNER)
+      first = owner;
+    shell_flow_owner_insert(&may, owner);
+    if (subject == FACT_YES)
+      shell_flow_owner_insert(&must, owner);
+  }
+  if (first == SHELL_FLOW_NO_OWNER)
+    return SG_OK;
+  uint8_t owner = first;
+  if (modeled) {
+    error = background_parent_commands(parent, visits);
+    if (error != SG_OK)
+      return error;
+    unsigned points = parent->graph.point_count;
+    if (points > SG_EFFECT_MAX_VISITS - *visits)
+      return SG_ERR_TRUNC;
+    *visits += points;
+    ensure_flow_schedule(&parent->graph, &parent->reached, &parent->schedule);
+    const shell_flow_schedule_t *order = &parent->schedule.value;
+    unsigned charge =
+        points * (order->acyclic ? 4u : 4u * (step->rule.max_attempts + 2u));
+    if (charge > SG_EFFECT_MAX_VISITS - *visits)
+      return SG_ERR_TRUNC;
+    *visits += charge;
+    shell_flow_wait_termination_index_t waits;
+    shell_flow_wait_termination_index_build(graph, &parent->graph,
+                                            &parent->commands, &waits);
+    uint16_t at = shell_flow_pending_launch_limit(
+        graph, &parent->graph, order, &must, &may, &waits,
+        (uint8_t)step->rule.max_attempts);
+    if (at == SHELL_FLOW_NO_POINT)
+      return SG_OK;
+    owner = parent->graph.points[at].owner;
+  }
+  consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, owner,
+           UINT32_MAX);
+  return SG_OK;
+}
+
 typedef struct {
   bool direct_ready, saved_ready;
   sg_effect_operand_bytes_t saved_name;
@@ -41487,6 +41564,13 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
           step, graph, modeled ? &flow : NULL, modeled ? &reached : NULL,
           modeled ? &commands : NULL, &setup_opens, &subjects, &prior_file_test,
           &visits, &best, &rank, modeled ? &pipeline_status : NULL, &schedule);
+      if (error != SG_OK)
+        return error;
+      continue;
+    }
+    if (step->rule.action == SG_EFFECT_REQUIRE_BACKGROUND_OUTSTANDING_LIMIT) {
+      error = eval_outstanding_background_limit(
+          step, graph, &background_parent, &subjects, &visits, &best, &rank);
       if (error != SG_OK)
         return error;
       continue;
