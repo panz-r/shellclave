@@ -30759,9 +30759,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 7, 8, 9) uint16_t
         const shell_dep_graph_t *graph, const sg_effect_clause_t *selector,
         background_parent_cache_t *parent, background_workspace_scope_t *scope,
         route_keys_t *keys, uint8_t owner, uint32_t *visits, sg_error_t *error,
-        bool *proved, bool create, sg_effect_operand_bytes_t helper) {
+        bool *complete, bool create, sg_effect_operand_bytes_t helper) {
   env_prefix_index_t *environment = scope->environment;
-  *proved = false;
+  *complete = false;
   if (!scope->names_ready) {
     bind_env_flow(environment, parent->commands_ready ? &parent->graph : NULL);
     *error = prepare_workspace_path_names(graph, selector, environment, visits);
@@ -30843,7 +30843,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 7, 8, 9) uint16_t
     absent = values.may_be_absent;
   }
   uint16_t packed = projection.packed;
-  *proved = !absent && projection.certain && packed && packed <= UINT8_MAX;
+  *complete = !absent && projection.certain && packed;
   return packed;
 }
 
@@ -30854,12 +30854,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 7, 8, 9, 11) uint16_t
         const shell_dep_graph_t *graph, const sg_effect_clause_t *selector,
         background_parent_cache_t *parent, background_workspace_scope_t *scope,
         route_keys_t *keys, uint8_t owner, uint32_t *visits, sg_error_t *error,
-        bool *proved, bool create, command_subject_index_t *subjects) {
+        bool *complete, bool create, command_subject_index_t *subjects) {
   unsigned char argv[EFFECT_ARGV_CAPACITY];
   operand_storage_t storage;
   path_tail_t tail;
   const shell_dep_node_t *node = &graph->nodes[owner];
-  *proved = false;
+  *complete = false;
   fact_truth_t subject =
       select_file_tail(node, selector, &storage, subjects, argv, &tail, error,
                        NULL, NULL, PATH_TAIL_SELECT_PEER);
@@ -30874,7 +30874,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 7, 8, 9, 11) uint16_t
   if (tail.disproved_launch_origin)
     return 0u;
   return project_background_workspace_at(graph, selector, parent, scope, keys,
-                                         owner, visits, error, proved, create,
+                                         owner, visits, error, complete, create,
                                          directory);
 }
 
@@ -30883,14 +30883,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 7, 8, 9, 11) uint16_t
         const shell_dep_graph_t *graph, const sg_effect_clause_t *selector,
         background_parent_cache_t *parent, background_workspace_scope_t *scope,
         route_keys_t *keys, uint8_t owner, uint32_t *visits, sg_error_t *error,
-        bool *proved, bool create, command_subject_index_t *subjects) {
+        bool *complete, bool create, command_subject_index_t *subjects) {
   return helper_workspace_directory_kind(selector->kind)
              ? project_background_helper_workspace_key(
                    graph, selector, parent, scope, keys, owner, visits, error,
-                   proved, create, subjects)
+                   complete, create, subjects)
              : project_background_workspace_at(
                    graph, selector, parent, scope, keys, owner, visits, error,
-                   proved, create, (sg_effect_operand_bytes_t){0});
+                   complete, create, (sg_effect_operand_bytes_t){0});
 }
 
 static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint16_t
@@ -30958,11 +30958,12 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
 #endif
         uint16_t labels;
         if (background_workspace_key_selector(selector)) {
-          bool proved = false;
+          bool complete = false;
           labels = project_background_workspace_key(
               graph, selector, parent, &workspace, keys, owner, visits, &error,
-              &proved, false, subjects);
-          possible_only |= !proved;
+              &complete, false, subjects);
+          /* Unlike a subtree cut, an exact-key reset needs one identity. */
+          possible_only |= !complete || labels > UINT8_MAX;
         } else if (selector->kind == SG_EFFECT_COMMAND_FILE_OPERAND) {
           /* Grade the complete lexical cover before dictionary lookup.
            * One tracked alternative is not one known workspace when another
@@ -31116,13 +31117,15 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
         return error;
       if (command == FACT_NO)
         continue;
-      bool proved = false;
+      bool complete = false;
       packed = modeled
                    ? project_background_workspace_key(
                          graph, workspace_key, parent, &workspace, keys,
-                         (uint8_t)i, visits, &error, &proved, true, subjects)
+                         (uint8_t)i, visits, &error, &complete, true, subjects)
                    : UINT16_MAX;
-      scope = command == FACT_YES && proved ? FACT_YES : FACT_UNKNOWN;
+      scope = command == FACT_YES && complete && packed <= UINT8_MAX
+                  ? FACT_YES
+                  : FACT_UNKNOWN;
     } else {
       operand_storage_t scratch;
       packed = possible_command_cover_keys(graph, node, selector, keys,
@@ -32125,11 +32128,11 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
           return error;
       } else if (label == ROUTE_KEY_UNRESOLVED && selected_workspace) {
         sg_error_t error = SG_OK;
-        bool proved = false;
+        bool complete = false;
         uint16_t packed = project_background_workspace_key(
             subjects->graph, parent->completion_selector, parent,
             &projected_workspace, &paths->keys, owner, paths->visits, &error,
-            &proved, true, subjects);
+            &complete, true, subjects);
         if (error != SG_OK)
           return error;
         if (packed == UINT16_MAX)
@@ -32137,8 +32140,8 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
               (background_completion_cover_t){.wide_possible = true};
         else {
           owners[owner] =
-              background_bound_path_cover(&paths->keys, packed, false);
-          if (!proved)
+              background_bound_path_cover(&paths->keys, packed, true);
+          if (!complete)
             owners[owner].certain = 0u;
         }
         label = owners[owner].certain;

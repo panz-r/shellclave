@@ -4632,7 +4632,8 @@ typedef struct {
    * completion selector supplies its own selected workspace, including
    * a positional or most-specific root from a declared list. A helper
    * selector uses its admitted directory, not wrapper CWD. The cut is
-   * limited to represented strict descendants of that selected root. */
+   * limited to represented strict descendants of every covered root;
+   * possible-only roots never establish a definite cut. */
   bool background_completion_at_selected_workspace_tree;
   /* Alternative to a fixed file key: join only the single lexical file
    * selected by the completion invocation's declared pathname operand

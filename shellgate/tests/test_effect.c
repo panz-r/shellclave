@@ -41589,6 +41589,22 @@ static void test_declared_background_completion_boundary(void) {
   CHECK(sg_gate_set_effect_rules(gate, &selected_tree, 1) == SG_OK);
   check_with_limits(gate, positional_workspace, &limits, SG_EFFECT_MATCH,
                     SG_VERDICT_DENY, selected_tree.id);
+  const char both_selected_roots[] =
+      "if probe; then export JOIN_ROOTS=/project/inside || exit 1; "
+      "else export JOIN_ROOTS=/project || exit 1; fi; "
+      "emit_fixture inside/a & if cd ./inside && finish_jobs_fixture; "
+      "then read_fixture /project/inside/a & fi";
+  check_with_limits(gate, both_selected_roots, &limits, SG_EFFECT_NO_MATCH, 0,
+                    0);
+  selected_tree.background_completion_file_tree_maximum_depth = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &selected_tree, 1) == SG_OK);
+  check_with_limits(gate, both_selected_roots, &limits, SG_EFFECT_UNKNOWN,
+                    SG_VERDICT_DENY, selected_tree.id);
+  selected_tree.background_completion_file_tree_maximum_depth = 2u;
+  CHECK(sg_gate_set_effect_rules(gate, &selected_tree, 1) == SG_OK);
+  check_with_limits(gate, both_selected_roots, &limits, SG_EFFECT_NO_MATCH, 0,
+                    0);
+  selected_tree.background_completion_file_tree_maximum_depth = 0u;
   selected_workspace.workspace_root_position = 0u;
   selected_workspace.workspace_cwd_most_specific_root = true;
   CHECK(sg_gate_set_effect_rules(gate, &selected_tree, 1) == SG_OK);
