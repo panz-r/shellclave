@@ -582,6 +582,9 @@ typedef struct {
   /* Retain certified pipeline launch shape without collecting scoped export
    * transfers. The full environment capture also enables this shape. */
   bool capture_launch_pipeline;
+  /* The caller enforces Bash errexit at entry and throughout execution.
+   * This assertion never admits set -e or any other option mutation. */
+  bool entry_fixed_errexit;
 } shell_dep_limits_t;
 
 static const shell_dep_limits_t SHELL_DEP_LIMITS_DEFAULT = {
@@ -601,6 +604,7 @@ static const shell_dep_limits_t SHELL_DEP_LIMITS_DEFAULT = {
     NULL,
     0,
     0,
+    false,
     false,
     false};
 
@@ -1884,6 +1888,8 @@ typedef struct {
   uint16_t entry_umask;
   /* Entry option values retained from the successful source parse. */
   uint8_t entry_editor_options;
+  /* Immutable caller assertion, copied only on successful source parse. */
+  bool entry_fixed_errexit;
 } shell_dep_graph_t;
 
 /**

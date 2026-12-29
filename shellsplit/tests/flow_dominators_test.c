@@ -4565,6 +4565,35 @@ static void fixed_errexit_distinguishes_entered_failure_from_bypass(void) {
   }
 }
 
+static void
+retained_errexit_contract_controls_all_compatible_projections(void) {
+  static shell_dep_graph_t dep;
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  static const char plain[] = "false; : after";
+  for (unsigned fixed = 0; fixed < 2; ++fixed) {
+    limits.entry_fixed_errexit = fixed != 0;
+    CHECK(shellsplit_test_dep_graph_parse(plain, sizeof plain - 1u, "/project",
+                                          &limits, &dep) == SHELL_DEP_OK);
+    CHECK(dep.entry_fixed_errexit == (fixed != 0));
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    shell_flow_graph_t flow;
+    CHECK(shell_flow_graph_build(&dep, &flow));
+    CHECK((shell_flow_termination_point(&flow) != SHELL_FLOW_NO_POINT) ==
+          (fixed != 0));
+    CHECK(shell_flow_launch_environment_graph_build(&dep, &flow));
+    CHECK((shell_flow_termination_point(&flow) != SHELL_FLOW_NO_POINT) ==
+          (fixed != 0));
+    CHECK(shell_flow_parent_graph_build(&dep, &flow));
+    CHECK((shell_flow_termination_point(&flow) != SHELL_FLOW_NO_POINT) ==
+          (fixed != 0));
+  }
+  static const char mutation[] = "set +e; : after";
+  CHECK(shellsplit_test_dep_graph_parse(mutation, sizeof mutation - 1u,
+                                        "/project", &limits,
+                                        &dep) != SHELL_DEP_OK);
+  CHECK(!dep.entry_fixed_errexit);
+}
+
 static void decimal_capture_agreement_keeps_recipe_not_occurrence(void) {
   static shell_dep_graph_t dep;
   static const struct {
@@ -21150,6 +21179,7 @@ int main(void) {
   tested_context_follows_normalized_lists();
   tested_context_keeps_pipeline_members_separate();
   fixed_errexit_distinguishes_entered_failure_from_bypass();
+  retained_errexit_contract_controls_all_compatible_projections();
   barrier_origins_split_only_definite_wait_epochs();
   finite_protocol_checks_each_reached_commit();
   plain_scalar_comparison_keeps_both_boolean_routes();

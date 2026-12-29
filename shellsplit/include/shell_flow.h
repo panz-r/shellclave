@@ -241,8 +241,11 @@ shell_flow_command_test_context(const shell_flow_graph_t *flow, uint32_t owner)
  * before its condition, selector or body. Foreground compound setup failure is
  * not inverted by !; a normal compound result is. The CFG does not determine
  * which opens occurred before a later one failed. Effect facts remain in the
- * dependency graph. A path in the flow graph need not be feasible. Unsupported
- * input returns false with point_count zero, never a partial graph for proof.
+ * dependency graph. A retained caller-enforced fixed errexit setting selects
+ * the compatible termination projection, never a fallback to ordinary
+ * flow on unsupported input. A path in the graph need not be feasible.
+ * Unsupported input returns false with point_count zero, never a partial graph
+ * for proof.
  */
 bool shell_flow_graph_build(const shell_dep_graph_t *graph,
                             shell_flow_graph_t *out) SHELL_NONNULL(1, 2);

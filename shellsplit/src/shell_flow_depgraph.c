@@ -1022,10 +1022,12 @@ static SHELL_NONNULL(1, 2) bool build_continuation_graph(
     bool allow_launch_cohorts, shell_flow_owner_set_t *enclosing_setup) {
   control_shape_t shape = {0};
   out->point_count = 0;
-  return shell_flow_program_from_depgraph(graph, &shape, parent_only,
-                                          allow_launch_cohorts,
-                                          enclosing_setup) &&
-         shell_flow_program_emit(&shape, out);
+  if (!shell_flow_program_from_depgraph(graph, &shape, parent_only,
+                                        allow_launch_cohorts, enclosing_setup))
+    return false;
+  return graph->entry_fixed_errexit
+             ? shell_flow_program_emit_fixed_errexit(&shape, out)
+             : shell_flow_program_emit(&shape, out);
 }
 
 bool shell_flow_graph_build(const shell_dep_graph_t *graph,

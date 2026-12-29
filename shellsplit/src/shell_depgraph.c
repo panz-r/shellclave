@@ -25200,6 +25200,7 @@ static SHELL_NONNULL(1) shell_dep_error_t
   out->entry_scalar_count = 0;
   out->entry_umask = 0;
   out->entry_editor_options = 0;
+  out->entry_fixed_errexit = false;
   out->sair_source = NULL;
   out->output_opens_captured = false;
   out->input_opens_captured = false;
@@ -48344,6 +48345,7 @@ static SHELL_NONNULL(1, 7) shell_dep_error_t dep_graph_parse_root(
   out->entry_resource_limits = NULL;
   out->entry_umask = 0;
   out->entry_editor_options = 0;
+  out->entry_fixed_errexit = false;
   out->sair_source = NULL;
   out->output_opens_captured = false;
   out->input_opens_captured = false;
@@ -48479,6 +48481,7 @@ static SHELL_NONNULL(1, 7) shell_dep_error_t dep_graph_parse_root(
     out->entry_resource_limits = limits->entry_resource_limits;
     out->entry_umask = limits->entry_umask;
     out->entry_editor_options = limits->entry_editor_options;
+    out->entry_fixed_errexit = limits->entry_fixed_errexit;
   }
   if (unresolved_paths) {
     memset(unresolved_paths, 0, SHELL_DEP_MAX_NODES);
@@ -50165,6 +50168,7 @@ shell_dep_error_t shell_dep_graph_parse_resolved(
     out->entry_resource_limits = NULL;
     out->entry_umask = 0;
     out->entry_editor_options = 0;
+    out->entry_fixed_errexit = false;
     out->sair_source = NULL;
     out->output_opens_captured = false;
     out->input_opens_captured = false;
