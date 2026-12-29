@@ -5751,6 +5751,8 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
     if ((unsigned)r->restore_phase[role] > SG_EFFECT_PROTOCOL_RAW_FAILURE ||
         (r->restore_phase[role] && r->action != SG_EFFECT_REQUIRE_LIFO_RESTORE))
       return false;
+  if (r->read_recovery_preserve_scalar && !r->read_recovery_head_only)
+    return false;
   if (r->read_recovery_head_only &&
       r->action != SG_EFFECT_REQUIRE_ASSIGNED_READ_RECOVERY)
     return false;
@@ -28204,6 +28206,76 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t
   return SG_OK;
 }
 
+/* Start from the existing reached raw-failure port of one exact read.
+ * Before any opaque invocation/setup/scope transfer, either dispatch the
+ * unchanged scalar or prove its current value empty on a passive lane.
+ * Removing outgoing lanes does not erase the frontier itself. */
+static SHELL_NONNULL(1, 2, 4) bool same_read_recovery_reached(
+    const shell_dep_graph_t *graph, const shell_flow_graph_t *flow,
+    uint16_t source, const shell_flow_owner_set_t *handlers) {
+  const char *name;
+  size_t length;
+  if (!shell_dep_read_plain_target(
+          &graph->nodes[flow->points[source].owner].cmd, &name, &length))
+    return true;
+  shell_flow_point_set_t roots = {0}, deadlines = {0}, reached;
+  shell_flow_edge_cuts_t cuts = {0};
+  shell_flow_point_insert(&roots, source);
+  for (uint16_t at = 0; at < flow->point_count; ++at) {
+    if (at == source)
+      continue;
+    const shell_flow_point_t *point = &flow->points[at];
+    if (point->kind == SHELL_FLOW_ROUTE ||
+        point->kind == SHELL_FLOW_STATUS_CASE)
+      continue;
+    bool complete = false;
+    if (point->kind == SHELL_FLOW_INVOKE &&
+        shell_flow_owner_contains(handlers, point->owner)) {
+      const shell_dep_cmd_t *cmd = &graph->nodes[point->owner].cmd;
+      unsigned arg = cmd->effective_command_token + 1u;
+      const char *target;
+      size_t bytes;
+      complete = cmd->effective_command_known && !cmd->has_redirections &&
+                 cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT &&
+                 cmd->token_count == arg + 1u &&
+                 shell_word_quoted_named_parameter(
+                     cmd->tokens[arg], cmd->token_lens[arg], &target, &bytes) &&
+                 bytes == length && !memcmp(name, target, bytes);
+    }
+    if (point->kind == SHELL_FLOW_PREDICATE) {
+      const shell_dep_cmd_t *cmd = &graph->nodes[point->owner].cmd;
+      const char *target;
+      size_t bytes;
+      if (shell_dep_scalar_string_test_name(cmd, &target, &bytes)) {
+        bool nonempty =
+            cmd->conditional_predicate == SHELL_CONDITIONAL_STRING_NONEMPTY;
+        bool empty_test =
+            cmd->conditional_predicate == SHELL_CONDITIONAL_STRING_EMPTY;
+        if ((nonempty || empty_test) && bytes == length &&
+            !memcmp(name, target, bytes)) {
+          uint8_t empty =
+              empty_test ? SHELL_STATUS_SUCCESS : SHELL_STATUS_FAILURE;
+          for (uint8_t e = 0; e < sizeof(cuts.edge) / sizeof(*cuts.edge) &&
+                              e < point->successor_count;
+               ++e)
+            if (shell_flow_file_predicate_edge_status(cmd, point, e) == empty)
+              shell_flow_point_insert(&cuts.edge[e], at);
+        }
+        /* Different scalars and literal comparisons do not discharge
+         * this obligation, but their certified passive test preserves it. */
+        continue;
+      }
+    }
+    if (!complete)
+      shell_flow_point_insert(&deadlines, at);
+    for (uint8_t e = 0; e < point->successor_count; ++e)
+      shell_flow_point_insert(&cuts.edge[e], at);
+  }
+  shell_flow_forward_edge_cut_index(flow, &roots, &cuts, &reached);
+  return shell_flow_first_intersection(flow, &reached, &deadlines) !=
+         SHELL_FLOW_NO_POINT;
+}
+
 /* An assigned failure is one possible raw read outcome, not proof of
  * payload bytes. Follow even the unassigned lanes that share that raw
  * return conservatively. Only successful setup can reach the seed.
@@ -28284,6 +28356,23 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t eval_assigned_read_recovery(
     }
     if (found != required_seeds)
       witness = first;
+    if (witness == SHELL_FLOW_NO_OWNER &&
+        step->rule.read_recovery_preserve_scalar) {
+      uint32_t charge = 4u * flow->point_count * required_seeds;
+      if (charge > SG_EFFECT_MAX_VISITS - *visits)
+        return SG_ERR_TRUNC;
+      *visits += charge;
+      for (uint16_t j = 0; j < commands->failure_count; ++j) {
+        uint16_t at = commands->failure[j];
+        if (shell_flow_point_contains(&seeds, at) &&
+            same_read_recovery_reached(graph, flow, at, &handlers)) {
+          witness = flow->points[at].owner;
+          break;
+        }
+      }
+      goto report;
+    }
+
     shell_flow_project_owners(flow, commands->invocation,
                               commands->invocation_count, &handlers, &cuts);
     shell_flow_project_owners(flow, commands->invocation,
@@ -28300,6 +28389,7 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t eval_assigned_read_recovery(
         break;
       }
   }
+report:
   if (witness != SHELL_FLOW_NO_OWNER)
     consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, witness,
              UINT32_MAX);

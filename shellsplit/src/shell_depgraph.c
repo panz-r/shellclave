@@ -27693,7 +27693,9 @@ static SHELL_NONNULL(1) bool dep_loop_plain_scalar_name_allowed(
  * read and a fixed literal comparison need only both Boolean continuations,
  * not any guessed value. Keep parameter operators and pattern interpretation
  * outside this small source certificate. */
-bool shell_dep_flow_scalar_string_predicate(const shell_dep_cmd_t *cmd) {
+bool shell_dep_scalar_string_test_name(const shell_dep_cmd_t *cmd,
+                                       const char **out_name,
+                                       size_t *out_length) {
   if (!cmd->conditional_unresolved || cmd->conditional_arithmetic_unresolved ||
       cmd->kind != SHELL_COMMAND_CONDITIONAL ||
       cmd->conditional_truth != SHELL_CONDITIONAL_UNKNOWN)
@@ -27713,12 +27715,22 @@ bool shell_dep_flow_scalar_string_predicate(const shell_dep_cmd_t *cmd) {
       shell_ascii_digit((unsigned char)name[0]) ||
       !dep_loop_plain_scalar_name_allowed(name, length))
     return false;
-  if (unary)
-    return true;
-  const char *literal = cmd->conditional_operands[1];
-  return literal && shell_source_visit_static_argument(
+  if (!unary) {
+    const char *literal = cmd->conditional_operands[1];
+    if (!literal || !shell_source_visit_static_argument(
                         literal, cmd->conditional_operand_lengths[1],
-                        dep_single_argument_byte, NULL);
+                        dep_single_argument_byte, NULL))
+      return false;
+  }
+  *out_name = name;
+  *out_length = length;
+  return true;
+}
+
+bool shell_dep_flow_scalar_string_predicate(const shell_dep_cmd_t *cmd) {
+  const char *name;
+  size_t length;
+  return shell_dep_scalar_string_test_name(cmd, &name, &length);
 }
 
 bool shell_dep_job_capture_document(const shell_dep_doc_t *doc) {

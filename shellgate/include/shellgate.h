@@ -5119,6 +5119,11 @@ typedef struct {
   /* ASSIGNED_READ_RECOVERY only. Match the recovery policy on its exact
    * effective head when the declared behavior covers unresolved operands. */
   bool read_recovery_head_only;
+  /* ASSIGNED_READ_RECOVERY with read_recovery_head_only. A handler must
+   * pass exactly the same assigned scalar as one whole quoted operand.
+   * A passive test on that unchanged scalar may discharge its proved
+   * empty lane. Opaque intervening stages cannot prove preservation. */
+  bool read_recovery_preserve_scalar;
 } sg_effect_rule_t;
 
 #define SG_EFFECT_MAX_ATTEMPTS 8u

@@ -11811,6 +11811,36 @@ static void test_declared_read_recovery_is_required_on_assigned_failure(void) {
         SG_VERDICT_DENY, rule.id);
   check(gate, "EXT= read -r item <list || ingest \"$item\"", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, rule.id);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  rule.read_recovery_preserve_scalar = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "IFS= read -r item <list || ingest \"$item\"", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "read -r item <list || ingest \"$other\"", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "read -r item <list || ingest literal", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "read -r left right <list || ingest \"$left\"", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "read -r item <list || { reset_item; ingest \"$item\"; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "read -r item <list || { [[ -z \"$item\" ]] || ingest \"$item\"; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "read -r item <list || { [[ ! -z \"$item\" ]] && ingest \"$item\"; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "read -r item <list || { [[ -z \"$other\" ]] || ingest \"$item\"; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "read -r item <list || { [[ -n \"$item\" ]] || ingest \"$item\"; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "read -r item <list || { if [[ -n \"$route\" ]]; "
+        "then ingest \"$item\"; else ingest \"$item\"; fi; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(recovery);
   st_policy_free(read);

@@ -3588,6 +3588,13 @@ shell_dep_command_path_word_origin(const shell_dep_graph_t *graph,
 bool shell_dep_read_plain_target(const shell_dep_cmd_t *cmd, const char **name,
                                  size_t *length) SHELL_NONNULL(1, 2, 3);
 
+/* Borrow the named operand of a certified passive scalar string test.
+ * Only plain references and supported literal comparisons qualify. The
+ * certificate classifies the operation, not the current scalar value. */
+bool shell_dep_scalar_string_test_name(const shell_dep_cmd_t *cmd,
+                                       const char **name, size_t *length)
+    SHELL_NONNULL(1, 2, 3);
+
 typedef enum {
   SHELL_DEP_WAIT_NOT_OWNING,
   SHELL_DEP_WAIT_OTHER,
