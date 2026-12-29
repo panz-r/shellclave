@@ -11971,6 +11971,58 @@ test_catalogue_protects_only_reached_prior_retention_dependencies(void) {
   st_policy_free(prune);
 }
 
+static void test_declared_worker_lock_order_detects_transitive_cycles(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_BACKGROUND) == SG_OK);
+  st_policy_t *workers = command_policy("pair * *");
+  st_policy_t *admitted = command_policy("pair * *");
+  sg_effect_rule_t rule = {
+      .id = 60672,
+      .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = workers},
+      .second = {.kind = SG_EFFECT_COMMAND, .owner_policy = admitted},
+      .action = SG_EFFECT_REQUIRE_GLOBAL_LOCK_ORDER,
+      .outcome = SG_VERDICT_DENY,
+      .first_lock_argument = 1,
+      .lock_argument_count = 2,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "pair a b & pair a b & wait", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "pair a b & pair b a & wait", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "pair a b & pair b c & pair c a & wait", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  sg_effect_result_t cycle =
+      check(gate, "pair a b & pair b a & pair b c & wait", SG_EFFECT_UNKNOWN,
+            SG_VERDICT_DENY, rule.id);
+  CHECK(graph.nodes[cycle.first_owner].cmd.tokens[2][0] != 'c');
+  check(gate, "pair a b & pair b c & pair a d & wait", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "pair a a & wait", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "pair a b; pair b a", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "pair a \"$next\" & wait", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  rule.lock_argument_count = 9;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first_lock_argument = 2;
+  rule.lock_argument_count = 2;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "pair a b & wait", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  st_policy_t *tagged = command_policy("pair * * *");
+  rule.first.owner_policy = tagged;
+  rule.second.owner_policy = tagged;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "pair a b a & wait", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "pair x a b & pair y b a & wait", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(tagged);
+  st_policy_free(admitted);
+  st_policy_free(workers);
+}
+
 static void
 test_declared_maintenance_time_composes_parent_forks_and_waits(void) {
   sg_gate_t *gate = sg_gate_new();
@@ -71220,6 +71272,7 @@ int main(void) {
   test_declared_rehearsal_protocol_restores_correlated_entry_state();
   test_upgrade_protocol_checks_live_clients_and_independent_phases();
   test_declared_maintenance_time_composes_parent_forks_and_waits();
+  test_declared_worker_lock_order_detects_transitive_cycles();
   test_catalogue_protects_only_reached_prior_retention_dependencies();
   test_final_newline_loss_through_capture_replay();
   test_cartesian_tuples_require_each_field_admitted();

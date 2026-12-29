@@ -4356,6 +4356,12 @@ typedef enum {
    * have exactly one duration declaration. This is not a wall-clock limit. */
   SG_EFFECT_REQUIRE_MODELED_TIME_BOUND,
 
+  /* Require a common lock order for potentially reached selected worker
+   * launches. first selects the worker scope; second independently admits
+   * the invocation contract for blocking, nested, nonreentrant locks.
+   * Cycles in this conservative union are unproved, not actual deadlocks. */
+  SG_EFFECT_REQUIRE_GLOBAL_LOCK_ORDER,
+
   /* A COMMAND_HELPER_KEY labels a wrapper invocation for the same
    * route-local distinct-byte-key caps. Do not mix keys from exclusive
    * alternatives or treat several calls with one key as distinct. */
@@ -5015,6 +5021,10 @@ typedef struct {
   /* REQUIRE_MODELED_TIME_BOUND only. A conservative all-join can charge
    * modeled wait paths without promising that every child was reaped. */
   sg_effect_timing_t timing;
+  /* REQUIRE_GLOBAL_LOCK_ORDER only. One-based first logical argv field and
+   * consecutive lock count (2..8). Every earlier lock remains held until
+   * the worker completes; keys are exact byte identities, not paths. */
+  uint8_t first_lock_argument, lock_argument_count;
 } sg_effect_rule_t;
 
 #define SG_EFFECT_MAX_ATTEMPTS 8u

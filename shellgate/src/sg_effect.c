@@ -5692,6 +5692,13 @@ static bool valid_timing(sg_effect_timing_t timing) {
 
 static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
                                            uint8_t *pipe_rows) {
+  if (r->action == SG_EFFECT_REQUIRE_GLOBAL_LOCK_ORDER
+          ? !r->first_lock_argument || r->lock_argument_count < 2u ||
+                r->lock_argument_count > 8u ||
+                (unsigned)r->first_lock_argument + r->lock_argument_count - 1u >
+                    UINT8_MAX
+          : r->first_lock_argument || r->lock_argument_count)
+    return false;
   const sg_effect_timing_t timing = r->timing;
   if (r->action == SG_EFFECT_REQUIRE_MODELED_TIME_BOUND
           ? !valid_timing(timing)
@@ -6729,6 +6736,11 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
            valid_clause(&r->second) &&
            !r->first.operand_model->route_key_relative_to_invocation &&
            !r->second.operand_model->route_key_relative_to_invocation;
+  if (r->action == SG_EFFECT_REQUIRE_GLOBAL_LOCK_ORDER)
+    return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
+           r->second.kind == SG_EFFECT_COMMAND && r->second.owner_policy &&
+           !r->join && !r->invalidator && valid_clause(&r->first) &&
+           valid_clause(&r->second);
   if (r->action == SG_EFFECT_REQUIRE_MODELED_TIME_BOUND)
     return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
            !r->invalidator && unary_effect_rule(r) && valid_clause(&r->first);
@@ -32201,6 +32213,171 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
   return SG_OK;
 }
 
+enum { EFFECT_LOCK_EDGES = 7u * SHELL_DEP_MAX_NODES };
+_Static_assert(EFFECT_LOCK_EDGES < UINT16_MAX, "lock edge index width");
+
+typedef struct {
+  uint16_t next;
+  uint8_t from, to, owner;
+} effect_lock_edge_t;
+
+typedef struct {
+  uint16_t head[SHELL_DEP_MAX_NODES], indegree[SHELL_DEP_MAX_NODES], used;
+  effect_lock_edge_t edges[EFFECT_LOCK_EDGES];
+} effect_lock_graph_t;
+
+static SHELL_NONNULL(1) void lock_order_edge(effect_lock_graph_t *order,
+                                             uint8_t from, uint8_t to,
+                                             uint8_t owner) {
+  order->edges[order->used] =
+      (effect_lock_edge_t){order->head[from], from, to, owner};
+  order->head[from] = order->used++;
+  ++order->indegree[to];
+}
+
+static SHELL_NONNULL(1) uint8_t
+    lock_order_cycle_owner(effect_lock_graph_t *order, unsigned keys) {
+  uint8_t queue[SHELL_DEP_MAX_NODES];
+  unsigned read = 0, write = 0;
+  for (unsigned i = 0; i < keys; ++i)
+    if (!order->indegree[i])
+      queue[write++] = (uint8_t)i;
+  while (read < write) {
+    uint8_t from = queue[read++];
+    for (uint16_t i = order->head[from]; i != UINT16_MAX;
+         i = order->edges[i].next) {
+      uint8_t to = order->edges[i].to;
+      if (!--order->indegree[to])
+        queue[write++] = to;
+    }
+  }
+  if (write == keys)
+    return SHELL_FLOW_NO_OWNER;
+
+  /* Kahn's residual also contains followers of cycles. Walking backward
+   * through one residual predecessor per vertex reaches a real cycle;
+   * report one of its owners rather than an arbitrary downstream edge. */
+  /* The outgoing lists are dead. Reuse their heads for incoming edges. */
+  uint16_t *predecessor = order->head;
+  uint16_t link = UINT16_MAX;
+  for (uint16_t i = 0; i < order->used; ++i) {
+    effect_lock_edge_t edge = order->edges[i];
+    if (order->indegree[edge.from] && order->indegree[edge.to]) {
+      predecessor[edge.to] = i;
+      link = i;
+    }
+  }
+  shell_flow_owner_set_t seen = {0};
+  while (link != UINT16_MAX) {
+    effect_lock_edge_t edge = order->edges[link];
+    if (shell_flow_owner_contains(&seen, edge.to))
+      return edge.owner;
+    shell_flow_owner_insert(&seen, edge.to);
+    link = predecessor[edge.from];
+  }
+  return SHELL_FLOW_NO_OWNER;
+}
+
+/* Adjacent edges suffice: holding every previous lock makes earlier
+ * acquisition constraints transitive. Don't retain a partial row when
+ * an expansion or missing field prevents proof of the complete sequence. */
+static SHELL_NONNULL(1, 3, 5, 6) bool read_lock_order(
+    const unsigned char *argv, size_t length, const sg_effect_rule_t *rule,
+    uint8_t owner, route_keys_t *keys, effect_lock_graph_t *order) {
+  shell_netstring_iter_t iter;
+  shell_netstring_iter_init(&iter, argv, length);
+  shell_netstring_view_t field;
+  uint8_t sequence[8];
+  unsigned collected = 0;
+  unsigned end =
+      (unsigned)rule->first_lock_argument + rule->lock_argument_count;
+  for (unsigned i = 0; i < end; ++i) {
+    if (shell_netstring_iter_next(&iter, &field) != SHELL_NETSTRING_OK)
+      return false;
+    if (i < rule->first_lock_argument)
+      continue;
+    if (!field.payload_length || field.payload_length > UINT16_MAX)
+      return false;
+    uint8_t key = route_key_label(keys, (const char *)field.payload,
+                                  (uint16_t)field.payload_length);
+    if (!key)
+      return false;
+    sequence[collected++] = (uint8_t)(key - 1u);
+  }
+  for (unsigned i = 1; i < collected; ++i)
+    lock_order_edge(order, sequence[i - 1u], sequence[i], owner);
+  return true;
+}
+
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
+    eval_global_lock_order(const sg_effect_step_t *step,
+                           const shell_dep_graph_t *graph,
+                           background_parent_cache_t *parent,
+                           command_subject_index_t *subjects, uint32_t *visits,
+                           sg_effect_result_t *best, int *rank) {
+  sg_error_t error = prepare_background_parent(graph, 1, visits, parent);
+  if (error != SG_OK || !parent->candidates)
+    return error;
+  route_keys_t keys;
+  route_keys_init(&keys);
+  effect_lock_graph_t order = {.used = 0};
+  memset(order.head, 0xff, sizeof(order.head));
+  memset(order.indegree, 0, sizeof(order.indegree));
+  uint8_t unknown = SHELL_FLOW_NO_OWNER;
+  bool modeled = parent->available && parent->complete_launch_index;
+  const shell_flow_owner_set_t *candidates =
+      modeled ? &parent->reached_launches : &parent->candidate_launches;
+  for (uint8_t owner = shell_flow_owner_next(candidates, 0);
+       owner != SHELL_FLOW_NO_OWNER;
+       owner = shell_flow_owner_next(candidates, (uint8_t)(owner + 1u))) {
+    uint32_t charge =
+        step->rule.first_lock_argument + step->rule.lock_argument_count;
+    if (charge > SG_EFFECT_MAX_VISITS - *visits)
+      return SG_ERR_TRUNC;
+    *visits += charge;
+    const shell_dep_node_t *node = &graph->nodes[owner];
+    unsigned char frame[EFFECT_ARGV_CAPACITY];
+    effect_argv_cursor_t cursor = {0};
+    const unsigned char *argv =
+        effect_argv_cache_lookup(subjects, node, &cursor);
+    if (!argv &&
+        append_effect_argv(node, subjects->arguments, 0, frame, &cursor)) {
+      argv = frame;
+      effect_argv_cache_record(subjects, node, argv, &cursor);
+    }
+    fact_truth_t scope =
+        argv ? framed_command_test(node, step->rule.first.owner_policy, argv,
+                                   cursor.used, subjects, &error)
+             : FACT_UNKNOWN;
+    if (error != SG_OK)
+      return error;
+    if (scope == FACT_NO)
+      continue;
+    fact_truth_t form =
+        scope == FACT_YES && modeled
+            ? framed_command_test(node, step->rule.second.owner_policy, argv,
+                                  cursor.used, subjects, &error)
+            : FACT_UNKNOWN;
+    if (error != SG_OK)
+      return error;
+    if (form != FACT_YES ||
+        !read_lock_order(argv, cursor.used, &step->rule, owner, &keys, &order))
+      if (unknown == SHELL_FLOW_NO_OWNER)
+        unknown = owner;
+  }
+  uint32_t charge = 2u * order.used + keys.count;
+  if (charge > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += charge;
+  uint8_t witness = lock_order_cycle_owner(&order, keys.count);
+  if (witness == SHELL_FLOW_NO_OWNER)
+    witness = unknown;
+  if (witness != SHELL_FLOW_NO_OWNER)
+    consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, witness,
+             UINT32_MAX);
+  return SG_OK;
+}
+
 /* Bound a single parent scope over modeled prefixes. Do not equate
  * selected source launches with currently running OS processes. */
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
@@ -42517,6 +42694,13 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
           step, graph, modeled ? &flow : NULL, modeled ? &reached : NULL,
           modeled ? &commands : NULL, &setup_opens, &subjects, &prior_file_test,
           &visits, &best, &rank, modeled ? &pipeline_status : NULL, &schedule);
+      if (error != SG_OK)
+        return error;
+      continue;
+    }
+    if (step->rule.action == SG_EFFECT_REQUIRE_GLOBAL_LOCK_ORDER) {
+      error = eval_global_lock_order(step, graph, &background_parent, &subjects,
+                                     &visits, &best, &rank);
       if (error != SG_OK)
         return error;
       continue;
