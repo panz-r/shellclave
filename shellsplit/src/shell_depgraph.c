@@ -53497,7 +53497,8 @@ static bool dep_validation_consumer(
  * Copy bounded operands into private source storage and suspend any active
  * analysis operation, so validation neither allocates nor borrows its scratch.
  * A proof beyond this small verification budget remains conservative. */
-static bool dep_static_conditional_truth_valid(const shell_dep_cmd_t *cmd) {
+static bool dep_static_conditional_truth_valid(const shell_dep_cmd_t *cmd,
+                                               bool c_locale) {
   char source[4096];
   size_t left = cmd->conditional_operand_lengths[0];
   size_t right = cmd->conditional_operand_count == 2
@@ -53525,7 +53526,7 @@ static bool dep_static_conditional_truth_valid(const shell_dep_cmd_t *cmd) {
     shell_decimal_capture_t capture;
     shell_decimal_capture_result_t result =
         shell_conditional_source_decimal_capture(source + left, right, source,
-                                                 left, &capture);
+                                                 left, c_locale, &capture);
     bool matched = result == SHELL_DECIMAL_CAPTURE_MATCH;
     uint8_t bounds[4] = {0};
     if (matched && capture.whole_end <= UINT8_MAX) {
@@ -57892,14 +57893,18 @@ dep_validate_graph(const shell_dep_graph_t *g) {
              shell_conditional_order(predicate) ||
              shell_conditional_pattern(predicate) ||
              predicate == SHELL_CONDITIONAL_DECIMAL_CAPTURE) &&
-            !dep_static_conditional_truth_valid(&n->cmd))
+            !dep_static_conditional_truth_valid(
+                &n->cmd,
+                g->entry_character_mode == SHELL_DEP_ENTRY_CHARACTERS_C_POSIX))
           dep_validation_error(
               &r, "CMD node %u: inconsistent binary string truth", i);
         if (n->cmd.conditional_operand_count == 1 &&
             (predicate == SHELL_CONDITIONAL_TERMINAL ||
              predicate == SHELL_CONDITIONAL_OPTION_SET ||
              predicate == SHELL_CONDITIONAL_POSITIONAL_SET) &&
-            !dep_static_conditional_truth_valid(&n->cmd))
+            !dep_static_conditional_truth_valid(
+                &n->cmd,
+                g->entry_character_mode == SHELL_DEP_ENTRY_CHARACTERS_C_POSIX))
           dep_validation_error(
               &r, "CMD node %u: inconsistent runtime unary truth", i);
         if (n->cmd.conditional_operand_count == 1 &&

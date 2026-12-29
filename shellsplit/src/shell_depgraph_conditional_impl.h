@@ -368,6 +368,8 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_dep_error_t
         shell_conditional_source_decimal_capture(
             source + primary->operands[1], primary->operand_lengths[1],
             source + primary->operands[0], primary->operand_lengths[0],
+            ctx->limits->entry_character_mode ==
+                SHELL_DEP_ENTRY_CHARACTERS_C_POSIX,
             &capture);
     bool matched = match == SHELL_DECIMAL_CAPTURE_MATCH;
     known = match != SHELL_DECIMAL_CAPTURE_UNCOVERED;

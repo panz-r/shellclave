@@ -347,14 +347,15 @@ shell_decimal_capture_result_t shell_conditional_decimal_capture(
 
 shell_decimal_capture_result_t shell_conditional_source_decimal_capture(
     const char *pattern, size_t pattern_length, const char *subject,
-    size_t subject_length, shell_decimal_capture_t *capture) {
+    size_t subject_length, bool c_locale, shell_decimal_capture_t *capture) {
   size_t first, after;
   if (!conditional_decimal_subject_span(subject, subject_length, &first,
                                         &after))
     return SHELL_DECIMAL_CAPTURE_UNCOVERED;
   shell_decimal_capture_t exact;
   shell_decimal_capture_result_t result = shell_conditional_decimal_capture(
-      pattern, pattern_length, subject + first, after - first, false, &exact);
+      pattern, pattern_length, subject + first, after - first, c_locale,
+      &exact);
   if (result == SHELL_DECIMAL_CAPTURE_MATCH)
     *capture = (shell_decimal_capture_t){
         exact.whole_start + first, exact.whole_end + first,
@@ -1168,7 +1169,7 @@ static SHELL_NONNULL(1, 2, 3, 4) bool conditional_evaluate(
     shell_decimal_capture_result_t result =
         shell_conditional_source_decimal_capture(
             source + condition->operands[1], condition->operand_lengths[1],
-            subject, subject_length, &capture);
+            subject, subject_length, false, &capture);
     if (result == SHELL_DECIMAL_CAPTURE_UNCOVERED)
       return false;
     *truth = (result == SHELL_DECIMAL_CAPTURE_MATCH) != condition->negated;

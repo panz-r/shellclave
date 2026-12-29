@@ -4953,6 +4953,40 @@ static void unproved_decimal_range_replaces_but_does_not_attest_register(void) {
   CHECK(branches == 2u && retained == 1u);
 }
 
+static void decimal_range_attests_register_only_under_c_posix(void) {
+  static shell_dep_graph_t dep;
+  static const char source[] = "[[ 'invoice inv42' =~ inv([0-9]+) ]]; inspect";
+  static const char miss[] = "[[ 'invoice invxx' =~ inv([0-9]+) ]]; inspect";
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  for (uint8_t mode = 0; mode <= SHELL_DEP_ENTRY_CHARACTERS_UTF8; ++mode) {
+    limits.entry_character_mode = mode;
+    CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u,
+                                          "/project", &limits,
+                                          &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    const char *value;
+    size_t length;
+    shell_dep_capture_state_t state =
+        shell_dep_decimal_capture_slot(&dep.nodes[0].cmd, 1u, &value, &length);
+    if (mode == SHELL_DEP_ENTRY_CHARACTERS_C_POSIX) {
+      CHECK(state == SHELL_DEP_CAPTURE_SET);
+      CHECK(length == 2u && !memcmp(value, "42", 2u));
+      dep.entry_character_mode = SHELL_DEP_ENTRY_CHARACTERS_UTF8;
+      CHECK(!shell_dep_graph_validate(&dep).valid);
+    } else {
+      CHECK(state == SHELL_DEP_CAPTURE_UNPROVED);
+    }
+  }
+  limits.entry_character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+  CHECK(shellsplit_test_dep_graph_parse(miss, sizeof miss - 1u, "/project",
+                                        &limits, &dep) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&dep).valid);
+  const char *value;
+  size_t length;
+  CHECK(shell_dep_decimal_capture_slot(&dep.nodes[0].cmd, 1u, &value,
+                                       &length) == SHELL_DEP_CAPTURE_CLEARED);
+}
+
 static void decimal_capture_agreement_keeps_recipe_not_occurrence(void) {
   static shell_dep_graph_t dep;
   static const struct {
@@ -21546,6 +21580,7 @@ int main(void) {
   scalar_length_uses_only_the_attested_exec_locale_lane();
   entry_scalar_origin_is_shared_until_any_possible_write();
   unproved_decimal_range_replaces_but_does_not_attest_register();
+  decimal_range_attests_register_only_under_c_posix();
   retained_errexit_contract_controls_all_compatible_projections();
   barrier_origins_split_only_definite_wait_epochs();
   finite_protocol_checks_each_reached_commit();

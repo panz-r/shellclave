@@ -563,8 +563,8 @@ shell_conditional_decimal_subject_quote_width(const char *text, size_t length) {
 }
 shell_decimal_capture_result_t shell_conditional_source_decimal_capture(
     const char *pattern, size_t pattern_length, const char *subject,
-    size_t subject_length, shell_decimal_capture_t *capture)
-    SHELL_NONNULL(1, 3, 5);
+    size_t subject_length, bool c_locale, shell_decimal_capture_t *capture)
+    SHELL_NONNULL(1, 3, 6);
 
 bool shell_conditional_word_dynamic(const char *word, size_t length)
     SHELL_NONNULL(1);
