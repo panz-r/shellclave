@@ -1169,6 +1169,9 @@ typedef enum {
   SHELL_FLOW_TIME_FOREGROUND,
   SHELL_FLOW_TIME_LAUNCH,
   SHELL_FLOW_TIME_JOIN_ALL,
+  /* In an acyclic declared schedule, join only the latest modeled launch.
+   * Cyclic schedule queries conservatively charge an all-join instead. */
+  SHELL_FLOW_TIME_JOIN_LATEST,
 } shell_flow_time_kind_t;
 
 typedef struct {

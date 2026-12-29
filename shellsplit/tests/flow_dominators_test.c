@@ -19220,6 +19220,47 @@ static void trace_oracle_walk(const shell_flow_graph_t *g, uint16_t at,
                       first, length, agrees);
 }
 
+static void parent_clock_can_join_only_the_latest_launch(void) {
+  shell_flow_graph_t graph = {.point_count = 6};
+  graph.points[0] =
+      (shell_flow_point_t){.successor = {1, 2}, .successor_count = 2};
+  graph.points[1] =
+      (shell_flow_point_t){.successor = {3}, .successor_count = 1};
+  graph.points[2] = graph.points[1];
+  graph.points[3] =
+      (shell_flow_point_t){.successor = {4}, .successor_count = 1};
+  graph.points[4] =
+      (shell_flow_point_t){.successor = {5}, .successor_count = 1};
+  shell_flow_time_event_t events[] = {
+      {20, SHELL_FLOW_TIME_LAUNCH},     {7, SHELL_FLOW_TIME_FOREGROUND},
+      {0, SHELL_FLOW_TIME_NONE},        {2, SHELL_FLOW_TIME_LAUNCH},
+      {0, SHELL_FLOW_TIME_JOIN_LATEST}, {0, SHELL_FLOW_TIME_NONE},
+  };
+  shell_flow_point_set_t reached, observe = {0};
+  shell_flow_point_insert(&observe, 5);
+  shell_flow_schedule_t schedule;
+  shell_flow_forward_index(&graph, 0, &reached);
+  shell_flow_schedule_build(&graph, &reached, &schedule);
+  shell_flow_time_bound_t parent =
+      shell_flow_time_bound_parent(&graph, &schedule, events, &observe);
+  CHECK(parent.units == 9u && parent.point == 5u);
+  CHECK(shell_flow_time_bound(&graph, &schedule, events, &observe).units ==
+        20u);
+  events[3].units = 0;
+  CHECK(
+      shell_flow_time_bound_parent(&graph, &schedule, events, &observe).units ==
+      7u);
+  /* A cyclic schedule cannot use one static source as a particular
+   * launch instance. It falls back to joining all modeled workers. */
+  graph.points[2] =
+      (shell_flow_point_t){.successor = {2, 3}, .successor_count = 2};
+  shell_flow_forward_index(&graph, 0, &reached);
+  shell_flow_schedule_build(&graph, &reached, &schedule);
+  CHECK(
+      shell_flow_time_bound_parent(&graph, &schedule, events, &observe).units ==
+      20u);
+}
+
 static void bare_case_selector_retains_exclusive_arm_routes(void) {
   static shell_dep_graph_t dep;
   static const char *selectors[] = {"$state", "${state}", "\"$state\""};
@@ -19299,6 +19340,7 @@ static void ordered_observations_compare_complete_walks(void) {
 int main(void) {
   ordered_observations_compare_complete_walks();
   bare_case_selector_retains_exclusive_arm_routes();
+  parent_clock_can_join_only_the_latest_launch();
   metered_certified_argv_seek_resumes_without_recount();
   selective_family_batches_share_only_topology();
   selective_family_topology_summary_is_not_a_proof();

@@ -2836,7 +2836,7 @@ bool shell_flow_observation_trace_agrees(
 }
 
 typedef struct {
-  uint64_t parent, worker;
+  uint64_t parent, worker, latest;
 } flow_time_prefix_t;
 
 static uint64_t flow_time_add(uint64_t base, uint32_t units) {
@@ -2852,14 +2852,18 @@ static flow_time_prefix_t flow_time_step(flow_time_prefix_t now,
     now.parent = flow_time_add(now.parent, event.units);
     break;
   case SHELL_FLOW_TIME_LAUNCH: {
-    uint64_t completion = flow_time_add(now.parent, event.units);
-    if (completion > now.worker)
-      now.worker = completion;
+    now.latest = flow_time_add(now.parent, event.units);
+    if (now.latest > now.worker)
+      now.worker = now.latest;
     break;
   }
   case SHELL_FLOW_TIME_JOIN_ALL:
     if (now.worker > now.parent)
       now.parent = now.worker;
+    break;
+  case SHELL_FLOW_TIME_JOIN_LATEST:
+    if (now.latest > now.parent)
+      now.parent = now.latest;
     break;
   case SHELL_FLOW_TIME_NONE:
     break;
@@ -2873,6 +2877,8 @@ static inline SHELL_NONNULL(2) void flow_time_merge(flow_time_prefix_t now,
     to->parent = now.parent;
   if (now.worker > to->worker)
     to->worker = now.worker;
+  if (now.latest > to->latest)
+    to->latest = now.latest;
 }
 
 static inline SHELL_NONNULL(1, 2) void flow_time_observe(
@@ -2937,7 +2943,8 @@ static SHELL_NONNULL(1, 4) flow_time_prefix_t
       if (event.units > longest)
         longest = event.units;
     }
-    join |= event.kind == SHELL_FLOW_TIME_JOIN_ALL;
+    join |= event.kind == SHELL_FLOW_TIME_JOIN_ALL ||
+            event.kind == SHELL_FLOW_TIME_JOIN_LATEST;
   }
   if (join && longest)
     prefix.parent = UINT64_MAX;
@@ -2969,8 +2976,12 @@ static SHELL_NONNULL(1, 2, 3, 4) shell_flow_time_bound_t
     if (shell_flow_component_is_cyclic(components, c))
       now = flow_time_component_close(components->points + first,
                                       (uint16_t)(last - first), now, events);
-    else
-      now = flow_time_step(now, events[components->points[first]]);
+    else {
+      shell_flow_time_event_t event = events[components->points[first]];
+      if (event.kind == SHELL_FLOW_TIME_JOIN_LATEST)
+        event.kind = SHELL_FLOW_TIME_JOIN_ALL;
+      now = flow_time_step(now, event);
+    }
     for (uint16_t i = first; i < last; ++i) {
       uint16_t at = components->points[i];
       flow_time_observe(observed, &bound, at, now, parent_only);
