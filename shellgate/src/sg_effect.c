@@ -34036,8 +34036,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
                        mode == SHELL_DEP_PATH_OPEN_APPEND);
       if (path != FACT_YES || node->type != SHELL_NODE_CMD ||
           node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count ||
-          node->cmd.group_depth || node->execution_ordinal ||
-          node->cmd.status_pipeline || !blocking_direction)
+          (node->cmd.group_kinds & SHELL_GROUP_SUBSHELL) ||
+          node->execution_ordinal || node->cmd.status_pipeline ||
+          !blocking_direction)
         goto opaque;
       fact_truth_t subject =
           memoized_command_test(subjects, node, role->owner_policy, &error);
