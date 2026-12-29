@@ -4373,7 +4373,8 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
         c->kind != SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_ENV_PATH_LIST)))
     return false;
   if (c->workspace_cwd_most_specific_root &&
-      (c->kind != SG_EFFECT_COMMAND_CWD_IN_ENV_PATH_LIST ||
+      ((c->kind != SG_EFFECT_COMMAND_CWD_IN_ENV_PATH_LIST &&
+        c->kind != SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST) ||
        c->workspace_root_position))
     return false;
   if (c->workspace_root_precedence && !env_workspace_kind(c->kind) &&
@@ -5394,9 +5395,19 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       (r->first.count_pathname_contributing_words ||
        r->second.count_pathname_contributing_words))
     return false;
+  if ((r->first.kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST &&
+       r->first.workspace_cwd_most_specific_root &&
+       !r->pathname_budget_per_workspace) ||
+      (r->second.kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST &&
+       r->second.workspace_cwd_most_specific_root) ||
+      (r->invalidator &&
+       r->invalidator->kind == SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST &&
+       r->invalidator->workspace_cwd_most_specific_root))
+    return false;
   if (r->pathname_budget_per_workspace &&
       (!directory_budget || !unary_effect_rule(r) ||
-       !r->first.workspace_root_position ||
+       (!r->first.workspace_root_position &&
+        !r->first.workspace_cwd_most_specific_root) ||
        !workspace_path_set_role(&r->first) || !r->max_attempts ||
        r->max_attempts > SHELL_FLOW_MAX_ATTEMPT_LIMIT))
     return false;
@@ -20652,11 +20663,9 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) fact_truth_t
   return launch_env_values_test(&actual, test, paths, absence);
 }
 
-static SHELL_NONNULL(1, 2) sg_effect_operand_bytes_t
-    workspace_lane_cwd(const shell_dep_graph_t *graph,
-                       const sg_effect_clause_t *clause, uint32_t offset) {
-  if (!clause->relative_environment_root)
-    return (sg_effect_operand_bytes_t){0};
+static SHELL_NONNULL(1) sg_effect_operand_bytes_t
+    canonical_workspace_lane_cwd(const shell_dep_graph_t *graph,
+                                 uint32_t offset) {
   const char *path = graph->cwd_buf.data + offset;
   size_t length = strlen(path);
   return valid_path_components(path, length, true)
@@ -20668,6 +20677,14 @@ typedef struct {
   workspace_winner_t shared;
   document_key_view_t absolute_root_tail;
 } symbolic_executable_workspace_t;
+
+static SHELL_NONNULL(1, 2) sg_effect_operand_bytes_t
+    workspace_lane_cwd(const shell_dep_graph_t *graph,
+                       const sg_effect_clause_t *clause, uint32_t offset) {
+  return clause->relative_environment_root
+             ? canonical_workspace_lane_cwd(graph, offset)
+             : (sg_effect_operand_bytes_t){0};
+}
 
 static SHELL_NONNULL(2) fact_truth_t
     test_symbolic_executable_workspace(sg_effect_operand_bytes_t bytes,
@@ -28600,10 +28617,36 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
     sg_effect_operand_bytes_t cwd = workspace_tail_root_anchor(
         graph, cmd, selector, helper, offset, &scope->helper_anchor[lane]);
     for (uint8_t j = 0; j < winners->count; ++j) {
-      scope->validity[lane][j] = project_selected_workspace_roots(
+      launch_environment_root_list_t *roots = &scope->roots[lane][j];
+      fact_truth_t shape = project_selected_workspace_roots(
           winners->values[j], cwd, selector,
-          workspace_tail_root_list(selector->kind), &scope->roots[lane][j],
+          workspace_tail_root_list(selector->kind), roots,
           selector->workspace_root_position);
+      if (selector->workspace_cwd_most_specific_root && shape == FACT_YES &&
+          roots->count) {
+        sg_effect_operand_bytes_t launch =
+            offset == UINT32_MAX ? canonical_command_cwd(graph, cmd)
+                                 : canonical_workspace_lane_cwd(graph, offset);
+        if (!launch.data)
+          shape = FACT_UNKNOWN;
+        else {
+          if (roots->count > SG_EFFECT_MAX_VISITS - *visits)
+            return SG_ERR_TRUNC;
+          *visits += roots->count;
+          workspace_root_masks_t ownership = most_specific_workspace_path(
+              (document_key_view_t){launch.data, launch.length, false}, roots,
+              (uint8_t)((1u << roots->count) - 1u), false, false, 0u, 0u);
+          if (ownership.proved) {
+            roots->members[0] = roots->members[shell_ctz32(ownership.proved)];
+            roots->count = 1u;
+          } else if (ownership.possible) {
+            shape = FACT_UNKNOWN;
+          } else {
+            roots->count = 0u;
+          }
+        }
+      }
+      scope->validity[lane][j] = shape;
     }
   }
   return SG_OK;
@@ -32065,7 +32108,8 @@ static SHELL_NONNULL(1, 2, 6, 7, 11) sg_error_t covered_path_tail_tally(
       cmd->cwd_alternate &&
       (!tail.directory.data || tail.directory.data[0] != '/' ||
        (helper && helper->scope_path_at_command_cwd) ||
-       (workspace && workspace_selector->relative_environment_root) ||
+       (workspace && (workspace_selector->relative_environment_root ||
+                      workspace_selector->workspace_cwd_most_specific_root)) ||
        (scope && scope->kind == SG_EFFECT_PATHNAME_OPEN_BUDGET_IN_CWD_TREE));
   unsigned lanes = 1u + wrapper_lanes;
   for (unsigned lane = 0; lane < lanes; ++lane) {
@@ -32112,6 +32156,13 @@ static SHELL_NONNULL(1, 2, 6, 7, 11) sg_error_t covered_path_tail_tally(
             workspace, workspace_selector, lane, world,
             (document_key_view_t){declared.data, declared.length, false},
             symbolic);
+      } else if (workspace &&
+                 workspace_selector->workspace_cwd_most_specific_root) {
+        world_root = world >= workspace->count ||
+                             workspace->validity[lane][world] != FACT_YES
+                         ? FACT_UNKNOWN
+                     : workspace->roots[lane][world].count ? FACT_YES
+                                                           : FACT_NO;
       }
       path_tail_t remaining = tail;
       pathname_count_cursor_t match_cursor =

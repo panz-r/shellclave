@@ -2498,8 +2498,12 @@ typedef struct {
   /* On CWD_IN_ENV_PATH_LIST, use its deepest lexical containing root,
    * rather than a fixed slot or an existential match. Background pending
    * budgets and qualified completion selectors can use this root as their
-   * key. Strictness and depth apply after choosing the root. Equal-depth
-   * candidates retain authored order; unknown CWD is not evidence. */
+   * key. A direct FILE_TAIL_IN_ENV_PATH_LIST per-workspace pathname budget
+   * may also choose its invocation/checkpoint key by CWD. For the latter,
+   * strictness and depth constrain targets, not the CWD used to choose. */
+  /* For CWD_IN_ENV_PATH_LIST strictness and depth apply after choosing the
+   * root. Equal-depth candidates retain authored order; unknown CWD is not
+   * evidence. */
   bool workspace_cwd_most_specific_root;
   /* For ARG_IN_MARKED_TAIL, HELPER_ARG_IN_MARKED_TAIL and single-field
    * helper origin guards, count the selected final argument from the
@@ -4293,7 +4297,8 @@ typedef struct {
    * all be independent source-literal fields on this checkpoint.
    * Expanded equal bytes do not certify its authored counting boundary. */
   uint64_t pathname_budget_checkpoint_literal_argv;
-  /* A unary total workspace pathname budget with workspace_root_position:
+  /* A unary total workspace pathname budget with workspace_root_position
+   * or a direct tail with workspace_cwd_most_specific_root:
    * check the bound independently for each represented lexical workspace
    * on a route, rather than sharing a global count. Use a cap in the
    * bounded per-key range. Finite covered workspace alternatives retain

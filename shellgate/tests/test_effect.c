@@ -28032,6 +28032,89 @@ static void test_path_attempts_between_admitted_checkpoints(void) {
   st_policy_free(prune);
 }
 
+static void test_path_attempts_choose_workspace_by_launch_cwd(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *owner = command_policy("publish_fixture *");
+  st_policy_t *flow = command_policy("cd *");
+  add_command_pattern(flow, "exit 1");
+  add_command_pattern(flow, "true");
+  add_command_pattern(flow, "checkpoint_fixture named");
+  st_policy_t *checkpoint = command_policy("checkpoint_fixture named");
+  CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
+  CHECK(sg_gate_add_policy_borrowed(gate, flow, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = owner,
+      .command = OPERAND_TEXT("publish_fixture"),
+      .argument = 1u,
+  };
+  sg_effect_rule_t rule = {
+      .id = 62779,
+      .action = SG_EFFECT_DENY_IF_TOTAL_PATH_ATTEMPTS_EXCEED,
+      .outcome = SG_VERDICT_DENY,
+      .max_attempts = 1u,
+      .first = {.kind = SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST,
+                .owner_policy = owner,
+                .operand_model = &model,
+                .environment_name = "ROOTS",
+                .environment_name_length = 5u,
+                .workspace_cwd_most_specific_root = true},
+      .pathname_budget_per_workspace = true,
+      .pathname_budget_checkpoint = checkpoint,
+      .pathname_budget_checkpoint_per_workspace = true,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "cd /project/nested || exit 1; "
+        "ROOTS=/project:/project/nested publish_fixture /project/nested/a; "
+        "ROOTS=/project/nested:/project publish_fixture /project/nested/b",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "cd /project/nested || exit 1; "
+        "ROOTS=/project:/project/nested publish_fixture /project/nested/a; "
+        "cd /project || exit 1; "
+        "ROOTS=/project:/project/nested publish_fixture /project/nested/b",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "cd /project/nested || exit 1; "
+        "ROOTS=/project:/project/nested publish_fixture /project/nested/a; "
+        "ROOTS=/project:/project/nested publish_fixture /project/other",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "cd /project/nested || exit 1; "
+        "ROOTS=/project:/project/nested publish_fixture /project/nested/a; "
+        "ROOTS=/project/nested:/project checkpoint_fixture named || exit 1; "
+        "ROOTS=/project:/project/nested publish_fixture /project/nested/b",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "cd /project/nested || exit 1; "
+        "ROOTS=/project:/project/nested publish_fixture /project/nested/a; "
+        "cd /project || exit 1; "
+        "ROOTS=/project:/project/nested checkpoint_fixture named || exit 1; "
+        "cd /project/nested || exit 1; "
+        "ROOTS=/project:/project/nested publish_fixture /project/nested/b",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_REQUIRE_TOTAL_PATH_ATTEMPTS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "cd /project/nested || exit 1; "
+        "ROOTS=/project:/project/nested publish_fixture /project/nested/a; "
+        "ROOTS=\"$root\" checkpoint_fixture named || exit 1; "
+        "ROOTS=/project:/project/nested publish_fixture /project/nested/b",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.workspace_root_position = 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.first.workspace_root_position = 0u;
+  rule.pathname_budget_per_workspace = false;
+  rule.pathname_budget_checkpoint_per_workspace = false;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(checkpoint);
+  st_policy_free(flow);
+  st_policy_free(owner);
+}
+
 static void test_path_attempts_are_bounded_by_lexical_workspace(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -66859,6 +66942,7 @@ int main(void) {
   test_declared_path_tail_route_budgets();
   test_path_attempts_between_admitted_checkpoints();
   test_path_attempts_are_bounded_by_lexical_workspace();
+  test_path_attempts_choose_workspace_by_launch_cwd();
   test_pathname_budget_uses_each_occurrence_workspace();
   test_workspace_tail_selects_declared_root_position();
   test_combined_pathname_open_budget();
