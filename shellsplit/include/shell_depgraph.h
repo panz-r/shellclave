@@ -1812,6 +1812,14 @@ typedef struct {
 
 /* --- API --- */
 
+/* Classify the entire operand suffix of one static direct or
+ * command-search invocation, not the syntax of an arbitrary argument. A
+ * positive result has exactly one authored word after the effective
+ * executable and that word denotes the current positional frame. This
+ * does not bind that frame to entry, or imply an exact output length. */
+shell_positional_word_t shell_dep_positional_tail(const shell_dep_node_t *node)
+    SHELL_NONNULL(1);
+
 /* Compact edge IDs ordered by the original graph. Slot zero is stdout,
  * slot one stderr. The two ordered spans grow from opposite ends of the
  * same array: an edge belongs to at most one stream. */

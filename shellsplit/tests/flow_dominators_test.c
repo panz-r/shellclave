@@ -5790,6 +5790,53 @@ static void direct_status_case_producer(void) {
   }
 }
 
+static void entry_positional_suffix(void) {
+  static const struct {
+    const char *script;
+    shell_positional_word_t suffix;
+    bool entry, modeled;
+  } cases[] = {
+      {"forward \"$@\"", SHELL_POSITIONAL_WORD_VECTOR, true, true},
+      {"command -- forward \"${@}\"", SHELL_POSITIONAL_WORD_VECTOR, false,
+       false},
+      {"forward \"$*\"", SHELL_POSITIONAL_WORD_JOINED, true, true},
+      {"forward \"$@\" >report", SHELL_POSITIONAL_WORD_VECTOR, true, true},
+      {"forward before \"$@\"", SHELL_POSITIONAL_WORD_OTHER, true, true},
+      {"forward \"$@\" after", SHELL_POSITIONAL_WORD_OTHER, true, true},
+      {"shift; forward \"$@\"", SHELL_POSITIONAL_WORD_VECTOR, false, true},
+      {"set -- forced; forward \"$@\"", SHELL_POSITIONAL_WORD_VECTOR, false,
+       true},
+      {"{ forward \"$@\"; }", SHELL_POSITIONAL_WORD_VECTOR, false, true},
+  };
+  static shell_dep_graph_t dep;
+  shell_flow_graph_t flow;
+  for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
+    const char *source = cases[t].script;
+    CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    CHECK(shell_flow_graph_build(&dep, &flow) == cases[t].modeled);
+    uint16_t entry = cases[t].modeled
+                         ? shell_flow_entry_positional_invocation(&flow)
+                         : SHELL_FLOW_NO_POINT;
+    unsigned found = 0;
+    for (uint32_t owner = 0; owner < dep.node_count; ++owner) {
+      const shell_dep_node_t *node = &dep.nodes[owner];
+      if (node->type != SHELL_NODE_CMD || !node->cmd.effective_command_known)
+        continue;
+      uint32_t head = node->cmd.effective_command_token;
+      if (node->cmd.token_lens[head] != 7 ||
+          memcmp(node->cmd.tokens[head], "forward", 7))
+        continue;
+      CHECK(shell_dep_positional_tail(node) == cases[t].suffix);
+      CHECK((entry != SHELL_FLOW_NO_POINT &&
+             flow.points[entry].owner == owner) == cases[t].entry);
+      ++found;
+    }
+    CHECK(found == 1);
+  }
+}
+
 static void excluded_case_commands(void) {
   static const char *source =
       "case build in other) if probe; then (skipped); else also_skipped; "
@@ -18460,6 +18507,7 @@ int main(void) {
   case_incoming_status_dispatch();
   exact_incoming_status_edge();
   direct_status_case_producer();
+  entry_positional_suffix();
   excluded_case_commands();
   wide_case_routes();
   uncertified_compounds();

@@ -264,6 +264,15 @@ shell_flow_path_setup_order_t shell_flow_path_setup_order(
     const shell_dep_graph_t *graph, const shell_flow_path_setup_index_t *index,
     uint32_t first, uint32_t second) SHELL_NONNULL(1, 2);
 
+/* Return the single foreground invocation entered directly from shell
+ * entry, optionally after its own successful certified literal descriptor
+ * setup. No earlier command or independent scope can change the positional
+ * frame on that route. This is intentionally a sufficient-only certificate;
+ * NO_POINT does not mean that the frame changed. The graph must be the
+ * unchanged output of shell_flow_graph_build. */
+uint16_t shell_flow_entry_positional_invocation(const shell_flow_graph_t *flow)
+    SHELL_NONNULL(1);
+
 /* Optional terminal sink for certified early exits. graph must be the result
  * of a successful build. NO_POINT means no early exit was represented, not
  * that all runtime paths return normally. */

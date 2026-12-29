@@ -719,6 +719,16 @@ uint16_t shell_flow_setup_completion_point(const shell_flow_graph_t *graph,
   }
 }
 
+uint16_t
+shell_flow_entry_positional_invocation(const shell_flow_graph_t *flow) {
+  uint16_t at = flow->points[SHELL_FLOW_ENTRY_ID].successor[0];
+  if (flow->points[at].kind == SHELL_FLOW_FILE_SETUP)
+    at = shell_flow_setup_completion_point(flow, at);
+  return at != SHELL_FLOW_NO_POINT && flow->points[at].kind == SHELL_FLOW_INVOKE
+             ? at
+             : SHELL_FLOW_NO_POINT;
+}
+
 uint8_t shell_flow_status_case_producer(const shell_dep_graph_t *depgraph,
                                         const shell_flow_graph_t *flow,
                                         const shell_flow_reverse_t *reverse,

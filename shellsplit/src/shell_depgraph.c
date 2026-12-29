@@ -15559,6 +15559,21 @@ static SHELL_NONNULL(1) bool dep_external_return_head(
          cmd->effective_command_token < cmd->token_count;
 }
 
+shell_positional_word_t
+shell_dep_positional_tail(const shell_dep_node_t *node) {
+  if (node->type != SHELL_NODE_CMD || node->cmd.kind != SHELL_COMMAND_SIMPLE)
+    return SHELL_POSITIONAL_WORD_OTHER;
+  const shell_dep_cmd_t *cmd = &node->cmd;
+  if (!cmd->effective_command_known ||
+      (cmd->effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT &&
+       cmd->effective_command_wrapper != SHELL_DEP_COMMAND_SEARCH))
+    return SHELL_POSITIONAL_WORD_OTHER;
+  uint32_t tail = cmd->effective_command_token + 1u;
+  if (tail + 1u != cmd->token_count)
+    return SHELL_POSITIONAL_WORD_OTHER;
+  return shell_expand_positional_word(cmd->tokens[tail], cmd->token_lens[tail]);
+}
+
 static SHELL_NONNULL(1) bool dep_external_return_shape(
     const shell_dep_cmd_t *cmd, bool search_external, bool pipe_setup) {
   return dep_external_return_head(cmd, search_external, pipe_setup) &&
