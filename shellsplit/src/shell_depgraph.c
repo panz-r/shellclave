@@ -34078,11 +34078,11 @@ static SHELL_NONNULL(1) bool dep_printf_literal_shape(
          dep_printf_literal_shape_at(cmd, at, after_options, extent, first);
 }
 
-static SHELL_NONNULL(1, 3) bool dep_printf_plain_target_name(
-    const char *spelling, uint32_t length, dep_token_t *identifier) {
-  /* Quote removal of a single lexical name need not allocate or produce a
-   * synthetic identifier. Physical escapes and concatenation stay outside
-   * this borrowed-contiguous proof. */
+static SHELL_NONNULL(1, 4) bool dep_printf_plain_target_name(
+    const char *spelling, uint32_t length, bool attached,
+    dep_token_t *identifier) {
+  /* Remove a single quote pair. Keep the borrowed source span exact even
+   * when the option bytes are inside that pair. */
   if (length >= 2u && (spelling[0] == '\'' || spelling[0] == '"') &&
       spelling[length - 1u] == spelling[0]) {
     ++spelling;
@@ -34092,6 +34092,12 @@ static SHELL_NONNULL(1, 3) bool dep_printf_plain_target_name(
     spelling += 2u;
     length -= 3u;
   }
+  if (attached) {
+    if (length <= 2u || spelling[0] != '-' || spelling[1] != 'v')
+      return false;
+    spelling += 2u;
+    length -= 2u;
+  }
   if (!dep_logical_env_name_valid(spelling, length) ||
       !shell_builtin_plain_scalar_name(spelling, length))
     return false;
@@ -34100,21 +34106,36 @@ static SHELL_NONNULL(1, 3) bool dep_printf_plain_target_name(
 }
 
 static SHELL_NONNULL(1, 2, 3, 4) bool dep_printf_assignment_target(
-    const shell_dep_cmd_t *cmd, uint32_t *target, dep_token_t *identifier,
+    const shell_dep_cmd_t *cmd, uint32_t *format, dep_token_t *identifier,
     bool *after_options) {
-  uint32_t first = cmd->effective_command_token + 1u;
-  if (first + 2u >= cmd->token_count ||
-      !dep_token_static_equals(
-          &(dep_token_t){cmd->tokens[first], cmd->token_lens[first]}, "-v"))
-    return false;
-  uint32_t name = first + 1u;
-  if (!dep_printf_plain_target_name(cmd->tokens[name], cmd->token_lens[name],
-                                    identifier))
-    return false;
-  *target = name;
-  *after_options = dep_token_static_equals(
-      &(dep_token_t){cmd->tokens[name + 1u], cmd->token_lens[name + 1u]}, "--");
-  return name + 1u + *after_options < cmd->token_count;
+  shell_builtin_printf_t roles = {0};
+  bool seen = false;
+  for (uint32_t j = cmd->effective_command_token + 1u; j < cmd->token_count;
+       ++j) {
+    const char *word = cmd->tokens[j];
+    uint32_t length = cmd->token_lens[j];
+    unsigned before = roles.phase;
+    unsigned role = shell_builtin_printf_word(&roles, word, length);
+    if ((role &
+         (SHELL_BUILTIN_ROLE_DYNAMIC | SHELL_BUILTIN_ROLE_UNSUPPORTED)) ||
+        roles.phase == SHELL_PRINTF_ERROR)
+      return false;
+    if (role & SHELL_BUILTIN_ROLE_FORMAT) {
+      if (!seen || !(role & SHELL_BUILTIN_ROLE_WRITE))
+        return false;
+      *format = j;
+      *after_options = before == SHELL_PRINTF_FORMAT;
+      return true;
+    }
+    if (role & SHELL_BUILTIN_ROLE_TARGET) {
+      if (!dep_printf_plain_target_name(
+              word, length, (role & SHELL_BUILTIN_ROLE_ATTACHED) != 0,
+              identifier))
+        return false;
+      seen = true;
+    }
+  }
+  return false;
 }
 
 bool shell_dep_printf_assignment_evidence(
@@ -34122,13 +34143,12 @@ bool shell_dep_printf_assignment_evidence(
     shell_dep_printf_literal_assignment_t *out, bool *extent_known) {
   const shell_dep_cmd_t *cmd =
       dep_stdout_builtin_request(graph, owner, "printf");
-  uint32_t target;
+  uint32_t at;
   dep_token_t identifier;
   bool after_options;
   if (!cmd ||
-      !dep_printf_assignment_target(cmd, &target, &identifier, &after_options))
+      !dep_printf_assignment_target(cmd, &at, &identifier, &after_options))
     return false;
-  uint32_t at = target + 1u + after_options;
   shell_dep_text_extent_t rendered = {0};
   bool exact =
       dep_printf_literal_shape_at(cmd, at, after_options, &rendered, NULL);

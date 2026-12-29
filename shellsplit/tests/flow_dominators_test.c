@@ -4756,6 +4756,11 @@ static void literal_printf_assignment_has_no_stdout_extent(void) {
       {"printf -v \"target\" red", 3u, 0u, true},
       {"printf -v $'target' red", 3u, 0u, true},
       {"printf -v \"tar\"'get' red", 0u, 0u, false},
+      {"printf -vtarget red", 3u, 0u, true},
+      {"printf '-vtarget' red", 3u, 0u, true},
+      {"printf -v earlier -v target -- '-%s' red", 4u, 0u, true},
+      {"printf -- -vtarget red", 0u, 0u, false},
+      {"printf -vtarget --", 0u, 0u, false},
   };
   for (size_t j = 0; j < sizeof cases / sizeof *cases; ++j) {
     const char *source = cases[j].source;
