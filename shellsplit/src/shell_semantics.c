@@ -1476,6 +1476,16 @@ semantic_command_step(semantic_command_task_t *command,
       if (shell_source_array_fd_word(input, input_length, token.position,
                                      expansion_word_end))
         SEMANTIC_COMMAND_DONE(true);
+      /* A complete quoted capture reference is exactly one argv data word.
+       * Do not give the exception to head dispatch, redirect operands,
+       * defaults, concatenations, or the general array expansion scanner. */
+      unsigned capture_slot;
+      if (!command_start && !awaiting_command && !compound_end &&
+          token.position >= redirect_operand_end &&
+          shell_word_quoted_match_reference(input + token.position,
+                                            expansion_word_end - token.position,
+                                            &capture_slot))
+        goto semantic_after_word_expansion;
       return semantic_command_expand(command, current, input + token.position,
                                      expansion_word_end - token.position, false,
                                      false, SEMANTIC_COMMAND_WORD);

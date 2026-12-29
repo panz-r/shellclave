@@ -18842,6 +18842,26 @@ TEST(decimal_capture_preserves_leftmost_full_and_group_ranges) {
   return true;
 }
 
+TEST(quoted_match_register_slots_are_data_arguments_not_general_arrays) {
+  static const char *const good[] = {
+      "bill \"${BASH_REMATCH[0]}\"",
+      "bill \"${BASH_REMATCH[1]}\"",
+  };
+  static const char *const outside[] = {
+      "\"${BASH_REMATCH[1]}\" argument",    "bill ${BASH_REMATCH[1]}",
+      "bill \"${BASH_REMATCH[2]}\"",        "bill \"${BASH_REMATCH[$slot]}\"",
+      "bill \"${BASH_REMATCH[1]:-none}\"",  "bill \"${BASH_REMATCH[1]}-paper\"",
+      "bill other >\"${BASH_REMATCH[1]}\"",
+  };
+  for (size_t i = 0; i < ARRAY_COUNT(good); ++i)
+    CHECK(shell_process_validate_supported_source(good[i], strlen(good[i]),
+                                                  NULL) == SHELL_PROCESS_OK);
+  for (size_t i = 0; i < ARRAY_COUNT(outside); ++i)
+    CHECK(shell_process_validate_supported_source(
+              outside[i], strlen(outside[i]), NULL) != SHELL_PROCESS_OK);
+  return true;
+}
+
 /* Regression coverage for empty compounds, deferred document features and
  * metadata agreement. These assertions run in production and instrumented
  * builds; the graph-validated anomaly tests also check zero byte rescans. */
@@ -19065,6 +19085,7 @@ static int run_corpus(int argc, char **argv) {
   RUN(public_iterator_malformed_case_group_recovery);
   RUN(unsupported_conditional_lexical_identity);
   RUN(decimal_capture_preserves_leftmost_full_and_group_ranges);
+  RUN(quoted_match_register_slots_are_data_arguments_not_general_arrays);
   RUN(empty_compound_pipeline_time_word);
   RUN(empty_compound_group_io_budget);
   RUN(compound_tail_anomaly_substitutions);

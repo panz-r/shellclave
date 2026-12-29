@@ -126,6 +126,11 @@ bool shell_word_bare_named_parameter(const char *text, size_t length,
                                      const char **name, size_t *name_length)
     SHELL_NONNULL(1, 3, 4);
 
+/* Exact isolated double-quoted Bash match-register slot 0 or 1. No
+ * computed subscript, default expression, or concatenated word is admitted. */
+bool shell_word_quoted_match_reference(const char *text, size_t length,
+                                       unsigned *slot) SHELL_NONNULL(1, 3);
+
 bool shell_word_quoted_named_parameter(const char *text, size_t length,
                                        const char **name, size_t *name_length)
     SHELL_NONNULL(1, 3, 4);
