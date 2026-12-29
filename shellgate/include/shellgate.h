@@ -2857,6 +2857,11 @@ typedef struct {
    * that invocation. This does not certify targets or replace the root's
    * separate lexical scope check. */
   bool traversal_root_requires_source_literal;
+  /* Require the authored attached option prefix on the root's selected
+   * field to be unquoted literal source. The root payload can be a single
+   * resolved expansion; an expansion that synthesizes the option itself
+   * cannot qualify. This does not discover an option or change its slot. */
+  bool traversal_root_requires_literal_prefix;
   /* Alternatively require the declared root to be the only field from
    * one source word certified as a genuine pathname match. This excludes
    * retained fallbacks, literals, and multiple fields from the same

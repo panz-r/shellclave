@@ -33291,6 +33291,27 @@ static void test_direct_traversal_erasure_guard(void) {
   check_source_fields(gate,
                       "WORK_ROOTS=./jobs prune_fixture --root=jobs/stage --",
                       buffer, size, SG_EFFECT_NO_MATCH, 0);
+  sg_effect_rule_t attached = rule;
+  attached.id += 198u;
+  attached.first.traversal_root_requires_literal_prefix = true;
+  CHECK(sg_gate_set_effect_rules(gate, &attached, 1) == SG_ERR_INVALID);
+  attached.first.traversal_root_requires_source_literal = false;
+  CHECK(sg_gate_set_effect_rules(gate, &attached, 1) == SG_OK);
+  check_source_fields(gate, "WORK_ROOTS=./jobs prune_fixture \"$ROOT_WORD\" --",
+                      buffer, size, SG_EFFECT_MATCH, attached.id);
+  fields.spelling = "--root=\"$ROOT\"";
+  check_source_fields(
+      gate, "WORK_ROOTS=./jobs prune_fixture --root=\"$ROOT\" -- jobs/stage/a",
+      buffer, size, SG_EFFECT_NO_MATCH, 0);
+  check_source_fields(gate,
+                      "WORK_ROOTS=./jobs prune_fixture --root=\"$ROOT\" --",
+                      buffer, size, SG_EFFECT_NO_MATCH, 0);
+  fields.spelling = "'--root='\"$ROOT\"";
+  check_source_fields(
+      gate,
+      "WORK_ROOTS=./jobs prune_fixture '--root='\"$ROOT\" -- jobs/stage/a",
+      buffer, size, SG_EFFECT_MATCH, attached.id);
+  fields.spelling = "\"$ROOT_WORD\"";
   rule.first.traversal_root_strict = true;
   rule.first.maximum_traversal_root_depth = 1u;
   rule.first.maximum_path_tail_depth = 2u;

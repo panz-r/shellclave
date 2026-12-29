@@ -140,9 +140,19 @@ static bool executable_environment_roots_kind(sg_effect_kind_t kind) {
          kind == SG_EFFECT_COMMAND_EXECUTABLE_REQUEST_IS_ENV_PATH;
 }
 
+/* The admitted root position owns its control prefix; any other field
+ * with the same bytes is irrelevant to its provenance. */
+static SHELL_NONNULL(1) sg_effect_operand_bytes_t
+    traversal_root_prefix(const sg_effect_clause_t *clause) {
+  return clause->kind == SG_EFFECT_COMMAND_TARGET_TAIL_BELOW_WORKSPACE
+             ? clause->operand_model->traversal_root_prefix
+             : clause->operand_model->helper_path_prefix;
+}
+
 static SHELL_NONNULL(1) bool requires_traversal_root_origin(
     const sg_effect_clause_t *clause) {
   return clause->traversal_root_requires_source_literal ||
+         clause->traversal_root_requires_literal_prefix ||
          clause->traversal_root_requires_single_pathname_match ||
          clause->traversal_root_request_form;
 }
@@ -3791,6 +3801,11 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
     return false;
   if (c->traversal_root_requires_source_literal &&
       c->traversal_root_requires_single_pathname_match)
+    return false;
+  if (c->traversal_root_requires_literal_prefix &&
+      (c->traversal_root_requires_source_literal ||
+       c->traversal_root_requires_single_pathname_match || !c->operand_model ||
+       !valid_literal_attached_option_prefix(traversal_root_prefix(c))))
     return false;
   sg_effect_operand_bytes_t root_expansions =
       c->traversal_root_allowed_expansions;
@@ -15773,14 +15788,20 @@ static SHELL_NONNULL(1, 2) fact_truth_t
                           const shell_command_arguments_t *arguments,
                           size_t position, sg_effect_operand_bytes_t spelling) {
   if (clause->traversal_root_request_form) {
-    sg_effect_operand_bytes_t prefix =
-        clause->kind == SG_EFFECT_COMMAND_TARGET_TAIL_BELOW_WORKSPACE
-            ? clause->operand_model->traversal_root_prefix
-            : clause->operand_model->helper_path_prefix;
-    fact_truth_t form = traversal_request_form(
-        spelling, prefix, clause->traversal_root_request_form);
+    fact_truth_t form =
+        traversal_request_form(spelling, traversal_root_prefix(clause),
+                               clause->traversal_root_request_form);
     if (form != FACT_YES)
       return form;
+  }
+  if (clause->traversal_root_requires_literal_prefix) {
+    shell_command_field_cursor_t cursor = shell_command_field_cursor();
+    if (!position ||
+        !shell_command_seek_certified_field(node, arguments, position, &cursor))
+      return FACT_UNKNOWN;
+    return raw_argv_source_prefix(node, &cursor, traversal_root_prefix(clause))
+               ? FACT_YES
+               : FACT_NO;
   }
   if (clause->traversal_root_requires_single_pathname_match) {
     shell_command_field_cursor_t cursor = shell_command_field_cursor();
@@ -17848,6 +17869,8 @@ static SHELL_NONNULL(1, 2) bool same_pathname_window_contract(
              b->path_tail_requires_all_erasures_certified &&
          a->traversal_root_requires_source_literal ==
              b->traversal_root_requires_source_literal &&
+         a->traversal_root_requires_literal_prefix ==
+             b->traversal_root_requires_literal_prefix &&
          a->traversal_root_requires_single_pathname_match ==
              b->traversal_root_requires_single_pathname_match &&
          equal_operand_bytes(a->traversal_root_allowed_expansions,
