@@ -2204,6 +2204,12 @@ typedef struct {
    * separate selector field are source literal, not expanded bytes.
    * Otherwise the selected configuration layer stays opaque. */
   bool setting_named_profile_require_literal;
+  /* Require the profile option control itself to be literal, without
+   * forcing a separately resolved pathname or profile label to be literal.
+   * For dynamic attached values, the control prefix must be plain source
+   * bytes in a one-field word. A synthesized control leaves the layer opaque.
+   */
+  bool setting_named_profile_require_literal_control;
   /* Each nonempty named profile operand denotes a canonical absolute lexical
    * pathname. A direct relative request uses its modeled CWD; a helper uses
    * its independently declared directory operand, not a guessed wrapper

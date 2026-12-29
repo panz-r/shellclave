@@ -1737,6 +1737,8 @@ static SHELL_NONNULL(1) sg_effect_operand_model_t
       .setting_named_profile_aliases = model->setting_named_profile_aliases,
       .setting_named_profile_require_literal =
           model->setting_named_profile_require_literal,
+      .setting_named_profile_require_literal_control =
+          model->setting_named_profile_require_literal_control,
       .setting_named_profile_lexical_path =
           model->setting_named_profile_lexical_path,
       .setting_named_profiles_overlay = model->setting_named_profiles_overlay,
@@ -2333,6 +2335,7 @@ static SHELL_NONNULL(1) bool valid_setting_named_profiles(
   sg_effect_operand_bytes_t spec = model->setting_named_profile_values;
   if (!spec.length)
     return !spec.data && !model->setting_named_profile_require_literal &&
+           !model->setting_named_profile_require_literal_control &&
            !model->setting_named_profile_lexical_path &&
            !model->setting_named_profiles_overlay &&
            !model->setting_named_profile_aliases.data &&
@@ -2902,6 +2905,7 @@ static SHELL_NONNULL(1, 2) bool valid_operand_clause(
        model->setting_named_profile_aliases.data ||
        model->setting_named_profile_aliases.length ||
        model->setting_named_profile_require_literal ||
+       model->setting_named_profile_require_literal_control ||
        model->setting_named_profile_lexical_path ||
        model->setting_named_profiles_overlay ||
        model->setting_opaque_long_attached_optional ||
@@ -7038,6 +7042,8 @@ static SHELL_NONNULL(1, 2) bool equal_operand_model(
           a->setting_opaque_over_explicit == b->setting_opaque_over_explicit &&
           a->setting_named_profile_require_literal ==
               b->setting_named_profile_require_literal &&
+          a->setting_named_profile_require_literal_control ==
+              b->setting_named_profile_require_literal_control &&
           a->setting_named_profiles_overlay ==
               b->setting_named_profiles_overlay &&
           a->setting_named_profile_lexical_path ==
@@ -14412,21 +14418,21 @@ static SHELL_NONNULL(1, 2) bool raw_argv_source_prefix(
          !memcmp(node->cmd.tokens[cursor->token], prefix.data, prefix.length);
 }
 
-static SHELL_NONNULL(1, 4, 7) bool explicit_setting_control_source(
-    const sg_effect_operand_model_t *model, setting_origin_view_t origin,
-    size_t position, const shell_netstring_view_t *field, size_t width,
-    bool value_separate, shell_command_field_cursor_t *cursor) {
-  if (model->setting_explicit_require_literal)
+static SHELL_NONNULL(3, 5) bool setting_control_source(
+    setting_origin_view_t origin, size_t position,
+    const shell_netstring_view_t *field, size_t width,
+    shell_command_field_cursor_t *cursor, bool full_literal,
+    bool control_literal) {
+  if (full_literal)
     return setting_source_literal(origin, position, true, cursor);
-  if (!model->setting_explicit_require_control_literal)
+  if (!control_literal)
     return true;
   if (!shell_command_seek_certified_field(origin.node, origin.arguments,
                                           position, cursor))
     return false;
   if (admitted_static_source_word(cursor->value))
     return true;
-  if (value_separate || !width || width > field->payload_length ||
-      field->payload[0] != '-')
+  if (!width || width > field->payload_length || field->payload[0] != '-')
     return false;
   for (size_t j = 0; j < width; ++j) {
     unsigned code = field->payload[j];
@@ -14438,6 +14444,16 @@ static SHELL_NONNULL(1, 4, 7) bool explicit_setting_control_source(
   return raw_argv_source_prefix(
       origin.node, cursor,
       (sg_effect_operand_bytes_t){(const char *)field->payload, width});
+}
+
+static SHELL_NONNULL(1, 4, 7) bool explicit_setting_control_source(
+    const sg_effect_operand_model_t *model, setting_origin_view_t origin,
+    size_t position, const shell_netstring_view_t *field, size_t width,
+    bool value_separate, shell_command_field_cursor_t *cursor) {
+  return setting_control_source(
+      origin, position, field, value_separate ? 0u : width, cursor,
+      model->setting_explicit_require_literal,
+      model->setting_explicit_require_control_literal);
 }
 
 /* The selected command already has an exact frame and direct head.
@@ -14467,6 +14483,8 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
                           setting_origin_view_t origin,
                           sg_effect_operand_bytes_t *key) {
   bool literal_profiles = installed->spec.setting_named_profile_require_literal;
+  bool literal_profile_controls =
+      installed->spec.setting_named_profile_require_literal_control;
   size_t field_index = origin.first;
   shell_command_field_cursor_t origin_cursor = shell_command_field_cursor();
   bool pending_literal = false;
@@ -14646,12 +14664,13 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
                                       &origin_cursor))
             return SETTING_UNPROVED;
           if (action > SETTING_PROFILE_FLAG)
-            select_named_profile(&selection, installed, (uint8_t)action,
-                                 (sg_effect_operand_bytes_t){0},
-                                 setting_source_literal(origin, position,
-                                                        literal_profiles,
-                                                        &origin_cursor),
-                                 origin);
+            select_named_profile(
+                &selection, installed, (uint8_t)action,
+                (sg_effect_operand_bytes_t){0},
+                setting_control_source(origin, position, &field, i + 1u,
+                                       &origin_cursor, literal_profiles,
+                                       literal_profile_controls),
+                origin);
           else
             apply_setting_marker(
                 &selection, action, marker_values,
@@ -14727,10 +14746,16 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
         if (!setting_source_literal(origin, position, literal_controls,
                                     &origin_cursor))
           return SETTING_UNPROVED;
-        bool literal = setting_source_literal(origin, position,
-                                              literal_profiles, &origin_cursor);
-        if (option.form == OPAQUE_OPTION_EXPECT_VALUE ||
-            option.form == OPAQUE_OPTION_OPTIONAL_NEXT) {
+        bool takes_next = option.form == OPAQUE_OPTION_EXPECT_VALUE ||
+                          option.form == OPAQUE_OPTION_OPTIONAL_NEXT;
+        size_t control =
+            !takes_next && option.profile.data
+                ? (size_t)(option.profile.data - (const char *)field.payload)
+                : 0u;
+        bool literal = setting_control_source(origin, position, &field, control,
+                                              &origin_cursor, literal_profiles,
+                                              literal_profile_controls);
+        if (takes_next) {
           pending_profile = option.slot;
           pending_literal = literal;
           optional_profile_next = option.form == OPAQUE_OPTION_OPTIONAL_NEXT;
@@ -14750,8 +14775,8 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
       select_named_profile(
           &selection, installed, (uint8_t)(SETTING_PROFILE_FLAG + flag),
           (sg_effect_operand_bytes_t){0},
-          setting_source_literal(origin, position, literal_profiles,
-                                 &origin_cursor),
+          setting_control_source(origin, position, &field, 0u, &origin_cursor,
+                                 literal_profiles, literal_profile_controls),
           origin);
       continue;
     }
