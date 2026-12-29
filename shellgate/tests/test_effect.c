@@ -51645,6 +51645,34 @@ static void test_helper_environment_profile_uses_its_own_directory(void) {
         "CONFIG=profile.cfg relay_fixture --mode --cwd=team -- "
         "transport_fixture --",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, dynamic_directory.id);
+  dynamic_directory.first.helper_directory_prefix =
+      (sg_effect_operand_bytes_t){0};
+  dynamic_directory.first.helper_directory_prefix_requires_literal = false;
+  dynamic_directory.first.helper_directory_prefix_requires_independent_option =
+      false;
+  dynamic_directory.first.helper_directory_split_option =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("--cwd");
+  dynamic_directory.first.helper_directory_option_accepts_attached = true;
+  dynamic_directory.first.helper_directory_split_option_uses_last = true;
+  CHECK(sg_gate_set_effect_rules(gate, &dynamic_directory, 1) == SG_OK);
+  const char mixed[] = "CONFIG=profile.cfg relay_fixture --cwd team "
+                       "--cwd=legacy -- transport_fixture --";
+  check(gate, mixed, SG_EFFECT_MATCH, SG_VERDICT_DENY, dynamic_directory.id);
+  check(gate,
+        "CONFIG=profile.cfg relay_fixture --cwd=legacy --cwd team -- "
+        "transport_fixture --",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "CONFIG=profile.cfg relay_fixture --cwd team --mode --cwd=legacy -- "
+        "transport_fixture --",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  dynamic_directory.first.helper_directory_split_option_uses_last = false;
+  CHECK(sg_gate_set_effect_rules(gate, &dynamic_directory, 1) == SG_OK);
+  check(gate, mixed, SG_EFFECT_NO_MATCH, 0, 0);
+  dynamic_directory.first.helper_directory_split_option =
+      (sg_effect_operand_bytes_t){0};
+  CHECK(sg_gate_set_effect_rules(gate, &dynamic_directory, 1) ==
+        SG_ERR_INVALID);
   model.window_value_options = old_window;
   model.helper_file_relative_to_invocation = true;
   rule.first.helper_directory_argument = 0u;

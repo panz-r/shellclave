@@ -2908,6 +2908,10 @@ typedef struct {
    * the first. Only set this for wrappers whose authored grammar declares
    * last occurrence precedence. The declared field must be that winner. */
   bool helper_directory_split_option_uses_last;
+  /* Also admit the same exact long control with an attached value.
+   * A split and an attached occurrence compete in one authored order;
+   * the winning control must be independently parsed and source literal. */
+  bool helper_directory_option_accepts_attached;
   /* Require the attached option prefix itself to be unquoted literal source
    * at the start of a single contributing argv word. Its directory value
    * may still be an independently resolved expansion. Accepts a plain short
