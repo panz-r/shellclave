@@ -6787,6 +6787,15 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   if (r->action == SG_EFFECT_REQUIRE_PROTOCOL_INVARIANT)
     return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
            !r->invalidator && unary_effect_rule(r) && valid_clause(&r->first);
+  if (r->action == SG_EFFECT_REQUIRE_LIFO_RESTORE)
+    return r->first.kind == SG_EFFECT_COMMAND_KEY &&
+           r->second.kind == SG_EFFECT_COMMAND_KEY && !r->join &&
+           !r->invalidator && valid_clause(&r->first) &&
+           valid_clause(&r->second) &&
+           !r->first.operand_model->lexical_absolute_route_key &&
+           !r->second.operand_model->lexical_absolute_route_key &&
+           !r->first.operand_model->command_key_from_explicit_executable &&
+           !r->second.operand_model->command_key_from_explicit_executable;
   if (r->action == SG_EFFECT_REQUIRE_SAFE_CATALOGUE_PRUNE) {
     if (r->first.kind != SG_EFFECT_COMMAND_KEY || r->join || r->invalidator ||
         !valid_clause(&r->first) ||
@@ -7870,7 +7879,8 @@ static SHELL_NONNULL(1) bool unary_cwd_match_rule(
 /* A step is immutable after installation. Choose its analysis queries
  * once; evaluating the policy still builds each needed index lazily. */
 static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
-  if (rule->action == SG_EFFECT_REQUIRE_INVARIANT_INVOCATION_COUNT ||
+  if (rule->action == SG_EFFECT_REQUIRE_LIFO_RESTORE ||
+      rule->action == SG_EFFECT_REQUIRE_INVARIANT_INVOCATION_COUNT ||
       rule->action == SG_EFFECT_REQUIRE_PRIOR_MULTIPLICITY ||
       rule->action == SG_EFFECT_REQUIRE_HANDLED_PENDING_PREFIX ||
       rule->action == SG_EFFECT_REQUIRE_SAFE_CATALOGUE_PRUNE ||
@@ -39130,6 +39140,101 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint8_t
   return create && !key ? ROUTE_KEY_UNRESOLVED : key;
 }
 
+/* Pack each distinct stack into a state of the existing finite transfer
+ * engine. In the ternary heap, children 3*s+1..3*s+3 append the key;
+ * (s-1)/3 removes it. No path stack or per-route allocation is required. */
+static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t eval_lifo_restore(
+    const sg_effect_step_t *step, const shell_dep_graph_t *graph,
+    const shell_flow_graph_t *flow, const shell_flow_point_set_t *reached,
+    const shell_flow_command_index_t *commands, flow_schedule_cache_t *schedule,
+    command_subject_index_t *subjects, uint32_t *visits,
+    sg_effect_result_t *best, int *rank) {
+  enum { KEYS = 3, STACKS = 40, BAD = STACKS };
+  uint8_t event[SHELL_DEP_MAX_NODES] = {0};
+  uint8_t first = SHELL_FLOW_NO_OWNER, witness = SHELL_FLOW_NO_OWNER;
+  route_keys_t keys;
+  route_keys_init(&keys);
+  if (2u * graph->node_count > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += 2u * graph->node_count;
+  for (uint32_t j = 0; j < graph->node_count; ++j) {
+    const shell_dep_node_t *node = &graph->nodes[j];
+    if (node->type != SHELL_NODE_CMD ||
+        node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count ||
+        node->cmd.execution_excluded)
+      continue;
+    uint8_t owner = (uint8_t)j;
+    shell_flow_invocation_status_t status =
+        commands ? shell_flow_command_invocation_status(commands, owner)
+                 : SHELL_FLOW_INVOCATION_UNMODELED;
+    if (status == SHELL_FLOW_INVOCATION_UNREACHED)
+      continue;
+    sg_error_t error = SG_OK;
+    operand_storage_t scratch;
+    uint8_t push = classified_command_key(graph, node, &step->rule.first, &keys,
+                                          &scratch, &error, subjects, true);
+    if (error != SG_OK)
+      return error;
+    uint8_t pop = classified_command_key(graph, node, &step->rule.second, &keys,
+                                         &scratch, &error, subjects, true);
+    if (error != SG_OK)
+      return error;
+    if (!push && !pop)
+      continue;
+    if (first == SHELL_FLOW_NO_OWNER)
+      first = owner;
+    if ((push && pop) || push > KEYS || pop > KEYS ||
+        status != SHELL_FLOW_INVOCATION_REACHED) {
+      witness = owner;
+      goto report;
+    }
+    event[owner] = push ? push : KEYS + pop;
+  }
+  if (first == SHELL_FLOW_NO_OWNER)
+    return SG_OK;
+  ensure_flow_schedule(flow, reached, schedule);
+  uint32_t charge =
+      2u * KEYS * (STACKS + 1u) +
+      flow->point_count * (schedule->value.acyclic ? 4u : 4u * (STACKS + 1u));
+  if (charge > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += charge;
+  uint64_t table[2u * KEYS][STACKS + 1u];
+  for (unsigned key = 1u; key <= KEYS; ++key)
+    for (unsigned state = 0; state <= STACKS; ++state) {
+      unsigned child = KEYS * state + key;
+      unsigned parent =
+          state && state < STACKS && (state - 1u) % KEYS + 1u == key
+              ? (state - 1u) / KEYS
+              : BAD;
+      table[key - 1u][state] = UINT64_C(1) << (child < STACKS ? child : BAD);
+      table[KEYS + key - 1u][state] = UINT64_C(1) << parent;
+    }
+  const uint64_t *transitions[SHELL_FLOW_MAX_POINTS] = {0};
+  for (uint16_t i = 0; i < commands->invocation_count; ++i) {
+    uint16_t at = commands->invocation[i];
+    uint8_t id = event[flow->points[at].owner];
+    if (id)
+      transitions[at] = table[id - 1u];
+  }
+  shell_flow_point_set_t exits = {0};
+  uint16_t roots[3], nroots = shell_flow_completion_roots(flow, roots);
+  for (uint16_t i = 0; i < nroots; ++i)
+    shell_flow_point_insert(&exits, roots[i]);
+  uint16_t at = shell_flow_state_violation(
+      flow, &schedule->value, SHELL_FLOW_ENTRY_ID, 1u,
+      (shell_flow_state_observation_t){UINT64_C(1) << BAD,
+                                       (UINT64_C(1) << STACKS) - 2u, &exits},
+      transitions);
+  if (at == SHELL_FLOW_NO_POINT)
+    return SG_OK;
+  witness = flow->points[at].owner;
+report:
+  consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX,
+           witness == SHELL_FLOW_NO_OWNER ? first : witness, UINT32_MAX);
+  return SG_OK;
+}
+
 /* Called only for a validated byte key or modeled lexical file role. */
 static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint8_t
     classified_route_key(const shell_dep_graph_t *graph, uint8_t owner,
@@ -43327,6 +43432,15 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
       error =
           eval_each_argument(step, graph, commands_indexed ? &commands : NULL,
                              arguments, &each_argument, &visits, &best, &rank);
+      if (error != SG_OK)
+        return error;
+      continue;
+    }
+    if (step->rule.action == SG_EFFECT_REQUIRE_LIFO_RESTORE) {
+      error = eval_lifo_restore(step, graph, modeled ? &flow : NULL,
+                                modeled ? &reached : NULL,
+                                commands_indexed ? &commands : NULL, &schedule,
+                                &subjects, &visits, &best, &rank);
       if (error != SG_OK)
         return error;
       continue;

@@ -11518,6 +11518,57 @@ static void test_configurable_attempt_limit(void) {
   st_policy_free(commands);
 }
 
+static void test_declared_restore_pops_the_latest_save_key(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *save = command_policy("push_env *");
+  st_policy_t *restore = command_policy("pop_env *");
+  sg_effect_operand_model_t save_key = {
+      .shape_policy = save, .command = OPERAND_TEXT("push_env"), .argument = 1};
+  sg_effect_operand_model_t restore_key = {.shape_policy = restore,
+                                           .command = OPERAND_TEXT("pop_env"),
+                                           .argument = 1};
+  sg_effect_rule_t rule = {
+      .id = 60646,
+      .first = {.kind = SG_EFFECT_COMMAND_KEY,
+                .owner_policy = save,
+                .operand_model = &save_key},
+      .second = {.kind = SG_EFFECT_COMMAND_KEY,
+                 .owner_policy = restore,
+                 .operand_model = &restore_key},
+      .action = SG_EFFECT_REQUIRE_LIFO_RESTORE,
+      .outcome = SG_VERDICT_DENY,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "push_env A; push_env B; pop_env B; pop_env A",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "push_env A; push_env B; pop_env A; pop_env B", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "push_env A; push_env A; pop_env A; pop_env A",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "push_env A; push_env A; pop_env A", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "if probe; then push_env A; pop_env A; else push_env B; pop_env B; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "if probe; then push_env A; else push_env B; fi; pop_env A",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "push_env A; pop_env A; push_env B; pop_env B; push_env C; pop_env C",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "push_env A; push_env B; push_env C; push_env A; pop_env A; "
+        "pop_env C; pop_env B; pop_env A",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "push_env A; pop_env \"$x\"", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "pop_env A", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(save);
+  st_policy_free(restore);
+}
+
 static void test_declared_fifo_requires_async_open_before_parent_peer(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -71466,6 +71517,7 @@ int main(void) {
   test_declared_worker_does_not_consume_read_input_description();
   test_declared_read_recovery_is_required_on_assigned_failure();
   test_declared_fifo_requires_async_open_before_parent_peer();
+  test_declared_restore_pops_the_latest_save_key();
   test_literal_recipe_input_prefix();
   test_entry_positional_forwarding();
   test_absent_status_is_not_generic_failure();

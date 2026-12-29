@@ -4395,6 +4395,14 @@ typedef enum {
    * the rule author supplies the existing FIFO/no external peer contract. */
   SG_EFFECT_REQUIRE_FIFO_RENDEZVOUS,
 
+  /* Require logical restores to pop exactly the most recent saved key.
+   * first/second are independent COMMAND_KEY save/restore selectors with
+   * declared invocation-time effects. Start and finish with an empty
+   * stack. Cover at most three distinct byte keys and depth three;
+   * underflow, overflow, unknown keys, and non-LIFO order cannot pass.
+   * The rule does not infer a utility's behavior from its spelling. */
+  SG_EFFECT_REQUIRE_LIFO_RESTORE,
+
   /* A COMMAND_HELPER_KEY labels a wrapper invocation for the same
    * route-local distinct-byte-key caps. Do not mix keys from exclusive
    * alternatives or treat several calls with one key as distinct. */
