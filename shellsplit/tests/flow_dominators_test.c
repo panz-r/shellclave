@@ -3595,6 +3595,17 @@ static void path_words_keep_process_capability_origin(void) {
   }
 }
 
+static void capture_trims_trailing_newlines(void) {
+  shell_dep_text_extent_t captured;
+  CHECK(shell_dep_capture_trim_text_extent((shell_dep_text_extent_t){5, 2},
+                                           &captured));
+  CHECK(captured.bytes == 3 && !captured.trailing_newlines);
+  shell_dep_text_extent_t extent = {99, 99};
+  CHECK(!shell_dep_capture_trim_text_extent((shell_dep_text_extent_t){2, 3},
+                                            &extent));
+  CHECK(extent.bytes == 99 && extent.trailing_newlines == 99);
+}
+
 static void literal_printf_extent_keeps_the_final_newline_run(void) {
   static shell_dep_graph_t dep;
   static const struct {
@@ -18901,6 +18912,7 @@ int main(void) {
   parent_saved_job_wait_owner();
   printf_string_cycle_counts_supplied_fields();
   literal_printf_extent_keeps_the_final_newline_run();
+  capture_trims_trailing_newlines();
   path_words_keep_process_capability_origin();
   launch_literal_heredoc();
   launch_stdin_original_file();

@@ -3481,6 +3481,12 @@ bool shell_dep_printf_literal_extent(const shell_dep_graph_t *graph,
                                      shell_dep_text_extent_t *out)
     SHELL_NONNULL(1, 3);
 
+/* Pure Bash capture transfer for an already-known NUL-free byte extent.
+ * The entire final run of LF bytes is removed. */
+bool shell_dep_capture_trim_text_extent(shell_dep_text_extent_t source,
+                                        shell_dep_text_extent_t *captured)
+    SHELL_NONNULL(2);
+
 typedef struct {
   uint32_t fields;   /* Bare %s conversions per repeatable format cycle. */
   uint32_t supplied; /* Exactly one effective field per counted operand. */

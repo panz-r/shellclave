@@ -33011,6 +33011,15 @@ bool shell_dep_printf_literal_extent(const shell_dep_graph_t *graph,
   return true;
 }
 
+bool shell_dep_capture_trim_text_extent(shell_dep_text_extent_t source,
+                                        shell_dep_text_extent_t *captured) {
+  if (source.trailing_newlines > source.bytes)
+    return false;
+  *captured = (shell_dep_text_extent_t){.bytes = source.bytes -
+                                                 source.trailing_newlines};
+  return true;
+}
+
 bool shell_dep_printf_string_cycle(const shell_dep_graph_t *graph,
                                    uint32_t owner,
                                    shell_dep_printf_string_cycle_t *out) {
