@@ -11518,6 +11518,44 @@ static void test_configurable_attempt_limit(void) {
   st_policy_free(commands);
 }
 
+static void test_declared_worker_does_not_consume_read_input_description(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *reader = command_policy("read");
+  st_policy_t *worker = command_policy("worker");
+  sg_effect_rule_t rule = {
+      .id = 60650,
+      .first = {.kind = SG_EFFECT_COMMAND_READ_OPEN_ORIGIN,
+                .owner_policy = reader},
+      .second = {.kind = SG_EFFECT_COMMAND_STDIN_OPEN_ORIGIN_HEAD,
+                 .owner_policy = worker},
+      .join = SG_EFFECT_JOIN_OPEN_ORIGIN,
+      .action = SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE,
+      .outcome = SG_VERDICT_DENY,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_stdin = true;
+  check_with_limits(
+      gate, "{ read -r -u3 item; worker \"$item\" </dev/null; } 3<queue",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "{ read -r -u3 item; worker \"$item\" <&3; } 3<queue",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "{ read -r -u3 item; worker \"$item\" <queue; } 3<queue",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "{ read -r -u3 item <unrelated; worker \"$item\" <&3; } 3<queue",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate, "exec 3<queue || exit; read -r -u3 item; worker \"$item\" <&0",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(reader);
+  st_policy_free(worker);
+}
+
 static void test_scans_require_independent_stdin_opens(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -71323,6 +71361,7 @@ int main(void) {
   test_configurable_attempt_limit();
   test_keyed_verification_reset();
   test_scans_require_independent_stdin_opens();
+  test_declared_worker_does_not_consume_read_input_description();
   test_literal_recipe_input_prefix();
   test_entry_positional_forwarding();
   test_absent_status_is_not_generic_failure();

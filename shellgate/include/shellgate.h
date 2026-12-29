@@ -1810,6 +1810,13 @@ typedef enum {
    * works with REQUIRE_NO_SHARED_KEY_ROUTE or DENY_IF_SHARED_KEY_ROUTE.
    * Neither the route nor the retained descriptor asserts actual reads. */
   SG_EFFECT_COMMAND_STDIN_OPEN_ORIGIN,
+  /* Same original fd-0 identity; the authored policy selects the exact
+   * effective head without authorizing any particular expanded argv. */
+  SG_EFFECT_COMMAND_STDIN_OPEN_ORIGIN_HEAD,
+  /* A Bash read's recorded input origin, possibly from an auxiliary FD,
+   * not its inherited fd 0. The selector matches the exact effective head.
+   * No result or actual consumption is assumed. */
+  SG_EFFECT_COMMAND_READ_OPEN_ORIGIN,
 } sg_effect_kind_t;
 
 typedef struct {
