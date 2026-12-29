@@ -35428,6 +35428,26 @@ static void test_direct_traversal_root_in_workspace(void) {
       gate,
       "WORK_ROOTS=$unknown prune_fixture jobs/stage jobs/stage/sub/a note",
       &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  sg_effect_rule_t owned = rule;
+  owned.id += 630u;
+  owned.first.path_tail_common_root = true;
+  owned.first.path_tail_common_most_specific_workspace = true;
+  CHECK(sg_gate_set_effect_rules(gate, &owned, 1) == SG_OK);
+  check_with_limits(gate,
+                    "WORK_ROOTS=jobs:jobs/stage "
+                    "prune_fixture jobs jobs/stage note",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, owned.id);
+  check_with_limits(gate,
+                    "WORK_ROOTS=jobs:jobs/stage "
+                    "prune_fixture jobs/stage jobs/stage/item note",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  owned.first.traversal_root_strict = true;
+  CHECK(sg_gate_set_effect_rules(gate, &owned, 1) == SG_OK);
+  check_with_limits(gate,
+                    "WORK_ROOTS=jobs:jobs/stage "
+                    "prune_fixture jobs/stage jobs/stage/item note",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, owned.id);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_effect_rule_t symbolic = rule;
   symbolic.id += 110u;
   symbolic.first.path_tail_common_root = true;
@@ -35894,6 +35914,21 @@ static void test_helper_traversal_root_in_workspace(void) {
                 .maximum_path_tail_depth = 1u}};
   shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
   limits.capture_launch_env = true;
+  sg_effect_rule_t owned = rule;
+  owned.id += 501u;
+  owned.first.path_tail_common_root = true;
+  owned.first.path_tail_common_most_specific_workspace = true;
+  CHECK(sg_gate_set_effect_rules(gate, &owned, 1) == SG_OK);
+  check_with_limits(
+      gate,
+      "WORK_ROOTS=jobs:jobs/stage relay_fixture --directory jobs -- "
+      "prune_fixture --root=. --target=stage",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, owned.id);
+  check_with_limits(
+      gate,
+      "WORK_ROOTS=jobs:jobs/stage relay_fixture --directory jobs -- "
+      "prune_fixture --root=stage --target=stage/item",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
   sg_effect_rule_t symbolic = rule;
   symbolic.id += 101u;
   symbolic.first.path_tail_common_root = true;

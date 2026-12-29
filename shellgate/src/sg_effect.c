@@ -4222,7 +4222,8 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
   if (c->path_tail_common_most_specific_workspace &&
       (!c->path_tail_common_root || c->workspace_root_position ||
        (c->kind != SG_EFFECT_COMMAND_FILE_TAIL_IN_ENV_PATH_LIST &&
-        c->kind != SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_ENV_PATH_LIST)))
+        c->kind != SG_EFFECT_COMMAND_HELPER_FILE_TAIL_IN_ENV_PATH_LIST &&
+        !workspace_traversal_kind(c->kind))))
     return false;
   if ((c->path_tail_strict || c->maximum_path_tail_depth) &&
       (c->kind == SG_EFFECT_COMMAND_PATH_TAIL_OUTSIDE_TREES ||
@@ -19849,11 +19850,11 @@ typedef struct {
  * arguments removed candidates for a common owner. A deeper known root
  * still shadows an approved ancestor. Every unanchored possible claimant
  * remains conservative: it cannot certify either ownership or exclusion. */
-static SHELL_NONNULL(2, 3) workspace_root_masks_t
+static SHELL_NONNULL(2) workspace_root_masks_t
     most_specific_workspace_path(document_key_view_t file,
                                  const launch_environment_root_list_t *roots,
-                                 const sg_effect_clause_t *clause,
-                                 uint8_t candidates, bool symbolic) {
+                                 uint8_t candidates, bool symbolic, bool strict,
+                                 unsigned minimum, unsigned maximum) {
   workspace_root_masks_t mask = {0, 0};
   if (file.length == FILE_KEY_UNKNOWN)
     return (workspace_root_masks_t){candidates, 0u};
@@ -19878,10 +19879,11 @@ static SHELL_NONNULL(2, 3) workspace_root_masks_t
   mask.possible = unknown & candidates;
   if (best != UINT8_MAX) {
     uint8_t bit = (uint8_t)(1u << best);
-    if ((bit & candidates) &&
-        (!clause->path_tail_strict || file.length > longest) &&
+    if ((bit & candidates) && (!strict || file.length > longest) &&
+        relative_target_depth_at_least(file.path, file.length, longest,
+                                       minimum) &&
         relative_target_depth_allowed(file.path, file.length, longest,
-                                      clause->maximum_path_tail_depth)) {
+                                      maximum)) {
       mask.possible |= bit;
       if (!unknown)
         mask.proved = bit;
@@ -19896,8 +19898,9 @@ static SHELL_NONNULL(2, 3) workspace_root_masks_t
                               const sg_effect_clause_t *clause,
                               uint8_t candidates, bool symbolic) {
   if (clause->path_tail_common_most_specific_workspace)
-    return most_specific_workspace_path(file, roots, clause, candidates,
-                                        symbolic);
+    return most_specific_workspace_path(file, roots, candidates, symbolic,
+                                        clause->path_tail_strict, 0u,
+                                        clause->maximum_path_tail_depth);
   workspace_root_masks_t mask = {0, 0};
   for (uint8_t i = 0; candidates; ++i, candidates >>= 1) {
     if (!(candidates & 1u))
@@ -19930,6 +19933,11 @@ static SHELL_NONNULL(2, 3) workspace_root_masks_t
                                const launch_environment_root_list_t *roots,
                                const sg_effect_clause_t *clause,
                                uint8_t candidates, bool symbolic) {
+  if (clause->path_tail_common_most_specific_workspace)
+    return most_specific_workspace_path(file, roots, candidates, symbolic,
+                                        clause->traversal_root_strict,
+                                        clause->minimum_traversal_root_depth,
+                                        clause->maximum_traversal_root_depth);
   workspace_root_masks_t result = {0, 0};
   for (uint8_t i = 0; candidates; ++i, candidates >>= 1) {
     if (!(candidates & 1u))
@@ -21244,6 +21252,18 @@ static SHELL_NONNULL(1, 2, 3, 4, 7, 8, 9) fact_truth_t
                     file, &entry->roots, clause->path_tail_strict,
                     clause->maximum_path_tail_depth, executable ? clause : NULL,
                     symbolic);
+      if (traversal && contained == FACT_YES &&
+          clause->path_tail_common_most_specific_workspace) {
+        /* Traversal depth was already checked against the declared root.
+         * The independently claimed workspace is only an ownership join. */
+        workspace_root_masks_t owner = most_specific_workspace_path(
+            file, &entry->roots, entry->possible_roots, symbolic, false, 0u,
+            0u);
+        entry->possible_roots &= owner.possible;
+        entry->proved_roots &= owner.proved;
+        contained = workspace_root_mask_grade((workspace_root_masks_t){
+            entry->possible_roots, entry->proved_roots});
+      }
       fact_truth_t field_pass = contained;
       if (relation == WORKSPACE_TAIL_OUTSIDE && contained != FACT_UNKNOWN)
         field_pass = contained == FACT_YES ? FACT_NO : FACT_YES;
