@@ -3550,6 +3550,51 @@ static void parent_saved_job_wait_owner(void) {
   }
 }
 
+static void path_words_keep_process_capability_origin(void) {
+  static shell_dep_graph_t dep;
+  static const struct {
+    const char *script;
+    unsigned arg;
+    shell_dep_path_word_origin_t origin;
+  } cases[] = {
+      {"produce >sample && profile_rows sample", 1,
+       SHELL_DEP_PATH_WORD_LITERAL},
+      {"profile_rows <(produce)", 1, SHELL_DEP_PATH_WORD_PROCESS_READ},
+      {"profile_rows >(consume)", 1, SHELL_DEP_PATH_WORD_PROCESS_WRITE},
+      {"profile_rows '/dev/fd/7'", 1, SHELL_DEP_PATH_WORD_LITERAL},
+      {"profile_rows '<(produce)'", 1, SHELL_DEP_PATH_WORD_LITERAL},
+      {"profile_rows --window \"$len\" <(produce)", 3,
+       SHELL_DEP_PATH_WORD_PROCESS_READ},
+      {"profile_rows \"$@\" <(produce)", 2, SHELL_DEP_PATH_WORD_UNKNOWN},
+      {"profile_rows x<(produce)", 1, SHELL_DEP_PATH_WORD_UNKNOWN},
+      {"profile_rows \"$path\"", 1, SHELL_DEP_PATH_WORD_UNKNOWN},
+      {"profile_rows ''", 1, SHELL_DEP_PATH_WORD_UNKNOWN},
+      {"profile_rows < <(produce)", 1, SHELL_DEP_PATH_WORD_UNKNOWN},
+      {"profile_rows <(produce) sample", 2, SHELL_DEP_PATH_WORD_LITERAL},
+  };
+  for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
+    const char *source = cases[t].script;
+    CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    unsigned owners = 0;
+    for (uint32_t owner = 0; owner < dep.node_count; ++owner) {
+      const shell_dep_node_t *node = &dep.nodes[owner];
+      if (node->type != SHELL_NODE_CMD || !node->cmd.token_count ||
+          node->cmd.token_lens[0] != 12 ||
+          memcmp(node->cmd.tokens[0], "profile_rows", 12))
+        continue;
+      shell_dep_path_word_origin_t origin =
+          shell_dep_command_path_word_origin(&dep, owner, cases[t].arg);
+      if (origin != cases[t].origin)
+        fprintf(stderr, "argument origin mismatch: %s (%d)\n", source, origin);
+      CHECK(origin == cases[t].origin);
+      ++owners;
+    }
+    CHECK(owners == 1u);
+  }
+}
+
 static void printf_string_cycle_counts_supplied_fields(void) {
   static shell_dep_graph_t dep;
   static const struct {
@@ -18815,6 +18860,7 @@ int main(void) {
   parent_last_job_capture_stage();
   parent_saved_job_wait_owner();
   printf_string_cycle_counts_supplied_fields();
+  path_words_keep_process_capability_origin();
   launch_literal_heredoc();
   launch_stdin_original_file();
   incoming_stdin_copy_is_setup();

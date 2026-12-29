@@ -3483,6 +3483,24 @@ bool shell_dep_printf_string_cycle(const shell_dep_graph_t *graph,
                                    shell_dep_printf_string_cycle_t *out)
     SHELL_NONNULL(1, 3);
 
+typedef enum {
+  SHELL_DEP_PATH_WORD_UNKNOWN,
+  SHELL_DEP_PATH_WORD_LITERAL,
+  SHELL_DEP_PATH_WORD_PROCESS_READ,
+  SHELL_DEP_PATH_WORD_PROCESS_WRITE,
+} shell_dep_path_word_origin_t;
+
+/* Classify one logical argument after the effective command, using a complete
+ * ordinary source graph. Preceding words must each contribute one field.
+ * Literal is a nonempty fixed word, not a regular-file or seekability proof.
+ * PROCESS_READ/WRITE means the entire word is one nonempty Bash process
+ * substitution of that direction, not a filename that happens to look like
+ * /dev/fd/N. No runtime path, launch or descriptor lifetime is asserted. */
+shell_dep_path_word_origin_t
+shell_dep_command_path_word_origin(const shell_dep_graph_t *graph,
+                                   uint32_t owner, uint32_t argument)
+    SHELL_NONNULL(1);
+
 const char *shell_dep_edge_type_name(shell_dep_edge_type_t type);
 const char *shell_dep_node_type_name(shell_dep_node_type_t type);
 const char *shell_dep_doc_kind_name(shell_dep_doc_kind_t kind);

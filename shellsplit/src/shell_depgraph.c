@@ -32838,6 +32838,58 @@ static SHELL_NONNULL(1) dep_printf_format_kind_t
   return dep_printf_format_scan(word, after_options, NULL);
 }
 
+static SHELL_NONNULL(2) bool dep_path_word_byte(unsigned char byte,
+                                                void *context) {
+  (void)byte;
+  *(bool *)context = true;
+  return true;
+}
+
+static SHELL_NONNULL(1) shell_dep_path_word_origin_t
+    dep_path_word_origin(const dep_token_t *word) {
+  size_t open, after;
+  if (shell_source_process_word_extent(word->start, word->len, &open, &after)) {
+    if (shell_source_empty_process_word(word->start, word->len))
+      return SHELL_DEP_PATH_WORD_UNKNOWN;
+    return word->start[0] == '<' ? SHELL_DEP_PATH_WORD_PROCESS_READ
+                                 : SHELL_DEP_PATH_WORD_PROCESS_WRITE;
+  }
+  bool nonempty = false;
+  return shell_source_visit_static_argument(word->start, word->len,
+                                            dep_path_word_byte, &nonempty) &&
+                 nonempty
+             ? SHELL_DEP_PATH_WORD_LITERAL
+             : SHELL_DEP_PATH_WORD_UNKNOWN;
+}
+
+shell_dep_path_word_origin_t
+shell_dep_command_path_word_origin(const shell_dep_graph_t *graph,
+                                   uint32_t owner, uint32_t argument) {
+  if (graph->status != SHELL_DEP_STATUS_OK || graph->sair_source ||
+      owner >= graph->node_count)
+    return SHELL_DEP_PATH_WORD_UNKNOWN;
+  const shell_dep_node_t *node = &graph->nodes[owner];
+  if (node->type != SHELL_NODE_CMD || node->execution_ordinal)
+    return SHELL_DEP_PATH_WORD_UNKNOWN;
+  const shell_dep_cmd_t *cmd = &node->cmd;
+  uint32_t head = cmd->effective_command_token;
+  if (!cmd->effective_command_known || cmd->kind != SHELL_COMMAND_SIMPLE ||
+      cmd->token_count >= SHELL_DEP_MAX_TOKENS || head >= cmd->token_count ||
+      !argument || argument >= cmd->token_count - head)
+    return SHELL_DEP_PATH_WORD_UNKNOWN;
+  uint32_t target = head + argument;
+  for (uint32_t i = head + 1u; i < target; ++i) {
+    dep_token_t prior = {cmd->tokens[i], cmd->token_lens[i]};
+    if (!shell_builtin_visit_origin_word(prior.start, prior.len,
+                                         dep_single_argument_byte,
+                                         dep_single_argument_dynamic, NULL) &&
+        dep_path_word_origin(&prior) < SHELL_DEP_PATH_WORD_PROCESS_READ)
+      return SHELL_DEP_PATH_WORD_UNKNOWN;
+  }
+  dep_token_t word = {cmd->tokens[target], cmd->token_lens[target]};
+  return dep_path_word_origin(&word);
+}
+
 bool shell_dep_printf_string_cycle(const shell_dep_graph_t *graph,
                                    uint32_t owner,
                                    shell_dep_printf_string_cycle_t *out) {
