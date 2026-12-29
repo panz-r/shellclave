@@ -4510,6 +4510,12 @@ typedef enum {
   SG_EFFECT_REQUIRE_TESTED_COMMAND,
   SG_EFFECT_REQUIRE_UNTESTED_COMMAND,
 
+  /* Require the selected COMMAND to reach parent invocation with this
+   * disposition of Bash's EXIT pseudo-signal. A missing/mixed proof is
+   * unknown. Neither action runs a callback or establishes cleanup. */
+  SG_EFFECT_REQUIRE_DEFAULT_EXIT_TRAP,
+  SG_EFFECT_REQUIRE_IGNORED_EXIT_TRAP,
+
   /* A COMMAND_HELPER_KEY labels a wrapper invocation for the same
    * route-local distinct-byte-key caps. Do not mix keys from exclusive
    * alternatives or treat several calls with one key as distinct. */

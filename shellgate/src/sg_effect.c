@@ -265,6 +265,11 @@ static bool env_workspace_output_kind(sg_effect_kind_t kind) {
          env_workspace_output_mode_kind(kind);
 }
 
+static bool command_exit_trap_action(sg_effect_action_t action) {
+  return action == SG_EFFECT_REQUIRE_DEFAULT_EXIT_TRAP ||
+         action == SG_EFFECT_REQUIRE_IGNORED_EXIT_TRAP;
+}
+
 static bool command_test_context_action(sg_effect_action_t action) {
   return action == SG_EFFECT_REQUIRE_TESTED_COMMAND ||
          action == SG_EFFECT_REQUIRE_UNTESTED_COMMAND;
@@ -7009,7 +7014,8 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
            r->second.kind == SG_EFFECT_COMMAND && r->second.owner_policy &&
            !r->join && !r->invalidator && valid_clause(&r->first) &&
            valid_clause(&r->second);
-  if (command_test_context_action(r->action))
+  if (command_test_context_action(r->action) ||
+      command_exit_trap_action(r->action))
     return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
            !r->invalidator && unary_effect_rule(r) && valid_clause(&r->first);
   if (r->first.kind == SG_EFFECT_COMMAND_PRINTF_ASSIGNMENT ||
@@ -8063,7 +8069,8 @@ static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
       rule->action == SG_EFFECT_REQUIRE_ASSIGNED_READ_RECOVERY)
     return SG_FLOW_UNARY_COMMAND;
   if (rule->action == SG_EFFECT_REQUIRE_ORDERED_COPY ||
-      command_test_context_action(rule->action))
+      command_test_context_action(rule->action) ||
+      command_exit_trap_action(rule->action))
     return SG_FLOW_UNARY_COMMAND;
   if (rule->action == SG_EFFECT_REQUIRE_APPROVED_LITERAL_PATH_WORD ||
       rule->action == SG_EFFECT_REQUIRE_EACH_ARGUMENT_ADMITTED)
@@ -14620,15 +14627,12 @@ typedef struct {
   size_t extent[SHELL_DEP_MAX_NODES];
 } printf_assignment_memo_t;
 
-static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t eval_command_test_context(
+static SHELL_NONNULL(1, 2, 6, 7, 8, 9) sg_error_t eval_command_shell_context(
     const sg_effect_step_t *step, const shell_dep_graph_t *graph,
     const shell_flow_graph_t *flow, const shell_flow_command_index_t *phases,
+    const shell_flow_exit_trap_index_t *exit_trap,
     command_subject_index_t *subjects, uint32_t *visits,
     sg_effect_result_t *best, int *rank) {
-  shell_flow_test_context_t required =
-      step->rule.action == SG_EFFECT_REQUIRE_TESTED_COMMAND
-          ? SHELL_FLOW_TEST_CONTEXT_TESTED
-          : SHELL_FLOW_TEST_CONTEXT_UNTESTED;
   uint32_t next = 0;
   while (next < graph->node_count) {
     uint32_t owner = charge_effect_owner(
@@ -14652,12 +14656,25 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8) sg_error_t eval_command_test_context(
       return error;
     if (subject == FACT_NO)
       continue;
-    shell_flow_test_context_t context =
-        flow ? shell_flow_command_test_context(flow, owner)
-             : SHELL_FLOW_TEST_CONTEXT_UNKNOWN;
-    fact_truth_t met = context == SHELL_FLOW_TEST_CONTEXT_UNKNOWN ? FACT_UNKNOWN
-                       : context == required                      ? FACT_YES
-                                                                  : FACT_NO;
+    fact_truth_t met = FACT_UNKNOWN;
+    if (command_exit_trap_action(step->rule.action)) {
+      shell_dep_exit_trap_t required =
+          step->rule.action == SG_EFFECT_REQUIRE_DEFAULT_EXIT_TRAP
+              ? SHELL_DEP_EXIT_TRAP_DEFAULT
+              : SHELL_DEP_EXIT_TRAP_IGNORED;
+      if (exit_trap && exit_trap->before[owner])
+        met = exit_trap->before[owner] == required ? FACT_YES : FACT_NO;
+    } else {
+      shell_flow_test_context_t required =
+          step->rule.action == SG_EFFECT_REQUIRE_TESTED_COMMAND
+              ? SHELL_FLOW_TEST_CONTEXT_TESTED
+              : SHELL_FLOW_TEST_CONTEXT_UNTESTED;
+      shell_flow_test_context_t context =
+          flow ? shell_flow_command_test_context(flow, owner)
+               : SHELL_FLOW_TEST_CONTEXT_UNKNOWN;
+      if (context != SHELL_FLOW_TEST_CONTEXT_UNKNOWN)
+        met = context == required ? FACT_YES : FACT_NO;
+    }
     fact_truth_t violation = requirement_violation(subject, met);
     consider(best, rank, step, violation, UINT32_MAX, UINT32_MAX, owner,
              UINT32_MAX);
@@ -44954,6 +44971,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
     for (size_t i = 0; i < ORIGIN_WORD_SLOTS; ++i)
       origin_references.words[i].token = 0;
   }
+  shell_flow_exit_trap_index_t exit_trap;
+  bool exit_trap_ready = false;
   entry_scalar_argument_t entry_scalar = {0};
   command_subject_index_t subjects = {.graph = graph,
                                       .entry_scalar = &entry_scalar,
@@ -45993,10 +46012,23 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
           }
         }
       }
-      if (command_test_context_action(step->rule.action)) {
-        error = eval_command_test_context(step, graph, modeled ? &flow : NULL,
-                                          commands_indexed ? &commands : NULL,
-                                          &subjects, &visits, &best, &rank);
+      if (command_test_context_action(step->rule.action) ||
+          command_exit_trap_action(step->rule.action)) {
+        if (command_exit_trap_action(step->rule.action) && commands_indexed &&
+            !exit_trap_ready) {
+          uint32_t charge = 4u * flow.point_count;
+          if (charge > SG_EFFECT_MAX_VISITS - visits)
+            return SG_ERR_TRUNC;
+          visits += charge;
+          ensure_flow_schedule(&flow, &reached, &schedule);
+          shell_flow_exit_trap_index_build(graph, &flow, &schedule.value,
+                                           &commands, &exit_trap);
+          exit_trap_ready = true;
+        }
+        error = eval_command_shell_context(step, graph, modeled ? &flow : NULL,
+                                           commands_indexed ? &commands : NULL,
+                                           exit_trap_ready ? &exit_trap : NULL,
+                                           &subjects, &visits, &best, &rank);
         if (error != SG_OK)
           return error;
         continue;

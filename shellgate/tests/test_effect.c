@@ -14528,6 +14528,47 @@ static void test_command_policy_requires_actual_tested_context(void) {
   st_policy_free(prepare);
 }
 
+static void test_selected_command_exit_disposition(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  st_policy_t *publish = command_policy("publish");
+  sg_effect_rule_t rule = {
+      .id = 60718u,
+      .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = publish},
+      .action = SG_EFFECT_REQUIRE_DEFAULT_EXIT_TRAP,
+      .outcome = SG_VERDICT_DENY,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "publish", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "trap -- '' EXIT; publish", SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "trap -- '' 0; trap -- - EXIT; publish", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "trap -- '' EXIT >audit; publish", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "trap -- '' EXIT >audit || publish", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "( trap -- '' EXIT ); publish", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "trap -- '' EXIT; ( publish )", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "trap -- '' EXIT; report", SG_EFFECT_NO_MATCH, 0, 0);
+
+  rule.action = SG_EFFECT_REQUIRE_IGNORED_EXIT_TRAP;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "publish", SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "trap -- '' EXIT >audit && publish", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "if probe; then trap -- '' EXIT; else trap -- '' 0; fi; publish",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "if probe; then trap -- '' EXIT; fi; publish", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  rule.join = SG_EFFECT_JOIN_OWNER;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(publish);
+}
+
 static void test_fixed_errexit_does_not_replace_explicit_branch_handling(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -73111,6 +73152,7 @@ int main(void) {
   test_absent_status_is_not_generic_failure();
   test_wait_source_is_same_shell_launch();
   test_command_policy_requires_actual_tested_context();
+  test_selected_command_exit_disposition();
   test_fixed_errexit_does_not_replace_explicit_branch_handling();
   test_printf_assignment_destination_is_a_request_not_a_binding();
   test_printf_assignment_memo_reuses_selected_source_facts();
