@@ -4016,7 +4016,12 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
   unsigned matched_rows = c->path_tail_required_matching_expansions;
   unsigned erased_rows = c->path_tail_required_erased_expansions;
   unsigned bound_rows = pathname_spelling_bound_rows(c);
-  if (matched_rows || erased_rows || bound_rows) {
+  unsigned retained_rows = c->path_tail_allowed_retained_expansions;
+  if (retained_rows && (!c->path_tail_requires_no_glob_fallback ||
+                        c->path_tail_requires_pathname_matches ||
+                        c->path_tail_requires_literal_or_pathname_match))
+    return false;
+  if (matched_rows || erased_rows || bound_rows || retained_rows) {
     if ((matched_rows & erased_rows) || !c->operand_model ||
         (c->path_tail_allow_empty && !c->path_tail_empty_requires_glob_erasure))
       return false;
@@ -4030,7 +4035,7 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
     unsigned count = 0u;
     while (shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK)
       ++count; /* Validated above, at most eight rows. */
-    if ((matched_rows | erased_rows | bound_rows) >> count)
+    if ((matched_rows | erased_rows | bound_rows | retained_rows) >> count)
       return false;
     for (unsigned j = 0; j < count; ++j) {
       unsigned minimum = c->path_tail_expansion_match_bounds[j].minimum;
@@ -17250,6 +17255,8 @@ static SHELL_NONNULL(1, 2) bool same_pathname_window_contract(
              b->path_tail_required_matching_expansions &&
          a->path_tail_required_erased_expansions ==
              b->path_tail_required_erased_expansions &&
+         a->path_tail_allowed_retained_expansions ==
+             b->path_tail_allowed_retained_expansions &&
          !memcmp(a->path_tail_expansion_match_bounds,
                  b->path_tail_expansion_match_bounds,
                  sizeof(a->path_tail_expansion_match_bounds)) &&
@@ -18180,11 +18187,19 @@ static SHELL_NONNULL(1, 2) fact_truth_t
       size_t low = field > first ? field : first;
       size_t high = last < end ? last : end;
       if (clause->path_tail_requires_no_glob_fallback) {
-        fact_truth_t proof = traversal_target_origin(
-            value, low - field, high - low,
-            clause->path_tail_requires_pathname_matches ||
-                (clause->path_tail_requires_literal_or_pathname_match &&
-                 !admitted_static_source_word(value)));
+        fact_truth_t proof;
+        unsigned allow = clause->path_tail_allowed_retained_expansions;
+        if (allow && (pathname_spelling_bits(spellings, source) & allow)) {
+          source_field_count_t retained = source_window_pathname_count(
+              value, low - field, high - low, true);
+          proof = retained.lower == retained.upper ? FACT_YES : FACT_UNKNOWN;
+        } else {
+          proof = traversal_target_origin(
+              value, low - field, high - low,
+              clause->path_tail_requires_pathname_matches ||
+                  (clause->path_tail_requires_literal_or_pathname_match &&
+                   !admitted_static_source_word(value)));
+        }
         if (proof == FACT_NO)
           return FACT_NO;
         if (proof < result)

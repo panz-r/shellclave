@@ -33681,6 +33681,35 @@ static void test_fixed_pathname_tails_require_glob_evidence(void) {
     fields.fields = "16:/jobs/in.fixture,17:/jobs/out.fixture,";
     fields.pathname_evidence =
         SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES_WITH_LITERALS;
+    sg_effect_rule_t retained = rule;
+    retained.id += 108u;
+    sg_effect_operand_model_t retained_model = *rule.first.operand_model;
+    retained_model.pathname_window_allowed_expansions =
+        (sg_effect_operand_bytes_t)OPERAND_TEXT(
+            "15:/jobs/*.fixture,13:/jobs/*.other,");
+    retained.first.operand_model = &retained_model;
+    retained.first.path_tail_allowed_retained_expansions = 1u;
+    CHECK(sg_gate_set_effect_rules(gate, &retained, 1) == SG_OK);
+    fields.fields = "15:/jobs/*.fixture,";
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_UNMATCHED;
+    check_source_fields(gate, script[j], buffer, size, SG_EFFECT_NO_MATCH, 0);
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED;
+    check_source_fields(gate, script[j], buffer, size, SG_EFFECT_UNKNOWN,
+                        retained.id);
+    const char *other_pattern[] = {
+        "prune_fixture --data /jobs/*.other",
+        "relay_fixture -- prune_fixture --data /jobs/*.other"};
+    fields.spelling = "/jobs/*.other";
+    fields.fields = "13:/jobs/*.other,";
+    fields.pathname_evidence = SHELL_EXPAND_RESOLVED_PATHNAME_UNMATCHED;
+    check_source_fields(gate, other_pattern[j], buffer, size, SG_EFFECT_MATCH,
+                        retained.id);
+    retained.first.path_tail_allowed_retained_expansions = 4u;
+    CHECK(sg_gate_set_effect_rules(gate, &retained, 1) == SG_ERR_INVALID);
+    fields.spelling = "/jobs/*.fixture";
+    fields.fields = "16:/jobs/in.fixture,17:/jobs/out.fixture,";
+    fields.pathname_evidence =
+        SHELL_EXPAND_RESOLVED_PATHNAME_MATCHES_WITH_LITERALS;
     sg_effect_rule_t enough = rule;
     enough.first.path_tail_empty_requires_glob_erasure = false;
     enough.first.path_tail_allow_empty = false;

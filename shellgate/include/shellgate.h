@@ -2754,6 +2754,11 @@ typedef struct {
    * are disjoint; unresolved classification stays unproved. */
   uint8_t path_tail_required_matching_expansions;
   uint8_t path_tail_required_erased_expansions;
+  /* Exceptions to no_glob_fallback, indexed by authored expansion spelling.
+   * Only certified retained fields from those rows may be admitted. Their
+   * path scope is still checked, and a retained word does not credit a
+   * required match or erasure. Unclassified output remains unproved. */
+  uint8_t path_tail_allowed_retained_expansions;
   /* Quantitative shape by authored spelling row: total actual matched
    * fields inside the located window, summed over its occurrences.
    * Zero minimum has no effect; maximum_plus_one of one forbids matches
