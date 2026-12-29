@@ -252,6 +252,7 @@ static uint8_t control_ordinary_completion(control_stage_t recipe) {
   case CONTROL_ASYNC_LAUNCH:
     return SHELL_STATUS_SUCCESS;
   case CONTROL_RETURN:
+  case CONTROL_JOB_CAPTURE:
   case CONTROL_PREDICATE:
     raw = shell_flow_returning_mask(recipe.flags);
     break;
@@ -364,6 +365,12 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
       }
       if (recipe.kind == CONTROL_ASYNC_LAUNCH) {
         control_link(out, stage, success);
+        continue;
+      }
+      if (recipe.kind == CONTROL_JOB_CAPTURE) {
+        control_link(out, stage, stage + 1u);
+        control_link(out, stage, failure);
+        control_link(out, stage + 1u, success);
         continue;
       }
       if (recipe.kind == CONTROL_REDIRECT_ONLY) {
@@ -688,6 +695,17 @@ bool shell_flow_program_emit(const control_shape_t *shape,
     if (recipe.kind == CONTROL_ASYNC_LAUNCH) {
       out->points[used++] = (shell_flow_point_t){
           .owner = (uint8_t)i, .kind = SHELL_FLOW_ASYNC_LAUNCH};
+      continue;
+    }
+    if (recipe.kind == CONTROL_JOB_CAPTURE) {
+      if (!recipe.job_capture_document)
+        return false;
+      out->points[used++] =
+          (shell_flow_point_t){.owner = (uint8_t)i, .kind = SHELL_FLOW_ROUTE};
+      out->points[used++] = (shell_flow_point_t){
+          .owner = (uint8_t)i,
+          .kind = SHELL_FLOW_JOB_CAPTURE,
+          .job_capture_document = (uint8_t)(recipe.job_capture_document - 1u)};
       continue;
     }
     if (recipe.kind == CONTROL_REDIRECT_ONLY) {

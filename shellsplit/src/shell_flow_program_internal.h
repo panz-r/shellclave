@@ -18,6 +18,7 @@ typedef enum {
   CONTROL_PREDICATE,
   CONTROL_PIPELINE,
   CONTROL_ASYNC_LAUNCH,
+  CONTROL_JOB_CAPTURE,
   CONTROL_LIST,
   CONTROL_SUBSHELL,
   CONTROL_IF,
@@ -71,6 +72,7 @@ typedef struct {
   union {
     uint8_t case_bodies;
     uint8_t pipeline_kind;
+    uint8_t job_capture_document;
   };
   uint16_t case_status_literal; /* Nonzero byte plus one. */
 } control_stage_t;

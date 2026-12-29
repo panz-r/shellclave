@@ -23953,6 +23953,7 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
       node->cmd.status_background_path_opens = 0;
       node->cmd.status_background_path_reads = 0;
       node->cmd.status_async_atom = false;
+      node->cmd.status_last_job_capture = false;
       node->cmd.status_redirect_only = false;
       node->cmd.status_shell_exit = SHELL_DEP_SHELL_EXIT_NONE;
       node->cmd.status_builtin_return = SHELL_DEP_RETURN_UNPROVED;
@@ -27465,6 +27466,15 @@ static SHELL_NONNULL(1) bool dep_loop_plain_scalar_name_allowed(
         !memcmp(name, shell_builtin_variable_names[i].name, length))
       return false;
   return dep_loop_extra_scalar_name_allowed(name, length);
+}
+
+bool shell_dep_job_capture_document(const shell_dep_doc_t *doc) {
+  return doc->kind == SHELL_DOC_ENVVAR && !doc->flags && doc->name &&
+         doc->name_len && doc->value &&
+         dep_loop_plain_scalar_name_allowed(doc->name, doc->name_len) &&
+         (shell_word_special_reference(doc->value, doc->value_len, "!",
+                                       false) ||
+          shell_word_special_reference(doc->value, doc->value_len, "!", true));
 }
 
 static SHELL_NONNULL(1) bool dep_loop_scalar_name_allowed(const char *name,
@@ -38226,6 +38236,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     node->cmd.group_depth = range->group_depth;
     node->cmd.group_kinds = range->group_kinds;
     node->cmd.backgrounded = range_backgrounded;
+    node->cmd.status_last_job_capture = false;
     node->cmd.pipeline_negation_count = range->pipeline_negation_count;
     node->cmd.pipeline_negated =
         (node->cmd.pipeline_negation_count & UINT32_C(1)) != 0;
@@ -38274,6 +38285,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       node->cmd.status_background_path_opens = 0;
       node->cmd.status_background_path_reads = 0;
       node->cmd.status_async_atom = false;
+      node->cmd.status_last_job_capture = false;
       node->cmd.status_redirect_only = false;
       uint32_t marker = document_range->start;
       const char *value = NULL, *name = NULL;
@@ -39197,6 +39209,20 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
                 assignment_active, cmd_node_idx, prefix_flag, &out->status) &&
             assignment_active)
           return dep_stop_graph_construction(out, SHELL_DEP_ETRUNC);
+        /* Only the entire assignment-only simple command contributes the
+         * parent capture. An elided argv, prefix, append, or speculative
+         * assignment must not publish the same transfer. */
+        if (assignment_active && !depth && tokens->count == 1u &&
+            command == UINT32_MAX && argv_presence == DEP_ARGV_EMPTY &&
+            !readonly_assignment && ti < readonly_stop &&
+            range->kind == SHELL_COMMAND_SIMPLE &&
+            range->pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
+            execution->pipeline.range_connector[si] != SHELL_TYPE_PIPELINE &&
+            execution->pipeline.range_successor[si] != SHELL_TYPE_PIPELINE &&
+            !node->cmd.backgrounded &&
+            !(node->cmd.group_kinds & SHELL_GROUP_SUBSHELL))
+          node->cmd.status_last_job_capture = shell_dep_job_capture_document(
+              &out->nodes[out->node_count - 1u].doc);
         /* Temporary readonly prefixes are rejected before expanding their
          * RHS. Assignment-only rejection instead follows RHS expansion and
          * aborts later assignments; declaration operands expand as argv. */
@@ -40489,6 +40515,7 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
       node->cmd.status_background_path_opens = 0;
       node->cmd.status_background_path_reads = 0;
       node->cmd.status_async_atom = false;
+      node->cmd.status_last_job_capture = false;
       node->cmd.status_umask = SHELL_DEP_UMASK_NONE;
       node->cmd.status_soft_limit = (shell_dep_soft_limit_transfer_t){0};
       node->cmd.status_env = SHELL_DEP_ENV_OPAQUE;
@@ -56257,6 +56284,14 @@ dep_validate_graph(const shell_dep_graph_t *g) {
               !dep_builtin_output_command(&n->cmd))))))
         dep_validation_error(&r, "CMD node %u: invalid launch output relation",
                              i);
+      if (n->cmd.status_last_job_capture &&
+          (g->sair_source || n->execution_ordinal ||
+           n->cmd.kind != SHELL_COMMAND_SIMPLE || n->cmd.token_count ||
+           n->cmd.effective_command_known || n->cmd.has_redirections ||
+           n->cmd.status_pipeline || n->cmd.backgrounded ||
+           n->cmd.pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
+           (n->cmd.group_kinds & SHELL_GROUP_SUBSHELL)))
+        dep_validation_error(&r, "CMD node %u: inconsistent job capture", i);
       if (n->cmd.status_async_atom &&
           (!n->cmd.backgrounded || n->cmd.kind != SHELL_COMMAND_SIMPLE ||
            !n->cmd.token_count || n->execution_ordinal))

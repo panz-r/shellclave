@@ -3430,6 +3430,70 @@ static void parent_last_job_wait_owner(void) {
   }
 }
 
+static void parent_last_job_capture_stage(void) {
+  static shell_dep_graph_t dep;
+  static const struct {
+    const char *script;
+    bool negated;
+  } covered[] = {
+      {"worker & pid=$! && wait -- \"$pid\"", false},
+      {"worker & ! pid=\"$!\" || wait -- \"$pid\"", true},
+      {"if probe; then worker & pid=${!}; fi; wait -- \"$pid\"", false},
+  };
+  for (size_t t = 0; t < sizeof covered / sizeof *covered; ++t) {
+    const char *source = covered[t].script;
+    shell_flow_graph_t graph;
+    shell_flow_point_set_t reached;
+    shell_flow_command_index_t commands;
+    CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    CHECK(shell_flow_parent_graph_build(&dep, &graph));
+    shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_command_index_build(&graph, &reached, &commands);
+    unsigned found = 0;
+    for (uint16_t at = 0; at < graph.point_count; ++at) {
+      const shell_flow_point_t *point = &graph.points[at];
+      if (point->kind != SHELL_FLOW_JOB_CAPTURE)
+        continue;
+      ++found;
+      CHECK(shell_flow_point_contains(&reached, at));
+      CHECK(point->owner < dep.node_count);
+      CHECK(dep.nodes[point->owner].cmd.status_last_job_capture);
+      CHECK(
+          !(commands.invoked[point->owner / 8u] & (1u << (point->owner % 8u))));
+      CHECK(graph.points[at - 1u].kind == SHELL_FLOW_ROUTE);
+      CHECK(graph.points[at - 1u].successor_count == 2u);
+      CHECK(point->job_capture_document < dep.node_count);
+      const shell_dep_node_t *node = &dep.nodes[point->job_capture_document];
+      CHECK(node->type == SHELL_NODE_DOC && node->doc.kind == SHELL_DOC_ENVVAR);
+      CHECK(node->doc.name_len == 3 && !memcmp(node->doc.name, "pid", 3));
+      CHECK(dep.nodes[point->owner].cmd.pipeline_negated == covered[t].negated);
+    }
+    CHECK(found == 1u);
+  }
+  static const char *const unsupported[] = {
+      "worker & pid='$!'; wait -- \"$pid\"",
+      "worker & pid+=\"$!\"; wait -- \"$pid\"",
+      "worker & pid=$! aux=1; wait -- \"$pid\"",
+      "worker & pid=$! another",
+      "worker & ( pid=$! ); wait -- \"$pid\"",
+      "worker & pid=$! >out; wait -- \"$pid\"",
+      "worker & IFS=$!; wait -- \"$IFS\"",
+  };
+  for (size_t t = 0; t < sizeof unsupported / sizeof *unsupported; ++t) {
+    const char *source = unsupported[t];
+    shell_dep_error_t parsed = shellsplit_test_dep_graph_parse(
+        source, strlen(source), "/project", NULL, &dep);
+    if (parsed != SHELL_DEP_OK)
+      continue;
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    for (uint32_t owner = 0; owner < dep.node_count; ++owner)
+      CHECK(dep.nodes[owner].type != SHELL_NODE_CMD ||
+            !dep.nodes[owner].cmd.status_last_job_capture);
+  }
+}
+
 static void launch_literal_heredoc(void) {
   static const struct {
     const char *script, *logical;
@@ -18647,6 +18711,7 @@ int main(void) {
   many_status_pipelines();
   wait_last_pid_preserves_options();
   parent_last_job_wait_owner();
+  parent_last_job_capture_stage();
   launch_literal_heredoc();
   launch_stdin_original_file();
   incoming_stdin_copy_is_setup();

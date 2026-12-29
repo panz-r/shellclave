@@ -52,6 +52,10 @@ typedef enum {
    * represents a different incoming status, successor 1 an equal status.
    * Neither determines the case's own return status. */
   SHELL_FLOW_STATUS_CASE,
+  /* Successful store of the current shell's last job handle into a
+   * plain scalar. The failed assignment never reaches this point. It
+   * is not a command invocation or return. */
+  SHELL_FLOW_JOB_CAPTURE,
 } shell_flow_point_kind_t;
 
 typedef struct {
@@ -67,7 +71,8 @@ typedef struct {
    * This is not a numeric exit code or proof that this point is reached. */
   union {
     uint8_t returning_status;
-    uint8_t case_status_value; /* Only at SHELL_FLOW_STATUS_CASE. */
+    uint8_t case_status_value;    /* Only at SHELL_FLOW_STATUS_CASE. */
+    uint8_t job_capture_document; /* SHELL_FLOW_JOB_CAPTURE ENVVAR node ID. */
   };
 } shell_flow_point_t;
 

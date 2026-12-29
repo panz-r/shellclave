@@ -490,6 +490,16 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
       ++model->stage_count;
       continue;
     }
+    if (parent_only && node->type == SHELL_NODE_CMD &&
+        node->cmd.status_last_job_capture && !node->execution_ordinal) {
+      stage[i] = CONTROL_STAGE;
+      model->stages[i] = (control_stage_t){
+          .kind = CONTROL_JOB_CAPTURE,
+          .flags = CONTROL_RETURNS_SUCCESS | CONTROL_RETURNS_FAILURE |
+                   (node->cmd.pipeline_negated ? CONTROL_NEGATED : 0)};
+      ++model->stage_count;
+      continue;
+    }
     if (!((node->type == SHELL_NODE_GROUP &&
            (node->group.status_stage_count || node->group.status_case_empty) &&
            !node->execution_ordinal) ||
@@ -652,6 +662,16 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
           to->cmd.status_shell_exit == SHELL_DEP_SHELL_EXIT_MAY &&
           control_literal_command_prefix(from, &to->cmd))))
       continue;
+    if (e->type == SHELL_EDGE_ENV && to->type == SHELL_NODE_CMD &&
+        model->stages[e->to].kind == CONTROL_JOB_CAPTURE) {
+      control_stage_t *capture = &model->stages[e->to];
+      if (e->flags || from->type != SHELL_NODE_DOC ||
+          !shell_dep_job_capture_document(&from->doc) ||
+          capture->job_capture_document)
+        return false;
+      capture->job_capture_document = (uint8_t)(e->from + 1u);
+      continue;
+    }
     /* A certified export operand owns its assignment document.
      * It is a dependency, not an additional control-flow stage. */
     if (e->type == SHELL_EDGE_ENV && !e->flags &&
