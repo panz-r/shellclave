@@ -24004,6 +24004,8 @@ static SHELL_NONNULL(1, 2) bool pipe_has_shared_launch_context(
   return ctx->flow &&
          ctx->graph->nodes[owner[0]].cmd.kind == SHELL_COMMAND_SIMPLE &&
          ctx->graph->nodes[owner[1]].cmd.kind == SHELL_COMMAND_SIMPLE &&
+         !ctx->graph->nodes[owner[0]].cmd.status_builtin_return &&
+         !ctx->graph->nodes[owner[1]].cmd.status_builtin_return &&
          ctx->graph->nodes[owner[0]].cmd.status_pipeline_launch_cohort &&
          ctx->graph->nodes[owner[1]].cmd.status_pipeline_launch_cohort;
 }

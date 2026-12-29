@@ -17194,7 +17194,15 @@ static SHELL_NONNULL(1, 2, 3) void dep_status_pipeline_event(
                  !cmd->has_redirections && !setup;
   bool external_launch = external && (!cmd->has_redirections || setup) &&
                          raw == SHELL_STATUS_EITHER;
-  run->launch_cohort_shape &= external_launch || passive;
+  /* A source-certified fixed Bash tail can determine the aggregate
+   * result of a cohort already known to contain multiple external
+   * candidates. The child builtin supplies no separate launch or raw
+   * phase, and any local shell state cannot escape this pipeline. */
+  bool fixed_tail = run->launch_cohort && !outgoing && !cmd->has_redirections &&
+                    !setup &&
+                    (builtin_return == SHELL_DEP_RETURN_SUCCESS ||
+                     builtin_return == SHELL_DEP_RETURN_FAILURE);
+  run->launch_cohort_shape &= external_launch || passive || fixed_tail;
   run->launch_cohort |=
       run->observable_member && external_launch && run->launch_cohort_shape;
   run->needs_launch_cohort |= readonly_prefix || pipe_setup;
@@ -56060,8 +56068,11 @@ dep_validate_graph(const shell_dep_graph_t *g) {
            n->cmd.status_pipeline < SHELL_DEP_PIPE_STATUS_HEAD ||
            n->cmd.status_pipeline > SHELL_DEP_PIPE_STATUS_EITHER ||
            (n->cmd.has_redirections && !n->cmd.status_file_redirections) ||
-           n->cmd.status_builtin_return ||
-           (n->cmd.kind == SHELL_COMMAND_SIMPLE
+           (n->cmd.status_builtin_return
+                ? n->cmd.has_redirections ||
+                      !shell_dep_pipeline_tail(n->cmd.status_pipeline) ||
+                      n->cmd.status_builtin_return > SHELL_DEP_RETURN_FAILURE
+            : n->cmd.kind == SHELL_COMMAND_SIMPLE
                 ? !dep_foreground_observation(&n->cmd) ||
                       !dep_validation_external_return(&n->cmd)
                 : n->cmd.has_redirections ||

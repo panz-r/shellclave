@@ -3778,7 +3778,8 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
          ++owner) {
       if (dep->nodes[owner].type != SHELL_NODE_CMD)
         continue;
-      if (dep->nodes[owner].cmd.kind == SHELL_COMMAND_SIMPLE) {
+      if (dep->nodes[owner].cmd.kind == SHELL_COMMAND_SIMPLE &&
+          !dep->nodes[owner].cmd.status_builtin_return) {
         if (exact)
           exact->alternatives[owner] = incoming[at];
         else
