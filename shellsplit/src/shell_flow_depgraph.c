@@ -512,11 +512,13 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
       ++model->stage_count;
       continue;
     }
-    if (parent_only && node->type == SHELL_NODE_CMD &&
-        node->cmd.status_last_job_capture && !node->execution_ordinal) {
+    if (node->type == SHELL_NODE_CMD && !node->execution_ordinal &&
+        (node->cmd.status_optind_reset ||
+         (parent_only && node->cmd.status_last_job_capture))) {
       stage[i] = CONTROL_STAGE;
       model->stages[i] = (control_stage_t){
-          .kind = CONTROL_JOB_CAPTURE,
+          .kind = node->cmd.status_optind_reset ? CONTROL_OPTIND_RESET
+                                                : CONTROL_JOB_CAPTURE,
           .flags = CONTROL_RETURNS_SUCCESS | CONTROL_RETURNS_FAILURE |
                    (node->cmd.pipeline_negated ? CONTROL_NEGATED : 0)};
       ++model->stage_count;
@@ -703,11 +705,14 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
           control_literal_command_prefix(from, &to->cmd))))
       continue;
     if (e->type == SHELL_EDGE_ENV && to->type == SHELL_NODE_CMD &&
-        model->stages[e->to].kind == CONTROL_JOB_CAPTURE) {
+        (model->stages[e->to].kind == CONTROL_JOB_CAPTURE ||
+         model->stages[e->to].kind == CONTROL_OPTIND_RESET)) {
       control_stage_t *capture = &model->stages[e->to];
       if (e->flags || from->type != SHELL_NODE_DOC ||
-          !shell_dep_job_capture_document(&from->doc) ||
-          capture->job_capture_document)
+          capture->job_capture_document ||
+          !(capture->kind == CONTROL_OPTIND_RESET
+                ? shell_dep_optind_reset_document(&from->doc)
+                : shell_dep_job_capture_document(&from->doc)))
         return false;
       capture->job_capture_document = (uint8_t)(e->from + 1u);
       continue;

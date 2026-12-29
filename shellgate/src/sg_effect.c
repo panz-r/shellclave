@@ -28346,6 +28346,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) uint8_t
     case SHELL_FLOW_SETUP_COMPLETE:
     case SHELL_FLOW_PIPELINE_STATUS:
     case SHELL_FLOW_JOB_CAPTURE:
+    case SHELL_FLOW_OPTIND_RESET:
       shell_flow_point_insert(&barriers, at);
       break;
     case SHELL_FLOW_RETURN_FAILURE:

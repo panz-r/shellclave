@@ -8497,6 +8497,44 @@ static void unproved_builtin_report(const char *source) {
   CHECK(commands == 1u);
 }
 
+static void optind_restart_has_its_own_successful_store_point(void) {
+  static shell_dep_graph_t dep;
+  static const char *const scripts[] = {
+      "if OPTIND=1; then getopts q choice -q; fi",
+      "OPTIND='1' && getopts q choice -q",
+      "OPTIND=$'\\x31' && getopts q choice -q",
+      "! OPTIND=1 || getopts q choice -q",
+      "OPTIND=1; getopts q choice -q",
+  };
+  for (size_t t = 0; t < sizeof scripts / sizeof *scripts; ++t) {
+    shell_flow_graph_t graph;
+    shell_flow_point_set_t reached, from_reset;
+    shell_flow_command_index_t phases;
+    const char *source = scripts[t];
+    CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    CHECK(shell_flow_graph_build(&dep, &graph));
+    shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_command_index_build(&graph, &reached, &phases);
+    uint16_t reset = SHELL_FLOW_NO_POINT;
+    CHECK(phases.invocation_count == 1u);
+    for (uint16_t at = 0; at < graph.point_count; ++at) {
+      const shell_flow_point_t *point = &graph.points[at];
+      if (point->kind != SHELL_FLOW_OPTIND_RESET)
+        continue;
+      CHECK(reset == SHELL_FLOW_NO_POINT);
+      reset = at;
+      CHECK(dep.nodes[point->owner].cmd.status_optind_reset);
+      const shell_dep_doc_t *doc = &dep.nodes[point->optind_reset_document].doc;
+      CHECK(doc->name_len == 6u && !memcmp(doc->name, "OPTIND", 6));
+    }
+    CHECK(reset != SHELL_FLOW_NO_POINT);
+    shell_flow_forward_index(&graph, reset, &from_reset);
+    CHECK(shell_flow_point_contains(&from_reset, phases.invocation[0]));
+  }
+}
+
 static void getopts_usage_routes(void) {
   literal_builtin_route("getopts", "getopts && no_launch",
                         SHELL_DEP_RETURN_FAILURE, 1, 0, false, true);
@@ -19978,6 +20016,7 @@ int main(void) {
   occurrence_planes();
   fixed_builtin_points();
   getopts_usage_routes();
+  optind_restart_has_its_own_successful_store_point();
   numeric_shift_routes();
   printed_option_routes();
   quiet_option_routes();

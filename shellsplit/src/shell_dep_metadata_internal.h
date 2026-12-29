@@ -382,6 +382,10 @@ bool shell_dep_job_capture_document(const shell_dep_doc_t *doc)
 bool shell_dep_read_empty_ifs_value(const char *text, size_t length)
     SHELL_NONNULL(1);
 
+/* Exact literal option-cursor reset assignment retained by the producer. */
+bool shell_dep_optind_reset_document(const shell_dep_doc_t *doc)
+    SHELL_NONNULL(1);
+
 /* Whether this reached invocation is outside the parent shell or has
  * a bounded command certificate that excludes a hidden async launch. */
 bool shell_dep_job_analysis_preserves_parent(const shell_dep_cmd_t *cmd)

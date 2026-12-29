@@ -56,6 +56,8 @@ typedef enum {
    * plain scalar. The failed assignment never reaches this point. It
    * is not a command invocation or return. */
   SHELL_FLOW_JOB_CAPTURE,
+  /* Successful store restarting the current shell option parser. */
+  SHELL_FLOW_OPTIND_RESET,
 } shell_flow_point_kind_t;
 
 typedef struct {
@@ -71,8 +73,9 @@ typedef struct {
    * This is not a numeric exit code or proof that this point is reached. */
   union {
     uint8_t returning_status;
-    uint8_t case_status_value;    /* Only at SHELL_FLOW_STATUS_CASE. */
-    uint8_t job_capture_document; /* SHELL_FLOW_JOB_CAPTURE ENVVAR node ID. */
+    uint8_t case_status_value;     /* Only at SHELL_FLOW_STATUS_CASE. */
+    uint8_t job_capture_document;  /* SHELL_FLOW_JOB_CAPTURE ENVVAR node ID. */
+    uint8_t optind_reset_document; /* SHELL_FLOW_OPTIND_RESET ENVVAR node ID. */
   };
 } shell_flow_point_t;
 

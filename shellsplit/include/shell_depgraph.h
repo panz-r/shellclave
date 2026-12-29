@@ -1122,6 +1122,9 @@ typedef struct {
   /* The selected inline read uses its own original fd-0 setup, not an
    * inherited input cursor. Published with read_input_origin_document. */
   bool read_input_origin_local : 1;
+  /* A sole assignment-only literal OPTIND=1 requests a restart.
+   * This identifies the write, not whether raw assignment succeeded. */
+  bool status_optind_reset : 1;
   /* Every leading `!` belongs to this pipeline. The boolean is the effective
    * odd-count status inversion after all members have run. */
   uint32_t pipeline_negation_count;
