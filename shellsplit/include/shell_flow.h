@@ -1253,6 +1253,10 @@ typedef struct {
    * Unknown or unsupported gaps use [1, UINT32_MAX]. A zero upper bound
    * means unreached. Each requested span has dep->node_count entries. */
   shell_flow_resource_limit_range_t *headroom_launch, *headroom_setup;
+  /* Optional forward closure for this same graph and schedule. When
+   * supplied, project the inherited launch state to reached certified
+   * external cohort owners, without adding setup or raw phases. */
+  const shell_flow_point_set_t *launch_cohort_reached;
 } shell_flow_resource_limit_outputs_t;
 
 void shell_flow_resource_limit_index_build_outputs(

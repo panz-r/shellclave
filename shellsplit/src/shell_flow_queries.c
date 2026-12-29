@@ -3310,6 +3310,53 @@ shell_flow_soft_limit_seed_mask(const shell_dep_graph_t *dep,
   return seeds;
 }
 
+static SHELL_NONNULL(1) void flow_resource_publish_launch(
+    const shell_flow_resource_limit_outputs_t *outputs, uint8_t owner,
+    flow_resource_bounds_t range) {
+  if (outputs->soft_launch)
+    outputs->soft_launch[owner] = range.soft;
+  if (outputs->hard_launch)
+    outputs->hard_launch[owner] = range.hard;
+  if (outputs->relation_launch)
+    outputs->relation_launch[owner] = range.relation;
+  if (outputs->headroom_launch)
+    outputs->headroom_launch[owner] = range.headroom;
+}
+
+/* Reached cohort members inherit the same incoming parent state.
+ * This is a launch projection; never publish into the setup arrays. */
+static SHELL_NONNULL(1, 2, 3) void flow_resource_publish_cohorts(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_resource_limit_outputs_t *outputs,
+    const flow_resource_lanes_t *incoming, const uint8_t *relations,
+    const shell_flow_resource_limit_range_t *headroom, bool tracks_hard) {
+  if (!outputs->launch_cohort_reached ||
+      !(outputs->soft_launch || outputs->hard_launch ||
+        outputs->relation_launch || outputs->headroom_launch))
+    return;
+  const shell_flow_resource_limit_range_t unknown = {
+      1, SHELL_DEP_SOFT_LIMIT_UNKNOWN};
+  uint16_t cursor = 0;
+  for (uint16_t at; (at = flow_next_launch_cohort(dep, graph, &cursor)) !=
+                    SHELL_FLOW_NO_POINT;) {
+    if (!shell_flow_point_contains(outputs->launch_cohort_reached, at) ||
+        (incoming && !incoming[at].soft.upper))
+      continue;
+    flow_resource_bounds_t range = {
+        .soft = incoming ? incoming[at].soft : unknown,
+        .hard = incoming ? incoming[at].hard : unknown,
+        .headroom = headroom ? headroom[at] : flow_headroom_unknown,
+        .relation = incoming && tracks_hard && relations
+                        ? flow_resource_relation_at(relations, at)
+                        : SHELL_FLOW_RESOURCE_RELATION_EITHER,
+    };
+    uint8_t member = graph->points[at].owner;
+    for (uint8_t owner; (owner = flow_next_cohort_external(dep, &member)) !=
+                        SHELL_FLOW_NO_OWNER;)
+      flow_resource_publish_launch(outputs, owner, range);
+  }
+}
+
 static SHELL_NONNULL(1, 2, 3, 4, 7) void flow_resource_limit_project(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
     const shell_flow_command_index_t *commands,
@@ -3368,6 +3415,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 7) void flow_resource_limit_project(
         if (gap_setup)
           gap_setup[owner] = flow_headroom_unknown;
       }
+    flow_resource_publish_cohorts(dep, graph, outputs, NULL, NULL, NULL, false);
     return;
   }
   flow_resource_lanes_t incoming[SHELL_FLOW_MAX_POINTS];
@@ -3417,6 +3465,9 @@ static SHELL_NONNULL(1, 2, 3, 4, 7) void flow_resource_limit_project(
                                    ? flow_resource_relation_at(relations, id)
                                    : SHELL_FLOW_RESOURCE_RELATION_EITHER;
   }
+  flow_resource_publish_cohorts(dep, graph, outputs, incoming, relations,
+                                headroom,
+                                shell_dep_resource_tracks_hard(resource));
   if (soft_setup || hard_setup || relation_setup || gap_setup)
     for (uint16_t j = 0; j < commands->setup_count; ++j) {
       uint16_t id = commands->setup[j];

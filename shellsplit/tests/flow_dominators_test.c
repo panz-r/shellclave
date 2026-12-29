@@ -12058,6 +12058,79 @@ static void expect_scoped_limit(const char *source,
   expect_resource_limits(source, resource, lower, upper, 0, 0);
 }
 
+static void pipeline_cohorts_share_parent_resource_limits(void) {
+  static shell_dep_graph_t graph;
+  shell_flow_graph_t flow;
+  shell_flow_point_set_t reached;
+  shell_flow_command_index_t commands;
+  shell_flow_schedule_t schedule;
+  shell_flow_soft_limit_index_t soft, hard, setup, gap;
+  uint8_t relation[SHELL_DEP_MAX_NODES];
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  const char source[] = "ulimit -t9 && ulimit -St4 && "
+                        "producer | worker | true; false && other | sink";
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        &limits, &graph) == SHELL_DEP_OK);
+  CHECK(!shell_flow_graph_build(&graph, &flow));
+  CHECK(shell_flow_launch_environment_graph_build(&graph, &flow));
+  shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_command_index_build(&flow, &reached, &commands);
+  shell_flow_schedule_build(&flow, &reached, &schedule);
+  uint32_t seeds = shell_flow_soft_limit_seed_mask(&graph, &flow, &commands);
+  shell_flow_resource_limit_outputs_t outputs = {.soft_launch = soft.launch,
+                                                 .hard_launch = hard.launch,
+                                                 .soft_setup = setup.launch,
+                                                 .headroom_launch = gap.launch,
+                                                 .relation_launch = relation};
+  shell_flow_resource_limit_index_build_outputs(
+      &graph, &flow, &commands, &schedule, seeds, SHELL_FLOW_SOFT_LIMIT_CPU,
+      &outputs);
+  for (uint8_t i = 0; i < graph.node_count; ++i)
+    if (graph.nodes[i].type == SHELL_NODE_CMD &&
+        shell_dep_pipeline_cohort_external(&graph.nodes[i].cmd))
+      CHECK(!soft.launch[i].upper);
+  outputs.launch_cohort_reached = &reached;
+  shell_flow_resource_limit_index_build_outputs(
+      &graph, &flow, &commands, &schedule, seeds, SHELL_FLOW_SOFT_LIMIT_CPU,
+      &outputs);
+  unsigned covered = 0, dead = 0;
+  for (uint8_t i = 0; i < graph.node_count; ++i) {
+    const shell_dep_node_t *node = &graph.nodes[i];
+    if (node->type != SHELL_NODE_CMD ||
+        !node->cmd.status_pipeline_launch_cohort)
+      continue;
+    CHECK(!setup.launch[i].upper);
+    if (!shell_dep_pipeline_cohort_external(&node->cmd)) {
+      CHECK(!soft.launch[i].upper);
+      continue;
+    }
+    if (!soft.launch[i].upper) {
+      ++dead;
+      continue;
+    }
+    CHECK(soft.launch[i].lower == 5 && soft.launch[i].upper == 5 &&
+          hard.launch[i].lower == 10 && hard.launch[i].upper == 10 &&
+          relation[i] == SHELL_FLOW_RESOURCE_BELOW_HARD &&
+          gap.launch[i].lower == 6 && gap.launch[i].upper == 6);
+    ++covered;
+  }
+  CHECK(covered == 2u && dead == 2u);
+  shell_flow_resource_limit_index_build_outputs(
+      &graph, &flow, &commands, &schedule, seeds, SHELL_FLOW_SOFT_LIMIT_NOFILE,
+      &outputs);
+  covered = 0;
+  for (uint8_t i = 0; i < graph.node_count; ++i) {
+    if (graph.nodes[i].type != SHELL_NODE_CMD ||
+        !shell_dep_pipeline_cohort_external(&graph.nodes[i].cmd) ||
+        !soft.launch[i].upper)
+      continue;
+    CHECK(soft.launch[i].lower == 1 && soft.launch[i].upper == UINT32_MAX);
+    ++covered;
+  }
+  CHECK(covered == 2u);
+}
+
 static void hard_resource_limits_share_soft_flow(void) {
   expect_resource_limits("ulimit -t9 && ulimit -St4 && worker",
                          SHELL_FLOW_SOFT_LIMIT_CPU, 5, 5, 10, 10);
@@ -12411,6 +12484,7 @@ static void numeric_umask_facts(void) {
   hard_resource_updates_belong_to_their_child();
   explicit_soft_to_hard_copy_replaces_stale_cap();
   finite_soft_write_raises_proved_hard_minimum();
+  pipeline_cohorts_share_parent_resource_limits();
   hard_resource_limits_share_soft_flow();
   hard_cap_narrows_soft_limit_interval();
   expect_scoped_limit("ulimit -S -t 19 && { ( ulimit -S -t 7 ); worker; }",
