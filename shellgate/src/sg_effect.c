@@ -25594,12 +25594,16 @@ static SHELL_NONNULL(1, 2) void ensure_cleanup_reverse(
 /* A widening exit selection preserves the old closed set. Shrinking or
  * exchanging exits must start fresh: a member can reach several classes
  * without a unique owner. Keep only the last set, not a table per mask. */
-static SHELL_NONNULL(1, 2, 3, 8) void project_exit_closure(
+static SHELL_NONNULL(1, 2, 3, 9) void project_exit_closure(
     const shell_flow_graph_t *flow, const shell_flow_reverse_t *reverse,
     const uint16_t *roots, uint16_t count, uint8_t previous, uint8_t selected,
-    const shell_flow_edge_cuts_t *cuts, shell_flow_point_set_t *out) {
+    const shell_flow_edge_cuts_t *cuts, const shell_flow_point_set_t *universe,
+    shell_flow_point_set_t *out) {
   bool extends = previous && !(previous & ~selected);
-  if (cuts) {
+  if (universe) {
+    shell_flow_reverse_project(flow, reverse, roots, count, universe, cuts,
+                               extends, out);
+  } else if (cuts) {
     if (extends)
       shell_flow_reverse_edge_cut_extend(flow, reverse, roots, count, cuts,
                                          out);
@@ -25618,7 +25622,7 @@ static SHELL_NONNULL(1, 2) const shell_flow_point_set_t *cleanup_uncut(
   ensure_cleanup_reverse(flow, index);
   if (index->uncut_exits != index->exit_mask) {
     project_exit_closure(flow, &index->reverse, index->roots, index->root_count,
-                         index->uncut_exits, index->exit_mask, NULL,
+                         index->uncut_exits, index->exit_mask, NULL, NULL,
                          &index->uncut);
     index->uncut_exits = index->exit_mask;
   }
@@ -29175,7 +29179,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
         project_exit_closure(
             &parent->graph, &parent->reverse, selected, used, previous, exits,
             parent->has_completion_cuts ? &parent->completion_cuts : NULL,
-            &parent->unjoined_completion);
+            &parent->reached, &parent->unjoined_completion);
         if (parent->has_possible_completion) {
           if (parent->graph.point_count > SG_EFFECT_MAX_VISITS - *visits)
             return SG_ERR_TRUNC;
@@ -29183,7 +29187,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
           shell_flow_edge_cuts_t optimistic;
           background_assume_possible_completions(parent, &optimistic);
           project_exit_closure(&parent->graph, &parent->reverse, selected, used,
-                               previous, exits, &optimistic,
+                               previous, exits, &optimistic, &parent->reached,
                                &parent->optimistically_unjoined);
         }
         if (parent->graph.point_count > SG_EFFECT_MAX_VISITS - *visits)
@@ -29450,7 +29454,7 @@ static SHELL_NONNULL(1, 3, 4) sg_error_t
     uint16_t roots[3];
     uint16_t count = select_flow_exit_roots(&parent->graph, exits, roots);
     project_exit_closure(&parent->graph, &parent->reverse, roots, count, prior,
-                         exits, NULL,
+                         exits, NULL, &parent->reached,
                          &parent->pending_completion[slot].closure);
     parent->pending_completion[slot].exits = exits;
 #ifdef SHELLGATE_TEST_ALLOCATOR
