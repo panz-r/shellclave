@@ -9163,9 +9163,26 @@ static SHELL_NONNULL(2) shell_wait_result_state_t
   return SHELL_WAIT_RESULT_UNCOVERED;
 }
 
+/* Bash's getopts restart accepts decoded literal 1. Never evaluate an
+ * arithmetic or dynamic RHS just because the assigned name is OPTIND. */
+static SHELL_NONNULL(1) bool dep_optind_reset_value(const char *text,
+                                                    size_t length) {
+  dep_static_word_t value;
+  return length && length <= UINT32_MAX &&
+         dep_static_word(&(dep_token_t){text, (uint32_t)length}, &value) &&
+         dep_static_word_is(&value, "1");
+}
+
+static SHELL_NONNULL(1) bool dep_literal_optind_reset(const dep_token_t *word) {
+  enum { PREFIX = sizeof("OPTIND=") - 1u };
+  return word->len > PREFIX && !memcmp(word->start, "OPTIND=", PREFIX) &&
+         dep_optind_reset_value(word->start + PREFIX, word->len - PREFIX);
+}
+
 /* Prepared tokens are source-ordered, preclassified command words (at most
  * SHELL_DEP_MAX_TOKENS). The required checkpoint destination has that many
  * entries; its borrowed commit boundaries share the tokens' source lifetime. */
+
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6) void dep_prepare_named_mutations(
     dep_named_mutations_t *mutations, const dep_token_list_t *tokens,
     dep_prefix_assignment_set_t *prefix_assignments,
@@ -9201,10 +9218,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) void dep_prepare_named_mutations(
       return;
     }
     if (token < readonly_stop) {
-      null_mutations->effects[null_mutations->count++] =
-          (dep_named_effect_t){.token = name,
-                               .kind = DEP_NAMED_EFFECT_TOKEN,
-                               .prohibited_properties = SHELL_VARIABLE_INTEGER};
+      null_mutations->effects[null_mutations->count++] = (dep_named_effect_t){
+          .token = name,
+          .kind = DEP_NAMED_EFFECT_TOKEN,
+          .prohibited_properties =
+              dep_literal_optind_reset(word) ? 0 : SHELL_VARIABLE_INTEGER};
       (void)dep_ifs_note_assignment(null_mutations, word);
     }
     if (dep_ifs_note_assignment(&prefix_ifs, word)) {

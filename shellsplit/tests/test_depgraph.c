@@ -19973,6 +19973,16 @@ TEST(read_retains_literal_inline_payload_and_its_original_open) {
   pass_count++;
 }
 
+TEST(optind_literal_reset_does_not_admit_arbitrary_integer_writes) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("OPTIND=1; getopts q choice -q", &graph) == SHELL_DEP_OK);
+  ASSERT(shell_dep_graph_validate(&graph).valid);
+  ASSERT(parse("OPTIND='i++'; getopts q choice -q", &graph) != SHELL_DEP_OK);
+  ASSERT(parse("OPTIND+=1; getopts q choice -q", &graph) != SHELL_DEP_OK);
+  ASSERT(parse("OPTIND=$next; getopts q choice -q", &graph) != SHELL_DEP_OK);
+  pass_count++;
+}
+
 TEST(read_local_inline_line_does_not_infer_an_inherited_cursor) {
   static const struct {
     const char *source;
@@ -42806,6 +42816,7 @@ int main(int argc, char **argv) {
   RUN(scoped_control_publishes_only_definite_excluded_execution);
   RUN(read_publication_distinguishes_failure_assignment_and_selected_origin);
   RUN(read_retains_literal_inline_payload_and_its_original_open);
+  RUN(optind_literal_reset_does_not_admit_arbitrary_integer_writes);
   RUN(read_local_inline_line_does_not_infer_an_inherited_cursor);
   RUN(read_local_process_source_is_one_whole_child_on_the_read_descriptor);
   RUN(read_local_process_line_keeps_a_partial_record_distinct_from_empty_eof);
