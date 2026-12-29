@@ -68240,13 +68240,14 @@ test_pipeline_launch_attributes_scope_effective_helper_workspace(void) {
   st_policy_free(helper);
 }
 
-static void test_background_launch_uses_parent_limit(void) {
+static void test_background_launch_uses_parent_resource_and_mask(void) {
   st_policy_t *commands;
   sg_gate_t *gate = pipeline_failure_gate(&commands);
   CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
                                           ~(SHELL_FEAT_CONDITIONALS |
                                             SHELL_FEAT_BACKGROUND)) == SG_OK);
   st_policy_t *configuration = command_policy("ulimit -St *");
+  add_command_pattern(configuration, "umask *");
   st_policy_t *worker = command_policy("worker");
   CHECK(sg_gate_add_policy_borrowed(gate, configuration, SG_VERDICT_ALLOW) ==
         SG_OK);
@@ -68257,16 +68258,25 @@ static void test_background_launch_uses_parent_limit(void) {
        .first = {.kind = SG_EFFECT_COMMAND_CPU_SOFT_LIMIT,
                  .maximum_soft_limit = 5,
                  .owner_policy = worker}},
+      {.id = 61144,
+       .outcome = SG_VERDICT_DENY,
+       .action = SG_EFFECT_REQUIRE,
+       .first = {.kind = SG_EFFECT_COMMAND_UMASK,
+                 .required_umask = 0077,
+                 .owner_policy = worker}},
   };
-  CHECK(sg_gate_set_effect_rules(gate, rules, 1) == SG_OK);
-  check(gate, "ulimit -St 4 || exit 0; worker &", SG_EFFECT_NO_MATCH, 0, 0);
-  check(gate, "ulimit -St 8 || exit 0; worker &", SG_EFFECT_MATCH,
+  CHECK(sg_gate_set_effect_rules(gate, rules, 2) == SG_OK);
+  check(gate, "ulimit -St 4 || exit 0; umask 077; worker &", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "ulimit -St 8 || exit 0; umask 077; worker &", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, rules[0].id);
-  check(gate, "ulimit -St 8 || exit 0; exit 0; worker &", SG_EFFECT_NO_MATCH, 0,
-        0);
+  check(gate, "ulimit -St 4 || exit 0; umask 022; worker &", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rules[1].id);
+  check(gate, "ulimit -St 8 || exit 0; umask 022; exit 0; worker &",
+        SG_EFFECT_NO_MATCH, 0, 0);
   check(gate,
-        "ulimit -St 4 || exit 0; worker & "
-        "ulimit -St 8 || exit 0; peer &",
+        "ulimit -St 4 || exit 0; umask 077; worker & "
+        "ulimit -St 8 || exit 0; umask 022; peer &",
         SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(commands);
@@ -68940,7 +68950,7 @@ int main(void) {
   test_pipe_setup_failure_scope_separation();
   test_pipe_invoked_setup_path_scope();
   test_pipeline_open_obligations_follow_original_cwd();
-  test_background_launch_uses_parent_limit();
+  test_background_launch_uses_parent_resource_and_mask();
   test_pipeline_launch_resource_limit_uses_parent_state();
   test_pipeline_launch_umask_uses_parent_state();
   test_pipeline_launch_attributes_scope_admitted_helper();

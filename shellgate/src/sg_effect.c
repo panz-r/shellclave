@@ -40518,6 +40518,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
     if (queries & SG_FLOW_UMASK) {
       bool setup = step->rule.first.kind == SG_EFFECT_FILE_SETUP_UMASK;
       const shell_flow_owner_set_t *mask_candidates = NULL;
+      env_flow_context_t mask_context = {graph, NULL, NULL, &reached,
+                                         &schedule};
       if (!modeled && !setup &&
           (step->rule.second.kind == SG_EFFECT_NONE ||
            step->rule.second.kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
@@ -40541,17 +40543,29 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
           return error;
         if (launch_environment_modeled) {
           mask_candidates = &environment_candidates;
-          if (!umask_indexed) {
-            if (flow.point_count > SG_EFFECT_MAX_VISITS - visits)
-              return SG_ERR_TRUNC;
-            visits += flow.point_count;
-            ensure_flow_schedule(&flow, &reached, &schedule);
-            shell_flow_umask_index_build_launches(graph, &flow, &commands,
-                                                  &schedule.value, &reached,
-                                                  &umask, covers);
-            umask_indexed = true;
-          }
+          mask_context = lazy.context;
+        } else if (step->rule.second.kind == SG_EFFECT_NONE) {
+          error = prepare_parent_launch_attributes(
+              &mask_context, &env_prefix, &background_parent,
+              &parent_attribute_candidates, &parent_attribute_candidates_ready,
+              &visits);
+          if (error != SG_OK)
+            return error;
+          if (mask_context.flow)
+            mask_candidates = &parent_attribute_candidates;
         }
+      }
+      if (mask_candidates && !umask_indexed) {
+        if (mask_context.flow->point_count > SG_EFFECT_MAX_VISITS - visits)
+          return SG_ERR_TRUNC;
+        visits += mask_context.flow->point_count;
+        ensure_flow_schedule(mask_context.flow, mask_context.reached,
+                             mask_context.schedule);
+        shell_flow_umask_index_build_launches(
+            graph, mask_context.flow, mask_context.reachable,
+            &mask_context.schedule->value, mask_context.reached, &umask,
+            covers);
+        umask_indexed = true;
       }
       if (modeled && !umask_indexed) {
         if (covers)
