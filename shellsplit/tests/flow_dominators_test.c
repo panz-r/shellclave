@@ -4730,6 +4730,33 @@ static void literal_printf_extent_keeps_the_final_newline_run(void) {
   }
 }
 
+static void literal_stdout_extent_recognizes_exact_echo_fields(void) {
+  static shell_dep_graph_t dep;
+  static const struct {
+    const char *script;
+    size_t bytes, final_lf;
+    bool covered;
+  } cases[] = {
+      {"echo '' ''", 2, 1, true},
+      {"command echo row $'tail\\n\\n'", 11, 3, true},
+      {"echo", 1, 1, true},
+      {"echo -n row", 0, 0, false},
+      {"echo 'row\\n'", 0, 0, false},
+      {"echo \"$row\"", 0, 0, false},
+      {"/bin/echo row", 0, 0, false},
+  };
+  for (size_t j = 0; j < sizeof cases / sizeof *cases; ++j) {
+    const char *source = cases[j].script;
+    CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    shell_dep_text_extent_t out = {99u, 99u};
+    CHECK(shell_dep_literal_stdout_extent(&dep, 0u, &out) == cases[j].covered);
+    CHECK(out.bytes == (cases[j].covered ? cases[j].bytes : 99u));
+    CHECK(out.trailing_newlines ==
+          (cases[j].covered ? cases[j].final_lf : 99u));
+  }
+}
+
 static void literal_printf_first_line_uses_the_same_escaped_bytes(void) {
   static shell_dep_graph_t dep;
   static const struct {
@@ -20774,6 +20801,7 @@ int main(void) {
   temporary_empty_ifs_read_keeps_literal_inline_setup();
   read_literal_process_separates_setup_and_private_writer();
   literal_printf_extent_keeps_the_final_newline_run();
+  literal_stdout_extent_recognizes_exact_echo_fields();
   literal_printf_first_line_uses_the_same_escaped_bytes();
   capture_replay_counts_loss_and_literal_replacement();
   literal_brace_products_keep_each_tuple();

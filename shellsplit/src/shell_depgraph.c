@@ -34123,6 +34123,18 @@ static SHELL_NONNULL(1) bool dep_echo_literal_shape(
   return dep_printf_literal_emit(&echo.text, '\n');
 }
 
+bool shell_dep_literal_stdout_extent(const shell_dep_graph_t *graph,
+                                     uint32_t owner,
+                                     shell_dep_text_extent_t *out) {
+  if (shell_dep_printf_literal_extent(graph, owner, out))
+    return true;
+  shell_dep_text_extent_t literal = {0};
+  if (!dep_echo_literal_shape(graph, owner, &literal, NULL))
+    return false;
+  *out = literal;
+  return true;
+}
+
 bool shell_dep_read_local_process_line(const shell_dep_graph_t *graph,
                                        uint32_t owner,
                                        shell_dep_text_first_line_t *out) {

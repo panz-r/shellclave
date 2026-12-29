@@ -3576,6 +3576,14 @@ bool shell_dep_printf_literal_extent(const shell_dep_graph_t *graph,
                                      shell_dep_text_extent_t *out)
     SHELL_NONNULL(1, 3);
 
+/* Conditional extent of a covered Bash literal stdout emitter:
+ * shell_dep_printf_literal_extent or an option-free, backslash-free
+ * literal Bash echo. No claim about launch, write, or delivery. */
+bool shell_dep_literal_stdout_extent(const shell_dep_graph_t *graph,
+                                     uint32_t owner,
+                                     shell_dep_text_extent_t *out)
+    SHELL_NONNULL(1, 3);
+
 /* Pure Bash capture transfer for an already-known NUL-free byte extent.
  * The entire final run of LF bytes is removed. */
 bool shell_dep_capture_trim_text_extent(shell_dep_text_extent_t source,
