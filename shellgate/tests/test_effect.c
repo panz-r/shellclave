@@ -11971,6 +11971,65 @@ test_catalogue_protects_only_reached_prior_retention_dependencies(void) {
   st_policy_free(prune);
 }
 
+static void
+test_declared_pipe_records_require_single_atomic_write_for_overlap(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_BACKGROUND) == SG_OK);
+  st_policy_t *writer = command_policy("emit * *");
+  st_policy_t *reader = command_policy("parse_rows");
+  st_policy_t *whole = command_policy("emit --whole *");
+  sg_effect_rule_t rule = {
+      .id = 60669,
+      .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = writer},
+      .second = {.kind = SG_EFFECT_COMMAND, .owner_policy = reader},
+      .action = SG_EFFECT_REQUIRE_ATOMIC_PIPE_RECORDS,
+      .outcome = SG_VERDICT_DENY,
+      .atomic_record_form = whole,
+      .maximum_record_bytes = 24,
+      .pipe_atomic_bytes = 24,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "{ emit --whole A & emit --whole B; wait; } | parse_rows",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "{ emit --split A & emit --split B; wait; } | parse_rows",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "{ emit --split A & emit --whole B; wait; } | parse_rows",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "{ emit --split A >file & emit --whole B; wait; } | parse_rows",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "{ emit --split A; emit --split B; } | parse_rows",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "{ emit --split A & emit --split B; wait; } | later_reader",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "emit --split A | parse_rows; emit --split B | parse_rows",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "{ false && emit --split A; emit --whole B & wait; } | parse_rows",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "{ probe && emit --split A; emit --whole B & wait; } | parse_rows",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "{ emit --whole A 2>&1 & emit --whole B; wait; } | parse_rows",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "{ emit --whole A 2>audit & emit --whole B; wait; } | parse_rows",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "{ emit --whole A & emit --whole B; wait; } 2>&1 | parse_rows",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.pipe_atomic_bytes = 23;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "{ emit --whole A & emit --whole B; wait; } | parse_rows",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.pipe_atomic_bytes = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(whole);
+  st_policy_free(reader);
+  st_policy_free(writer);
+}
+
 static void test_declared_worker_lock_order_detects_transitive_cycles(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -71283,6 +71342,7 @@ int main(void) {
   test_upgrade_protocol_checks_live_clients_and_independent_phases();
   test_declared_maintenance_time_composes_parent_forks_and_waits();
   test_declared_worker_lock_order_detects_transitive_cycles();
+  test_declared_pipe_records_require_single_atomic_write_for_overlap();
   test_catalogue_protects_only_reached_prior_retention_dependencies();
   test_final_newline_loss_through_capture_replay();
   test_cartesian_tuples_require_each_field_admitted();

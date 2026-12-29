@@ -4362,6 +4362,13 @@ typedef enum {
    * Cycles in this conservative union are unproved, not actual deadlocks. */
   SG_EFFECT_REQUIRE_GLOBAL_LOCK_ORDER,
 
+  /* Require an atomic single-write record contract when selected writers
+   * can overlap on one shell-created pipe to a selected reader. first
+   * selects writers, second readers; the record form and bound are authored.
+   * Stderr must be separately routed, so unknown diagnostic writes cannot
+   * insert bytes into the declared record stream. No runtime enforcement. */
+  SG_EFFECT_REQUIRE_ATOMIC_PIPE_RECORDS,
+
   /* A COMMAND_HELPER_KEY labels a wrapper invocation for the same
    * route-local distinct-byte-key caps. Do not mix keys from exclusive
    * alternatives or treat several calls with one key as distinct. */
@@ -5028,6 +5035,11 @@ typedef struct {
   /* Split only at a certified exact parent wait-all termination success,
    * and only when every selected launch has one definite latest barrier. */
   bool lock_order_credit_wait_all;
+  /* ATOMIC_PIPE_RECORDS only. The admitted form promises one blocking
+   * write per record of no more than maximum_record_bytes. pipe_atomic_bytes
+   * is a caller-supplied platform/executor assumption, never a measurement. */
+  const st_policy_t *atomic_record_form;
+  uint32_t maximum_record_bytes, pipe_atomic_bytes;
 } sg_effect_rule_t;
 
 #define SG_EFFECT_MAX_ATTEMPTS 8u

@@ -5692,6 +5692,12 @@ static bool valid_timing(sg_effect_timing_t timing) {
 
 static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
                                            uint8_t *pipe_rows) {
+  if (r->action == SG_EFFECT_REQUIRE_ATOMIC_PIPE_RECORDS
+          ? !r->atomic_record_form || !r->maximum_record_bytes ||
+                !r->pipe_atomic_bytes
+          : r->atomic_record_form || r->maximum_record_bytes ||
+                r->pipe_atomic_bytes)
+    return false;
   if (r->action == SG_EFFECT_REQUIRE_GLOBAL_LOCK_ORDER
           ? !r->first_lock_argument || r->lock_argument_count < 2u ||
                 r->lock_argument_count > 8u ||
@@ -6737,6 +6743,11 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
            valid_clause(&r->second) &&
            !r->first.operand_model->route_key_relative_to_invocation &&
            !r->second.operand_model->route_key_relative_to_invocation;
+  if (r->action == SG_EFFECT_REQUIRE_ATOMIC_PIPE_RECORDS)
+    return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
+           r->second.kind == SG_EFFECT_COMMAND && r->second.owner_policy &&
+           !r->join && !r->invalidator && valid_clause(&r->first) &&
+           valid_clause(&r->second);
   if (r->action == SG_EFFECT_REQUIRE_GLOBAL_LOCK_ORDER)
     return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
            r->second.kind == SG_EFFECT_COMMAND && r->second.owner_policy &&
@@ -32463,6 +32474,131 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
   return SG_OK;
 }
 
+typedef struct {
+  uint8_t count, first, background, unsafe;
+} record_writers_t;
+
+static SHELL_NONNULL(1) void add_record_writer(record_writers_t *writers,
+                                               uint8_t owner, bool background,
+                                               bool unsafe) {
+  if (!writers->count)
+    *writers =
+        (record_writers_t){0, owner, SHELL_FLOW_NO_OWNER, SHELL_FLOW_NO_OWNER};
+  writers->count += writers->count < 2;
+  if (background)
+    writers->background = owner;
+  if (unsafe)
+    writers->unsafe = owner;
+}
+
+static uint8_t unsafe_record_writer(record_writers_t bound,
+                                    record_writers_t opaque) {
+  if ((unsigned)bound.count + opaque.count < 2u ||
+      (!(bound.count && bound.background != SHELL_FLOW_NO_OWNER) &&
+       !(opaque.count && opaque.background != SHELL_FLOW_NO_OWNER)))
+    return SHELL_FLOW_NO_OWNER;
+  if (bound.count && bound.unsafe != SHELL_FLOW_NO_OWNER)
+    return bound.unsafe;
+  return opaque.count ? opaque.unsafe : SHELL_FLOW_NO_OWNER;
+}
+
+/* Index physical stdout-to-stdin pipe pairs once; the owner-specific
+ * post-setup bindings distinguish siblings from detached redirects.
+ * A background writer may overlap another writer with the same pair.
+ * When a binding is not proved excluded or exact, keep a separate
+ * conservative writer frontier instead of equating every unknown pipe. */
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
+    eval_atomic_pipe_records(const sg_effect_step_t *step,
+                             const shell_dep_graph_t *graph,
+                             command_subject_index_t *subjects,
+                             uint32_t *visits, sg_effect_result_t *best,
+                             int *rank) {
+  uint32_t charge = graph->edge_count + 2u * graph->node_count;
+  if (charge > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += charge;
+  uint16_t pipes[SHELL_DEP_MAX_NODES];
+  memset(pipes, 0xff, graph->node_count * sizeof(*pipes));
+  bool selected = false;
+  sg_error_t error = SG_OK;
+  for (uint32_t j = 0; j < graph->edge_count; ++j) {
+    const shell_dep_edge_t *edge = &graph->edges[j];
+    if (edge->type != SHELL_EDGE_PIPE || edge->dir != SHELL_DIR_FORWARD ||
+        edge->source_fd != 1u || edge->target_fd != 0u)
+      continue;
+    const shell_dep_node_t *reader = &graph->nodes[edge->to];
+    if (reader->type != SHELL_NODE_CMD ||
+        reader->cmd.kind != SHELL_COMMAND_SIMPLE || !reader->cmd.token_count ||
+        reader->cmd.execution_excluded)
+      continue;
+    fact_truth_t scope = memoized_command_test(
+        subjects, reader, step->rule.second.owner_policy, &error);
+    if (error != SG_OK)
+      return error;
+    if (scope == FACT_NO)
+      continue;
+    selected = true;
+    pipes[edge->from] = (uint16_t)j;
+  }
+  if (!selected)
+    return SG_OK;
+  record_writers_t writers[SHELL_DEP_MAX_NODES] = {{0}}, opaque = {0};
+  for (uint32_t j = 0; j < graph->node_count; ++j) {
+    const shell_dep_node_t *node = &graph->nodes[j];
+    if (node->type != SHELL_NODE_CMD ||
+        node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count ||
+        node->cmd.execution_excluded || node->cmd.stdout_no_modeled_pipe)
+      continue;
+    const shell_dep_cmd_t *cmd = &node->cmd;
+    uint32_t source = cmd->pipe_stdout_source;
+    if (source != UINT32_MAX &&
+        (pipes[source] == UINT16_MAX ||
+         graph->edges[pipes[source]].to != cmd->pipe_stdout_target))
+      continue;
+    effect_argv_cursor_t cursor = {0};
+    unsigned char frame[EFFECT_ARGV_CAPACITY];
+    const unsigned char *argv =
+        effect_argv_cache_lookup(subjects, node, &cursor);
+    if (!argv &&
+        append_effect_argv(node, subjects->arguments, 0, frame, &cursor)) {
+      argv = frame;
+      effect_argv_cache_record(subjects, node, argv, &cursor);
+    }
+    fact_truth_t scope =
+        argv ? framed_command_test(node, step->rule.first.owner_policy, argv,
+                                   cursor.used, subjects, &error)
+             : FACT_UNKNOWN;
+    if (error != SG_OK)
+      return error;
+    if (scope == FACT_NO)
+      continue;
+    fact_truth_t form =
+        argv ? framed_command_test(node, step->rule.atomic_record_form, argv,
+                                   cursor.used, subjects, &error)
+             : FACT_UNKNOWN;
+    if (error != SG_OK)
+      return error;
+    bool unsafe =
+        form != FACT_YES ||
+        step->rule.maximum_record_bytes > step->rule.pipe_atomic_bytes ||
+        !cmd->stdout_pipe_stderr_separate;
+    add_record_writer(source == UINT32_MAX ? &opaque : &writers[source],
+                      (uint8_t)j, cmd->backgrounded || source == UINT32_MAX,
+                      unsafe);
+  }
+  for (uint32_t j = 0; j < graph->node_count; ++j) {
+    if (pipes[j] == UINT16_MAX)
+      continue;
+    uint8_t witness = unsafe_record_writer(writers[j], opaque);
+    if (witness != SHELL_FLOW_NO_OWNER) {
+      consider(best, rank, step, FACT_UNKNOWN, pipes[j], UINT32_MAX, witness,
+               graph->edges[pipes[j]].to);
+      break;
+    }
+  }
+  return SG_OK;
+}
+
 /* Bound a single parent scope over modeled prefixes. Do not equate
  * selected source launches with currently running OS processes. */
 static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
@@ -42780,6 +42916,13 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
           step, graph, modeled ? &flow : NULL, modeled ? &reached : NULL,
           modeled ? &commands : NULL, &setup_opens, &subjects, &prior_file_test,
           &visits, &best, &rank, modeled ? &pipeline_status : NULL, &schedule);
+      if (error != SG_OK)
+        return error;
+      continue;
+    }
+    if (step->rule.action == SG_EFFECT_REQUIRE_ATOMIC_PIPE_RECORDS) {
+      error = eval_atomic_pipe_records(step, graph, &subjects, &visits, &best,
+                                       &rank);
       if (error != SG_OK)
         return error;
       continue;
