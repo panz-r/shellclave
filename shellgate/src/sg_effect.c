@@ -33449,8 +33449,8 @@ static SHELL_NONNULL(1, 2, 3, 4) uint16_t cached_open_attempt_edge(
   return edge;
 }
 
-/* Only the cyclic keyed fallback currently needs an edge-major reset table.
- * Its input is still the exact phase and owner projection used by the DAG. */
+/* Cyclic rules use the same phase-qualified reset projection as the DAG.
+ * Intervals expand only the reachable cut incidences of relevant keys. */
 static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8, 10, 11) sg_error_t
     workspace_attempt_intervals(const shell_flow_graph_t *flow,
                                 const shell_flow_point_set_t *reached,
@@ -33460,32 +33460,24 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8, 10, 11) sg_error_t
                                 const uint16_t *offsets, const uint8_t *labels,
                                 const uint8_t *weights, uint8_t limit,
                                 uint32_t *visits, uint16_t *observation) {
-  uint16_t expanded[SHELL_FLOW_MAX_POINTS][2];
-  memset(expanded, 0, flow->point_count * sizeof(*expanded));
-  unsigned bytes = (flow->point_count + 7u) / 8u;
-  for (unsigned lane = 0; lane < 2; ++lane)
-    for (unsigned byte = 0; byte < bytes; ++byte)
-      for (unsigned bits = checkpoint->cuts.edge[lane].bits[byte]; bits;
-           bits &= bits - 1u) {
-        uint16_t at = (uint16_t)(8u * byte + shell_ctz32(bits));
-        uint16_t keys = checkpoint->workspace_keys[flow->points[at].owner];
-        if (keys != UINT16_MAX)
-          expanded[at][lane] = keys;
-      }
-  const uint16_t (*key_cuts)[2] = (const uint16_t (*)[2])expanded;
   uint8_t packed[OPEN_WORKSPACE_FAMILY_LIMIT];
   shell_flow_key_partition_t partition;
-  shell_flow_partition_selective_keys_for_limit(
-      flow, &schedule->components, key_cuts, offsets, labels, weights, limit,
-      packed, &partition);
+  shell_flow_partition_owner_selective_keys_for_limit(
+      flow, &schedule->components, &checkpoint->cuts,
+      checkpoint->workspace_keys, offsets, labels, weights, limit, packed,
+      &partition);
   if (partition.any_packed)
     *observation = shell_flow_sparse_weighted_key_attempt_limit_on_schedule(
         flow, schedule, cuts, offsets, packed, weights, limit);
-  return *observation == SHELL_FLOW_NO_POINT
-             ? effect_selective_family_intervals(
-                   flow, reached, cuts, key_cuts, offsets, labels, weights,
-                   &partition, limit, NULL, visits, observation)
-             : SG_OK;
+  if (*observation != SHELL_FLOW_NO_POINT || !partition.selective_count)
+    return SG_OK;
+  uint32_t available = SG_EFFECT_MAX_VISITS - *visits, remaining = available;
+  bool complete = shell_flow_sparse_owner_family_interval_limit_metered(
+      flow, reached, cuts, &checkpoint->cuts, checkpoint->workspace_keys,
+      offsets, labels, weights, partition.selective, partition.selective_count,
+      limit, partition.wildcard, NULL, &remaining, observation);
+  *visits += available - remaining;
+  return complete ? SG_OK : SG_ERR_TRUNC;
 }
 
 /* Points borrow the sparse evidence ranges of their respective owners.
