@@ -2792,6 +2792,10 @@ typedef struct {
    * exclusive with helper_file_relative_to_invocation. This is lexical
    * evidence, not proof of runtime behavior or executable lookup. */
   uint8_t helper_directory_argument;
+  /* Optional exact attached option prefix on the independently declared
+   * directory field, such as "--cwd=". The remaining bytes provide the
+   * canonical directory request. Copy on install; no command is implied. */
+  sg_effect_operand_bytes_t helper_directory_prefix;
   /* On helper directory, executable and pathname-selected setting
    * selectors, and unary effective helper pathname tails, require it to
    * be an independent source-literal argv field.

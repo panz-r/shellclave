@@ -464,9 +464,14 @@ static SHELL_NONNULL(1) bool helper_executable_key(
          clause->operand_model->command_key_from_explicit_executable;
 }
 
+static bool equal_operand_bytes(sg_effect_operand_bytes_t a,
+                                sg_effect_operand_bytes_t b);
+
 static SHELL_NONNULL(1, 2) bool same_helper_directory_contract(
     const sg_effect_clause_t *a, const sg_effect_clause_t *b) {
   return a->helper_directory_argument == b->helper_directory_argument &&
+         equal_operand_bytes(a->helper_directory_prefix,
+                             b->helper_directory_prefix) &&
          a->helper_directory_relative_to_wrapper ==
              b->helper_directory_relative_to_wrapper &&
          a->helper_directory_require_source_literal ==
@@ -3781,6 +3786,9 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
     return false;
   if (c->helper_executable_require_source_literal &&
       !helper_executable_kind(c->kind))
+    return false;
+  if ((c->helper_directory_prefix.length && !c->helper_directory_argument) ||
+      !valid_operand_bytes(c->helper_directory_prefix))
     return false;
   if ((c->helper_directory_relative_to_wrapper ||
        helper_directory_kind(c->kind)) &&
@@ -7766,6 +7774,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) size_t
   text += clause->path_list_position_directory_suffixes.length;
   text += clause->path_list_executable_before_subtrees.length;
   text += clause->helper_binding_descriptor_prefix.length;
+  text += clause->helper_directory_prefix.length;
   text += clause->traversal_root_allowed_expansions.length;
   text += clause->traversal_excluded_subtrees.length;
   text += clause->traversal_allowed_subtrees.length;
@@ -7797,6 +7806,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) void compile_clause(
   copy_operand_bytes(&c->path_list_position_directory_suffixes, next_text);
   copy_operand_bytes(&c->path_list_executable_before_subtrees, next_text);
   copy_operand_bytes(&c->helper_binding_descriptor_prefix, next_text);
+  copy_operand_bytes(&c->helper_directory_prefix, next_text);
   copy_operand_bytes(&c->traversal_root_allowed_expansions, next_text);
   copy_operand_bytes(&c->traversal_excluded_subtrees, next_text);
   copy_operand_bytes(&c->traversal_allowed_subtrees, next_text);
@@ -16347,15 +16357,17 @@ static SHELL_NONNULL(1, 2, 3) sg_effect_operand_bytes_t
                            position, &field, NULL) ||
       field.payload_length > SG_EFFECT_MAX_PATH)
     return (sg_effect_operand_bytes_t){0};
-  const char *path = (const char *)field.payload;
-  size_t length = field.payload_length;
-  if (!valid_path_components(path, length, true) &&
-      !(clause->helper_directory_relative_to_wrapper &&
-        valid_relative_setup_path(path, length)))
+  sg_effect_operand_bytes_t path = helper_path_operand(
+      (sg_effect_operand_bytes_t){(const char *)field.payload,
+                                  field.payload_length},
+      clause->helper_directory_prefix);
+  if (!path.data || (!valid_path_components(path.data, path.length, true) &&
+                     !(clause->helper_directory_relative_to_wrapper &&
+                       valid_relative_setup_path(path.data, path.length))))
     return (sg_effect_operand_bytes_t){0};
   if (projection)
     *projection = field;
-  return (sg_effect_operand_bytes_t){path, length};
+  return path;
 }
 
 /* A helper command policy must admit the exact logical suffix before any
@@ -17260,11 +17272,9 @@ static SHELL_NONNULL(1,
            same_pathname_window_contract(a, b) &&
            a->launch_root_union == b->launch_root_union &&
            a->helper_path_argument == b->helper_path_argument &&
-           a->helper_directory_argument == b->helper_directory_argument &&
+           same_helper_directory_contract(a, b) &&
            a->helper_executable_require_source_literal ==
                b->helper_executable_require_source_literal &&
-           a->helper_directory_relative_to_wrapper ==
-               b->helper_directory_relative_to_wrapper &&
            (!helper_path_pair_kind(a->kind) ||
             a->helper_second_path_argument == b->helper_second_path_argument) &&
            equal_operand_bytes(
@@ -18866,8 +18876,9 @@ static SHELL_NONNULL(1, 2, 3) bool setting_profile_directory_origin(
                             position - cursor.first, NULL))
     return false;
   origin->profile_helper_directory =
-      (sg_effect_operand_bytes_t){directory, length};
-  return true;
+      helper_path_operand((sg_effect_operand_bytes_t){directory, length},
+                          clause->helper_directory_prefix);
+  return origin->profile_helper_directory.data != NULL;
 }
 
 static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t
@@ -26216,9 +26227,7 @@ static SHELL_NONNULL(1,
            a->peer_policy == b->peer_policy &&
            a->helper_path_argument == b->helper_path_argument &&
            a->helper_second_path_argument == b->helper_second_path_argument &&
-           a->helper_directory_argument == b->helper_directory_argument &&
-           a->helper_directory_relative_to_wrapper ==
-               b->helper_directory_relative_to_wrapper &&
+           same_helper_directory_contract(a, b) &&
            a->workspace_root_precedence == b->workspace_root_precedence &&
            a->relative_environment_root == b->relative_environment_root &&
            same_pathname_window_contract(a, b) &&
@@ -27487,6 +27496,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) fact_truth_t
       /* Grade the directory as the whole requested path, not as the
        * prefix of an operand in the independently admitted suffix. */
       path_tail_init(tail, &directory_field, directory_field.record_length);
+      tail->prefix = selector->helper_directory_prefix;
       tail->disproved_launch_origin = directory_origin == FACT_NO;
       return directory_origin == FACT_UNKNOWN ? FACT_UNKNOWN : FACT_YES;
     }

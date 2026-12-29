@@ -46549,6 +46549,7 @@ static void test_helper_requests_under_declared_directory(void) {
   CHECK(gate && sg_gate_set_cwd(gate, "/caller") == SG_OK);
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *owner = command_policy("launch_fixture --root * -- * -- * *");
+  add_command_pattern(owner, "launch_fixture * -- * -- * *");
   st_policy_t *helper = command_policy("edit_fixture -- * *");
   CHECK(sg_gate_add_policy_borrowed(gate, owner, SG_VERDICT_ALLOW) == SG_OK);
   sg_effect_operand_model_t model = {
@@ -46634,6 +46635,22 @@ static void test_helper_requests_under_declared_directory(void) {
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "launch_fixture --root outside -- edit_fixture -- data footer",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  sg_effect_rule_t attached = rule;
+  attached.id += 101u;
+  attached.first.helper_directory_argument = 1u;
+  char cwd_option[] = "--root=";
+  attached.first.helper_directory_prefix =
+      (sg_effect_operand_bytes_t){cwd_option, sizeof cwd_option - 1u};
+  CHECK(sg_gate_set_effect_rules(gate, &attached, 1) == SG_OK);
+  cwd_option[2] = 'X';
+  check(gate, "launch_fixture --root=jobs -- edit_fixture -- data footer",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "launch_fixture --root=outside -- edit_fixture -- data footer",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, attached.id);
+  check(gate, "launch_fixture --other=jobs -- edit_fixture -- data footer",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, attached.id);
+  attached.first.helper_directory_argument = 0u;
+  CHECK(sg_gate_set_effect_rules(gate, &attached, 1) == SG_ERR_INVALID);
   rule.first.scope_path_at_command_cwd = false;
   rule.first.helper_directory_relative_to_wrapper = false;
   model.helper_data_marker = (sg_effect_operand_bytes_t){0};
@@ -50427,6 +50444,17 @@ static void test_helper_environment_profile_uses_its_own_directory(void) {
                     "unset -v CONFIG && export BACKUP=profile.cfg && "
                     "relay_fixture team -- transport_fixture --",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t attached = rule;
+  attached.id += 110u;
+  attached.first.helper_directory_prefix =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("--cwd=");
+  CHECK(sg_gate_set_effect_rules(gate, &attached, 1) == SG_OK);
+  check(gate,
+        "CONFIG=profile.cfg relay_fixture --cwd=team -- transport_fixture --",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "CONFIG=profile.cfg relay_fixture --cwd=legacy -- transport_fixture --",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, attached.id);
   sg_effect_rule_t paired[] = {rule, rule};
   paired[1].id++;
   paired[1].first.helper_directory_argument = 2u;
