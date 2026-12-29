@@ -20055,6 +20055,40 @@ TEST(read_local_process_source_is_one_whole_child_on_the_read_descriptor) {
   pass_count++;
 }
 
+TEST(read_local_process_line_keeps_a_partial_record_distinct_from_empty_eof) {
+  static const struct {
+    const char *source;
+    size_t bytes;
+    bool covered, newline;
+  } cases[] = {
+      {"IFS= read -r item < <(printf record)", 6, true, false},
+      {"IFS= read -r item < <(printf 'record\\n')", 6, true, true},
+      {"read -r item < <(printf '')", 0, true, false},
+      {"read -r item < <(printf '\\n')", 0, true, true},
+      {"read -r item < <(printf '%s' record)", 0, false, false},
+      {"read -r item < <(/usr/bin/printf record)", 0, false, false},
+      {"read -r item < <(false; printf record)", 0, false, false},
+      {"read item < <(printf record)", 0, false, false},
+  };
+  for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
+    shell_dep_graph_t graph;
+    ASSERT(parse(cases[t].source, &graph) == SHELL_DEP_OK);
+    ASSERT(shell_dep_graph_validate(&graph).valid);
+    int owner = find_nth_cmd(&graph, 0);
+    ASSERT(owner >= 0);
+    shell_dep_text_first_line_t line;
+    bool covered =
+        shell_dep_read_local_process_line(&graph, (uint32_t)owner, &line);
+    if (covered != cases[t].covered)
+      fprintf(stderr, "literal read framing coverage mismatch: %s\n",
+              cases[t].source);
+    ASSERT(covered == cases[t].covered);
+    if (cases[t].covered)
+      ASSERT(line.bytes == cases[t].bytes && line.newline == cases[t].newline);
+  }
+  pass_count++;
+}
+
 TEST(read_target_proof_excludes_split_or_restored_destinations) {
   static const char *scripts[] = {
       "read -r <queue",
@@ -42774,6 +42808,7 @@ int main(int argc, char **argv) {
   RUN(read_retains_literal_inline_payload_and_its_original_open);
   RUN(read_local_inline_line_does_not_infer_an_inherited_cursor);
   RUN(read_local_process_source_is_one_whole_child_on_the_read_descriptor);
+  RUN(read_local_process_line_keeps_a_partial_record_distinct_from_empty_eof);
   RUN(read_target_proof_excludes_split_or_restored_destinations);
   RUN(validation_rejects_wrong_side_of_local_pipe);
   RUN(validation_rejects_list_neighbor_pipe_flow);

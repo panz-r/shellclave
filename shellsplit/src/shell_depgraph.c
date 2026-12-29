@@ -14915,29 +14915,32 @@ static SHELL_NONNULL(1, 3) bool dep_read_line_prefix(const char *data,
   return true;
 }
 
-bool shell_dep_read_local_inline_line(const shell_dep_graph_t *graph,
-                                      uint32_t owner,
-                                      shell_dep_text_first_line_t *out) {
+static SHELL_NONNULL(1) const shell_dep_cmd_t *dep_read_plain_raw_command(
+    const shell_dep_graph_t *graph, uint32_t owner) {
   const shell_dep_node_t *node = &graph->nodes[owner];
   if (node->type != SHELL_NODE_CMD)
-    return false;
+    return NULL;
   const shell_dep_cmd_t *cmd = &node->cmd;
   const char *name;
   size_t length;
-  if (!cmd->read_input_origin_document ||
-      cmd->read_plain_target_argument != 2u ||
+  if (cmd->read_plain_target_argument != 2u ||
       cmd->token_count != cmd->effective_command_token + 3u ||
       !shell_dep_read_plain_target(cmd, &name, &length))
-    return false;
+    return NULL;
   unsigned arg = cmd->effective_command_token + 1u;
   dep_token_t flag = {cmd->tokens[arg], cmd->token_lens[arg]};
-  if (!dep_token_static_equals(&flag, "-r"))
+  return dep_token_static_equals(&flag, "-r") ? cmd : NULL;
+}
+
+bool shell_dep_read_local_inline_line(const shell_dep_graph_t *graph,
+                                      uint32_t owner,
+                                      shell_dep_text_first_line_t *out) {
+  const shell_dep_cmd_t *cmd = dep_read_plain_raw_command(graph, owner);
+  if (!cmd || !cmd->read_input_origin_local)
     return false;
   uint32_t origin = cmd->read_input_origin_document - 1u;
   const shell_dep_doc_t *doc = &graph->nodes[origin].doc;
   if (doc->kind != SHELL_DOC_HEREDOC && doc->kind != SHELL_DOC_HERESTRING)
-    return false;
-  if (!cmd->read_input_origin_local)
     return false;
   shell_dep_text_first_line_t line = {0};
   if (!shell_dep_doc_visit_literal_input(doc, dep_read_line_prefix, &line))
@@ -33746,6 +33749,16 @@ bool shell_dep_printf_literal_first_line(const shell_dep_graph_t *graph,
     return false;
   *out = line;
   return true;
+}
+
+bool shell_dep_read_local_process_line(const shell_dep_graph_t *graph,
+                                       uint32_t owner,
+                                       shell_dep_text_first_line_t *out) {
+  const shell_dep_cmd_t *cmd = dep_read_plain_raw_command(graph, owner);
+  if (!cmd || !cmd->read_input_local_process_source)
+    return false;
+  return shell_dep_printf_literal_first_line(
+      graph, cmd->read_input_local_process_source - 1u, out);
 }
 
 /* Just the retained direct capture, not a byte pipe, dynamic pathname,

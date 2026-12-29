@@ -3644,6 +3644,16 @@ bool shell_dep_printf_literal_first_line(const shell_dep_graph_t *graph,
                                          shell_dep_text_first_line_t *out)
     SHELL_NONNULL(1, 3);
 
+/* A single-target read -r whose own fd 0 process substitution has one plain
+ * Bash printf with a certified literal format. Relate the first source line
+ * to this descriptor before IFS processing. A compound producer, alias from
+ * another open, external command or unresolved format is not evidence.
+ * This assumes delivery and producer completion; no actual EOF is observed. */
+bool shell_dep_read_local_process_line(const shell_dep_graph_t *graph,
+                                       uint32_t owner,
+                                       shell_dep_text_first_line_t *out)
+    SHELL_NONNULL(1, 3);
+
 typedef struct {
   const char *name;
   size_t name_length;
