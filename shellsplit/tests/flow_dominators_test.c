@@ -16631,6 +16631,42 @@ static void metered_partial_closures_keep_only_witnessed_points(void) {
   }
 }
 
+static void attempt_budget_skips_unobserved_terminal_regions(void) {
+  enum { POINTS = 192 };
+  shell_flow_graph_t graph = {.point_count = POINTS};
+  graph.points[0].successor_count = 2u;
+  graph.points[0].successor[0] = 1u;
+  graph.points[0].successor[1] = 2u;
+  graph.points[1].successor_count = 2u;
+  graph.points[1].successor[0] = 3u;
+  graph.points[1].successor[1] = POINTS - 1u;
+  for (uint16_t p = 2; p < POINTS - 1u; ++p) {
+    graph.points[p].successor[0] = p + 1u;
+    graph.points[p].successor_count = 1u;
+  }
+  shell_flow_point_set_t reached;
+  shell_flow_forward_index(&graph, 0u, &reached);
+  uint8_t labels[POINTS] = {[1] = 9u, [2] = 9u};
+  for (unsigned cyclic = 0; cyclic <= 1u; ++cyclic) {
+    graph.points[POINTS - 1u].successor_count = cyclic;
+    graph.points[POINTS - 1u].successor[0] = POINTS - 1u;
+    shell_flow_schedule_t schedule;
+    shell_flow_schedule_build(&graph, &reached, &schedule);
+    CHECK(schedule.acyclic == !cyclic);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    const unsigned counter =
+        cyclic ? SHELLSPLIT_TEST_WORK_FLOW_ATTEMPT_COMPONENT_VISIT
+               : SHELLSPLIT_TEST_WORK_FLOW_ATTEMPT_ORDER_VISIT;
+    size_t visited = shellsplit_test_metadata_work(counter);
+#endif
+    CHECK(shell_flow_label_attempt_limit(&graph, &schedule, labels, 1u) ==
+          SHELL_FLOW_NO_POINT);
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    CHECK(shellsplit_test_metadata_work(counter) - visited == 2u);
+#endif
+  }
+}
+
 static void ordered_attempt_budget_skips_empty_prefix(void) {
   enum { POINTS = 192 };
   shell_flow_graph_t graph = {.point_count = POINTS};
@@ -17151,6 +17187,7 @@ int main(void) {
   metered_single_point_closure_consumes_only_live_points();
   metered_partial_closures_keep_only_witnessed_points();
   ordered_attempt_budget_skips_empty_prefix();
+  attempt_budget_skips_unobserved_terminal_regions();
   component_attempt_budget_skips_empty_prefix();
   sparse_distinct_product_oracle();
   sparse_cleanup_oracle();

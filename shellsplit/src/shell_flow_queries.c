@@ -5019,11 +5019,11 @@ static inline SHELL_NONNULL(1, 2) void flow_repeat_join(uint64_t *to,
  * the contiguous range for p without adding synthetic CFG points. NULL
  * weights represent unit observations; NULL offsets select the dense form. */
 typedef struct {
-  uint16_t at[UINT8_MAX + 1u];
-} flow_observation_starts_t;
+  uint16_t first[UINT8_MAX + 1u], last[UINT8_MAX + 1u];
+} flow_observation_bounds_t;
 
 static inline SHELL_NONNULL(1, 2, 3) void flow_register_observations(
-    flow_repeat_lanes_t *lanes, flow_observation_starts_t *first,
+    flow_repeat_lanes_t *lanes, flow_observation_bounds_t *bounds,
     const uint8_t *labels, const uint8_t *weights, const uint16_t *offsets,
     uint16_t point, unsigned threshold, uint16_t rank) {
   flow_observation_range_t span = flow_observation_range(offsets, point);
@@ -5032,32 +5032,40 @@ static inline SHELL_NONNULL(1, 2, 3) void flow_register_observations(
     unsigned weight = weights ? weights[i] : 1u;
     if (!label || !weight)
       continue;
-    if (!first->at[label] || rank < first->at[label])
-      first->at[label] = rank;
+    if (!bounds->first[label] || rank < bounds->first[label])
+      bounds->first[label] = rank;
+    if (rank > bounds->last[label])
+      bounds->last[label] = rank;
     flow_repeat_register(lanes, label, threshold, weight);
   }
 }
 
-/* Registration assigns a lane when a static count reaches its bound;
- * each bank nevertheless starts at its earliest positive observation.
- * A wildcard can start all active banks, including its own. */
-static SHELL_NONNULL(1, 2, 3) void flow_attempt_bank_starts(
-    const flow_repeat_lanes_t *lanes, const flow_observation_starts_t *first,
-    uint16_t initial[4]) {
+/* Static registration activates only relevant labels. Each bank then
+ * retains its complete positive observation interval. A wildcard can
+ * contribute at either end of every active bank, including its own. */
+static SHELL_NONNULL(1, 2, 3, 4) void flow_attempt_bank_bounds(
+    const flow_repeat_lanes_t *lanes, const flow_observation_bounds_t *bounds,
+    uint16_t initial[4], uint16_t terminal[4]) {
   for (unsigned label = 1; label <= UINT8_MAX; ++label) {
     unsigned lane = lanes->lane[label];
     if (!lane)
       continue;
-    uint16_t *start = &initial[(lane - 1u) / 64u];
-    if (!*start || first->at[label] < *start)
-      *start = first->at[label];
+    unsigned bank = (lane - 1u) / 64u;
+    if (!initial[bank] || bounds->first[label] < initial[bank])
+      initial[bank] = bounds->first[label];
+    if (bounds->last[label] > terminal[bank])
+      terminal[bank] = bounds->last[label];
   }
   unsigned wildcard =
-      lanes->any_key ? first->at[SHELL_FLOW_ANY_ATTEMPT_KEY] : 0u;
+      lanes->any_key ? bounds->first[SHELL_FLOW_ANY_ATTEMPT_KEY] : 0u;
   if (wildcard)
-    for (unsigned group = 0; group < (lanes->count + 63u) / 64u; ++group)
+    for (unsigned group = 0; group < (lanes->count + 63u) / 64u; ++group) {
       if (wildcard < initial[group])
         initial[group] = wildcard;
+      uint16_t last = bounds->last[SHELL_FLOW_ANY_ATTEMPT_KEY];
+      if (last > terminal[group])
+        terminal[group] = last;
+    }
 }
 
 static inline SHELL_NONNULL(1, 2, 6) uint16_t
@@ -5106,27 +5114,35 @@ static inline SHELL_NONNULL(1, 2, 3, 5) uint16_t flow_occurrences_ordered(
   flow_repeat_lanes_t lanes = {.any_key = any_key};
   unsigned threshold =
       flow_key_threshold(graph, labels, offsets, weights, limit, any_key);
-  flow_observation_starts_t first = {0};
+  flow_observation_bounds_t bounds = {0};
   for (uint16_t j = 0; j < order->count; ++j)
-    flow_register_observations(&lanes, &first, labels, weights, offsets,
+    flow_register_observations(&lanes, &bounds, labels, weights, offsets,
                                order->points[j], threshold, j + 1u);
-  uint16_t initial[4] = {0};
-  flow_attempt_bank_starts(&lanes, &first, initial);
+  uint16_t initial[4] = {0}, terminal[4] = {0};
+  flow_attempt_bank_bounds(&lanes, &bounds, initial, terminal);
   for (unsigned base = 1; base <= lanes.count; base += 64u) {
-    unsigned start = initial[(base - 1u) / 64u] - 1u;
-    if (order->count - start < graph->point_count / 2u) {
-      /* Successors of retained points are later in this same order. No
-       * prefix point has accumulated anything from this bank. */
-      for (unsigned j = start; j < order->count; ++j) {
-        memset(histories + (size_t)order->points[j] * limit, 0,
-               limit * sizeof(*histories));
+    unsigned bank = (base - 1u) / 64u;
+    unsigned start = initial[bank] - 1u, end = terminal[bank];
+    bool sparse = end - start < graph->point_count / 2u;
+    bool prune_edges = sparse && end != order->count;
+    shell_flow_point_set_t initialized;
+    if (prune_edges)
+      memset(initialized.bits, 0, (graph->point_count + 7u) / 8u);
+    if (sparse) {
+      /* Only points within the observation interval can carry a useful
+       * history. Outgoing edges beyond its end cannot return to it. */
+      for (unsigned j = start; j < end; ++j) {
+        uint16_t at = order->points[j];
+        memset(histories + (size_t)at * limit, 0, limit * sizeof(*histories));
+        if (prune_edges)
+          shell_flow_point_insert(&initialized, at);
         ORIGIN_WORK(SHELLSPLIT_TEST_WORK_FLOW_ATTEMPT_SUFFIX_INIT);
       }
     } else {
       memset(histories, 0,
              (size_t)graph->point_count * limit * sizeof(*histories));
     }
-    for (unsigned j = start; j < order->count; ++j) {
+    for (unsigned j = start; j < end; ++j) {
       ORIGIN_WORK(SHELLSPLIT_TEST_WORK_FLOW_ATTEMPT_ORDER_VISIT);
       uint16_t id = order->points[j];
       uint64_t *history = histories + (size_t)id * limit;
@@ -5141,7 +5157,10 @@ static inline SHELL_NONNULL(1, 2, 3, 5) uint16_t flow_occurrences_ordered(
           next.count ? (unsigned)(next.points - graph->points[id].successor)
                      : 0u;
       for (uint16_t e = 0; e < next.count; ++e) {
-        uint64_t *to = histories + (size_t)next.points[e] * limit;
+        uint16_t target = next.points[e];
+        if (prune_edges && !shell_flow_point_contains(&initialized, target))
+          continue;
+        uint64_t *to = histories + (size_t)target * limit;
         uint16_t cut = key_cuts ? key_cuts[id][original_lane + e] : 0u;
         uint64_t blocked =
             shell_flow_label_bit(lanes.lane[(uint8_t)cut], base) |
@@ -5165,7 +5184,7 @@ static inline SHELL_NONNULL(1, 2, 3, 5) uint16_t
                                 const uint16_t *offsets, bool any_key,
                                 const shell_flow_edge_cuts_t *resets) {
   flow_repeat_lanes_t lanes = {.any_key = any_key};
-  flow_observation_starts_t first = {0};
+  flow_observation_bounds_t bounds = {0};
   unsigned threshold =
       flow_key_threshold(graph, labels, offsets, weights, limit, any_key);
   for (uint16_t c = 0; c < index->count; ++c) {
@@ -5179,19 +5198,22 @@ static inline SHELL_NONNULL(1, 2, 3, 5) uint16_t
       }
     } else {
       uint16_t at = index->points[index->offsets[c]];
-      flow_register_observations(&lanes, &first, labels, weights, offsets, at,
+      flow_register_observations(&lanes, &bounds, labels, weights, offsets, at,
                                  threshold, index->count - c);
     }
   }
 
   /* All remaining observations are in singleton, noncyclic components.
    * Any path entering a label-free component can reach each of its exits. */
-  uint16_t initial[4] = {0};
-  flow_attempt_bank_starts(&lanes, &first, initial);
+  uint16_t initial[4] = {0}, terminal[4] = {0};
+  flow_attempt_bank_bounds(&lanes, &bounds, initial, terminal);
   for (unsigned base = 1; base <= lanes.count; base += 64u) {
-    uint16_t live = index->count + 1u - initial[(base - 1u) / 64u];
-    memset(histories, 0, (size_t)live * limit * sizeof(*histories));
-    for (uint16_t i = live; i; --i) {
+    unsigned bank = (base - 1u) / 64u;
+    uint16_t live = index->count + 1u - initial[bank];
+    uint16_t floor = index->count - terminal[bank];
+    memset(histories + (size_t)floor * limit, 0,
+           (size_t)(live - floor) * limit * sizeof(*histories));
+    for (uint16_t i = live; i > floor; --i) {
       ORIGIN_WORK(SHELLSPLIT_TEST_WORK_FLOW_ATTEMPT_COMPONENT_VISIT);
       uint16_t c = i - 1u, first_point = index->offsets[c];
       uint16_t end = index->offsets[i], point = index->points[first_point];
@@ -5207,7 +5229,7 @@ static inline SHELL_NONNULL(1, 2, 3, 5) uint16_t
             flow_retained_outgoing(graph, index->points[j], resets);
         for (uint16_t e = 0; e < next.count; ++e) {
           uint16_t to = index->component[next.points[e]];
-          if (to != c)
+          if (to != c && to >= floor)
             flow_repeat_join(histories + (size_t)to * limit, history, limit);
         }
       }
