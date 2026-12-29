@@ -5148,7 +5148,7 @@ typedef struct {
   bool capture_output_opens;
   bool capture_launch_output_relation, capture_input_opens;
   bool capture_launch_output_files;
-  bool capture_launch_env;
+  bool capture_launch_pipeline;
   /* Earliest source position beyond an unresolved arithmetic interpretation.
    * Later owners retain syntax but cannot publish execution-state proofs. */
   uint32_t *semantic_barrier;
@@ -17191,7 +17191,7 @@ static SHELL_NONNULL(1, 2, 3) void dep_status_pipeline_event(
     run->invoked_candidate = SHELL_DEP_RETURN_UNPROVED;
     run->observable_member = false;
     run->external_member = false;
-    run->launch_cohort_shape = context->capture_launch_env;
+    run->launch_cohort_shape = context->capture_launch_pipeline;
     run->launch_cohort = false;
     run->needs_launch_cohort = false;
     run->pipe_setup_members = (shell_flow_owner_set_t){0};
@@ -36738,7 +36738,9 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       .capture_launch_fds = depth == 0 && limits->capture_launch_fds,
       .capture_launch_fd_covers = limits->capture_launch_fd_covers,
       .capture_launch_stdin = depth == 0 && limits->capture_launch_stdin,
-      .capture_launch_env = depth == 0 && limits->capture_launch_env,
+      .capture_launch_pipeline =
+          depth == 0 &&
+          (limits->capture_launch_pipeline || limits->capture_launch_env),
       .capture_launch_output_relation =
           depth == 0 && limits->capture_launch_output_relation,
       .capture_launch_output_files =
@@ -37906,7 +37908,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     /* Bash installs the known input and output pipe descriptors before
      * lexical redirects. Do not seed an inherited slot or fd 2 under |&:
      * that implicit duplicate happens after explicit setup. */
-    if (parse_context.capture_launch_env && setup_in_pipeline &&
+    if (parse_context.capture_launch_pipeline && setup_in_pipeline &&
         !range_backgrounded && range->kind == SHELL_COMMAND_SIMPLE &&
         !has_inline_input) {
       if (execution->pipeline.range_connector[si] == SHELL_TYPE_PIPELINE)
@@ -39400,7 +39402,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       /* A bounded local prefix or a plain quoted scalar argument can
        * affect which bytes this child receives, not the parent state.
        * Keep its launch-only candidate out of ordinary raw-return proofs. */
-      if (in_pipeline && parse_context.capture_launch_env &&
+      if (in_pipeline && parse_context.capture_launch_pipeline &&
           !(locals->range_pipeline_candidate[si] & DEP_PIPE_CANDIDATE_MASK) &&
           command < tokens->count && readonly_stop == UINT32_MAX &&
           !expansion_outcomes && outcomes == DEP_STATUS_EITHER &&

@@ -8702,6 +8702,63 @@ static void concurrent_pipeline_launch_inherits_one_export_snapshot(void) {
         !graph.point_count);
 }
 
+static void pipeline_launch_shape_does_not_require_export_capture(void) {
+  static shell_dep_graph_t dep;
+  shell_flow_graph_t graph;
+  shell_flow_point_set_t reached;
+  shell_flow_command_index_t commands;
+  shell_flow_pipeline_launch_index_t launches;
+  shell_flow_env_value_index_t environment;
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  const char source[] = "producer --value=\"$TARGET\" | consumer | true";
+  CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u, "/project",
+                                        &limits, &dep) == SHELL_DEP_OK);
+  CHECK(!shell_flow_launch_environment_graph_build(&dep, &graph));
+  limits.capture_launch_pipeline = true;
+  for (unsigned env = 0; env <= 1u; ++env) {
+    limits.capture_launch_env = env != 0u;
+    CHECK(shellsplit_test_dep_graph_parse(source, sizeof source - 1u,
+                                          "/project", &limits,
+                                          &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    CHECK(!shell_flow_graph_build(&dep, &graph));
+    CHECK(shell_flow_launch_environment_graph_build(&dep, &graph));
+    shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_command_index_build(&graph, &reached, &commands);
+    shell_flow_pipeline_launch_index_build(&dep, &graph, &reached, &launches);
+    shell_flow_env_value_index_build(&dep, &graph, &commands, NULL, "TRACK", 5,
+                                     &environment);
+    unsigned count = 0;
+    for (uint8_t owner = shell_flow_owner_next(&launches.possible, 0);
+         owner != SHELL_FLOW_NO_OWNER;
+         owner =
+             shell_flow_owner_next(&launches.possible, (uint8_t)(owner + 1))) {
+      const char *bytes;
+      size_t length;
+      bool known =
+          shell_flow_env_known_value(&environment, owner, &bytes, &length);
+      CHECK(!known);
+      CHECK(shell_flow_command_invocation_status(&commands, owner) ==
+            SHELL_FLOW_INVOCATION_UNMODELED);
+      ++count;
+    }
+    CHECK(count == 2u);
+  }
+  /* Opting into shape alone does not publish an export mutation. Full
+   * environment capture still enables the original transfer certificate. */
+  const char exported[] = "export TRACK=first";
+  limits.capture_launch_env = false;
+  CHECK(shellsplit_test_dep_graph_parse(exported, sizeof exported - 1u,
+                                        "/project", &limits,
+                                        &dep) == SHELL_DEP_OK);
+  CHECK(!dep.nodes[0].cmd.status_env);
+  limits.capture_launch_env = true;
+  CHECK(shellsplit_test_dep_graph_parse(exported, sizeof exported - 1u,
+                                        "/project", &limits,
+                                        &dep) == SHELL_DEP_OK);
+  CHECK(dep.nodes[0].cmd.status_env);
+}
+
 static void parent_async_launch_inherits_export_snapshot(void) {
   static shell_dep_graph_t dep;
   shell_flow_graph_t graph;
@@ -18054,6 +18111,7 @@ int main(void) {
   parent_indexed_access_accepts_only_reached_pairs();
   parent_access_witness_excludes_zero_edge_sources();
   parent_async_launch_inherits_export_snapshot();
+  pipeline_launch_shape_does_not_require_export_capture();
   concurrent_pipeline_launch_inherits_one_export_snapshot();
   parent_async_launch_continuation();
   parent_distinct_owner_routes();

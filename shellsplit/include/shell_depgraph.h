@@ -558,7 +558,7 @@ typedef struct {
   bool capture_launch_stdin;
   /* Retain output FILE opens even when their byte use also has an edge. */
   bool capture_output_opens;
-  /* Retain bounded scoped export and external launch certificates. */
+  /* Retain bounded scoped exports and their launch certificates. */
   bool capture_launch_env;
   /* Retain the fd-1/fd-2 relation from the same post-setup route journal. */
   bool capture_launch_output_relation;
@@ -579,6 +579,9 @@ typedef struct {
   /* With capture_launch_fds, opt into complete two-file auxiliary covers.
    * Otherwise launch_files retains its original single-file encoding. */
   bool capture_launch_fd_covers;
+  /* Retain certified pipeline launch shape without collecting scoped export
+   * transfers. The full environment capture also enables this shape. */
+  bool capture_launch_pipeline;
 } shell_dep_limits_t;
 
 static const shell_dep_limits_t SHELL_DEP_LIMITS_DEFAULT = {
@@ -598,6 +601,7 @@ static const shell_dep_limits_t SHELL_DEP_LIMITS_DEFAULT = {
     NULL,
     0,
     0,
+    false,
     false};
 
 /**
