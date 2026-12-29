@@ -2714,7 +2714,7 @@ void shell_flow_barrier_origin_index(const shell_flow_graph_t *graph,
                                origins, NULL);
   } else {
     flow_scheduled_work_t work;
-    flow_scheduled_work_start(&work, graph->point_count, start,
+    flow_scheduled_work_start(&work, SHELL_FLOW_MAX_POINTS, start,
                               &schedule->components);
     for (uint16_t at; (at = flow_scheduled_next(&work)) != SHELL_FLOW_NO_POINT;)
       flow_barrier_origin_step(graph, at, barriers, origins, &work);
@@ -3365,6 +3365,50 @@ static SHELL_NONNULL(1, 2, 3) bool flow_job_clobbers_scalar(
          (point->kind == SHELL_FLOW_INVOKE &&
           !shell_dep_job_analysis_preserves_scalar(
               &dep->nodes[point->owner].cmd, name, length));
+}
+
+void shell_flow_saved_decimal_capture_sources(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_schedule_t *schedule, const uint16_t *register_origins,
+    const char *name, size_t length, shell_flow_capture_source_t *out) {
+  shell_flow_point_set_t barriers = {0};
+  uint16_t stores[SHELL_FLOW_MAX_POINTS];
+  for (uint16_t at = 0; at < flow->point_count; ++at) {
+    const shell_flow_point_t *point = &flow->points[at];
+    if (flow_job_clobbers_scalar(dep, point, name, length) ||
+        point->kind == SHELL_FLOW_SCOPE_ENTRY ||
+        point->kind == SHELL_FLOW_SCOPE_RESTORE ||
+        point->kind == SHELL_FLOW_FILE_SETUP ||
+        point->kind == SHELL_FLOW_PIPELINE_STATUS) {
+      shell_flow_point_insert(&barriers, at);
+    } else if (point->kind == SHELL_FLOW_PREDICATE) {
+      const shell_dep_cmd_t *cmd = &dep->nodes[point->owner].cmd;
+      if (cmd->conditional_predicate != SHELL_CONDITIONAL_DECIMAL_CAPTURE &&
+          !shell_dep_flow_scalar_string_predicate(cmd))
+        shell_flow_point_insert(&barriers, at);
+    }
+  }
+  shell_flow_barrier_origin_index(flow, schedule, SHELL_FLOW_ENTRY_ID,
+                                  &barriers, stores);
+  for (uint16_t at = 0; at < flow->point_count; ++at) {
+    out[at] = (shell_flow_capture_source_t){.owner = SHELL_FLOW_NO_OWNER};
+    uint16_t store = stores[at];
+    if (store >= flow->point_count ||
+        flow->points[store].kind != SHELL_FLOW_DECIMAL_CAPTURE_SAVE)
+      continue;
+    uint16_t from = register_origins[store];
+    if (from >= flow->point_count ||
+        flow->points[from].kind != SHELL_FLOW_PREDICATE)
+      continue;
+    uint8_t owner = flow->points[from].owner;
+    unsigned slot;
+    if (dep->nodes[owner].cmd.conditional_predicate ==
+            SHELL_CONDITIONAL_DECIMAL_CAPTURE &&
+        shell_dep_decimal_capture_save_document(
+            &dep->nodes[flow->points[store].decimal_capture_document].doc,
+            &slot))
+      out[at] = (shell_flow_capture_source_t){owner, (uint8_t)slot};
+  }
 }
 
 static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(

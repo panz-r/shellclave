@@ -1255,6 +1255,23 @@ void shell_flow_decimal_capture_origins(const shell_dep_graph_t *dep,
     SHELL_NONNULL(1, 2, 3, 4);
 
 typedef struct {
+  uint8_t owner; /* Capture predicate owner, or SHELL_FLOW_NO_OWNER. */
+  uint8_t slot;
+} shell_flow_capture_source_t;
+
+/* A single reaching successful capture store for name supplies the match
+ * register observed at that store, not at the later consumer. Name is a
+ * borrowed plain scalar identifier, and register_origins is the unchanged
+ * point index for this graph. Mixed, clobbered, failure, and out-of-scope
+ * routes provide no source. Writes point_count entries; uses one shared
+ * schedule, linear transient memory, and no policy-dependent graph. */
+void shell_flow_saved_decimal_capture_sources(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_schedule_t *schedule, const uint16_t *register_origins,
+    const char *name, size_t length, shell_flow_capture_source_t *out)
+    SHELL_NONNULL(1, 2, 3, 4, 5, 7);
+
+typedef struct {
   shell_flow_point_set_t all_success, last_success, may_have_retired;
   shell_flow_point_set_t saved_success; /* Candidate until provenance agrees. */
 } shell_flow_wait_termination_index_t;

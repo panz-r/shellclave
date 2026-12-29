@@ -8561,6 +8561,60 @@ static void unproved_builtin_report(const char *source) {
   CHECK(commands == 1u);
 }
 
+static void saved_capture_source_survives_later_register_replacement(void) {
+  static shell_dep_graph_t dep;
+  static const struct {
+    const char *script, *name;
+    bool expected;
+  } cases[] = {
+      {"[[ inv42 =~ inv([0123456789]+) ]]; if saved=${BASH_REMATCH[1]}; "
+       "then [[ zone7 =~ zone([0123456789]+) ]]; bill \"$saved\"; fi",
+       "saved", true},
+      {"[[ inv42 =~ inv([0123456789]+) ]]; if saved=${BASH_REMATCH[1]}; "
+       "then [[ zone7 =~ zone([0123456789]+) ]]; bill \"$saved\"; fi",
+       "other", false},
+      {"[[ inv42 =~ inv([0123456789]+) ]]; saved=${BASH_REMATCH[1]}; "
+       "[[ zone7 =~ zone([0123456789]+) ]]; bill \"$saved\"",
+       "saved", false},
+  };
+  for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
+    const char *source = cases[t].script;
+    CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    shell_flow_graph_t flow;
+    CHECK(shell_flow_graph_build(&dep, &flow));
+    shell_flow_point_set_t reached;
+    shell_flow_schedule_t schedule;
+    uint16_t register_origins[SHELL_FLOW_MAX_POINTS];
+    shell_flow_capture_source_t sources[SHELL_FLOW_MAX_POINTS];
+    shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_schedule_build(&flow, &reached, &schedule);
+    shell_flow_decimal_capture_origins(&dep, &flow, &schedule,
+                                       register_origins);
+    shell_flow_saved_decimal_capture_sources(&dep, &flow, &schedule,
+                                             register_origins, cases[t].name,
+                                             strlen(cases[t].name), sources);
+    unsigned found = 0;
+    for (uint16_t at = 0; at < flow.point_count; ++at) {
+      if (flow.points[at].kind != SHELL_FLOW_INVOKE)
+        continue;
+      ++found;
+      CHECK((sources[at].owner != SHELL_FLOW_NO_OWNER) == cases[t].expected);
+      if (cases[t].expected) {
+        const char *bytes;
+        size_t length;
+        CHECK(sources[at].slot == 1u);
+        CHECK(shell_dep_decimal_capture_slot(&dep.nodes[sources[at].owner].cmd,
+                                             sources[at].slot, &bytes,
+                                             &length) == SHELL_DEP_CAPTURE_SET);
+        CHECK(length == 2u && memcmp(bytes, "42", 2) == 0);
+      }
+    }
+    CHECK(found == 1u);
+  }
+}
+
 static void saved_decimal_capture_is_a_successful_store_not_a_command(void) {
   const char source[] = "[[ inv42 =~ inv([0123456789]+) ]]; "
                         "if saved=${BASH_REMATCH[1]}; then bill \"$saved\"; fi";
@@ -20143,6 +20197,7 @@ int main(void) {
   fixed_builtin_points();
   getopts_usage_routes();
   temporary_getopts_setup_is_not_a_persistent_cursor_store();
+  saved_capture_source_survives_later_register_replacement();
   saved_decimal_capture_is_a_successful_store_not_a_command();
   optind_restart_has_its_own_successful_store_point();
   numeric_shift_routes();
