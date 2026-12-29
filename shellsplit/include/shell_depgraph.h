@@ -1116,6 +1116,9 @@ typedef struct {
    * dependency effects. False is not a reachability proof; source-only,
    * partial and independently imported analyses may leave this unset. */
   bool execution_excluded : 1;
+  /* A definite modeled stdout pipe cannot also receive any retained
+   * stderr write route. False includes missing proof, not just aliasing. */
+  bool stdout_pipe_stderr_separate : 1;
   /* Every leading `!` belongs to this pipeline. The boolean is the effective
    * odd-count status inversion after all members have run. */
   uint32_t pipeline_negation_count;

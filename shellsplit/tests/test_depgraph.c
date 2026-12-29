@@ -18946,6 +18946,7 @@ TEST(validation_rejects_branching_syntactic_pipe_pairs) {
     } else {
       graph.nodes[b].cmd.pipe_stdout_source = UINT32_MAX;
       graph.nodes[b].cmd.pipe_stdout_target = UINT32_MAX;
+      graph.nodes[b].cmd.stdout_pipe_stderr_separate = false;
       ASSERT(shell_dep_graph_validate(&graph).valid);
       graph.nodes[c].cmd.pipe_stdin_source = (uint32_t)a;
     }

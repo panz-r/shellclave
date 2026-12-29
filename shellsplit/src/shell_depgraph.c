@@ -22900,6 +22900,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
     command->pipe_stdout_source = UINT32_MAX;
     command->pipe_stdout_target = UINT32_MAX;
     command->stdout_no_modeled_pipe = false;
+    command->stdout_pipe_stderr_separate = false;
     if (command->execution_excluded)
       continue;
     const dep_route_state_t *state = &workspace->owner_local_state[owner];
@@ -22926,6 +22927,15 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10, 13, 15, 16,
     if (output_pipe != UINT32_MAX) {
       command->pipe_stdout_source = original_edges[pipes[output_pipe]].from;
       command->pipe_stdout_target = original_edges[pipes[output_pipe]].to;
+      dep_route_set_t diagnostics = dep_fd_fact(
+          state, &workspace->journal, dep_fd_numeric(2), DEP_FD_ACCESS_WRITE);
+      bool separate = diagnostics.count && !diagnostics.truncated;
+      for (uint32_t j = 0; j < diagnostics.count && separate; ++j)
+        separate =
+            dep_launch_output_pair(graph, original_edges, original_edge_count,
+                                   output.routes[0], diagnostics.routes[j]) ==
+            SHELL_DEP_LAUNCH_OUTPUT_SEPARATE;
+      command->stdout_pipe_stderr_separate = separate;
     }
   }
 
@@ -24100,6 +24110,7 @@ static SHELL_NONNULL(1, 2, 5, 6) bool dep_append_subgraph(
       node->cmd.status_background_path_reads = 0;
       node->cmd.status_async_atom = false;
       node->cmd.execution_excluded = false;
+      node->cmd.stdout_pipe_stderr_separate = false;
       node->cmd.read_input_origin_document = node->cmd.read_outcomes = 0;
       node->cmd.status_last_job_capture = false;
       node->cmd.status_redirect_only = false;
@@ -38893,6 +38904,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
     node->cmd.pipe_stdout_source = UINT32_MAX;
     node->cmd.pipe_stdout_target = UINT32_MAX;
     node->cmd.stdout_no_modeled_pipe = false;
+    node->cmd.stdout_pipe_stderr_separate = false;
     node->cmd.execution_excluded = false;
     node->cmd.read_input_origin_document = node->cmd.read_outcomes = 0;
     node->cmd.cwd_offset = *range_cwd_offset;
@@ -38949,6 +38961,7 @@ static SHELL_NONNULL(1, 6, 9, 10, 15) int shell_dep_graph_parse_raw_body(
       node->cmd.status_background_path_reads = 0;
       node->cmd.status_async_atom = false;
       node->cmd.execution_excluded = false;
+      node->cmd.stdout_pipe_stderr_separate = false;
       node->cmd.read_input_origin_document = node->cmd.read_outcomes = 0;
       node->cmd.status_last_job_capture = false;
       node->cmd.status_redirect_only = false;
@@ -41181,6 +41194,7 @@ static SHELL_NONNULL(1, 3) shell_dep_error_t
       node->cmd.status_background_path_reads = 0;
       node->cmd.status_async_atom = false;
       node->cmd.execution_excluded = false;
+      node->cmd.stdout_pipe_stderr_separate = false;
       node->cmd.read_input_origin_document = node->cmd.read_outcomes = 0;
       node->cmd.status_last_job_capture = false;
       node->cmd.status_umask = SHELL_DEP_UMASK_NONE;
@@ -56869,6 +56883,10 @@ dep_validate_graph(const shell_dep_graph_t *g) {
            n->cmd.pipe_stdin_source != UINT32_MAX))
         dep_validation_error(&r, "CMD node %u: conflicting excluded execution",
                              i);
+      if (n->cmd.stdout_pipe_stderr_separate &&
+          n->cmd.pipe_stdout_source == UINT32_MAX)
+        dep_validation_error(
+            &r, "CMD node %u: missing pipe for stderr separation", i);
       if (n->cmd.stdout_no_modeled_pipe &&
           (n->cmd.pipe_stdout_source != UINT32_MAX ||
            n->cmd.pipe_stdout_target != UINT32_MAX))
