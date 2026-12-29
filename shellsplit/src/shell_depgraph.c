@@ -17132,7 +17132,7 @@ typedef struct {
   uint8_t all, last;
   uint8_t invoked_owner, invoked_candidate;
   bool eligible, negated, observable_member;
-  bool only_external_launch, launch_cohort, needs_launch_cohort;
+  bool launch_cohort_shape, launch_cohort, needs_launch_cohort;
 } dep_status_pipeline_t;
 
 static SHELL_NONNULL(1, 2, 3) void dep_status_pipeline_event(
@@ -17147,7 +17147,7 @@ static SHELL_NONNULL(1, 2, 3) void dep_status_pipeline_event(
     run->negated = false;
     run->invoked_candidate = SHELL_DEP_RETURN_UNPROVED;
     run->observable_member = false;
-    run->only_external_launch = context->capture_launch_env;
+    run->launch_cohort_shape = context->capture_launch_env;
     run->launch_cohort = false;
     run->needs_launch_cohort = false;
   }
@@ -17173,21 +17173,23 @@ static SHELL_NONNULL(1, 2, 3) void dep_status_pipeline_event(
   uint8_t returning = cmd->pipeline_negated ? shell_status_invert(raw) : raw;
   uint8_t completed =
       cmd->pipeline_negated ? shell_status_invert(stage) : stage;
-  /* Do not project a strong ordering or per-member raw return for a
-   * pipeline of multiple independent external candidates. Admit only
-   * complete synchronous cohorts through the shared census. Independent
-   * supported setup can fail without transferring shell state to a peer. */
-  run->only_external_launch &= external && (!cmd->has_redirections || setup) &&
-                               raw == SHELL_STATUS_EITHER;
-  run->launch_cohort |= run->observable_member && run->only_external_launch;
+  /* A passive local predicate owns aggregate truth but no launch or
+   * parent-shell change. Keep that status without serializing siblings. */
+  bool passive = cmd->kind != SHELL_COMMAND_SIMPLE && local && !invokes &&
+                 !cmd->has_redirections && !setup;
+  bool external_launch = external && (!cmd->has_redirections || setup) &&
+                         raw == SHELL_STATUS_EITHER;
+  run->launch_cohort_shape &= external_launch || passive;
+  run->launch_cohort |=
+      run->observable_member && external_launch && run->launch_cohort_shape;
   run->needs_launch_cohort |= readonly_prefix;
   if ((!local && !invokes && !cmd->status_redirect_only) ||
       (builtin_return == SHELL_DEP_RETURN_EITHER &&
        raw != SHELL_STATUS_EITHER) ||
       ((invokes || setup) && run->observable_member &&
-       !run->only_external_launch) ||
+       !run->launch_cohort_shape) ||
       ((run->launch_cohort || run->needs_launch_cohort) &&
-       !run->only_external_launch) ||
+       !run->launch_cohort_shape) ||
       (cmd->has_redirections && !setup) || !raw ||
       (raw & ~SHELL_STATUS_EITHER) ||
       (observed != returning && observed != completed) ||
@@ -17205,7 +17207,8 @@ static SHELL_NONNULL(1, 2, 3) void dep_status_pipeline_event(
   run->owners[run->count++] = (uint8_t)owner;
   run->last = stage;
   run->all = shell_status_pipeline_append(run->all, stage);
-  if (outgoing || run->count < 2)
+  if (outgoing || run->count < 2 ||
+      (run->needs_launch_cohort && !run->launch_cohort))
     return;
   /* The current dependency executor admits no in-source option setters
    * and uses the default pipeline mode. Do not opt another mode in here. */
@@ -56018,8 +56021,11 @@ dep_validate_graph(const shell_dep_graph_t *g) {
            n->cmd.status_pipeline > SHELL_DEP_PIPE_STATUS_EITHER ||
            (n->cmd.has_redirections && !n->cmd.status_file_redirections) ||
            n->cmd.status_builtin_return ||
-           !dep_foreground_observation(&n->cmd) ||
-           !dep_validation_external_return(&n->cmd)))
+           (n->cmd.kind == SHELL_COMMAND_SIMPLE
+                ? !dep_foreground_observation(&n->cmd) ||
+                      !dep_validation_external_return(&n->cmd)
+                : n->cmd.has_redirections ||
+                      !shell_flow_local_status(&n->cmd))))
         dep_validation_error(&r, "CMD node %u: invalid pipeline launch cohort",
                              i);
       if (n->cmd.status_pipeline > SHELL_DEP_PIPE_STATUS_EITHER ||

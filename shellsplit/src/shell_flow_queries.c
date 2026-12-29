@@ -3778,10 +3778,12 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
          ++owner) {
       if (dep->nodes[owner].type != SHELL_NODE_CMD)
         continue;
-      if (exact)
-        exact->alternatives[owner] = incoming[at];
-      else
-        launch[owner] = (uint8_t)incoming[at];
+      if (dep->nodes[owner].cmd.kind == SHELL_COMMAND_SIMPLE) {
+        if (exact)
+          exact->alternatives[owner] = incoming[at];
+        else
+          launch[owner] = (uint8_t)incoming[at];
+      }
       if (shell_dep_pipeline_tail(dep->nodes[owner].cmd.status_pipeline))
         break;
     }

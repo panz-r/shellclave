@@ -23979,6 +23979,8 @@ static SHELL_NONNULL(1, 2, 3) bool pipe_shared_export_selection(
     const env_flow_context_t *ctx, const env_prefix_index_t *index,
     const uint32_t *owner) {
   if (!ctx->flow || index->pipe_orders[0] != index->pipe_orders[1] ||
+      ctx->graph->nodes[owner[0]].cmd.kind != SHELL_COMMAND_SIMPLE ||
+      ctx->graph->nodes[owner[1]].cmd.kind != SHELL_COMMAND_SIMPLE ||
       !ctx->graph->nodes[owner[0]].cmd.status_pipeline_launch_cohort ||
       !ctx->graph->nodes[owner[1]].cmd.status_pipeline_launch_cohort)
     return false;

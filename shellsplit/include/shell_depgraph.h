@@ -1092,9 +1092,10 @@ typedef struct {
    * continuation, independently of whether child argv is known. An
    * inherited background member never gets this bit. */
   bool status_async_atom : 1;
-  /* A source-certified external member of a synchronous launch cohort.
-   * The pipeline carries one parent continuation, not a sequence of
-   * member invocations or raw returns. Opt-in launch environment capture. */
+  /* A source-certified member of a synchronous launch cohort containing
+   * multiple external candidates and optional passive predicates. Only
+   * external members expose a launch environment; no member gets a raw
+   * return from this aggregate. Opt-in launch environment capture. */
   bool status_pipeline_launch_cohort : 1;
   /* Every leading `!` belongs to this pipeline. The boolean is the effective
    * odd-count status inversion after all members have run. */

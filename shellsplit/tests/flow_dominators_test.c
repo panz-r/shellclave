@@ -8325,6 +8325,35 @@ static void concurrent_pipeline_launch_inherits_one_export_snapshot(void) {
   CHECK(shellsplit_test_dep_graph_parse(append, sizeof append - 1u, "/project",
                                         &limits, &dep) == SHELL_DEP_OK);
   CHECK(!shell_flow_launch_environment_graph_build(&dep, &graph));
+  const char passive[] =
+      "export TRACK=first || exit 1; "
+      "producer | peer | (( 0 )) || export TRACK=after || exit 1; later | sink";
+  CHECK(shellsplit_test_dep_graph_parse(passive, sizeof passive - 1u,
+                                        "/project", &limits,
+                                        &dep) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&dep).valid);
+  CHECK(shell_flow_launch_environment_graph_build(&dep, &graph));
+  shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_command_index_build(&graph, &reached, &commands);
+  shell_flow_env_value_index_build(&dep, &graph, &commands, NULL, "TRACK", 5,
+                                   &environment);
+  unsigned passive_count = 0u, external_count = 0u;
+  for (uint8_t j = 0; j < dep.node_count; ++j) {
+    if (dep.nodes[j].type != SHELL_NODE_CMD ||
+        !dep.nodes[j].cmd.status_pipeline_launch_cohort)
+      continue;
+    const char *value;
+    size_t width;
+    bool known = shell_flow_env_known_value(&environment, j, &value, &width);
+    if (dep.nodes[j].cmd.kind != SHELL_COMMAND_SIMPLE) {
+      CHECK(!known);
+      ++passive_count;
+    } else {
+      const char *expected = external_count++ < 2u ? "first" : "after";
+      CHECK(known && width == 5 && !memcmp(value, expected, width));
+    }
+  }
+  CHECK(passive_count == 1u && external_count == 4u);
   const char setup[] =
       "export TRACK=first && producer <in | peer 2>diagnostics | consumer >out";
   CHECK(shellsplit_test_dep_graph_parse(setup, sizeof setup - 1u, "/project",
