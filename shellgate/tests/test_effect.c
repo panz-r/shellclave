@@ -14098,6 +14098,51 @@ test_printf_assignment_destination_is_a_request_not_a_binding(void) {
   st_policy_free(writer);
 }
 
+static void test_printf_assignment_memo_reuses_selected_source_facts(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *writer = command_policy("printf");
+  enum { rules_count = 5000, prefix = 24 };
+  sg_effect_rule_t *rules = malloc(rules_count * sizeof(*rules));
+  CHECK(rules);
+  sg_effect_rule_t rule = {
+      .id = 62700u,
+      .first = {.kind = SG_EFFECT_COMMAND_PRINTF_ASSIGNMENT,
+                .owner_policy = writer,
+                .printf_assignment_target = {"scratch", 7u},
+                .printf_assignment_limit_bytes = true,
+                .printf_assignment_max_bytes = 40u},
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+  };
+  for (size_t j = 0; j < rules_count; ++j) {
+    rules[j] = rule;
+    rules[j].id += j;
+    rules[j].first.printf_assignment_max_bytes += j % 3u;
+    rules[j].first.printf_assignment_limit_bytes = (j % 4u) != 0;
+    if (!rules[j].first.printf_assignment_limit_bytes)
+      rules[j].first.printf_assignment_max_bytes = 0u;
+  }
+  rules[rules_count - 1].first.printf_assignment_max_bytes = 36u;
+  CHECK(sg_gate_set_effect_rules(gate, rules, rules_count) == SG_OK);
+  free(rules);
+  char script[4096] = {0};
+  size_t used = 0;
+  static const char command[] =
+      "printf -v scratch %s x x x x x x x x x x x x x "
+      "x x x x x x x x x x x x x x x x x x x x x x x x; ";
+  for (unsigned j = 0; j < prefix; ++j) {
+    CHECK(sizeof command < sizeof script - used);
+    memcpy(script + used, command, sizeof command);
+    used += sizeof command - 1u;
+  }
+  check(gate, script, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+        rule.id + rules_count - 1u);
+  sg_gate_free(gate);
+  st_policy_free(writer);
+}
+
 static void test_printf_cycle_preserves_supplied_pairs(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -72671,6 +72716,7 @@ int main(void) {
   test_absent_status_is_not_generic_failure();
   test_wait_source_is_same_shell_launch();
   test_printf_assignment_destination_is_a_request_not_a_binding();
+  test_printf_assignment_memo_reuses_selected_source_facts();
   test_printf_cycle_preserves_supplied_pairs();
   test_short_preview_requires_declared_producer();
   test_seek_input_requires_admitted_literal_path_word();

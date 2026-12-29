@@ -14512,13 +14512,31 @@ typedef struct {
   uint8_t result[SHELL_DEP_MAX_NODES];
 } literal_input_prefix_memo_t;
 
-static SHELL_NONNULL(1, 2, 4, 5, 6) sg_error_t
-    eval_printf_assignment_target(const sg_effect_step_t *step,
-                                  const shell_dep_graph_t *graph,
-                                  const shell_flow_command_index_t *phases,
-                                  uint32_t *visits, sg_effect_result_t *best,
-                                  int *rank) {
+enum {
+  PRINTF_ASSIGNMENT_SCANNED = 1u,
+  PRINTF_ASSIGNMENT_KNOWN = 2u,
+  PRINTF_ASSIGNMENT_RENDER_KNOWN = 4u,
+};
+
+/* A source occurrence's borrowed name and extent do not depend on the
+ * installed name, byte threshold, or command-trie selection. Inspect the
+ * source once on its first selection, without retaining payload bytes. */
+typedef struct {
+  bool ready;
+  uint8_t status[SHELL_DEP_MAX_NODES];
+  shell_dep_printf_assignment_request_t request[SHELL_DEP_MAX_NODES];
+  size_t extent[SHELL_DEP_MAX_NODES];
+} printf_assignment_memo_t;
+
+static SHELL_NONNULL(1, 2, 4, 5, 6, 7) sg_error_t eval_printf_assignment_target(
+    const sg_effect_step_t *step, const shell_dep_graph_t *graph,
+    const shell_flow_command_index_t *phases, printf_assignment_memo_t *memo,
+    uint32_t *visits, sg_effect_result_t *best, int *rank) {
   sg_effect_operand_bytes_t target = step->rule.first.printf_assignment_target;
+  if (!memo->ready) {
+    memset(memo->status, 0, graph->node_count);
+    memo->ready = true;
+  }
   uint32_t next = 0;
   for (;;) {
     uint32_t owner =
@@ -14539,23 +14557,41 @@ static SHELL_NONNULL(1, 2, 4, 5, 6) sg_error_t
       return error;
     if (subject == FACT_NO)
       continue;
-    shell_dep_printf_assignment_request_t assignment;
-    fact_truth_t met =
-        !shell_dep_printf_assignment_request(graph, owner, &assignment)
-            ? FACT_UNKNOWN
-        : assignment.name_length == target.length &&
-                !memcmp(assignment.name, target.data, target.length)
-            ? FACT_YES
-            : FACT_NO;
-    if (met == FACT_YES && step->rule.first.printf_assignment_limit_bytes) {
-      shell_dep_printf_literal_assignment_t rendered;
-      met = !shell_dep_printf_literal_assignment(graph, owner, &rendered)
-                ? FACT_UNKNOWN
-            : rendered.rendered.bytes <=
-                    step->rule.first.printf_assignment_max_bytes
+    uint8_t status = memo->status[owner];
+    if (!(status & PRINTF_ASSIGNMENT_SCANNED)) {
+      if (node->cmd.token_count > SG_EFFECT_MAX_VISITS - *visits)
+        return SG_ERR_TRUNC;
+      *visits += node->cmd.token_count;
+      shell_dep_printf_literal_assignment_t assignment;
+      bool extent_known;
+      status = PRINTF_ASSIGNMENT_SCANNED;
+      if (shell_dep_printf_assignment_evidence(graph, owner, &assignment,
+                                               &extent_known)) {
+        memo->request[owner] = (shell_dep_printf_assignment_request_t){
+            .name = assignment.name, .name_length = assignment.name_length};
+        status |= PRINTF_ASSIGNMENT_KNOWN;
+        if (extent_known) {
+          memo->extent[owner] = assignment.rendered.bytes;
+          status |= PRINTF_ASSIGNMENT_RENDER_KNOWN;
+        }
+      }
+    }
+    fact_truth_t met = FACT_UNKNOWN;
+    if (status & PRINTF_ASSIGNMENT_KNOWN) {
+      shell_dep_printf_assignment_request_t assignment = memo->request[owner];
+      met = assignment.name_length == target.length &&
+                    !memcmp(assignment.name, target.data, target.length)
                 ? FACT_YES
                 : FACT_NO;
     }
+    if (met == FACT_YES && step->rule.first.printf_assignment_limit_bytes) {
+      met =
+          !(status & PRINTF_ASSIGNMENT_RENDER_KNOWN) ? FACT_UNKNOWN
+          : memo->extent[owner] <= step->rule.first.printf_assignment_max_bytes
+              ? FACT_YES
+              : FACT_NO;
+    }
+    memo->status[owner] = status;
     fact_truth_t violation = requirement_violation(subject, met);
     consider(best, rank, step, violation, UINT32_MAX, UINT32_MAX, owner,
              UINT32_MAX);
@@ -44655,6 +44691,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
   effect_incidence_t incidence;
   incidence.ready = false;
   literal_input_prefix_memo_t literal_stdin_memo = {0};
+  printf_assignment_memo_t printf_assignment_memo;
+  printf_assignment_memo.ready = false;
   decimal_capture_origin_memo_t decimal_capture_memo = {0};
   shell_flow_path_setup_index_t path_order;
   bool path_order_ready = false;
@@ -45756,8 +45794,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
     if (queries & (SG_FLOW_UNARY_COMMAND | SG_FLOW_SETUP_LIMIT)) {
       if (step->rule.first.kind == SG_EFFECT_COMMAND_PRINTF_ASSIGNMENT) {
         error = eval_printf_assignment_target(
-            step, graph, commands_indexed ? &commands : NULL, &visits, &best,
-            &rank);
+            step, graph, commands_indexed ? &commands : NULL,
+            &printf_assignment_memo, &visits, &best, &rank);
         if (error != SG_OK)
           return error;
         continue;
