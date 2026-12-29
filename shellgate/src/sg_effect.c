@@ -3667,7 +3667,11 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
           ? count_valid_anchored_path_roots(allowed_targets.data,
                                             allowed_targets.length, true)
           : 0u;
-  if (c->traversal_required_target_subtrees >> target_zones)
+  unsigned zone_forms = c->traversal_absolute_target_subtrees |
+                        c->traversal_relative_target_subtrees;
+  if ((c->traversal_absolute_target_subtrees &
+       c->traversal_relative_target_subtrees) ||
+      ((c->traversal_required_target_subtrees | zone_forms) >> target_zones))
     return false;
   for (size_t j = target_zones; j < EFFECT_PATH_ROOT_LIMIT; ++j)
     if (c->traversal_subtree_maximum_targets[j])
@@ -15665,15 +15669,13 @@ static SHELL_NONNULL(1, 2, 4) void helper_path_document_key(
   }
 }
 
-/* Both scalar and relational policy use the same lexical projection.
+/* Shared lexical projection of a prefix-stripped helper request.
  * A relative request is admitted only by a declared wrapper contract. */
-static SHELL_NONNULL(1, 2, 6) sg_effect_operand_bytes_t
-    helper_file_lane_path(const shell_dep_graph_t *graph,
-                          const sg_effect_clause_t *clause,
-                          sg_effect_operand_bytes_t bytes,
-                          sg_effect_operand_bytes_t prefix,
-                          helper_path_lane_t lane, effect_file_key_t *key) {
-  bytes = helper_path_operand(bytes, prefix);
+static SHELL_NONNULL(1, 2, 5) sg_effect_operand_bytes_t
+    helper_file_lane_request(const shell_dep_graph_t *graph,
+                             const sg_effect_clause_t *clause,
+                             sg_effect_operand_bytes_t bytes,
+                             helper_path_lane_t lane, effect_file_key_t *key) {
   if (!bytes.data)
     return bytes;
   if (bytes.data[0] == '/')
@@ -15693,6 +15695,16 @@ static SHELL_NONNULL(1, 2, 6) sg_effect_operand_bytes_t
   return key->length == FILE_KEY_UNKNOWN || key->has_parent_component
              ? (sg_effect_operand_bytes_t){0}
              : (sg_effect_operand_bytes_t){key->bytes, key->length};
+}
+
+static SHELL_NONNULL(1, 2, 6) sg_effect_operand_bytes_t
+    helper_file_lane_path(const shell_dep_graph_t *graph,
+                          const sg_effect_clause_t *clause,
+                          sg_effect_operand_bytes_t bytes,
+                          sg_effect_operand_bytes_t prefix,
+                          helper_path_lane_t lane, effect_file_key_t *key) {
+  return helper_file_lane_request(
+      graph, clause, helper_path_operand(bytes, prefix), lane, key);
 }
 
 static SHELL_NONNULL(1, 2, 3, 6) sg_effect_operand_bytes_t
@@ -15804,7 +15816,7 @@ typedef struct {
   size_t count;
   sg_effect_operand_bytes_t allowed[EFFECT_PATH_ROOT_LIMIT];
   size_t allowed_count;
-  unsigned outstanding;
+  unsigned outstanding, absolute, relative;
   size_t unknown;
   const uint16_t *limits;
   uint16_t spare[EFFECT_PATH_ROOT_LIMIT];
@@ -15825,6 +15837,8 @@ static SHELL_NONNULL(1, 2) void prepare_traversal_subtrees(
           ? read_framed_path_roots(spec.data, spec.length, exclusions->allowed)
           : 0u;
   exclusions->outstanding = clause->traversal_required_target_subtrees;
+  exclusions->absolute = clause->traversal_absolute_target_subtrees;
+  exclusions->relative = clause->traversal_relative_target_subtrees;
   exclusions->unknown = 0u;
   exclusions->limits = clause->traversal_subtree_maximum_targets;
   memcpy(exclusions->spare, exclusions->limits, sizeof exclusions->spare);
@@ -15832,7 +15846,7 @@ static SHELL_NONNULL(1, 2) void prepare_traversal_subtrees(
 
 static SHELL_NONNULL(1) bool traversal_target_outside_subtrees(
     traversal_subtrees_t *exclusions, sg_effect_operand_bytes_t root,
-    sg_effect_operand_bytes_t target) {
+    sg_effect_operand_bytes_t target, bool absolute_request) {
   if (!exclusions->count && !exclusions->allowed_count)
     return false;
   size_t start = root.length + (root.length != 1u);
@@ -15849,7 +15863,11 @@ static SHELL_NONNULL(1) bool traversal_target_outside_subtrees(
     sg_effect_operand_bytes_t tree = exclusions->allowed[j];
     if ((tree.length == 1u && tree.data[0] == '.') ||
         path_in_lexical_tree(relative, length, tree.data, tree.length)) {
-      exclusions->outstanding &= ~(1u << j);
+      unsigned bit = 1u << j;
+      if ((absolute_request ? exclusions->relative : exclusions->absolute) &
+          bit)
+        return true;
+      exclusions->outstanding &= ~bit;
       if (exclusions->limits[j]) {
         if (!exclusions->spare[j])
           return true;
@@ -17097,6 +17115,10 @@ static SHELL_NONNULL(1, 2) bool same_pathname_window_contract(
                              b->traversal_allowed_subtrees) &&
          a->traversal_required_target_subtrees ==
              b->traversal_required_target_subtrees &&
+         a->traversal_absolute_target_subtrees ==
+             b->traversal_absolute_target_subtrees &&
+         a->traversal_relative_target_subtrees ==
+             b->traversal_relative_target_subtrees &&
          !memcmp(a->traversal_subtree_maximum_targets,
                  b->traversal_subtree_maximum_targets,
                  sizeof a->traversal_subtree_maximum_targets) &&
@@ -21096,7 +21118,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 7, 8, 9) fact_truth_t
       if (within_traversal == FACT_YES &&
           traversal_target_outside_subtrees(
               &exclusions, traversal_root,
-              (sg_effect_operand_bytes_t){file.path, file.length}))
+              (sg_effect_operand_bytes_t){file.path, file.length},
+              doc.value[0] == '/'))
         return FACT_NO;
       if (unique && within_traversal == FACT_YES)
         within_traversal = note_distinct_traversal_key(unique, file.path,
@@ -26068,13 +26091,18 @@ static SHELL_NONNULL(1, 2, 4, 5) fact_truth_t project_helper_targets_below_root(
   while (remaining-- &&
          shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK) {
     effect_file_key_t key;
+    sg_effect_operand_bytes_t request = helper_path_operand(
+        (sg_effect_operand_bytes_t){(const char *)field.payload,
+                                    field.payload_length},
+        prefix);
+    bool absolute = request.data && request.data[0] == '/';
     sg_effect_operand_bytes_t target =
-        helper_file_lane_field(graph, clause, &field, prefix, lane, &key);
+        helper_file_lane_request(graph, clause, request, lane, &key);
     fact_truth_t member =
         helper_declared_target_grade(root_grade, root, target, clause);
     if (member == FACT_NO ||
-        (member == FACT_YES &&
-         traversal_target_outside_subtrees(&exclusions, root, target)))
+        (member == FACT_YES && traversal_target_outside_subtrees(
+                                   &exclusions, root, target, absolute)))
       return FACT_NO;
     if (member == FACT_UNKNOWN) {
       ++exclusions.unknown;

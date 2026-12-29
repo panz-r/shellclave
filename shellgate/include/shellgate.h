@@ -3099,6 +3099,12 @@ typedef struct {
    * leaves a frame uncapped). Repeating an argument spends another slot.
    * The first matching frame owns the target, as for required coverage. */
   uint16_t traversal_subtree_maximum_targets[8];
+  /* Qualify the exact spelling of each target in selected authored zones
+   * before CWD anchoring. Bit zero denotes the first allowed frame. The
+   * masks must be disjoint; the first matching frame owns each target.
+   * A modeled option prefix is removed before checking the request form. */
+  uint8_t traversal_absolute_target_subtrees;
+  uint8_t traversal_relative_target_subtrees;
   /* Disallow selecting the containing approved root itself. Another
    * approved ancestor may prove strict containment. Lexical only. */
   bool traversal_root_strict;
