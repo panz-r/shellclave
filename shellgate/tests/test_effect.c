@@ -11731,6 +11731,22 @@ static void test_async_parent_routes_preserve_declared_counter_keys(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "add \"$unknown\" 1 & reset counter & wait", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, rule.id);
+  rule.background_keys_credit_wait_all = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "add counter 1 & if wait -f; then reset counter & fi; wait",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "add a 1 & add b 2 & if wait -f; then reset a & reset b & fi; wait",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "add counter 1 & wait -f; reset counter & wait",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "add counter 1 & if wait -f \"$!\"; then reset counter & fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "add counter 1 & if wait -f <missing; then reset counter & fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "add counter 1 & if wait -f <missing; then :; fi; reset counter &",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(reset);
   st_policy_free(add);

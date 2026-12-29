@@ -1980,6 +1980,16 @@ uint16_t shell_flow_label_barrier(const shell_flow_graph_t *graph,
                                   const uint8_t *barrier, uint8_t first_label)
     SHELL_NONNULL(1, 2, 3, 4, 5);
 
+/* All-key clear at each selected point before observing its incoming
+ * labels. Uses the caller's existing rooted schedule, without a dense
+ * array of masks or rebuilding a per-cut graph. Other transfer, storage
+ * and witness rules are identical to the labelled-barrier queries. */
+uint16_t shell_flow_label_barrier_cut_schedule(
+    const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
+    const uint64_t *seeds, const uint8_t *observe,
+    const shell_flow_point_set_t *cuts, uint8_t first_label)
+    SHELL_NONNULL(1, 2, 3, 4, 5);
+
 /* One plane of labelled edge cuts. Bits correspond to the same nonzero
  * first_label as seeds and observations. Slot order is exactly the
  * source point's outgoing successor order. Only existing slots are read. */

@@ -4999,10 +4999,13 @@ typedef struct {
   uint64_t observed; /* Exact one-plane census for mask exit queries. */
   const shell_flow_graph_t *owners;
   const shell_flow_point_set_t *selected;
+  const shell_flow_point_set_t *clear_all;
 } flow_barrier_view_t;
 
 static inline uint64_t flow_stop_mask(flow_barrier_view_t stop, uint16_t point,
                                       unsigned base) {
+  if (stop.clear_all && shell_flow_point_contains(stop.clear_all, point))
+    return UINT64_MAX;
   if (stop.labels)
     return shell_flow_label_bit(stop.labels[point], base);
   if (!stop.masks)
@@ -5394,6 +5397,20 @@ static SHELL_NONNULL(1, 4) uint16_t flow_label_barrier_worklist(
     }
   }
   return SHELL_FLOW_NO_POINT;
+}
+
+uint16_t shell_flow_label_barrier_cut_schedule(
+    const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
+    const uint64_t *seeds, const uint8_t *observe,
+    const shell_flow_point_set_t *cuts, uint8_t first_label) {
+  flow_barrier_view_t barrier = {.clear_all = cuts};
+  flow_forward_observations_t selected = {.labels = observe};
+  return schedule->acyclic
+             ? flow_label_barrier_ordered(graph, &schedule->order, seeds,
+                                          selected, barrier, first_label)
+             : flow_label_barrier_worklist(graph, NULL, &schedule->components,
+                                           seeds, selected, barrier,
+                                           first_label);
 }
 
 uint16_t shell_flow_label_barrier(const shell_flow_graph_t *graph,

@@ -4300,7 +4300,8 @@ typedef enum {
    * key between background launches on one modeled parent route. Keys
    * are byte identities, not paths or process handles. Foreground
    * invocations are outside this action; a missing parent model cannot
-   * prove separation. This does not yet credit a wait as retiring a key. */
+   * prove separation. Optional background_keys_credit_wait_all credits a
+   * successful same-shell wait -f without job operands. */
   SG_EFFECT_REQUIRE_DISJOINT_BACKGROUND_KEYS,
 
   /* For two declared COMMAND_KEY background roles, require their
@@ -4881,6 +4882,11 @@ typedef struct {
    * to first and second; ADD translates by value, SET replaces with value.
    * Each matched invocation asserts the declared constant transition. */
   sg_effect_counter_update_t counter_update[2];
+  /* Retire all earlier keys only on the ordinary success of a certified
+   * same-shell wait -f without job operands. Background key exclusion
+   * and commutation only. Setup failure, nonzero return, a specific job
+   * wait, a child-shell wait or a skipped branch does not cut the route. */
+  bool background_keys_credit_wait_all;
 } sg_effect_rule_t;
 
 #define SG_EFFECT_MAX_ATTEMPTS 8u

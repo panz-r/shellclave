@@ -6597,6 +6597,9 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
       !(prior_return_action(r->action) &&
         file_observation_kind(r->second.kind)))
     return false;
+  if (r->background_keys_credit_wait_all &&
+      !background_key_route_action(r->action))
+    return false;
   bool counter_updates =
       r->action == SG_EFFECT_REQUIRE_COMMUTING_BACKGROUND_UPDATES;
   for (unsigned i = 0; i < 2; ++i) {
@@ -39763,15 +39766,17 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint16_t
 typedef struct {
   const uint16_t *points;
   uint16_t count;
+  const shell_flow_point_set_t *cuts;
 } route_exclusion_phase_t;
 
 static SHELL_NONNULL(1) route_exclusion_phase_t
     route_exclusion_phase(const shell_flow_command_index_t *commands,
                           bool background) {
-  return background ? (route_exclusion_phase_t){commands->async_launch,
-                                                commands->async_launch_count}
-                    : (route_exclusion_phase_t){commands->invocation,
-                                                commands->invocation_count};
+  return background
+             ? (route_exclusion_phase_t){commands->async_launch,
+                                         commands->async_launch_count, NULL}
+             : (route_exclusion_phase_t){commands->invocation,
+                                         commands->invocation_count, NULL};
 }
 
 /* Both roles share one lexical key arena, even without phase ordering.
@@ -39853,7 +39858,8 @@ static SHELL_NONNULL(1, 3, 4, 5) uint16_t
   }
   if (!has_roots || !has_targets)
     return SHELL_FLOW_NO_POINT;
-  return forward_cut_witness(flow, &roots, &cuts, &targets, cache);
+  return forward_cut_witness(flow, &roots, phase.cuts ? phase.cuts : &cuts,
+                             &targets, cache);
 }
 
 /* Exact labels never combine across alternatives unless a continuation
@@ -39891,8 +39897,15 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint16_t
       if (shell_flow_label_bit(after[at], base) & common)
         observe[at] = after[at];
     }
-    uint16_t witness = route_plane_witness(flow, reached, schedule, seed,
-                                           observe, barrier, (uint8_t)base);
+    uint16_t witness;
+    if (phase.cuts) {
+      ensure_flow_schedule(flow, reached, schedule);
+      witness = shell_flow_label_barrier_cut_schedule(
+          flow, &schedule->value, seed, observe, phase.cuts, (uint8_t)base);
+    } else {
+      witness = route_plane_witness(flow, reached, schedule, seed, observe,
+                                    barrier, (uint8_t)base);
+    }
     if (witness != SHELL_FLOW_NO_POINT)
       return witness;
   }
@@ -40198,6 +40211,16 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8, 9, 10) sg_error_t shared_key_witness(
   route_exclusion_phase_t phase =
       flow ? route_exclusion_phase(commands, background)
            : (route_exclusion_phase_t){0};
+  shell_flow_wait_termination_index_t waits;
+  if (flow && background && step->rule.background_keys_credit_wait_all) {
+    unsigned charge = commands->invocation_count + commands->success_count +
+                      commands->failure_count;
+    if (charge > SG_EFFECT_MAX_VISITS - *visits)
+      return SG_ERR_TRUNC;
+    *visits += charge;
+    shell_flow_wait_termination_index_build(graph, flow, commands, &waits);
+    phase.cuts = &waits.all_success;
+  }
   if (!flow && route_exclusion_proof_only(step->rule.action))
     return SG_OK;
   if (step->rule.first.kind == SG_EFFECT_COMMAND_FILE_TAIL ||
