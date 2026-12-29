@@ -51109,6 +51109,31 @@ static void test_helper_environment_profile_uses_its_own_directory(void) {
       "fi; CONFIG=profile.cfg relay_fixture /project/team -- "
       "transport_fixture --",
       SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  model.helper_file_relative_to_invocation = false;
+  rule.first.helper_directory_argument = 1u;
+  rule.first.helper_directory_relative_to_wrapper = true;
+  model.setting_named_profile_values = (sg_effect_operand_bytes_t)OPERAND_TEXT(
+      "9:%--config,25:/project/team/profile.cfg,6:strict,"
+      "9:^--config,27:/project/legacy/profile.cfg,3:old,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "CONFIG=profile.cfg relay_fixture team -- transport_fixture --",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "CONFIG=/project/team/profile.cfg relay_fixture team -- "
+        "transport_fixture --",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "CONFIG=profile.cfg relay_fixture team -- transport_fixture "
+        "--config=/project/team/profile.cfg",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "CONFIG=/project/legacy/profile.cfg relay_fixture legacy -- "
+        "transport_fixture --",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "CONFIG=profile.cfg relay_fixture legacy -- transport_fixture --",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  model.setting_named_profile_lexical_path = false;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(flow);
   st_policy_free(peer);

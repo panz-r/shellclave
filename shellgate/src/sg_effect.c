@@ -2203,6 +2203,10 @@ enum {
   SETTING_ROW_PRESENT_EMPTY = 1u,
   SETTING_ROW_RESET_EXPLICIT = 2u,
   SETTING_ROW_RESET_PROFILE = 4u,
+  SETTING_ROW_ABSOLUTE_REQUEST = 8u,
+  SETTING_ROW_RELATIVE_REQUEST = 16u,
+  SETTING_ROW_REQUEST_FORM =
+      SETTING_ROW_ABSOLUTE_REQUEST | SETTING_ROW_RELATIVE_REQUEST,
 };
 
 typedef struct {
@@ -2235,6 +2239,13 @@ static SHELL_NONNULL(1, 2) bool read_setting_profile(
     ++entry->option.data;
     --entry->option.length;
     entry->flags |= SETTING_ROW_PRESENT_EMPTY;
+  }
+  if (entry->option.length &&
+      (entry->option.data[0] == '^' || entry->option.data[0] == '%')) {
+    entry->flags |= entry->option.data[0] == '^' ? SETTING_ROW_ABSOLUTE_REQUEST
+                                                 : SETTING_ROW_RELATIVE_REQUEST;
+    ++entry->option.data;
+    --entry->option.length;
   }
   return true;
 }
@@ -2368,6 +2379,9 @@ static SHELL_NONNULL(1) bool valid_setting_named_profiles(
       return false;
     uint8_t slot = setting_profile_slot(model, row);
     if (!slot ||
+        ((row->flags & SETTING_ROW_REQUEST_FORM) &&
+         (!model->setting_named_profile_lexical_path || !row->profile.length ||
+          slot >= SETTING_PROFILE_EMPTY)) ||
         (model->setting_named_profile_lexical_path && row->profile.length &&
          (row->profile.length == 1u ||
           !valid_path_components(row->profile.data, row->profile.length,
@@ -14415,8 +14429,17 @@ static SHELL_NONNULL(1, 5) const sg_installed_profile_t
                         (sg_effect_operand_bytes_t){path + 1u, tail_width}));
       return NULL;
     }
-    return find_named_profile(model, canonical,
-                              (sg_effect_operand_bytes_t){path, width});
+    const sg_installed_profile_t *row = find_named_profile(
+        model, canonical, (sg_effect_operand_bytes_t){path, width});
+    if (row && (row->flags & SETTING_ROW_REQUEST_FORM)) {
+      unsigned spelling = bytes.data[0] == '/' ? SETTING_ROW_ABSOLUTE_REQUEST
+                                               : SETTING_ROW_RELATIVE_REQUEST;
+      if (!(row->flags & spelling)) {
+        *may_reset = (row->flags & SETTING_ROW_RESET_EXPLICIT) != 0u;
+        return NULL;
+      }
+    }
+    return row;
   }
   return find_named_profile(model, canonical, bytes);
 }

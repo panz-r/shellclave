@@ -2214,8 +2214,13 @@ typedef struct {
    * pathname. A direct relative request uses its modeled CWD; a helper uses
    * its independently declared directory operand, not a guessed wrapper
    * CWD. Covered alternatives are checked independently. Omissions and
-   * explicitly empty operands retain their existing grammar. Authored rows
-   * do not prove file contents, existence, identity or symlink behavior. */
+   * explicitly empty operands retain their existing grammar. Before a row's
+   * selector, after any existing reset/value prefixes, put '^' to require an
+   * absolute request or '%' to require a relative request for that nonempty
+   * path. Raw spelling is checked before crediting the canonical row, including
+   * for typed environment profile requests. A different form stays opaque.
+   * Authored rows do not prove file contents, existence, identity or symlink
+   * behavior. */
   bool setting_named_profile_lexical_path;
   /* Instead of last-wins between the explicit and opaque layers, declare
    * that any valid explicit value outranks opaque configuration regardless
