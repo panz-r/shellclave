@@ -30680,8 +30680,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
   const sg_effect_clause_t *completion =
       step->rule.background_completion_selector;
   bool selective = selective_pending_projection(&step->rule);
-  bool cacheable = !selective && !step->rule.join &&
-                   !step->rule.background_pending_by_workspace;
+  /* Without a keyed completion the numeric labels need no dictionary
+   * after the launch projection. The same compact census can serve equal
+   * command keys or equal unary workspace contracts across thresholds. */
+  bool cacheable = !selective && !step->rule.join;
   const shell_flow_point_set_t *live;
   bool empty;
   sg_error_t error = select_background_budget_routes(
@@ -30702,7 +30704,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
       cacheable && memo->key_census ? memo->key_census : &local;
   if (cacheable && memo->key_census && census->selector &&
       census->exit_mask == step->rule.attempt_exits &&
-      same_pending_key_projection(census->selector, &step->rule.first)) {
+      (step->rule.background_pending_by_workspace
+           ? same_pending_workspace_projection(census->selector,
+                                               &step->rule.first)
+           : same_pending_key_projection(census->selector,
+                                         &step->rule.first))) {
     if (graph->node_count > SG_EFFECT_MAX_VISITS - *visits)
       return SG_ERR_TRUNC;
     *visits += graph->node_count;

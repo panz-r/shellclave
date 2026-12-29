@@ -39092,6 +39092,19 @@ static void test_pending_background_uses_admitted_helper_directory(void) {
                     "build_fixture & ROOTS=/outside:jobs "
                     "relay_fixture --directory /project -- build_fixture &",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_effect_rule_t limits_by_workspace[] = {rule, rule};
+  limits_by_workspace[0].max_attempts = 2u;
+  limits_by_workspace[1].id += 60u;
+  CHECK(sg_gate_set_effect_rules(gate, limits_by_workspace, 2) == SG_OK);
+  size_t workspace_scans = sg_test_background_pending_key_censuses();
+  check_with_limits(gate, same, &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY,
+                    limits_by_workspace[1].id);
+  CHECK(sg_test_background_pending_key_censuses() - workspace_scans == 2u);
+  limits_by_workspace[1].first.peer_policy = done;
+  CHECK(sg_gate_set_effect_rules(gate, limits_by_workspace, 2) == SG_OK);
+  workspace_scans = sg_test_background_pending_key_censuses();
+  check_with_limits(gate, same, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_test_background_pending_key_censuses() - workspace_scans == 4u);
   sg_effect_clause_t completion = rule.first;
   completion.peer_policy = done;
   rule.background_completion_selector = &completion;
