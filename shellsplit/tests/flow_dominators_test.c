@@ -1330,6 +1330,12 @@ static void larger_graphs(void) {
   CHECK(reverse.offsets[1] == g.point_count + 1u);
   uint16_t duplicate_roots[] = {0, 0};
   shell_flow_cursor_t cursor;
+  const uint16_t roots[] = {0, 0, 2};
+  shell_flow_cursor_init_roots(&cursor, &g, roots, 3);
+  CHECK(shell_flow_cursor_next(&cursor, false) == 0);
+  CHECK(shell_flow_cursor_next(&cursor, false) == 2);
+  CHECK(shell_flow_cursor_next(&cursor, true) == 3);
+  CHECK(shell_flow_cursor_next(&cursor, false) == SHELL_FLOW_NO_POINT);
   shell_flow_cursor_init_reverse(&cursor, &g, &reverse, duplicate_roots, 2);
   bool paused_seen[SHELL_FLOW_MAX_POINTS] = {0};
   uint16_t id = shell_flow_cursor_next(&cursor, false);
