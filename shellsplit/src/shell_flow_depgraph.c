@@ -95,6 +95,25 @@ static SHELL_NONNULL(1) bool control_file_owner(const shell_dep_node_t *node) {
   return node->type == SHELL_NODE_GROUP && node->group.status_file_redirections;
 }
 
+bool shell_flow_path_open_witness(const shell_dep_graph_t *graph,
+                                  const shell_dep_edge_t *edge,
+                                  shell_flow_path_open_witness_t *out) {
+  if (edge->type != SHELL_EDGE_FD_OPEN || edge->dir != SHELL_DIR_FORWARD ||
+      (edge->flags & SHELL_DEP_EDGE_FLAG_FD_OPEN_DUP))
+    return false;
+  bool input = graph->nodes[edge->from].type == SHELL_NODE_DOC;
+  uint32_t document = input ? edge->from : edge->to;
+  uint32_t owner = input ? edge->to : edge->from;
+  const shell_dep_node_t *node = &graph->nodes[document];
+  if (node->type != SHELL_NODE_DOC || node->doc.kind != SHELL_DOC_FILE ||
+      node->doc.path_open_mode == SHELL_DEP_PATH_OPEN_NONE ||
+      !control_file_owner(&graph->nodes[owner]))
+    return false;
+  *out = (shell_flow_path_open_witness_t){
+      owner, document, input ? edge->target_fd : edge->source_fd};
+  return true;
+}
+
 void shell_flow_path_setup_index_build(const shell_dep_graph_t *graph,
                                        shell_flow_path_setup_index_t *out) {
   memset(out->owner, 0, sizeof out->owner);
@@ -103,20 +122,11 @@ void shell_flow_path_setup_index_build(const shell_dep_graph_t *graph,
     return;
   for (uint32_t i = 0; i < graph->edge_count; ++i) {
     const shell_dep_edge_t *edge = &graph->edges[i];
-    if (edge->type != SHELL_EDGE_FD_OPEN || edge->dir != SHELL_DIR_FORWARD ||
-        (edge->flags & SHELL_DEP_EDGE_FLAG_FD_OPEN_DUP))
+    shell_flow_path_open_witness_t witness;
+    if (!shell_flow_path_open_witness(graph, edge, &witness))
       continue;
-
-    bool input = graph->nodes[edge->from].type == SHELL_NODE_DOC;
-    uint32_t document = input ? edge->from : edge->to;
-    uint32_t owner = input ? edge->to : edge->from;
-    const shell_dep_node_t *node = &graph->nodes[document];
-    if (node->type != SHELL_NODE_DOC || node->doc.kind != SHELL_DOC_FILE ||
-        node->doc.path_open_mode == SHELL_DEP_PATH_OPEN_NONE ||
-        !control_file_owner(&graph->nodes[owner]))
-      continue;
-    uint8_t encoded = (uint8_t)(owner + 1u);
-    uint8_t *slot = &out->owner[document];
+    uint8_t encoded = (uint8_t)(witness.owner + 1u);
+    uint8_t *slot = &out->owner[witness.document];
     *slot = !*slot || *slot == encoded ? encoded : SHELL_FLOW_NO_OWNER;
   }
   /* Extra owner evidence must not silently pick one occurrence. */

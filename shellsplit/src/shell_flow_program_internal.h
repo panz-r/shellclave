@@ -28,6 +28,16 @@ typedef enum {
   CONTROL_ORDERED_CASE,
 } control_stage_kind_t;
 
+typedef struct {
+  uint32_t owner, document, fd;
+} shell_flow_path_open_witness_t;
+
+/* The caller has already checked source graph and capture coverage. */
+bool shell_flow_path_open_witness(const shell_dep_graph_t *graph,
+                                  const shell_dep_edge_t *edge,
+                                  shell_flow_path_open_witness_t *out)
+    SHELL_NONNULL(1, 2, 3);
+
 /* Source-level literal pathname observations are the admitted ordinary
  * slice. Dynamic and callback-resolved paths do not certify new control
  * topology, even when the particular captured pathname is known. */
