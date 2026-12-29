@@ -8710,8 +8710,9 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
         completion_environment || pipe_inherited ||
         aggregate_launch_completion_rule(&step->rule) ||
         aggregate_launch_prior_rule(&step->rule) ||
-        (background_output_action(step->rule.action) &&
-         workspace_path_set_kind(step->rule.second.kind)))
+        background_output_action(step->rule.action) ||
+        step->rule.action == SG_EFFECT_REQUIRE_BACKGROUND_PENDING_LIMIT ||
+        step->rule.action == SG_EFFECT_REQUIRE_BACKGROUND_JOIN_AT_COMPLETION)
       plan->launch_captures |= SG_CAPTURE_LAUNCH_ENV;
     step->rank = sg_verdict_rank(step->rule.outcome);
     step->flow_queries = flow_queries(&step->rule);

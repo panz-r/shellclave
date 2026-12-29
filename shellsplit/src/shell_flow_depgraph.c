@@ -863,11 +863,11 @@ bool shell_flow_launch_environment_graph_build(const shell_dep_graph_t *graph,
 
 bool shell_flow_parent_graph_build(const shell_dep_graph_t *graph,
                                    shell_flow_graph_t *out) {
-  return build_continuation_graph(graph, out, true, false, NULL);
+  return build_continuation_graph(graph, out, true, true, NULL);
 }
 
 bool shell_flow_parent_graph_build_scoped(
     const shell_dep_graph_t *graph, shell_flow_graph_t *out,
     shell_flow_owner_set_t *enclosing_setup) {
-  return build_continuation_graph(graph, out, true, false, enclosing_setup);
+  return build_continuation_graph(graph, out, true, true, enclosing_setup);
 }

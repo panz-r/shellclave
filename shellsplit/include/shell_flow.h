@@ -217,6 +217,8 @@ bool shell_flow_launch_environment_graph_build(const shell_dep_graph_t *graph,
  * excludes compound/conjoined async children, async pipelines, replacement
  * wrappers, and dynamic command forms. A refusal clears point_count. Same
  * borrowing and disjoint output contract as shell_flow_graph_build. */
+/* A foreground certified pipeline can contribute its aggregate status to this
+ * continuation. Its members and async children keep separate phase coverage. */
 bool shell_flow_parent_graph_build(const shell_dep_graph_t *graph,
                                    shell_flow_graph_t *out) SHELL_NONNULL(1, 2);
 
