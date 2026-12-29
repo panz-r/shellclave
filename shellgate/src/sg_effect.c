@@ -30776,6 +30776,7 @@ static SHELL_NONNULL(1) uint8_t
 typedef struct {
   const sg_effect_clause_t *selector;
   route_keys_t *keys;
+  background_workspace_tree_t *tree;
   document_key_view_t directory[2];
   sg_effect_operand_bytes_t anchor[2];
   uint16_t packed;
@@ -30833,6 +30834,15 @@ static SHELL_NONNULL(2) fact_truth_t
       projection->certain = false;
     if (match == FACT_NO)
       continue;
+    if (projection->tree) {
+      char joined[2u * SG_EFFECT_MAX_PATH + 2u];
+      sg_effect_operand_bytes_t path =
+          materialize_workspace_root(roots.members[chosen], joined);
+      if (!path.length)
+        return FACT_UNKNOWN;
+      collect_workspace_tree_root(projection->tree, path);
+      continue;
+    }
     uint8_t label = route_workspace_label(
         projection->keys, roots.members[chosen], projection->create);
     if (label == ROUTE_KEY_UNRESOLVED)
@@ -30864,7 +30874,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 7, 8, 9) uint16_t
         const shell_dep_graph_t *graph, const sg_effect_clause_t *selector,
         background_parent_cache_t *parent, background_workspace_scope_t *scope,
         route_keys_t *keys, uint8_t owner, uint32_t *visits, sg_error_t *error,
-        bool *complete, bool create, sg_effect_operand_bytes_t helper) {
+        bool *complete, bool create, sg_effect_operand_bytes_t helper,
+        background_workspace_tree_t *tree) {
   env_prefix_index_t *environment = scope->environment;
   *complete = false;
   if (!scope->names_ready) {
@@ -30893,6 +30904,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 7, 8, 9) uint16_t
   const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
   background_workspace_key_projection_t projection = {.selector = selector,
                                                       .keys = keys,
+                                                      .tree = tree,
                                                       .lanes = 1u,
                                                       .create = create,
                                                       .certain = true};
@@ -30948,7 +30960,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 7, 8, 9) uint16_t
     absent = values.may_be_absent;
   }
   uint16_t packed = projection.packed;
-  *complete = !absent && projection.certain && packed;
+  *complete = !absent && projection.certain &&
+              (tree ? tree->length != 0u : packed != 0u);
   return packed;
 }
 
@@ -30959,7 +30972,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 7, 8, 9, 11) uint16_t
         const shell_dep_graph_t *graph, const sg_effect_clause_t *selector,
         background_parent_cache_t *parent, background_workspace_scope_t *scope,
         route_keys_t *keys, uint8_t owner, uint32_t *visits, sg_error_t *error,
-        bool *complete, bool create, command_subject_index_t *subjects) {
+        bool *complete, bool create, command_subject_index_t *subjects,
+        background_workspace_tree_t *tree) {
   unsigned char argv[EFFECT_ARGV_CAPACITY];
   operand_storage_t storage;
   path_tail_t tail;
@@ -30980,7 +30994,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 7, 8, 9, 11) uint16_t
     return 0u;
   return project_background_workspace_at(graph, selector, parent, scope, keys,
                                          owner, visits, error, complete, create,
-                                         directory);
+                                         directory, tree);
 }
 
 static SHELL_NONNULL(1, 2, 3, 4, 5, 7, 8, 9, 11) uint16_t
@@ -30988,14 +31002,15 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 7, 8, 9, 11) uint16_t
         const shell_dep_graph_t *graph, const sg_effect_clause_t *selector,
         background_parent_cache_t *parent, background_workspace_scope_t *scope,
         route_keys_t *keys, uint8_t owner, uint32_t *visits, sg_error_t *error,
-        bool *complete, bool create, command_subject_index_t *subjects) {
+        bool *complete, bool create, command_subject_index_t *subjects,
+        background_workspace_tree_t *tree) {
   return helper_workspace_directory_kind(selector->kind)
              ? project_background_helper_workspace_key(
                    graph, selector, parent, scope, keys, owner, visits, error,
-                   complete, create, subjects)
+                   complete, create, subjects, tree)
              : project_background_workspace_at(
                    graph, selector, parent, scope, keys, owner, visits, error,
-                   complete, create, (sg_effect_operand_bytes_t){0});
+                   complete, create, (sg_effect_operand_bytes_t){0}, tree);
 }
 
 static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint16_t
@@ -31066,7 +31081,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
           bool complete = false;
           labels = project_background_workspace_key(
               graph, selector, parent, &workspace, keys, owner, visits, &error,
-              &complete, false, subjects);
+              &complete, false, subjects, NULL);
           /* Unlike a subtree cut, an exact-key reset needs one identity. */
           possible_only |= !complete || labels > UINT8_MAX;
         } else if (selector->kind == SG_EFFECT_COMMAND_FILE_OPERAND) {
@@ -31223,11 +31238,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t
       if (command == FACT_NO)
         continue;
       bool complete = false;
-      packed = modeled
-                   ? project_background_workspace_key(
-                         graph, workspace_key, parent, &workspace, keys,
-                         (uint8_t)i, visits, &error, &complete, true, subjects)
-                   : UINT16_MAX;
+      packed = modeled ? project_background_workspace_key(
+                             graph, workspace_key, parent, &workspace, keys,
+                             (uint8_t)i, visits, &error, &complete, true,
+                             subjects, NULL)
+                       : UINT16_MAX;
       scope = command == FACT_YES && complete && packed <= UINT8_MAX
                   ? FACT_YES
                   : FACT_UNKNOWN;
@@ -32160,20 +32175,26 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
       } else if (label == ROUTE_KEY_UNRESOLVED && selected_workspace) {
         sg_error_t error = SG_OK;
         bool complete = false;
+        background_workspace_tree_t tree = {.bounded =
+                                                bound->maximum_depth != 0u};
         uint16_t packed = project_background_workspace_key(
             subjects->graph, parent->completion_selector, parent,
             &projected_workspace, &paths->keys, owner, paths->visits, &error,
-            &complete, true, subjects);
+            &complete, true, subjects, &tree);
         if (error != SG_OK)
           return error;
         if (packed == UINT16_MAX)
           owners[owner] =
               (background_completion_cover_t){.wide_possible = true};
         else {
-          owners[owner] =
-              background_bound_path_cover(&paths->keys, packed, true);
-          if (!complete)
-            owners[owner].certain = 0u;
+          owners[owner] = finish_background_workspace_cover(
+              &tree, &paths->keys, complete, true, bound->maximum_depth);
+          /* With a completely accounted for tree, a missing interner
+           * slot still cannot prove that the corresponding cut was absent. */
+          owners[owner].wide_possible |=
+              tree.wide ||
+              (tree.possible_length[0] && !owners[owner].possible[0]) ||
+              (tree.possible_length[1] && !owners[owner].possible[1]);
         }
         label = owners[owner].certain;
       } else if (label == ROUTE_KEY_UNRESOLVED && cwd_tree) {
@@ -32206,7 +32227,8 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
       unsigned residual = bound->maximum_depth;
       if (label && certain_phase && residual) {
         unsigned offset =
-            parent->completion_tree_scope == BACKGROUND_TREE_WORKSPACE
+            (parent->completion_tree_scope == BACKGROUND_TREE_WORKSPACE ||
+             selected_workspace)
                 ? owners[owner].workspace_outer_depth
                 : background_completion_outer_depth(&paths->keys,
                                                     &owners[owner], residual);
