@@ -34481,22 +34481,24 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7, 8, 10, 11, 12) sg_error_t
     reverse = &exits->reverse;
   }
   *witness = SHELL_FLOW_NO_POINT;
+  shell_flow_observed_label_planes_t observed;
+  shell_flow_observed_label_planes(
+      labels, offsets ? offsets[flow->point_count] : flow->point_count,
+      &observed);
   uint64_t masks[SHELL_FLOW_MAX_POINTS];
   for (unsigned base = 1; base <= keys->count; base += 64u) {
     unsigned lane = (base - 1u) / 64u;
+    if (!observed.bits[lane])
+      continue;
     memset(masks, 0, flow->point_count * sizeof(*masks));
     for (uint16_t j = 0; j < stop.count; ++j) {
       uint16_t point = stop.points[j];
       masks[point] = multiple ? roles.tail[lane][flow->points[point].owner]
                               : shell_flow_label_bit(roles.single[point], base);
     }
-    *witness = observe_after_stop
-                   ? shell_flow_mask_exit_after_stop(
-                         flow, &schedule->value, reverse, &exits->exit_points,
-                         offsets, labels, masks, (uint8_t)base, keys->count)
-                   : shell_flow_sparse_mask_exit_bypass(
-                         flow, &schedule->value, reverse, &exits->exit_points,
-                         offsets, labels, masks, (uint8_t)base, keys->count);
+    *witness = shell_flow_mask_exit_observed(
+        flow, &schedule->value, reverse, &exits->exit_points, offsets, labels,
+        masks, (uint8_t)base, observed.bits[lane], observe_after_stop);
     if (*witness != SHELL_FLOW_NO_POINT)
       break;
   }
