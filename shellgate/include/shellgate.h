@@ -2862,6 +2862,11 @@ typedef struct {
    * directory field, such as "--cwd=". The remaining bytes provide the
    * canonical directory request. Copy on install; no command is implied. */
   sg_effect_operand_bytes_t helper_directory_prefix;
+  /* Alternatively bind the directory field to the first independently
+   * occurring literal long option declared in the outer value-taking
+   * grammar. The decoded payload can still come from expansion. A field
+   * consumed as data by another option cannot qualify as this control. */
+  sg_effect_operand_bytes_t helper_directory_split_option;
   /* Require the attached option prefix itself to be unquoted literal source
    * at the start of a single contributing argv word. Its directory value
    * may still be an independently resolved expansion. Accepts a plain short

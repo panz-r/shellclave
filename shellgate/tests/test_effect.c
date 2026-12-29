@@ -39079,6 +39079,7 @@ static void test_pending_background_uses_admitted_helper_directory(void) {
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   st_policy_t *wrapper = command_policy("relay_fixture --directory * -- *");
+  add_command_pattern(wrapper, "relay_fixture --tag * -- *");
   st_policy_t *job = command_policy("build_fixture");
   st_policy_t *done = command_policy("complete_fixture");
   CHECK(sg_gate_add_policy_borrowed(gate, wrapper, SG_VERDICT_ALLOW) == SG_OK);
@@ -39289,6 +39290,48 @@ static void test_pending_background_uses_admitted_helper_directory(void) {
   joined.first.argument_marker = "--helper";
   joined.first.argument_marker_length = sizeof "--helper" - 1u;
   CHECK(sg_gate_set_effect_rules(gate, &joined, 1) == SG_ERR_INVALID);
+  sg_effect_rule_t split = rule;
+  sg_effect_operand_model_t split_model = model;
+  split_model.window_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("11:--directory,5:--tag,");
+  split.action = SG_EFFECT_REQUIRE;
+  split.max_attempts = 0u;
+  split.background_pending_by_workspace = false;
+  split.background_completion_selector = NULL;
+  split.background_completion_phases = 0u;
+  split.first.operand_model = &split_model;
+  split.first.helper_directory_split_option =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("--directory");
+  CHECK(sg_gate_set_effect_rules(gate, &split, 1) == SG_OK);
+  check_with_limits(gate,
+                    "ROOTS=. relay_fixture --directory jobs -- build_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "ROOTS=. relay_fixture --tag jobs -- build_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, split.id);
+  check_with_limits(gate,
+                    "ROOTS=. relay_fixture --tag --directory -- build_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, split.id);
+  glob_fields_fixture_t option = {.spelling = "\"$OPTION\"",
+                                  .distinct_word_offset = SIZE_MAX,
+                                  .fields = "11:--directory,"};
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_fixture_glob, &option) ==
+        SG_OK);
+  size_t bytes = sg_gate_evaluate_size_hint(128u);
+  char *buffer = malloc(bytes);
+  CHECK(buffer);
+  check_source_fields(gate,
+                      "ROOTS=. relay_fixture \"$OPTION\" jobs -- build_fixture",
+                      buffer, bytes, SG_EFFECT_MATCH, split.id);
+  option.spelling = "\"$DIR\"";
+  option.fields = "4:jobs,";
+  check_source_fields(
+      gate, "ROOTS=. relay_fixture --directory \"$DIR\" -- build_fixture",
+      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  free(buffer);
+  CHECK(sg_gate_set_expand_word_netargv(gate, NULL, NULL) == SG_OK);
+  split.first.helper_directory_split_option =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("--undeclared");
+  CHECK(sg_gate_set_effect_rules(gate, &split, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
   st_policy_free(requested);
   st_policy_free(done);

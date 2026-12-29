@@ -474,7 +474,8 @@ static bool equal_operand_bytes(sg_effect_operand_bytes_t a,
 static SHELL_NONNULL(1) bool helper_directory_origin_required(
     const sg_effect_clause_t *clause) {
   return clause->helper_directory_require_source_literal ||
-         clause->helper_directory_prefix_requires_literal;
+         clause->helper_directory_prefix_requires_literal ||
+         clause->helper_directory_split_option.length;
 }
 
 static SHELL_NONNULL(1, 2) bool same_helper_directory_contract(
@@ -482,6 +483,8 @@ static SHELL_NONNULL(1, 2) bool same_helper_directory_contract(
   return a->helper_directory_argument == b->helper_directory_argument &&
          equal_operand_bytes(a->helper_directory_prefix,
                              b->helper_directory_prefix) &&
+         equal_operand_bytes(a->helper_directory_split_option,
+                             b->helper_directory_split_option) &&
          a->helper_directory_prefix_requires_literal ==
              b->helper_directory_prefix_requires_literal &&
          a->helper_directory_relative_to_wrapper ==
@@ -3864,6 +3867,15 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
     return false;
   if ((c->helper_directory_prefix.length && !c->helper_directory_argument) ||
       !valid_operand_bytes(c->helper_directory_prefix))
+    return false;
+  sg_effect_operand_bytes_t split = c->helper_directory_split_option;
+  if ((split.data || split.length) &&
+      (c->helper_directory_argument < 2u || !c->operand_model ||
+       c->helper_directory_prefix.length ||
+       c->helper_directory_prefix_requires_literal ||
+       c->operand_model->from_end || !valid_operand_bytes(split) ||
+       !long_window_marker(split) ||
+       !setting_named_slot(c->operand_model->window_value_options, split)))
     return false;
   if (c->helper_directory_prefix_requires_literal) {
     sg_effect_operand_bytes_t prefix = c->helper_directory_prefix;
@@ -7981,6 +7993,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) size_t
   text += clause->path_list_executable_before_directory_suffixes.length;
   text += clause->helper_binding_descriptor_prefix.length;
   text += clause->helper_directory_prefix.length;
+  text += clause->helper_directory_split_option.length;
   text += clause->traversal_root_allowed_expansions.length;
   text += clause->traversal_excluded_subtrees.length;
   text += clause->traversal_allowed_subtrees.length;
@@ -8015,6 +8028,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) void compile_clause(
                      next_text);
   copy_operand_bytes(&c->helper_binding_descriptor_prefix, next_text);
   copy_operand_bytes(&c->helper_directory_prefix, next_text);
+  copy_operand_bytes(&c->helper_directory_split_option, next_text);
   copy_operand_bytes(&c->traversal_root_allowed_expansions, next_text);
   copy_operand_bytes(&c->traversal_excluded_subtrees, next_text);
   copy_operand_bytes(&c->traversal_allowed_subtrees, next_text);
@@ -15363,6 +15377,12 @@ static SHELL_NONNULL(1, 2) fact_truth_t
                             const shell_dep_node_t *node,
                             const shell_command_arguments_t *arguments) {
   size_t position = clause->helper_directory_argument;
+  if (clause->helper_directory_split_option.length) {
+    fact_truth_t marker =
+        source_literal_argv_field(node, arguments, position - 1u);
+    if (marker != FACT_YES)
+      return marker;
+  }
   if (clause->helper_directory_require_source_literal)
     return source_literal_argv_field(node, arguments, position);
   if (!clause->helper_directory_prefix_requires_literal)
@@ -15687,7 +15707,8 @@ static SHELL_NONNULL(1, 2, 5) fact_truth_t
     scan_option_window(const sg_effect_operand_model_t *model,
                        const unsigned char *data, size_t length, size_t start,
                        shell_netstring_view_t *first,
-                       sg_effect_operand_bytes_t marker, size_t *field_index) {
+                       sg_effect_operand_bytes_t marker, size_t *field_index,
+                       bool capture_option_value) {
   shell_netstring_view_t field;
   shell_netstring_iter_t iter;
   shell_netstring_iter_init(&iter, data, length);
@@ -15707,7 +15728,7 @@ static SHELL_NONNULL(1, 2, 5) fact_truth_t
     }
     if (model->setting_stop_at_operand &&
         !setting_option_shaped(field.payload, field.payload_length)) {
-      if (!model->window_positional_data)
+      if (!model->window_positional_data || capture_option_value)
         return FACT_NO;
       if (field_index)
         *field_index = index;
@@ -15721,15 +15742,16 @@ static SHELL_NONNULL(1, 2, 5) fact_truth_t
                     window_short_cluster_value_offset(short_values, &field) ==
                         field.payload_length &&
                     field.payload_length > 0u);
-    if (expect_value)
-      continue;
-    if (same_operand_word(field.payload, field.payload_length, marker)) {
+    if ((capture_option_value == expect_value) &&
+        same_operand_word(field.payload, field.payload_length, marker)) {
       if (field_index)
         *field_index = index + 1u;
       return shell_netstring_iter_next(&iter, first) == SHELL_NETSTRING_OK
                  ? FACT_YES
                  : FACT_NO;
     }
+    if (expect_value)
+      continue;
     if (model->window_stop_at_double_dash && field.payload_length == 2u &&
         field.payload[0] == '-' && field.payload[1] == '-')
       return FACT_NO;
@@ -15753,7 +15775,7 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
     return FACT_UNKNOWN;
   return scan_option_window(model, field.record,
                             cursor->used - (size_t)(field.record - argv), start,
-                            first, marker, field_index);
+                            first, marker, field_index, false);
 }
 
 /* A NULL first field denotes a proved empty argv suffix. A required
@@ -16374,9 +16396,9 @@ static SHELL_NONNULL(1, 2, 5) fact_truth_t
       .window_short_option_clusters = model->helper_data_short_option_clusters,
   };
   const unsigned char *end = head->record + length;
-  fact_truth_t found =
-      scan_option_window(&inner, out->record, (size_t)(end - out->record),
-                         position, out, model->helper_data_marker, field_index);
+  fact_truth_t found = scan_option_window(
+      &inner, out->record, (size_t)(end - out->record), position, out,
+      model->helper_data_marker, field_index, false);
   size_t offset = model->helper_data_window_offset;
   if (found != FACT_YES)
     return empty_boundary && offset && *field_index ? FACT_UNKNOWN : found;
@@ -16658,10 +16680,26 @@ static SHELL_NONNULL(1, 2, 3) sg_effect_operand_bytes_t
                                       shell_netstring_view_t *projection) {
   size_t position = clause->helper_directory_argument;
   shell_netstring_view_t field;
-  if (!position || position >= head_index ||
-      !framed_operand_view((const char *)argv, (size_t)(head->record - argv),
-                           position, &field, NULL) ||
-      field.payload_length > SG_EFFECT_MAX_PATH)
+  size_t outer_length = (size_t)(head->record - argv);
+  if (!position || position >= head_index)
+    return (sg_effect_operand_bytes_t){0};
+  sg_effect_operand_bytes_t split = clause->helper_directory_split_option;
+  if (split.length) {
+    const sg_effect_operand_model_t *model = clause->operand_model;
+    shell_netstring_view_t start;
+    size_t index;
+    if (!framed_operand_view((const char *)argv, outer_length, model->argument,
+                             &start, NULL) ||
+        scan_option_window(
+            model, start.record, outer_length - (size_t)(start.record - argv),
+            model->argument, &field, split, &index, true) != FACT_YES ||
+        index != position)
+      return (sg_effect_operand_bytes_t){0};
+  } else if (!framed_operand_view((const char *)argv, outer_length, position,
+                                  &field, NULL)) {
+    return (sg_effect_operand_bytes_t){0};
+  }
+  if (field.payload_length > SG_EFFECT_MAX_PATH)
     return (sg_effect_operand_bytes_t){0};
   sg_effect_operand_bytes_t path = helper_path_operand(
       (sg_effect_operand_bytes_t){(const char *)field.payload,
