@@ -68447,6 +68447,63 @@ static void test_background_helper_launch_uses_its_effective_workspace(void) {
   st_policy_free(helper);
 }
 
+static void test_mixed_parent_launch_contracts_use_one_snapshot(void) {
+  st_policy_t *commands;
+  sg_gate_t *gate = pipeline_failure_gate(&commands);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~(SHELL_FEAT_CONDITIONALS |
+                                            SHELL_FEAT_BACKGROUND)) == SG_OK);
+  st_policy_t *attributes = command_policy("ulimit -St *");
+  add_command_pattern(attributes, "umask *");
+  st_policy_t *worker = command_policy("worker");
+  CHECK(sg_gate_add_policy_borrowed(gate, attributes, SG_VERDICT_ALLOW) ==
+        SG_OK);
+  const sg_effect_rule_t rules[] = {
+      {.id = 61149,
+       .outcome = SG_VERDICT_DENY,
+       .action = SG_EFFECT_REQUIRE,
+       .first = {.kind = SG_EFFECT_COMMAND_CPU_SOFT_LIMIT,
+                 .maximum_soft_limit = 5,
+                 .owner_policy = worker}},
+      {.id = 61150,
+       .outcome = SG_VERDICT_DENY,
+       .action = SG_EFFECT_REQUIRE,
+       .first = {.kind = SG_EFFECT_COMMAND_UMASK,
+                 .required_umask = 0077,
+                 .owner_policy = worker}},
+      {.id = 61151,
+       .outcome = SG_VERDICT_DENY,
+       .action = SG_EFFECT_DENY_IF,
+       .first = {.kind = SG_EFFECT_COMMAND_ENV_ABSENT,
+                 .environment_name = "RETAIN",
+                 .environment_name_length = sizeof "RETAIN" - 1u,
+                 .owner_policy = worker}},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, rules, 3) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  check_with_limits(gate,
+                    "ulimit -St 4 || exit 0; umask 077; worker & "
+                    "peer | worker | [[ a == a ]]",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "ulimit -St 8 || exit 0; umask 077; peer & "
+                    "peer | worker | [[ a == a ]]",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[0].id);
+  check_with_limits(gate,
+                    "ulimit -St 4 || exit 0; umask 022; peer & "
+                    "peer | worker | [[ a == a ]]",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rules[1].id);
+  check_with_limits(gate,
+                    "ulimit -St 8 || exit 0; umask 022; peer & "
+                    "false && peer | worker | [[ a == a ]]",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(attributes);
+  st_policy_free(worker);
+}
+
 static void test_pipeline_aggregate_gates_the_parent_job_budget(void) {
   st_policy_t *commands;
   sg_gate_t *gate = pipeline_failure_gate(&commands);
@@ -69153,6 +69210,7 @@ int main(void) {
   test_pipeline_open_obligations_follow_original_cwd();
   test_background_launch_uses_parent_resource_and_mask();
   test_pipeline_aggregate_gates_the_parent_job_budget();
+  test_mixed_parent_launch_contracts_use_one_snapshot();
   test_background_helper_launch_uses_its_effective_workspace();
   test_background_launch_environment_uses_launch_snapshot();
   test_pipeline_launch_resource_limit_uses_parent_state();

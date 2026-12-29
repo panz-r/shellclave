@@ -30329,9 +30329,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
   if (error != SG_OK || *ready)
     return error;
   const shell_dep_graph_t *graph = context->graph;
-  if (graph->node_count > SG_EFFECT_MAX_VISITS - *visits)
+  unsigned charge = 2u * graph->node_count + parent->graph.point_count;
+  if (charge > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
-  *visits += graph->node_count;
+  *visits += charge;
+  shell_flow_pipeline_launch_index_t cohorts;
+  shell_flow_pipeline_launch_index_build(graph, &parent->graph,
+                                         &parent->reached, &cohorts);
   *candidates = (shell_flow_owner_set_t){0};
   for (uint8_t owner = 0; owner < graph->node_count; ++owner) {
     const shell_dep_node_t *node = &graph->nodes[owner];
@@ -30341,7 +30345,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) sg_error_t
     uint16_t at = parent->launch_point[owner];
     if (at != SHELL_FLOW_NO_POINT
             ? !shell_flow_point_contains(&parent->reached, at)
-            : environment_launch_excluded(&parent->commands, NULL, owner))
+            : environment_launch_excluded(&parent->commands, &cohorts, owner))
       continue;
     shell_flow_owner_insert(candidates, owner);
   }
@@ -40880,8 +40884,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
                 .headroom_launch = launch_gap,
                 .headroom_setup = setup_gap,
                 .launch_cohort_reached =
-                    limit_candidates == &environment_candidates ? &reached
-                                                                : NULL,
+                    limit_candidates ? limit_context.reached : NULL,
                 .include_async_launch =
                     limit_candidates == &parent_attribute_candidates};
             shell_flow_resource_limit_index_build_outputs(
