@@ -4421,8 +4421,11 @@ typedef enum {
    * exact path. Count up to eight
    * unmatched async opens at any prefix. An opposite async open can
    * pair; an opposite foreground setup must pair before its body.
-   * A wait or completion with an unmatched endpoint cannot pass.
-   * Same-shell branches can carry alternative peer counts independently.
+   * Completion or a wait that may select an unmatched endpoint cannot
+   * pass. A directly named last child or guarded saved handle can be
+   * ruled out if its exact launch belongs to neither declared role.
+   * Same-shell branches can carry
+   * alternative peer counts independently.
    * Only acyclic parent continuations are checked in this form.
    * A matching pathname does not determine file type or peer identity;
    * the rule author supplies the existing FIFO/no external peer contract. */

@@ -11983,6 +11983,30 @@ static void test_declared_fifo_requires_async_open_before_parent_peer(void) {
                     "consume <fifo & if probe; then produce >>fifo; "
                     "else produce >>fifo; fi; wait",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "consume <fifo & unrelated & wait \"$!\"; produce >>fifo; wait",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "unrelated & consume <fifo & wait \"$!\"; produce >>fifo; wait",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate,
+      "consume <fifo & if probe; then unrelated & fi; wait \"$!\"; "
+      "produce >>fifo; wait",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "consume <fifo & unrelated & id=$! && wait -- \"$id\"; "
+                    "produce >>fifo; wait",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "consume <fifo & id=$! && { unrelated & wait -- \"$id\"; }; "
+      "produce >>fifo; wait",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "consume <fifo & unrelated & id=$! && wait -- \"$other\"; "
+                    "produce >>fifo; wait",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(reader);
   st_policy_free(writer);

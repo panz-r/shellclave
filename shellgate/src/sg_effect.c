@@ -33994,13 +33994,11 @@ opaque:
  * potential open. Opposite async roles cancel only a potential blocking
  * open; no child completion or lifetime is asserted. A foreground open
  * needs one already-enabled complementary role before its own body. */
-static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
-    eval_fifo_rendezvous(const sg_effect_step_t *step,
-                         const shell_dep_graph_t *graph,
-                         setup_open_index_t *opens,
-                         background_parent_cache_t *parent,
-                         command_subject_index_t *subjects, uint32_t *visits,
-                         sg_effect_result_t *best, int *rank) {
+static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t eval_fifo_rendezvous(
+    const sg_effect_step_t *step, const shell_dep_graph_t *graph,
+    setup_open_index_t *opens, background_parent_cache_t *parent,
+    wait_launch_memo_t *waits, command_subject_index_t *subjects,
+    uint32_t *visits, sg_effect_result_t *best, int *rank) {
   enum { LIMIT = 8, IDLE = LIMIT, BAD = 2 * LIMIT + 1 };
   uint64_t spawn[2][BAD + 1u], peer[2][BAD + 1u];
   const sg_effect_clause_t *roles[2] = {&step->rule.second, &step->rule.first};
@@ -34106,10 +34104,20 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
       continue;
     shell_dep_wait_termination_t wait =
         shell_dep_wait_termination(&graph->nodes[who].cmd);
-    /* A rejected request cannot block the parent before it starts a peer.
-     * Its pathname setup can still be a peer in its own right. */
-    if (wait != SHELL_DEP_WAIT_NOT_OWNING && wait != SHELL_DEP_WAIT_REJECTED)
-      shell_flow_point_insert(&barriers, at);
+    /* A rejected request does not select children. A directly certified
+     * request naming an exact out-of-cohort launch cannot wait on a pending
+     * open from this declared cohort. Neither case removes pathname setup
+     * from the schedule or promises that another command is nonblocking. */
+    if (wait == SHELL_DEP_WAIT_NOT_OWNING || wait == SHELL_DEP_WAIT_REJECTED)
+      continue;
+    uint8_t launch;
+    error =
+        prepare_selected_wait_owner(graph, parent, waits, who, visits, &launch);
+    if (error != SG_OK)
+      return error;
+    if (launch != SHELL_FLOW_NO_OWNER && !edge_for_owner[launch])
+      continue;
+    shell_flow_point_insert(&barriers, at);
   }
   for (uint16_t i = 0; i < parent->commands.setup_count; ++i) {
     uint16_t at = parent->commands.setup[i];
@@ -44962,7 +44970,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
     if (step->rule.action == SG_EFFECT_REQUIRE_FIFO_RENDEZVOUS) {
       error =
           eval_fifo_rendezvous(step, graph, &setup_opens, &background_parent,
-                               &subjects, &visits, &best, &rank);
+                               &wait_launch, &subjects, &visits, &best, &rank);
       if (error != SG_OK)
         return error;
       continue;
