@@ -32775,6 +32775,8 @@ typedef struct {
   /* The field scanner must keep an explicit flag's conversion whitelist. */
   unsigned char modifier;
   bool leading_dash, only_dashes;
+  bool other_conversion;
+  size_t string_fields;
 } dep_printf_format_t;
 
 static SHELL_NONNULL(3) bool dep_loop_printf_format_byte(unsigned char byte,
@@ -32784,6 +32786,15 @@ static SHELL_NONNULL(3) bool dep_loop_printf_format_byte(unsigned char byte,
   if (!position)
     format->leading_dash = byte == '-';
   format->only_dashes &= byte == '-';
+  /* The normalized formatter automaton already distinguishes literal and
+   * escape bytes from a conversion. Observe only its bare string subset;
+   * modified and other conversions never certify a simple string cycle. */
+  if (format->state == DEP_PRINTF_PERCENT) {
+    if (byte == 's')
+      ++format->string_fields;
+    else if (byte != '%')
+      format->other_conversion = true;
+  }
   return dep_loop_printf_byte(byte, &format->state, &format->field,
                               &format->escape_left, &format->modifier);
 }
@@ -32795,7 +32806,8 @@ typedef enum {
 } dep_printf_format_kind_t;
 
 static SHELL_NONNULL(1) dep_printf_format_kind_t
-    dep_loop_printf_format(const dep_token_t *word, bool after_options) {
+    dep_printf_format_scan(const dep_token_t *word, bool after_options,
+                           uint32_t *fields) {
   dep_printf_format_t format = {.only_dashes = true};
   size_t decoded;
   if (!shell_word_visit_static_value(word->start, word->len,
@@ -32810,10 +32822,74 @@ static SHELL_NONNULL(1) dep_printf_format_kind_t
        !(format.state == DEP_PRINTF_UNICODE_ASCII &&
          dep_printf_short_unicode_value(format.field))))
     return DEP_PRINTF_INVALID_FORMAT;
-  if (after_options || !format.leading_dash)
+  if (after_options || !format.leading_dash) {
+    if (fields)
+      *fields = !format.other_conversion && format.string_fields <= UINT32_MAX
+                    ? (uint32_t)format.string_fields
+                    : 0;
     return DEP_PRINTF_DATA_FORMAT;
+  }
   return decoded == 2 && format.only_dashes ? DEP_PRINTF_END_OPTIONS
                                             : DEP_PRINTF_INVALID_FORMAT;
+}
+
+static SHELL_NONNULL(1) dep_printf_format_kind_t
+    dep_loop_printf_format(const dep_token_t *word, bool after_options) {
+  return dep_printf_format_scan(word, after_options, NULL);
+}
+
+bool shell_dep_printf_string_cycle(const shell_dep_graph_t *graph,
+                                   uint32_t owner,
+                                   shell_dep_printf_string_cycle_t *out) {
+  /* Direct pipe topology can be available even when the complete pipeline
+   * has no raw-return certificate. Require the complete ordinary argv
+   * inventory instead of borrowing an unrelated status proof. */
+  if (graph->status != SHELL_DEP_STATUS_OK || graph->sair_source ||
+      owner >= graph->node_count)
+    return false;
+  const shell_dep_node_t *node = &graph->nodes[owner];
+  if (node->type != SHELL_NODE_CMD || node->execution_ordinal)
+    return false;
+  const shell_dep_cmd_t *cmd = &node->cmd;
+  if (!cmd->effective_command_known ||
+      !dep_builtin_return_wrapper(cmd->effective_command_wrapper) ||
+      cmd->kind != SHELL_COMMAND_SIMPLE ||
+      cmd->token_count >= SHELL_DEP_MAX_TOKENS)
+    return false;
+  uint32_t first = cmd->effective_command_token;
+  if (first >= cmd->token_count ||
+      !dep_token_static_equals(
+          &(dep_token_t){cmd->tokens[first], cmd->token_lens[first]}, "printf"))
+    return false;
+  uint32_t fields = 0;
+  if (++first == cmd->token_count)
+    return false;
+  dep_token_t format = {cmd->tokens[first], cmd->token_lens[first]};
+  dep_printf_format_kind_t kind =
+      dep_printf_format_scan(&format, false, &fields);
+  if (kind == DEP_PRINTF_END_OPTIONS) {
+    if (++first == cmd->token_count)
+      return false;
+    format = (dep_token_t){cmd->tokens[first], cmd->token_lens[first]};
+    kind = dep_printf_format_scan(&format, true, &fields);
+  }
+  if (kind != DEP_PRINTF_DATA_FORMAT || !fields)
+    return false;
+  unsigned supplied = cmd->token_count - first - 1u;
+  for (uint32_t i = first + 1u; i < cmd->token_count; ++i) {
+    dep_token_t data = {cmd->tokens[i], cmd->token_lens[i]};
+    if (!shell_builtin_visit_origin_word(data.start, data.len,
+                                         dep_single_argument_byte,
+                                         dep_single_argument_dynamic, NULL))
+      return false;
+  }
+  uint32_t partial = supplied % fields;
+  *out = (shell_dep_printf_string_cycle_t){
+      .fields = fields,
+      .supplied = supplied,
+      .missing = !supplied || partial ? fields - partial : 0,
+  };
+  return true;
 }
 
 /* Format proof shared by ordinary return and lowered-loop admission.

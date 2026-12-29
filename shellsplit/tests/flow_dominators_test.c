@@ -3550,6 +3550,51 @@ static void parent_saved_job_wait_owner(void) {
   }
 }
 
+static void printf_string_cycle_counts_supplied_fields(void) {
+  static shell_dep_graph_t dep;
+  static const struct {
+    const char *script;
+    unsigned width, supplied, missing;
+  } cases[] = {
+      {"printf '%s=%s\\n' a 1 b 2 | settings_import", 2, 4, 0},
+      {"printf '%s=%s\\n' a 1 b | settings_import", 2, 3, 1},
+      {"printf '%s=%s\\n'", 2, 0, 2},
+      {"builtin printf -- '-%%:%s=%s' a ''", 2, 2, 0},
+      {"printf '%%s:%s\\x25%s' a", 2, 1, 1},
+      {"printf '\\%s=%s\\n' a \"$value\"", 2, 2, 0},
+      {"printf '%s=%s' a \"$@\"", 0, 0, 0},
+      {"printf '%s=%s' a $value", 0, 0, 0},
+      {"printf '%s=%s' a *", 0, 0, 0},
+      {"printf '%s=%s' a {one,two}", 0, 0, 0},
+      {"printf '%s=%s' a ~", 0, 0, 0},
+      {"printf '%6s=%s' a b", 0, 0, 0},
+      {"printf '%s=%b' a b", 0, 0, 0},
+      {"printf '%s=%s%' a b", 0, 0, 0},
+      {"printf -v value '%s=%s' a b", 0, 0, 0},
+      {"/usr/bin/printf '%s=%s' a b", 0, 0, 0},
+  };
+  for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
+    const char *source = cases[t].script;
+    CHECK(shellsplit_test_dep_graph_parse(source, strlen(source), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    CHECK(shell_dep_graph_validate(&dep).valid);
+    CHECK(dep.nodes[0].type == SHELL_NODE_CMD);
+    shell_dep_printf_string_cycle_t cycle = {999, 999, 999};
+    bool known = shell_dep_printf_string_cycle(&dep, 0, &cycle);
+    if (known != (cases[t].width > 0))
+      fprintf(stderr, "cycle coverage mismatch: %s (%u)\n", source, known);
+    CHECK(known == (cases[t].width > 0));
+    if (known) {
+      CHECK(cycle.fields == cases[t].width);
+      CHECK(cycle.supplied == cases[t].supplied);
+      CHECK(cycle.missing == cases[t].missing);
+    } else {
+      CHECK(cycle.fields == 999 && cycle.supplied == 999 &&
+            cycle.missing == 999);
+    }
+  }
+}
+
 static void launch_literal_heredoc(void) {
   static const struct {
     const char *script, *logical;
@@ -18769,6 +18814,7 @@ int main(void) {
   parent_last_job_wait_owner();
   parent_last_job_capture_stage();
   parent_saved_job_wait_owner();
+  printf_string_cycle_counts_supplied_fields();
   launch_literal_heredoc();
   launch_stdin_original_file();
   incoming_stdin_copy_is_setup();

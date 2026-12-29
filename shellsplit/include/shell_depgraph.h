@@ -3467,6 +3467,22 @@ bool shell_dep_wait_named_job_request(const shell_dep_cmd_t *cmd,
                                       const char **name, size_t *length)
     SHELL_NONNULL(1, 2, 3);
 
+typedef struct {
+  uint32_t fields;   /* Bare %s conversions per repeatable format cycle. */
+  uint32_t supplied; /* Exactly one effective field per counted operand. */
+  uint32_t missing;  /* In the last cycle, including an initial empty call. */
+} shell_dep_printf_string_cycle_t;
+
+/* A certified Bash printf stdout form and an exact positive-width cycle
+ * of bare %s slots with fixed format text, including %% and covered
+ * escapes. Optional -- is not data. Output is unchanged on unsupported
+ * shape. This accounts only for defaulted arguments, not whether values
+ * contain record delimiters, what bytes are written, or runtime I/O. */
+bool shell_dep_printf_string_cycle(const shell_dep_graph_t *graph,
+                                   uint32_t owner,
+                                   shell_dep_printf_string_cycle_t *out)
+    SHELL_NONNULL(1, 3);
+
 const char *shell_dep_edge_type_name(shell_dep_edge_type_t type);
 const char *shell_dep_node_type_name(shell_dep_node_type_t type);
 const char *shell_dep_doc_kind_name(shell_dep_doc_kind_t kind);
