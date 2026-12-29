@@ -4303,6 +4303,13 @@ typedef enum {
    * status, timing, infinite paths or general information flow. */
   SG_EFFECT_REQUIRE_INVARIANT_INVOCATION_COUNT,
 
+  /* Compare ordered selected COMMAND_KEY invocation events at completed
+   * routes, not just their number. Each key is the authored observable
+   * byte label; unselected work is silent. Equal keys are equivalent
+   * observations only under that policy declaration. This is not a
+   * comparison of runtime side effects or timing. */
+  SG_EFFECT_REQUIRE_INVARIANT_INVOCATION_TRACE,
+
   /* Separate declared COMMAND_KEY roles must not share a possible equal
    * key between background launches on one modeled parent route. Keys
    * are byte identities, not paths or process handles. Foreground

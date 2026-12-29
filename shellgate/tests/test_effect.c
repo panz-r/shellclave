@@ -11518,6 +11518,43 @@ static void test_configurable_attempt_limit(void) {
   st_policy_free(commands);
 }
 
+static void test_public_trace_keeps_labels_and_order(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *events = command_policy("publish *");
+  sg_effect_operand_model_t label = {.shape_policy = events,
+                                     .command = OPERAND_TEXT("publish"),
+                                     .argument = 1};
+  sg_effect_rule_t rule = {
+      .id = 606491,
+      .first = {.kind = SG_EFFECT_COMMAND_KEY,
+                .owner_policy = events,
+                .operand_model = &label},
+      .action = SG_EFFECT_REQUIRE_INVARIANT_INVOCATION_TRACE,
+      .outcome = SG_VERDICT_DENY,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "if probe; then secret_a; publish A; publish B; "
+        "else publish A; secret_b; publish B; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "if probe; then publish A; publish B; else publish B; publish A; fi",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "if probe; then publish A; else publish B; fi", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "probe && publish A", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "false && publish different; publish A", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "publish \"$unknown\"", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
+  check(gate, "if probe; then true; else false; fi", SG_EFFECT_NO_MATCH, 0, 0);
+  sg_gate_free(gate);
+  st_policy_free(events);
+}
+
 static void test_declared_restore_pops_the_latest_save_key(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -71518,6 +71555,7 @@ int main(void) {
   test_declared_read_recovery_is_required_on_assigned_failure();
   test_declared_fifo_requires_async_open_before_parent_peer();
   test_declared_restore_pops_the_latest_save_key();
+  test_public_trace_keeps_labels_and_order();
   test_literal_recipe_input_prefix();
   test_entry_positional_forwarding();
   test_absent_status_is_not_generic_failure();

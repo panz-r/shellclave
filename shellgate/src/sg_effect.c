@@ -6787,6 +6787,11 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
   if (r->action == SG_EFFECT_REQUIRE_PROTOCOL_INVARIANT)
     return r->first.kind == SG_EFFECT_COMMAND && r->first.owner_policy &&
            !r->invalidator && unary_effect_rule(r) && valid_clause(&r->first);
+  if (r->action == SG_EFFECT_REQUIRE_INVARIANT_INVOCATION_TRACE)
+    return r->first.kind == SG_EFFECT_COMMAND_KEY && unary_effect_rule(r) &&
+           !r->invalidator && valid_clause(&r->first) &&
+           !r->first.operand_model->lexical_absolute_route_key &&
+           !r->first.operand_model->command_key_from_explicit_executable;
   if (r->action == SG_EFFECT_REQUIRE_LIFO_RESTORE)
     return r->first.kind == SG_EFFECT_COMMAND_KEY &&
            r->second.kind == SG_EFFECT_COMMAND_KEY && !r->join &&
@@ -7879,7 +7884,8 @@ static SHELL_NONNULL(1) bool unary_cwd_match_rule(
 /* A step is immutable after installation. Choose its analysis queries
  * once; evaluating the policy still builds each needed index lazily. */
 static SHELL_NONNULL(1) uint16_t flow_queries(const sg_effect_rule_t *rule) {
-  if (rule->action == SG_EFFECT_REQUIRE_LIFO_RESTORE ||
+  if (rule->action == SG_EFFECT_REQUIRE_INVARIANT_INVOCATION_TRACE ||
+      rule->action == SG_EFFECT_REQUIRE_LIFO_RESTORE ||
       rule->action == SG_EFFECT_REQUIRE_INVARIANT_INVOCATION_COUNT ||
       rule->action == SG_EFFECT_REQUIRE_PRIOR_MULTIPLICITY ||
       rule->action == SG_EFFECT_REQUIRE_HANDLED_PENDING_PREFIX ||
@@ -39140,6 +39146,78 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint8_t
   return create && !key ? ROUTE_KEY_UNRESOLVED : key;
 }
 
+/* A selected but unmodeled invocation cannot be silently erased. Only
+ * known reached invocation points use the shared completion projection;
+ * an absent point supplies no evidence that the effect cannot complete. */
+static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t eval_invariant_trace(
+    const sg_effect_step_t *step, const shell_dep_graph_t *graph,
+    const shell_flow_graph_t *flow, const shell_flow_point_set_t *reached,
+    const shell_flow_command_index_t *commands, flow_schedule_cache_t *schedule,
+    cleanup_flow_index_t *exits, command_subject_index_t *subjects,
+    uint32_t *visits, sg_effect_result_t *best, int *rank) {
+  uint32_t charge = graph->node_count + (flow ? 8u * flow->point_count : 0u);
+  if (charge > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += charge;
+  const shell_flow_point_set_t *live = flow ? cleanup_uncut(flow, exits) : NULL;
+  const sg_effect_clause_t *selector = &step->rule.first;
+  route_keys_t keys;
+  route_keys_init(&keys);
+  uint8_t first = SHELL_FLOW_NO_OWNER;
+  for (uint32_t j = 0; j < graph->node_count; ++j) {
+    const shell_dep_node_t *node = &graph->nodes[j];
+    if (node->type != SHELL_NODE_CMD ||
+        node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count ||
+        node->cmd.execution_excluded ||
+        (commands &&
+         shell_flow_command_invocation_status(commands, (uint8_t)j) !=
+             SHELL_FLOW_INVOCATION_UNMODELED))
+      continue;
+    sg_error_t error = SG_OK;
+    fact_truth_t subject =
+        memoized_command_test(subjects, node, selector->owner_policy, &error);
+    if (error != SG_OK)
+      return error;
+    if (subject != FACT_NO) {
+      first = (uint8_t)j;
+      goto unproved;
+    }
+  }
+  if (!flow || !shell_flow_point_contains(live, SHELL_FLOW_ENTRY_ID))
+    return SG_OK;
+  uint8_t labels[SHELL_FLOW_MAX_POINTS] = {0};
+  for (uint16_t i = 0; i < commands->invocation_count; ++i) {
+    uint16_t at = commands->invocation[i];
+    if (!shell_flow_point_contains(live, at))
+      continue;
+    uint8_t owner = flow->points[at].owner;
+    operand_storage_t scratch;
+    sg_error_t error = SG_OK;
+    labels[at] =
+        classified_command_key(graph, &graph->nodes[owner], selector, &keys,
+                               &scratch, &error, subjects, true);
+    if (error != SG_OK)
+      return error;
+    if (labels[at] == ROUTE_KEY_UNRESOLVED) {
+      first = owner;
+      goto unproved;
+    }
+    if (labels[at] && first == SHELL_FLOW_NO_OWNER)
+      first = owner;
+  }
+  if (first == SHELL_FLOW_NO_OWNER)
+    return SG_OK;
+  ensure_flow_schedule(flow, reached, schedule);
+  if (shell_flow_observation_trace_agrees(flow, SHELL_FLOW_ENTRY_ID,
+                                          &schedule->value, labels,
+                                          &exits->exit_points, live))
+    return SG_OK;
+unproved:
+  consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX, first,
+           UINT32_MAX);
+  return SG_OK;
+}
+
 /* Pack each distinct stack into a state of the existing finite transfer
  * engine. In the ternary heap, children 3*s+1..3*s+3 append the key;
  * (s-1)/3 removes it. No path stack or per-route allocation is required. */
@@ -43498,6 +43576,19 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
           step, graph, modeled ? &flow : NULL, modeled ? &reached : NULL,
           commands_indexed ? &commands : NULL, &schedule, &subjects, &visits,
           &best, &rank);
+      if (error != SG_OK)
+        return error;
+      continue;
+    }
+    if (step->rule.action == SG_EFFECT_REQUIRE_INVARIANT_INVOCATION_TRACE) {
+      if (modeled && select_cleanup_exits(&cleanup_index, 0)) {
+        cleanup_memo.create = NULL;
+        open_attempts.cleanup = NULL;
+      }
+      error = eval_invariant_trace(
+          step, graph, modeled ? &flow : NULL, modeled ? &reached : NULL,
+          commands_indexed ? &commands : NULL, &schedule, &cleanup_index,
+          &subjects, &visits, &best, &rank);
       if (error != SG_OK)
         return error;
       continue;
