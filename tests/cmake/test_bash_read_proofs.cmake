@@ -63,6 +63,14 @@ done
   : | read -u0 -n0 probe
   if true 3<&0 2>/dev/null; then exit 1; fi
 )
+if IFS= read -r item < <(printf '%s' record); then exit 31; fi
+test "$item" = record
+IFS= read -r item < <(printf '%s\n' record)
+test "$item" = record
+if IFS= read -r item < <(printf '%s' ''); then exit 32; fi
+test -z "$item"
+IFS= read -r item < <(printf 'prefix:%s' $'row\ntail')
+test "$item" = prefix:row
 ]=]
   RESULT_VARIABLE status
   OUTPUT_VARIABLE output

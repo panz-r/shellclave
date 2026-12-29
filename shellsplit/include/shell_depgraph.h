@@ -3561,9 +3561,10 @@ typedef struct {
   size_t trailing_newlines;
 } shell_dep_text_extent_t;
 
-/* Conditional stdout extent for a covered format-only Bash printf with
- * literal text, %% and simple escapes. No inferred output for external
- * commands, %s with operands, variable formats, NUL or unresolved escapes.
+/* Conditional stdout extent for a covered Bash printf with literal text,
+ * %%, escapes, and at most one bare %s supplied with one literal word.
+ * No inferred output for external commands, variable formats, NUL or
+ * unresolved escapes, fields, option or operand expansions.
  * The summary says nothing about whether an invocation or write succeeds. */
 bool shell_dep_printf_literal_extent(const shell_dep_graph_t *graph,
                                      uint32_t owner,
@@ -3661,7 +3662,7 @@ bool shell_dep_read_local_inline_line(const shell_dep_graph_t *graph,
                                       shell_dep_text_first_line_t *out)
     SHELL_NONNULL(1, 3);
 
-/* Framing of a supported format-only Bash printf's literal stdout.
+/* Framing of a supported Bash printf's literal stdout.
  * This uses the same decoder as literal extent; no assertion that stdout
  * connects to a reader or delivers its bytes or EOF. */
 bool shell_dep_printf_literal_first_line(const shell_dep_graph_t *graph,
