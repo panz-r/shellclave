@@ -2319,6 +2319,28 @@ uint16_t shell_flow_sparse_label_exit_bypass(
     const uint16_t *offsets, const uint8_t *observe, const uint8_t *stop,
     uint8_t label_count) SHELL_NONNULL(1, 2, 4, 5, 6, 7);
 
+/* Project the labels actually present in a dense or flattened sparse
+ * observation stream into four aligned 64-bit planes. Zero is not a
+ * label. One projection can serve several single-plane barrier queries
+ * against the same immutable observations. */
+typedef struct {
+  uint64_t bits[4];
+} shell_flow_observed_label_planes_t;
+void shell_flow_observed_label_planes(const uint8_t *labels, uint16_t count,
+                                      shell_flow_observed_label_planes_t *out)
+    SHELL_NONNULL(1, 3);
+
+/* Same mask bypass and after-stop observation order as the functions
+ * below. observed is the previously projected plane for the unchanged
+ * observation layout. A label absent from this mask is not queried.
+ * first_label is aligned (1, 65, 129 or 193); a zero mask skips the walk. */
+uint16_t shell_flow_mask_exit_observed(
+    const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
+    const shell_flow_reverse_t *reverse, const shell_flow_point_set_t *exits,
+    const uint16_t *offsets, const uint8_t *observe, const uint64_t *stop,
+    uint8_t first_label, uint64_t observed, bool after_stop)
+    SHELL_NONNULL(1, 2, 4, 6, 7);
+
 /* Same sparse exit bypass restricted to one aligned plane. first_label is
  * 1, 65, 129 or 193 and no greater than label_count. Bit k in stop[point]
  * cuts label first_label+k at that point. Each point has one initialized

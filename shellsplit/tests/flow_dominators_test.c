@@ -16822,6 +16822,20 @@ static bool sparse_cleanup_reference(const shell_flow_graph_t *graph,
   return false;
 }
 
+static void exit_observed_label_planes(void) {
+  const uint8_t input[] = {0, 1, 64, 65, 65, 128, 193, 255, 0};
+  shell_flow_observed_label_planes_t observed;
+  shell_flow_observed_label_planes(input, sizeof input, &observed);
+  uint64_t edge_bits = UINT64_C(1) | (UINT64_C(1) << 63u);
+  CHECK(observed.bits[0] == edge_bits);
+  CHECK(observed.bits[1] == edge_bits);
+  CHECK(observed.bits[2] == 0u);
+  CHECK(observed.bits[3] == (UINT64_C(1) | (UINT64_C(1) << 62u)));
+  shell_flow_observed_label_planes(input, 0u, &observed);
+  CHECK(!(observed.bits[0] | observed.bits[1] | observed.bits[2] |
+          observed.bits[3]));
+}
+
 static void sparse_cleanup_oracle(void) {
   enum { POINTS = 24, KEYS = 75 };
   unsigned dag = 0, cyclic = 0;
@@ -16881,6 +16895,8 @@ static void sparse_cleanup_oracle(void) {
                                        : found < offsets[n] && witness[found]);
     /* Each multi-key mask is checked against an independent single-key
      * path walk, including both sides of the 64-key boundary. */
+    shell_flow_observed_label_planes_t observed;
+    shell_flow_observed_label_planes(observe, offsets[n], &observed);
     for (unsigned base = 1; base <= keys; base += 64u) {
       uint64_t masks[POINTS];
       unsigned width = keys + 1u - base;
@@ -16908,6 +16924,13 @@ static void sparse_cleanup_oracle(void) {
       found = shell_flow_sparse_mask_exit_bypass(
           &graph, &schedule, reverse_input, &exits, offsets, observe, masks,
           (uint8_t)base, (uint8_t)keys);
+      CHECK(shell_flow_mask_exit_observed(
+                &graph, &schedule, reverse_input, &exits, offsets, observe,
+                masks, (uint8_t)base, observed.bits[(base - 1u) / 64u],
+                false) == found);
+      CHECK(shell_flow_mask_exit_observed(
+                &graph, &schedule, reverse_input, &exits, offsets, observe,
+                masks, (uint8_t)base, 0u, false) == SHELL_FLOW_NO_POINT);
       CHECK(found == SHELL_FLOW_NO_POINT
                 ? !any
                 : found < offsets[n] && witness[found]);
@@ -17082,6 +17105,7 @@ int main(void) {
   component_attempt_budget_skips_empty_prefix();
   sparse_distinct_product_oracle();
   sparse_cleanup_oracle();
+  exit_observed_label_planes();
   sparse_prior_oracle();
   bounded_occurrence_second_bank();
   bounded_occurrence_disconnected();

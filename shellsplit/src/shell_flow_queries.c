@@ -4433,20 +4433,19 @@ uint16_t shell_flow_sparse_distinct_limit_on_schedule(
  * traversal modes. Including observations outside a scheduled closure
  * can cost work but cannot admit them into that closure. */
 enum { FLOW_EXIT_PLANES = (UINT8_MAX + 63u) / 64u };
+_Static_assert(FLOW_EXIT_PLANES ==
+                   sizeof(((shell_flow_observed_label_planes_t *)0)->bits) /
+                       sizeof(uint64_t),
+               "observed plane layout covers every byte label");
 
-static SHELL_NONNULL(2, 4) void flow_exit_planes(
-    uint16_t n, const uint8_t *observe, uint8_t label_count,
-    uint64_t planes[static FLOW_EXIT_PLANES]) {
-  if (label_count <= 64u) {
-    planes[0] = label_count ? shell_flow_label_plane(1, label_count) : 0;
-    return;
-  }
-  memset(planes, 0, FLOW_EXIT_PLANES * sizeof(*planes));
-  for (uint16_t id = 0; id < n; ++id) {
-    unsigned label = observe[id];
+void shell_flow_observed_label_planes(const uint8_t *labels, uint16_t count,
+                                      shell_flow_observed_label_planes_t *out) {
+  *out = (shell_flow_observed_label_planes_t){0};
+  for (uint16_t j = 0; j < count; ++j) {
+    unsigned label = labels[j];
     if (label) {
       unsigned lane = label - 1u;
-      planes[lane / 64u] |= UINT64_C(1) << (lane % 64u);
+      out->bits[lane / 64u] |= UINT64_C(1) << (lane % 64u);
     }
   }
 }
@@ -4469,6 +4468,7 @@ typedef struct {
   const uint8_t *labels;
   const uint64_t *masks;
   const shell_flow_edge_mask_t *edges;
+  uint64_t observed; /* Exact one-plane census for mask exit queries. */
 } flow_barrier_view_t;
 
 static inline uint64_t flow_stop_mask(flow_barrier_view_t stop, uint16_t point,
@@ -4485,11 +4485,16 @@ static inline SHELL_NONNULL(1, 2, 3, 4) uint16_t
                             const uint8_t *observe, flow_barrier_view_t stop,
                             uint8_t label_count, const uint16_t *offsets,
                             bool after_stop, unsigned first) {
-  uint64_t planes[FLOW_EXIT_PLANES];
-  flow_exit_planes(offsets ? offsets[graph->point_count] : graph->point_count,
-                   observe, label_count, planes);
+  shell_flow_observed_label_planes_t planes;
+  if (!stop.masks && label_count > 64u)
+    shell_flow_observed_label_planes(
+        observe, offsets ? offsets[graph->point_count] : graph->point_count,
+        &planes);
   for (unsigned base = first; base <= label_count; base += 64u) {
-    uint64_t exits_mask = planes[(base - 1u) / 64u];
+    uint64_t exits_mask = stop.masks ? stop.observed
+                          : label_count <= 64u
+                              ? shell_flow_label_plane(1u, label_count)
+                              : planes.bits[(base - 1u) / 64u];
     if (!exits_mask)
       continue;
     uint64_t before[SHELL_FLOW_MAX_POINTS];
@@ -4531,11 +4536,16 @@ static SHELL_NONNULL(1, 2, 4, 5) uint16_t flow_label_exit_worklist(
     const uint8_t *observe, flow_barrier_view_t stop, uint8_t label_count,
     const uint16_t *offsets, bool after_stop, unsigned first) {
   uint16_t n = graph->point_count;
-  uint64_t planes[FLOW_EXIT_PLANES];
-  flow_exit_planes(offsets ? offsets[graph->point_count] : graph->point_count,
-                   observe, label_count, planes);
+  shell_flow_observed_label_planes_t planes;
+  if (!stop.masks && label_count > 64u)
+    shell_flow_observed_label_planes(
+        observe, offsets ? offsets[graph->point_count] : graph->point_count,
+        &planes);
   for (unsigned base = first; base <= label_count; base += 64u) {
-    uint64_t exits_mask = planes[(base - 1u) / 64u];
+    uint64_t exits_mask = stop.masks ? stop.observed
+                          : label_count <= 64u
+                              ? shell_flow_label_plane(1u, label_count)
+                              : planes.bits[(base - 1u) / 64u];
     if (!exits_mask)
       continue;
     uint64_t state[SHELL_FLOW_MAX_POINTS];
@@ -4631,6 +4641,23 @@ uint16_t shell_flow_sparse_label_exit_bypass(
                                         label_count, offsets, false, 1);
 }
 
+uint16_t shell_flow_mask_exit_observed(
+    const shell_flow_graph_t *graph, const shell_flow_schedule_t *schedule,
+    const shell_flow_reverse_t *reverse, const shell_flow_point_set_t *exits,
+    const uint16_t *offsets, const uint8_t *observe, const uint64_t *stop,
+    uint8_t first_label, uint64_t observed, bool after_stop) {
+  if (!observed)
+    return SHELL_FLOW_NO_POINT;
+  flow_barrier_view_t view = {.masks = stop, .observed = observed};
+  return schedule->acyclic
+             ? flow_label_exit_ordered(graph, &schedule->order, exits, observe,
+                                       view, first_label, offsets, after_stop,
+                                       first_label)
+             : flow_label_exit_worklist(graph, reverse, &schedule->components,
+                                        exits, observe, view, first_label,
+                                        offsets, after_stop, first_label);
+}
+
 static SHELL_NONNULL(1, 2, 4, 6, 7) uint16_t
     flow_mask_exit(const shell_flow_graph_t *graph,
                    const shell_flow_schedule_t *schedule,
@@ -4638,18 +4665,15 @@ static SHELL_NONNULL(1, 2, 4, 6, 7) uint16_t
                    const shell_flow_point_set_t *exits, const uint16_t *offsets,
                    const uint8_t *observe, const uint64_t *stop,
                    uint8_t first_label, uint8_t label_count, bool after_stop) {
-  /* Limit the existing sweep to this aligned plane, even when observations
-   * refer to labels in later planes. */
-  unsigned last = (unsigned)first_label + 63u;
-  uint8_t through = last < label_count ? (uint8_t)last : label_count;
-  flow_barrier_view_t view = {.masks = stop};
-  return schedule->acyclic
-             ? flow_label_exit_ordered(graph, &schedule->order, exits, observe,
-                                       view, through, offsets, after_stop,
-                                       first_label)
-             : flow_label_exit_worklist(graph, reverse, &schedule->components,
-                                        exits, observe, view, through, offsets,
-                                        after_stop, first_label);
+  shell_flow_observed_label_planes_t planes;
+  shell_flow_observed_label_planes(
+      observe, offsets ? offsets[graph->point_count] : graph->point_count,
+      &planes);
+  return shell_flow_mask_exit_observed(
+      graph, schedule, reverse, exits, offsets, observe, stop, first_label,
+      planes.bits[(first_label - 1u) / 64u] &
+          shell_flow_label_plane(first_label, label_count),
+      after_stop);
 }
 
 uint16_t shell_flow_sparse_mask_exit_bypass(
