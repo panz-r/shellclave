@@ -2744,6 +2744,26 @@ static SHELL_NONNULL(1, 2, 3) const child_entry_t *policy_literal_prefix_child(
              : NULL;
 }
 
+/* Shape facts are actual bytes at the start of the field. For a compound
+ * pattern, a measured length or contradictory shared prefix can exclude
+ * it. An unparameterized ANY capture with no required suffix can prove the
+ * entire field even when the remaining actual bytes are unknown. */
+static SHELL_NONNULL(1, 2) bool compound_shape_candidate(
+    const child_entry_t *candidate, const st_argv_shape_field_t *field,
+    bool universal) {
+  size_t prefix = candidate->compound_prefix_length;
+  size_t symbol = candidate->compound_capture_length;
+  size_t suffix = candidate->text_length - prefix - symbol - 2u;
+  size_t shared = field->prefix_length < prefix ? field->prefix_length : prefix;
+  if ((field->length != SIZE_MAX &&
+       (prefix > field->length || suffix > field->length - prefix)) ||
+      (shared && memcmp(field->prefix, candidate->text, shared)))
+    return false;
+  return !universal || (!suffix && field->prefix_length >= prefix &&
+                        candidate->compound_capture_type == ST_TYPE_ANY &&
+                        symbol == 1u && candidate->text[prefix + 1u] == '*');
+}
+
 static SHELL_NONNULL(1, 2) bool policy_argv_shape_walk(
     const st_policy_t *policy, const st_argv_shape_field_t *fields,
     size_t count, bool universal) {
@@ -2777,7 +2797,8 @@ static SHELL_NONNULL(1, 2) bool policy_argv_shape_walk(
       bool exact_lookup = !field->opaque && (depth < FILTER_POS_LEVELS &&
                                              !policy->pos_has_compound[depth]);
       uint32_t index = next[depth]++;
-      if (universal && field->opaque) {
+      if (universal && field->opaque && depth < FILTER_POS_LEVELS &&
+          !policy->pos_has_compound[depth]) {
         if (index)
           goto backtrack;
         if (node->wildcard_mask & (UINT64_C(1) << ST_TYPE_ANY))
@@ -2842,7 +2863,7 @@ static SHELL_NONNULL(1, 2) bool policy_argv_shape_walk(
                        (candidate->type == ST_TYPE_ANY && !candidate->text);
         } else if (candidate->compound)
           eligible = field->opaque
-                         ? !universal
+                         ? compound_shape_candidate(candidate, field, universal)
                          : compound_child_matches(
                                candidate, field->data ? field->data : "",
                                field->length);

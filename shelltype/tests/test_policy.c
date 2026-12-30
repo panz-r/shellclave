@@ -2880,6 +2880,21 @@ static int policy_test_positive_opaque_field_shape(void) {
       {.opaque = true, .length = 2, .prefix = "x", .prefix_length = 1},
       {.data = "2", .length = 1}};
   ASSERT(!st_policy_may_match_argv_shape(policy, not_signal, 3));
+  ASSERT_OK(test_st_policy_add(policy, "opaque --label={*}"));
+  const st_argv_shape_field_t label_prefix[] = {
+      {.data = "opaque", .length = 6},
+      {.opaque = true, .length = 11, .prefix = "--label=", .prefix_length = 8}};
+  const st_argv_shape_field_t label_other[] = {
+      {.data = "opaque", .length = 6},
+      {.opaque = true, .length = 11, .prefix = "--other=", .prefix_length = 8}};
+  ASSERT(st_policy_proves_argv_shape(policy, label_prefix, 2));
+  ASSERT(!st_policy_may_match_argv_shape(policy, label_other, 2));
+  ASSERT_OK(test_st_policy_add(policy, "suffix --label={*}.txt"));
+  const st_argv_shape_field_t unresolved_suffix[] = {
+      {.data = "suffix", .length = 6},
+      {.opaque = true, .length = 13, .prefix = "--label=", .prefix_length = 8}};
+  ASSERT(!st_policy_proves_argv_shape(policy, unresolved_suffix, 2));
+  ASSERT(st_policy_may_match_argv_shape(policy, unresolved_suffix, 2));
   st_policy_free(policy);
   st_policy_ctx_release(ctx);
   return 1;
