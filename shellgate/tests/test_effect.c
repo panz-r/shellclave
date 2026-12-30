@@ -59481,6 +59481,17 @@ static void test_declared_last_setting_set(void) {
   check_with_limits(gate,
                     "read -r v && transport_fixture peer --profile \"s$v\"",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  split.setting_allowed_prefixes = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate, "read -r v && transport_fixture peer --profile \"strict/$v\"",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "read -r v && transport_fixture peer --profile \"old/$v\"",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "read -r v && transport_fixture peer --profile \"str$v\"",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   rule.first.operand_model = &model;
   rule.first.kind = SG_EFFECT_COMMAND_LAST_SETTING_IN_SET;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);

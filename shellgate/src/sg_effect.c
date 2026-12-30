@@ -16921,15 +16921,18 @@ static SHELL_NONNULL(1) setting_evidence_t
   fact_truth_t match = FACT_NO;
   if (expected.kind == SETTING_LITERAL)
     match = shape_field_equality(field, expected.bytes);
-  else if (expected.kind == SETTING_SET) {
+  else if (expected.kind == SETTING_SET ||
+           expected.kind == SETTING_PREFIX_SET) {
     shell_netstring_iter_t iter;
     shell_netstring_iter_init(&iter, (const unsigned char *)expected.bytes.data,
                               expected.bytes.length);
     shell_netstring_view_t candidate;
     while (shell_netstring_iter_next(&iter, &candidate) == SHELL_NETSTRING_OK) {
-      fact_truth_t equal = shape_field_equality(
-          field, (sg_effect_operand_bytes_t){(const char *)candidate.payload,
-                                             candidate.payload_length});
+      sg_effect_operand_bytes_t bytes = {(const char *)candidate.payload,
+                                         candidate.payload_length};
+      fact_truth_t equal = expected.kind == SETTING_PREFIX_SET
+                               ? shape_field_prefix(field, bytes)
+                               : shape_field_equality(field, bytes);
       if (equal > match)
         match = equal;
       if (match == FACT_YES)
