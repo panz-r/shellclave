@@ -4982,6 +4982,19 @@ bool shell_flow_literal_scalar_catalog_build_limited(
   uint8_t *representatives = catalog->representatives;
   shell_dep_printf_assignment_request_t *writes = catalog->writes;
   shell_flow_owner_set_t prefixed = flow_scalar_prefixed_owners(dep);
+  shell_flow_owner_set_t local_cursor = {0};
+  for (uint16_t at = 0; at < flow->point_count; ++at)
+    if (flow->points[at].kind == SHELL_FLOW_TEMP_OPTIND_SETUP)
+      shell_flow_owner_insert(&local_cursor, flow->points[at].owner);
+  for (uint32_t j = 0; j < dep->edge_count; ++j) {
+    const shell_dep_edge_t *edge = &dep->edges[j];
+    if (edge->type == SHELL_EDGE_ENV &&
+        edge->flags == SHELL_DEP_EDGE_FLAG_ENV_PREFIX &&
+        shell_flow_owner_contains(&local_cursor, edge->to) &&
+        (dep->nodes[edge->from].type != SHELL_NODE_DOC ||
+         !shell_dep_optind_reset_document(&dep->nodes[edge->from].doc)))
+      local_cursor.bits[edge->to / 8u] &= (uint8_t)~(1u << (edge->to % 8u));
+  }
   shell_flow_owner_set_t selected = {0}, captured = {0}, targets = {0};
   shell_flow_owner_set_t export_success = {0}, export_targets = {0},
                          failure_candidates = {0}, unset_success = {0};
@@ -5042,7 +5055,8 @@ bool shell_flow_literal_scalar_catalog_build_limited(
            (cmd->status_file_redirections && cmd->read_input_origin_local) ||
            framing == SHELL_FLOW_READ_FRAMING_COMPLETE || assigned) &&
           !(cmd->group_kinds & SHELL_GROUP_SUBSHELL) &&
-          !shell_flow_owner_contains(&prefixed, point->owner)) {
+          (!shell_flow_owner_contains(&prefixed, point->owner) ||
+           shell_flow_owner_contains(&local_cursor, point->owner))) {
         if (!failure && (cmd->read_outcomes & SHELL_DEP_READ_SUCCESS))
           shell_flow_owner_insert(&read_candidates, point->owner);
         if (multiple && assigned)

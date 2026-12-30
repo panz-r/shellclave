@@ -4972,6 +4972,10 @@ static void test_effective_launch_environment(void) {
   CHECK(sg_result_deciding_policy(&result).effect_rule_id == 60100);
   check_with_limits(
       gate,
+      "OPTIND=1 getopts ab choice -a && VERIFY=on${choice#a} publish_fixture",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
       "seed=on; OPTIND=1 getopts ab choice -a && VERIFY=$seed publish_fixture",
       &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(
