@@ -3706,6 +3706,8 @@ typedef struct {
   uint16_t maximum[SHELL_FLOW_MAX_POINTS];
   shell_flow_point_set_t latest_pending;
   uint64_t *named_pending; /* Only needed for marked older acyclic sources. */
+  uint8_t
+      *latest_source; /* Optional identity correlated with the latest fact. */
   uint8_t label[SHELL_DEP_MAX_NODES]; /* Bit index plus one. */
 } pending_launch_state_t;
 
@@ -3723,6 +3725,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8) bool pending_launch_step(
     return false;
   bool latest = shell_flow_point_contains(&state->latest_pending, at);
   uint64_t named = state->named_pending ? state->named_pending[at] : 0u;
+  uint8_t latest_source = state->latest_source ? state->latest_source[at] : 0u;
   const shell_flow_point_t *point = &flow->points[at];
   if (point->kind == SHELL_FLOW_ASYNC_LAUNCH &&
       !(dep->nodes[point->owner].cmd.group_kinds & SHELL_GROUP_SUBSHELL)) {
@@ -3730,6 +3733,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8) bool pending_launch_step(
     if (count > limit)
       return true;
     latest = shell_flow_owner_contains(must, point->owner);
+    latest_source = latest ? (uint8_t)(point->owner + 1u) : 0u;
     unsigned label = state->label[point->owner];
     if (state->named_pending && label) {
       uint64_t bit = UINT64_C(1) << (label - 1u);
@@ -3745,7 +3749,14 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8) bool pending_launch_step(
   } else if (shell_flow_point_contains(&waits->last_success, at)) {
     count -= latest && count != 0u;
     latest = false;
-    named = 0u;
+    uint8_t launch = waits->named_launch[point->owner];
+    if (launch) {
+      unsigned label = state->label[launch - 1u];
+      if (label)
+        named &= ~(UINT64_C(1) << (label - 1u));
+    } else {
+      named = 0u; /* The unknown latest owner can be any retained source. */
+    }
   } else if (shell_flow_point_contains(&waits->saved_success, at) &&
              waits->named_launch[point->owner]) {
     uint8_t launch = waits->named_launch[point->owner] - 1u;
@@ -3755,13 +3766,15 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8) bool pending_launch_step(
       count -= (named & bit) && count != 0u;
       named &= ~bit;
     }
-    /* A resolved wait for a different source cannot retire our tracked
-     * source. It can still invalidate the unqualified latest must-bit. */
-    latest = false;
+    /* A resolved older wait cannot retire a separately known latest
+     * launch. Without a common identity, keep the old conservative cut. */
+    latest &= latest_source && latest_source != launch + 1u;
   } else if (shell_flow_point_contains(&waits->may_have_retired, at)) {
     latest = false;
     named = 0u;
   }
+  if (!latest)
+    latest_source = 0u;
   shell_flow_adjacency_t next = shell_flow_outgoing(flow, at);
   for (uint16_t e = 0; e < next.count; ++e) {
     uint16_t to = next.points[e];
@@ -3771,7 +3784,13 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8) bool pending_launch_step(
     uint16_t next_count = old == UINT16_MAX || old < count ? count : old;
     uint64_t old_named = state->named_pending ? state->named_pending[to] : 0u;
     uint64_t next_named = old == UINT16_MAX ? named : old_named & named;
-    if (old == next_count && exact == next_latest && old_named == next_named)
+    uint8_t old_source = state->latest_source ? state->latest_source[to] : 0u;
+    uint8_t next_source =
+        next_latest && (old == UINT16_MAX || old_source == latest_source)
+            ? latest_source
+            : 0u;
+    if (old == next_count && exact == next_latest && old_named == next_named &&
+        old_source == next_source)
       continue;
     state->maximum[to] = next_count;
     if (next_latest)
@@ -3780,6 +3799,8 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 8) bool pending_launch_step(
       state->latest_pending.bits[to / 8u] &= (uint8_t)~(1u << (to % 8u));
     if (state->named_pending)
       state->named_pending[to] = next_named;
+    if (state->latest_source)
+      state->latest_source[to] = next_source;
     if (work)
       flow_scheduled_queue(work, to);
   }
@@ -3794,6 +3815,7 @@ uint16_t shell_flow_pending_launch_limit(
   pending_launch_state_t state;
   state.latest_pending = (shell_flow_point_set_t){0};
   state.named_pending = NULL;
+  state.latest_source = NULL;
   memset(state.label, 0, sizeof state.label);
   memset(state.maximum, 0xff, flow->point_count * sizeof state.maximum[0]);
   state.maximum[SHELL_FLOW_ENTRY_ID] = 0;
@@ -3809,18 +3831,23 @@ uint16_t shell_flow_pending_launch_limit(
           shell_flow_owner_contains(must, (uint8_t)(launch - 1u)))
         state.label[launch - 1u] = (uint8_t)(++used);
     }
-    if (used)
+    if (used) {
       state.named_pending = calloc(flow->point_count, sizeof(uint64_t));
+      if (state.named_pending)
+        state.latest_source = calloc(flow->point_count, sizeof(uint8_t));
+    }
     /* Allocation failure loses optional credit; it cannot reduce the
      * upper bound or turn a possible crossing into a pass. */
     for (uint16_t i = 0; i < schedule->order.count; ++i) {
       uint16_t at = schedule->order.points[i];
       if (pending_launch_step(dep, flow, at, must, may, waits, limit, &state,
                               NULL)) {
+        free(state.latest_source);
         free(state.named_pending);
         return at;
       }
     }
+    free(state.latest_source);
     free(state.named_pending);
   } else {
     flow_scheduled_work_t work;
