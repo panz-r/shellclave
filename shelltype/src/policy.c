@@ -2719,6 +2719,33 @@ st_error_t st_policy_match_view(const st_policy_t *policy,
   return policy_eval((st_policy_t *)policy, netargv, NULL, matches);
 }
 
+bool st_policy_may_match_command_head(const st_policy_t *policy,
+                                      const char *head, size_t length) {
+  pthread_rwlock_rdlock((pthread_rwlock_t *)&policy->rwlock);
+  const policy_state_t *root = &policy->states.states[0];
+  bool possible = root->wildcard_count != 0;
+  if (!possible && root->literal_count) {
+    const child_entry_t *children =
+        (const child_entry_t *)(policy->children_arena.base +
+                                root->children_offset);
+    unsigned lo = 0, hi = root->literal_count;
+    while (lo < hi) {
+      unsigned mid = lo + (hi - lo) / 2u;
+      int cmp = bytes_compare(children[mid].text, children[mid].text_length,
+                              head, length);
+      if (cmp < 0)
+        lo = mid + 1u;
+      else
+        hi = mid;
+    }
+    possible =
+        lo < root->literal_count &&
+        bytes_equal(children[lo].text, children[lo].text_length, head, length);
+  }
+  pthread_rwlock_unlock((pthread_rwlock_t *)&policy->rwlock);
+  return possible;
+}
+
 /* --- VERIFY ALL --- */
 
 typedef struct {

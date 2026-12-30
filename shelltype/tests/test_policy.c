@@ -2709,6 +2709,33 @@ static int policy_test_apply_type_matrix(void) {
   return 1;
 }
 
+static int policy_test_known_command_head(void) {
+  st_policy_ctx_t *ctx = st_policy_ctx_new();
+  ASSERT(ctx);
+  st_policy_t *policy = st_policy_new(ctx);
+  ASSERT(policy);
+  ASSERT(!st_policy_may_match_command_head(policy, "tool", 4));
+  ASSERT_OK(test_st_policy_add(policy, "zulu status"));
+  ASSERT_OK(test_st_policy_add(policy, "alpha #n"));
+  ASSERT_OK(test_st_policy_add(policy, "tool inspect"));
+  ASSERT(st_policy_may_match_command_head(policy, "alpha", 5));
+  ASSERT(st_policy_may_match_command_head(policy, "tool", 4));
+  ASSERT(st_policy_may_match_command_head(policy, "zulu", 4));
+  ASSERT(!st_policy_may_match_command_head(policy, "tooling", 7));
+  ASSERT(!st_policy_may_match_command_head(policy, "t", 1));
+  ASSERT(!st_policy_may_match_command_head(policy, "", 0));
+  ASSERT_OK(test_st_policy_remove(policy, "tool inspect"));
+  ASSERT(!st_policy_may_match_command_head(policy, "tool", 4));
+  ASSERT_OK(test_st_policy_add(policy, "#path inspect"));
+  ASSERT(st_policy_may_match_command_head(policy, "/bin/tool", 9));
+  ASSERT(st_policy_may_match_command_head(policy, "unknown", 7));
+  ASSERT_OK(st_policy_clear(policy));
+  ASSERT(!st_policy_may_match_command_head(policy, "alpha", 5));
+  st_policy_free(policy);
+  st_policy_ctx_release(ctx);
+  return 1;
+}
+
 static int run_policy(int argc, char **argv) {
   (void)argc;
   (void)argv;
@@ -2730,6 +2757,7 @@ static int run_policy(int argc, char **argv) {
   TEST(policy_test_truncated_header_allocation);
 
   printf("\nEvaluation and suggestions:\n");
+  TEST(policy_test_known_command_head);
   TEST(policy_test_evaluation_contract_matrix);
   TEST(policy_test_invalid_inputs_clear_results);
   TEST(policy_test_suggestion_contracts);

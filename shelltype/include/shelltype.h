@@ -660,6 +660,13 @@ st_error_t st_policy_match_view(const st_policy_t *policy,
                                 st_netargv_view_t netargv, bool *matches)
     SHELL_NONNULL(1, 3);
 
+/* Conservative feasibility of a known first argv field when later fields
+ * are not yet known. False proves no rule could match; true does not prove a
+ * match. Typed root alternatives remain possible. Uses the installed trie. */
+bool st_policy_may_match_command_head(const st_policy_t *policy,
+                                      const char *head, size_t length)
+    SHELL_NONNULL(1, 2);
+
 /* netargv has the same encoding and preprocessing contract as
  * st_policy_eval_view. On success, matching_patterns is a caller-owned outer
  * array released with st_policy_matches_free(); its individual entries are
