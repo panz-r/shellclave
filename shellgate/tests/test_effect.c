@@ -59469,6 +59469,21 @@ static void test_declared_last_setting_set(void) {
   check_with_limits(gate,
                     "PROFILE=modern transport_fixture peer --profile=", &limits,
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4918);
+  sg_effect_operand_model_t split = model;
+  split.operand_prefix = (sg_effect_operand_bytes_t){0};
+  split.setting_option = (sg_effect_operand_bytes_t)OPERAND_TEXT("--profile");
+  rule.first.operand_model = &split;
+  rule.first.kind = SG_EFFECT_COMMAND_LAST_OPTION_IN_SET;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "read -r v && transport_fixture peer --profile \"old$v\"",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "read -r v && transport_fixture peer --profile \"s$v\"",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.first.operand_model = &model;
+  rule.first.kind = SG_EFFECT_COMMAND_LAST_SETTING_IN_SET;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_effect_rule_t comparisons[] = {rule, rule};
   comparisons[1].id = 4919;
   comparisons[1].first.kind = SG_EFFECT_COMMAND_LAST_SETTING_IS;

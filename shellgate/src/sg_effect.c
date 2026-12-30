@@ -16918,9 +16918,25 @@ static SHELL_NONNULL(1, 2) setting_evidence_t
 static SHELL_NONNULL(1) setting_evidence_t
     opaque_setting_value_evidence(const st_argv_shape_field_t *field,
                                   setting_test_t expected) {
-  if (expected.kind != SETTING_LITERAL)
+  fact_truth_t match = FACT_NO;
+  if (expected.kind == SETTING_LITERAL)
+    match = shape_field_equality(field, expected.bytes);
+  else if (expected.kind == SETTING_SET) {
+    shell_netstring_iter_t iter;
+    shell_netstring_iter_init(&iter, (const unsigned char *)expected.bytes.data,
+                              expected.bytes.length);
+    shell_netstring_view_t candidate;
+    while (shell_netstring_iter_next(&iter, &candidate) == SHELL_NETSTRING_OK) {
+      fact_truth_t equal = shape_field_equality(
+          field, (sg_effect_operand_bytes_t){(const char *)candidate.payload,
+                                             candidate.payload_length});
+      if (equal > match)
+        match = equal;
+      if (match == FACT_YES)
+        break;
+    }
+  } else
     return SETTING_UNPROVED;
-  fact_truth_t match = shape_field_equality(field, expected.bytes);
   return match == FACT_YES  ? SETTING_MATCH
          : match == FACT_NO ? SETTING_MISMATCH
                             : SETTING_UNPROVED;
