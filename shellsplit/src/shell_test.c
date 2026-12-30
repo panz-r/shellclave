@@ -3424,16 +3424,29 @@ bool shell_test_scalar_observation(const shell_test_value_t *words,
                                    unsigned *operand) {
   shell_test_scalar_string_recipe_t recipe;
   if (!shell_test_scalar_string_recipe(words, count, bracket, &recipe)) {
-    shell_dep_scalar_equality_witness_t witness;
-    char bytes[SHELL_SCALAR_OPERAND_BYTES];
-    size_t length;
-    if (!shell_test_scalar_affix_witness(words, (unsigned)count, bracket,
-                                         &witness, bytes, sizeof bytes, &length,
-                                         operand))
+    unsigned operands[2];
+    bool ignored_polarity;
+    if (!shell_test_counted_string_equality_words(words, count, bracket,
+                                                  operands, &ignored_polarity))
       return false;
-    *out = (shell_dep_scalar_string_test_t){witness.name, witness.name_length,
-                                            SHELL_DEP_RETURN_UNPROVED};
-    return true;
+    for (unsigned side = 0; side < 2; ++side) {
+      const shell_test_value_t *literal = &words[operands[side ^ 1u]];
+      const shell_test_value_t *affix = &words[operands[side]];
+      const char *name;
+      size_t width, bytes;
+      if (!literal->source || !affix->source ||
+          !shell_word_visit_static_argument(literal->source, literal->length,
+                                            NULL, NULL, &bytes) ||
+          !shell_word_quoted_scalar_affix_name(affix->source, affix->length,
+                                               &name, &width))
+        continue;
+      if (operand)
+        *operand = operands[side];
+      *out = (shell_dep_scalar_string_test_t){name, width,
+                                              SHELL_DEP_RETURN_UNPROVED};
+      return true;
+    }
+    return false;
   }
   *out = recipe.test;
   if (operand)

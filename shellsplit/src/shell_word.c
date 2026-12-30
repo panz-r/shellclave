@@ -330,6 +330,50 @@ bool shell_word_visit_quoted_references(
          !scan.unproved;
 }
 
+/* Passive source shape only; unlike inversion, it is independent of
+ * any observed literal. Keep one bounded name and the presence of affixes. */
+typedef struct {
+  const char *name;
+  size_t width;
+  bool literal, rejected;
+} scalar_affix_shape_t;
+
+static SHELL_NONNULL(2) bool scalar_affix_literal(unsigned char byte,
+                                                  void *context) {
+  scalar_affix_shape_t *shape = context;
+  shape->literal = true;
+  return byte != 0;
+}
+
+static SHELL_NONNULL(1, 4) void scalar_affix_reference(const char *text,
+                                                       size_t length,
+                                                       bool quoted,
+                                                       void *context) {
+  scalar_affix_shape_t *shape = context;
+  const char *name;
+  size_t width;
+  if (shape->name || !quoted ||
+      !named_parameter_fragment(text, length, &name, &width) ||
+      !shell_builtin_plain_scalar_name(name, width)) {
+    shape->rejected = true;
+    return;
+  }
+  shape->name = name;
+  shape->width = width;
+}
+
+bool shell_word_quoted_scalar_affix_name(const char *text, size_t length,
+                                         const char **name, size_t *width) {
+  scalar_affix_shape_t shape = {0};
+  if (!shell_builtin_visit_origin_word(text, length, scalar_affix_literal,
+                                       scalar_affix_reference, &shape) ||
+      shape.rejected || !shape.name || !shape.literal)
+    return false;
+  *name = shape.name;
+  *width = shape.width;
+  return true;
+}
+
 /* One quoted ordinary scalar surrounded by fixed bytes is an injective
  * field composition. Stream the prefix comparison and retain only the
  * bounded remaining suffix; the recovered middle borrows the observed

@@ -8751,6 +8751,11 @@ static void invert_one_quoted_scalar_affix(void) {
   for (size_t j = 0; j < sizeof cases / sizeof *cases; ++j) {
     const char *name = NULL, *value = NULL;
     size_t width = 99, length = 99;
+    bool passive = shell_word_quoted_scalar_affix_name(
+        cases[j].source, strlen(cases[j].source), &name, &width);
+    CHECK(passive == (j <= 6u));
+    name = NULL;
+    width = 99u;
     bool result = shell_word_inverse_quoted_scalar_affix(
         cases[j].source, strlen(cases[j].source), cases[j].observed,
         strlen(cases[j].observed), &name, &width, &value, &length);

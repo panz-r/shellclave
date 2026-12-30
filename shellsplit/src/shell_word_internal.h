@@ -182,6 +182,13 @@ bool shell_word_visit_quoted_references(
     shell_word_named_reference_visitor_t visitor, void *context)
     SHELL_NONNULL(1, 3);
 
+/* Recognize the passive one-field source shape independently of any
+ * particular observed bytes. Exactly one quoted ordinary scalar and at
+ * least one decoded literal affix; no dynamic operators or splitting. */
+bool shell_word_quoted_scalar_affix_name(const char *text, size_t length,
+                                         const char **name, size_t *width)
+    SHELL_NONNULL(1, 3, 4);
+
 /* Invert a single quote-protected ordinary scalar embedded in fixed word
  * affixes against an already observed exact field. At least one literal
  * affix and a nonempty middle must remain. Borrow the name from source and
