@@ -2724,6 +2724,20 @@ static int policy_test_known_command_head(void) {
   ASSERT(!st_policy_may_match_command_head(policy, "tooling", 7));
   ASSERT(!st_policy_may_match_command_head(policy, "t", 1));
   ASSERT(!st_policy_may_match_command_head(policy, "", 0));
+  ASSERT(!st_policy_may_match_argv_prefix_view(
+      policy, (st_netargv_view_t){"4:tool,6:delete,",
+                                  sizeof("4:tool,6:delete,") - 1u}));
+  ASSERT(st_policy_may_match_argv_prefix_view(
+      policy, (st_netargv_view_t){"4:tool,7:inspect,",
+                                  sizeof("4:tool,7:inspect,") - 1u}));
+  ASSERT(st_policy_may_match_argv_prefix_view(
+      policy,
+      (st_netargv_view_t){"5:alpha,1:7,", sizeof("5:alpha,1:7,") - 1u}));
+  ASSERT_OK(test_st_policy_add(policy, "tool output={#path}"));
+  ASSERT(st_policy_may_match_argv_prefix_view(
+      policy, (st_netargv_view_t){"4:tool,11:output=/tmp,",
+                                  sizeof("4:tool,11:output=/tmp,") - 1u}));
+  ASSERT_OK(test_st_policy_remove(policy, "tool output={#path}"));
   ASSERT_OK(test_st_policy_remove(policy, "tool inspect"));
   ASSERT(!st_policy_may_match_command_head(policy, "tool", 4));
   ASSERT_OK(test_st_policy_add(policy, "#path inspect"));

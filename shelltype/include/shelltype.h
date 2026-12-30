@@ -667,6 +667,14 @@ bool st_policy_may_match_command_head(const st_policy_t *policy,
                                       const char *head, size_t length)
     SHELL_NONNULL(1, 2);
 
+/* Test a canonical complete prefix of an otherwise unresolved argv.
+ * Only disproves a match on certified literal trie transitions. Unknown
+ * suffixes and generalized transitions remain possible. Input must be a
+ * canonical prefix; this is not full-argv validation. */
+bool st_policy_may_match_argv_prefix_view(const st_policy_t *policy,
+                                          st_netargv_view_t prefix)
+    SHELL_NONNULL(1);
+
 /* netargv has the same encoding and preprocessing contract as
  * st_policy_eval_view. On success, matching_patterns is a caller-owned outer
  * array released with st_policy_matches_free(); its individual entries are

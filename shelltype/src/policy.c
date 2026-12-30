@@ -2719,28 +2719,67 @@ st_error_t st_policy_match_view(const st_policy_t *policy,
   return policy_eval((st_policy_t *)policy, netargv, NULL, matches);
 }
 
+static SHELL_NONNULL(1, 2, 3) const child_entry_t *policy_literal_prefix_child(
+    const st_policy_t *policy, const policy_state_t *node, const char *text,
+    size_t length) {
+  if (!node->literal_count)
+    return NULL;
+  const child_entry_t *children =
+      (const child_entry_t *)(policy->children_arena.base +
+                              node->children_offset);
+  unsigned lo = 0, hi = node->literal_count;
+  while (lo < hi) {
+    unsigned mid = lo + (hi - lo) / 2u;
+    int cmp = bytes_compare(children[mid].text, children[mid].text_length, text,
+                            length);
+    if (cmp < 0)
+      lo = mid + 1u;
+    else
+      hi = mid;
+  }
+  return lo < node->literal_count &&
+                 bytes_equal(children[lo].text, children[lo].text_length, text,
+                             length)
+             ? &children[lo]
+             : NULL;
+}
+
 bool st_policy_may_match_command_head(const st_policy_t *policy,
                                       const char *head, size_t length) {
   pthread_rwlock_rdlock((pthread_rwlock_t *)&policy->rwlock);
   const policy_state_t *root = &policy->states.states[0];
-  bool possible = root->wildcard_count != 0;
-  if (!possible && root->literal_count) {
-    const child_entry_t *children =
-        (const child_entry_t *)(policy->children_arena.base +
-                                root->children_offset);
-    unsigned lo = 0, hi = root->literal_count;
-    while (lo < hi) {
-      unsigned mid = lo + (hi - lo) / 2u;
-      int cmp = bytes_compare(children[mid].text, children[mid].text_length,
-                              head, length);
-      if (cmp < 0)
-        lo = mid + 1u;
-      else
-        hi = mid;
+  bool possible = root->wildcard_count ||
+                  policy_literal_prefix_child(policy, root, head, length);
+  pthread_rwlock_unlock((pthread_rwlock_t *)&policy->rwlock);
+  return possible;
+}
+
+bool st_policy_may_match_argv_prefix_view(const st_policy_t *policy,
+                                          st_netargv_view_t prefix) {
+  shell_netstring_iter_t iter;
+  if (shell_netstring_iter_init(&iter, (const unsigned char *)prefix.data,
+                                prefix.length) != SHELL_NETSTRING_OK)
+    return true;
+  pthread_rwlock_rdlock((pthread_rwlock_t *)&policy->rwlock);
+  const policy_state_t *node = &policy->states.states[0];
+  bool possible = true;
+  for (size_t depth = 0;; ++depth) {
+    shell_netstring_view_t field;
+    if (shell_netstring_iter_next(&iter, &field) != SHELL_NETSTRING_OK)
+      break;
+    /* Position compound summaries are maintained with the trie and
+     * conservatively retain stale positives after removal. Outside
+     * their bounded range, do not claim a literal-only transition. */
+    if (node->wildcard_count || (depth && (depth >= FILTER_POS_LEVELS ||
+                                           policy->pos_has_compound[depth])))
+      break;
+    const child_entry_t *edge = policy_literal_prefix_child(
+        policy, node, (const char *)field.payload, field.payload_length);
+    if (!edge) {
+      possible = false;
+      break;
     }
-    possible =
-        lo < root->literal_count &&
-        bytes_equal(children[lo].text, children[lo].text_length, head, length);
+    node = &policy->states.states[edge->target];
   }
   pthread_rwlock_unlock((pthread_rwlock_t *)&policy->rwlock);
   return possible;
