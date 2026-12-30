@@ -1046,6 +1046,22 @@ shell_word_references_status_t shell_word_collect_bound_quoted_references(
                           : SHELL_WORD_REFERENCES_COMPLETE;
 }
 
+shell_word_references_status_t shell_word_collect_bound_assignment_references(
+    const char *text, size_t length, shell_word_scalar_lookup_fn lookup,
+    void *context, shell_dep_entry_character_mode_t characters, char *scratch,
+    size_t capacity, size_t *written, shell_word_reference_set_t *out) {
+  out->count = 0u;
+  if (length > UINT16_MAX)
+    return SHELL_WORD_REFERENCES_UNPROVED;
+  reference_collection_t collect = {text, out, false};
+  if (!write_bound_scalar_word(text, length, lookup, context, characters,
+                               collect_origin_reference, &collect, true,
+                               scratch, capacity, written))
+    return SHELL_WORD_REFERENCES_UNPROVED;
+  return collect.overflow ? SHELL_WORD_REFERENCES_OVERFLOW
+                          : SHELL_WORD_REFERENCES_COMPLETE;
+}
+
 typedef struct {
   char *data;
   size_t used, capacity;

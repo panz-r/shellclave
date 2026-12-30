@@ -4696,6 +4696,25 @@ static SHELL_NONNULL(1) const
              : NULL;
 }
 
+static SHELL_NONNULL(1, 2, 4) void flow_catalog_add_contributors(
+    const shell_dep_graph_t *dep, shell_flow_literal_scalar_catalog_t *catalog,
+    uint8_t document, const shell_word_reference_set_t *refs) {
+  if (!refs->count || catalog->contributor_slot[document] ||
+      catalog->contributor_count == dep->node_count)
+    return;
+  if (!catalog->contributors)
+    catalog->contributors = malloc(dep->node_count * sizeof *refs);
+  if (!catalog->contributors)
+    return;
+  ((shell_word_reference_set_t *)
+       catalog->contributors)[catalog->contributor_count] = *refs;
+  catalog->contributor_slot[document] = ++catalog->contributor_count;
+  const char *text = dep->nodes[document].doc.value;
+  for (uint8_t j = 0; j < refs->count; ++j)
+    flow_catalog_add_copy_source(catalog, text + refs->spans[j].offset,
+                                 refs->spans[j].length);
+}
+
 bool shell_flow_literal_scalar_catalog_build_limited(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
     shell_flow_literal_scalar_catalog_t *catalog, uint32_t *remaining) {
@@ -4704,6 +4723,7 @@ bool shell_flow_literal_scalar_catalog_build_limited(
   catalog->copy_source_count = 0u;
   catalog->copy_source_overflow = false;
   catalog->contributors = NULL;
+  catalog->contributor_count = 0u;
   memset(catalog->contributor_slot, 0, sizeof catalog->contributor_slot);
   memset(catalog->export_head, 0, sizeof catalog->export_head);
   memset(catalog->export_next, 0, sizeof catalog->export_next);
@@ -4912,7 +4932,6 @@ bool shell_flow_literal_scalar_catalog_build_limited(
   }
   catalog->target_count =
       flow_scalar_names_unique(catalog->target, catalog->target_count);
-  unsigned contributor_count = 0u;
   for (uint8_t owner = 0; owner < dep->node_count; ++owner) {
     const char *name;
     size_t length;
@@ -4929,24 +4948,18 @@ bool shell_flow_literal_scalar_catalog_build_limited(
               SHELL_WORD_REFERENCES_COMPLETE ||
           !refs.count)
         continue;
-      if (!catalog->contributors)
-        catalog->contributors = malloc(dep->node_count * sizeof refs);
-      if (!catalog->contributors)
-        continue;
-      ((shell_word_reference_set_t *)catalog->contributors)[contributor_count] =
-          refs;
-      catalog->contributor_slot[owner] = (uint8_t)(++contributor_count);
-      for (uint8_t j = 0; j < refs.count; ++j)
-        flow_catalog_add_copy_source(catalog, doc->value + refs.spans[j].offset,
-                                     refs.spans[j].length);
+      flow_catalog_add_contributors(dep, catalog, owner, &refs);
     } else if (catalog->copies[owner].name)
       flow_catalog_add_copy_source(catalog, catalog->copies[owner].name,
                                    catalog->copies[owner].length);
   }
+  /* A complete value render may identify additional actual contributors.
+   * Finish their source census before publishing the immutable catalog. */
+  bool complete =
+      flow_catalog_materialize_stores(dep, flow, catalog, remaining);
   catalog->copy_source_count = flow_scalar_names_unique(
       catalog->copy_source, catalog->copy_source_count);
-  /* Allocation failure leaves distinct documents distinct. */
-  return flow_catalog_materialize_stores(dep, flow, catalog, remaining);
+  return complete;
 }
 
 void shell_flow_literal_scalar_catalog_build(
@@ -5916,10 +5929,17 @@ static SHELL_NONNULL(1, 2, 3, 4) bool flow_catalog_materialize_stores(
         break;
       char bytes[sizeof(((flow_literal_value_key_t *)0)->bytes)];
       size_t written;
-      if (shell_word_write_bound_assignment_value(
+      shell_word_reference_set_t contributors;
+      shell_word_references_status_t rendered =
+          shell_word_collect_bound_assignment_references(
               doc->value, doc->value_len, flow_catalog_lookup_at, &query,
-              dep->entry_character_mode, bytes, sizeof bytes, &written))
+              dep->entry_character_mode, bytes, sizeof bytes, &written,
+              &contributors);
+      if (rendered != SHELL_WORD_REFERENCES_UNPROVED) {
         flow_catalog_intern_composed(catalog, id, bytes, written, &used);
+        if (rendered == SHELL_WORD_REFERENCES_COMPLETE)
+          flow_catalog_add_contributors(dep, catalog, id, &contributors);
+      }
     }
   }
   if (!used) {

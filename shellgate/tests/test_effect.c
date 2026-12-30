@@ -61826,6 +61826,27 @@ static void test_ordinary_scalar_copy_origin(void) {
       gate,
       "secret=red; export -n copy=pre:$secret && ordinary_origin \"$copy\"",
       &export_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "secret=red; copy=${secret:1} && ordinary_origin \"$copy\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "secret=red; copy=${secret#r} && ordinary_origin \"$copy\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "secret=red; copy=${secret:-local} && ordinary_origin \"$copy\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "secret=; copy=${secret:-local} && ordinary_origin \"$copy\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "secret=red; copy=${secret:+local} && ordinary_origin \"$copy\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "secret=red; copy=${secret:9} && ordinary_origin \"$copy\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "secret=red; copy=${#secret} && ordinary_origin \"$copy\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "secret=red; export copy=${secret:1} && ordinary_origin \"$copy\"",
+      &export_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate,
+      "secret=; export copy=${secret:-local} && ordinary_origin \"$copy\"",
+      &export_limits, SG_EFFECT_NO_MATCH, 0, 0);
   check(gate,
         "secret=red; inspect; copy=pre:$secret && ordinary_origin \"$copy\"",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);

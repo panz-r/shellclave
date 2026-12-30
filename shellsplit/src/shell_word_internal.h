@@ -280,6 +280,15 @@ shell_word_references_status_t shell_word_collect_bound_quoted_references(
     size_t capacity, size_t *written, shell_word_reference_set_t *out)
     SHELL_NONNULL(1, 3, 6, 8, 9);
 
+/* Assignment form of the same selected-byte proof. The emitted bytes and
+ * contributor spans come from a single complete render; overflow preserves
+ * bytes but cannot certify a complete contributor set. */
+shell_word_references_status_t shell_word_collect_bound_assignment_references(
+    const char *text, size_t length, shell_word_scalar_lookup_fn lookup,
+    void *context, shell_dep_entry_character_mode_t characters, char *scratch,
+    size_t capacity, size_t *written, shell_word_reference_set_t *out)
+    SHELL_NONNULL(1, 3, 6, 8, 9);
+
 /* Does an isolated parser argument contain a directly quoted reference
  * to the supplied ordinary scalar name? Literal affixes and concatenated
  * quotes can surround it. Every dynamic fragment must be an ordinary

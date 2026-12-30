@@ -1582,7 +1582,7 @@ typedef struct {
   bool copy_source_overflow;
   /* Optional borrowed name-fragment spans, indexed by actual assignment
    * document (not its possibly equal materialized value class). */
-  uint8_t contributor_slot[SHELL_DEP_MAX_NODES];
+  uint8_t contributor_slot[SHELL_DEP_MAX_NODES], contributor_count;
   void *contributors;
 
 } shell_flow_literal_scalar_catalog_t;
