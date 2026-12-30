@@ -5367,7 +5367,9 @@ enum {
   DEP_IFS_CERTAIN_SHIFT = 10,
   DEP_IFS_SELF = 1 << 20,
   DEP_IFS_WHITESPACE_SHIFT = 21,
-  DEP_IFS_WHITESPACE_MASK = 15u << DEP_IFS_WHITESPACE_SHIFT
+  DEP_IFS_WHITESPACE_MASK = 15u << DEP_IFS_WHITESPACE_SHIFT,
+  DEP_IFS_UNSET = 1u << 25,
+  DEP_IFS_UNSET_VALUE = DEP_IFS_UNSET | (15u << DEP_IFS_WHITESPACE_SHIFT)
 };
 
 enum {
@@ -8947,7 +8949,8 @@ static SHELL_NONNULL(1) uint32_t
 static SHELL_NONNULL(1) void dep_ifs_note(dep_named_mutations_t *mutations,
                                           uint32_t value, bool append) {
   if (append && mutations->ifs_write)
-    mutations->ifs = (mutations->ifs | value) & ~DEP_IFS_WHITESPACE_MASK;
+    mutations->ifs =
+        (mutations->ifs | value) & ~(DEP_IFS_WHITESPACE_MASK | DEP_IFS_UNSET);
   else {
     mutations->ifs = value;
     mutations->ifs_append = append;
@@ -9444,7 +9447,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) void dep_prepare_named_mutations(
           if (conditional_unsets)
             mutations->ifs_maybe_unset = true;
           else {
-            dep_ifs_note(mutations, 0, false);
+            dep_ifs_note(mutations, DEP_IFS_UNSET_VALUE, false);
             mutations->ifs_maybe_unset = false;
           }
         }
@@ -10651,8 +10654,9 @@ static void dep_route_set_set(dep_route_set_t *snapshot, dep_fd_route_t route);
 
 static uint32_t dep_ifs_join(uint32_t left, uint32_t right) {
   uint32_t possible = (left | right) & DEP_IFS_DIGITS;
-  uint32_t certain = (left & right) &
-                     ((DEP_IFS_DIGITS << DEP_IFS_CERTAIN_SHIFT) | DEP_IFS_SELF);
+  uint32_t certain =
+      (left & right) & ((DEP_IFS_DIGITS << DEP_IFS_CERTAIN_SHIFT) |
+                        DEP_IFS_SELF | DEP_IFS_UNSET);
   uint32_t shape =
       (left & DEP_IFS_WHITESPACE_MASK) == (right & DEP_IFS_WHITESPACE_MASK)
           ? left & DEP_IFS_WHITESPACE_MASK
@@ -12262,9 +12266,10 @@ static SHELL_NONNULL(1, 2, 3) bool dep_ifs_apply(
   uint32_t value =
       mutations->ifs_write ? mutations->ifs : dep_ifs_get(state, journal);
   if (mutations->ifs_write && mutations->ifs_append)
-    value = (value | dep_ifs_get(state, journal)) & ~DEP_IFS_WHITESPACE_MASK;
+    value = (value | dep_ifs_get(state, journal)) &
+            ~(DEP_IFS_WHITESPACE_MASK | DEP_IFS_UNSET);
   if (mutations->ifs_maybe_unset)
-    value = dep_ifs_join(value, 0);
+    value = dep_ifs_join(value, DEP_IFS_UNSET_VALUE);
   return dep_ifs_store(state, journal, value);
 }
 
@@ -17705,6 +17710,7 @@ static SHELL_NONNULL(1) uint16_t
   if (!name || name > SHELL_DEP_ENV_LENGTH_BITS || memchr(word, '\\', name) ||
       (name == 1 && word[0] == '_') ||
       (!(name == 4u && !memcmp(word, "PATH", 4u)) &&
+       !(!with_value && name == 3u && !memcmp(word, "IFS", 3u)) &&
        !shell_builtin_plain_scalar_name(word, name)))
     return 0;
   if (name != end) {

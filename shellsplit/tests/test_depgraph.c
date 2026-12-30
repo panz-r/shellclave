@@ -20715,6 +20715,10 @@ TEST(read_retains_exact_whitespace_ifs_on_actual_input_routes) {
       {"IFS=; read -r item <<< data", 8u},
       {"IFS=' '; read -r item <<< data", 9u},
       {"IFS=$'\\t\\n'; read -r item <<< data", 14u},
+      {"IFS=:; unset IFS; read -r item <<< data", 15u},
+      {"IFS=; if probe; then unset IFS; fi; read -r item <<< data", 0u},
+      {"IFS=$' \\t\\n'; if probe; then unset IFS; fi; read -r item <<< data",
+       15u},
       {"printf -v IFS '' && read -r item <<< data", 8u},
       {"printf -v IFS $' \\t' && read -r item <<< data", 11u},
       {"printf -v IFS '%s' ':' && read -r item <<< data", 0u},
@@ -20746,6 +20750,7 @@ TEST(literal_read_uses_reached_inherited_ifs_not_source_order) {
   static const struct {
     const char *script, *first, *second;
   } cases[] = {
+      {"IFS=:; unset IFS; read -r a b <<< ' on off '", "on", "off"},
       {"printf -v IFS ' ' && read -r a b <<< ' on off '", "on", "off"},
       {"IFS=; read -r a b <<< ' on off '", " on off ", ""},
       {"IFS=' '; read -r a b <<< ' on off '", "on", "off"},
