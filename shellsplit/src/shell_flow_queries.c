@@ -3751,6 +3751,40 @@ static bool positional_field_byte(unsigned char byte, size_t offset,
   return true;
 }
 
+typedef struct {
+  const shell_dep_graph_t *dep;
+  shell_flow_positional_frame_t frame;
+  uint32_t *remaining;
+  bool limited;
+  char value[SHELL_REACHED_VECTOR_CAPACITY];
+} selected_replacement_composition_t;
+
+static shell_word_scalar_binding_t
+selected_replacement_named(const char *name, size_t width, const char **value,
+                           size_t *length, void *context) {
+  (void)name;
+  (void)width;
+  (void)value;
+  (void)length;
+  (void)context;
+  return SHELL_WORD_SCALAR_UNKNOWN;
+}
+
+static shell_word_scalar_binding_t
+selected_replacement_position(unsigned index, const char **value,
+                              size_t *length, void *context) {
+  selected_replacement_composition_t *c = context;
+  *value = c->value;
+  if (reached_positional_scalar_bytes(c->dep, c->frame, index, c->value, length,
+                                      c->remaining, &c->limited))
+    return SHELL_WORD_SCALAR_SET;
+  if (index && index != SHELL_WORD_POSITIONAL_JOINED_REQUEST &&
+      c->frame.count != UINT8_MAX)
+    return index > c->frame.count ? SHELL_WORD_SCALAR_UNSET
+                                  : SHELL_WORD_SCALAR_SET_OPAQUE;
+  return SHELL_WORD_SCALAR_UNKNOWN;
+}
+
 bool shell_flow_positional_field_with_frames_limited(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
     const shell_flow_schedule_t *schedule,
@@ -4063,6 +4097,41 @@ bool shell_flow_positional_field_with_frames_limited(
                 extent = width;
                 candidate = true;
               } else if (width != extent || memcmp(destination, digits, width))
+                return true;
+              continue;
+            }
+            size_t literal_width;
+            if (!shell_word_visit_static_argument(cmd->tokens[token],
+                                                  cmd->token_lens[token], NULL,
+                                                  NULL, &literal_width)) {
+              if (!frames) {
+                if (!shell_flow_positional_frames_limited(
+                        dep, flow, schedule, owned_frames, remaining))
+                  return false;
+                frames = owned_frames;
+              }
+              selected_replacement_composition_t composition = {
+                  .dep = dep,
+                  .frame = frames[point->owner],
+                  .remaining = remaining};
+              char actual[SHELL_REACHED_VECTOR_CAPACITY];
+              size_t width;
+              bool exact = shell_word_write_completed_positional_value(
+                  cmd->tokens[token], cmd->token_lens[token],
+                  selected_replacement_named, selected_replacement_position,
+                  &composition, dep->entry_character_mode, actual,
+                  sizeof actual, &width);
+              if (composition.limited)
+                return false;
+              if (!exact)
+                return true;
+              if (!candidate) {
+                if (width > capacity)
+                  return true;
+                memcpy(destination, actual, width);
+                extent = width;
+                candidate = true;
+              } else if (width != extent || memcmp(destination, actual, width))
                 return true;
               continue;
             }
