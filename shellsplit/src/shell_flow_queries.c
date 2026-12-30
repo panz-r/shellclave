@@ -4283,6 +4283,9 @@ static SHELL_NONNULL(1) uint8_t
     return after;
   if (old == after)
     return after;
+  if (flow_scalar_nullish_token(catalog, old, biased) &&
+      flow_scalar_nullish_token(catalog, after, biased))
+    return FLOW_SCALAR_NULLISH_TOKEN;
   const unsigned maximum =
       biased ? SHELL_DEP_MAX_NODES : SHELL_DEP_MAX_NODES - 1u;
   if ((old <= maximum || old == FLOW_SCALAR_SET_OPAQUE_TOKEN ||
@@ -5480,6 +5483,28 @@ static SHELL_NONNULL(1, 2, 4, 8, 9) bool flow_scalar_export_copy(
   return false;
 }
 
+/* A selected ordinary unset can remove a binding or leave it unchanged;
+ * neither alternative can make an already nullish scalar nonempty.
+ * Do not preserve exact emptiness or presence on the attempted lane. */
+static SHELL_NONNULL(1, 2, 3, 4) uint8_t
+    flow_scalar_invalidated_value(const shell_dep_graph_t *dep,
+                                  const shell_flow_point_t *point,
+                                  const flow_job_state_t *state,
+                                  const char *name, size_t width, bool altered,
+                                  uint8_t prior) {
+  if (!altered && state->literal_catalog && !state->protected_name &&
+      point->kind == SHELL_FLOW_INVOKE &&
+      flow_scalar_nullish_token(state->literal_catalog, prior, true)) {
+    const shell_dep_cmd_t *cmd = &dep->nodes[point->owner].cmd;
+    if (shell_dep_env_operation(cmd->status_env) == SHELL_DEP_ENV_UNSET &&
+        shell_dep_env_matching_operand(cmd, SHELL_DEP_ENV_UNSET, name, width) <
+            cmd->token_count)
+      return prior == FLOW_SCALAR_UNSET_TOKEN ? prior
+                                              : FLOW_SCALAR_NULLISH_TOKEN;
+  }
+  return SHELL_FLOW_NO_OWNER;
+}
+
 static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph, uint16_t at,
     flow_job_state_t *state, flow_scheduled_work_t *work) {
@@ -5656,7 +5681,9 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
                                       dep, point, state->name, state->length)
                                 : flow_job_clobbers_scalar(
                                       dep, point, state->name, state->length))))
-      saved = SHELL_FLOW_NO_OWNER;
+      saved = flow_scalar_invalidated_value(
+          dep, point, state, state->name, state->length,
+          opaque_scope || (attributes & 1u), saved);
     for (unsigned j = 0; j < state->copy_count; ++j)
       if (opaque_scope ||
           (state->literal_values
@@ -5664,7 +5691,9 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
                                               state->copy[j].length)
                : flow_job_clobbers_scalar(dep, point, state->copy[j].name,
                                           state->copy[j].length)))
-        copy[j] = SHELL_FLOW_NO_OWNER;
+        copy[j] = flow_scalar_invalidated_value(
+            dep, point, state, state->copy[j].name, state->copy[j].length,
+            opaque_scope || (attributes & (2u << j)), copy[j]);
   }
   /* A successful ordinary unset removes the selected binding. Preserve
    * the separate unknown state on failed/unassignable or opaque routes.
