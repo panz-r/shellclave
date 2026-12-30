@@ -968,6 +968,41 @@ bool shell_flow_program_from_depgraph(
     }
   }
 
+  /* A complete passive composed assignment has the same fallible store
+   * topology as a direct copy, without a literal-byte claim. Census its
+   * actual write document before validating read edges, which may have
+   * been published before that document's own edge. */
+  uint8_t passive_store_document[SHELL_DEP_MAX_NODES] = {0};
+  for (uint32_t j = 0; j < g->edge_count; ++j) {
+    const shell_dep_edge_t *edge = &g->edges[j];
+    if (edge->type != SHELL_EDGE_ENV || edge->dir != SHELL_DIR_FORWARD ||
+        edge->flags ||
+        model->stages[edge->to].kind != CONTROL_ENTRY_SCALAR_STORE)
+      continue;
+    const shell_dep_node_t *from = &g->nodes[edge->from];
+    if (from->type != SHELL_NODE_DOC ||
+        !control_entry_scalar_document(&from->doc))
+      continue;
+    control_scalar_name_t copy;
+    char bytes[CONTROL_LITERAL_ENTRY_SCALAR_BYTES];
+    size_t written;
+    if (control_literal_entry_scalar(&from->doc, bytes, &written) ||
+        control_entry_scalar_copy(&from->doc, &copy) ||
+        !shell_word_passive_assignment_value(from->doc.value,
+                                             from->doc.value_len))
+      continue;
+    if (passive_store_document[edge->to])
+      return false;
+    passive_store_document[edge->to] = (uint8_t)(edge->from + 1u);
+  }
+  for (uint32_t j = 0; j < g->node_count; ++j)
+    if (passive_store_document[j]) {
+      model->stages[j].kind = CONTROL_JOB_CAPTURE;
+      model->stages[j].flags =
+          CONTROL_RETURNS_SUCCESS | CONTROL_RETURNS_FAILURE;
+      --entry_scalar_stores;
+    }
+
   uint16_t bridges = 0, used_bridges = 0;
   for (uint32_t i = 0; i < g->edge_count; ++i) {
     const shell_dep_edge_t *e = &g->edges[i];
@@ -1005,6 +1040,15 @@ bool shell_flow_program_from_depgraph(
         to->type == SHELL_NODE_CMD && to->cmd.status_job_handle_copy &&
         model->stages[e->to].kind == CONTROL_JOB_CAPTURE)
       continue; /* Pure source operand of the same scalar store. */
+    if (e->type == SHELL_EDGE_ENV && e->flags == SHELL_DEP_EDGE_FLAG_ENV_READ &&
+        from->type == SHELL_NODE_DOC && from->doc.kind == SHELL_DOC_ENVVAR &&
+        to->type == SHELL_NODE_CMD && passive_store_document[e->to]) {
+      const shell_dep_doc_t *target =
+          &g->nodes[passive_store_document[e->to] - 1u].doc;
+      if (shell_word_assignment_uses_scalar(target->value, target->value_len,
+                                            from->doc.name, from->doc.name_len))
+        continue;
+    }
     /* A certified local scalar query reads state, but it does not add
      * an invocation or a control connector. Retain the dependency edge. */
     if (e->type == SHELL_EDGE_ENV && e->flags == SHELL_DEP_EDGE_FLAG_ENV_READ &&
@@ -1197,6 +1241,7 @@ bool shell_flow_program_from_depgraph(
         const char *copy_name;
         size_t copy_length;
         bound =
+            passive_store_document[e->to] == e->from + 1u ||
             shell_dep_job_capture_document(&from->doc) ||
             shell_dep_job_copy_document(&from->doc, &copy_name, &copy_length);
       }
