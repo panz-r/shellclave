@@ -12740,7 +12740,7 @@ static SHELL_NONNULL(1) const shell_flow_positional_frame_t
         upstream->reached == shell_reached_positional_lookup) {
       const shell_reached_positional_arguments_t *view =
           upstream->reached_context;
-      if (view->ready && view->dep == dep) {
+      if (view->ready && view->frames_ready && view->dep == dep) {
         memcpy(memo->positional, view->frames,
                dep->node_count * sizeof(*memo->positional));
         memcpy(memo->positional_value, view->values,
@@ -14293,6 +14293,25 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8) shell_word_scalar_binding_t
                          entry_scalar_arguments_t *memo, const char *name,
                          size_t width, uint8_t owner, sg_error_t *error,
                          const char **value, size_t *length) {
+  const shell_command_arguments_t *upstream = memo->upstream_arguments;
+  if (memo->ordinary_flow == memo->flow && upstream &&
+      upstream->reached == shell_reached_positional_lookup) {
+    shell_reached_positional_arguments_t *view = upstream->reached_context;
+    if (view->ready && view->dep == graph && view->literal_catalog &&
+        !memo->capture_building) {
+      if (!prepare_scalar_catalog(graph, memo, error))
+        return SHELL_WORD_SCALAR_UNKNOWN;
+      uint32_t remaining = SG_EFFECT_MAX_VISITS - *memo->visits;
+      bool limited = false;
+      shell_word_scalar_binding_t binding = shell_reached_named_binding(
+          graph, memo->flow, memo->phases, memo->schedule, view, name, width,
+          owner, value, length, &remaining, &limited);
+      *memo->visits = SG_EFFECT_MAX_VISITS - remaining;
+      if (limited)
+        *error = SG_ERR_TRUNC;
+      return binding;
+    }
+  }
   entry_scalar_argument_t *row =
       entry_scalar_row(graph, memo, name, width, owner, error);
   if (!row)

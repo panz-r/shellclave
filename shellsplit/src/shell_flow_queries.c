@@ -3005,22 +3005,29 @@ bool shell_reached_positional_prepare(
     shell_reached_positional_arguments_t *out, uint32_t *remaining) {
   out->dep = dep;
   shell_flow_owner_set_t selected = {0};
+  bool needs_positional = false;
   for (uint8_t owner = 0; owner < dep->node_count; ++owner) {
     const shell_dep_node_t *node = &dep->nodes[owner];
     if (node->type != SHELL_NODE_CMD || node->cmd.kind != SHELL_COMMAND_SIMPLE)
       continue;
     for (unsigned token = 1u; token < node->cmd.token_count; ++token) {
       unsigned index;
-      if (shell_expand_positional_word(node->cmd.tokens[token],
-                                       node->cmd.token_lens[token]) !=
-              SHELL_POSITIONAL_WORD_VECTOR &&
-          !reached_positional_scalar(&node->cmd, token, &index))
+      const char *name;
+      size_t width;
+      bool positional =
+          shell_expand_positional_word(node->cmd.tokens[token],
+                                       node->cmd.token_lens[token]) ==
+              SHELL_POSITIONAL_WORD_VECTOR ||
+          reached_positional_scalar(&node->cmd, token, &index);
+      if (!positional && !shell_word_quoted_named_parameter(
+                             node->cmd.tokens[token],
+                             node->cmd.token_lens[token], &name, &width))
         continue;
       const shell_dep_word_value_t *value =
           shell_command_argument_value(node, arguments, token);
       if (!value || (!value->resolved && !value->abstract_kind)) {
         shell_flow_owner_insert(&selected, owner);
-        break;
+        needs_positional |= positional;
       }
     }
   }
@@ -3037,9 +3044,15 @@ bool shell_reached_positional_prepare(
   *remaining -= charge;
   shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
   shell_flow_schedule_build(&flow, &reached, &schedule);
-  if (!shell_flow_positional_frames_limited(dep, &flow, &schedule, out->frames,
-                                            remaining))
-    return false;
+  if (needs_positional) {
+    if (!shell_flow_positional_frames_limited(dep, &flow, &schedule,
+                                              out->frames, remaining))
+      return false;
+    out->frames_ready = true;
+  } else
+    for (unsigned owner = 0; owner < dep->node_count; ++owner)
+      out->frames[owner] =
+          (shell_flow_positional_frame_t){SHELL_FLOW_NO_OWNER, 0u, UINT8_MAX};
   if (!schedule.acyclic)
     return true;
   out->ready = true;
@@ -3066,12 +3079,12 @@ bool shell_reached_positional_prepare(
         unsigned index;
         char scratch[SHELL_REACHED_VECTOR_CAPACITY];
         size_t written;
-        bool exact =
-            reached_positional_scalar(cmd, token, &index) &&
-            reached_positional_scalar_bytes(dep, frame, index, scratch,
-                                            &written, remaining, &limited);
-        if (!exact && !limited &&
-            reached_positional_scalar(cmd, token, &index) && index &&
+        bool positional = reached_positional_scalar(cmd, token, &index);
+        const char *actual = scratch;
+        bool exact = positional && reached_positional_scalar_bytes(
+                                       dep, frame, index, scratch, &written,
+                                       remaining, &limited);
+        if (!exact && !limited && positional && index &&
             index != SHELL_WORD_POSITIONAL_JOINED_REQUEST &&
             frame.owner == SHELL_FLOW_NO_OWNER) {
           if (!shell_flow_positional_field_limited(
@@ -3079,21 +3092,40 @@ bool shell_reached_positional_prepare(
                   &written, &exact, remaining))
             return false;
         }
-        if (!exact && !limited &&
-            reached_positional_scalar(cmd, token, &index) &&
-            index == SHELL_WORD_POSITIONAL_JOINED_REQUEST && frame.count > 1u &&
-            frame.count != UINT8_MAX) {
+        const char *name;
+        size_t name_length;
+        bool named = !positional &&
+                     shell_word_quoted_named_parameter(cmd->tokens[token],
+                                                       cmd->token_lens[token],
+                                                       &name, &name_length);
+        bool joined = !exact && positional &&
+                      index == SHELL_WORD_POSITIONAL_JOINED_REQUEST &&
+                      frame.count > 1u && frame.count != UINT8_MAX;
+        if ((named || joined) && !limited) {
           if (!commands_ready) {
             shell_flow_command_index_build(&flow, &reached, &commands);
             commands_ready = true;
           }
-          exact =
-              reached_ifs_join(dep, &flow, &commands, &schedule, owner, frame,
-                               out, scratch, &written, remaining, &limited);
+          if (joined)
+            exact =
+                reached_ifs_join(dep, &flow, &commands, &schedule, owner, frame,
+                                 out, scratch, &written, remaining, &limited);
+          else {
+            shell_word_scalar_binding_t binding = shell_reached_named_binding(
+                dep, &flow, &commands, &schedule, out, name, name_length, owner,
+                &actual, &written, remaining, &limited);
+            exact = binding == SHELL_WORD_SCALAR_SET;
+            if (binding == SHELL_WORD_SCALAR_UNSET ||
+                binding == SHELL_WORD_SCALAR_EMPTY_OR_UNSET) {
+              actual = "";
+              written = 0u;
+              exact = true;
+            }
+          }
         }
         if (exact) {
           const shell_dep_word_value_t *value = reached_scalar_materialize(
-              &out->cache, scratch, written, remaining, &limited);
+              &out->cache, actual, written, remaining, &limited);
           if (value)
             reached_scalar_occurrence(out, owner, token, value);
         }

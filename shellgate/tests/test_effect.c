@@ -15367,6 +15367,7 @@ static void test_command_policy_uses_same_actual_positional_vector(void) {
       "set -- audit; logtool discard \"$*\"",
       "set --; logtool discard \"$*\"",
       "IFS=: && set -- au dit && logtool discard \"$*\"",
+      "item=audit && logtool discard \"$item\"",
 
   };
   const char exact[] = "7:logtool,7:discard,5:audit,";
@@ -15377,12 +15378,12 @@ static void test_command_policy_uses_same_actual_positional_vector(void) {
     CHECK(buffer);
     CHECK(sg_gate_evaluate(gate, scripts[j], length, buffer, capacity,
                            &result) == SG_OK);
-    CHECK(result.subcommand_count >= 2u);
+    CHECK(result.subcommand_count >= 1u);
     const sg_subcommand_result_t *command =
         &result.subcommands[result.subcommand_count - 1u];
     CHECK(
         !(command->unresolved_expansion_flags & SG_EXPANSION_UNRESOLVED_ARGV));
-    if (j < 2u || j == 3u || j == 5u) {
+    if (j < 2u || j == 3u || j == 5u || j == 8u) {
       CHECK(command->verdict == SG_VERDICT_DENY &&
             command->netargv_length == sizeof exact - 1u &&
             !memcmp(command->netargv, exact, sizeof exact - 1u));

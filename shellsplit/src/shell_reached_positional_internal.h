@@ -33,6 +33,7 @@ typedef struct {
   shell_flow_literal_scalar_catalog_t *literal_catalog;
   struct shell_reached_name_row *named[2];
   unsigned recent;
+  bool frames_ready;
 } shell_reached_positional_arguments_t;
 
 /* Prepare ordinary CFG facts only when an unresolved whole quoted vector
