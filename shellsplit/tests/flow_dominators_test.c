@@ -5444,7 +5444,7 @@ static void literal_printf_extent_keeps_the_final_newline_run(void) {
       {"printf '%b\\n' row", 4, 1, true},
       {"printf '%b' $'row\\n\\n'", 5, 2, true},
       {"printf '%b:%s\\n' a b c d", 8, 1, true},
-      {"printf '%b:%s\\n' a b 'c\\c' d", 0, 0, false},
+      {"printf '%b:%s\\n' a b 'c\\c' d", 5, 0, true},
   };
   for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
     const char *source = cases[t].script;
@@ -5608,7 +5608,11 @@ static void literal_printf_first_line_uses_the_same_escaped_bytes(void) {
       {"printf '%b' 'one\\ttwo'", 7, false, true},
       {"printf '%b' 'one\\\\ntwo'", 8, false, true},
       {"printf '%s%b' prefix: 'row\\n'", 10, true, true},
-      {"printf '%b' 'row\\c'", 0, false, false},
+      {"printf '%b' 'row\\c'", 3, false, true},
+      {"printf 'prefix:%b suffix\\n' 'row\\crubbish' more", 10, false, true},
+      {"printf '%b' '\\cdiscard'", 0, false, true},
+      {"printf '%b' 'row\\n\\cdiscard'", 3, true, true},
+      {"printf '%b' 'row\\\\c'", 5, false, true},
       {"printf '%b' 'row\\x0a'", 3, true, true},
       {"printf '%b' 'row\\xa'", 3, true, true},
       {"printf '%b' 'row\\xAnext'", 3, true, true},

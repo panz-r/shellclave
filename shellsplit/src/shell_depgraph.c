@@ -33762,6 +33762,7 @@ typedef struct {
   shell_dep_text_first_line_t *literal_first_line;
   dep_printf_literal_args_t *literal_args;
   bool literal_escaped_operand, literal_data_rejected, pending_operand_escape;
+  bool literal_stopped;
   uint8_t operand_radix, operand_digits, operand_max_digits;
   unsigned operand_number;
 } dep_printf_format_t;
@@ -33856,6 +33857,11 @@ static SHELL_NONNULL(3) bool dep_printf_string_byte(unsigned char byte,
   }
   if (format->pending_operand_escape) {
     format->pending_operand_escape = false;
+    if (byte == 'c') {
+      /* Bash stops the whole formatter, not just this data operand. */
+      format->literal_stopped = true;
+      return false;
+    }
     if (byte == 'x') {
       format->operand_radix = 16u;
       format->operand_digits = 0u;
@@ -33913,9 +33919,10 @@ static SHELL_NONNULL(1) bool dep_printf_literal_string(
   format->literal_data_rejected = false;
   format->pending_operand_escape = false;
   format->operand_radix = 0u;
-  return shell_word_visit_static_argument(
-             data->command->tokens[at], data->command->token_lens[at],
-             dep_printf_string_byte, format, &decoded) &&
+  bool decoded_all = shell_word_visit_static_argument(
+      data->command->tokens[at], data->command->token_lens[at],
+      dep_printf_string_byte, format, &decoded);
+  return (decoded_all || format->literal_stopped) &&
          !format->literal_data_rejected && !format->pending_operand_escape &&
          (!format->operand_radix || dep_printf_operand_number_emit(format));
 }
@@ -34012,7 +34019,8 @@ static SHELL_NONNULL(3) bool dep_loop_printf_format_byte(unsigned char byte,
     else if (byte != '%')
       format->other_conversion = true;
   }
-  if ((format->literal_extent || format->literal_first_line) &&
+  if (!format->literal_stopped &&
+      (format->literal_extent || format->literal_first_line) &&
       !dep_printf_literal_byte(format, byte)) {
     /* A rejected final digit must not look like a completed short escape
      * when the word visitor stops at that byte. */
@@ -34058,6 +34066,7 @@ static SHELL_NONNULL(1) dep_printf_format_kind_t
        format.state == DEP_PRINTF_OCTAL_THIRD ||
        format.state == DEP_PRINTF_HIGH_OCTAL_SECOND ||
        format.state == DEP_PRINTF_HIGH_OCTAL_THIRD) &&
+      !format.literal_stopped &&
       !dep_printf_literal_emit(&format, (unsigned char)format.field))
     return DEP_PRINTF_INVALID_FORMAT;
   if (after_options || !format.leading_dash) {
@@ -34328,6 +34337,8 @@ static SHELL_NONNULL(1, 3) bool dep_printf_literal_cycles(
       dep_printf_append_run(&output, &runs[j]);
       if (!dep_printf_literal_string(&output, runs[j].escaped_operand))
         return false;
+      if (output.literal_stopped)
+        return true;
     }
     dep_printf_append_run(&output, &runs[recipe.separators]);
   } while (args->next < args->command->token_count);
@@ -34784,7 +34795,8 @@ bool shell_dep_printf_capture_replay(
   dep_printf_format_t text = {.literal_extent = &prefix, .literal_args = &args};
   for (unsigned j = 0; j + 1u < fields; ++j) {
     dep_printf_append_run(&text, &runs[j]);
-    if (!dep_printf_literal_string(&text, runs[j].escaped_operand))
+    if (!dep_printf_literal_string(&text, runs[j].escaped_operand) ||
+        text.literal_stopped)
       return false;
   }
   dep_printf_append_run(&text, &runs[fields - 1u]);
