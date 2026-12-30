@@ -3727,6 +3727,14 @@ typedef struct {
   size_t length;
 } shell_dep_printf_scalar_ref_t;
 
+/* A literal target and bare %s of one quoted ordinary scalar. This
+ * identifies a copy request, not the current source value, assignability,
+ * or successful storage. On false outputs remain unchanged. */
+bool shell_dep_printf_scalar_copy_request(
+    const shell_dep_graph_t *graph, uint32_t owner,
+    shell_dep_printf_assignment_request_t *destination,
+    shell_dep_printf_scalar_ref_t *source) SHELL_NONNULL(1, 3, 4);
+
 /* Fetch the first bounded distinct set of references, with a dynamic
  * destination first. The renderer still validates every actual read, so
  * omitted names cannot turn an unknown extent into a known one. */

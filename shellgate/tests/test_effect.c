@@ -15808,6 +15808,16 @@ static void test_label_bounds_actual_argv_bytes(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "value=red; printf '%s' debug >\"$opaque\"; label \"$value\"",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "value=red; printf -v other '%s' \"$unknown\"; label \"$value\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "value=redx; printf -v other '%s' \"$unknown\"; label \"$value\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "value=red; printf -v value '%s' \"$unknown\"; label \"$value\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "value=red; printf -v other '%s' \"$unknown-extra\"; label "
+        "\"$value\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "label \"$value\"", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_effect_rule_t bounds[] = {rule, rule};
   bounds[1].id++;

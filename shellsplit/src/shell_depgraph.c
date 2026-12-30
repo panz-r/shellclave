@@ -35554,6 +35554,42 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_printf_assignment_target(
          identifier->start;
 }
 
+/* A single bare %s of one quoted ordinary scalar is a pure copy request.
+ * It cannot activate parameter assignment, word splitting, format scanning
+ * of the source value, or a second destination. */
+static SHELL_NONNULL(1, 2, 3) bool dep_printf_copy_roles(
+    const shell_dep_cmd_t *cmd, dep_token_t *target,
+    shell_dep_printf_scalar_ref_t *source) {
+  uint32_t at;
+  bool end;
+  if (!dep_printf_assignment_target(cmd, &at, target, &end) ||
+      at + 2u != cmd->token_count ||
+      !dep_token_static_equals(
+          &(dep_token_t){cmd->tokens[at], cmd->token_lens[at]}, "%s") ||
+      !shell_word_quoted_named_parameter(cmd->tokens[at + 1u],
+                                         cmd->token_lens[at + 1u],
+                                         &source->name, &source->length) ||
+      !shell_builtin_plain_scalar_name(source->name, source->length))
+    return false;
+  return true;
+}
+
+bool shell_dep_printf_scalar_copy_request(
+    const shell_dep_graph_t *graph, uint32_t owner,
+    shell_dep_printf_assignment_request_t *destination,
+    shell_dep_printf_scalar_ref_t *source) {
+  const shell_dep_cmd_t *cmd =
+      dep_stdout_builtin_request(graph, owner, "printf");
+  dep_token_t target;
+  shell_dep_printf_scalar_ref_t ref;
+  if (!cmd || !dep_printf_copy_roles(cmd, &target, &ref))
+    return false;
+  *destination =
+      (shell_dep_printf_assignment_request_t){target.start, target.len};
+  *source = ref;
+  return true;
+}
+
 /* Once both the operand grammar and the final literal destination have
  * been certified, only that ordinary scalar can be changed. A %n event
  * or any effectful expansion spoils the separation. */
@@ -35562,6 +35598,9 @@ static SHELL_NONNULL(1, 2) bool dep_printf_preserves_parent_scalar(
   dep_token_t target;
   uint32_t format;
   bool after_options, writes_count;
+  shell_dep_printf_scalar_ref_t source;
+  if (dep_printf_copy_roles(cmd, &target, &source))
+    return target.len != length || memcmp(target.start, name, length);
   return dep_printf_target_roles(cmd, &format, &target, &after_options,
                                  &writes_count) &&
          !writes_count && dep_pipeline_literal_arguments(cmd) &&
