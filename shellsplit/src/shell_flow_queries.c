@@ -4225,6 +4225,7 @@ typedef struct {
    * copy lanes then carry exact scalar bytes instead of job identities. */
   const uint8_t *literal_values;
   const shell_dep_printf_assignment_request_t *literal_writes;
+  const shell_dep_printf_scalar_ref_t *literal_copies;
   shell_dep_wait_scalar_t result_seed;
   uint16_t result_point;
   unsigned copy_count;
@@ -4525,6 +4526,7 @@ void shell_flow_literal_scalar_catalog_build(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
     shell_flow_literal_scalar_catalog_t *catalog) {
   memset(catalog->writes, 0, sizeof catalog->writes);
+  memset(catalog->copies, 0, sizeof catalog->copies);
   uint8_t *representatives = catalog->representatives;
   shell_dep_printf_assignment_request_t *writes = catalog->writes;
   shell_flow_owner_set_t prefixed = {0};
@@ -4579,8 +4581,12 @@ void shell_flow_literal_scalar_catalog_build(
                        : shell_dep_printf_literal_assignment_bytes(
                              dep, doc, &writes[doc], keys[used].bytes,
                              sizeof keys[used].bytes, &length);
-      if (!exact)
+      if (!exact) {
+        if (dep->nodes[doc].type == SHELL_NODE_CMD)
+          shell_dep_printf_scalar_copy_request(dep, doc, &writes[doc],
+                                               &catalog->copies[doc]);
         continue;
+      }
       keys[used].document = doc;
       keys[used++].length = (uint16_t)length;
     }
@@ -4655,6 +4661,19 @@ void shell_flow_saved_decimal_capture_sources(
   }
 }
 
+static SHELL_NONNULL(1, 2, 6) uint8_t
+    flow_named_scalar_transfer(const flow_job_state_t *state, const char *name,
+                               size_t length, uint16_t attributes,
+                               uint8_t saved, const uint8_t *copy) {
+  if (length == state->length && !memcmp(name, state->name, length))
+    return attributes & 1u ? SHELL_FLOW_NO_OWNER : saved;
+  for (unsigned j = 0; j < state->copy_count; ++j)
+    if (length == state->copy[j].length &&
+        !memcmp(name, state->copy[j].name, length))
+      return attributes & (2u << j) ? SHELL_FLOW_NO_OWNER : copy[j];
+  return SHELL_FLOW_NO_OWNER;
+}
+
 static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph, uint16_t at,
     flow_job_state_t *state, flow_scheduled_work_t *work) {
@@ -4669,6 +4688,11 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
       state->literal_writes && point->owner < dep->node_count
           ? &state->literal_writes[point->owner]
           : NULL;
+  const shell_dep_printf_scalar_ref_t *source_write =
+      state->literal_copies && point->owner < dep->node_count
+          ? &state->literal_copies[point->owner]
+          : NULL;
+  bool copy_writer = source_write && source_write->name;
   bool exact_writer = write && write->name && point->kind == SHELL_FLOW_INVOKE;
   uint16_t attributes = state->attributes ? state->attributes[at] : 0u;
   if (state->attributes && !exact_writer) {
@@ -4683,8 +4707,13 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
   uint8_t copy[FLOW_JOB_COPY_LANES] = {0};
   for (unsigned j = 0; j < state->copy_count; ++j)
     copy[j] = state->copy[j].input[at];
-  if (exact_writer ||
-      (write && write->name && point->kind == SHELL_FLOW_RETURN_SUCCESS)) {
+  uint8_t copied = SHELL_FLOW_NO_OWNER;
+  if (exact_writer && copy_writer)
+    copied = flow_named_scalar_transfer(state, source_write->name,
+                                        source_write->length, attributes, saved,
+                                        copy);
+  if (exact_writer || (write && write->name && !copy_writer &&
+                       point->kind == SHELL_FLOW_RETURN_SUCCESS)) {
     /* The invocation may replace the value even on failure. Only its
      * independent successful return establishes the exact rendered bytes.
      * Neither phase installs scalar attributes. */
@@ -4715,18 +4744,8 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
       if (!state->literal_values)
         transferred = last;
     } else if (shell_dep_job_copy_document(doc, &source, &length)) {
-      if (length == state->length && !memcmp(source, state->name, length)) {
-        if (!(attributes & 1u))
-          transferred = saved;
-      } else {
-        for (unsigned j = 0; j < state->copy_count; ++j)
-          if (length == state->copy[j].length &&
-              !memcmp(source, state->copy[j].name, length)) {
-            if (!(attributes & (2u << j)))
-              transferred = copy[j];
-            break;
-          }
-      }
+      transferred = flow_named_scalar_transfer(state, source, length,
+                                               attributes, saved, copy);
     } else if (state->literal_values) {
       transferred = state->literal_values[target];
     }
@@ -4776,15 +4795,28 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
     uint8_t joined = flow_job_join(old, last);
     bool changed = old != joined;
     state->last[to] = joined;
+    bool success_copy = exact_writer && copy_writer &&
+                        graph->points[to].kind == SHELL_FLOW_RETURN_SUCCESS &&
+                        graph->points[to].owner == point->owner;
     if (state->saved) {
       old = state->saved[to];
-      joined = flow_job_join(old, saved);
+      uint8_t value = saved;
+      if (success_copy && !(attributes & 1u) &&
+          state->length == write->name_length &&
+          !memcmp(state->name, write->name, state->length))
+        value = copied;
+      joined = flow_job_join(old, value);
       changed |= old != joined;
       state->saved[to] = joined;
     }
     for (unsigned j = 0; j < state->copy_count; ++j) {
       old = state->copy[j].input[to];
-      joined = flow_job_join(old, copy[j]);
+      uint8_t value = copy[j];
+      if (success_copy && !(attributes & (2u << j)) &&
+          state->copy[j].length == write->name_length &&
+          !memcmp(state->copy[j].name, write->name, write->name_length))
+        value = copied;
+      joined = flow_job_join(old, value);
       changed |= old != joined;
       state->copy[j].input[to] = joined;
     }
@@ -4910,14 +4942,26 @@ static SHELL_NONNULL(1, 2, 3) uint8_t *flow_prepare_job_copies(
     size_t length = current ? state->copy[current - 1u].length : state->length;
     for (uint16_t at = 0; at < graph->point_count; ++at) {
       const shell_flow_point_t *point = &graph->points[at];
-      if (point->kind != SHELL_FLOW_JOB_CAPTURE ||
-          !flow_job_capture_matches(dep, point, name, length))
-        continue;
       const char *source;
       size_t width;
-      if (!shell_dep_job_copy_document(
-              &dep->nodes[point->job_capture_document].doc, &source, &width) ||
-          (width == state->length && !memcmp(state->name, source, width)))
+      if (point->kind == SHELL_FLOW_JOB_CAPTURE &&
+          flow_job_capture_matches(dep, point, name, length)) {
+        if (!shell_dep_job_copy_document(
+                &dep->nodes[point->job_capture_document].doc, &source, &width))
+          continue;
+      } else if (point->kind == SHELL_FLOW_RETURN_SUCCESS &&
+                 state->literal_copies &&
+                 state->literal_copies[point->owner].name) {
+        const shell_dep_printf_assignment_request_t *target =
+            &state->literal_writes[point->owner];
+        if (target->name_length != length || memcmp(target->name, name, length))
+          continue;
+        source = state->literal_copies[point->owner].name;
+        width = state->literal_copies[point->owner].length;
+      } else {
+        continue;
+      }
+      if (width == state->length && !memcmp(state->name, source, width))
         continue;
       unsigned lane = 0u;
       while (lane < state->copy_count &&
@@ -4957,7 +5001,8 @@ void shell_flow_literal_scalar_origin_with_catalog(
                             .name = name,
                             .length = length,
                             .literal_values = catalog->representatives,
-                            .literal_writes = catalog->writes};
+                            .literal_writes = catalog->writes,
+                            .literal_copies = catalog->copies};
   uint8_t *histories = flow_prepare_job_copies(dep, flow, &state);
   flow_job_propagate(dep, flow, schedule, &state);
   free(histories);

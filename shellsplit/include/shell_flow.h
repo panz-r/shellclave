@@ -1559,6 +1559,7 @@ void shell_flow_entry_scalar_named_index_build(
 typedef struct {
   uint8_t representatives[SHELL_DEP_MAX_NODES];
   shell_dep_printf_assignment_request_t writes[SHELL_DEP_MAX_NODES];
+  shell_dep_printf_scalar_ref_t copies[SHELL_DEP_MAX_NODES];
 } shell_flow_literal_scalar_catalog_t;
 
 void shell_flow_literal_scalar_catalog_build(
