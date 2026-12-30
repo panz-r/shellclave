@@ -1579,6 +1579,11 @@ typedef struct {
    * whether their current bytes can be resolved. */
   shell_dep_printf_scalar_ref_t copy_source[SHELL_DEP_MAX_NODES];
   uint8_t copy_source_count;
+  bool copy_source_overflow;
+  /* Optional borrowed name-fragment spans, indexed by actual assignment
+   * document (not its possibly equal materialized value class). */
+  uint8_t contributor_slot[SHELL_DEP_MAX_NODES];
+  void *contributors;
 
 } shell_flow_literal_scalar_catalog_t;
 

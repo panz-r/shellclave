@@ -4676,12 +4676,35 @@ static SHELL_NONNULL(1, 2, 3, 4) bool flow_catalog_materialize_stores(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
     shell_flow_literal_scalar_catalog_t *catalog, uint32_t *remaining);
 
+static SHELL_NONNULL(1, 2) void flow_catalog_add_copy_source(
+    shell_flow_literal_scalar_catalog_t *catalog, const char *name,
+    size_t width) {
+  if (catalog->copy_source_count == SHELL_DEP_MAX_NODES) {
+    catalog->copy_source_overflow = true;
+    return;
+  }
+  catalog->copy_source[catalog->copy_source_count++] =
+      (shell_dep_printf_scalar_ref_t){name, width};
+}
+
+static SHELL_NONNULL(1) const
+    shell_word_reference_set_t *flow_catalog_contributors(
+        const shell_flow_literal_scalar_catalog_t *catalog, uint8_t document) {
+  return catalog->contributors && catalog->contributor_slot[document]
+             ? &((const shell_word_reference_set_t *)catalog
+                     ->contributors)[catalog->contributor_slot[document] - 1u]
+             : NULL;
+}
+
 bool shell_flow_literal_scalar_catalog_build_limited(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
     shell_flow_literal_scalar_catalog_t *catalog, uint32_t *remaining) {
   catalog->materialized = NULL;
   catalog->target_count = 0u;
   catalog->copy_source_count = 0u;
+  catalog->copy_source_overflow = false;
+  catalog->contributors = NULL;
+  memset(catalog->contributor_slot, 0, sizeof catalog->contributor_slot);
   memset(catalog->export_head, 0, sizeof catalog->export_head);
   memset(catalog->export_next, 0, sizeof catalog->export_next);
   memset(catalog->materialized_slot, 0, sizeof catalog->materialized_slot);
@@ -4889,16 +4912,36 @@ bool shell_flow_literal_scalar_catalog_build_limited(
   }
   catalog->target_count =
       flow_scalar_names_unique(catalog->target, catalog->target_count);
+  unsigned contributor_count = 0u;
   for (uint8_t owner = 0; owner < dep->node_count; ++owner) {
     const char *name;
     size_t length;
-    if (shell_flow_owner_contains(&targets, owner) &&
-        shell_dep_job_copy_document(&dep->nodes[owner].doc, &name, &length))
-      catalog->copy_source[catalog->copy_source_count++] =
-          (shell_dep_printf_scalar_ref_t){name, length};
-    else if (catalog->copies[owner].name)
-      catalog->copy_source[catalog->copy_source_count++] =
-          catalog->copies[owner];
+    if (shell_flow_owner_contains(&targets, owner)) {
+      const shell_dep_doc_t *doc = &dep->nodes[owner].doc;
+      if (shell_dep_job_copy_document(doc, &name, &length)) {
+        flow_catalog_add_copy_source(catalog, name, length);
+        continue;
+      }
+      shell_word_reference_set_t refs;
+      if (!doc->value ||
+          shell_word_collect_assignment_copy_references(
+              doc->value, doc->value_len, &refs) !=
+              SHELL_WORD_REFERENCES_COMPLETE ||
+          !refs.count)
+        continue;
+      if (!catalog->contributors)
+        catalog->contributors = malloc(dep->node_count * sizeof refs);
+      if (!catalog->contributors)
+        continue;
+      ((shell_word_reference_set_t *)catalog->contributors)[contributor_count] =
+          refs;
+      catalog->contributor_slot[owner] = (uint8_t)(++contributor_count);
+      for (uint8_t j = 0; j < refs.count; ++j)
+        flow_catalog_add_copy_source(catalog, doc->value + refs.spans[j].offset,
+                                     refs.spans[j].length);
+    } else if (catalog->copies[owner].name)
+      flow_catalog_add_copy_source(catalog, catalog->copies[owner].name,
+                                   catalog->copies[owner].length);
   }
   catalog->copy_source_count = flow_scalar_names_unique(
       catalog->copy_source, catalog->copy_source_count);
@@ -4916,6 +4959,8 @@ void shell_flow_literal_scalar_catalog_build(
 
 void shell_flow_literal_scalar_catalog_destroy(
     shell_flow_literal_scalar_catalog_t *catalog) {
+  free(catalog->contributors);
+  catalog->contributors = NULL;
   free(catalog->materialized);
   catalog->materialized = NULL;
 }
@@ -4946,7 +4991,8 @@ bool shell_flow_literal_scalar_catalog_has_copy_source(
     const shell_flow_literal_scalar_catalog_t *catalog, const char *name,
     size_t length) {
   shell_dep_printf_scalar_ref_t key = {name, length};
-  return bsearch(&key, catalog->copy_source, catalog->copy_source_count,
+  return catalog->copy_source_overflow ||
+         bsearch(&key, catalog->copy_source, catalog->copy_source_count,
                  sizeof catalog->copy_source[0],
                  flow_scalar_target_compare) != NULL;
 }
@@ -5019,6 +5065,26 @@ static SHELL_NONNULL(1, 2, 6) uint8_t
     if (length == state->copy[j].length &&
         !memcmp(name, state->copy[j].name, length))
       return attributes & (2u << j) ? SHELL_FLOW_NO_OWNER : copy[j];
+  return SHELL_FLOW_NO_OWNER;
+}
+
+static SHELL_NONNULL(1, 2, 6) uint8_t
+    flow_composed_origin(const shell_dep_graph_t *dep,
+                         const flow_job_state_t *state, uint8_t document,
+                         uint16_t attributes, uint8_t saved,
+                         const uint8_t *copy) {
+  if (!state->literal_catalog || !state->protected_name)
+    return SHELL_FLOW_NO_OWNER;
+  const shell_word_reference_set_t *refs =
+      flow_catalog_contributors(state->literal_catalog, document);
+  if (!refs)
+    return SHELL_FLOW_NO_OWNER;
+  const char *text = dep->nodes[document].doc.value;
+  for (uint8_t j = 0; j < refs->count; ++j)
+    if (flow_named_scalar_transfer(state, text + refs->spans[j].offset,
+                                   refs->spans[j].length, attributes, saved,
+                                   copy) == FLOW_JOB_PROTECTED_ORIGIN_TOKEN)
+      return FLOW_JOB_PROTECTED_ORIGIN_TOKEN;
   return SHELL_FLOW_NO_OWNER;
 }
 
@@ -5246,6 +5312,9 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
       if (!captured_store && shell_dep_job_copy_document(doc, &source, &length))
         transferred = flow_named_scalar_transfer(state, source, length,
                                                  attributes, saved, copy);
+      else if (!captured_store)
+        transferred =
+            flow_composed_origin(dep, state, target, attributes, saved, copy);
     } else if (captured_store) {
       transferred =
           state->literal_values[graph->capture_producer[point->owner] - 1u];
@@ -5482,6 +5551,23 @@ void shell_flow_last_job_wait_index_build(
  * A direct capture without copies needs no extra allocation.
  * The flow transfer, not discovery order, decides whether a source
  * was initialized before the destination read it. */
+static SHELL_NONNULL(1, 2) void flow_add_copy_lane(flow_job_state_t *state,
+                                                   const char *name,
+                                                   size_t length,
+                                                   unsigned budget) {
+  if (length == state->length && !memcmp(state->name, name, length))
+    return;
+  unsigned lane = 0u;
+  while (lane < state->copy_count &&
+         (state->copy[lane].length != length ||
+          memcmp(state->copy[lane].name, name, length)))
+    ++lane;
+  if (lane == state->copy_count && lane < budget) {
+    state->copy[lane] = (flow_job_copy_lane_t){NULL, name, length};
+    ++state->copy_count;
+  }
+}
+
 static SHELL_NONNULL(1, 2, 3) uint8_t *flow_prepare_job_copies(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
     flow_job_state_t *state) {
@@ -5499,9 +5585,22 @@ static SHELL_NONNULL(1, 2, 3) uint8_t *flow_prepare_job_copies(
            (state->protected_name &&
             point->kind == SHELL_FLOW_ENTRY_SCALAR_STORE)) &&
           flow_job_capture_matches(dep, point, name, length)) {
-        if (!shell_dep_job_copy_document(
-                &dep->nodes[point->job_capture_document].doc, &source, &width))
+        uint8_t document = point->kind == SHELL_FLOW_ENTRY_SCALAR_STORE
+                               ? point->entry_scalar_document
+                               : point->job_capture_document;
+        if (!shell_dep_job_copy_document(&dep->nodes[document].doc, &source,
+                                         &width)) {
+          const shell_word_reference_set_t *refs =
+              state->protected_name && state->literal_catalog
+                  ? flow_catalog_contributors(state->literal_catalog, document)
+                  : NULL;
+          if (refs)
+            for (uint8_t j = 0; j < refs->count; ++j)
+              flow_add_copy_lane(
+                  state, dep->nodes[document].doc.value + refs->spans[j].offset,
+                  refs->spans[j].length, budget);
           continue;
+        }
       } else if (point->kind == SHELL_FLOW_RETURN_SUCCESS &&
                  state->literal_catalog &&
                  state->literal_catalog->export_head[point->owner]) {
@@ -5539,17 +5638,7 @@ static SHELL_NONNULL(1, 2, 3) uint8_t *flow_prepare_job_copies(
       } else {
         continue;
       }
-      if (width == state->length && !memcmp(state->name, source, width))
-        continue;
-      unsigned lane = 0u;
-      while (lane < state->copy_count &&
-             (state->copy[lane].length != width ||
-              memcmp(state->copy[lane].name, source, width)))
-        ++lane;
-      if (lane == state->copy_count && lane < budget) {
-        state->copy[lane] = (flow_job_copy_lane_t){NULL, source, width};
-        ++state->copy_count;
-      }
+      flow_add_copy_lane(state, source, width, budget);
     }
     if (state->copy_count == budget)
       break; /* Untracked copies stay unknown at their individual store. */

@@ -170,6 +170,13 @@ shell_word_collect_quoted_references(const char *text, size_t length,
                                      shell_word_reference_set_t *out)
     SHELL_NONNULL(1, 3);
 
+/* Plain assignment concatenation: symbolic data incidence without actual
+ * byte knowledge. Excludes transforms that might select literal data. */
+shell_word_references_status_t
+shell_word_collect_assignment_copy_references(const char *text, size_t length,
+                                              shell_word_reference_set_t *out)
+    SHELL_NONNULL(1, 3);
+
 typedef void (*shell_word_named_reference_visitor_t)(const char *name,
                                                      size_t length,
                                                      void *context);

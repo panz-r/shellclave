@@ -61805,6 +61805,20 @@ static void test_ordinary_scalar_copy_origin(void) {
                 .operand_model = &model}};
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate,
+        "secret=red; inspect; copy=pre:$secret && ordinary_origin \"$copy\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "secret=red; seed=\"$secret\" && copy=pre:$seed && ordinary_origin "
+        "\"$copy\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "secret=red; other=red; copy=pre:$other && ordinary_origin \"$copy\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(
+      gate,
+      "secret=red; copy=pre:$secret && copy=local && ordinary_origin \"$copy\"",
+      SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
         "secret=red; inspect; copy=\"$secret\" && ordinary_origin \"$copy\"",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate, "secret=red; copy=\"$secret\"; ordinary_origin pre:\"$copy\"",

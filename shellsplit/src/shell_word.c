@@ -989,6 +989,45 @@ shell_word_collect_quoted_references(const char *text, size_t length,
                           : SHELL_WORD_REFERENCES_COMPLETE;
 }
 
+static SHELL_NONNULL(1, 4) void visit_assignment_copy_fragment(const char *text,
+                                                               size_t length,
+                                                               bool quoted,
+                                                               void *context) {
+  (void)quoted; /* Ordinary assignment RHS suppresses splitting. */
+  named_reference_scan_t *scan = context;
+  const char *name;
+  size_t width;
+  if (!named_parameter_fragment(text, length, &name, &width) ||
+      !shell_builtin_plain_scalar_name(name, width)) {
+    scan->unproved = true;
+    return;
+  }
+  scan->visit(name, width, scan->context);
+}
+
+/* Plain concatenation contributes all selected named references without
+ * needing their actual bytes. Transforms must instead use a bound value
+ * proof: reading a parameter is not always contributing its data. */
+shell_word_references_status_t
+shell_word_collect_assignment_copy_references(const char *text, size_t length,
+                                              shell_word_reference_set_t *out) {
+  out->count = 0u;
+  if (length > UINT16_MAX || memchr(text, '~', length) ||
+      memchr(text, '<', length) || memchr(text, '>', length))
+    return SHELL_WORD_REFERENCES_UNPROVED;
+  reference_collection_t collect = {text, out, false};
+  named_reference_scan_t scan = {collect_origin_reference, &collect, false};
+  if (!shell_builtin_visit_word_mode(text, length, origin_ignore_literal,
+                                     visit_assignment_copy_fragment, &scan,
+                                     SHELL_WORD_VISIT_UNQUOTED_DYNAMIC |
+                                         SHELL_WORD_VISIT_REJECT_EMPTY_PROCESS,
+                                     NULL) ||
+      scan.unproved)
+    return SHELL_WORD_REFERENCES_UNPROVED;
+  return collect.overflow ? SHELL_WORD_REFERENCES_OVERFLOW
+                          : SHELL_WORD_REFERENCES_COMPLETE;
+}
+
 /* A selected literal fallback is not the scalar's data, and a trim or
  * substring that erases the entire value supplies no bytes from it. Length
  * and arithmetic transformations are not raw-byte provenance. The proof
