@@ -1875,11 +1875,14 @@ static SHELL_NONNULL(1, 2, 3) unsigned control_refine_positional_returns(
     bool set_on_success;
     if (shell_dep_positional_presence_test(&dep->nodes[owner].cmd, &index,
                                            &set_on_success)) {
-      if (index && frames[owner].count == UINT8_MAX) {
+      unsigned lo = shell_flow_positional_minimum(frames[owner]);
+      unsigned hi = shell_flow_positional_maximum(frames[owner]);
+      bool present = index <= lo;
+      bool absent = hi != UINT8_MAX && index > hi;
+      if (!present && !absent) {
         result |= CONTROL_GUARDS_UNRESOLVED;
         continue;
       }
-      bool present = !index || index <= frames[owner].count;
       uint8_t selected = present == set_on_success ? SHELL_STATUS_SUCCESS
                                                    : SHELL_STATUS_FAILURE;
       control_stage_t *stage = &shape->stages[owner];

@@ -2428,12 +2428,24 @@ typedef struct {
   uint8_t owner, skipped;
   /* Independent actual cardinality, UINT8_MAX when unproved. */
   uint8_t count;
+  /* Independent bounds of the demand-owned frame if count is not exact.
+   * UINT8_MAX maximum means unbounded/unproved, not an actual argv cap. */
+  uint8_t minimum;
   /* A single reached raw-success replacement port, plus its current
    * offset, can prove unchanged fields without proving their bytes.
    * Zero identity is unknown. This is not a literal value owner. */
   uint16_t identity;
-  uint8_t identity_skipped;
+  uint8_t identity_skipped, maximum;
 } shell_flow_positional_frame_t;
+
+static inline unsigned
+shell_flow_positional_minimum(shell_flow_positional_frame_t frame) {
+  return frame.count == UINT8_MAX ? frame.minimum : frame.count;
+}
+static inline unsigned
+shell_flow_positional_maximum(shell_flow_positional_frame_t frame) {
+  return frame.count == UINT8_MAX ? frame.maximum : frame.count;
+}
 
 /* An exact actual literal positional value frame reaching each invocation
  * in this represented parent region. This is a demand-only exact frame,

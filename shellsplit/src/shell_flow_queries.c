@@ -2461,6 +2461,12 @@ static SHELL_NONNULL(1, 4, 5) bool flow_positional_same(
 static SHELL_NONNULL(1, 2, 4, 5) void flow_positional_merge(
     const shell_dep_graph_t *dep, shell_flow_positional_frame_t *left,
     shell_flow_positional_frame_t right, uint32_t *remaining, bool *limited) {
+  unsigned lo = shell_flow_positional_minimum(*left);
+  unsigned hi = shell_flow_positional_maximum(*left);
+  unsigned rlo = shell_flow_positional_minimum(right);
+  unsigned rhi = shell_flow_positional_maximum(right);
+  left->minimum = (uint8_t)(lo < rlo ? lo : rlo);
+  left->maximum = (uint8_t)(hi > rhi ? hi : rhi);
   if (left->count != right.count)
     left->count = UINT8_MAX;
   if (left->identity != right.identity ||
@@ -2505,8 +2511,10 @@ bool shell_flow_positional_frames_limited(
     const shell_flow_schedule_t *schedule,
     shell_flow_positional_frame_t frames[SHELL_DEP_MAX_NODES],
     uint32_t *remaining) {
-  const shell_flow_positional_frame_t unknown = {
-      .owner = SHELL_FLOW_NO_OWNER, .skipped = 0u, .count = UINT8_MAX};
+  const shell_flow_positional_frame_t unknown = {.owner = SHELL_FLOW_NO_OWNER,
+                                                 .skipped = 0u,
+                                                 .count = UINT8_MAX,
+                                                 .maximum = UINT8_MAX};
   for (unsigned j = 0; j < SHELL_DEP_MAX_NODES; ++j)
     frames[j] = unknown;
   if (!schedule->acyclic)
@@ -2656,11 +2664,18 @@ bool shell_flow_positional_frames_limited(
           frame.identity = at + 1u;
           frame.identity_skipped = 0u;
         }
-      } else if (shifting && frame.count != UINT8_MAX) {
-        if (shift > frame.count)
+      } else if (shifting) {
+        unsigned lo = shell_flow_positional_minimum(frame);
+        unsigned hi = shell_flow_positional_maximum(frame);
+        if (hi != UINT8_MAX && shift > hi)
           frame = unknown;
         else {
-          frame.count -= (uint8_t)shift;
+          lo = lo > shift ? lo - shift : 0u;
+          if (hi != UINT8_MAX)
+            hi -= shift;
+          frame.minimum = (uint8_t)lo;
+          frame.maximum = (uint8_t)hi;
+          frame.count = hi == lo ? (uint8_t)hi : UINT8_MAX;
           if (frame.owner != SHELL_FLOW_NO_OWNER)
             frame.skipped += (uint8_t)shift;
           if (frame.identity)
@@ -2812,8 +2827,10 @@ static SHELL_NONNULL(1, 2, 4, 5) const shell_dep_word_value_t
   if (!row)
     return NULL;
   memcpy(row->bytes, bytes, used);
-  row->frame = (shell_flow_positional_frame_t){
-      .owner = SHELL_FLOW_NO_OWNER, .skipped = 0u, .count = UINT8_MAX};
+  row->frame = (shell_flow_positional_frame_t){.owner = SHELL_FLOW_NO_OWNER,
+                                               .skipped = 0u,
+                                               .count = UINT8_MAX,
+                                               .maximum = UINT8_MAX};
   row->value = (shell_dep_word_value_t){.netargv = (const char *)row->bytes,
                                         .length = used,
                                         .resolved = true,
@@ -3059,8 +3076,10 @@ static SHELL_NONNULL(1, 2, 4, 5) const shell_dep_word_value_t
   for (size_t j = 0; j < length; ++j)
     display +=
         shell_expand_display_byte_plain((unsigned char)bytes[j]) ? 1u : 4u;
-  row->frame = (shell_flow_positional_frame_t){
-      .owner = SHELL_FLOW_NO_OWNER, .skipped = 0u, .count = UINT8_MAX};
+  row->frame = (shell_flow_positional_frame_t){.owner = SHELL_FLOW_NO_OWNER,
+                                               .skipped = 0u,
+                                               .count = UINT8_MAX,
+                                               .maximum = UINT8_MAX};
   row->value = (shell_dep_word_value_t){.netargv = (const char *)row->bytes,
                                         .length = written,
                                         .count = 1u,
@@ -3512,7 +3531,8 @@ reached_composed_positional(unsigned index, const char **value, size_t *length,
   }
   if (!index)
     return SHELL_WORD_SCALAR_UNKNOWN;
-  if (c->frame.count != UINT8_MAX && index > c->frame.count)
+  if (shell_flow_positional_maximum(c->frame) != UINT8_MAX &&
+      index > shell_flow_positional_maximum(c->frame))
     return SHELL_WORD_SCALAR_UNSET;
   bool exact = false;
   if (c->frame.owner == SHELL_FLOW_NO_OWNER &&
@@ -3524,7 +3544,7 @@ reached_composed_positional(unsigned index, const char **value, size_t *length,
     *c->limited = true;
   if (exact)
     return SHELL_WORD_SCALAR_SET;
-  if (!*c->limited && c->frame.count != UINT8_MAX && index <= c->frame.count &&
+  if (!*c->limited && index <= shell_flow_positional_minimum(c->frame) &&
       c->frame.owner == SHELL_FLOW_NO_OWNER) {
     if (!shell_reached_positional_field_extent_limited(
             c->dep, c->flow, c->schedule,
@@ -3545,7 +3565,7 @@ reached_composed_positional(unsigned index, const char **value, size_t *length,
     if (!*c->limited && exact && nonempty)
       return SHELL_WORD_SCALAR_SET_NONEMPTY;
   }
-  return c->frame.count != UINT8_MAX && index <= c->frame.count
+  return index <= shell_flow_positional_minimum(c->frame)
              ? SHELL_WORD_SCALAR_SET_OPAQUE
              : SHELL_WORD_SCALAR_UNKNOWN;
 }
@@ -3624,8 +3644,11 @@ bool shell_reached_positional_prepare(
     out->frames_ready = true;
   } else
     for (unsigned owner = 0; owner < dep->node_count; ++owner)
-      out->frames[owner] = (shell_flow_positional_frame_t){
-          .owner = SHELL_FLOW_NO_OWNER, .skipped = 0u, .count = UINT8_MAX};
+      out->frames[owner] =
+          (shell_flow_positional_frame_t){.owner = SHELL_FLOW_NO_OWNER,
+                                          .skipped = 0u,
+                                          .count = UINT8_MAX,
+                                          .maximum = UINT8_MAX};
   if (!schedule.acyclic)
     return true;
   out->ready = true;
@@ -4061,9 +4084,12 @@ selected_replacement_position(unsigned index, const char **value,
     }
   }
   if (index && index != SHELL_WORD_POSITIONAL_JOINED_REQUEST &&
-      c->frame.count != UINT8_MAX)
-    return index > c->frame.count ? SHELL_WORD_SCALAR_UNSET
-                                  : SHELL_WORD_SCALAR_SET_OPAQUE;
+      shell_flow_positional_maximum(c->frame) != UINT8_MAX &&
+      index > shell_flow_positional_maximum(c->frame))
+    return SHELL_WORD_SCALAR_UNSET;
+  if (index && index != SHELL_WORD_POSITIONAL_JOINED_REQUEST &&
+      index <= shell_flow_positional_minimum(c->frame))
+    return SHELL_WORD_SCALAR_SET_OPAQUE;
   return SHELL_WORD_SCALAR_UNKNOWN;
 }
 
@@ -4331,7 +4357,8 @@ static bool flow_positional_field_impl(
               /* Reaching the replacement's raw success certifies expansion
                * completed, even when an indexed argument did not exist.
                * With nounset enabled that invocation could not succeed. */
-              unsigned count = frames[point->owner].count;
+              unsigned count =
+                  shell_flow_positional_maximum(frames[point->owner]);
               if (count != UINT8_MAX && source_index > count) {
                 if (!flow_positional_offer(&candidate, &extent, destination,
                                            capacity, "", 0u, measure, project,
@@ -8126,8 +8153,11 @@ bool shell_flow_literal_scalar_catalog_build_limited(
   }
   shell_flow_positional_frame_t positional[SHELL_DEP_MAX_NODES];
   for (uint8_t owner = 0; owner < dep->node_count; ++owner)
-    positional[owner] = (shell_flow_positional_frame_t){
-        .owner = SHELL_FLOW_NO_OWNER, .skipped = 0u, .count = UINT8_MAX};
+    positional[owner] =
+        (shell_flow_positional_frame_t){.owner = SHELL_FLOW_NO_OWNER,
+                                        .skipped = 0u,
+                                        .count = UINT8_MAX,
+                                        .maximum = UINT8_MAX};
   bool needs_positional = false;
   if (needs_cursor)
     for (uint8_t owner = 0; owner < dep->node_count; ++owner)
@@ -10536,7 +10566,8 @@ static SHELL_NONNULL(1, 2, 3, 4) bool flow_catalog_materialize_stores(
            * positional read is empty if expansion actually completes;
            * nounset failure never certifies the destination. */
           shell_flow_positional_frame_t frame = positional[point->owner];
-          if (index && frame.count != UINT8_MAX && index > frame.count)
+          if (index && shell_flow_positional_maximum(frame) != UINT8_MAX &&
+              index > shell_flow_positional_maximum(frame))
             flow_catalog_intern_composed(catalog, id, "", 0u, &used);
           else {
             catalog->representatives[id] = !index

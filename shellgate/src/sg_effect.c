@@ -12969,7 +12969,7 @@ static SHELL_NONNULL(1, 3, 5) bool bound_positional_index(
 static SHELL_NONNULL(1, 3) bool bound_positional_extent(
     effect_bound_scalar_lookup_t *query, unsigned index, size_t *width) {
   const shell_flow_positional_frame_t *frame = bound_positional_reaching(query);
-  if (!frame || frame->count == UINT8_MAX || index > frame->count ||
+  if (!frame || index > shell_flow_positional_minimum(*frame) ||
       frame->owner != SHELL_FLOW_NO_OWNER)
     return false;
   entry_scalar_arguments_t *memo = query->subjects->entry_scalar;
@@ -13155,7 +13155,8 @@ compose_positional_binding(unsigned index, const char **value, size_t *length,
                : SHELL_WORD_SCALAR_UNKNOWN;
   const shell_flow_positional_frame_t *frame =
       bound_positional_reaching(composition->query);
-  if (frame && frame->count != UINT8_MAX && index > frame->count)
+  if (frame && shell_flow_positional_maximum(*frame) != UINT8_MAX &&
+      index > shell_flow_positional_maximum(*frame))
     return SHELL_WORD_SCALAR_UNSET;
   if (bound_positional_index(composition->query, index, composition->value,
                              sizeof composition->value, length))
@@ -13166,7 +13167,7 @@ compose_positional_binding(unsigned index, const char **value, size_t *length,
     return *length ? SHELL_WORD_SCALAR_SET_BYTE_COUNT : SHELL_WORD_SCALAR_SET;
   }
   if (*composition->query->error == SG_OK && frame &&
-      frame->count != UINT8_MAX && index <= frame->count) {
+      index <= shell_flow_positional_minimum(*frame)) {
     entry_scalar_arguments_t *memo = composition->query->subjects->entry_scalar;
     uint32_t remaining = SG_EFFECT_MAX_VISITS - *memo->visits;
     bool nonempty, known;
@@ -13180,7 +13181,7 @@ compose_positional_binding(unsigned index, const char **value, size_t *length,
     if (*composition->query->error == SG_OK && known && nonempty)
       return SHELL_WORD_SCALAR_SET_NONEMPTY;
   }
-  return frame && frame->count != UINT8_MAX && index <= frame->count
+  return frame && index <= shell_flow_positional_minimum(*frame)
              ? SHELL_WORD_SCALAR_SET_OPAQUE
              : SHELL_WORD_SCALAR_UNKNOWN;
 }
@@ -13318,7 +13319,7 @@ static void check_actual_opaque_positional(unsigned index, void *context) {
   if (index && index != SHELL_WORD_POSITIONAL_JOINED_REQUEST) {
     const shell_flow_positional_frame_t *frame =
         bound_positional_reaching(word->query);
-    if (!frame || frame->count == UINT8_MAX || index > frame->count) {
+    if (!frame || index > shell_flow_positional_minimum(*frame)) {
       word->rejected = true;
       return;
     }
