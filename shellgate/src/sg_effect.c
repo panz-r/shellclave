@@ -13245,6 +13245,18 @@ static void check_actual_opaque_reference(const char *name, size_t width,
   word->seen_opaque |= binding == SHELL_WORD_SCALAR_SET_NONEMPTY ||
                        binding == SHELL_WORD_SCALAR_SET_OPAQUE;
 }
+/* A selected existing indexed positional parameter, unlike an arbitrary
+ * unquoted expansion, contributes exactly one field on every invocation.
+ * Neither common bytes nor a common extent are needed for that fact. */
+static SHELL_NONNULL(1, 3) bool actual_opaque_positional_word(
+    const char *text, size_t length, effect_bound_scalar_lookup_t *query) {
+  unsigned index;
+  if (!shell_word_quoted_positional_reference(text, length, &index))
+    return false;
+  const shell_flow_positional_frame_t *frame = bound_positional_reaching(query);
+  return frame && frame->count != UINT8_MAX && index <= frame->count;
+}
+
 static SHELL_NONNULL(1, 3) bool actual_opaque_scalar_word(
     const char *text, size_t length, effect_bound_scalar_lookup_t *query) {
   actual_opaque_word_t word = {.query = query};
@@ -13349,7 +13361,9 @@ static SHELL_NONNULL(1, 2, 3, 4) bool build_measured_effect_shape(
            * field even when no byte extent has survived. Unknown count is
            * not encoded or used by the selected byte property. */
           if (!actual_opaque_scalar_word(cmd->tokens[i], cmd->token_lens[i],
-                                         &query))
+                                         &query) &&
+              !actual_opaque_positional_word(cmd->tokens[i], cmd->token_lens[i],
+                                             &query))
             return false;
           width = SIZE_MAX;
         } else {

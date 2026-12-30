@@ -18680,9 +18680,21 @@ static void test_label_bounds_actual_argv_bytes(void) {
                     &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "read -r v && label \"$v\" tail", &shape_limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, member.id);
+  check_with_limits(gate, "set -- \"$unknown\" && label \"$1\" tail",
+                    &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, member.id);
+  check_with_limits(
+      gate, "if probe; then set -- a; else set -- other; fi; label \"$1\" tail",
+      &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, member.id);
+  check_with_limits(
+      gate, "if probe; then set --; else set -- a; fi; label \"$1\" tail",
+      &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+
   st_policy_t *literal = command_policy("label abc tail");
   member.first.owner_policy = literal;
   CHECK(sg_gate_set_effect_rules(gate, &member, 1) == SG_OK);
+  check_with_limits(gate, "set -- \"$unknown\" && label \"$1\" tail",
+                    &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+
   check_with_limits(gate, "v=abc; if probe; then v=xyz; fi; label \"$v\" tail",
                     &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
   st_policy_free(literal);
