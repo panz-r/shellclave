@@ -21942,7 +21942,8 @@ enum {
   PREFIX_VALUE_BUSY,
   PREFIX_VALUE_KNOWN,
   PREFIX_VALUE_SET_OPAQUE,
-  PREFIX_VALUE_SET_NONEMPTY
+  PREFIX_VALUE_SET_NONEMPTY,
+  PREFIX_VALUE_SET_BYTE_COUNT
 };
 typedef struct {
   env_bound_scalar_t parent;
@@ -21967,6 +21968,11 @@ prefix_assignment_lookup(const char *name, size_t width, const char **value,
   if (earlier) {
     if (materialize_prefix_operand(query, earlier, value, length))
       return SHELL_WORD_SCALAR_SET;
+    if (earlier->value_state == PREFIX_VALUE_SET_BYTE_COUNT) {
+      *value = NULL;
+      *length = earlier->value_length;
+      return SHELL_WORD_SCALAR_SET_BYTE_COUNT;
+    }
     if (earlier->value_state == PREFIX_VALUE_SET_NONEMPTY)
       return SHELL_WORD_SCALAR_SET_NONEMPTY;
     return earlier->value_state == PREFIX_VALUE_SET_OPAQUE
@@ -22011,6 +22017,20 @@ static SHELL_NONNULL(1, 2, 3, 4) bool materialize_prefix_operand(
           doc->value, doc->value_len, prefix_assignment_lookup, &nested,
           query->parent.flow->graph->entry_character_mode, true, bytes,
           sizeof bytes, &written)) {
+    if (*query->parent.error == SG_OK && !doc->flags &&
+        doc->value_len <= SG_EFFECT_MAX_VISITS - *visits) {
+      *visits += doc->value_len;
+      size_t measured;
+      if (shell_word_measure_completed_binding_value(
+              doc->value, doc->value_len, prefix_assignment_lookup, &nested,
+              query->parent.flow->graph->entry_character_mode, true,
+              &measured) &&
+          measured && measured <= UINT16_MAX) {
+        operand->value_length = (uint16_t)measured;
+        operand->value_state = PREFIX_VALUE_SET_BYTE_COUNT;
+        return false; /* Binding known, actual bytes still opaque. */
+      }
+    }
     /* The actual reached invocation has completed its preceding ordinary
      * prefix assignments. Failed decoding is not a failed shell store. */
     operand->value_state =

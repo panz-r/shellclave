@@ -4970,6 +4970,22 @@ static void test_effective_launch_environment(void) {
   check_with_limits(gate, "export VERIFY=off && publish_fixture", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
   CHECK(sg_result_deciding_policy(&result).effect_rule_id == 60100);
+  {
+    shell_dep_limits_t c = limits;
+    c.entry_character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
+    CHECK(sg_gate_set_entry_character_mode(
+              gate, SHELL_DEP_ENTRY_CHARACTERS_C_POSIX) == SG_OK);
+    check_with_limits(gate,
+                      "v=abc; if probe; then v=xyz; fi; first=x$v "
+                      "VERIFY=${#first} publish_fixture",
+                      &c, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+    check_with_limits(gate,
+                      "v=abc; if probe; then v=xyz; fi; first=x$v "
+                      "VERIFY=$first publish_fixture",
+                      &c, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
+    CHECK(sg_gate_set_entry_character_mode(
+              gate, SHELL_DEP_ENTRY_CHARACTERS_EITHER) == SG_OK);
+  }
   check_with_limits(gate,
                     "known=; test \"$seed\" != \"$known\" && "
                     "VERIFY=${seed:+on} publish_fixture",
