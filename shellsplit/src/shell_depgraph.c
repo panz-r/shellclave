@@ -15491,7 +15491,12 @@ bool shell_dep_read_empty_ifs_prefix(const shell_dep_node_t *from,
 
 typedef struct {
   uint64_t bits[4];
-  bool allow_high, rejected;
+  /* The high alphabet is bounded independently of the payload. UTF-8
+   * delimiter membership uses complete encoded character keys. */
+  uint32_t high[64];
+  char pending[4];
+  uint8_t high_count, pending_count, mode;
+  bool rejected;
 } dep_read_ifs_t;
 
 static bool dep_read_ifs_white(unsigned char byte) {
@@ -15502,7 +15507,33 @@ static SHELL_NONNULL(3) bool dep_read_ifs_byte(unsigned char byte,
                                                size_t position, void *context) {
   (void)position;
   dep_read_ifs_t *ifs = context;
-  if (!byte || (byte >= 128u && !ifs->allow_high)) {
+  if (!byte) {
+    ifs->rejected = true;
+    return false;
+  }
+  if (ifs->pending_count ||
+      (byte >= 128u && ifs->mode == SHELL_DEP_ENTRY_CHARACTERS_UTF8)) {
+    ifs->pending[ifs->pending_count++] = (char)byte;
+    size_t width = shell_scalar_utf8_width(ifs->pending, ifs->pending_count);
+    if (!width) {
+      ifs->rejected = ifs->pending_count >= sizeof ifs->pending || byte < 128u;
+      return !ifs->rejected;
+    }
+    uint32_t key = 0u;
+    for (size_t j = 0; j < width; ++j)
+      key = (key << 8u) | (unsigned char)ifs->pending[j];
+    ifs->pending_count = 0u;
+    for (unsigned j = 0; j < ifs->high_count; ++j)
+      if (ifs->high[j] == key)
+        return true;
+    if (ifs->high_count == sizeof ifs->high / sizeof *ifs->high) {
+      ifs->rejected = true;
+      return false;
+    }
+    ifs->high[ifs->high_count++] = key;
+    return true;
+  }
+  if (byte >= 128u && ifs->mode != SHELL_DEP_ENTRY_CHARACTERS_C_POSIX) {
     ifs->rejected = true;
     return false;
   }
@@ -15520,11 +15551,10 @@ static SHELL_NONNULL(1, 3) bool dep_read_ifs_value(const char *text,
                                                    dep_read_ifs_t *ifs,
                                                    uint8_t mode) {
   size_t decoded;
-  *ifs = (dep_read_ifs_t){.allow_high =
-                              mode == SHELL_DEP_ENTRY_CHARACTERS_C_POSIX};
+  *ifs = (dep_read_ifs_t){.mode = mode};
   return !length || (shell_word_visit_static_value(
                          text, length, dep_read_ifs_byte, ifs, &decoded) &&
-                     !ifs->rejected);
+                     !ifs->pending_count && !ifs->rejected);
 }
 
 static SHELL_NONNULL(1, 2) bool dep_read_ifs_literal(const shell_dep_doc_t *doc,
@@ -15555,21 +15585,35 @@ typedef struct {
   size_t begin, end, next;
 } dep_read_field_t;
 
-static SHELL_NONNULL(1, 2,
-                     3) bool dep_read_ifs_delimits(const dep_read_ifs_t *ifs,
-                                                   const uint8_t *quoted,
-                                                   const char *bytes,
-                                                   size_t position) {
-  return !(quoted[position / 8u] & (1u << (position % 8u))) &&
-         dep_read_ifs_contains(ifs, (unsigned char)bytes[position]);
+static SHELL_NONNULL(1, 2, 3) size_t
+    dep_read_ifs_delimiter_width(const dep_read_ifs_t *ifs,
+                                 const uint8_t *quoted, const char *bytes,
+                                 size_t position, size_t length) {
+  if (quoted[position / 8u] & (1u << (position % 8u)))
+    return 0u;
+  unsigned char byte = (unsigned char)bytes[position];
+  if (ifs->mode != SHELL_DEP_ENTRY_CHARACTERS_UTF8 || byte < 128u)
+    return dep_read_ifs_contains(ifs, byte) ? 1u : 0u;
+  size_t width = shell_scalar_utf8_width(bytes + position, length - position);
+  if (!width)
+    return 0u;
+  uint32_t key = 0u;
+  for (size_t j = 0; j < width; ++j)
+    key = (key << 8u) | (unsigned char)bytes[position + j];
+  for (unsigned j = 0; j < ifs->high_count; ++j)
+    if (ifs->high[j] == key)
+      return width;
+  return 0u;
 }
+
 static SHELL_NONNULL(1, 2,
                      3) bool dep_read_ifs_whitespace(const dep_read_ifs_t *ifs,
                                                      const uint8_t *quoted,
                                                      const char *bytes,
                                                      size_t position) {
   return dep_read_ifs_white((unsigned char)bytes[position]) &&
-         dep_read_ifs_delimits(ifs, quoted, bytes, position);
+         !(quoted[position / 8u] & (1u << (position % 8u))) &&
+         dep_read_ifs_contains(ifs, (unsigned char)bytes[position]);
 }
 
 /* One Bash splitting step: trim initial IFS whitespace, stop at the first
@@ -15582,13 +15626,18 @@ static SHELL_NONNULL(1, 2, 3) dep_read_field_t
   while (begin < length && dep_read_ifs_whitespace(ifs, quoted, bytes, begin))
     ++begin;
   size_t end = begin;
-  while (end < length && !dep_read_ifs_delimits(ifs, quoted, bytes, end))
-    ++end;
+  while (end < length &&
+         !dep_read_ifs_delimiter_width(ifs, quoted, bytes, end, length)) {
+    size_t width = ifs->high_count
+                       ? shell_scalar_utf8_width(bytes + end, length - end)
+                       : 1u;
+    end += width ? width : 1u;
+  }
   size_t next = end;
   while (next < length && dep_read_ifs_whitespace(ifs, quoted, bytes, next))
     ++next;
-  if (next < length && dep_read_ifs_delimits(ifs, quoted, bytes, next))
-    ++next;
+  if (next < length)
+    next += dep_read_ifs_delimiter_width(ifs, quoted, bytes, next, length);
   while (next < length && dep_read_ifs_whitespace(ifs, quoted, bytes, next))
     ++next;
   return (dep_read_field_t){begin, end, next};
@@ -15674,10 +15723,13 @@ static SHELL_NONNULL(1, 3, 4) bool dep_read_literal_fields(
       local_ifs = true;
     }
   }
-  bool empty =
-      local_ifs && !(ifs.bits[0] | ifs.bits[1] | ifs.bits[2] | ifs.bits[3]);
+  bool empty = local_ifs && !ifs.high_count &&
+               !(ifs.bits[0] | ifs.bits[1] | ifs.bits[2] | ifs.bits[3]);
   bool unsplit = empty || targets.implicit || record.ignore_delimiter;
   if (!unsplit && !local_ifs)
+    return false;
+  if (!unsplit && ifs.high_count &&
+      !shell_scalar_valid_literal_utf8(result.bytes, record.first.bytes))
     return false;
   result.count = targets.implicit ? 1u : (uint8_t)targets.count;
   result.complete = record.first.terminated;
