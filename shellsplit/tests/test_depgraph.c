@@ -19983,6 +19983,40 @@ TEST(optind_literal_reset_does_not_admit_arbitrary_integer_writes) {
   pass_count++;
 }
 
+TEST(whole_capture_assignment_requires_one_direct_literal_child) {
+  const struct {
+    const char *script;
+    bool exact;
+  } cases[] = {
+      {"old=$(get_mode); rehearse; restore \"$old\"", true},
+      {"old=\"$( get_mode blue )\"; restore \"$old\"", true},
+      {"old=$(probe; get_mode); restore \"$old\"", false},
+      {"old=$(probe | get_mode); restore \"$old\"", false},
+      {"old=$(get_mode <cfg); restore \"$old\"", false},
+      {"old=x$(get_mode); restore \"$old\"", false},
+      {"old=$(get_mode) OTHER=1; restore \"$old\"", false},
+      {"old=$(get_mode \"$name\"); restore \"$old\"", false},
+  };
+  shell_dep_graph_t graph;
+  for (unsigned j = 0; j < sizeof cases / sizeof cases[0]; ++j) {
+    ASSERT(parse(cases[j].script, &graph) == SHELL_DEP_OK);
+    shell_dep_capture_relay_index_t index;
+    shell_dep_capture_relay_index_build(&graph, &index);
+    bool exact = false;
+    for (uint32_t i = 0; i < graph.edge_count; ++i) {
+      uint8_t document;
+      if (!shell_dep_single_capture_assignment(&graph, &index, i, &document))
+        continue;
+      ASSERT(!exact);
+      exact = true;
+      ASSERT(graph.nodes[document].doc.name_len == 3u);
+      ASSERT(!memcmp(graph.nodes[document].doc.name, "old", 3u));
+    }
+    ASSERT(exact == cases[j].exact);
+  }
+  pass_count++;
+}
+
 TEST(saved_match_slot_retains_its_ordinary_assignment_source) {
   const char source[] = "[[ inv42 =~ inv([0123456789]+) ]]; "
                         "saved=${BASH_REMATCH[1]}; bill \"$saved\"";
@@ -42945,6 +42979,7 @@ int main(int argc, char **argv) {
   RUN(read_retains_literal_inline_payload_and_its_original_open);
   RUN(optind_literal_reset_does_not_admit_arbitrary_integer_writes);
   RUN(literal_decimal_regex_publishes_typed_conditional_status);
+  RUN(whole_capture_assignment_requires_one_direct_literal_child);
   RUN(saved_match_slot_retains_its_ordinary_assignment_source);
   RUN(getopts_proves_only_a_bounded_parent_request_shape);
   RUN(read_local_inline_line_does_not_infer_an_inherited_cursor);

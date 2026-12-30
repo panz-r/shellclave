@@ -3725,6 +3725,15 @@ void shell_dep_capture_relay_index_build(const shell_dep_graph_t *graph,
                                          shell_dep_capture_relay_index_t *out)
     SHELL_NONNULL(1, 2);
 
+/* A whole substitution assigned to one plain scalar, with only the
+ * represented direct literal-argv producer in its source span. The
+ * selected SUBST edge still supplies the producer and assignment owners.
+ * This proves the binding's shape, not bytes, success, or later liveness. */
+bool shell_dep_single_capture_assignment(
+    const shell_dep_graph_t *graph,
+    const shell_dep_capture_relay_index_t *index, uint32_t edge_id,
+    uint8_t *document) SHELL_NONNULL(1, 2, 4);
+
 typedef struct {
   uint8_t receiver;
   size_t appended_newlines;

@@ -35657,6 +35657,64 @@ static SHELL_NONNULL(1, 2) bool dep_whole_capture_contains_producer(
          producer->token_lens[0] <= close - command;
 }
 
+bool shell_dep_single_capture_assignment(
+    const shell_dep_graph_t *graph,
+    const shell_dep_capture_relay_index_t *index, uint32_t edge_id,
+    uint8_t *document) {
+  if (graph->status != SHELL_DEP_STATUS_OK || graph->sair_source ||
+      !dep_direct_stdout_capture(graph, edge_id))
+    return false;
+  const shell_dep_edge_t *edge = &graph->edges[edge_id];
+  const shell_dep_node_t *destination = &graph->nodes[edge->to];
+  const shell_dep_node_t *source = &graph->nodes[edge->from];
+  const shell_dep_cmd_t *store = &destination->cmd, *producer = &source->cmd;
+  uint8_t assigned = index->assignment[edge->to];
+  if (!assigned || assigned == UINT8_MAX || destination->execution_ordinal ||
+      source->execution_ordinal || store->kind != SHELL_COMMAND_SIMPLE ||
+      store->token_count || store->has_redirections || store->backgrounded ||
+      store->status_pipeline || store->pipeline_negated ||
+      producer->kind != SHELL_COMMAND_SIMPLE || producer->has_redirections ||
+      producer->backgrounded || producer->status_pipeline ||
+      producer->pipeline_negated || producer->pipeline_time_mode ||
+      !producer->effective_command_known || !producer->token_count ||
+      producer->effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT ||
+      producer->effective_command_token || producer->group_depth ||
+      !dep_pipeline_literal_arguments(producer))
+    return false;
+  const shell_dep_doc_t *capture = &graph->nodes[assigned - 1u].doc;
+  if (capture->flags || !capture->value || !capture->name ||
+      !shell_builtin_plain_scalar_name(capture->name, capture->name_len))
+    return false;
+  dep_token_t rhs = {capture->value, capture->value_len};
+  if (!dep_whole_capture_contains_producer(&rhs, producer, false))
+    return false;
+  size_t end = rhs.len, start = 2u;
+  if (rhs.start[0] == '"') {
+    ++start;
+    --end;
+  }
+  --end; /* The whole substitution's closing parenthesis. */
+  for (uint32_t j = 0; j < producer->token_count; ++j) {
+    uintptr_t token = (uintptr_t)producer->tokens[j];
+    uintptr_t body = (uintptr_t)rhs.start;
+    if (token < body + start || token > body + end ||
+        producer->token_lens[j] > body + end - token)
+      return false;
+    size_t at = (size_t)(token - body);
+    for (; start < at; ++start)
+      if (rhs.start[start] != ' ' && rhs.start[start] != '\t' &&
+          rhs.start[start] != '\n')
+        return false;
+    start = at + producer->token_lens[j];
+  }
+  for (; start < end; ++start)
+    if (rhs.start[start] != ' ' && rhs.start[start] != '\t' &&
+        rhs.start[start] != '\n')
+      return false;
+  *document = (uint8_t)(assigned - 1u);
+  return true;
+}
+
 bool shell_dep_printf_capture_replay(
     const shell_dep_graph_t *graph,
     const shell_dep_capture_relay_index_t *index, uint32_t edge_id,
