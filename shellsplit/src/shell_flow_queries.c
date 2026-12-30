@@ -7231,6 +7231,49 @@ static bool flow_getopts_selected_word(flow_getopts_actual_data_t *actual,
                                 actual->frames[actual->owner].count, word);
 }
 
+/* Exact original-frame coordinate, independent of its bytes. */
+static bool flow_getopts_forwarded_position(flow_getopts_actual_data_t *actual,
+                                            unsigned selected,
+                                            unsigned *index) {
+  unsigned token, at;
+  flow_getopts_data_word_t word;
+  if (!flow_getopts_selected_word(actual, selected, &token, &at, &word))
+    return false;
+  shell_flow_positional_frame_t frame = actual->frames[actual->owner];
+  if (token == SHELL_FLOW_NO_OWNER) {
+    *index = at + 1u;
+    return true;
+  }
+  const shell_dep_cmd_t *cmd = &actual->dep->nodes[actual->owner].cmd;
+  switch (word.kind) {
+  case FLOW_GETOPTS_VECTOR:
+    *index = word.span.skipped + at + 1u;
+    return true;
+  case FLOW_GETOPTS_JOIN:
+    if (word.span.count != 1u)
+      return false;
+    *index = word.span.skipped + 1u;
+    return true;
+  case FLOW_GETOPTS_AFFIX:
+    if (!frame.count || (!at && word.affix.prefix_length) ||
+        (at + 1u == word.fields && word.affix.suffix_length))
+      return false;
+    *index = at + 1u;
+    return true;
+  case FLOW_GETOPTS_REPEAT: {
+    unsigned second, copies;
+    return shell_reached_positional_repeated_field(
+               frame.count, word.repetitions, at, index, &second, &copies) &&
+           copies == 1u;
+  }
+  case FLOW_GETOPTS_SCALAR:
+    return shell_word_quoted_positional_reference(
+               cmd->tokens[token], cmd->token_lens[token], index) &&
+           frame.count != UINT8_MAX && *index <= frame.count;
+  }
+  return false;
+}
+
 static bool flow_getopts_actual_data_read(unsigned selected, char *bytes,
                                           size_t capacity, size_t *written,
                                           void *context) {
@@ -7370,6 +7413,19 @@ static bool flow_getopts_actual_cursor_compatible(
                              r = {dep,  flow,  schedule, frames, remaining,
                                   next, false, NULL,     NULL,   {.count = 0u}};
   for (unsigned j = 0; j < compared; ++j) {
+    if (left && right && frames[previous].identity &&
+        frames[previous].identity == frames[next].identity) {
+      unsigned li, ri;
+      if (flow_getopts_forwarded_position(&l, j, &li) &&
+          flow_getopts_forwarded_position(&r, j, &ri) &&
+          li + frames[previous].identity_skipped ==
+              ri + frames[next].identity_skipped)
+        continue;
+      if (l.limited || r.limited) {
+        *limited = true;
+        return false;
+      }
+    }
     char a[8192], b[8192];
     size_t an, bn;
     if (!flow_getopts_actual_batch_field(&batches[previous], left, &l, j, a,

@@ -15777,6 +15777,25 @@ static void test_literal_getopts_continuation_observes_selected_option(void) {
         "logtool discard \"$choice\"",
         SG_EFFECT_NO_MATCH, 0, 0);
 
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_ARITH) == SG_OK);
+  check(gate,
+        "OPTIND=1 && set -- skip -a \"$unknown\" -b && "
+        "getopts a:b choice \"${@:2}\" && getopts a:b choice \"${@:2}\" && "
+        "logtool discard \"$choice\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(
+      gate,
+      "OPTIND=1 && set -- skip -a \"$unknown\" -b && "
+      "getopts a:b choice \"${@:2}\" && shift && getopts a:b choice \"$@\" && "
+      "logtool discard \"$choice\"",
+      SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "OPTIND=1 && set -- skip -a \"$unknown\" -b && "
+        "getopts a:b choice \"${@:2}\" && set -- skip -a \"$unknown\" -b && "
+        "getopts a:b choice \"${@:2}\" && logtool discard \"$choice\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT) == SG_OK);
 
   check(gate,
         "OPTIND=1 && set -- -a \"$unknown\" -b && getopts a:b choice && "
