@@ -3295,6 +3295,27 @@ static SHELL_NONNULL(1,
          shell_source_word_static_equals(word->source, word->length, literal);
 }
 
+bool shell_test_counted_string_equality_words(const shell_test_value_t *words,
+                                              size_t count, bool bracket,
+                                              unsigned operands[2],
+                                              bool *equal_on_success) {
+  if (!count || count > 5u ||
+      (bracket && !test_source_equals(&words[count - 1u], "]")))
+    return false;
+  size_t end = count - bracket;
+  unsigned first = end == 4u && test_source_equals(&words[0], "!") ? 1u : 0u;
+  if (end != first + 3u)
+    return false;
+  bool equal = test_source_equals(&words[first + 1u], "=") ||
+               test_source_equals(&words[first + 1u], "==");
+  if (!equal && !test_source_equals(&words[first + 1u], "!="))
+    return false;
+  operands[0] = first;
+  operands[1] = first + 2u;
+  *equal_on_success = equal != !!first;
+  return true;
+}
+
 bool shell_test_scalar_string_recipe(const shell_test_value_t *words,
                                      size_t count, bool bracket,
                                      shell_test_scalar_string_recipe_t *out) {
@@ -3322,10 +3343,12 @@ bool shell_test_scalar_string_recipe(const shell_test_value_t *words,
      * tests string equality, not patterns and not the possibly
      * operator-looking scalar value. A nonempty literal remains a
      * passive test but neither result exclusively establishes emptiness. */
-    bool equal = test_source_equals(&words[first + 1u], "=") ||
-                 test_source_equals(&words[first + 1u], "==");
-    if (!equal && !test_source_equals(&words[first + 1u], "!="))
+    unsigned operands[2];
+    bool equal_on_success;
+    if (!shell_test_counted_string_equality_words(words, count, bracket,
+                                                  operands, &equal_on_success))
       return false;
+    bool equal = equal_on_success != invert;
     const char *name;
     size_t width;
     if (!words[first].source ||
@@ -3362,13 +3385,56 @@ bool shell_test_scalar_string_recipe(const shell_test_value_t *words,
   return true;
 }
 
+bool shell_test_scalar_affix_witness(const shell_test_value_t *words,
+                                     unsigned count, bool bracket,
+                                     shell_dep_scalar_equality_witness_t *test,
+                                     char *bytes, size_t capacity,
+                                     size_t *written, unsigned *operand) {
+  unsigned operands[2];
+  bool equal_on_success;
+  if (!shell_test_counted_string_equality_words(words, count, bracket, operands,
+                                                &equal_on_success))
+    return false;
+  for (unsigned side = 0; side < 2; ++side) {
+    const shell_test_value_t *literal = &words[operands[side ^ 1u]];
+    const shell_test_value_t *affix = &words[operands[side]];
+    size_t length, width, value_length;
+    const char *name, *value;
+    if (!literal->source || !affix->source ||
+        !shell_word_write_static_argument(literal->source, literal->length,
+                                          bytes, capacity, &length) ||
+        !shell_word_inverse_quoted_scalar_affix(affix->source, affix->length,
+                                                bytes, length, &name, &width,
+                                                &value, &value_length))
+      continue;
+    memmove(bytes, value, value_length);
+    *test =
+        (shell_dep_scalar_equality_witness_t){name, width, equal_on_success};
+    *written = value_length;
+    if (operand)
+      *operand = operands[side];
+    return true;
+  }
+  return false;
+}
+
 bool shell_test_scalar_observation(const shell_test_value_t *words,
                                    size_t count, bool bracket,
                                    shell_dep_scalar_string_test_t *out,
                                    unsigned *operand) {
   shell_test_scalar_string_recipe_t recipe;
-  if (!shell_test_scalar_string_recipe(words, count, bracket, &recipe))
-    return false;
+  if (!shell_test_scalar_string_recipe(words, count, bracket, &recipe)) {
+    shell_dep_scalar_equality_witness_t witness;
+    char bytes[SHELL_SCALAR_OPERAND_BYTES];
+    size_t length;
+    if (!shell_test_scalar_affix_witness(words, (unsigned)count, bracket,
+                                         &witness, bytes, sizeof bytes, &length,
+                                         operand))
+      return false;
+    *out = (shell_dep_scalar_string_test_t){witness.name, witness.name_length,
+                                            SHELL_DEP_RETURN_UNPROVED};
+    return true;
+  }
   *out = recipe.test;
   if (operand)
     *operand = recipe.operand;
@@ -3393,18 +3459,13 @@ bool shell_test_scalar_comparison(const shell_test_value_t *words, size_t count,
                                   bool bracket,
                                   shell_dep_scalar_comparison_t *out,
                                   unsigned operands[2]) {
-  if (!count || count > 5u ||
-      (bracket && !test_source_equals(&words[count - 1u], "]")))
+  unsigned roles[2];
+  bool equal_on_success;
+  if (!shell_test_counted_string_equality_words(words, count, bracket, roles,
+                                                &equal_on_success))
     return false;
-  size_t end = count - bracket;
-  unsigned first = end == 4u && test_source_equals(&words[0], "!") ? 1u : 0u;
-  if (end != first + 3u)
-    return false;
-  bool equal = test_source_equals(&words[first + 1u], "=") ||
-               test_source_equals(&words[first + 1u], "==");
-  if (!equal && !test_source_equals(&words[first + 1u], "!="))
-    return false;
-  shell_dep_scalar_comparison_t test = {.unequal = equal == !!first};
+  unsigned first = roles[0];
+  shell_dep_scalar_comparison_t test = {.unequal = !equal_on_success};
   if (!test_comparison_reference(&words[first], &test.left,
                                  &test.left_length) ||
       !test_comparison_reference(&words[first + 2u], &test.right,

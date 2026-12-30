@@ -95,6 +95,12 @@ bool shell_word_visit_static_argument(const char *text, size_t length,
                                       void *context, size_t *decoded_length)
     SHELL_NONNULL(1, 5);
 
+/* Copy the complete certified ordinary static field using the same
+ * bounded visitor; failure does not publish written. */
+bool shell_word_write_static_argument(const char *text, size_t length,
+                                      char *destination, size_t capacity,
+                                      size_t *written) SHELL_NONNULL(1, 3, 5);
+
 /* Decode one complete contiguous one-byte parameter spelling ($x or
  * ${x}) of a name in the supplied NUL-terminated alphabet. Zero is none.
  * With quoted=true, require one surrounding double-quote pair; otherwise

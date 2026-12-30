@@ -196,6 +196,23 @@ typedef struct {
 
 /* The counted source comparison exposes the literal and exact polarity
  * for a consumer already holding a known scalar. */
+/* Counted test/[ string equality source shape, before list negation.
+ * The caller separately admits both operands as one field. */
+bool shell_test_counted_string_equality_words(const shell_test_value_t *words,
+                                              size_t count, bool bracket,
+                                              unsigned operands[2],
+                                              bool *equal_on_success)
+    SHELL_NONNULL(1, 4, 5);
+
+/* Same counted recipe for one injective quoted scalar-affix field versus
+ * one literal. The designated raw return observes the nonempty middle. */
+bool shell_test_scalar_affix_witness(const shell_test_value_t *words,
+                                     unsigned count, bool bracket,
+                                     shell_dep_scalar_equality_witness_t *test,
+                                     char *bytes, size_t capacity,
+                                     size_t *written, unsigned *operand)
+    SHELL_NONNULL(1, 4, 5, 7);
+
 bool shell_test_scalar_string_recipe(const shell_test_value_t *words,
                                      size_t count, bool bracket,
                                      shell_test_scalar_string_recipe_t *out)

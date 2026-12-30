@@ -861,6 +861,19 @@ static SHELL_NONNULL(3) bool literal_prefix_byte(unsigned char byte,
   return true;
 }
 
+bool shell_word_write_static_argument(const char *text, size_t length,
+                                      char *destination, size_t capacity,
+                                      size_t *written) {
+  literal_prefix_sink_t sink = {.data = destination, .capacity = capacity};
+  size_t decoded;
+  if (!shell_word_visit_static_argument(text, length, literal_prefix_byte,
+                                        &sink, &decoded) ||
+      sink.overflow || sink.used != decoded)
+    return false;
+  *written = decoded;
+  return true;
+}
+
 bool shell_word_write_assignment_literal(const char *value, size_t length,
                                          char *destination, size_t capacity,
                                          size_t *written) {

@@ -29044,9 +29044,25 @@ uint8_t shell_dep_bound_scalar_string_return(const shell_dep_cmd_t *cmd,
     unsigned count;
     bool bracket;
     shell_test_scalar_string_recipe_t recipe;
-    if (!dep_retained_scalar_test_words(cmd, words, &count, &bracket) ||
-        !shell_test_scalar_string_recipe(words, count, bracket, &recipe))
+    if (!dep_retained_scalar_test_words(cmd, words, &count, &bracket))
       return SHELL_DEP_RETURN_UNPROVED;
+    if (!shell_test_scalar_string_recipe(words, count, bracket, &recipe)) {
+      shell_dep_scalar_equality_witness_t witness;
+      char expected[SHELL_SCALAR_OPERAND_BYTES];
+      size_t width;
+      if (!shell_test_scalar_affix_witness(words, count, bracket, &witness,
+                                           expected, sizeof expected, &width,
+                                           NULL) ||
+          name_length != witness.name_length ||
+          memcmp(name, witness.name, name_length))
+        return SHELL_DEP_RETURN_UNPROVED;
+      bool matches =
+          length == width && shell_test_span_equal(value, expected, length);
+      if (shell_source_work_exhausted())
+        return SHELL_DEP_RETURN_UNPROVED;
+      return matches == witness.equal_on_success ? SHELL_DEP_RETURN_SUCCESS
+                                                 : SHELL_DEP_RETURN_FAILURE;
+    }
     test = recipe.test;
     match_success = recipe.match_success;
     if (recipe.literal != UINT_MAX)
@@ -29104,10 +29120,12 @@ bool shell_dep_scalar_equality_witness_bytes(
     unsigned count;
     bool bracket;
     shell_test_scalar_string_recipe_t recipe;
-    if (!dep_retained_scalar_test_words(cmd, words, &count, &bracket) ||
-        !shell_test_scalar_string_recipe(words, count, bracket, &recipe) ||
-        recipe.literal == UINT_MAX)
+    if (!dep_retained_scalar_test_words(cmd, words, &count, &bracket))
       return false;
+    if (!shell_test_scalar_string_recipe(words, count, bracket, &recipe) ||
+        recipe.literal == UINT_MAX)
+      return shell_test_scalar_affix_witness(words, count, bracket, test, bytes,
+                                             capacity, written, NULL);
     selected = recipe.test;
     literal = (dep_token_t){words[recipe.literal].source,
                             words[recipe.literal].length};
@@ -29176,8 +29194,19 @@ bool shell_dep_scalar_string_test_name(const shell_dep_cmd_t *cmd,
                                        const char **out_name,
                                        size_t *out_length) {
   shell_dep_scalar_string_test_t test;
-  if (!shell_dep_scalar_string_test(cmd, &test))
-    return false;
+  if (!shell_dep_scalar_string_test(cmd, &test)) {
+    /* The affine inverse supplies a passive name even though no direct
+     * whole-scalar test recipe exists. Its value witness is independent. */
+    shell_dep_scalar_equality_witness_t witness;
+    char bytes[SHELL_SCALAR_OPERAND_BYTES];
+    size_t written;
+    if (!shell_dep_scalar_equality_witness_bytes(cmd, &witness, bytes,
+                                                 sizeof bytes, &written))
+      return false;
+    *out_name = witness.name;
+    *out_length = witness.name_length;
+    return true;
+  }
   *out_name = test.name;
   *out_length = test.name_length;
   return true;
