@@ -48,7 +48,7 @@ typedef struct {
   shell_dep_printf_assignment_request_t target;
   unsigned char option;
   uint8_t raw_return;
-  bool optarg_present;
+  bool optarg_present, optarg_length_known;
   size_t optarg_length;
 } shell_dep_getopts_fresh_result_t;
 bool shell_dep_getopts_fresh_literal_result(

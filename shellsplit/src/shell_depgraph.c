@@ -16580,12 +16580,14 @@ static SHELL_NONNULL(1, 2) bool dep_getopts_fresh_result(
     out->raw_return = SHELL_DEP_RETURN_SUCCESS;
     out->optarg_present = optstring.length && optstring.head[0] == ':';
     out->optarg_length = out->optarg_present ? 1u : 0u;
+    out->optarg_length_known = out->optarg_present;
     return true;
   }
   if (selected + 1u < optstring.head + optstring.length && selected[1] == ':') {
     if (first.length > 2u) {
       out->optarg_present = true;
       out->optarg_length = first.length - 2u;
+      out->optarg_length_known = true;
     } else {
       dep_static_word_t argument;
       if (following >= cmd->token_count) {
@@ -16594,14 +16596,26 @@ static SHELL_NONNULL(1, 2) bool dep_getopts_fresh_result(
         out->raw_return = SHELL_DEP_RETURN_SUCCESS;
         out->optarg_present = silent;
         out->optarg_length = silent ? 1u : 0u;
+        out->optarg_length_known = silent;
         return true;
       }
-      if (!dep_static_word(&(dep_token_t){cmd->tokens[following],
-                                          cmd->token_lens[following]},
-                           &argument))
-        return false;
-      out->optarg_present = true;
-      out->optarg_length = argument.length;
+      if (dep_getopts_completed_word(cmd, following, &argument, binding,
+                                     context, characters)) {
+        out->optarg_present = true;
+        out->optarg_length_known = true;
+        out->optarg_length = argument.length;
+      } else {
+        /* An independently certified whole quoted scalar contributes one
+         * actual argument even when its bytes are opaque or empty. The
+         * option itself still has the same selected raw result. */
+        const char *word = cmd->tokens[following];
+        size_t width = cmd->token_lens[following];
+        if (!dep_getopts_passive_scalar_field(word, width) &&
+            shell_expand_positional_word(word, width) !=
+                SHELL_POSITIONAL_WORD_JOINED)
+          return false;
+        out->optarg_present = true;
+      }
     }
   }
   out->option = (unsigned char)first.head[1];
