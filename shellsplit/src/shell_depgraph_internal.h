@@ -32,6 +32,10 @@ typedef struct {
 bool shell_dep_read_static_target_index(const shell_dep_cmd_t *cmd,
                                         shell_dep_read_target_index_t *out)
     SHELL_NONNULL(1, 2);
+/* An ordinary actual target selected after the first named target. */
+bool shell_dep_read_later_target(const shell_dep_cmd_t *cmd, const char *name,
+                                 size_t width) SHELL_NONNULL(1, 2);
+
 bool shell_dep_printf_dynamic_assignment_source(
     const shell_dep_graph_t *graph, uint32_t owner,
     shell_dep_printf_scalar_ref_t *source) SHELL_NONNULL(1, 3);

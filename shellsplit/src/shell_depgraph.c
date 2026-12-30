@@ -16715,6 +16715,21 @@ bool shell_dep_read_static_target_index(const shell_dep_cmd_t *cmd,
   return out->count || out->implicit;
 }
 
+bool shell_dep_read_later_target(const shell_dep_cmd_t *cmd, const char *name,
+                                 size_t width) {
+  shell_dep_read_target_index_t index;
+  if (!shell_dep_read_static_target_index(cmd, &index))
+    return false;
+  for (uint16_t j = 1u; j < index.count; ++j) {
+    uint8_t token = index.tokens[j];
+    if (dep_token_static_span_equals(
+            &(dep_token_t){cmd->tokens[token], cmd->token_lens[token]}, name,
+            width))
+      return true;
+  }
+  return false;
+}
+
 bool shell_dep_job_analysis_preserves_scalar(const shell_dep_cmd_t *cmd,
                                              const char *name, size_t length) {
   if ((cmd->group_kinds & SHELL_GROUP_SUBSHELL) ||

@@ -1580,7 +1580,7 @@ typedef struct {
   uint16_t target_count;
   bool target_overflow;
   shell_flow_owner_set_t unset_writers, nullish_observers, multi_read_success,
-      multi_read_assigned_failures;
+      multi_read_assigned_failures, multi_read_empty_ifs;
   /* Complete census of admitted direct copy operands, independent of
    * whether their current bytes can be resolved. */
   shell_dep_printf_scalar_ref_t copy_source[SHELL_DEP_MAX_NODES];
