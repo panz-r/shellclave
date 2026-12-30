@@ -34330,6 +34330,7 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
                               uint32_t *visits) {
   if (parent->outstanding_waits_ready)
     return SG_OK;
+  ensure_flow_schedule(&parent->graph, &parent->reached, &parent->schedule);
   unsigned points = parent->graph.point_count;
   if (points > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
@@ -34879,6 +34880,20 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t eval_fifo_rendezvous(
       return error;
     if (launch != SHELL_FLOW_NO_OWNER && !edge_for_owner[launch])
       continue;
+    if (launch == SHELL_FLOW_NO_OWNER && wait == SHELL_DEP_WAIT_OTHER) {
+      shell_dep_wait_result_request_t request;
+      if (shell_dep_wait_parent_result_request(&graph->nodes[who].cmd,
+                                               &request) &&
+          request.named_count == 2u && request.force) {
+        error = prepare_outstanding_waits(graph, parent, visits);
+        if (error != SG_OK)
+          return error;
+        uint8_t a = parent->outstanding_waits.pair_launch[0][who];
+        uint8_t b = parent->outstanding_waits.pair_launch[1][who];
+        if (a && b && !edge_for_owner[a - 1u] && !edge_for_owner[b - 1u])
+          continue;
+      }
+    }
     shell_flow_point_insert(&barriers, at);
   }
   for (uint16_t i = 0; i < parent->commands.setup_count; ++i) {

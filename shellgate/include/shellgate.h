@@ -4448,8 +4448,9 @@ typedef enum {
    * unmatched async opens at any prefix. An opposite async open can
    * pair; an opposite foreground setup must pair before its body.
    * Completion or a wait that may select an unmatched endpoint cannot
-   * pass. A directly named last child or guarded saved handle can be
-   * ruled out if its exact launch belongs to neither declared role.
+   * pass. A directly named last child, guarded saved handle or exact
+   * forced two-candidate request can be ruled out if all its possible
+   * source launches belong to neither declared role.
    * Same-shell branches can carry
    * alternative peer counts independently.
    * Only acyclic parent continuations are checked in this form.
