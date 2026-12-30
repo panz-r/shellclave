@@ -5006,7 +5006,10 @@ bool shell_flow_literal_scalar_catalog_build_limited(
                       shell_dep_read_static_target_index(cmd, &read_targets) &&
                       read_targets.count > 1u;
       bool assigned =
-          failure && (cmd->read_plain_target_argument || multiple) &&
+          failure &&
+          (cmd->read_plain_target_argument || multiple ||
+           shell_dep_read_implicit_reply_effect(cmd) ==
+               SHELL_DEP_READ_SCALAR_REPLACE) &&
           (cmd->read_outcomes & SHELL_DEP_READ_ASSIGNED_FAILURE) &&
           !(cmd->read_outcomes &
             (SHELL_DEP_READ_UNASSIGNED_FAILURE | SHELL_DEP_READ_UNPROVED)) &&

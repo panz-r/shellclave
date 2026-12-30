@@ -15270,12 +15270,19 @@ static SHELL_NONNULL(1, 3) const shell_dep_cmd_t *dep_read_plain_command(
   const shell_dep_cmd_t *cmd = &node->cmd;
   const char *name;
   size_t length;
-  if (!shell_dep_read_plain_target(cmd, &name, &length))
-    return NULL;
-  unsigned target =
-      cmd->effective_command_token + cmd->read_plain_target_argument;
-  if (cmd->token_count != target + 1u)
-    return NULL;
+  unsigned target;
+  if (shell_dep_read_plain_target(cmd, &name, &length)) {
+    target = cmd->effective_command_token + cmd->read_plain_target_argument;
+    if (cmd->token_count != target + 1u)
+      return NULL;
+  } else {
+    shell_dep_read_scalar_effect_t reply =
+        shell_dep_read_implicit_reply_effect(cmd);
+    if (reply != SHELL_DEP_READ_SCALAR_REPLACE &&
+        reply != SHELL_DEP_READ_SCALAR_EMPTY)
+      return NULL;
+    target = cmd->token_count;
+  }
   uint8_t *delimiter = &record->delimiter;
   *delimiter = '\n';
   record->character_mode = graph->entry_character_mode;
@@ -15432,8 +15439,14 @@ static SHELL_NONNULL(1, 3, 4, 6, 7) bool dep_read_literal_value(
   const shell_dep_node_t *node = &graph->nodes[owner];
   const char *name;
   size_t width;
-  if (node->type != SHELL_NODE_CMD ||
-      !shell_dep_read_plain_target(&node->cmd, &name, &width))
+  if (node->type != SHELL_NODE_CMD)
+    return false;
+  bool implicit = shell_dep_read_implicit_reply_effect(&node->cmd) ==
+                  SHELL_DEP_READ_SCALAR_REPLACE;
+  if (implicit) {
+    name = "REPLY";
+    width = 5u;
+  } else if (!shell_dep_read_plain_target(&node->cmd, &name, &width))
     return false;
   bool empty = false;
   for (uint32_t j = 0; j < graph->edge_count; ++j) {
@@ -15445,8 +15458,8 @@ static SHELL_NONNULL(1, 3, 4, 6, 7) bool dep_read_literal_value(
       empty = true;
     }
   }
-  if (!empty)
-    return false; /* Framing alone is not the selected scalar value. */
+  if (!empty && !implicit)
+    return false; /* Explicit named targets require a proved unsplit frame. */
   char scratch[256];
   dep_read_record_t record = {.output = scratch, .capacity = sizeof scratch};
   if (!frame(graph, owner, &record) || record.first.bytes > capacity)
