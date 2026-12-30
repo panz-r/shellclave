@@ -12551,6 +12551,14 @@ test_read_inline_delivery_waives_only_empty_or_complete_records(void) {
   rule.read_recovery_preserve_scalar = false;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   rule.read_recovery_preserve_scalar = true;
+  check(gate, "IFS= read -rn2 item < <(printf '%s' 'abé')", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "IFS= read -rn3 item < <(printf '%s' 'abé')", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "IFS= read -rn8 -d : item < <(echo 'a:é')", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "IFS= read -rn2 -d : item < <(echo 'é:a')", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
   shell_dep_limits_t c = SHELL_DEP_LIMITS_DEFAULT;
   c.entry_character_mode = SHELL_DEP_ENTRY_CHARACTERS_C_POSIX;
   CHECK(sg_gate_set_entry_character_mode(

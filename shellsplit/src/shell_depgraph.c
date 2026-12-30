@@ -35418,7 +35418,7 @@ static SHELL_NONNULL(1, 3) bool dep_printf_record_cycles(
 /* UTF-8 bytes may cross operand boundaries. Stream supported output into
  * the same validated frame used by inline input; repeated formats compile
  * literal fragments once into a bounded recipe. */
-static SHELL_NONNULL(1, 3) bool dep_read_utf8_printf_record(
+static SHELL_NONNULL(1, 3) bool dep_read_counted_printf_record(
     const shell_dep_graph_t *graph, uint32_t owner, dep_read_record_t *record) {
   uint32_t at;
   bool after_options;
@@ -35465,16 +35465,18 @@ static SHELL_NONNULL(1, 3) bool dep_read_local_process_record(
     return false;
   uint32_t producer = cmd->read_input_local_process_source - 1u;
   if (record->count &&
-      record->character_mode == SHELL_DEP_ENTRY_CHARACTERS_UTF8) {
-    dep_read_record_t utf8 = *record;
-    if (dep_read_utf8_printf_record(graph, producer, &utf8)) {
-      *record = utf8;
+      record->character_mode != SHELL_DEP_ENTRY_CHARACTERS_C_POSIX) {
+    /* Without a locale attestation, the same sink admits only ASCII until
+     * the frame is complete. Unrelated later high bytes do not undo it. */
+    dep_read_record_t framed = *record;
+    if (dep_read_counted_printf_record(graph, producer, &framed)) {
+      *record = framed;
       return true;
     }
-    utf8 = *record;
-    if (dep_echo_literal_shape(graph, producer, NULL, NULL, '\n', &utf8) &&
-        !utf8.utf8_bytes) {
-      *record = utf8;
+    framed = *record;
+    if (dep_echo_literal_shape(graph, producer, NULL, NULL, '\n', &framed) &&
+        !framed.utf8_bytes) {
+      *record = framed;
       return true;
     }
   }
