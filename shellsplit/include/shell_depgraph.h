@@ -3927,17 +3927,48 @@ bool shell_dep_read_local_inline_record(const shell_dep_graph_t *graph,
                                         shell_dep_text_first_record_t *out)
     SHELL_NONNULL(1, 3);
 
+enum { SHELL_DEP_READ_LITERAL_BYTES = 256 };
+typedef struct {
+  uint16_t offset, length;
+  uint8_t target_token; /* UINT8_MAX designates implicit REPLY. */
+} shell_dep_read_literal_field_t;
+typedef struct {
+  char bytes[SHELL_DEP_READ_LITERAL_BYTES];
+  shell_dep_read_literal_field_t fields[SHELL_DEP_MAX_TOKENS];
+  uint8_t count;
+  bool complete;
+} shell_dep_read_literal_fields_t;
+
+/* A single bounded actual inline or process-input frame, with independently
+ * certified literal IFS or an unsplit request. Each field borrows a slice
+ * of the one decoded record, in target assignment order (including empty
+ * values and repeated target occurrences). This conditional frame is not
+ * evidence of delivery, assignment success, or absence of I/O errors.
+ * On false the output is unchanged. */
+bool shell_dep_read_local_literal_fields(const shell_dep_graph_t *graph,
+                                         uint32_t owner,
+                                         shell_dep_read_literal_fields_t *out)
+    SHELL_NONNULL(1, 3);
+
 typedef struct {
   const char *name;
   size_t name_length;
   bool complete; /* Delimiter or count, rather than EOF, framed the value. */
 } shell_dep_read_literal_value_t;
 
+/* Select the surviving first destination and value from a complete
+ * field projection of this same command. Later duplicates do not borrow
+ * the first field. Outputs are unchanged on false. */
+bool shell_dep_read_literal_fields_primary(
+    const shell_dep_cmd_t *cmd, const shell_dep_read_literal_fields_t *fields,
+    shell_dep_read_literal_value_t *out, char *bytes, size_t capacity,
+    size_t *length) SHELL_NONNULL(1, 2, 3, 4, 6);
+
 /* Conditional bounded scalar bytes of an own literal inline read, only
- * with a separately certified empty IFS prefix. Uses the identical escape
- * and delimiter/count stream as the framing query. This does not assert
- * actual delivery, a read status, assignability or the absence of I/O errors.
- * On false outputs remain unchanged. */
+ * with a separately certified literal IFS prefix or unsplit request. Uses the
+ * identical escape and delimiter/count stream as the framing query. This does
+ * not assert actual delivery, a read status, assignability or the absence of
+ * I/O errors. On false outputs remain unchanged. */
 bool shell_dep_read_local_inline_value(const shell_dep_graph_t *graph,
                                        uint32_t owner,
                                        shell_dep_read_literal_value_t *out,
@@ -3980,7 +4011,8 @@ bool shell_dep_read_local_process_line(const shell_dep_graph_t *graph,
  * with the same strict character decoder as inline input. Non-raw records
  * stream through the same escape decoder as inline input. */
 /* Exact bounded scalar frame, conditional on delivery from the independently
- * certified own process-substitution literal producer, with empty IFS. */
+ * certified own process-substitution literal producer, with certified IFS or an
+ * unsplit request. */
 bool shell_dep_read_local_process_value(const shell_dep_graph_t *graph,
                                         uint32_t owner,
                                         shell_dep_read_literal_value_t *out,

@@ -15604,44 +15604,36 @@ static SHELL_NONNULL(1, 2, 3) dep_read_field_t
 typedef bool (*dep_read_literal_frame_t)(const shell_dep_graph_t *, uint32_t,
                                          dep_read_record_t *);
 
-static SHELL_NONNULL(1, 3, 4, 6, 7) bool dep_read_literal_value(
+static SHELL_NONNULL(1, 2, 3, 4) void dep_read_split_fields(
+    const dep_read_ifs_t *ifs, const uint8_t *quoted,
+    const shell_dep_read_target_index_t *targets,
+    shell_dep_read_literal_fields_t *result, size_t length, bool unsplit) {
+  size_t next = 0u;
+  for (unsigned j = 0; j < result->count; ++j) {
+    dep_read_field_t field;
+    if (unsplit)
+      field = (dep_read_field_t){next, length, length};
+    else if (j + 1u == result->count)
+      field = dep_read_ifs_last(ifs, quoted, result->bytes, next, length);
+    else
+      field = dep_read_ifs_first(ifs, quoted, result->bytes, next, length);
+    result->fields[j] = (shell_dep_read_literal_field_t){
+        (uint16_t)field.begin, (uint16_t)(field.end - field.begin),
+        targets->implicit ? UINT8_MAX : targets->tokens[j]};
+    next = field.next;
+  }
+}
+
+static SHELL_NONNULL(1, 3, 4) bool dep_read_literal_fields(
     const shell_dep_graph_t *graph, uint32_t owner,
-    shell_dep_read_literal_value_t *out, char *bytes, size_t capacity,
-    size_t *length, dep_read_literal_frame_t frame) {
+    shell_dep_read_literal_fields_t *out, dep_read_literal_frame_t frame) {
   if (owner >= graph->node_count || graph->status != SHELL_DEP_STATUS_OK)
     return false;
   const shell_dep_node_t *node = &graph->nodes[owner];
-  const char *name;
-  size_t width;
-  if (node->type != SHELL_NODE_CMD)
+  shell_dep_read_target_index_t targets;
+  if (node->type != SHELL_NODE_CMD ||
+      !shell_dep_read_static_target_index(&node->cmd, &targets))
     return false;
-  bool multi = false;
-  bool implicit = shell_dep_read_implicit_reply_effect(&node->cmd) ==
-                  SHELL_DEP_READ_SCALAR_REPLACE;
-  if (implicit) {
-    name = "REPLY";
-    width = 5u;
-  } else if (!shell_dep_read_plain_target(&node->cmd, &name, &width)) {
-    shell_dep_read_target_index_t targets;
-    if (!shell_dep_read_static_target_index(&node->cmd, &targets) ||
-        targets.count < 2u)
-      return false;
-    multi = true;
-    name = node->cmd.tokens[targets.tokens[0]];
-    width = node->cmd.token_lens[targets.tokens[0]];
-    if (!shell_test_static_presence_name(&name, &width))
-      return false;
-    /* If the same destination occurs later, its empty assignment wins.
-     * Do not publish the first field as that scalar's final value. */
-    for (uint16_t j = 1u; j < targets.count; ++j) {
-      uint8_t token = targets.tokens[j];
-      if (dep_token_static_span_equals(
-              &(dep_token_t){node->cmd.tokens[token],
-                             node->cmd.token_lens[token]},
-              name, width))
-        return false;
-    }
-  }
   bool local_ifs = false;
   dep_read_ifs_t ifs = {0};
   for (uint32_t j = 0; j < graph->edge_count; ++j) {
@@ -15654,36 +15646,70 @@ static SHELL_NONNULL(1, 3, 4, 6, 7) bool dep_read_literal_value(
     local_ifs = true;
   }
   bool empty = local_ifs && !ifs.bits[0] && !ifs.bits[1];
-  char scratch[256];
-  uint8_t quoted[sizeof scratch / 8u] = {0};
-  dep_read_record_t record = {
-      .output = scratch, .capacity = sizeof scratch, .quoted = quoted};
+  shell_dep_read_literal_fields_t result = {0};
+  uint8_t quoted[SHELL_DEP_READ_LITERAL_BYTES / 8u] = {0};
+  dep_read_record_t record = {.output = result.bytes,
+                              .capacity = sizeof result.bytes,
+                              .quoted = quoted};
   if (!frame(graph, owner, &record))
     return false;
-  /* Bash -N ignores IFS splitting as well as the delimiter. A certified
-   * exact-count frame (including an incomplete assigned frame) is already
-   * an unsplit value even when the caller supplied no IFS premise. */
-  size_t begin = 0, end = record.first.bytes;
-  if (!empty && !implicit && !record.ignore_delimiter) {
-    if (!local_ifs)
-      return false;
-    /* When more targets remain the first target receives exactly one
-     * field, not the last-variable remainder. A later duplicate was
-     * already excluded by the destination-name scan above. */
-    dep_read_field_t last =
-        multi ? dep_read_ifs_first(&ifs, quoted, scratch, 0u, end)
-              : dep_read_ifs_last(&ifs, quoted, scratch, 0u, end);
-    begin = last.begin;
-    end = last.end;
-  }
-  /* The caller receives the assigned value, not the pre-split record.
-   * Check its capacity only after trimming, and commit all outputs together. */
-  if (end - begin > capacity)
+  bool unsplit = empty || targets.implicit || record.ignore_delimiter;
+  if (!unsplit && !local_ifs)
     return false;
-  memcpy(bytes, scratch + begin, end - begin);
-  *length = end - begin;
-  *out = (shell_dep_read_literal_value_t){name, width, record.first.terminated};
+  result.count = targets.implicit ? 1u : (uint8_t)targets.count;
+  result.complete = record.first.terminated;
+  dep_read_split_fields(&ifs, quoted, &targets, &result, record.first.bytes,
+                        unsplit);
+  if (!result.count)
+    return false;
+  *out = result;
   return true;
+}
+
+bool shell_dep_read_literal_fields_primary(
+    const shell_dep_cmd_t *cmd, const shell_dep_read_literal_fields_t *fields,
+    shell_dep_read_literal_value_t *out, char *bytes, size_t capacity,
+    size_t *length) {
+  const char *name;
+  size_t width;
+  uint8_t first = fields->fields[0].target_token;
+  if (first == UINT8_MAX) {
+    name = "REPLY";
+    width = 5u;
+  } else if (!shell_dep_read_plain_target(cmd, &name, &width)) {
+    if (fields->count < 2u)
+      return false;
+    name = cmd->tokens[first];
+    width = cmd->token_lens[first];
+    if (!shell_test_static_presence_name(&name, &width))
+      return false;
+    /* The existing first-value query returns only a surviving first
+     * destination; later same-name assignments remain separate fields. */
+    for (unsigned j = 1u; j < fields->count; ++j) {
+      uint8_t token = fields->fields[j].target_token;
+      if (dep_token_static_span_equals(
+              &(dep_token_t){cmd->tokens[token], cmd->token_lens[token]}, name,
+              width))
+        return false;
+    }
+  }
+  const shell_dep_read_literal_field_t *field = &fields->fields[0];
+  if (field->length > capacity)
+    return false;
+  memcpy(bytes, fields->bytes + field->offset, field->length);
+  *length = field->length;
+  *out = (shell_dep_read_literal_value_t){name, width, fields->complete};
+  return true;
+}
+
+static SHELL_NONNULL(1, 3, 4, 6, 7) bool dep_read_literal_value(
+    const shell_dep_graph_t *graph, uint32_t owner,
+    shell_dep_read_literal_value_t *out, char *bytes, size_t capacity,
+    size_t *length, dep_read_literal_frame_t frame) {
+  shell_dep_read_literal_fields_t fields;
+  return dep_read_literal_fields(graph, owner, &fields, frame) &&
+         shell_dep_read_literal_fields_primary(
+             &graph->nodes[owner].cmd, &fields, out, bytes, capacity, length);
 }
 
 bool shell_dep_read_local_inline_value(const shell_dep_graph_t *graph,
@@ -37312,6 +37338,19 @@ static SHELL_NONNULL(1, 3) bool dep_read_local_process_record(
   else
     record->first = (shell_dep_text_first_record_t){first.bytes, first.newline};
   return true;
+}
+
+bool shell_dep_read_local_literal_fields(const shell_dep_graph_t *graph,
+                                         uint32_t owner,
+                                         shell_dep_read_literal_fields_t *out) {
+  if (owner >= graph->node_count || graph->status != SHELL_DEP_STATUS_OK ||
+      graph->nodes[owner].type != SHELL_NODE_CMD)
+    return false;
+  const shell_dep_cmd_t *cmd = &graph->nodes[owner].cmd;
+  return dep_read_literal_fields(graph, owner, out,
+                                 cmd->read_input_origin_local
+                                     ? dep_read_local_inline_record
+                                     : dep_read_local_process_record);
 }
 
 bool shell_dep_read_local_process_value(const shell_dep_graph_t *graph,

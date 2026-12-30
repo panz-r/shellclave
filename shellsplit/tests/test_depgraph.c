@@ -20561,6 +20561,34 @@ TEST(literal_process_read_value_uses_the_same_record_stream) {
   pass_count++;
 }
 
+TEST(literal_read_frame_retains_ordered_target_slices) {
+  const char *source = "IFS=' :' read -r a b c <<< ' a::b c: '";
+  shell_dep_graph_t graph;
+  ASSERT(parse(source, &graph) == SHELL_DEP_OK);
+  int owner = find_nth_cmd(&graph, 0);
+  ASSERT(owner >= 0);
+  shell_dep_read_literal_fields_t fields;
+  ASSERT(shell_dep_read_local_literal_fields(&graph, owner, &fields));
+  ASSERT(fields.complete && fields.count == 3u);
+  const char *expected[] = {"a", "", "b c:"};
+  for (unsigned j = 0; j < fields.count; ++j) {
+    const shell_dep_read_literal_field_t *field = &fields.fields[j];
+    ASSERT(field->length == strlen(expected[j]));
+    ASSERT(!memcmp(fields.bytes + field->offset, expected[j], field->length));
+    ASSERT(graph.nodes[owner].cmd.token_lens[field->target_token] == 1u);
+    ASSERT(graph.nodes[owner].cmd.tokens[field->target_token][0] ==
+           (char)('a' + j));
+  }
+  ASSERT(parse("IFS=: read -r a a < <(printf 'a:b')", &graph) == SHELL_DEP_OK);
+  owner = find_nth_cmd(&graph, 0);
+  ASSERT(shell_dep_read_local_literal_fields(&graph, owner, &fields));
+  ASSERT(!fields.complete && fields.count == 2u);
+  ASSERT(fields.fields[0].length == 1u && fields.fields[1].length == 1u);
+  ASSERT(fields.bytes[fields.fields[0].offset] == 'a' &&
+         fields.bytes[fields.fields[1].offset] == 'b');
+  pass_count++;
+}
+
 TEST(literal_read_capacity_applies_after_ifs_trimming) {
   shell_dep_graph_t graph;
   ASSERT(parse("IFS=' ' read -r item <<< '   a   '", &graph) == SHELL_DEP_OK);
@@ -43333,6 +43361,7 @@ int main(int argc, char **argv) {
   RUN(literal_process_read_value_uses_the_same_record_stream);
   RUN(counted_scalar_equality_supplies_literal_on_one_raw_lane);
   RUN(literal_inline_read_value_preserves_data_and_separates_eof);
+  RUN(literal_read_frame_retains_ordered_target_slices);
   RUN(literal_read_capacity_applies_after_ifs_trimming);
   RUN(read_target_proof_excludes_split_or_restored_destinations);
   RUN(validation_rejects_wrong_side_of_local_pipe);
