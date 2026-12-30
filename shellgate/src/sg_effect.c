@@ -15952,7 +15952,8 @@ static SHELL_NONNULL(1, 2, 3, 5, 6) bool ordinary_copy_origin(
   row->protected_width = clause->protected_parameter_length;
   shell_flow_scalar_copy_origin_with_catalog(
       subjects->graph, memo->flow, memo->phases, memo->schedule, memo->catalog,
-      name, width, row->protected_name, row->protected_width, &row->owners);
+      name, width, row->protected_name, row->protected_width,
+      memo->launch_setup, &row->owners);
   return shell_flow_owner_contains(&row->owners,
                                    (uint8_t)(node - subjects->graph->nodes));
 }

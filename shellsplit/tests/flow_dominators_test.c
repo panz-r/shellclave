@@ -5961,7 +5961,7 @@ static void scalar_copy_origin_is_not_byte_equality(void) {
     shell_flow_owner_set_t owners;
     shell_flow_scalar_copy_origin_with_catalog(&dep, &graph, &commands,
                                                &schedule, &catalog, "copy", 4,
-                                               "secret", 6, &owners);
+                                               "secret", 6, NULL, &owners);
     bool found = false;
     for (uint16_t k = 0; k < commands.invocation_count; ++k) {
       uint8_t owner = graph.points[commands.invocation[k]].owner;

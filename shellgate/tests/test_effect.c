@@ -61222,6 +61222,16 @@ static void test_ordinary_scalar_copy_origin(void) {
         "secret=red; copy=red; if inspect; then copy=\"$secret\"; fi; "
         "ordinary_origin \"$copy\"",
         SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "secret=red; copy=\"$secret\"; ordinary_origin \"$copy\" &",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "secret=red; copy=\"$secret\"; if inspect; then ordinary_origin "
+        "\"$copy\" & fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "secret=red; copy=red; ordinary_origin \"$copy\" &",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "secret=red; copy=\"$secret\"; ordinary_origin \"$copy\" >out &",
+        SG_EFFECT_NO_MATCH, 0, 0);
   rule.action = SG_EFFECT_REQUIRE;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "secret=red; copy=red; ordinary_origin \"$copy\"",

@@ -5183,6 +5183,22 @@ static SHELL_NONNULL(1, 2, 3) uint8_t *flow_prepare_job_copies(
   return histories;
 }
 
+/* Identical launch coverage for exact values and symbolic copy origin. */
+static SHELL_NONNULL(1) bool flow_scalar_launch_snapshot_admitted(
+    const shell_dep_graph_t *dep, uint8_t owner,
+    const shell_flow_owner_set_t *enclosing_setup) {
+  const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
+  return !(!cmd->status_async_atom || !cmd->backgrounded ||
+           (cmd->group_depth &&
+            (!enclosing_setup ||
+             shell_flow_owner_contains(enclosing_setup, owner))) ||
+           (cmd->group_kinds & SHELL_GROUP_SUBSHELL) || cmd->status_pipeline ||
+           cmd->has_redirections || cmd->kind != SHELL_COMMAND_SIMPLE ||
+           !cmd->effective_command_known ||
+           cmd->effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT ||
+           cmd->effective_command_token);
+}
+
 void shell_flow_literal_scalar_origin_scoped(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
     const shell_flow_command_index_t *commands,
@@ -5216,20 +5232,8 @@ void shell_flow_literal_scalar_origin_scoped(
       at = commands->invocation[j];
     } else if (j < launch_end) {
       at = commands->async_launch[j - invocation_end];
-      const shell_dep_cmd_t *cmd = &dep->nodes[flow->points[at].owner].cmd;
-      /* An isolated simple launch inherits the parent scalar snapshot.
-       * Do not interpret setup, compound/sibling execution or child writes.
-       * This is a launch-time value observation, not an invocation claim. */
-      if (!cmd->status_async_atom || !cmd->backgrounded ||
-          (cmd->group_depth &&
-           (!enclosing_setup ||
-            shell_flow_owner_contains(enclosing_setup,
-                                      flow->points[at].owner))) ||
-          (cmd->group_kinds & SHELL_GROUP_SUBSHELL) || cmd->status_pipeline ||
-          cmd->has_redirections || cmd->kind != SHELL_COMMAND_SIMPLE ||
-          !cmd->effective_command_known ||
-          cmd->effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT ||
-          cmd->effective_command_token)
+      if (!flow_scalar_launch_snapshot_admitted(dep, flow->points[at].owner,
+                                                enclosing_setup))
         continue;
     } else {
       at = j - launch_end;
@@ -5273,6 +5277,7 @@ void shell_flow_scalar_copy_origin_with_catalog(
     const shell_flow_schedule_t *schedule,
     const shell_flow_literal_scalar_catalog_t *catalog, const char *name,
     size_t length, const char *protected_name, size_t protected_length,
+    const shell_flow_owner_set_t *enclosing_setup,
     shell_flow_owner_set_t *out) {
   *out = (shell_flow_owner_set_t){0};
   if (!shell_flow_literal_scalar_catalog_has_target(catalog, name, length) ||
@@ -5294,8 +5299,15 @@ void shell_flow_scalar_copy_origin_with_catalog(
   flow_job_propagate(dep, flow, schedule, &state);
   free(histories);
   shell_flow_owner_set_t unproved = {0};
-  for (uint16_t j = 0; j < commands->invocation_count; ++j) {
-    uint16_t at = commands->invocation[j];
+  unsigned invocation_end = commands->invocation_count;
+  for (uint16_t j = 0; j < invocation_end + commands->async_launch_count; ++j) {
+    uint16_t at = j < invocation_end
+                      ? commands->invocation[j]
+                      : commands->async_launch[j - invocation_end];
+    if (j >= invocation_end &&
+        !flow_scalar_launch_snapshot_admitted(dep, flow->points[at].owner,
+                                              enclosing_setup))
+      continue;
     uint8_t owner = flow->points[at].owner;
     const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
     if (saved[at] == FLOW_JOB_PROTECTED_ORIGIN_TOKEN &&
