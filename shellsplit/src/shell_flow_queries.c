@@ -4465,6 +4465,21 @@ bool shell_reached_positional_field_extent_limited(
                                     remaining, 0u, true, lookup, context);
 }
 
+bool shell_reached_positional_join_extent_limited(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_schedule_t *schedule,
+    const shell_flow_positional_frame_t *frames, uint8_t owner,
+    shell_flow_positional_frame_t span, size_t *written, bool *known,
+    uint32_t *remaining, shell_reached_positional_named_lookup_fn lookup,
+    void *context) {
+  char scratch[SHELL_REACHED_VECTOR_CAPACITY];
+  bool limited = false;
+  *known = flow_selected_replacement_join(
+      dep, flow, schedule, frames, owner, span, scratch, sizeof scratch,
+      written, remaining, 0u, true, lookup, context, &limited);
+  return !limited;
+}
+
 bool shell_flow_positional_field_limited(const shell_dep_graph_t *dep,
                                          const shell_flow_graph_t *flow,
                                          const shell_flow_schedule_t *schedule,

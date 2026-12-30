@@ -40,6 +40,15 @@ bool shell_reached_positional_field_extent_limited(
     size_t *written, bool *known, uint32_t *remaining,
     shell_reached_positional_named_lookup_fn lookup, void *context)
     SHELL_NONNULL(1, 2, 3, 7, 8, 9);
+/* A selected span is relative to the actual incoming frame, not the
+ * source setter. Measure the join using the IFS at the same occurrence. */
+bool shell_reached_positional_join_extent_limited(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_schedule_t *schedule,
+    const shell_flow_positional_frame_t *frames, uint8_t owner,
+    shell_flow_positional_frame_t span, size_t *written, bool *known,
+    uint32_t *remaining, shell_reached_positional_named_lookup_fn lookup,
+    void *context) SHELL_NONNULL(1, 2, 3, 7, 8, 9);
 /* Demand all fields only for an actually selected complete vector. The
  * independently certified count bounds the sparse exact-field queries. */
 const shell_dep_word_value_t *shell_reached_selected_vector_materialize(

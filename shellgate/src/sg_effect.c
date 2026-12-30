@@ -13079,6 +13079,23 @@ static SHELL_NONNULL(1, 3, 5, 6) bool bound_positional_field(
   return bound_positional_index(query, index, scratch, capacity, width);
 }
 
+static SHELL_NONNULL(1, 3) bool bound_positional_join_extent(
+    effect_bound_scalar_lookup_t *query, shell_flow_positional_frame_t span,
+    size_t *width) {
+  entry_scalar_arguments_t *memo = query->subjects->entry_scalar;
+  uint32_t remaining = SG_EFFECT_MAX_VISITS - *memo->visits;
+  bool known;
+  if (!shell_reached_positional_join_extent_limited(
+          query->subjects->graph, memo->flow, memo->schedule, memo->positional,
+          query->owner, span, width, &known, &remaining,
+          effect_replacement_named_lookup, query)) {
+    *query->error = SG_ERR_TRUNC;
+    return false;
+  }
+  *memo->visits = SG_EFFECT_MAX_VISITS - remaining;
+  return known;
+}
+
 typedef struct {
   effect_bound_scalar_lookup_t *query;
   bool measure;
@@ -13099,11 +13116,26 @@ compose_positional_binding(unsigned index, const char **value, size_t *length,
                            void *context) {
   bound_positional_composition_t *composition = context;
   *value = composition->value;
-  if (index == SHELL_WORD_POSITIONAL_JOINED_REQUEST)
-    return bound_positional_joined(composition->query, composition->value,
-                                   sizeof composition->value, length)
-               ? SHELL_WORD_SCALAR_SET
-               : SHELL_WORD_SCALAR_UNKNOWN;
+  if (index == SHELL_WORD_POSITIONAL_JOINED_REQUEST) {
+    if (bound_positional_joined(composition->query, composition->value,
+                                sizeof composition->value, length))
+      return SHELL_WORD_SCALAR_SET;
+    if (composition->measure && *composition->query->error == SG_OK) {
+      const shell_flow_positional_frame_t *frame =
+          bound_positional_reaching(composition->query);
+      if (frame && frame->count != UINT8_MAX &&
+          bound_positional_join_extent(
+              composition->query,
+              (shell_flow_positional_frame_t){.owner = SHELL_FLOW_NO_OWNER,
+                                              .count = frame->count},
+              length)) {
+        *value = *length ? NULL : "";
+        return *length ? SHELL_WORD_SCALAR_SET_BYTE_COUNT
+                       : SHELL_WORD_SCALAR_SET;
+      }
+    }
+    return SHELL_WORD_SCALAR_UNKNOWN;
+  }
   if (!index)
     return bound_positional_count(composition->query, composition->value,
                                   sizeof composition->value, length)
