@@ -5779,6 +5779,8 @@ static void later_literal_values_use_common_reaching_origin_query(void) {
       {"value=old; inspect; value=blue && consume", "blue"},
       {"value=old; inspect; value=blue; consume", NULL},
       {"value=old; inspect; value=blue || consume", "old"},
+      {"if inspect; then value=blue && consume; fi", "blue"},
+      {"value=red; if inspect; then value=blue; fi; consume", NULL},
   };
   for (unsigned j = 0; j < sizeof cases / sizeof *cases; ++j) {
     CHECK(shellsplit_test_dep_graph_parse(cases[j].source,

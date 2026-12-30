@@ -36,13 +36,16 @@ static SHELL_NONNULL(1) bool control_incoming_input_copy(
 
 /* The supported pristine executor has no predeclared readonly, array
  * or named-reference attributes for ordinary imported environment names.
- * Certify only an uninterrupted entry prefix, with no redirections. */
+ * Only an uninterrupted entry prefix is infallible. Candidate literal
+ * stores in same-shell compounds use the separate fallible save recipe;
+ * isolated children and redirected assignments stay excluded. */
 static SHELL_NONNULL(1) bool control_entry_scalar_candidate(
     const shell_dep_node_t *node) {
   return node->type == SHELL_NODE_CMD &&
          node->cmd.kind == SHELL_COMMAND_SIMPLE && !node->cmd.token_count &&
-         !node->cmd.group_depth && !node->cmd.backgrounded &&
-         !node->cmd.has_redirections && !node->cmd.pipeline_negation_count &&
+         !(node->cmd.group_kinds & SHELL_GROUP_SUBSHELL) &&
+         !node->cmd.backgrounded && !node->cmd.has_redirections &&
+         !node->cmd.pipeline_negation_count &&
          node->cmd.pipeline_time_mode == SHELL_PIPE_TIME_NONE &&
          !node->cmd.status_pipeline && !node->execution_ordinal;
 }
