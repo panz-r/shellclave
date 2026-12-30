@@ -12910,28 +12910,15 @@ static SHELL_NONNULL(1, 2, 4) bool bound_positional_joined(
     } else
       return false;
   }
-  size_t used = 0u;
-  for (unsigned j = first; j < setter->token_count; ++j) {
-    if (setter->token_lens[j] > SG_EFFECT_MAX_VISITS - *memo->visits) {
-      *query->error = SG_ERR_TRUNC;
-      return false;
-    }
-    *memo->visits += setter->token_lens[j];
-    if (j != first && separator_width) {
-      if (separator_width > capacity - used)
-        return false;
-      memcpy(scratch + used, separator, separator_width);
-      used += separator_width;
-    }
-    size_t decoded;
-    if (!shell_word_write_static_argument(setter->tokens[j],
-                                          setter->token_lens[j], scratch + used,
-                                          capacity - used, &decoded))
-      return false;
-    used += decoded;
-  }
-  *width = used;
-  return true;
+  uint32_t remaining = SG_EFFECT_MAX_VISITS - *memo->visits;
+  bool limited = false;
+  bool exact = shell_reached_positional_join(
+      query->subjects->graph, memo->positional[query->owner], separator,
+      separator_width, scratch, capacity, width, &remaining, &limited);
+  *memo->visits = SG_EFFECT_MAX_VISITS - remaining;
+  if (limited)
+    *query->error = SG_ERR_TRUNC;
+  return exact;
 }
 
 /* An isolated quoted indexed reference contributes one actual field when

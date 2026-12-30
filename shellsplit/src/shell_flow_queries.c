@@ -2841,6 +2841,40 @@ static SHELL_NONNULL(1, 4, 5, 6, 7) bool reached_positional_scalar_bytes(
       SHELL_REACHED_VECTOR_CAPACITY, written);
 }
 
+bool shell_reached_positional_join(const shell_dep_graph_t *dep,
+                                   shell_flow_positional_frame_t frame,
+                                   const char *separator,
+                                   size_t separator_width, char *out,
+                                   size_t capacity, size_t *written,
+                                   uint32_t *remaining, bool *limited) {
+  /* The caller supplied an actual representative of the remaining frame. */
+  const shell_dep_cmd_t *setter = &dep->nodes[frame.owner].cmd;
+  unsigned first = setter->effective_command_token + 2u + frame.skipped;
+  size_t used = 0u;
+  for (unsigned j = first; j < setter->token_count; ++j) {
+    uint64_t cost = (uint64_t)setter->token_lens[j] + 1u;
+    if (cost > *remaining) {
+      *limited = true;
+      return false;
+    }
+    *remaining -= (uint32_t)cost;
+    if (j != first && separator_width) {
+      if (separator_width > capacity - used)
+        return false;
+      memcpy(out + used, separator, separator_width);
+      used += separator_width;
+    }
+    size_t decoded;
+    if (!shell_word_write_static_argument(setter->tokens[j],
+                                          setter->token_lens[j], out + used,
+                                          capacity - used, &decoded))
+      return false;
+    used += decoded;
+  }
+  *written = used;
+  return true;
+}
+
 bool shell_reached_positional_prepare(
     const shell_dep_graph_t *dep, const shell_command_arguments_t *arguments,
     shell_reached_positional_arguments_t *out, uint32_t *remaining) {

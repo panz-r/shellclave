@@ -37,6 +37,15 @@ bool shell_reached_positional_prepare(
     const shell_dep_graph_t *dep, const shell_command_arguments_t *arguments,
     shell_reached_positional_arguments_t *out, uint32_t *remaining)
     SHELL_NONNULL(1, 3, 4);
+/* Join a certified frame with independently known actual separator bytes.
+ * Caller owns capacity and the budget; separator may be NULL only if empty. */
+bool shell_reached_positional_join(const shell_dep_graph_t *dep,
+                                   shell_flow_positional_frame_t frame,
+                                   const char *separator,
+                                   size_t separator_width, char *out,
+                                   size_t capacity, size_t *written,
+                                   uint32_t *remaining, bool *limited)
+    SHELL_NONNULL(1, 5, 7, 8, 9);
 void shell_reached_positional_destroy(
     shell_reached_positional_arguments_t *view) SHELL_NONNULL(1);
 const shell_dep_word_value_t *
