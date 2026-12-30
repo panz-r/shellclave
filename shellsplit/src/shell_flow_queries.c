@@ -4672,6 +4672,10 @@ static SHELL_NONNULL(1) shell_flow_owner_set_t
   return prefixed;
 }
 
+static SHELL_NONNULL(1, 2, 3) void flow_catalog_materialize_stores(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    shell_flow_literal_scalar_catalog_t *catalog);
+
 void shell_flow_literal_scalar_catalog_build(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
     shell_flow_literal_scalar_catalog_t *catalog) {
@@ -4898,6 +4902,7 @@ void shell_flow_literal_scalar_catalog_build(
   }
   catalog->copy_source_count = flow_scalar_names_unique(
       catalog->copy_source, catalog->copy_source_count);
+  flow_catalog_materialize_stores(dep, flow, catalog);
   /* Allocation failure leaves distinct documents distinct. */
 }
 
@@ -5528,6 +5533,156 @@ static SHELL_NONNULL(1, 2, 3) uint8_t *flow_prepare_job_copies(
   for (unsigned j = 0; j < state->copy_count; ++j)
     state->copy[j].input = histories + (size_t)j * graph->point_count;
   return histories;
+}
+
+typedef struct {
+  const shell_dep_graph_t *dep;
+  const shell_flow_graph_t *flow;
+  const shell_flow_schedule_t *schedule;
+  const shell_flow_literal_scalar_catalog_t *catalog;
+  uint16_t at;
+  unsigned *budget;
+  /* Repeated references in one RHS use the already selected token. */
+  shell_dep_printf_scalar_ref_t name[SHELL_WORD_REFERENCE_SLOTS];
+  uint8_t token[SHELL_WORD_REFERENCE_SLOTS];
+  uint8_t count;
+} flow_catalog_lookup_t;
+
+static bool flow_catalog_lookup_at(const char *name, size_t width,
+                                   const char **bytes, size_t *length,
+                                   void *context) {
+  flow_catalog_lookup_t *query = context;
+  for (uint8_t j = 0; j < query->count; ++j)
+    if (query->name[j].length == width &&
+        !memcmp(query->name[j].name, name, width))
+      return query->token[j] != SHELL_FLOW_NO_OWNER &&
+             shell_flow_literal_scalar_catalog_bytes(
+                 query->catalog, query->token[j], bytes, length);
+  if (!*query->budget || !shell_flow_literal_scalar_catalog_has_target(
+                             query->catalog, name, width))
+    return false;
+  --*query->budget;
+  uint8_t saved[SHELL_FLOW_MAX_POINTS] = {0};
+  uint16_t attributes[SHELL_FLOW_MAX_POINTS] = {0};
+  flow_job_state_t state = {.saved = saved,
+                            .attributes = attributes,
+                            .name = name,
+                            .length = width,
+                            .literal_values = query->catalog->representatives,
+                            .literal_writes = query->catalog->writes,
+                            .literal_copies = query->catalog->copies,
+                            .literal_equalities = query->catalog->equalities,
+                            .literal_catalog = query->catalog};
+  uint8_t *histories = flow_prepare_job_copies(query->dep, query->flow, &state);
+  flow_job_propagate(query->dep, query->flow, query->schedule, &state);
+  free(histories);
+  uint8_t token = state.last[query->at] && !(attributes[query->at] & 1u) &&
+                          saved[query->at] &&
+                          saved[query->at] <= query->dep->node_count
+                      ? saved[query->at] - 1u
+                      : SHELL_FLOW_NO_OWNER;
+  if (query->count < SHELL_WORD_REFERENCE_SLOTS) {
+    query->name[query->count] = (shell_dep_printf_scalar_ref_t){name, width};
+    query->token[query->count++] = token;
+  }
+  return token != SHELL_FLOW_NO_OWNER &&
+         shell_flow_literal_scalar_catalog_bytes(query->catalog, token, bytes,
+                                                 length);
+}
+
+static SHELL_NONNULL(1, 2, 3) const
+    shell_dep_doc_t *flow_composed_store_document(
+        const shell_dep_graph_t *dep, const shell_flow_point_t *point,
+        const shell_flow_literal_scalar_catalog_t *catalog) {
+  if (point->kind != SHELL_FLOW_JOB_CAPTURE)
+    return NULL;
+  uint8_t id = point->job_capture_document;
+  const shell_dep_doc_t *doc = &dep->nodes[id].doc;
+  const char *name;
+  size_t width;
+  return !catalog->materialized_slot[id] && doc->value &&
+                 !shell_dep_job_copy_document(doc, &name, &width) &&
+                 !shell_dep_job_capture_document(doc) &&
+                 shell_word_passive_assignment_value(doc->value, doc->value_len)
+             ? doc
+             : NULL;
+}
+
+static SHELL_NONNULL(1, 3, 5) void flow_catalog_intern_composed(
+    shell_flow_literal_scalar_catalog_t *catalog, uint8_t id, const char *bytes,
+    size_t length, unsigned *used) {
+  flow_literal_value_key_t *keys = catalog->materialized;
+  for (unsigned j = 0; j < *used; ++j)
+    if (keys[j].length == length && !memcmp(keys[j].bytes, bytes, length)) {
+      catalog->representatives[id] = catalog->representatives[keys[j].document];
+      catalog->materialized_slot[id] = (uint8_t)(j + 1u);
+      return;
+    }
+  keys[*used].document = id;
+  keys[*used].length = (uint16_t)length;
+  memcpy(keys[*used].bytes, bytes, length);
+  catalog->representatives[id] = id + 1u;
+  catalog->materialized_slot[id] = (uint8_t)(++*used);
+}
+
+/* This runs only when a reaching-value catalog has been requested and
+ * actual composed store occurrences exist. One reachable DAG schedule
+ * orders the write recipes; RHS names borrow the same scalar transfer
+ * engine at the actual incoming store point. No all-name state matrix,
+ * no recursive query, and no refinement of a cyclic occurrence. A
+ * bounded query budget leaves later or unsupported values opaque. */
+static SHELL_NONNULL(1, 2, 3) void flow_catalog_materialize_stores(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    shell_flow_literal_scalar_catalog_t *catalog) {
+  unsigned candidates = 0u, used = 0u;
+  for (uint16_t at = 0; at < flow->point_count; ++at)
+    candidates +=
+        flow_composed_store_document(dep, &flow->points[at], catalog) != NULL;
+  if (!candidates)
+    return;
+  for (uint8_t id = 0; id < dep->node_count; ++id)
+    if (catalog->materialized_slot[id] > used)
+      used = catalog->materialized_slot[id];
+  shell_flow_point_set_t reached;
+  shell_flow_schedule_t schedule;
+  shell_flow_forward_index(flow, SHELL_FLOW_ENTRY_ID, &reached);
+  shell_flow_schedule_build(flow, &reached, &schedule);
+  if (!schedule.acyclic)
+    return;
+  unsigned capacity = used + candidates;
+  if (capacity > dep->node_count)
+    capacity = dep->node_count;
+  flow_literal_value_key_t *keys =
+      realloc(catalog->materialized, capacity * sizeof *keys);
+  if (!keys)
+    return;
+  catalog->materialized = keys;
+  unsigned budget = 2u * dep->node_count;
+  for (uint16_t j = 0; j < schedule.order.count && budget; ++j) {
+    uint16_t at = schedule.order.points[j];
+    const shell_flow_point_t *point = &flow->points[at];
+    const shell_dep_doc_t *doc =
+        flow_composed_store_document(dep, point, catalog);
+    if (!doc || used == capacity)
+      continue;
+    flow_catalog_lookup_t query = {.dep = dep,
+                                   .flow = flow,
+                                   .schedule = &schedule,
+                                   .catalog = catalog,
+                                   .at = at,
+                                   .budget = &budget};
+    char bytes[sizeof(((flow_literal_value_key_t *)0)->bytes)];
+    size_t written;
+    if (shell_word_write_bound_assignment_value(
+            doc->value, doc->value_len, flow_catalog_lookup_at, &query,
+            dep->entry_character_mode, bytes, sizeof bytes, &written))
+      flow_catalog_intern_composed(catalog, point->job_capture_document, bytes,
+                                   written, &used);
+  }
+  if (!used) {
+    free(catalog->materialized);
+    catalog->materialized = NULL;
+  }
 }
 
 /* Identical launch coverage for exact values and symbolic copy origin. */
