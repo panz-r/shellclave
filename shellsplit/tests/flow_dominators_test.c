@@ -3628,6 +3628,10 @@ bare_wait_requires_positive_saved_child_on_all_reached_routes(void) {
       {"worker & pid=$!; other & wait -n \"$pid\" \"$!\"", 1},
       {"worker & pid=$!; wait \"$unknown\" \"$pid\"", 0},
       {"worker & pid=$!; wait \"$pid\" \"$other\" \"$third\"", 0},
+      {"worker & pid=$!; wait -fn -p output \"$pid\"", 1},
+      {"worker & pid=$!; other & wait -fn -p output \"$pid\" \"$!\"", 1},
+      {"worker & pid=$!; wait -fn -p output \"$unknown\"", 0},
+      {"worker & pid=$!; wait -fn -p output \"$pid\" \"$unknown\"", 1},
       {"worker & pid=$!; wait -p output \"$pid\"", 0},
   };
   for (unsigned t = 0; t < sizeof cases / sizeof *cases; ++t) {
@@ -3838,6 +3842,11 @@ static void next_job_candidates_use_pre_invocation_capture_owners(void) {
       {"first & second & wait -fn -p winner \"$!\"", {"second", NULL}},
       {"first & a=$!; second & wait -fn -p winner \"$!\" \"$a\"",
        {"second", "first"}},
+      {"first & a=$!; second & wait -fn -p winner \"$a\" \"$!\"",
+       {"first", "second"}},
+      {"first & a=$!; second & if b=$!; then wait -fn -p winner \"$a\" \"$b\"; "
+       "fi",
+       {"first", "second"}},
   };
   for (size_t t = 0; t < sizeof cases / sizeof *cases; ++t) {
     const char *source = cases[t].source;

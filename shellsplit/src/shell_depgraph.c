@@ -9168,10 +9168,19 @@ static SHELL_NONNULL(1, 2) bool dep_builtin_take_word(dep_builtin_argv_t *argv,
 
 static shell_wait_result_state_t
 dep_wait_result_tail(dep_builtin_argv_t argv, unsigned flags,
-                     shell_dep_wait_result_request_t *request) {
+                     shell_dep_wait_result_request_t *request,
+                     bool numeric_boundary) {
   shell_wait_result_state_t state = SHELL_WAIT_RESULT_NAME;
   dep_token_t word;
   while (dep_builtin_take_word(&argv, &word)) {
+    if (numeric_boundary && state == SHELL_WAIT_RESULT_BOUNDARY) {
+      const char *name;
+      size_t length;
+      if (shell_word_quoted_named_parameter(word.start, word.len, &name,
+                                            &length) &&
+          shell_wait_result_plain_name(name, length))
+        state = SHELL_WAIT_RESULT_FIRST_SELECTOR;
+    }
     shell_wait_result_state_t next =
         shell_wait_result_word(state, flags, word.start, word.len);
     if (next == SHELL_WAIT_RESULT_UNCOVERED)
@@ -9200,7 +9209,8 @@ dep_wait_result_tail(dep_builtin_argv_t argv, unsigned flags,
 
 static SHELL_NONNULL(2) shell_wait_result_state_t
     dep_wait_invocation_result(dep_builtin_argv_t argv,
-                               shell_dep_wait_result_request_t *request) {
+                               shell_dep_wait_result_request_t *request,
+                               bool numeric_boundary) {
   unsigned flags = 0;
   dep_token_t word;
   while (dep_builtin_take_word(&argv, &word)) {
@@ -9209,7 +9219,7 @@ static SHELL_NONNULL(2) shell_wait_result_state_t
     if (option.kind == SHELL_WAIT_WORD_FLAGS)
       continue;
     if (option.kind == SHELL_WAIT_WORD_RESULT_NEXT)
-      return dep_wait_result_tail(argv, flags, request);
+      return dep_wait_result_tail(argv, flags, request, numeric_boundary);
     break;
   }
   return SHELL_WAIT_RESULT_UNCOVERED;
@@ -9338,7 +9348,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) void dep_prepare_named_mutations(
     shell_dep_wait_result_request_t request = {0};
     shell_wait_result_state_t form = dep_wait_invocation_result(
         (dep_builtin_argv_t){.source = tokens, .next = effective_command + 1u},
-        &request);
+        &request, true);
     if (form == SHELL_WAIT_RESULT_EMPTY || shell_wait_result_selects(form)) {
       /* Bash clears the outer result even through a same-name prefix. */
       mutations->effects[mutations->count++] = (dep_named_effect_t){
@@ -15031,8 +15041,8 @@ static SHELL_NONNULL(1) uint8_t
         return SHELL_DEP_RETURN_FAILURE;
       case SHELL_WAIT_WORD_RESULT_NEXT: {
         shell_wait_result_state_t state = dep_wait_result_tail(
-            (dep_builtin_argv_t){.source = tokens, .next = i + 1u}, flags,
-            NULL);
+            (dep_builtin_argv_t){.source = tokens, .next = i + 1u}, flags, NULL,
+            false);
         if (shell_wait_result_selects(state))
           return SHELL_DEP_RETURN_EITHER;
         return (state == SHELL_WAIT_RESULT_NAME ||
@@ -15305,7 +15315,8 @@ bool shell_dep_wait_parent_result_request(
     return false;
   shell_dep_wait_result_request_t result = {0};
   shell_wait_result_state_t form = dep_wait_invocation_result(
-      (dep_builtin_argv_t){.retained = cmd, .next = head + 1u}, &result);
+      (dep_builtin_argv_t){.retained = cmd, .next = head + 1u}, &result,
+      cmd->status_wait_numeric_operand);
   if (form != SHELL_WAIT_RESULT_EMPTY && !shell_wait_result_selects(form))
     return false;
   *out = result;
@@ -15433,6 +15444,17 @@ static SHELL_NONNULL(1, 2, 3) bool dep_wait_numeric_operand_shape(
   for (; first < cmd->token_count; ++first) {
     shell_wait_word_t option =
         shell_wait_option_word(cmd->tokens[first], cmd->token_lens[first]);
+    if (option.kind == SHELL_WAIT_WORD_RESULT_NEXT) {
+      shell_dep_wait_result_request_t request = {0};
+      shell_wait_result_state_t form = dep_wait_invocation_result(
+          (dep_builtin_argv_t){.retained = cmd, .next = head + 1u}, &request,
+          true);
+      if (!shell_wait_result_selects(form) || !request.named_count ||
+          !request.named[0].name || first + 2u >= cmd->token_count)
+        return false;
+      first += 2u;
+      break; /* The first saved selector follows the separate result name. */
+    }
     if (option.kind != SHELL_WAIT_WORD_FLAGS)
       break;
     if (option.flags & ~(SHELL_WAIT_NEXT | SHELL_WAIT_FORCE))
@@ -15494,7 +15516,7 @@ static SHELL_NONNULL(1, 2, 3, 4) bool dep_wait_job_reference(
         shell_dep_wait_result_request_t request = {0};
         shell_wait_result_state_t form = dep_wait_result_tail(
             (dep_builtin_argv_t){.retained = cmd, .next = i + 1u}, flags,
-            &request);
+            &request, cmd->status_wait_numeric_operand);
         if (form != SHELL_WAIT_RESULT_LAST &&
             form != SHELL_WAIT_RESULT_NAMED_ONE)
           return false;

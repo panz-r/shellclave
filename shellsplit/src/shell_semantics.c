@@ -1843,6 +1843,18 @@ semantic_command_step(semantic_command_task_t *command,
        * argument can complete this otherwise non-writing usage error. */
       if (builtin.wait_result_pending) {
         shell_wait_result_state_t previous = builtin.wait_result_state;
+        if (previous == SHELL_WAIT_RESULT_BOUNDARY &&
+            semantic_wait_operand_observer) {
+          const char *name;
+          size_t length;
+          const char *word = input + token.position;
+          size_t width = semantic_word_end - token.position;
+          if (shell_word_quoted_named_parameter(word, width, &name, &length) &&
+              shell_wait_result_plain_name(name, length) &&
+              semantic_wait_operand_observer(word, width,
+                                             semantic_token_context))
+            previous = SHELL_WAIT_RESULT_FIRST_SELECTOR;
+        }
         builtin.wait_result_state = shell_wait_result_word(
             previous, builtin.wait_flags, input + token.position,
             semantic_word_end - token.position);
