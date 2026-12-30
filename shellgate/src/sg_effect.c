@@ -28496,8 +28496,15 @@ typedef struct {
 } prior_exact_status_result_t;
 
 typedef struct {
+  const st_policy_t *producer;
+  shell_flow_point_set_t roots;
+  bool setup, omitted;
+} prior_status_latest_roots_t;
+
+typedef struct {
   prior_exact_status_result_t slot[2];
   shell_flow_status_guard_index_t guards;
+  prior_status_latest_roots_t latest_roots;
   bool guards_ready;
   uint8_t most_recent;
 } prior_exact_status_memo_t;
@@ -29705,6 +29712,65 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t eval_prior_multiplicity(
   return SG_OK;
 }
 
+/* Producer selection and reset phases do not depend on the status byte
+ * or the target trie. Reuse them across latest-status requirements. */
+static SHELL_NONNULL(1, 2, 4, 6, 7) sg_error_t prior_status_latest_reset_roots(
+    const shell_dep_graph_t *graph, const shell_flow_graph_t *flow,
+    const shell_flow_command_index_t *commands, const st_policy_t *producer,
+    bool latest_setup, command_subject_index_t *subjects,
+    prior_status_latest_roots_t *memo) {
+  if (memo->producer == producer && memo->setup == latest_setup)
+    return SG_OK;
+  shell_flow_point_set_t *roots = &memo->roots;
+  *roots = (shell_flow_point_set_t){0};
+  shell_flow_point_insert(roots, SHELL_FLOW_ENTRY_ID);
+  shell_flow_owner_set_t selected = {0};
+  bool omitted = !commands;
+  for (uint32_t j = 0; commands && j < graph->node_count; ++j) {
+    const shell_dep_node_t *node = &graph->nodes[j];
+    if (node->type != SHELL_NODE_CMD ||
+        node->cmd.kind != SHELL_COMMAND_SIMPLE || !node->cmd.token_count ||
+        node->cmd.execution_excluded)
+      continue;
+    shell_flow_invocation_status_t represented =
+        shell_flow_command_invocation_status(commands, (uint8_t)j);
+    if (represented == SHELL_FLOW_INVOCATION_UNREACHED &&
+        (!latest_setup ||
+         commands->setup_status[j] != SHELL_FLOW_SETUP_REACHED))
+      continue;
+    sg_error_t error = SG_OK;
+    fact_truth_t source =
+        memoized_command_test(subjects, node, producer, &error);
+    if (error != SG_OK)
+      return error;
+    if (source == FACT_NO)
+      continue;
+    if (represented == SHELL_FLOW_INVOCATION_UNMODELED) {
+      omitted = true;
+      break;
+    }
+    shell_flow_owner_insert(&selected, (uint8_t)j);
+  }
+  if (!omitted) {
+    for (uint16_t j = 0; j < commands->invocation_count; ++j) {
+      uint16_t at = commands->invocation[j];
+      if (shell_flow_owner_contains(&selected, flow->points[at].owner))
+        shell_flow_insert_successors(flow, at, roots);
+    }
+    if (latest_setup) {
+      for (uint16_t j = 0; j < commands->setup_count; ++j) {
+        uint16_t at = commands->setup[j];
+        if (shell_flow_owner_contains(&selected, flow->points[at].owner))
+          shell_flow_insert_successors(flow, at, roots);
+      }
+    }
+  }
+  memo->producer = producer;
+  memo->setup = latest_setup;
+  memo->omitted = omitted;
+  return SG_OK;
+}
+
 static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11) sg_error_t
     eval_prior_exact_status(const sg_effect_step_t *step,
                             const shell_dep_graph_t *graph,
@@ -29792,48 +29858,14 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11) sg_error_t
       shell_flow_point_set_t roots = {0};
       shell_flow_point_insert(&roots, SHELL_FLOW_ENTRY_ID);
       if (latest) {
-        shell_flow_owner_set_t selected = {0};
-        bool omitted = !commands;
-        for (uint32_t j = 0; commands && j < graph->node_count; ++j) {
-          const shell_dep_node_t *node = &graph->nodes[j];
-          if (node->type != SHELL_NODE_CMD ||
-              node->cmd.kind != SHELL_COMMAND_SIMPLE ||
-              !node->cmd.token_count || node->cmd.execution_excluded)
-            continue;
-          shell_flow_invocation_status_t represented =
-              shell_flow_command_invocation_status(commands, (uint8_t)j);
-          if (represented == SHELL_FLOW_INVOCATION_UNREACHED &&
-              (!latest_setup ||
-               commands->setup_status[j] != SHELL_FLOW_SETUP_REACHED))
-            continue;
-          fact_truth_t source =
-              memoized_command_test(subjects, node, producer, &query.error);
-          if (query.error != SG_OK)
-            return query.error;
-          if (source == FACT_NO)
-            continue;
-          if (represented == SHELL_FLOW_INVOCATION_UNMODELED) {
-            omitted = true;
-            break;
-          }
-          shell_flow_owner_insert(&selected, (uint8_t)j);
-        }
-        if (omitted) {
+        sg_error_t error = prior_status_latest_reset_roots(
+            graph, flow, commands, producer, latest_setup, subjects,
+            &memo->latest_roots);
+        if (error != SG_OK)
+          return error;
+        roots = memo->latest_roots.roots;
+        if (memo->latest_roots.omitted)
           cuts = (shell_flow_edge_cuts_t){0};
-        } else {
-          for (uint16_t j = 0; j < commands->invocation_count; ++j) {
-            uint16_t at = commands->invocation[j];
-            if (shell_flow_owner_contains(&selected, flow->points[at].owner))
-              shell_flow_insert_successors(flow, at, &roots);
-          }
-          if (latest_setup) {
-            for (uint16_t j = 0; j < commands->setup_count; ++j) {
-              uint16_t at = commands->setup[j];
-              if (shell_flow_owner_contains(&selected, flow->points[at].owner))
-                shell_flow_insert_successors(flow, at, &roots);
-            }
-          }
-        }
       }
       shell_flow_forward_edge_cut_index(flow, &roots, &cuts,
                                         &cached->uncovered);
