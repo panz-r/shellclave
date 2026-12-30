@@ -3603,11 +3603,13 @@ bool shell_dep_wait_parent_result_request(const shell_dep_cmd_t *cmd,
                                           shell_dep_wait_result_request_t *out)
     SHELL_NONNULL(1, 2);
 
-/* A complete two-name wait request uses the existing result selector
+/* A complete two-operand wait request uses the existing result selector
  * representation. With no -p result operand, result.name is NULL. The
  * next_job flag distinguishes selecting one candidate from attempting
  * the operands sequentially. Both require an explicit option boundary
- * before the named words; no child identity or termination is asserted. */
+ * before the named words; a NULL name in either of the two operand slots
+ * means a direct quoted $! (only in a non-result-writing pair).
+ * No child identity or termination is asserted. */
 bool shell_dep_wait_parent_pair_request(const shell_dep_cmd_t *cmd,
                                         shell_dep_wait_result_request_t *out,
                                         bool *next_job) SHELL_NONNULL(1, 2, 3);

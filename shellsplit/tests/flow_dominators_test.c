@@ -3446,7 +3446,7 @@ static void parent_wait_pair_keeps_order_and_selection_mode(void) {
       {"wait -- \"$first\" 42", false, false, false, false},
       {"wait -- \"$first\" \"$second\" \"$third\"", false, false, false, false},
       {"( wait -- \"$first\" \"$second\" )", false, false, false, false},
-      {"wait -- \"$first\" \"$!\"", false, false, false, false},
+      {"wait -- \"$first\" \"$!\"", true, false, false, false},
   };
   for (unsigned t = 0; t < sizeof cases / sizeof *cases; ++t) {
     const char *source = cases[t].source;
@@ -3466,8 +3466,11 @@ static void parent_wait_pair_keeps_order_and_selection_mode(void) {
               !!pair.result.name == cases[t].result);
         CHECK(pair.named[0].length == 5u &&
               !memcmp(pair.named[0].name, "first", 5u));
-        CHECK(pair.named[1].length == 6u &&
-              !memcmp(pair.named[1].name, "second", 6u));
+        if (strstr(source, "$!"))
+          CHECK(!pair.named[1].name && !pair.named[1].length);
+        else
+          CHECK(pair.named[1].length == 6u &&
+                !memcmp(pair.named[1].name, "second", 6u));
       } else {
         CHECK(pair.named_count == 99u);
       }
@@ -3722,6 +3725,10 @@ static void wait_pair_projection_keeps_pre_invocation_sources(void) {
        "fi; fi",
        true, true},
       {"first & if a=$!; then second & b=$!; wait -- \"$a\" \"$b\"; fi", false,
+       false},
+      {"first & if a=$!; then second & wait -fn -- \"$a\" \"$!\"; fi", true,
+       true},
+      {"first & if a=$!; then second & wait -f -- \"$a\" \"$!\"; fi", true,
        false},
   };
   for (unsigned j = 0; j < sizeof cases / sizeof *cases; ++j) {

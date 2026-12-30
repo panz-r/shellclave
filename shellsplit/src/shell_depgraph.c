@@ -15321,6 +15321,9 @@ bool shell_dep_wait_parent_pair_request(const shell_dep_cmd_t *cmd,
       .force = (flags & SHELL_WAIT_FORCE) != 0};
   for (unsigned j = 0; j < 2u; ++j) {
     shell_dep_wait_scalar_t *name = &request.named[j];
+    if (shell_word_special_reference(cmd->tokens[at + 1u + j],
+                                     cmd->token_lens[at + 1u + j], "!", true))
+      continue; /* Direct latest-child role, rather than a saved scalar. */
     if (!shell_word_quoted_named_parameter(cmd->tokens[at + 1u + j],
                                            cmd->token_lens[at + 1u + j],
                                            &name->name, &name->length) ||

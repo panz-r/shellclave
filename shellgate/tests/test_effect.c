@@ -16189,6 +16189,9 @@ static void test_wait_source_is_same_shell_launch(void) {
         SG_VERDICT_DENY, rule.id);
   check(gate, "render other & a=$! && wait -n -- \"$a\" \"$b\"",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "render other & if a=$!; then render other & wait -- \"$a\" \"$!\"; fi",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   st_policy_t *both = command_policy("render project");
   add_command_pattern(both, "render other");
   rule.second.owner_policy = both;

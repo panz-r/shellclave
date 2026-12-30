@@ -4716,7 +4716,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 6, 7) void flow_wait_request_candidates(
       uint8_t copy[FLOW_JOB_COPY_LANES][SHELL_FLOW_MAX_POINTS] = {{0}};
       uint8_t attributes[SHELL_FLOW_MAX_POINTS] = {0};
       flow_job_state_t state = {0};
-      if (!selected.request.last_pid) {
+      if (!selected.request.last_pid && selected.request.named[i].name) {
         const shell_dep_wait_scalar_t *candidate = &selected.request.named[i];
         state.attributes = attributes;
         state.saved = captures ? captures[i] : saved;
