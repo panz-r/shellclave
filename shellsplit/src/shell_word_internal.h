@@ -270,6 +270,11 @@ bool shell_word_measure_completed_binding_value(
     const char *text, size_t length, shell_word_scalar_binding_lookup_fn lookup,
     void *context, shell_dep_entry_character_mode_t characters, bool assignment,
     size_t *written) SHELL_NONNULL(1, 3, 7);
+/* Leading source-literal bytes of a certified passive one-field word.
+ * Stops at the first expansion, never crosses opaque data to find a prefix. */
+bool shell_word_passive_literal_prefix(const char *text, size_t length,
+                                       char *destination, size_t capacity,
+                                       size_t *written) SHELL_NONNULL(1, 3, 5);
 
 shell_word_references_status_t shell_word_collect_completed_binding_references(
     const char *text, size_t length, shell_word_scalar_binding_lookup_fn lookup,

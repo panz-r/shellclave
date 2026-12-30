@@ -1069,6 +1069,41 @@ bool shell_word_measure_completed_binding_value(
 }
 
 typedef struct {
+  char *out;
+  size_t used, capacity;
+  bool stopped;
+} passive_prefix_t;
+static bool passive_prefix_byte(unsigned char byte, void *context) {
+  passive_prefix_t *prefix = context;
+  if (!byte)
+    return false;
+  if (!prefix->stopped && prefix->used < prefix->capacity)
+    prefix->out[prefix->used++] = (char)byte;
+  return true;
+}
+static void passive_prefix_stop(const char *source, size_t length, bool quoted,
+                                void *context) {
+  (void)source;
+  (void)length;
+  (void)quoted;
+  ((passive_prefix_t *)context)->stopped = true;
+}
+bool shell_word_passive_literal_prefix(const char *text, size_t length,
+                                       char *destination, size_t capacity,
+                                       size_t *written) {
+  passive_prefix_t prefix = {.out = destination, .capacity = capacity};
+  if (!shell_word_passive_quoted_scalar_argument(text, length) ||
+      !shell_builtin_visit_word_mode(text, length, passive_prefix_byte,
+                                     passive_prefix_stop, &prefix,
+                                     SHELL_WORD_VISIT_TEST_TRANSFORMS |
+                                         SHELL_WORD_VISIT_REJECT_EMPTY_PROCESS,
+                                     NULL))
+    return false;
+  *written = prefix.used;
+  return true;
+}
+
+typedef struct {
   const char *name;
   size_t length;
   bool matched;

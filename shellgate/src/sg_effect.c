@@ -12749,8 +12749,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool modeled_opaque_shape_byte_count(
   entry_scalar_arguments_t *scalar = subjects->entry_scalar;
   if (clause->kind != SG_EFFECT_COMMAND_ARG_BYTE_COUNT || !scalar ||
       !direct_operand_owner(cmd) || cmd->token_count < 2u ||
-      model->operand_prefix.length || model->unresolved_prefix.length ||
-      model->data_window_marker.length)
+      model->unresolved_prefix.length || model->data_window_marker.length)
     return false;
   effect_bound_scalar_lookup_t query = {
       subjects, (uint8_t)(node - subjects->graph->nodes), error};
@@ -12758,6 +12757,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool modeled_opaque_shape_byte_count(
   effect_argv_cursor_t cursor = {0};
   char scratch[EFFECT_ARGV_CAPACITY];
   st_argv_shape_field_t fields[ST_MAX_CMD_TOKENS];
+  uint8_t opaque_tokens[ST_MAX_CMD_TOKENS] = {0};
   size_t used = 0u, opaque_encoded = 0u, opaque_fields = 0u;
   for (uint32_t i = 0; i < cmd->token_count; ++i) {
     const shell_dep_word_value_t *argument =
@@ -12794,6 +12794,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool modeled_opaque_shape_byte_count(
           return false;
         opaque_encoded += width + digits + 2u;
         ++opaque_fields;
+        opaque_tokens[used] = (uint8_t)i;
         fields[used++] = (st_argv_shape_field_t){NULL, width, true};
         continue;
       }
@@ -12821,6 +12822,25 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool modeled_opaque_shape_byte_count(
       !st_policy_proves_argv_shape(model->shape_policy, fields, used))
     return false;
   size_t count = fields[selected].length;
+  size_t skip = model->operand_prefix.length;
+  if (skip > count)
+    return false;
+  if (skip) {
+    if (fields[selected].opaque) {
+      uint8_t token = opaque_tokens[selected];
+      char prefix[SG_EFFECT_MAX_OPERAND_TEXT];
+      size_t width;
+      if (skip > sizeof prefix ||
+          !shell_word_passive_literal_prefix(cmd->tokens[token],
+                                             cmd->token_lens[token], prefix,
+                                             skip, &width) ||
+          width != skip || memcmp(prefix, model->operand_prefix.data, skip))
+        return false;
+    } else if (!operand_prefix(fields[selected].data, count,
+                               model->operand_prefix))
+      return false;
+  }
+  count -= skip;
   bool violation = count < clause->minimum_operand_bytes ||
                    count > clause->maximum_operand_bytes;
   if (violation && clause->owner_policy &&

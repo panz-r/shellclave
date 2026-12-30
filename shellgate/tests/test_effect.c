@@ -17758,6 +17758,17 @@ static void test_label_bounds_actual_argv_bytes(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "label --label='éa'", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "label --label='éé'", SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  shell_dep_limits_t prefix_limits = SHELL_DEP_LIMITS_DEFAULT;
+  prefix_limits.capture_launch_env = true;
+  check_with_limits(gate,
+                    "v=abc; if probe; then v=xyz; fi; label \"--label=$v\"",
+                    &prefix_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "v=abcd; if probe; then v=wxyz; fi; label \"--label=$v\"",
+                    &prefix_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "v=abc; if probe; then v=xyz; fi; label \"wrong=$v\"",
+                    &prefix_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+                    rule.id);
   rule.first.minimum_operand_bytes = 4;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);
