@@ -16887,8 +16887,7 @@ static void test_label_bounds_actual_argv_bytes(void) {
   check_with_limits(gate, "v=abc; if probe; then v=xyz; fi; label \"n=${#v}\"",
                     &length_limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "v=abc; if probe; then v=xyz; fi; label \"$v\"",
-                    &length_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
-                    rule.id);
+                    &length_limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate,
                     "v=abcdefghij; if probe; then v=0123456789; fi; test "
                     "\"$peer\" = \"$v\" && label \"n=${#peer}\"",
@@ -16912,7 +16911,7 @@ static void test_label_bounds_actual_argv_bytes(void) {
       &length_limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(
       gate, "v=ab; if probe; then v=cd; fi; item=x$v && label \"$item\"",
-      &length_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+      &length_limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate,
                     "v=abcdefghij; if probe; then v=0123456789; fi; export "
                     "item=x$v && n=${#item} && label \"n=$n\"",
@@ -16923,7 +16922,7 @@ static void test_label_bounds_actual_argv_bytes(void) {
                     &length_limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(
       gate, "v=ab; if probe; then v=cd; fi; export item=x$v && label \"$item\"",
-      &length_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+      &length_limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate,
                     "v=abcdefghij; if probe; then v=0123456789; fi; "
                     "item=x${v:-q} && n=${#item} && label \"n=$n\"",
@@ -16934,7 +16933,7 @@ static void test_label_bounds_actual_argv_bytes(void) {
                     &length_limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(
       gate, "v=ab; if probe; then v=cd; fi; item=x${v:-q} && label \"$item\"",
-      &length_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+      &length_limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate,
                     "v=abcdefghijk; if probe; then v=01234567890; fi; "
                     "item=${v:1} && n=${#item} && label \"n=$n\"",
@@ -16946,8 +16945,7 @@ static void test_label_bounds_actual_argv_bytes(void) {
   check_with_limits(gate, "v=abc; if probe; then v=xyz; fi; label \"${v:8}\"",
                     &length_limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "v=abc; if probe; then v=xyz; fi; label \"${v:1}\"",
-                    &length_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
-                    rule.id);
+                    &length_limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "[[ ${#v} -eq 10 ]] && label \"n=${#v}\"",
                     &length_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check_with_limits(gate, "[[ ${#v} -eq 3 ]] && label \"n=${#v}\"",
@@ -16955,7 +16953,12 @@ static void test_label_bounds_actual_argv_bytes(void) {
   check_with_limits(gate, "test \"${#v}\" -ne 3 || label \"n=${#v}\"",
                     &length_limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "[[ ${#v} -eq 3 ]] && label \"$v\"", &length_limits,
-                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "v=abcd; if probe; then v=wxyz; fi; label \"$v\"",
+                    &length_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "v=abc; if probe; then v=wxyz; fi; label \"$v\"",
+                    &length_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+                    rule.id);
   length_limits.entry_character_mode = SHELL_DEP_ENTRY_CHARACTERS_UTF8;
   CHECK(sg_gate_set_entry_character_mode(
             gate, SHELL_DEP_ENTRY_CHARACTERS_UTF8) == SG_OK);
@@ -16968,6 +16971,8 @@ static void test_label_bounds_actual_argv_bytes(void) {
   check_with_limits(
       gate, "v=abcdefghij; if probe; then v=ééééé; fi; label \"n=${#v}\"",
       &length_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "v=éé; if probe; then v=abcd; fi; label \"$v\"",
+                    &length_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   CHECK(sg_gate_set_entry_character_mode(
             gate, SHELL_DEP_ENTRY_CHARACTERS_EITHER) == SG_OK);
   check(gate, "v=abcdef; label \"${v:2:3}\"", SG_EFFECT_NO_MATCH, 0, 0);

@@ -12734,6 +12734,101 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) bool append_bound_effect_argv(
   return cursor->fields != 0u;
 }
 
+#define SG_EFFECT_MAX_VISITS (UINT32_C(1) << 22)
+
+/* A known byte count can satisfy this one property without making an
+ * opaque field into an invented argv value. The same installed trie must
+ * positively certify the entire shape, including a wildcard covering the
+ * actual final field. Other operand properties still require real bytes. */
+static SHELL_NONNULL(1, 2, 3, 4, 5) bool modeled_opaque_shape_byte_count(
+    const shell_dep_node_t *node, const sg_effect_clause_t *clause,
+    command_subject_index_t *subjects, sg_error_t *error, fact_truth_t *proof,
+    uint32_t *slot) {
+  const sg_effect_operand_model_t *model = clause->operand_model;
+  const shell_dep_cmd_t *cmd = &node->cmd;
+  entry_scalar_arguments_t *scalar = subjects->entry_scalar;
+  if (clause->kind != SG_EFFECT_COMMAND_ARG_BYTE_COUNT || !scalar ||
+      !direct_operand_owner(cmd) || cmd->token_count < 2u || model->from_end ||
+      model->operand_prefix.length || model->unresolved_prefix.length ||
+      model->data_window_marker.length)
+    return false;
+  effect_bound_scalar_lookup_t query = {
+      subjects, (uint8_t)(node - subjects->graph->nodes), error};
+  unsigned char prefix[EFFECT_ARGV_CAPACITY];
+  effect_argv_cursor_t cursor = {0};
+  char scratch[EFFECT_ARGV_CAPACITY];
+  uint32_t last = cmd->token_count - 1u;
+  for (uint32_t i = 0; i < last; ++i) {
+    const shell_dep_word_value_t *argument =
+        shell_command_argument_value(node, subjects->arguments, i);
+    size_t width = 0u;
+    if (argument && argument->resolved) {
+      if (!append_effect_word(prefix, &cursor, argument, scratch, 0u))
+        return false;
+      continue;
+    }
+    const char *actual = scratch;
+    if (!decode_arg(cmd, i, scratch, sizeof scratch, &width, argument) &&
+        !bound_effect_field(cmd, i, scratch, sizeof scratch, &query, &actual,
+                            &width))
+      return false;
+    if (!append_effect_word(prefix, &cursor, NULL, actual, width))
+      return false;
+  }
+  if (cursor.fields != model->argument || cursor.fields >= ST_MAX_CMD_TOKENS)
+    return false;
+  const shell_dep_word_value_t *last_value =
+      shell_command_argument_value(node, subjects->arguments, last);
+  if (last_value && last_value->resolved)
+    return false; /* An authoritative vector must not be reinterpreted. */
+  if (cmd->token_lens[last] > SG_EFFECT_MAX_VISITS - *scalar->visits) {
+    *error = SG_ERR_TRUNC;
+    return false;
+  }
+  *scalar->visits += cmd->token_lens[last];
+  size_t count;
+  if (!shell_word_measure_completed_binding_value(
+          cmd->tokens[last], cmd->token_lens[last],
+          effect_bound_scalar_binding_lookup, &query,
+          subjects->graph->entry_character_mode, false, &count) ||
+      *error != SG_OK)
+    return false;
+  size_t digits = 1u;
+  for (size_t n = count; n >= 10u; n /= 10u)
+    ++digits;
+  if (count > EFFECT_ARGV_CAPACITY - cursor.used ||
+      digits + 2u > EFFECT_ARGV_CAPACITY - cursor.used - count)
+    return false;
+  st_argv_shape_field_t fields[ST_MAX_CMD_TOKENS];
+  shell_netstring_iter_t iter;
+  if (shell_netstring_iter_init(&iter, prefix, cursor.used) !=
+      SHELL_NETSTRING_OK)
+    return false;
+  for (size_t i = 0; i < cursor.fields; ++i) {
+    shell_netstring_view_t field;
+    if (shell_netstring_iter_next(&iter, &field) != SHELL_NETSTRING_OK ||
+        memchr(field.payload, 0, field.payload_length))
+      return false;
+    fields[i] = (st_argv_shape_field_t){(const char *)field.payload,
+                                        field.payload_length, false};
+  }
+  fields[cursor.fields] = (st_argv_shape_field_t){NULL, count, true};
+  if (!st_policy_proves_argv_shape(model->shape_policy, fields,
+                                   cursor.fields + 1u))
+    return false;
+  bool violation = count < clause->minimum_operand_bytes ||
+                   count > clause->maximum_operand_bytes;
+  if (violation && clause->owner_policy &&
+      clause->owner_policy != model->shape_policy &&
+      !st_policy_proves_argv_shape(clause->owner_policy, fields,
+                                   cursor.fields + 1u))
+    return false;
+  if (slot)
+    *slot = (uint32_t)cursor.fields;
+  *proof = violation ? FACT_YES : FACT_NO;
+  return true;
+}
+
 /* Compare one certified operand. Neither a destination string nor a
  * numeric interval implies the external command actually obeys it. */
 static fact_truth_t modeled_value_requirement(const shell_dep_node_t *node,
@@ -12762,6 +12857,9 @@ static fact_truth_t modeled_value_requirement(const shell_dep_node_t *node,
     proof = modeled_operand_value_property(
         c, storage->data + model->operand_prefix.length, length);
   }
+  if (proof == FACT_UNKNOWN && *error == SG_OK &&
+      modeled_opaque_shape_byte_count(node, c, subjects, error, &proof, slot))
+    return proof;
   if (proof == FACT_YES)
     return FACT_NO;
   if (*error != SG_OK || !direct_operand_owner(&node->cmd))
@@ -13287,7 +13385,6 @@ static fact_truth_t clause_test(const shell_dep_graph_t *g,
  * Shellsplit's source-size budget so borrowed and source evaluation have
  * the same policy-plan limit. Check the limit before visiting any graph edge or
  * node candidate. */
-#define SG_EFFECT_MAX_VISITS (UINT32_C(1) << 22)
 
 /* Both byte and assignment requirements use the same named reaching
  * projection. Keep two recent name rows, each with a document per owner,
