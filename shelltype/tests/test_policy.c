@@ -2901,6 +2901,36 @@ static int policy_test_positive_opaque_field_shape(void) {
       {.data = "--foo=bar", .length = 9}};
   ASSERT(!st_policy_may_match_argv_shape(policy, suffix_not_long, 3));
   ASSERT(st_policy_may_match_argv_shape(policy, suffix_possible_long, 3));
+  const st_argv_shape_field_t exact_signal_context[] = {
+      {.data = "signal", .length = 6},
+      {.opaque = true,
+       .length = 2,
+       .prefix = "-",
+       .prefix_length = 1,
+       .suffix = "s",
+       .suffix_length = 1},
+      {.data = "2", .length = 1}};
+  const st_argv_shape_field_t exact_number_context[] = {
+      {.data = "context", .length = 7},
+      {.opaque = true,
+       .length = 2,
+       .prefix = "-",
+       .prefix_length = 1,
+       .suffix = "s",
+       .suffix_length = 1},
+      {.data = "2", .length = 1}};
+  const st_argv_shape_field_t exact_long_context[] = {
+      {.data = "longcontext", .length = 11},
+      {.opaque = true,
+       .length = 3,
+       .prefix = "-",
+       .prefix_length = 1,
+       .suffix = "-x",
+       .suffix_length = 2},
+      {.data = "--foo=bar", .length = 9}};
+  ASSERT(st_policy_proves_argv_shape(policy, exact_signal_context, 3));
+  ASSERT(!st_policy_may_match_argv_shape(policy, exact_number_context, 3));
+  ASSERT(st_policy_proves_argv_shape(policy, exact_long_context, 3));
 
   ASSERT_OK(test_st_policy_add(policy, "opaque --label={*}"));
   const st_argv_shape_field_t label_prefix[] = {

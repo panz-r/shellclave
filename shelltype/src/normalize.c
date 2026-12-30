@@ -2293,6 +2293,17 @@ uint8_t st_arg_context_shape_mask(size_t width, const char *prefix,
     if (context_word_possible(*word, width, prefix, prefix_length, suffix,
                               suffix_length))
       mask |= UINT8_C(1) << ST_ARG_CONTEXT_REGEX;
+  if (width != SIZE_MAX && prefix_length + suffix_length == width) {
+    /* The actual field is covered by the two borrowed affixes. Honor the
+     * concrete classifier's precedence instead of adding a fictitious
+     * no-context alternative. */
+    if (mask & (UINT8_C(1) << ST_ARG_CONTEXT_LONG_OPTION))
+      return UINT8_C(1) << ST_ARG_CONTEXT_LONG_OPTION;
+    if (mask & (UINT8_C(1) << ST_ARG_CONTEXT_SIGNAL))
+      return UINT8_C(1) << ST_ARG_CONTEXT_SIGNAL;
+    if (mask & (UINT8_C(1) << ST_ARG_CONTEXT_REGEX))
+      return UINT8_C(1) << ST_ARG_CONTEXT_REGEX;
+  }
   return mask;
 }
 
