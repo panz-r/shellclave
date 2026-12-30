@@ -4867,6 +4867,12 @@ static bool valid_clause_layout(const sg_effect_clause_t *c, bool option_key) {
     return c->owner_policy && !c->path && !c->path_length && !c->peer_policy &&
            c->literal_stdin_prefix.data && c->literal_stdin_prefix.length &&
            c->literal_stdin_prefix.length <= SG_EFFECT_MAX_PATH;
+  if (c->kind == SG_EFFECT_COMMAND_AUX_OPEN_ORIGIN_HEAD)
+    return c->owner_policy && !c->path && !c->path_length && !c->peer_policy &&
+           !c->operand_model && !c->auxiliary_open_modes &&
+           c->auxiliary_descriptor >= SHELL_DEP_LAUNCH_FD_FIRST &&
+           c->auxiliary_descriptor - SHELL_DEP_LAUNCH_FD_FIRST <
+               SHELL_DEP_LAUNCH_FD_COUNT;
   if (c->kind == SG_EFFECT_PROCESS_HANDOFF || open_origin_kind(c->kind) ||
       c->kind == SG_EFFECT_COMMAND_ENTRY_POSITIONALS)
     return c->owner_policy && !c->path && !c->path_length && !c->peer_policy;
@@ -4990,7 +4996,8 @@ static SHELL_NONNULL(1) sg_effect_kind_t
 static bool open_origin_kind(sg_effect_kind_t kind) {
   return kind == SG_EFFECT_COMMAND_STDIN_OPEN_ORIGIN ||
          kind == SG_EFFECT_COMMAND_STDIN_OPEN_ORIGIN_HEAD ||
-         kind == SG_EFFECT_COMMAND_READ_OPEN_ORIGIN;
+         kind == SG_EFFECT_COMMAND_READ_OPEN_ORIGIN ||
+         kind == SG_EFFECT_COMMAND_AUX_OPEN_ORIGIN_HEAD;
 }
 
 static bool valid_clause(const sg_effect_clause_t *c) {
@@ -9206,7 +9213,9 @@ sg_error_t sg_effect_compile(const sg_effect_rule_t *rules, size_t count,
     if (plan->setup_umask || step->rule.metadata_reset_on_output ||
         step->rule.action == SG_EFFECT_REQUIRE_FRESH_FILE_CAPTURED)
       plan->launch_captures |= SG_CAPTURE_OUTPUT_OPENS;
-    if (launch_file_kind(step->rule.first.kind) ||
+    if (step->rule.first.kind == SG_EFFECT_COMMAND_AUX_OPEN_ORIGIN_HEAD ||
+        step->rule.second.kind == SG_EFFECT_COMMAND_AUX_OPEN_ORIGIN_HEAD ||
+        launch_file_kind(step->rule.first.kind) ||
         launch_file_kind(step->rule.second.kind) ||
         (step->rule.invalidator &&
          auxiliary_route_binding_kind(step->rule.invalidator->kind)) ||
@@ -44140,6 +44149,10 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7) uint16_t
     uint8_t origin = 0;
     if (selector->kind == SG_EFFECT_COMMAND_READ_OPEN_ORIGIN)
       origin = node->cmd.read_input_origin_document;
+    else if (selector->kind == SG_EFFECT_COMMAND_AUX_OPEN_ORIGIN_HEAD)
+      origin = shell_dep_auxiliary_launch_open_origin(
+          &node->cmd,
+          selector->auxiliary_descriptor - SHELL_DEP_LAUNCH_FD_FIRST);
     else if (node->cmd.launch_stdin_routes == SHELL_DEP_LAUNCH_STDIN_FILE)
       origin = node->cmd.launch_stdin_origin_document;
     /* The same biased original-open document names both projections.

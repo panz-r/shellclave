@@ -1826,6 +1826,11 @@ typedef enum {
    * The command policy matches the head so opaque operands cannot bypass
    * the restriction. Full invocation authorization is separate. */
   SG_EFFECT_COMMAND_PRINTF_ASSIGNMENT,
+  /* Select a command by head and the exact original pathname open still
+   * held by one declared auxiliary_descriptor (fd 3–9). Compare with
+   * another open-origin role using JOIN_OPEN_ORIGIN. The selector makes
+   * no claim about which descriptor the executable actually uses. */
+  SG_EFFECT_COMMAND_AUX_OPEN_ORIGIN_HEAD,
 } sg_effect_kind_t;
 
 typedef struct {

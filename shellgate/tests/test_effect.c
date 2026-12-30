@@ -12760,6 +12760,49 @@ static void test_declared_worker_does_not_consume_read_input_description(void) {
   st_policy_free(worker);
 }
 
+static void
+test_selected_worker_auxiliary_access_needs_an_independent_open(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *reader = command_policy("read");
+  st_policy_t *worker = command_policy("indexer");
+  sg_effect_rule_t rule = {
+      .id = 61122u,
+      .first = {.kind = SG_EFFECT_COMMAND_READ_OPEN_ORIGIN,
+                .owner_policy = reader},
+      .second = {.kind = SG_EFFECT_COMMAND_AUX_OPEN_ORIGIN_HEAD,
+                 .owner_policy = worker,
+                 .auxiliary_descriptor = 4u},
+      .join = SG_EFFECT_JOIN_OPEN_ORIGIN,
+      .action = SG_EFFECT_REQUIRE_NO_SHARED_KEY_ROUTE,
+      .outcome = SG_VERDICT_DENY,
+  };
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_stdin = true;
+  limits.capture_launch_fds = true;
+  limits.capture_launch_fd_covers = true;
+  check_with_limits(gate, "{ read -ru3 item; indexer \"$item\" 4<&3; } 3<queue",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "{ read -ru3 item; indexer \"$item\" 4<queue; } 3<queue",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "{ read -ru3 item; indexer \"$item\"; } 3<queue",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_DENY_IF_SHARED_KEY_ROUTE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "{ read -r -u3 item; indexer; } 3<queue 4<&3",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "{ read -ru3 item; indexer 4<queue; } 3<queue",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.second.auxiliary_descriptor = 2u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  sg_gate_free(gate);
+  st_policy_free(reader);
+  st_policy_free(worker);
+}
+
 static void test_scans_require_independent_stdin_opens(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -74387,6 +74430,7 @@ int main(void) {
   test_proved_distinct_helper_key_lower_bound();
   test_configurable_attempt_limit();
   test_keyed_verification_reset();
+  test_selected_worker_auxiliary_access_needs_an_independent_open();
   test_scans_require_independent_stdin_opens();
   test_recovery_origin_does_not_confuse_setup_and_assigned_failure();
   test_read_inline_delivery_waives_only_empty_or_complete_records();
