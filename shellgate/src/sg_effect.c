@@ -13438,19 +13438,28 @@ static SHELL_NONNULL(1, 2, 3, 4) bool build_measured_effect_shape(
       else if (*error != SG_OK)
         return false;
     }
-    if (i && (!argument || (!argument->resolved && !argument->abstract_kind)) &&
-        shell_expand_positional_word(cmd->tokens[i], cmd->token_lens[i]) ==
-            SHELL_POSITIONAL_WORD_VECTOR) {
-      const shell_flow_positional_frame_t *frame =
-          bound_positional_reaching(&query);
-      if (!frame ||
-          !append_partial_positional_span(
-              &query, shape, &cursor, &used, &opaque_encoded, &opaque_fields,
-              (uint8_t)i,
-              (shell_flow_positional_frame_t){.owner = SHELL_FLOW_NO_OWNER,
-                                              .count = frame->count}))
-        return false;
-      continue;
+    if (i && (!argument || (!argument->resolved && !argument->abstract_kind))) {
+      shell_word_positional_slice_t slice;
+      bool whole =
+          shell_expand_positional_word(cmd->tokens[i], cmd->token_lens[i]) ==
+          SHELL_POSITIONAL_WORD_VECTOR;
+      bool sliced = shell_word_quoted_positional_slice(
+                        cmd->tokens[i], cmd->token_lens[i], &slice) &&
+                    !slice.joined;
+      if (whole || sliced) {
+        const shell_flow_positional_frame_t *frame =
+            bound_positional_reaching(&query);
+        if (!frame)
+          return false;
+        shell_flow_positional_frame_t span = {.owner = SHELL_FLOW_NO_OWNER,
+                                              .count = frame->count};
+        if ((sliced && !shell_reached_positional_slice_frame(&span, slice)) ||
+            !append_partial_positional_span(&query, shape, &cursor, &used,
+                                            &opaque_encoded, &opaque_fields,
+                                            (uint8_t)i, span))
+          return false;
+        continue;
+      }
     }
     if (argument && argument->resolved) {
       if (!append_effect_word(known, &cursor, argument, scratch, 0u))
