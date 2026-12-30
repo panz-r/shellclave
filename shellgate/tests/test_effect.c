@@ -13699,6 +13699,12 @@ static void test_declared_worker_lock_order_detects_transitive_cycles(void) {
    * evaluation constructs exactly one raw wait census. */
   CHECK(shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_LOCK_EPOCH_INDEX) ==
         2u);
+  CHECK(shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_LOCK_COHORT_PAIR) ==
+        2u);
+  repeated[31].lock_order_credit_wait_all = false;
+  CHECK(sg_gate_set_effect_rules(gate, repeated, 32u) == SG_OK);
+  check(gate, "pair a b & wait -f || exit; pair b a & wait", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, repeated[31].id);
   rule.lock_argument_count = 9;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   rule.first_lock_argument = 2;

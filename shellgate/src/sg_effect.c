@@ -31283,6 +31283,11 @@ typedef struct {
     uint8_t exits;
   } pending_completion[2];
   bool complete_launch_index, ordered, reverse_indexed;
+  struct {
+    shell_flow_owner_set_t selected;
+    uint8_t cohort[SHELL_DEP_MAX_NODES];
+    bool ready, split;
+  } lock_partition[2]; /* Without and with the immutable raw wait-all cut. */
   bool wait_phases_ready, outstanding_waits_ready;
   shell_flow_wait_termination_index_t outstanding_waits;
   bool direct_wait_ready;
@@ -33499,6 +33504,7 @@ static SHELL_NONNULL(1, 3, 4) sg_error_t
   cache->schedule.singleton_count = cache->schedule.singleton_cyclic =
       cache->schedule.cold_route_misses = 0;
   cache->commands_ready = false;
+  cache->lock_partition[0].ready = cache->lock_partition[1].ready = false;
   cache->wait_phases_ready = cache->outstanding_waits_ready = false;
   cache->direct_wait_ready = false;
   cache->ordered = cache->reverse_indexed = false;
@@ -34055,23 +34061,36 @@ static SHELL_NONNULL(1, 3, 5, 6) bool read_lock_order(
  * at every certified successful wait-all. No pair table or separate epoch
  * interpretation is needed for either acyclic or cyclic parent flow. */
 static SHELL_NONNULL(1, 2, 4) bool lock_order_partition_cohorts(
-    const background_parent_cache_t *parent, effect_lock_graph_t *order,
+    background_parent_cache_t *parent, effect_lock_graph_t *order,
     const shell_flow_point_set_t *cuts, uint32_t *visits) {
-  uint32_t work =
-      (parent->schedule.value.acyclic ? 5u : 10u) * parent->graph.point_count;
-  if (work > SG_EFFECT_MAX_VISITS - *visits)
+  if (order->used > SG_EFFECT_MAX_VISITS - *visits)
     return false;
-  *visits += work;
+  *visits += order->used;
   shell_flow_owner_set_t selected = {0};
   for (uint16_t j = 0; j < order->used; ++j)
     shell_flow_owner_insert(&selected, order->edges[j].owner);
-  uint8_t cohorts[SHELL_DEP_MAX_NODES];
+  unsigned lane = cuts != NULL;
+  if (!parent->lock_partition[lane].ready ||
+      memcmp(&parent->lock_partition[lane].selected, &selected,
+             sizeof selected)) {
+    uint32_t work =
+        (parent->schedule.value.acyclic ? 5u : 10u) * parent->graph.point_count;
+    if (work > SG_EFFECT_MAX_VISITS - *visits)
+      return false;
+    *visits += work;
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
-  shellsplit_test_metadata_charge(SHELLSPLIT_TEST_WORK_LOCK_COHORT_PAIR);
+    shellsplit_test_metadata_charge(SHELLSPLIT_TEST_WORK_LOCK_COHORT_PAIR);
 #endif
-  if (shell_flow_parent_launch_cohorts(&parent->graph, &parent->schedule.value,
-                                       &selected, cuts, cohorts) < 2u)
+    parent->lock_partition[lane].selected = selected;
+    parent->lock_partition[lane].split =
+        shell_flow_parent_launch_cohorts(
+            &parent->graph, &parent->schedule.value, &selected, cuts,
+            parent->lock_partition[lane].cohort) > 1u;
+    parent->lock_partition[lane].ready = true;
+  }
+  if (!parent->lock_partition[lane].split)
     return false;
+  const uint8_t *cohorts = parent->lock_partition[lane].cohort;
   for (uint16_t j = 0; j < order->used; ++j)
     order->edges[j].cohort = cohorts[order->edges[j].owner];
   return true;
