@@ -20155,12 +20155,21 @@ TEST(getopts_proves_only_a_bounded_parent_request_shape) {
       {"getopts q choice -q \"$@\"", SHELL_DEP_GETOPTS_EXPLICIT},
       {"getopts q choice \"$@\" \"$@\"", SHELL_DEP_GETOPTS_EXPLICIT},
       {"getopts q choice \"$operand\" \"$@\"", SHELL_DEP_GETOPTS_EXPLICIT},
-      {"getopts q choice \"$*\"", SHELL_DEP_GETOPTS_UNPROVED},
+      {"getopts q choice \"$*\"", SHELL_DEP_GETOPTS_EXPLICIT},
+      {"getopts q choice \"${*}\" \"$@\"", SHELL_DEP_GETOPTS_EXPLICIT},
+      {"getopts q choice "
+       "\"pre$operand\"",
+       SHELL_DEP_GETOPTS_EXPLICIT},
+      {"getopts q choice x\"${a}\"\"$b\"-q", SHELL_DEP_GETOPTS_EXPLICIT},
+      {"getopts q choice \"$operand\"*", SHELL_DEP_GETOPTS_UNPROVED},
       {"exec getopts q choice -q", SHELL_DEP_GETOPTS_NOT_PARENT},
   };
   shell_dep_graph_t graph;
   for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
-    ASSERT(parse(cases[i].source, &graph) == SHELL_DEP_OK);
+    shell_dep_error_t parsed = parse(cases[i].source, &graph);
+    if (parsed != SHELL_DEP_OK)
+      fprintf(stderr, "getopts parse %d for %s\n", parsed, cases[i].source);
+    ASSERT(parsed == SHELL_DEP_OK);
     int owner = find_nth_cmd(&graph, 0);
     ASSERT(owner >= 0);
     shell_dep_getopts_form_t actual =
@@ -20170,6 +20179,7 @@ TEST(getopts_proves_only_a_bounded_parent_request_shape) {
               cases[i].source);
     ASSERT(actual == cases[i].form);
   }
+  ASSERT(parse("getopts q choice \"${operand:=x}\"", &graph) != SHELL_DEP_OK);
   ASSERT(parse("getopts q OPTIND -q", &graph) != SHELL_DEP_OK);
   pass_count++;
 }

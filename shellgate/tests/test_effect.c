@@ -15333,8 +15333,11 @@ static void test_positional_option_batch_needs_its_own_cursor_restart(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "getopts q choice \"$@\"", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
         rule.id);
-  check(gate, "OPTIND=1 && getopts q choice \"$*\"", SG_EFFECT_UNKNOWN,
-        SG_VERDICT_DENY, rule.id);
+  check(gate, "OPTIND=1 && getopts q choice \"$*\"", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "OPTIND=1 && getopts q choice \"${*}\" \"$@\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "getopts q choice \"$*\"", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
   check(gate, "OPTIND=1 && getopts q choice \"$@\" -q", SG_EFFECT_NO_MATCH, 0,
         0);
   check(gate, "OPTIND=1 && getopts q choice -q \"$@\"", SG_EFFECT_NO_MATCH, 0,
@@ -15369,7 +15372,11 @@ static void test_positional_option_batch_needs_its_own_cursor_restart(void) {
         SG_VERDICT_DENY, rule.id);
   check(gate, "OPTIND=1 && getopts q choice $operand", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, rule.id);
-  check(gate, "OPTIND=1 && getopts q choice \"pre$operand\"", SG_EFFECT_UNKNOWN,
+  check(gate, "OPTIND=1 && getopts q choice \"pre$operand\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "OPTIND=1 && getopts q choice \"$a\"-\"$b\"", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "OPTIND=1 && getopts q choice \"$operand\"*", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, rule.id);
   st_policy_free(head);
   sg_gate_free(gate);

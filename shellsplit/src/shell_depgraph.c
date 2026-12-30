@@ -14655,6 +14655,22 @@ static SHELL_NONNULL(1) bool dep_registry_report(
 static SHELL_NONNULL(1) uint8_t
     dep_wait_return(const dep_token_list_t *tokens, uint32_t command);
 
+/* The source reference walker already certifies literal fragments plus
+ * quote-protected ordinary scalar reads. Apply the same name restrictions
+ * as the whole-word parser rather than introducing a second word grammar. */
+static bool dep_getopts_passive_scalar_field(const char *text, size_t width) {
+  shell_word_reference_set_t refs;
+  if (shell_word_collect_quoted_references(text, width, &refs) !=
+          SHELL_WORD_REFERENCES_COMPLETE ||
+      !refs.count)
+    return false;
+  for (unsigned j = 0; j < refs.count; ++j)
+    if (!shell_builtin_plain_scalar_name(text + refs.spans[j].offset,
+                                         refs.spans[j].length))
+      return false;
+  return true;
+}
+
 static shell_dep_getopts_form_t dep_getopts_form(dep_builtin_argv_t argv) {
   unsigned operand = 0, vectors = 0;
   bool end_options = false, rejected = false;
@@ -14674,6 +14690,14 @@ static shell_dep_getopts_form_t dep_getopts_form(dep_builtin_argv_t argv) {
       ++operand;
       continue;
     }
+    if (!rejected && operand >= 2u &&
+        shell_expand_positional_word(word, width) ==
+            SHELL_POSITIONAL_WORD_JOINED) {
+      /* A quoted "$*" is one explicit data field even for an empty
+       * vector. Its joined contents are not the original positional list. */
+      ++operand;
+      continue;
+    }
     const char *name;
     size_t bytes;
     /* An explicit -- fixes the optstring position even if its runtime
@@ -14690,11 +14714,9 @@ static shell_dep_getopts_form_t dep_getopts_form(dep_builtin_argv_t argv) {
       continue;
     }
     if (!rejected && operand >= 2u &&
-        shell_word_quoted_named_parameter(word, width, &name, &bytes) &&
-        shell_builtin_plain_scalar_name(name, bytes)) {
-      /* This field follows the literal optstring and destination. It
-       * reads one scalar without changing how getopts parses its own
-       * options or creating any additional arguments. */
+        dep_getopts_passive_scalar_field(word, width)) {
+      /* After the destination, these complete single fields remain data
+       * even when a value begins with a dash. */
       ++operand;
       continue;
     }
