@@ -667,9 +667,32 @@ static SHELL_NONNULL(1, 3, 4, 5) bool bound_quoted_substring(
   size_t offset, limit;
   bool negative, bounded, negative_limit;
   if (!shell_scalar_constant_substring(source, end, op + 1u, &offset, &negative,
-                                       &bounded, &limit, &negative_limit) ||
-      !bound_completed_scalar(word, source + start, width, value, count))
+                                       &bounded, &limit, &negative_limit))
     return false;
+  shell_word_scalar_binding_t binding =
+      bound_scalar_binding(word, source + start, width, value, count);
+  if (binding == SHELL_WORD_SCALAR_SET_BYTE_COUNT) {
+    size_t first, last;
+    if (word->characters != SHELL_DEP_ENTRY_CHARACTERS_C_POSIX ||
+        !shell_scalar_slice_indices(offset, negative, bounded, limit,
+                                    negative_limit, *count, &first, &last))
+      return false;
+    *count = last - first;
+    if (!*count) {
+      *value = "";
+      return true;
+    }
+    *value = NULL;
+    return word->measure;
+  }
+  if (binding != SHELL_WORD_SCALAR_SET) {
+    if ((binding != SHELL_WORD_SCALAR_UNSET &&
+         binding != SHELL_WORD_SCALAR_EMPTY_OR_UNSET) ||
+        !word->completed)
+      return false;
+    *value = "";
+    *count = 0u;
+  }
   size_t first = 0, last = 0;
   if (word->characters != SHELL_DEP_ENTRY_CHARACTERS_UTF8 &&
       !shell_scalar_slice_indices(offset, negative, bounded, limit,
