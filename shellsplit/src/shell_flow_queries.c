@@ -4189,6 +4189,40 @@ static SHELL_NONNULL(1, 2, 3) bool flow_job_clobbers_scalar(
               &dep->nodes[point->owner].cmd, name, length));
 }
 
+static SHELL_NONNULL(1, 2, 3) bool flow_pristine_name_clobbered(
+    const shell_dep_graph_t *dep, const shell_flow_point_t *point,
+    const char *name, size_t length) {
+  bool opaque = point->kind == SHELL_FLOW_SCOPE_ENTRY ||
+                point->kind == SHELL_FLOW_SCOPE_RESTORE ||
+                point->kind == SHELL_FLOW_TEMP_OPTIND_SETUP ||
+                point->kind == SHELL_FLOW_PIPELINE_STATUS;
+  if (point->kind == SHELL_FLOW_INVOKE)
+    opaque = !shell_dep_job_analysis_preserves_scalar(
+        &dep->nodes[point->owner].cmd, name, length);
+  if (point->kind == SHELL_FLOW_FILE_SETUP)
+    opaque = !shell_dep_literal_setup_preserves_scalars(
+        &dep->nodes[point->owner].cmd);
+  return opaque;
+}
+
+/* A successful assignment is not enough to prove that it stored a byte
+ * string unchanged: an earlier current-shell operation may have installed
+ * value-converting attributes or redirected the name. Under the pristine
+ * launcher contract, only the qualified entry lane starts attribute-clean.
+ * Reuse the ordinary barrier schedule; a store cannot re-establish that
+ * invariant if it first had to pass through an unknown name mutation. */
+static SHELL_NONNULL(1, 2, 3, 4, 6) void flow_capture_pristine_names(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_schedule_t *schedule, const char *name, size_t length,
+    uint16_t *proof) {
+  shell_flow_point_set_t barriers = {0};
+  for (uint16_t at = 0; at < graph->point_count; ++at)
+    if (flow_pristine_name_clobbered(dep, &graph->points[at], name, length))
+      shell_flow_point_insert(&barriers, at);
+  shell_flow_barrier_origin_index(graph, schedule, SHELL_FLOW_ENTRY_ID,
+                                  &barriers, proof);
+}
+
 static SHELL_NONNULL(1, 2, 3, 5) void flow_capture_barriers(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
     const char *name, size_t length, shell_flow_point_set_t *barriers) {
@@ -4226,6 +4260,8 @@ void shell_flow_saved_capture_origins(const shell_dep_graph_t *dep,
                                       const char *name, size_t length,
                                       uint16_t *origins) {
   shell_flow_point_set_t barriers;
+  uint16_t pristine[SHELL_FLOW_MAX_POINTS];
+  flow_capture_pristine_names(dep, graph, schedule, name, length, pristine);
   flow_capture_barriers(dep, graph, name, length, &barriers);
   shell_flow_barrier_origin_index(graph, schedule, SHELL_FLOW_ENTRY_ID,
                                   &barriers, origins);
@@ -4234,7 +4270,8 @@ void shell_flow_saved_capture_origins(const shell_dep_graph_t *dep,
    * mixed paths, and also owns ties in the incoming route relation. */
   for (uint16_t at = 0; at < graph->point_count; ++at)
     if (origins[at] >= graph->point_count ||
-        graph->points[origins[at]].kind != SHELL_FLOW_CAPTURE_SUCCESS)
+        graph->points[origins[at]].kind != SHELL_FLOW_CAPTURE_SUCCESS ||
+        pristine[origins[at]] != SHELL_FLOW_ENTRY_ID)
       origins[at] = SHELL_FLOW_NO_POINT;
 }
 
@@ -4244,6 +4281,8 @@ void shell_flow_saved_capture_cover(const shell_dep_graph_t *dep,
                                     const char *name, size_t length,
                                     uint32_t *origins) {
   shell_flow_point_set_t barriers;
+  uint16_t pristine[SHELL_FLOW_MAX_POINTS];
+  flow_capture_pristine_names(dep, graph, schedule, name, length, pristine);
   flow_capture_barriers(dep, graph, name, length, &barriers);
   shell_flow_barrier_origin_cover_index(graph, schedule, SHELL_FLOW_ENTRY_ID,
                                         &barriers, origins);
@@ -4251,7 +4290,8 @@ void shell_flow_saved_capture_cover(const shell_dep_graph_t *dep,
     for (uint32_t pair = origins[at]; pair; pair >>= 16u) {
       unsigned point = (uint16_t)pair;
       if (!point || point > graph->point_count ||
-          graph->points[point - 1u].kind != SHELL_FLOW_CAPTURE_SUCCESS) {
+          graph->points[point - 1u].kind != SHELL_FLOW_CAPTURE_SUCCESS ||
+          pristine[point - 1u] != SHELL_FLOW_ENTRY_ID) {
         origins[at] = 0u; /* An overwrite on any lane defeats the proof. */
         break;
       }

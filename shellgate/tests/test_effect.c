@@ -14133,6 +14133,18 @@ static void test_declared_getter_restores_the_original_scalar(void) {
   rule.snapshot_restore_scalar_slot = 0u;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   st_policy_free(skeleton);
+  check(gate,
+        "declare -l old; old=$(get_mode) || exit; "
+        "set_mode test; set_mode \"$old\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "declare -u old; old=$(get_mode) || exit; "
+        "set_mode test; set_mode \"$old\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "inspect; old=$(get_mode) || exit; "
+        "set_mode test; set_mode \"$old\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
   rule.snapshot_getter = NULL;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);

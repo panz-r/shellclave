@@ -41514,7 +41514,7 @@ static SHELL_NONNULL(1, 2, 3, 5) const uint32_t *snapshot_restore_origins(
     if (memo->value[j].name && memo->value[j].width == width &&
         !memcmp(memo->value[j].name, name, width))
       return memo->value[j].origins;
-  uint32_t charge = 4u * memo->graph.point_count;
+  uint32_t charge = 8u * memo->graph.point_count;
   if (charge > SG_EFFECT_MAX_VISITS - *visits)
     return NULL;
   *visits += charge;
