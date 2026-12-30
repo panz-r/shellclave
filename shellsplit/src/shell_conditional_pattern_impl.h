@@ -5702,13 +5702,23 @@ static SHELL_NONNULL(1, 2, 3) bool case_plain_launch_body(
       (head_end < end &&
        !shell_ascii_in(" \t", (unsigned char)source[head_end])))
     return false;
-  /* After the fixed executable, inert unquoted argument bytes cannot
-   * read or modify parent shell state. Do not treat other whitespace as
-   * an argument separator and never cross a newline or metacharacter. */
-  for (size_t j = head_end; j < end; ++j)
-    if (!shell_ascii_alnum((unsigned char)source[j]) &&
-        !shell_ascii_in(" \t_.-/+=:@%,", (unsigned char)source[j]))
+  /* Reuse the shell word boundary and static-argument classifier rather
+   * than inventing a second quote grammar. A separator, redirection or
+   * expansion outside the admitted word ends this certificate. */
+  for (size_t cursor = head_end; cursor < end;) {
+    while (cursor < end && shell_ascii_in(" 	", (unsigned char)source[cursor]))
+      ++cursor;
+    if (cursor == end)
+      break;
+    size_t after;
+    if (!shell_source_skip_complete_shell_word(source, end, cursor, &after) ||
+        after == cursor ||
+        shell_source_argument_has_dynamic_syntax(source + cursor,
+                                                 after - cursor) ||
+        (after < end && !shell_ascii_in(" 	", (unsigned char)source[after])))
       return false;
+    cursor = after;
+  }
   return true;
 }
 

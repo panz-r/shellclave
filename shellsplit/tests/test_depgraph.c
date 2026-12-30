@@ -36130,6 +36130,20 @@ TEST(case_fallthrough_carries_returning_state) {
   pass_count++;
 }
 
+TEST(case_optional_force_rejects_expansion_and_state_changes) {
+  shell_dep_graph_t graph;
+  const char *rejected[] = {
+      "case $state in urgent) dispatch \"$mode\" ;& normal) enqueue;; esac",
+      "case $state in urgent) dispatch >log ;& normal) enqueue;; esac",
+      "case $state in urgent) cd area ;& normal) enqueue;; esac",
+      "case $state in urgent) MODE=unsafe dispatch ;& normal) enqueue;; esac",
+      "case $state in urgent) dispatch * ;& normal) enqueue;; esac",
+  };
+  for (size_t i = 0; i < sizeof rejected / sizeof *rejected; ++i)
+    ASSERT(parse(rejected[i], &graph) == SHELL_DEP_EPARSE);
+  pass_count++;
+}
+
 TEST(case_empty_retest_does_not_consume_unknown_selector) {
   shell_dep_graph_t graph;
   ASSERT(parse("case \"$mode\" in x) ;;& x) cat <first ;; "
@@ -42452,6 +42466,7 @@ int main(int argc, char **argv) {
   RUN(case_exact_selector_memo_and_validation);
   RUN(case_final_nonbreaking_terminator_needs_no_selector_proof);
   RUN(case_fallthrough_carries_returning_state);
+  RUN(case_optional_force_rejects_expansion_and_state_changes);
   RUN(case_empty_retest_does_not_consume_unknown_selector);
   RUN(case_retest_carries_state_past_unmatched_arms);
   RUN(case_universal_pattern_settles_sequential_unknown_selector);
