@@ -16082,13 +16082,20 @@ static SHELL_NONNULL(1, 3, 4, 5) fact_truth_t
       return FACT_NO;
   }
   if (value->count != 1u) {
-    return protected &&
-                   memoized_source_reference(entry, word, word_length,
-                                             clause->protected_parameter,
-                                             clause->protected_parameter_length,
-                                             true) == SOURCE_REFERENCE_MATCH
-               ? FACT_NO
-               : FACT_UNKNOWN;
+    if (!protected)
+      return FACT_UNKNOWN;
+    source_reference_match_t reference = memoized_source_reference(
+        entry, word, word_length, clause->protected_parameter,
+        clause->protected_parameter_length, true);
+    if (reference == SOURCE_REFERENCE_MATCH)
+      return FACT_NO;
+    /* Only the resolver's complete bare scalar expansion admits multiple
+     * fields. Its CFG copy source is independent of the observed bytes. */
+    if ((entry->checked & ORIGIN_BARE_REFERENCE) &&
+        ordinary_word_copy_origin(entry, word, word_length, node, clause,
+                                  subjects, error))
+      return FACT_NO;
+    return FACT_UNKNOWN;
   }
   if (protected) {
     classify_bound_origin_references(entry, node, subjects, token, error);

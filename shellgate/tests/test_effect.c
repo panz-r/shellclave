@@ -61391,6 +61391,28 @@ static void test_ordinary_scalar_copy_origin(void) {
       gate,
       "secret=red; copy=\"$secret\"; ordinary_origin \"pre:$copy\" | sink",
       &pipeline_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  st_policy_t *split = command_policy("ordinary_origin -- * *");
+  model.shape_policy = split;
+  model.argument = 3u;
+  rule.first.owner_policy = split;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_origin_fixture, NULL) ==
+        SG_OK);
+  size_t bytes = sg_gate_evaluate_size_hint(224);
+  char *buffer = malloc(bytes);
+  CHECK(buffer);
+  check_source_fields(
+      gate, "secret='left right'; PAIR=\"$secret\"; ordinary_origin -- $PAIR",
+      buffer, bytes, SG_EFFECT_MATCH, rule.id);
+  check_source_fields(
+      gate, "secret='left right'; PAIR='left right'; ordinary_origin -- $PAIR",
+      buffer, bytes, SG_EFFECT_NO_MATCH, 0);
+  free(buffer);
+  CHECK(sg_gate_set_expand_word_netargv(gate, NULL, NULL) == SG_OK);
+  model.shape_policy = shape;
+  model.argument = 1u;
+  rule.first.owner_policy = shape;
+  st_policy_free(split);
   rule.action = SG_EFFECT_REQUIRE;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "secret=red; copy=red; ordinary_origin \"$copy\"",
