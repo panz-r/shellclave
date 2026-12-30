@@ -4483,6 +4483,77 @@ void shell_flow_entry_scalar_named_index_build(
   flow_project_entry_scalar(dep, flow, commands, schedule, selected, out);
 }
 
+typedef struct {
+  uint8_t document;
+  uint16_t length;
+  char bytes[256];
+} flow_literal_value_key_t;
+
+static int flow_literal_value_compare(const void *left, const void *right) {
+  const flow_literal_value_key_t *a = left, *b = right;
+  if (a->length != b->length)
+    return a->length < b->length ? -1 : 1;
+  return memcmp(a->bytes, b->bytes, a->length);
+}
+
+/* An exact byte-value join does not claim the same store occurred on each
+ * route. Canonicalize bounded literal documents once per selected name,
+ * using O(owners) demand scratch and the existing labeled origin solver. */
+static SHELL_NONNULL(1, 2, 3, 5) void flow_literal_value_labels(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_point_set_t *barriers, const uint8_t *literal,
+    uint16_t *labels) {
+  shell_flow_owner_set_t selected = {0};
+  uint8_t representatives[SHELL_DEP_MAX_NODES];
+  memset(representatives, SHELL_FLOW_NO_OWNER, sizeof representatives);
+  unsigned count = 0;
+  for (uint16_t at = 0; at < flow->point_count; ++at) {
+    labels[at] = SHELL_FLOW_MIXED_ORIGIN;
+    uint8_t doc = literal[at];
+    if (doc >= dep->node_count || !shell_flow_point_contains(barriers, at) ||
+        shell_flow_owner_contains(&selected, doc))
+      continue;
+    shell_flow_owner_insert(&selected, doc);
+    representatives[doc] = doc;
+    ++count;
+  }
+  flow_literal_value_key_t *keys =
+      count > 1u ? malloc(count * sizeof(*keys)) : NULL;
+  if (keys) {
+    unsigned used = 0;
+    for (uint8_t doc = shell_flow_owner_next(&selected, 0u);
+         doc != SHELL_FLOW_NO_OWNER;
+         doc = shell_flow_owner_next(&selected, (uint8_t)(doc + 1u))) {
+      size_t length;
+      if (!shell_dep_doc_write_literal_prefix(&dep->nodes[doc].doc,
+                                              keys[used].bytes,
+                                              sizeof keys[used].bytes, &length))
+        continue;
+      keys[used].document = doc;
+      keys[used++].length = (uint16_t)length;
+    }
+    qsort(keys, used, sizeof(*keys), flow_literal_value_compare);
+    for (unsigned first = 0, end; first < used; first = end) {
+      uint8_t representative = keys[first].document;
+      for (end = first + 1u;
+           end < used && !flow_literal_value_compare(&keys[first], &keys[end]);
+           ++end)
+        if (keys[end].document < representative)
+          representative = keys[end].document;
+      for (unsigned j = first; j < end; ++j)
+        representatives[keys[j].document] = representative;
+    }
+    free(keys);
+  }
+  /* Allocation failure leaves distinct documents distinct. It cannot
+   * invent byte agreement. Undecodable documents remain distinct too. */
+  for (uint16_t at = 0; at < flow->point_count; ++at)
+    if (literal[at] < dep->node_count &&
+        representatives[literal[at]] != SHELL_FLOW_NO_OWNER &&
+        shell_flow_point_contains(barriers, at))
+      labels[at] = representatives[literal[at]];
+}
+
 void shell_flow_literal_scalar_origin_index(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
     const shell_flow_command_index_t *commands,
@@ -4495,8 +4566,6 @@ void shell_flow_literal_scalar_origin_index(
   for (uint16_t at = 0; at < flow->point_count; ++at)
     if (flow_literal_scalar_scope_barrier(dep, &flow->points[at]))
       shell_flow_point_insert(&barriers, at);
-  shell_flow_barrier_origin_index(flow, schedule, SHELL_FLOW_ENTRY_ID,
-                                  &barriers, origins);
   memset(documents, SHELL_FLOW_NO_OWNER, SHELL_DEP_MAX_NODES);
   shell_flow_owner_set_t mixed = {0}, seen = {0};
   uint8_t literal[SHELL_FLOW_MAX_POINTS];
@@ -4516,13 +4585,17 @@ void shell_flow_literal_scalar_origin_index(
       literal[at] = point->job_capture_document;
     }
   }
+  uint16_t labels[SHELL_FLOW_MAX_POINTS];
+  flow_literal_value_labels(dep, flow, &barriers, literal, labels);
+  flow_barrier_index(flow, schedule, SHELL_FLOW_ENTRY_ID, &barriers, origins,
+                     labels);
   for (uint16_t j = 0; j < commands->invocation_count; ++j) {
     uint16_t at = commands->invocation[j], origin = origins[at];
     uint8_t owner = flow->points[at].owner;
     const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
-    uint8_t doc = origin < flow->point_count && !cmd->status_pipeline &&
+    uint8_t doc = origin < dep->node_count && !cmd->status_pipeline &&
                           !(cmd->group_kinds & SHELL_GROUP_SUBSHELL)
-                      ? literal[origin]
+                      ? (uint8_t)origin
                       : SHELL_FLOW_NO_OWNER;
     if (shell_flow_owner_contains(&seen, owner) && documents[owner] != doc)
       shell_flow_owner_insert(&mixed, owner);
