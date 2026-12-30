@@ -52958,6 +52958,23 @@ static void test_helper_declared_destination(void) {
       SG_EFFECT_MATCH, SG_VERDICT_DENY, 60266);
   check(gate, "guard_fixture -- publish_fixture publish", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 60266);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  shell_dep_limits_t shape_limits = SHELL_DEP_LIMITS_DEFAULT;
+  shape_limits.capture_launch_env = true;
+  check_with_limits(gate,
+                    "read -r v && guard_fixture -- publish_fixture "
+                    "\"--registry=https://external.invalid/$v\"",
+                    &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "read -r v && guard_fixture -- publish_fixture "
+                    "\"--registry=https://packages.invalid/$v\"",
+                    &shape_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate,
+      "v=abc; if probe; then v=xyz; fi; guard_fixture -- publish_fixture "
+      "\"--registry=https://packages.invalid/$v\"",
+      &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   expected[0] = 'h';
   model.helper_data_marker =
       (sg_effect_operand_bytes_t)OPERAND_TEXT("--publish");

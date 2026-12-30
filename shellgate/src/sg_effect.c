@@ -13026,6 +13026,27 @@ read_opaque_shape_operand(const shell_dep_node_t *node,
 
 /* A byte-count property retains the same independently certified shape
  * as command membership; it never constructs placeholder argv bytes. */
+/* Exact destination mismatch can be witnessed by disjoint actual affixes,
+ * even when a selected helper's complete field has no recoverable bytes. */
+static SHELL_NONNULL(1) fact_truth_t
+    opaque_destination_evidence(const st_argv_shape_field_t *field, size_t skip,
+                                sg_effect_operand_bytes_t expected) {
+  bool measured = field->length != SIZE_MAX;
+  size_t count = measured ? field->length - skip : SIZE_MAX;
+  size_t leading =
+      field->prefix_length > skip ? field->prefix_length - skip : 0u;
+  size_t trailing =
+      !measured || field->suffix_length < count ? field->suffix_length : count;
+  if ((measured && count != expected.length) || leading > expected.length ||
+      trailing > expected.length - leading ||
+      (leading && memcmp(field->prefix + skip, expected.data, leading)) ||
+      (trailing &&
+       memcmp(field->suffix + field->suffix_length - trailing,
+              expected.data + expected.length - trailing, trailing)))
+    return FACT_NO;
+  return measured && leading + trailing == count ? FACT_YES : FACT_UNKNOWN;
+}
+
 static SHELL_NONNULL(1, 2, 3, 4, 5) bool modeled_opaque_shape_value(
     const shell_dep_node_t *node, const sg_effect_clause_t *clause,
     command_subject_index_t *subjects, sg_error_t *error, fact_truth_t *proof,
@@ -13121,24 +13142,11 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool modeled_opaque_shape_value(
       property = FACT_NO;
     else if (measured && leading + trailing == count)
       property = FACT_YES;
-  } else if (clause->kind == SG_EFFECT_COMMAND_DESTINATION_IS) {
-    size_t leading =
-        field->prefix_length > skip ? field->prefix_length - skip : 0u;
-    size_t trailing = !measured || field->suffix_length < count
-                          ? field->suffix_length
-                          : count;
-    size_t expected = clause->destination_length;
-    if ((measured && count != expected) || leading > expected ||
-        trailing > expected - leading ||
-        (leading &&
-         memcmp(field->prefix + skip, clause->destination, leading)) ||
-        (trailing &&
-         memcmp(field->suffix + field->suffix_length - trailing,
-                clause->destination + expected - trailing, trailing)))
-      property = FACT_NO;
-    else if (measured && leading + trailing == count)
-      property = FACT_YES;
-  }
+  } else if (clause->kind == SG_EFFECT_COMMAND_DESTINATION_IS)
+    property = opaque_destination_evidence(
+        field, skip,
+        (sg_effect_operand_bytes_t){clause->destination,
+                                    clause->destination_length});
   if (property == FACT_UNKNOWN)
     return false;
   bool violation = property == FACT_NO;
@@ -20289,8 +20297,20 @@ static SHELL_NONNULL(1, 2) fact_truth_t
   if (located != FACT_YES)
     return proved_helper_only ? FACT_UNKNOWN : located;
   const st_argv_shape_field_t *field = &shape->fields[selected];
-  if (field->opaque)
-    return FACT_UNKNOWN;
+  if (field->opaque) {
+    if (clause->kind != SG_EFFECT_COMMAND_HELPER_DESTINATION_IS)
+      return FACT_UNKNOWN;
+    sg_effect_operand_bytes_t prefix = model->helper_value_prefix;
+    size_t minimum = field->prefix_length + field->suffix_length;
+    if ((field->length != SIZE_MAX ? field->length : minimum) <=
+            prefix.length ||
+        (prefix.length && shape_field_prefix(field, prefix) != FACT_YES))
+      return FACT_UNKNOWN; /* Still require a proved nonempty selected value. */
+    return opaque_destination_evidence(
+        field, prefix.length,
+        (sg_effect_operand_bytes_t){clause->destination,
+                                    clause->destination_length});
+  }
   return helper_typed_value_test(clause, field->data, field->length);
 }
 
