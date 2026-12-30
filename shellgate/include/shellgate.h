@@ -5238,10 +5238,6 @@ typedef struct {
    * attempted call that returned failure; the converse applies to
    * raw-failure effects. All effects remain caller-declared contracts. */
   sg_effect_protocol_phase_t restore_phase[2];
-  /* LIFO_RESTORE only. An optional independent checkpoint requires an
-   * empty restore stack at its selected phase, in addition to the exits.
-   * Raw-success checkpoints can represent a confirmed publication;
-   * default is the attempted invocation. */
   /* SNAPSHOT_RESTORATION only: independently select the exact getter
    * invocation whose captured output is the modeled entry value and
    * that does not change it.
@@ -5275,6 +5271,10 @@ typedef struct {
    * every reached invocation as a possible mutation. */
   bool snapshot_mutation_on_success;
   bool snapshot_restore_on_invocation;
+  /* LIFO_RESTORE or SNAPSHOT_RESTORATION: optionally require balanced
+   * state at a selected command checkpoint as well as at selected exits.
+   * Snapshot restoration selects the effective command head; the
+   * phase is independent of the restore itself. */
   const st_policy_t *restore_checkpoint;
   sg_effect_protocol_phase_t restore_checkpoint_phase;
   /* INVARIANT_INVOCATION_TRACE and EXACT_DISPATCH_IDS only. Select the

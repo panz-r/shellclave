@@ -5820,7 +5820,8 @@ static SHELL_NONNULL(1, 2) bool valid_rule(const sg_effect_rule_t *r,
           : r->exact_dispatch_ids.data || r->exact_dispatch_ids.length ||
                 r->exact_dispatch_count)
     return false;
-  if ((r->restore_checkpoint && r->action != SG_EFFECT_REQUIRE_LIFO_RESTORE) ||
+  if ((r->restore_checkpoint && r->action != SG_EFFECT_REQUIRE_LIFO_RESTORE &&
+       r->action != SG_EFFECT_REQUIRE_SNAPSHOT_RESTORATION) ||
       (r->restore_checkpoint_phase &&
        (!r->restore_checkpoint || (unsigned)r->restore_checkpoint_phase >
                                       SG_EFFECT_PROTOCOL_RAW_FAILURE)))
@@ -41762,6 +41763,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
   uint8_t roles[SHELL_DEP_MAX_NODES] = {0};
   uint8_t events[SHELL_FLOW_MAX_POINTS] = {0};
   shell_flow_point_set_t observed = {0};
+  shell_flow_owner_set_t checkpoints = {0};
   uint8_t approved[SHELL_DEP_MAX_NODES] = {0};
   for (uint32_t j = 0; j < dep->node_count; ++j) {
     const shell_dep_node_t *node = &dep->nodes[j];
@@ -41780,7 +41782,14 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
         request_head_policy(&node->cmd, step->rule.second.owner_policy, &error);
     if (error != SG_OK)
       return error;
-    if (mutation == FACT_NO && restore == FACT_NO)
+    fact_truth_t checkpoint =
+        step->rule.restore_checkpoint
+            ? request_head_policy(&node->cmd, step->rule.restore_checkpoint,
+                                  &error)
+            : FACT_NO;
+    if (error != SG_OK)
+      return error;
+    if (mutation == FACT_NO && restore == FACT_NO && checkpoint == FACT_NO)
       continue;
     if (!memo) {
       /* Most installed rules will not select an invocation in this
@@ -41810,11 +41819,15 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
     first = (uint8_t)j;
     if (status != SHELL_FLOW_INVOCATION_REACHED)
       goto unproved;
+    if (checkpoint == FACT_UNKNOWN)
+      goto unproved;
+    if (checkpoint == FACT_YES)
+      shell_flow_owner_insert(&checkpoints, (uint8_t)j);
     if (mutation == FACT_YES)
       roles[j] = SHELL_FLOW_REVERSIBLE_MUTATE;
     else if (restore == FACT_YES)
       roles[j] = SHELL_FLOW_REVERSIBLE_RESTORE;
-    else
+    else if (mutation != FACT_NO || restore != FACT_NO)
       goto unproved;
   }
   if (first == SHELL_FLOW_NO_OWNER)
@@ -41939,7 +41952,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) sg_error_t
                                            roots);
   for (uint16_t j = 0; j < nroots; ++j)
     shell_flow_point_insert(&observed, roots[j]);
-  uint32_t charge = flow->point_count * (memo->schedule.acyclic ? 2u : 7u);
+  if (step->rule.restore_checkpoint) {
+    reached_command_phase_t phase = reached_command_phase(
+        &memo->commands, step->rule.restore_checkpoint_phase);
+    shell_flow_project_owners(flow, phase.points, phase.count, &checkpoints,
+                              &observed);
+  }
+  uint32_t charge = flow->point_count * (memo->schedule.acyclic ? 3u : 8u);
   if (charge > SG_EFFECT_MAX_VISITS - *visits)
     return SG_ERR_TRUNC;
   *visits += charge;

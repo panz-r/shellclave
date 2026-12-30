@@ -14284,6 +14284,28 @@ static void test_declared_getter_restores_the_original_scalar(void) {
         "old=$(get_mode) || exit; if set_mode test; then set_mode \"$old\"; fi",
         SG_EFFECT_NO_MATCH, 0, 0);
   rule.snapshot_mutation_on_success = false;
+  st_policy_t *publish = command_policy("publish");
+  rule.restore_checkpoint = publish;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "old=$(get_mode) || exit; set_mode test; set_mode \"$old\"; publish",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "old=$(get_mode) || exit; set_mode test; publish; set_mode \"$old\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "old=$(get_mode) || exit; set_mode test; false && publish; set_mode "
+        "\"$old\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  rule.restore_checkpoint_phase = SG_EFFECT_PROTOCOL_RAW_SUCCESS;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "old=$(get_mode) || exit; set_mode test; publish; set_mode \"$old\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.restore_checkpoint = NULL;
+  rule.restore_checkpoint_phase = 0;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  st_policy_free(publish);
   check(gate,
         "old=$(get_mode) || exit; set_mode test; "
         "set_mode \"$old\" >receipt || set_mode \"$old\"",
