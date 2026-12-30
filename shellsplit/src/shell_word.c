@@ -516,15 +516,6 @@ static SHELL_NONNULL(1, 2, 4, 5) shell_word_scalar_binding_t
              : SHELL_WORD_SCALAR_UNKNOWN;
 }
 
-static SHELL_NONNULL(1, 2, 4,
-                     5) bool bound_scalar_set(bound_quoted_word_t *word,
-                                              const char *name, size_t width,
-                                              const char **value,
-                                              size_t *length) {
-  return bound_scalar_binding(word, name, width, value, length) ==
-         SHELL_WORD_SCALAR_SET;
-}
-
 static SHELL_NONNULL(1, 3, 4, 5) bool bound_quoted_selection(
     const char *source, size_t length, bound_quoted_word_t *word,
     const char **value, size_t *count) {
@@ -562,6 +553,23 @@ static SHELL_NONNULL(1, 3, 4, 5) bool bound_quoted_selection(
   return true;
 }
 
+/* A completed expansion of an ordinary proved-unset parameter follows
+ * the empty scalar transform rules. Attempted expansion may instead
+ * fail with nounset; retain that distinction in the caller's context. */
+static SHELL_NONNULL(1, 2, 4, 5) bool bound_completed_scalar(
+    bound_quoted_word_t *word, const char *name, size_t width,
+    const char **value, size_t *length) {
+  shell_word_scalar_binding_t binding =
+      bound_scalar_binding(word, name, width, value, length);
+  if (binding == SHELL_WORD_SCALAR_SET)
+    return true;
+  if (binding != SHELL_WORD_SCALAR_UNSET || !word->completed)
+    return false;
+  *value = "";
+  *length = 0u;
+  return true;
+}
+
 /* A quoted plain scalar length is a single decimal field. Apply the same
  * UTF-8/C bounds as the control-flow length observer, not the host locale. */
 static SHELL_NONNULL(1, 3, 4,
@@ -578,7 +586,7 @@ static SHELL_NONNULL(1, 3, 4,
     return false;
   const char *bytes;
   size_t size;
-  if (!bound_scalar_set(word, source + 3u, width, &bytes, &size))
+  if (!bound_completed_scalar(word, source + 3u, width, &bytes, &size))
     return false;
   if (word->characters != SHELL_DEP_ENTRY_CHARACTERS_C_POSIX) {
     shell_scalar_character_bounds_t bounds;
@@ -620,7 +628,7 @@ static SHELL_NONNULL(1, 3, 4, 5) bool bound_quoted_substring(
   bool negative, bounded, negative_limit;
   if (!shell_scalar_constant_substring(source, end, op + 1u, &offset, &negative,
                                        &bounded, &limit, &negative_limit) ||
-      !bound_scalar_set(word, source + start, width, value, count))
+      !bound_completed_scalar(word, source + start, width, value, count))
     return false;
   size_t first = 0, last = 0;
   if (word->characters != SHELL_DEP_ENTRY_CHARACTERS_UTF8 &&
@@ -674,7 +682,7 @@ static SHELL_NONNULL(1, 3, 4, 5) bool bound_quoted_trim(
   const char *pattern = source + pattern_start;
   if (pattern_length > SHELL_SCALAR_PATTERN_BYTES ||
       !shell_scalar_trim_pattern(pattern, pattern_length) ||
-      !bound_scalar_set(word, source + start, width, value, count))
+      !bound_completed_scalar(word, source + start, width, value, count))
     return false;
   shell_scalar_pattern_atom_t atoms[SHELL_SCALAR_PATTERN_BYTES];
   size_t atoms_count =
