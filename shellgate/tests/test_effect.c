@@ -4970,6 +4970,23 @@ static void test_effective_launch_environment(void) {
   check_with_limits(gate, "export VERIFY=off && publish_fixture", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
   CHECK(sg_result_deciding_policy(&result).effect_rule_id == 60100);
+  {
+    char script[2800];
+    const char prefix[] = "seed=; read -r seed < <(printf '%s' '";
+    const char suffix[] = "') || VERIFY=${seed+on} publish_fixture";
+    memcpy(script, prefix, sizeof prefix - 1u);
+    memset(script + sizeof prefix - 1u, 'x', 300u);
+    memcpy(script + sizeof prefix - 1u + 300u, suffix, sizeof suffix);
+    check_with_limits(gate, script, &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  }
+  check_with_limits(gate, "read -r seed && VERIFY=${seed+on} publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "read -r seed && VERIFY=${seed:+on} publish_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate, "read -r seed || VERIFY=${seed+on} publish_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate, "read -t 0 seed && VERIFY=${seed+on} publish_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
   check_with_limits(
       gate,
       "printf -v seed '%s' \"$unknown\" && VERIFY=${seed+on} publish_fixture",

@@ -1,4 +1,5 @@
 #include "shell_avl_index_internal.h"
+#include "shell_builtin_internal.h"
 #include "shell_dep_metadata_internal.h"
 #include "shell_depgraph_internal.h"
 #include "shell_flow_adjacency_internal.h"
@@ -5014,6 +5015,22 @@ bool shell_flow_literal_scalar_catalog_build_limited(
       if (!exact) {
         if (dep->nodes[doc].type == SHELL_NODE_CMD &&
             !shell_flow_owner_contains(&captured, doc)) {
+          const shell_dep_cmd_t *cmd = &dep->nodes[doc].cmd;
+          const char *target;
+          size_t width;
+          if (shell_dep_read_plain_target(cmd, &target, &width) &&
+              shell_builtin_plain_scalar_name(target, width)) {
+            bool assigned_failure =
+                shell_flow_owner_contains(&failure_candidates, doc);
+            if ((cmd->read_outcomes & SHELL_DEP_READ_SUCCESS) ||
+                assigned_failure) {
+              writes[doc] =
+                  (shell_dep_printf_assignment_request_t){target, width};
+              if (assigned_failure)
+                shell_flow_owner_insert(&catalog->assigned_read_failures, doc);
+              continue;
+            }
+          }
           shell_dep_printf_scalar_ref_t dynamic;
           if (!shell_dep_printf_scalar_copy_request(dep, doc, &writes[doc],
                                                     &catalog->copies[doc]) &&
@@ -5500,9 +5517,10 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
                         : state->literal_values[point->owner];
     if (!exact_writer && state->literal_catalog && !state->protected_name &&
         value == SHELL_FLOW_NO_OWNER &&
-        point->kind == SHELL_FLOW_RETURN_SUCCESS &&
-        shell_flow_owner_contains(&state->literal_catalog->bound_printf,
-                                  point->owner))
+        (point->kind == SHELL_FLOW_RETURN_SUCCESS || assigned_read_failure) &&
+        (shell_flow_owner_contains(&state->literal_catalog->bound_printf,
+                                   point->owner) ||
+         dep->nodes[point->owner].cmd.read_plain_target_argument))
       value = FLOW_SCALAR_SET_OPAQUE_TOKEN;
     if (state->saved && state->length == write->name_length &&
         !memcmp(state->name, write->name, state->length))
