@@ -15023,6 +15023,32 @@ static void test_reaching_positional_vector_command_policy(void) {
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate, "IFS=: && set -- au dit; IFS=, && logtool discard \"$*\"",
         SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.path = "/project/audit";
+  rule.first.path_length = sizeof("/project/audit") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "set -- discard audit; logtool \"$@\"", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "set --; logtool \"$@\" discard audit", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "set -- discard other; logtool \"${@}\"", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "set -- discard audit ''; logtool \"$@\"", SG_EFFECT_NO_MATCH, 0,
+        0);
+  rule.first.kind = SG_EFFECT_COMMAND_ARG_SOURCE_LITERAL;
+  rule.first.path = NULL;
+  rule.first.path_length = 0u;
+  rule.action = SG_EFFECT_REQUIRE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "set -- discard audit; logtool \"$@\"", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "set -- discard; logtool \"$@\" audit", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "set --; logtool \"$@\" discard audit", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "set -- discard audit; logtool \"$@\"", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "set -- discard; logtool \"$@\" audit", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "set --; logtool \"$@\" discard audit", SG_EFFECT_NO_MATCH, 0, 0);
   sg_gate_free(gate);
   st_policy_free(discard);
 }

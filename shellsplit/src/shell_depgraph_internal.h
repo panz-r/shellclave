@@ -231,6 +231,13 @@ typedef struct shell_analysis_ir {
 typedef struct {
   const shell_expand_cache_t *cache;
   const shell_analysis_ir_t *ir;
+  /* Optional evaluation-owned exact values discovered after lowering.
+   * The original supplied concrete record always wins. The overlay borrows
+   * the same occurrence and must retain returned records until evaluation
+   * completes; it never invents pathname or literal source provenance. */
+  const shell_dep_word_value_t *(*reached)(const shell_dep_node_t *node,
+                                           uint32_t token, void *context);
+  void *reached_context;
 } shell_command_arguments_t;
 
 static inline SHELL_NONNULL(1) const shell_dep_word_value_t
@@ -240,12 +247,24 @@ static inline SHELL_NONNULL(1) const shell_dep_word_value_t
   if (!arguments)
     return NULL;
   const char *word = node->cmd.tokens[token];
-  return node->execution_ordinal
-             ? shell_analysis_argument_lookup(
-                   &arguments->ir->segments[node->execution_ordinal - 1]
-                        .arguments,
-                   word)
-             : shell_expand_lookup(arguments->cache, word);
+  const shell_dep_word_value_t *value =
+      node->execution_ordinal
+          ? arguments->ir
+                ? shell_analysis_argument_lookup(
+                      &arguments->ir->segments[node->execution_ordinal - 1]
+                           .arguments,
+                      word)
+                : NULL
+      : arguments->cache ? shell_expand_lookup(arguments->cache, word)
+                         : NULL;
+  if ((!value || (!value->resolved && !value->abstract_kind)) &&
+      arguments->reached) {
+    const shell_dep_word_value_t *actual =
+        arguments->reached(node, token, arguments->reached_context);
+    if (actual)
+      return actual;
+  }
+  return value;
 }
 
 /* With a successful exact-argv certificate for this invocation, resolve

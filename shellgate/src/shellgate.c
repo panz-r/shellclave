@@ -1659,7 +1659,7 @@ static SHELL_NONNULL(1, 2, 3, 4) uint32_t
     for (uint32_t token = 0; token < node->cmd.token_count; token++) {
       SG_EXPANSION_WORK();
       const shell_dep_word_value_t *value = shell_command_argument_value(
-          node, &(shell_command_arguments_t){cache, ir}, token);
+          node, &(shell_command_arguments_t){.cache = cache, .ir = ir}, token);
       if (value && value->dynamic && !value->resolved)
         flags[ni] |= SG_EXPANSION_UNRESOLVED_ARGV;
     }
@@ -1727,7 +1727,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) const
     word->text_length = cmd->token_lens[i];
 
     const shell_dep_word_value_t *value = shell_command_argument_value(
-        node, &(shell_command_arguments_t){cache, ir}, i);
+        node, &(shell_command_arguments_t){.cache = cache, .ir = ir}, i);
     word->expanded = value && value->resolved;
     if (word->expanded) {
       word->expansion_netargv = value->netargv;
@@ -3158,7 +3158,7 @@ static sg_error_t sg_gate_evaluate_body(sg_gate_t *gate, const char *cmd,
   if (gate->effect_plan && !out->truncated) {
     sg_error_t status = sg_gate_evaluate_effects_impl(
         gate, &graph, derr, &out->effect,
-        &(shell_command_arguments_t){&expansion_cache, &ir});
+        &(shell_command_arguments_t){.cache = &expansion_cache, .ir = &ir});
     if (shell_source_work_exhausted())
       status = SG_ERR_TRUNC;
     if (status != SG_OK) {

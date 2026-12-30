@@ -10247,9 +10247,18 @@ typedef struct {
   effect_argv_frame_t frame[SHELL_DEP_MAX_NODES];
   unsigned char bytes[];
 } effect_argv_cache_t;
+typedef struct effect_positional_row {
+  struct effect_positional_row *next;
+  shell_dep_word_value_t value;
+  shell_flow_positional_frame_t frame;
+  unsigned char bytes[];
+} effect_positional_row_t;
+
 typedef struct effect_measured_shape effect_measured_shape_t;
 typedef struct {
   effect_argv_cache_t *arena;
+  effect_positional_row_t *positional_rows;
+  size_t positional_bytes;
   bool attempted;
   /* A single demand-owned recent shape. It is separate from exact
    * netargv and certified on the same immutable ordinary-scalar catalog. */
@@ -10307,6 +10316,7 @@ typedef struct {
    * The same CFG and work budget own all later argument projections. */
   const shell_flow_graph_t *positional_flow;
   shell_flow_positional_frame_t positional[SHELL_DEP_MAX_NODES];
+  const shell_dep_word_value_t *positional_value[SHELL_DEP_MAX_NODES];
 
   unsigned recent, origin_recent;
 } entry_scalar_arguments_t;
@@ -12741,6 +12751,8 @@ static SHELL_NONNULL(1, 2) const shell_dep_cmd_t *bound_positional_frame(
       return NULL;
     }
     *memo->visits = SG_EFFECT_MAX_VISITS - remaining;
+    memset(memo->positional_value, 0,
+           dep->node_count * sizeof(*memo->positional_value));
     memo->positional_flow = memo->flow;
   }
   shell_flow_positional_frame_t frame = memo->positional[query->owner];
@@ -12749,6 +12761,97 @@ static SHELL_NONNULL(1, 2) const shell_dep_cmd_t *bound_positional_frame(
   const shell_dep_cmd_t *setter = &dep->nodes[frame.owner].cmd;
   *first = setter->effective_command_token + 2u + frame.skipped;
   return setter;
+}
+
+/* A sparse retained row is keyed by the actual reaching frame, not the
+ * source token text. Many forwarding occurrences can borrow the same bytes,
+ * including its empty vector. All origin queries use this same argument view.
+ */
+static SHELL_NONNULL(1, 2) const shell_dep_word_value_t
+    *prepare_bound_positional_vector(const shell_dep_cmd_t *cmd,
+                                     effect_bound_scalar_lookup_t *query,
+                                     unsigned token) {
+  if (!token || shell_expand_positional_word(cmd->tokens[token],
+                                             cmd->token_lens[token]) !=
+                    SHELL_POSITIONAL_WORD_VECTOR)
+    return NULL;
+  unsigned first;
+  const shell_dep_cmd_t *setter = bound_positional_frame(query, &first);
+  if (!setter)
+    return NULL;
+  entry_scalar_arguments_t *memo = query->subjects->entry_scalar;
+  shell_flow_positional_frame_t frame = memo->positional[query->owner];
+  effect_argv_cache_status_t *cache = query->subjects->argv_cache;
+  for (const effect_positional_row_t *row = cache->positional_rows; row;
+       row = row->next) {
+    if (row->frame.owner == frame.owner &&
+        row->frame.skipped == frame.skipped) {
+      memo->positional_value[query->owner] = &row->value;
+      return &row->value;
+    }
+  }
+  unsigned char bytes[EFFECT_ARGV_CAPACITY];
+  char scratch[EFFECT_ARGV_CAPACITY];
+  effect_argv_cursor_t cursor = {0};
+  for (unsigned j = first; j < setter->token_count; ++j) {
+    uint64_t cost = (uint64_t)setter->token_lens[j] + 1u;
+    if (cost > SG_EFFECT_MAX_VISITS - *memo->visits) {
+      *query->error = SG_ERR_TRUNC;
+      return NULL;
+    }
+    *memo->visits += (uint32_t)cost;
+    size_t width;
+    if (!shell_word_write_static_argument(setter->tokens[j],
+                                          setter->token_lens[j], scratch,
+                                          sizeof scratch, &width) ||
+        !append_effect_word(bytes, &cursor, NULL, scratch, width))
+      return NULL;
+  }
+  size_t size = sizeof(effect_positional_row_t) + cursor.used;
+  if (size > EFFECT_ARGV_CACHE_MAX - cache->positional_bytes)
+    return NULL; /* The source journal must be available, not guessed. */
+  effect_positional_row_t *row = malloc(size);
+  if (!row)
+    return NULL;
+  row->frame = frame;
+  memcpy(row->bytes, bytes, cursor.used);
+  row->value = (shell_dep_word_value_t){.netargv = (const char *)row->bytes,
+                                        .length = cursor.used,
+                                        .count = cursor.fields,
+                                        .resolved = true,
+                                        .dynamic = true,
+                                        .pathname_quote_protected = true};
+  if (cursor.fields) {
+    shell_netstring_iter_t iter;
+    shell_netstring_view_t field;
+    if (shell_netstring_iter_init(&iter, row->bytes, cursor.used) !=
+            SHELL_NETSTRING_OK ||
+        shell_netstring_iter_next(&iter, &field) != SHELL_NETSTRING_OK) {
+      free(row);
+      return NULL;
+    }
+    row->value.first = (const char *)field.payload;
+    row->value.first_length = field.payload_length;
+  }
+  row->next = cache->positional_rows;
+  cache->positional_rows = row;
+  cache->positional_bytes += size;
+  memo->positional_value[query->owner] = &row->value;
+  return &row->value;
+}
+
+static const shell_dep_word_value_t *
+reached_positional_argument(const shell_dep_node_t *node, uint32_t token,
+                            void *context) {
+  const command_subject_index_t *subjects = context;
+  const entry_scalar_arguments_t *memo = subjects->entry_scalar;
+  if (!memo->positional_flow || memo->positional_flow != memo->flow ||
+      memo->capture_building ||
+      shell_expand_positional_word(node->cmd.tokens[token],
+                                   node->cmd.token_lens[token]) !=
+          SHELL_POSITIONAL_WORD_VECTOR)
+    return NULL;
+  return memo->positional_value[node - subjects->graph->nodes];
 }
 
 static SHELL_NONNULL(1, 2, 4) bool bound_positional_count(
@@ -12926,6 +13029,18 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7) bool append_bound_effect_argv(
     }
     const char *value = word;
     if (!decode_arg(cmd, i, word, sizeof word, &width, argument)) {
+      const shell_dep_word_value_t *positional =
+          argument && argument->abstract_kind
+              ? NULL
+              : prepare_bound_positional_vector(cmd, &query, i);
+      if (positional) {
+        if (!append_effect_word(argv, cursor, positional, word, 0u))
+          return false;
+        *borrowed = true;
+        continue;
+      }
+      if (*error != SG_OK)
+        return false;
       if (!bound_effect_field(cmd, i, word, sizeof word, &query, &value,
                               &width))
         return false;
@@ -16925,6 +17040,14 @@ static SHELL_NONNULL(1, 3, 4, 5) fact_truth_t
   if (!value->count || word_length > EFFECT_ARGV_CAPACITY)
     return FACT_UNKNOWN;
   if (prove_nonliteral && origin_has_pathname_match(value, first_field, suffix))
+    return FACT_NO;
+  /* An actual isolated quoted positional vector is nonliteral source,
+   * regardless of the exact field bytes or number contributed. The
+   * selected source coordinate is already admitted and cannot be a
+   * literal equal-valued sibling. */
+  if (prove_nonliteral &&
+      shell_expand_positional_word(node->cmd.tokens[token], word_length) ==
+          SHELL_POSITIONAL_WORD_VECTOR)
     return FACT_NO;
   origin_word_entry_t *entry = origin_word_entry(subjects, node, token);
   const char *word = node->cmd.tokens[token];
@@ -49443,11 +49566,15 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12, 13, 14) sg_error_t
   env_prefix.scalar = &entry_scalar;
   command_subject_index_t subjects = {.graph = graph,
                                       .entry_scalar = &entry_scalar,
-                                      .arguments = arguments,
                                       .source_references = &origin_references,
                                       .scalar_origins = scalar_origins,
                                       .document_keys = document_keys,
                                       .argv_cache = argv_cache};
+  shell_command_arguments_t reached_arguments =
+      arguments ? *arguments : (shell_command_arguments_t){0};
+  reached_arguments.reached = reached_positional_argument;
+  reached_arguments.reached_context = &subjects;
+  subjects.arguments = &reached_arguments;
   background_output_memo_t background_outputs = {0};
   writer_release_memo_t writer_release;
   writer_release.indexed = writer_release.row[0].ready =
@@ -51109,6 +51236,11 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   free(reset_schedule.frontiers);
   free(reset_schedule.key_census);
   free(reset_schedule.key_projection);
+  while (argv_cache.positional_rows) {
+    effect_positional_row_t *row = argv_cache.positional_rows;
+    argv_cache.positional_rows = row->next;
+    free(row);
+  }
   free(argv_cache.shape);
   free(argv_cache.arena);
   free(covers);
