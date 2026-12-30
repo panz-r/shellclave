@@ -2751,7 +2751,10 @@ static SHELL_NONNULL(1, 2) bool policy_argv_shape_walk(
     return !universal;
   for (size_t j = 0; j < count; ++j)
     if ((!fields[j].opaque && fields[j].length && !fields[j].data) ||
-        (fields[j].opaque && fields[j].data))
+        (fields[j].opaque && fields[j].data) ||
+        (fields[j].prefix_length &&
+         (!fields[j].opaque || !fields[j].prefix ||
+          fields[j].prefix_length > fields[j].length)))
       return !universal;
   uint32_t path[ST_MAX_CMD_TOKENS + 1u] = {0};
   uint32_t next[ST_MAX_CMD_TOKENS] = {0};
@@ -2844,8 +2847,13 @@ static SHELL_NONNULL(1, 2) bool policy_argv_shape_walk(
         else
           eligible =
               field->opaque
-                  ? (!universal && (field->length == SIZE_MAX ||
-                                    field->length == candidate->text_length))
+                  ? (!universal &&
+                     (field->length == SIZE_MAX ||
+                      field->length == candidate->text_length) &&
+                     field->prefix_length <= candidate->text_length &&
+                     (!field->prefix_length ||
+                      !memcmp(field->prefix, candidate->text,
+                              field->prefix_length)))
                   : bytes_equal(field->data ? field->data : "", field->length,
                                 candidate->text, candidate->text_length);
         if (eligible)

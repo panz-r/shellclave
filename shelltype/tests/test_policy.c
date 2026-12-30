@@ -2756,12 +2756,20 @@ static int policy_test_positive_opaque_field_shape(void) {
   st_policy_t *policy = st_policy_new(ctx);
   ASSERT(policy);
   const st_argv_shape_field_t mixed[] = {
-      {"tool", 4, false}, {NULL, 0, true}, {"tail", 4, false}};
+      {.data = "tool", .length = 4, .opaque = false},
+      {.data = NULL, .length = 0, .opaque = true},
+      {.data = "tail", .length = 4, .opaque = false}};
   const st_argv_shape_field_t both[] = {
-      {"tool", 4, false}, {NULL, 0, true}, {NULL, 0, true}};
-  const st_argv_shape_field_t typed[] = {{"typed", 5, false}, {NULL, 0, true}};
+      {.data = "tool", .length = 4, .opaque = false},
+      {.data = NULL, .length = 0, .opaque = true},
+      {.data = NULL, .length = 0, .opaque = true}};
+  const st_argv_shape_field_t typed[] = {
+      {.data = "typed", .length = 5, .opaque = false},
+      {.data = NULL, .length = 0, .opaque = true}};
   const st_argv_shape_field_t exact[] = {
-      {"tool", 4, false}, {"strict", 6, false}, {"tail", 4, false}};
+      {.data = "tool", .length = 4, .opaque = false},
+      {.data = "strict", .length = 6, .opaque = false},
+      {.data = "tail", .length = 4, .opaque = false}};
   ASSERT(!st_policy_proves_argv_shape(policy, mixed, 3));
   ASSERT_OK(test_st_policy_add(policy, "tool strict other"));
   ASSERT_OK(test_st_policy_add(policy, "tool * tail"));
@@ -2775,13 +2783,19 @@ static int policy_test_positive_opaque_field_shape(void) {
   ASSERT(st_policy_may_match_argv_shape(policy, typed, 2));
   ASSERT(!st_policy_may_match_argv_shape(policy, mixed, 2));
   const st_argv_shape_field_t wrong_suffix[] = {
-      {"tool", 4, false}, {NULL, 3, true}, {"other", 5, false}};
+      {.data = "tool", .length = 4, .opaque = false},
+      {.data = NULL, .length = 3, .opaque = true},
+      {.data = "other", .length = 5, .opaque = false}};
   ASSERT(!st_policy_may_match_argv_shape(policy, wrong_suffix, 3));
   const st_argv_shape_field_t possible_suffix[] = {
-      {"tool", 4, false}, {NULL, 6, true}, {"other", 5, false}};
+      {.data = "tool", .length = 4, .opaque = false},
+      {.data = NULL, .length = 6, .opaque = true},
+      {.data = "other", .length = 5, .opaque = false}};
   ASSERT(st_policy_may_match_argv_shape(policy, possible_suffix, 3));
   const st_argv_shape_field_t unknown_width[] = {
-      {"tool", 4, false}, {NULL, SIZE_MAX, true}, {"other", 5, false}};
+      {.data = "tool", .length = 4, .opaque = false},
+      {.data = NULL, .length = SIZE_MAX, .opaque = true},
+      {.data = "other", .length = 5, .opaque = false}};
   ASSERT(st_policy_may_match_argv_shape(policy, unknown_width, 3));
   ASSERT_OK(test_st_policy_add(policy, "tool * *"));
   ASSERT(st_policy_proves_argv_shape(policy, both, 3));
@@ -2791,39 +2805,70 @@ static int policy_test_positive_opaque_field_shape(void) {
   ASSERT(!st_policy_proves_argv_shape(policy, mixed, 3));
   ASSERT_OK(test_st_policy_add(policy, "bounded seconds={#n} *"));
   const st_argv_shape_field_t numeric[] = {
-      {"bounded", 7, false}, {"seconds=30", 10, false}, {NULL, 3, true}};
+      {.data = "bounded", .length = 7, .opaque = false},
+      {.data = "seconds=30", .length = 10, .opaque = false},
+      {.data = NULL, .length = 3, .opaque = true}};
   const st_argv_shape_field_t malformed[] = {
-      {"bounded", 7, false}, {"seconds=3x", 10, false}, {NULL, 3, true}};
+      {.data = "bounded", .length = 7, .opaque = false},
+      {.data = "seconds=3x", .length = 10, .opaque = false},
+      {.data = NULL, .length = 3, .opaque = true}};
   ASSERT(st_policy_proves_argv_shape(policy, numeric, 3));
   ASSERT(!st_policy_proves_argv_shape(policy, malformed, 3));
   ASSERT(!st_policy_may_match_argv_shape(policy, malformed, 3));
   ASSERT_OK(test_st_policy_add(policy, "typed #n *"));
   const st_argv_shape_field_t known_number[] = {
-      {"typed", 5, false}, {"42", 2, false}, {NULL, 3, true}};
+      {.data = "typed", .length = 5, .opaque = false},
+      {.data = "42", .length = 2, .opaque = false},
+      {.data = NULL, .length = 3, .opaque = true}};
   const st_argv_shape_field_t not_number[] = {
-      {"typed", 5, false}, {"no", 2, false}, {NULL, 3, true}};
+      {.data = "typed", .length = 5, .opaque = false},
+      {.data = "no", .length = 2, .opaque = false},
+      {.data = NULL, .length = 3, .opaque = true}};
   ASSERT(st_policy_proves_argv_shape(policy, known_number, 3));
   ASSERT(!st_policy_may_match_argv_shape(policy, not_number, 3));
   ASSERT_OK(test_st_policy_add(policy, "context * #n"));
   const st_argv_shape_field_t stable_number[] = {
-      {"context", 7, false}, {NULL, 2, true}, {"42", 2, false}};
+      {.data = "context", .length = 7, .opaque = false},
+      {.data = NULL, .length = 2, .opaque = true},
+      {.data = "42", .length = 2, .opaque = false}};
   const st_argv_shape_field_t ambiguous_number[] = {
-      {"context", 7, false}, {NULL, 2, true}, {"2", 1, false}};
+      {.data = "context", .length = 7, .opaque = false},
+      {.data = NULL, .length = 2, .opaque = true},
+      {.data = "2", .length = 1, .opaque = false}};
   const st_argv_shape_field_t invalid_number[] = {
-      {"context", 7, false}, {NULL, 2, true}, {"no", 2, false}};
+      {.data = "context", .length = 7, .opaque = false},
+      {.data = NULL, .length = 2, .opaque = true},
+      {.data = "no", .length = 2, .opaque = false}};
   ASSERT(st_policy_proves_argv_shape(policy, stable_number, 3));
   ASSERT(!st_policy_proves_argv_shape(policy, ambiguous_number, 3));
   ASSERT(st_policy_may_match_argv_shape(policy, ambiguous_number, 3));
   ASSERT(!st_policy_may_match_argv_shape(policy, invalid_number, 3));
   const st_argv_shape_field_t short_predecessor[] = {
-      {"context", 7, false}, {NULL, 1, true}, {"2", 1, false}};
+      {.data = "context", .length = 7, .opaque = false},
+      {.data = NULL, .length = 1, .opaque = true},
+      {.data = "2", .length = 1, .opaque = false}};
   const st_argv_shape_field_t triple_predecessor[] = {
-      {"context", 7, false}, {NULL, 3, true}, {"2", 1, false}};
+      {.data = "context", .length = 7, .opaque = false},
+      {.data = NULL, .length = 3, .opaque = true},
+      {.data = "2", .length = 1, .opaque = false}};
   const st_argv_shape_field_t four_predecessor[] = {
-      {"context", 7, false}, {NULL, 4, true}, {"2", 1, false}};
+      {.data = "context", .length = 7, .opaque = false},
+      {.data = NULL, .length = 4, .opaque = true},
+      {.data = "2", .length = 1, .opaque = false}};
   ASSERT(st_policy_proves_argv_shape(policy, short_predecessor, 3));
   ASSERT(st_policy_proves_argv_shape(policy, triple_predecessor, 3));
   ASSERT(!st_policy_proves_argv_shape(policy, four_predecessor, 3));
+  ASSERT_OK(test_st_policy_add(policy, "prefixed strict other"));
+  const st_argv_shape_field_t incompatible_prefix[] = {
+      {.data = "prefixed", .length = 8},
+      {.opaque = true, .length = 6, .prefix = "other", .prefix_length = 5},
+      {.data = "other", .length = 5}};
+  const st_argv_shape_field_t compatible_prefix[] = {
+      {.data = "prefixed", .length = 8},
+      {.opaque = true, .length = 6, .prefix = "str", .prefix_length = 3},
+      {.data = "other", .length = 5}};
+  ASSERT(!st_policy_may_match_argv_shape(policy, incompatible_prefix, 3));
+  ASSERT(st_policy_may_match_argv_shape(policy, compatible_prefix, 3));
   st_policy_free(policy);
   st_policy_ctx_release(ctx);
   return 1;

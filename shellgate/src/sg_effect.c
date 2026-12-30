@@ -12831,7 +12831,8 @@ static SHELL_NONNULL(1, 2, 3, 4) bool build_measured_effect_shape(
           exact_prefix = cursor; /* no fabricated frame beyond this point */
         ++opaque_fields;
         shape->tokens[used] = (uint8_t)i;
-        fields[used++] = (st_argv_shape_field_t){NULL, width, true};
+        fields[used++] =
+            (st_argv_shape_field_t){.length = width, .opaque = true};
         continue;
       }
       if (!append_effect_word(known, &cursor, NULL, actual, width))
@@ -12848,8 +12849,8 @@ static SHELL_NONNULL(1, 2, 3, 4) bool build_measured_effect_shape(
       if (shell_netstring_iter_next(&iter, &field) != SHELL_NETSTRING_OK ||
           memchr(field.payload, 0, field.payload_length))
         return false;
-      fields[used++] = (st_argv_shape_field_t){(const char *)field.payload,
-                                               field.payload_length, false};
+      fields[used++] = (st_argv_shape_field_t){
+          .data = (const char *)field.payload, .length = field.payload_length};
     }
   }
   if (!opaque_fields || opaque_encoded > EFFECT_ARGV_CAPACITY - cursor.used)

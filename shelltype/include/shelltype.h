@@ -688,6 +688,10 @@ typedef struct {
   const char *data;
   size_t length;
   bool opaque;
+  /* Optional certified leading actual bytes of an opaque field. This is
+   * not a substitute for its unknown remaining payload. */
+  const char *prefix;
+  size_t prefix_length;
 } st_argv_shape_field_t;
 bool st_policy_proves_argv_shape(const st_policy_t *policy,
                                  const st_argv_shape_field_t *fields,
