@@ -7307,6 +7307,33 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
         continue;
       }
     }
+    /* The certified own inline/process input has no unmodeled parent
+     * expression effects. Its one plain read destination can change even
+     * on assigned failure, but unrelated export attributes do not change. */
+    const char *read_name;
+    size_t read_width;
+    shell_dep_text_first_record_t record;
+    if (!cmd->backgrounded && !cmd->status_pipeline &&
+        !(cmd->group_kinds & SHELL_GROUP_SUBSHELL) &&
+        shell_dep_read_plain_target(cmd, &read_name, &read_width) &&
+        ((cmd->read_input_origin_local &&
+          shell_dep_read_local_inline_record(dep, owner, &record)) ||
+         shell_flow_read_process_framing(graph, owner) !=
+             SHELL_FLOW_READ_FRAMING_UNKNOWN)) {
+      if (!prefixes_ready) {
+        prefixed = flow_scalar_prefixed_owners(dep);
+        prefixes_ready = true;
+      }
+      /* A separately modeled own IFS= prefix is not an environment
+       * transfer. Other retained command-local prefixes remain excluded. */
+      if (!shell_flow_owner_contains(&prefixed, owner)) {
+        if (read_width == length && !memcmp(read_name, name, length)) {
+          actions[owner] = SHELL_FLOW_ENV_PRESENT;
+          shell_flow_owner_insert(&replace, owner);
+        }
+        continue;
+      }
+    }
     if (!effect &&
         shell_dep_literal_builtin_preserves_scalar(cmd, name, length)) {
       if (!prefixes_ready) {
@@ -7357,7 +7384,9 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
       char bytes[SHELL_FLOW_ENV_LITERAL_BYTES];
       size_t written;
       if (shell_dep_printf_literal_assignment_bytes(dep, owner, &write, bytes,
-                                                    sizeof bytes, &written))
+                                                    sizeof bytes, &written) ||
+          flow_literal_read_bytes(dep, owner, &write, bytes, sizeof bytes,
+                                  &written))
         actions[owner] = flow_env_intern_value(bytes, written, exact, table);
       continue;
     }
