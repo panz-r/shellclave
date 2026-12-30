@@ -20222,6 +20222,35 @@ TEST(getopts_proves_only_a_bounded_parent_request_shape) {
   pass_count++;
 }
 
+TEST(fresh_getopts_accepts_only_an_actual_literal_positional_frame) {
+  const char *scripts[] = {
+      "set -- -a on; getopts a: choice",
+      "set -- -aoff; getopts a: choice \"$@\"",
+      "set --; getopts a: choice",
+      "set -- \"$arg\"; getopts a: choice",
+  };
+  shell_dep_graph_t graph;
+  for (unsigned j = 0; j < sizeof scripts / sizeof *scripts; ++j) {
+    ASSERT(parse(scripts[j], &graph) == SHELL_DEP_OK);
+    int setter = find_nth_cmd(&graph, 0), getter = find_nth_cmd(&graph, 1);
+    ASSERT(setter >= 0 && getter >= 0);
+    shell_dep_getopts_fresh_result_t result;
+    ASSERT(shell_dep_getopts_fresh_positional_result(&graph.nodes[getter].cmd,
+                                                     &graph.nodes[setter].cmd,
+                                                     0u, &result) == (j < 3u));
+    if (j < 2u) {
+      const char *value = j ? "off" : "on";
+      ASSERT(result.raw_return == SHELL_DEP_RETURN_SUCCESS &&
+             result.option == 'a' && result.optarg_bytes_known &&
+             result.optarg_length == strlen(value) &&
+             !memcmp(result.optarg_bytes, value, result.optarg_length));
+    } else if (j == 2u)
+      ASSERT(result.raw_return == SHELL_DEP_RETURN_FAILURE &&
+             result.option == '?' && !result.optarg_present);
+  }
+  pass_count++;
+}
+
 TEST(fresh_getopts_retains_actual_bounded_optarg_bytes) {
   static const struct {
     const char *script, *value;
@@ -43670,6 +43699,7 @@ int main(int argc, char **argv) {
   RUN(saved_match_slot_retains_its_ordinary_assignment_source);
   RUN(ordinary_test_character_count_preserves_decimal_comparison);
   RUN(getopts_proves_only_a_bounded_parent_request_shape);
+  RUN(fresh_getopts_accepts_only_an_actual_literal_positional_frame);
   RUN(fresh_getopts_retains_actual_bounded_optarg_bytes);
   RUN(read_local_inline_line_does_not_infer_an_inherited_cursor);
   RUN(read_local_process_source_is_one_whole_child_on_the_read_descriptor);

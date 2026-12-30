@@ -16991,12 +16991,41 @@ static SHELL_NONNULL(1, 3) bool dep_getopts_completed_word(
   return true;
 }
 
+bool shell_dep_literal_positional_set(const shell_dep_cmd_t *cmd,
+                                      unsigned *first) {
+  unsigned head = cmd->effective_command_token;
+  if (!cmd->effective_command_known || cmd->kind != SHELL_COMMAND_SIMPLE ||
+      cmd->effective_command_wrapper == SHELL_DEP_COMMAND_EXEC ||
+      !dep_builtin_return_wrapper(cmd->effective_command_wrapper) ||
+      cmd->backgrounded || cmd->status_pipeline || cmd->has_redirections ||
+      (cmd->group_kinds & SHELL_GROUP_SUBSHELL) ||
+      cmd->status_builtin_return != SHELL_DEP_RETURN_SUCCESS ||
+      head + 1u >= cmd->token_count ||
+      !dep_token_static_equals(
+          &(dep_token_t){cmd->tokens[head], cmd->token_lens[head]}, "set") ||
+      !dep_token_static_equals(
+          &(dep_token_t){cmd->tokens[head + 1u], cmd->token_lens[head + 1u]},
+          "--"))
+    return false;
+  for (unsigned j = head + 2u; j < cmd->token_count; ++j) {
+    size_t decoded;
+    if (!shell_word_visit_static_argument(cmd->tokens[j], cmd->token_lens[j],
+                                          NULL, NULL, &decoded))
+      return false;
+  }
+  *first = head + 2u;
+  return true;
+}
+
 static SHELL_NONNULL(1, 2, 3, 4, 5) bool dep_getopts_fresh_fields(
     const shell_dep_cmd_t *cmd, shell_dep_getopts_fresh_result_t *out,
     dep_static_word_t *optstring, dep_static_word_t *first, unsigned *following,
     shell_word_scalar_binding_lookup_fn binding, void *context,
-    shell_dep_entry_character_mode_t characters) {
-  if (dep_getopts_parent_form(cmd, NULL) != SHELL_DEP_GETOPTS_EXPLICIT ||
+    shell_dep_entry_character_mode_t characters, const shell_dep_cmd_t *setter,
+    unsigned skipped) {
+  shell_dep_getopts_form_t form = dep_getopts_parent_form(cmd, NULL);
+  if (form != (setter ? SHELL_DEP_GETOPTS_POSITIONAL
+                      : SHELL_DEP_GETOPTS_EXPLICIT) ||
       !shell_dep_getopts_ordinary_target(cmd, &out->target.name,
                                          &out->target.name_length))
     return false;
@@ -17005,14 +17034,30 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool dep_getopts_fresh_fields(
       dep_token_static_equals(
           &(dep_token_t){cmd->tokens[at], cmd->token_lens[at]}, "--"))
     ++at;
-  if (at + 2u >= cmd->token_count ||
+  if (at + 1u >= cmd->token_count ||
       !dep_getopts_completed_word(cmd, at, optstring, binding, context,
                                   characters) ||
-      optstring->length > sizeof optstring->head ||
-      !dep_getopts_completed_word(cmd, at + 2u, first, binding, context,
-                                  characters))
+      optstring->length > sizeof optstring->head)
     return false;
-  *following = at + 3u;
+  unsigned first_data = at + 2u;
+  const shell_dep_cmd_t *data = cmd;
+  if (setter) {
+    if (!shell_dep_literal_positional_set(setter, &first_data) ||
+        skipped > setter->token_count - first_data)
+      return false;
+    data = setter;
+    first_data += skipped;
+    if (first_data == setter->token_count) {
+      *first = (dep_static_word_t){0};
+      *following = first_data;
+      return true;
+    }
+  }
+  if (first_data >= data->token_count ||
+      !dep_getopts_completed_word(data, first_data, first,
+                                  setter ? NULL : binding, context, characters))
+    return false;
+  *following = first_data + 1u;
   return true;
 }
 
@@ -17043,13 +17088,16 @@ static SHELL_NONNULL(1, 4) void dep_getopts_long_optarg(
 static SHELL_NONNULL(1, 2) bool dep_getopts_fresh_result(
     const shell_dep_cmd_t *cmd, shell_dep_getopts_fresh_result_t *out,
     shell_word_scalar_binding_lookup_fn binding, void *context,
-    shell_dep_entry_character_mode_t characters) {
+    shell_dep_entry_character_mode_t characters, const shell_dep_cmd_t *setter,
+    unsigned skipped) {
   *out = (shell_dep_getopts_fresh_result_t){0};
   dep_static_word_t optstring, first;
   unsigned following;
   if (!dep_getopts_fresh_fields(cmd, out, &optstring, &first, &following,
-                                binding, context, characters))
+                                binding, context, characters, setter, skipped))
     return false;
+  const shell_dep_cmd_t *data = setter ? setter : cmd;
+  shell_word_scalar_binding_lookup_fn data_binding = setter ? NULL : binding;
   if (!first.length || first.head[0] != '-' || first.length == 1u ||
       (first.length == 2u && first.head[1] == '-')) {
     out->option = '?';
@@ -17084,11 +17132,11 @@ static SHELL_NONNULL(1, 2) bool dep_getopts_fresh_result(
         memcpy(out->optarg_bytes, first.head + 2u, out->optarg_length);
         out->optarg_bytes_known = true;
       } else
-        dep_getopts_long_optarg(cmd, following - 1u, 2u, out, binding, context,
-                                characters);
+        dep_getopts_long_optarg(data, following - 1u, 2u, out, data_binding,
+                                context, characters);
     } else {
       dep_static_word_t argument;
-      if (following >= cmd->token_count) {
+      if (following >= data->token_count) {
         bool silent = optstring.length && optstring.head[0] == ':';
         out->option = silent ? ':' : '?';
         out->raw_return = SHELL_DEP_RETURN_SUCCESS;
@@ -17101,7 +17149,7 @@ static SHELL_NONNULL(1, 2) bool dep_getopts_fresh_result(
         }
         return true;
       }
-      if (dep_getopts_completed_word(cmd, following, &argument, binding,
+      if (dep_getopts_completed_word(data, following, &argument, data_binding,
                                      context, characters)) {
         out->optarg_present = true;
         out->optarg_length_known = true;
@@ -17110,14 +17158,14 @@ static SHELL_NONNULL(1, 2) bool dep_getopts_fresh_result(
           memcpy(out->optarg_bytes, argument.head, argument.length);
           out->optarg_bytes_known = true;
         } else
-          dep_getopts_long_optarg(cmd, following, 0u, out, binding, context,
-                                  characters);
+          dep_getopts_long_optarg(data, following, 0u, out, data_binding,
+                                  context, characters);
       } else {
         /* An independently certified whole quoted scalar contributes one
          * actual argument even when its bytes are opaque or empty. The
          * option itself still has the same selected raw result. */
-        const char *word = cmd->tokens[following];
-        size_t width = cmd->token_lens[following];
+        const char *word = data->tokens[following];
+        size_t width = data->token_lens[following];
         if (!dep_getopts_passive_scalar_field(word, width) &&
             shell_expand_positional_word(word, width) !=
                 SHELL_POSITIONAL_WORD_JOINED)
@@ -17134,13 +17182,21 @@ static SHELL_NONNULL(1, 2) bool dep_getopts_fresh_result(
 bool shell_dep_getopts_fresh_literal_result(
     const shell_dep_cmd_t *cmd, shell_dep_getopts_fresh_result_t *out) {
   return dep_getopts_fresh_result(cmd, out, NULL, NULL,
-                                  SHELL_DEP_ENTRY_CHARACTERS_EITHER);
+                                  SHELL_DEP_ENTRY_CHARACTERS_EITHER, NULL, 0u);
 }
 bool shell_dep_getopts_fresh_bound_result(
     const shell_dep_cmd_t *cmd, shell_dep_getopts_fresh_result_t *out,
     shell_word_scalar_binding_lookup_fn binding, void *context,
     shell_dep_entry_character_mode_t characters) {
-  return dep_getopts_fresh_result(cmd, out, binding, context, characters);
+  return dep_getopts_fresh_result(cmd, out, binding, context, characters, NULL,
+                                  0u);
+}
+
+bool shell_dep_getopts_fresh_positional_result(
+    const shell_dep_cmd_t *cmd, const shell_dep_cmd_t *setter, unsigned skipped,
+    shell_dep_getopts_fresh_result_t *out) {
+  return dep_getopts_fresh_result(
+      cmd, out, NULL, NULL, SHELL_DEP_ENTRY_CHARACTERS_EITHER, setter, skipped);
 }
 
 shell_dep_getopts_scalar_effect_t

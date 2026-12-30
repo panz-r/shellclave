@@ -53,6 +53,15 @@ typedef struct {
   char optarg_bytes[256];
   size_t optarg_length;
 } shell_dep_getopts_fresh_result_t;
+/* Exact literal positional replacement, with the first actual data
+ * occurrence (possibly equal to token_count for an empty vector).
+ * Scope/reachability and cursor freshness are separate caller proofs. */
+bool shell_dep_literal_positional_set(const shell_dep_cmd_t *cmd,
+                                      unsigned *first) SHELL_NONNULL(1, 2);
+bool shell_dep_getopts_fresh_positional_result(
+    const shell_dep_cmd_t *cmd, const shell_dep_cmd_t *setter, unsigned skipped,
+    shell_dep_getopts_fresh_result_t *out) SHELL_NONNULL(1, 2, 4);
+
 bool shell_dep_getopts_fresh_literal_result(
     const shell_dep_cmd_t *cmd, shell_dep_getopts_fresh_result_t *out)
     SHELL_NONNULL(1, 2);
