@@ -17534,8 +17534,17 @@ static SHELL_NONNULL(1, 4) fact_truth_t
 static SHELL_NONNULL(4) bool setting_source_literal(
     setting_origin_view_t origin, size_t position, bool required,
     shell_command_field_cursor_t *cursor) {
-  return !required || source_literal_at_cursor(origin.node, origin.arguments,
-                                               position, cursor) == FACT_YES;
+  if (!required)
+    return true;
+  if (origin.shape) {
+    uint8_t token = origin.shape->tokens[position];
+    return position &&
+           admitted_literal_token(origin.node, token,
+                                  shell_command_argument_value(
+                                      origin.node, origin.arguments, token));
+  }
+  return source_literal_at_cursor(origin.node, origin.arguments, position,
+                                  cursor) == FACT_YES;
 }
 
 /* This is a raw unquoted prefix check on an occurrence that is already
@@ -17548,6 +17557,22 @@ static SHELL_NONNULL(1, 2) bool raw_argv_source_prefix(
          !memcmp(node->cmd.tokens[cursor->token], prefix.data, prefix.length);
 }
 
+static SHELL_NONNULL(1) bool shape_single_source_occurrence(
+    const effect_measured_shape_t *shape, size_t position) {
+  return !shape->source_fields[position] &&
+         (position + 1u == shape->used ||
+          shape->tokens[position + 1u] != shape->tokens[position]);
+}
+
+static SHELL_NONNULL(1, 2) bool shape_raw_argv_source_prefix(
+    const shell_dep_node_t *node, const effect_measured_shape_t *shape,
+    size_t position, sg_effect_operand_bytes_t prefix) {
+  unsigned token = shape->tokens[position];
+  return shape_single_source_occurrence(shape, position) &&
+         node->cmd.token_lens[token] > prefix.length &&
+         !memcmp(node->cmd.tokens[token], prefix.data, prefix.length);
+}
+
 static SHELL_NONNULL(3, 5) bool setting_control_source(
     setting_origin_view_t origin, size_t position,
     const shell_netstring_view_t *field, size_t width,
@@ -17557,10 +17582,20 @@ static SHELL_NONNULL(3, 5) bool setting_control_source(
     return setting_source_literal(origin, position, true, cursor);
   if (!control_literal)
     return true;
-  if (!shell_command_seek_certified_field(origin.node, origin.arguments,
-                                          position, cursor))
-    return false;
-  if (admitted_literal_token(origin.node, cursor->token, cursor->value))
+  uint32_t token;
+  const shell_dep_word_value_t *argument;
+  if (origin.shape) {
+    token = origin.shape->tokens[position];
+    argument =
+        shell_command_argument_value(origin.node, origin.arguments, token);
+  } else {
+    if (!shell_command_seek_certified_field(origin.node, origin.arguments,
+                                            position, cursor))
+      return false;
+    token = cursor->token;
+    argument = cursor->value;
+  }
+  if (admitted_literal_token(origin.node, token, argument))
     return true;
   if (!width || width > field->payload_length || field->payload[0] != '-')
     return false;
@@ -17571,6 +17606,10 @@ static SHELL_NONNULL(3, 5) bool setting_control_source(
           (code == '=' && j + 1u == width)))
       return false;
   }
+  if (origin.shape)
+    return shape_raw_argv_source_prefix(
+        origin.node, origin.shape, position,
+        (sg_effect_operand_bytes_t){(const char *)field->payload, width});
   return raw_argv_source_prefix(
       origin.node, cursor,
       (sg_effect_operand_bytes_t){(const char *)field->payload, width});
