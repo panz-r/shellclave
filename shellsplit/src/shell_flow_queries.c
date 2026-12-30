@@ -3476,7 +3476,8 @@ bool shell_reached_positional_prepare(
             shell_flow_positional_frame_t selected = frame;
             const shell_dep_word_value_t *value = NULL;
             if (shell_reached_positional_slice_frame(&selected, slice) &&
-                (selected.owner != SHELL_FLOW_NO_OWNER || !selected.count)) {
+                (!slice.joined || selected.owner != SHELL_FLOW_NO_OWNER ||
+                 !selected.count)) {
               if (slice.joined) {
                 if (!commands_ready) {
                   shell_flow_command_index_build(&flow, &reached, &commands);
@@ -3490,8 +3491,9 @@ bool shell_reached_positional_prepare(
                   value = reached_scalar_materialize(
                       &out->cache, scratch, written, remaining, &limited);
               } else
-                value = shell_reached_vector_materialize(
-                    dep, selected, &out->cache, remaining, &limited);
+                value = shell_reached_selected_vector_materialize(
+                    dep, &flow, &schedule, out->frames, owner, selected,
+                    &out->cache, remaining, &limited);
             }
             if (value)
               (void)shell_reached_argument_record(&out->cache, out->scalars,

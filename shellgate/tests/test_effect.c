@@ -15233,6 +15233,12 @@ static void test_reaching_positional_vector_command_policy(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "set -- discard \"$unknown\" && logtool \"$@\"",
         SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "set -- \"$unknown\" discard audit && logtool \"${@:2:2}\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "set -- discard audit \"$unknown\" && logtool \"${@:1:2}\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "set -- discard \"$unknown\" audit && logtool \"${@:1:2}\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
 
   check(gate, "set --; logtool \"$@\" discard audit", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, rule.id);
@@ -15553,6 +15559,7 @@ static void test_command_policy_uses_same_actual_positional_vector(void) {
       "set --; logtool discard \"au$@dit\"",
       "set -- audit; set -- discard \"$@\" && logtool \"$@\"",
       "set -- audit discard; set -- \"$2\" \"$1\" && logtool \"$@\"",
+      "set -- \"$unknown\" discard audit && logtool \"${@:2}\"",
 
   };
   const char exact[] = "7:logtool,7:discard,5:audit,";

@@ -12821,7 +12821,7 @@ static SHELL_NONNULL(1, 2) const shell_dep_word_value_t
   if (sliced && !shell_reached_positional_slice_frame(&frame, slice))
     return NULL;
   if (frame.count == UINT8_MAX ||
-      (!whole && frame.owner == SHELL_FLOW_NO_OWNER && frame.count))
+      (!whole && !sliced && frame.owner == SHELL_FLOW_NO_OWNER && frame.count))
     return NULL;
   uint32_t remaining = SG_EFFECT_MAX_VISITS - *memo->visits;
   bool limited = false;
@@ -12834,15 +12834,16 @@ static SHELL_NONNULL(1, 2) const shell_dep_word_value_t
                       query->subjects->graph, frame, &affix,
                       &query->subjects->argv_cache->positional_rows, &remaining,
                       &limited)
-      : whole   ? shell_reached_selected_vector_materialize(
-                      query->subjects->graph, memo->flow, memo->schedule,
-                      memo->positional, query->owner, frame,
-                      &query->subjects->argv_cache->positional_rows, &remaining,
-                      &limited)
-                : shell_reached_vector_materialize(
-                      query->subjects->graph, frame,
-                      &query->subjects->argv_cache->positional_rows, &remaining,
-                      &limited);
+      : (whole || sliced)
+          ? shell_reached_selected_vector_materialize(
+                query->subjects->graph, memo->flow, memo->schedule,
+                memo->positional, query->owner, frame,
+                &query->subjects->argv_cache->positional_rows, &remaining,
+                &limited)
+          : shell_reached_vector_materialize(
+                query->subjects->graph, frame,
+                &query->subjects->argv_cache->positional_rows, &remaining,
+                &limited);
   *memo->visits = SG_EFFECT_MAX_VISITS - remaining;
   if (limited)
     *query->error = SG_ERR_TRUNC;
