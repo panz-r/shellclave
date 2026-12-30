@@ -10660,7 +10660,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 7, 8) void read_opaque_shape_operand(
     const shell_dep_node_t *node, const sg_effect_operand_model_t *model,
     char *word, size_t capacity, operand_selection_t *selection,
     sg_effect_operand_bytes_t marker, sg_error_t *error,
-    command_subject_index_t *subjects);
+    command_subject_index_t *subjects, bool source_only);
 
 static bool
 read_modeled_operand(const shell_dep_node_t *node,
@@ -10681,11 +10681,11 @@ read_modeled_operand(const shell_dep_node_t *node,
     selection->shape = SHAPE_EXCLUDED;
     return true;
   }
-  if (*saved == FACT_YES && !source_only &&
+  if (*saved == FACT_YES &&
       shell_flow_owner_contains(&subjects->shape_frames,
                                 (uint8_t)(node - subjects->graph->nodes))) {
     read_opaque_shape_operand(node, model, word, capacity, selection, marker,
-                              error, subjects);
+                              error, subjects, source_only);
     return true;
   }
   if (*saved == FACT_YES &&
@@ -10714,9 +10714,9 @@ read_modeled_operand(const shell_dep_node_t *node,
       if (!append_bound_effect_argv(node, subjects, 1u, argv, &cursor, error,
                                     &borrowed) ||
           !borrowed) {
-        if (!source_only && *error == SG_OK)
+        if (*error == SG_OK)
           read_opaque_shape_operand(node, model, word, capacity, selection,
-                                    marker, error, subjects);
+                                    marker, error, subjects, source_only);
         return true;
       }
     }
@@ -12774,7 +12774,7 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
 typedef struct {
   unsigned char known[EFFECT_ARGV_CAPACITY];
   st_argv_shape_field_t fields[ST_MAX_CMD_TOKENS];
-  uint8_t tokens[ST_MAX_CMD_TOKENS];
+  uint8_t tokens[ST_MAX_CMD_TOKENS], source_fields[ST_MAX_CMD_TOKENS];
   effect_argv_cursor_t cursor, exact_prefix;
   size_t used, opaque_fields;
   char prefixes[4u * SG_EFFECT_MAX_OPERAND_TEXT];
@@ -12849,6 +12849,7 @@ static SHELL_NONNULL(1, 2, 3, 4) bool build_measured_effect_shape(
           exact_prefix = cursor; /* no fabricated frame beyond this point */
         ++opaque_fields;
         shape->tokens[used] = (uint8_t)i;
+        shape->source_fields[used] = 0u;
         st_argv_shape_field_t fact = {.length = width, .opaque = true};
         size_t available = sizeof shape->prefixes - prefix_used;
         if (available &&
@@ -12903,6 +12904,8 @@ static SHELL_NONNULL(1, 2, 3, 4) bool build_measured_effect_shape(
       if (shell_netstring_iter_next(&iter, &field) != SHELL_NETSTRING_OK ||
           memchr(field.payload, 0, field.payload_length))
         return false;
+      shape->tokens[used] = (uint8_t)i;
+      shape->source_fields[used] = (uint8_t)(f - before_fields);
       fields[used++] = (st_argv_shape_field_t){
           .data = (const char *)field.payload, .length = field.payload_length};
     }
@@ -12966,13 +12969,12 @@ static SHELL_NONNULL(1, 2) size_t
   return selected;
 }
 
-static void read_opaque_shape_operand(const shell_dep_node_t *node,
-                                      const sg_effect_operand_model_t *model,
-                                      char *word, size_t capacity,
-                                      operand_selection_t *selection,
-                                      sg_effect_operand_bytes_t marker,
-                                      sg_error_t *error,
-                                      command_subject_index_t *subjects) {
+static void
+read_opaque_shape_operand(const shell_dep_node_t *node,
+                          const sg_effect_operand_model_t *model, char *word,
+                          size_t capacity, operand_selection_t *selection,
+                          sg_effect_operand_bytes_t marker, sg_error_t *error,
+                          command_subject_index_t *subjects, bool source_only) {
   effect_measured_shape_t shape;
   if (!build_measured_effect_shape(node, subjects, error, &shape))
     return;
@@ -12987,8 +12989,15 @@ static void read_opaque_shape_operand(const shell_dep_node_t *node,
   shell_flow_owner_insert(&subjects->shape_frames,
                           (uint8_t)(node - subjects->graph->nodes));
   size_t selected = shape_operand_slot(model, &shape);
-  if (!selected || selected >= shape.used || shape.fields[selected].opaque ||
-      shape.fields[selected].length > capacity)
+  if (!selected || selected >= shape.used)
+    return;
+  if (source_only) {
+    selection->slot = (uint32_t)selected;
+    selection->source_token = shape.tokens[selected];
+    selection->source_field = shape.source_fields[selected];
+    return;
+  }
+  if (shape.fields[selected].opaque || shape.fields[selected].length > capacity)
     return;
   if (marker.length && selected > 1u) {
     const st_argv_shape_field_t *previous = &shape.fields[selected - 1u];
@@ -27994,10 +28003,10 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) bool read_marked_operand(
   effect_argv_scope_t scope =
       frame_modeled_argv(node, model, storage, subjects, argv, &cursor, error);
   if (scope != EFFECT_ARGV_EXACT) {
-    if (scope == EFFECT_ARGV_INEXACT && !source_only && *error == SG_OK)
+    if (scope == EFFECT_ARGV_INEXACT && *error == SG_OK)
       read_opaque_shape_operand(
           node, model, storage->data, sizeof(storage->data), selection,
-          (sg_effect_operand_bytes_t){0}, error, subjects);
+          (sg_effect_operand_bytes_t){0}, error, subjects, source_only);
     return scope != EFFECT_ARGV_OUTSIDE;
   }
   fact_truth_t shape = framed_command_test(node, model->shape_policy, argv,

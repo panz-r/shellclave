@@ -43612,6 +43612,26 @@ static void test_direct_origin_offset_in_data_window(void) {
   check(gate, "interpret_fixture --note -- -- file \"$CODE\"",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60350);
   check(gate, "interpret_fixture -- -- --", SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  shell_dep_limits_t shape_limits = SHELL_DEP_LIMITS_DEFAULT;
+  shape_limits.capture_launch_env = true;
+  check_with_limits(
+      gate,
+      "v=abc; if probe; then v=xyz; fi; interpret_fixture -- \"$v\" literal",
+      &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "v=abc; if probe; then v=xyz; fi; interpret_fixture -- literal \"$v\"",
+      &shape_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "v=abc; if probe; then v=xyz; fi; interpret_fixture --note "
+                    "-- -- \"$v\" literal",
+                    &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "v=abc; if probe; then v=xyz; fi; interpret_fixture --note "
+                    "-- \"$v\" literal",
+                    &shape_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   size_t bytes = sg_gate_evaluate_size_hint(256);
   char *buffer = malloc(bytes);
   CHECK(buffer);
