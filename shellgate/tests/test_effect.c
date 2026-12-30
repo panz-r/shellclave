@@ -4970,6 +4970,26 @@ static void test_effective_launch_environment(void) {
   check_with_limits(gate, "export VERIFY=off && publish_fixture", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
   CHECK(sg_result_deciding_policy(&result).effect_rule_id == 60100);
+  check_with_limits(gate,
+                    "unset -v seed && export VERIFY=on && printf -v VERIFY "
+                    "'%s' \"$seed\" && publish_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate,
+                    "dest=VERIFY; unset -v seed && export VERIFY=on && printf "
+                    "\"-v$dest\" '%s' \"$seed\" && publish_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate,
+                    "unset -v seed && printf -v item '%s' \"$seed\" && "
+                    "VERIFY=${item+on} publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "dest=item; unset -v seed && printf \"-v$dest\" '%s' "
+                    "\"$seed\" && VERIFY=${item+on} publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "unset -v seed && printf -v item '%s' \"$seed\" && "
+                    "VERIFY=${item-on} publish_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
   check_with_limits(
       gate,
       "unset -v seed && export VERIFY=on && VERIFY=$seed && publish_fixture",

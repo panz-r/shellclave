@@ -5456,6 +5456,10 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
                                               saved, copy)
                  : flow_composed_origin(dep, state, point->owner, attributes,
                                         saved, copy);
+  if (exact_writer && copy_writer && !state->protected_name &&
+      copied == SHELL_FLOW_NO_OWNER && state->literal_catalog &&
+      state->literal_catalog->materialized_slot[point->owner])
+    copied = state->literal_values[point->owner];
   bool assigned_read_failure =
       state->literal_catalog &&
       shell_flow_owner_contains(&state->literal_catalog->assigned_read_failures,
@@ -6153,6 +6157,14 @@ static void flow_capture_printf_contributors(
   }
 }
 
+static SHELL_NONNULL(1, 2) bool flow_catalog_printf_unset_copy_candidate(
+    const shell_dep_graph_t *dep,
+    const shell_flow_literal_scalar_catalog_t *catalog, uint8_t owner) {
+  const shell_dep_printf_scalar_ref_t *copy = &catalog->copies[owner];
+  return copy->name &&
+         flow_catalog_may_unset_name(dep, catalog, copy->name, copy->length);
+}
+
 /* Publish the actual writer name independently of rendered data. The
  * target borrows a stable incoming byte class in this catalog; its
  * successful value can still remain unknown. */
@@ -6181,7 +6193,8 @@ static SHELL_NONNULL(1, 2, 3, 4) bool flow_catalog_materialize_stores(
   for (uint16_t at = 0; at < flow->point_count; ++at) {
     const shell_flow_point_t *point = &flow->points[at];
     if (point->kind == SHELL_FLOW_INVOKE &&
-        shell_flow_owner_contains(&catalog->bound_printf, point->owner))
+        (shell_flow_owner_contains(&catalog->bound_printf, point->owner) ||
+         flow_catalog_printf_unset_copy_candidate(dep, catalog, point->owner)))
       ++candidates;
     for (uint8_t link = flow_composed_first(dep, point, catalog); link;
          link = flow_composed_next(point, link, catalog)) {
@@ -6223,7 +6236,9 @@ static SHELL_NONNULL(1, 2, 3, 4) bool flow_catalog_materialize_stores(
                                    .remaining = remaining,
                                    .limited = &limited};
     if (point->kind == SHELL_FLOW_INVOKE && used < capacity &&
-        shell_flow_owner_contains(&catalog->bound_printf, point->owner) &&
+        (shell_flow_owner_contains(&catalog->bound_printf, point->owner) ||
+         flow_catalog_printf_unset_copy_candidate(dep, catalog,
+                                                  point->owner)) &&
         !catalog->materialized_slot[point->owner]) {
       const shell_dep_cmd_t *cmd = &dep->nodes[point->owner].cmd;
       for (uint32_t token = cmd->effective_command_token + 1u;
@@ -6246,6 +6261,19 @@ static SHELL_NONNULL(1, 2, 3, 4) bool flow_catalog_materialize_stores(
       if (catalog->writes[point->owner].name &&
           !catalog->copies[point->owner].name)
         flow_catalog_add_printf_contributors(dep, catalog, point->owner);
+      const shell_dep_printf_scalar_ref_t *copy =
+          &catalog->copies[point->owner];
+      const char *actual;
+      size_t actual_length;
+      if (!limited && catalog->writes[point->owner].name && copy->name &&
+          flow_catalog_binding_at(copy->name, copy->length, &actual,
+                                  &actual_length,
+                                  &query) == SHELL_WORD_SCALAR_UNSET) {
+        /* Actual successful bare %s of an unset scalar supplies a set
+         * empty destination, never an unset destination. */
+        flow_catalog_intern_composed(catalog, point->owner, "", 0u, &used);
+        continue;
+      }
       char bytes[sizeof(((flow_literal_value_key_t *)0)->bytes)];
       size_t written;
       flow_printf_contributor_capture_t capture = {.cmd = cmd};
