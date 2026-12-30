@@ -28851,18 +28851,43 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7) uint8_t
   return SHELL_FLOW_NO_OWNER;
 }
 
+typedef struct {
+  uint8_t delivery[SHELL_DEP_MAX_NODES];
+} read_recovery_delivery_memo_t;
+
+/* The local input summary is a source fact, not a result of any one
+ * handler policy. Cache unknown as well as both literal outcomes. */
+static SHELL_NONNULL(1, 3) bool read_recovery_without_partial_record(
+    const shell_dep_graph_t *graph, uint8_t owner,
+    read_recovery_delivery_memo_t *memo) {
+  enum { UNSCANNED, NOT_WAIVED, WAIVED };
+  if (memo->delivery[owner] == UNSCANNED) {
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+    shellsplit_test_metadata_charge(SHELLSPLIT_TEST_WORK_READ_DELIVERY_SUMMARY);
+#endif
+    shell_dep_text_first_record_t first;
+    bool complete =
+        (shell_dep_read_local_inline_record(graph, owner, &first) ||
+         shell_dep_read_local_process_record(graph, owner, &first)) &&
+        (first.terminated || !first.bytes);
+    memo->delivery[owner] = complete ? WAIVED : NOT_WAIVED;
+  }
+  return memo->delivery[owner] == WAIVED;
+}
+
 /* An assigned failure is one possible raw read outcome, not proof of
  * payload bytes. Follow even the unassigned lanes that share that raw
  * return conservatively. Only successful setup can reach the seed.
  * A subsequent read is an observation barrier for the previous record,
  * even when a later recovery would otherwise dominate script exit. */
-static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t
+static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10, 11) sg_error_t
     eval_assigned_read_recovery(
         const sg_effect_step_t *step, const shell_dep_graph_t *graph,
         const shell_flow_graph_t *flow, const shell_flow_point_set_t *reached,
         const shell_flow_command_index_t *commands,
         flow_schedule_cache_t *schedule, command_subject_index_t *subjects,
-        uint32_t *visits, sg_effect_result_t *best, int *rank) {
+        uint32_t *visits, sg_effect_result_t *best, int *rank,
+        read_recovery_delivery_memo_t *delivery) {
   uint32_t charge =
       2u * graph->node_count + (flow ? 4u * flow->point_count : 0);
   if (charge > SG_EFFECT_MAX_VISITS - *visits)
@@ -28898,13 +28923,9 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t
       }
       if (!(outcomes & SHELL_DEP_READ_ASSIGNED_FAILURE))
         continue;
-      if (step->rule.read_recovery_assume_inline_delivery) {
-        shell_dep_text_first_record_t first;
-        if ((shell_dep_read_local_inline_record(graph, owner, &first) ||
-             shell_dep_read_local_process_record(graph, owner, &first)) &&
-            (first.terminated || !first.bytes))
-          continue;
-      }
+      if (step->rule.read_recovery_assume_inline_delivery &&
+          read_recovery_without_partial_record(graph, owner, delivery))
+        continue;
       if (status != SHELL_FLOW_INVOCATION_REACHED) {
         witness = owner;
         break;
@@ -45141,6 +45162,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
   uint32_t visits = 0;
   sg_error_t error = SG_OK;
   shell_flow_graph_t flow;
+  read_recovery_delivery_memo_t read_delivery = {0};
   prior_success_traces_t traces;
   traces.entry[0].verifier = traces.entry[1].verifier = NULL;
   traces.replace = 0;
@@ -45569,7 +45591,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
       error = eval_assigned_read_recovery(
           step, graph, modeled ? &flow : NULL, modeled ? &reached : NULL,
           commands_indexed ? &commands : NULL, &schedule, &subjects, &visits,
-          &best, &rank);
+          &best, &rank, &read_delivery);
       if (error != SG_OK)
         return error;
       continue;

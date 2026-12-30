@@ -219,6 +219,7 @@ typedef enum {
   SHELLSPLIT_TEST_WORK_FLOW_FORWARD_VISIT,
   SHELLSPLIT_TEST_WORK_FLOW_REVERSE_CLOSE_VISIT,
   SHELLSPLIT_TEST_WORK_PARENT_ORIGIN_STEP,
+  SHELLSPLIT_TEST_WORK_READ_DELIVERY_SUMMARY,
   SHELLSPLIT_TEST_WORK_COUNT
 } shellsplit_test_metadata_kind_t;
 void shellsplit_test_metadata_charge(shellsplit_test_metadata_kind_t kind);

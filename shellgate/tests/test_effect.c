@@ -12435,6 +12435,26 @@ test_read_inline_delivery_waives_only_empty_or_complete_records(void) {
         SG_EFFECT_NO_MATCH, 0, 0);
   rule.read_recovery_preserve_scalar = false;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  rule.read_recovery_preserve_scalar = true;
+  enum { read_delivery_rule_count = 512 };
+  sg_effect_rule_t *many = malloc(sizeof(rule) * read_delivery_rule_count);
+  CHECK(many);
+  for (size_t j = 0; j < read_delivery_rule_count; ++j) {
+    many[j] = rule;
+    many[j].id += j;
+  }
+  CHECK(sg_gate_set_effect_rules(gate, many, read_delivery_rule_count) ==
+        SG_OK);
+  free(many);
+  const char inline_input[] = "IFS= read -r item <<< record";
+  CHECK(shell_dep_graph_parse(inline_input, sizeof inline_input - 1u,
+                              "/project", NULL, &graph) == SHELL_DEP_OK);
+  shellsplit_test_source_scan_reset();
+  sg_effect_result_t effect;
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &effect) == SG_OK);
+  CHECK(effect.status == SG_EFFECT_NO_MATCH);
+  CHECK(shellsplit_test_metadata_work(
+            SHELLSPLIT_TEST_WORK_READ_DELIVERY_SUMMARY) == 1u);
   sg_gate_free(gate);
   st_policy_free(read);
   st_policy_free(recover);
