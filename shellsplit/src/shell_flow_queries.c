@@ -4555,10 +4555,18 @@ bool shell_flow_literal_scalar_source_bytes(const shell_dep_graph_t *dep,
 
 /* Canonical decoded literal documents, not store occurrence identities.
  * One bounded demand table is shared by every tracked scalar copy lane. */
+static int flow_scalar_target_compare(const void *left, const void *right) {
+  const shell_dep_printf_scalar_ref_t *a = left, *b = right;
+  if (a->length != b->length)
+    return a->length < b->length ? -1 : 1;
+  return memcmp(a->name, b->name, a->length);
+}
+
 void shell_flow_literal_scalar_catalog_build(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
     shell_flow_literal_scalar_catalog_t *catalog) {
   catalog->materialized = NULL;
+  catalog->target_count = 0u;
   memset(catalog->materialized_slot, 0, sizeof catalog->materialized_slot);
   memset(catalog->writes, 0, sizeof catalog->writes);
   memset(catalog->copies, 0, sizeof catalog->copies);
@@ -4568,15 +4576,25 @@ void shell_flow_literal_scalar_catalog_build(
   for (uint32_t j = 0; j < dep->edge_count; ++j) {
     const shell_dep_edge_t *edge = &dep->edges[j];
     if (edge->type == SHELL_EDGE_ENV &&
-        edge->flags == SHELL_DEP_EDGE_FLAG_ENV_PREFIX)
+        edge->flags == SHELL_DEP_EDGE_FLAG_ENV_PREFIX &&
+        edge->to < SHELL_DEP_MAX_NODES)
       shell_flow_owner_insert(&prefixed, edge->to);
   }
-  shell_flow_owner_set_t selected = {0}, captured = {0};
+  shell_flow_owner_set_t selected = {0}, captured = {0}, targets = {0};
   memset(representatives, SHELL_FLOW_NO_OWNER, SHELL_DEP_MAX_NODES);
   unsigned count = 0;
   for (uint16_t at = 0; at < flow->point_count; ++at) {
     const shell_flow_point_t *point = &flow->points[at];
     uint8_t doc = SHELL_FLOW_NO_OWNER;
+    uint8_t target = SHELL_FLOW_NO_OWNER;
+    if (point->kind == SHELL_FLOW_ENTRY_SCALAR_STORE)
+      target = point->entry_scalar_document;
+    else if (point->kind == SHELL_FLOW_JOB_CAPTURE)
+      target = point->job_capture_document;
+    else if (point->kind == SHELL_FLOW_CAPTURE_SUCCESS)
+      target = point->capture_document;
+    if (target < SHELL_DEP_MAX_NODES && target < dep->node_count)
+      shell_flow_owner_insert(&targets, target);
     if (point->kind == SHELL_FLOW_ENTRY_SCALAR_STORE) {
       uint8_t alias = flow->entry_scalar_alias_value[point->owner];
       doc = alias ? alias - 1u : point->entry_scalar_document;
@@ -4588,7 +4606,8 @@ void shell_flow_literal_scalar_catalog_build(
     if (point->kind == SHELL_FLOW_CAPTURE_SUCCESS &&
         flow->capture_producer[point->owner]) {
       doc = flow->capture_producer[point->owner] - 1u;
-      shell_flow_owner_insert(&captured, doc);
+      if (doc < SHELL_DEP_MAX_NODES && doc < dep->node_count)
+        shell_flow_owner_insert(&captured, doc);
     }
     if (point->kind == SHELL_FLOW_RETURN_SUCCESS &&
         dep->nodes[point->owner].type == SHELL_NODE_CMD) {
@@ -4603,7 +4622,8 @@ void shell_flow_literal_scalar_catalog_build(
           !shell_flow_owner_contains(&prefixed, point->owner))
         doc = point->owner;
     }
-    if (doc >= dep->node_count || shell_flow_owner_contains(&selected, doc))
+    if (doc >= SHELL_DEP_MAX_NODES || doc >= dep->node_count ||
+        shell_flow_owner_contains(&selected, doc))
       continue;
     shell_flow_owner_insert(&selected, doc);
     if (dep->nodes[doc].type == SHELL_NODE_DOC)
@@ -4669,6 +4689,31 @@ void shell_flow_literal_scalar_catalog_build(
     } else
       free(keys);
   }
+  /* Destination identity is independent of literal value classes.
+   * Each retained document or modeled command contributes at most one
+   * name, including a copy whose value comes from another source. */
+  for (uint8_t owner = 0; owner < dep->node_count; ++owner) {
+    const char *name = NULL;
+    size_t width = 0u;
+    if (shell_flow_owner_contains(&targets, owner)) {
+      name = dep->nodes[owner].doc.name;
+      width = dep->nodes[owner].doc.name_len;
+    } else if (writes[owner].name) {
+      name = writes[owner].name;
+      width = writes[owner].name_length;
+    }
+    if (name)
+      catalog->target[catalog->target_count++] =
+          (shell_dep_printf_scalar_ref_t){name, width};
+  }
+  qsort(catalog->target, catalog->target_count, sizeof catalog->target[0],
+        flow_scalar_target_compare);
+  unsigned unique = 0u;
+  for (unsigned j = 0; j < catalog->target_count; ++j)
+    if (!unique || flow_scalar_target_compare(&catalog->target[unique - 1u],
+                                              &catalog->target[j]))
+      catalog->target[unique++] = catalog->target[j];
+  catalog->target_count = (uint8_t)unique;
   /* Allocation failure leaves distinct documents distinct. */
 }
 
@@ -4690,6 +4735,14 @@ bool shell_flow_literal_scalar_catalog_bytes(
   *bytes = key->bytes;
   *length = key->length;
   return true;
+}
+
+bool shell_flow_literal_scalar_catalog_has_target(
+    const shell_flow_literal_scalar_catalog_t *catalog, const char *name,
+    size_t length) {
+  shell_dep_printf_scalar_ref_t key = {name, length};
+  return bsearch(&key, catalog->target, catalog->target_count,
+                 sizeof catalog->target[0], flow_scalar_target_compare) != NULL;
 }
 
 void shell_flow_saved_decimal_capture_sources(
@@ -5089,6 +5142,10 @@ void shell_flow_literal_scalar_origin_with_catalog(
     const shell_flow_schedule_t *schedule,
     const shell_flow_literal_scalar_catalog_t *catalog, const char *name,
     size_t length, uint8_t documents[SHELL_DEP_MAX_NODES]) {
+  if (!shell_flow_literal_scalar_catalog_has_target(catalog, name, length)) {
+    memset(documents, SHELL_FLOW_NO_OWNER, SHELL_DEP_MAX_NODES);
+    return;
+  }
   uint8_t saved[SHELL_FLOW_MAX_POINTS] = {0};
   uint16_t attributes[SHELL_FLOW_MAX_POINTS] = {0};
   flow_job_state_t state = {.saved = saved,

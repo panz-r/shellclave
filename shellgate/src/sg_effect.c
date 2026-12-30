@@ -13229,6 +13229,8 @@ static SHELL_NONNULL(1, 2, 3, 6) const entry_scalar_argument_t
     shell_flow_literal_scalar_catalog_build(graph, memo->flow, memo->catalog);
     memo->catalog_ready = true;
   }
+  if (!shell_flow_literal_scalar_catalog_has_target(memo->catalog, name, width))
+    return NULL;
   uint32_t charge = 8u * memo->flow->point_count;
   if (charge > SG_EFFECT_MAX_VISITS - *memo->visits) {
     *error = SG_ERR_TRUNC;

@@ -1528,6 +1528,18 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) unsigned control_refine_scalar_returns(
   }
   if (!count)
     return false;
+  if (!*catalog_ready) {
+    shell_flow_literal_scalar_catalog_build(dep, out, catalog);
+    *catalog_ready = true;
+  }
+  if (!catalog->materialized)
+    return 0u;
+  bool any_target = false;
+  for (unsigned j = 0; j < count && !any_target; ++j)
+    any_target = shell_flow_literal_scalar_catalog_has_target(
+        catalog, requests[j].key.name, requests[j].key.length);
+  if (!any_target)
+    return 0u;
   qsort(requests, count, sizeof *requests, control_guard_request_compare);
   shell_flow_point_set_t reached;
   shell_flow_schedule_t schedule;
@@ -1535,15 +1547,6 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) unsigned control_refine_scalar_returns(
   shell_flow_forward_index(out, SHELL_FLOW_ENTRY_ID, &reached);
   shell_flow_schedule_build(out, &reached, &schedule);
   shell_flow_command_index_build(out, &reached, &commands);
-  if (!*catalog_ready) {
-    shell_flow_literal_scalar_catalog_build(dep, out, catalog);
-    *catalog_ready = true;
-  }
-  bool has_source = false;
-  for (uint8_t owner = 0; owner < dep->node_count; ++owner)
-    has_source |= catalog->representatives[owner] != SHELL_FLOW_NO_OWNER;
-  if (!has_source)
-    return 0u;
   uint8_t masks[SHELL_DEP_MAX_NODES] = {0};
   uint8_t pair_values[2][SHELL_DEP_MAX_NODES];
   memset(pair_values, SHELL_FLOW_NO_OWNER, sizeof pair_values);

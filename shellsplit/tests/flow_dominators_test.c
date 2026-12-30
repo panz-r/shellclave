@@ -5875,6 +5875,13 @@ static void literal_value_catalog_is_shared_across_named_queries(void) {
   shell_flow_literal_scalar_catalog_t catalog;
   shell_flow_literal_scalar_catalog_build(&dep, &graph, &catalog);
   uint8_t values[SHELL_DEP_MAX_NODES], initial[SHELL_DEP_MAX_NODES];
+  CHECK(catalog.target_count == 4u);
+  CHECK(!shell_flow_literal_scalar_catalog_has_target(&catalog, "absent", 6u));
+  shell_flow_literal_scalar_origin_with_catalog(
+      &dep, &graph, &commands, &schedule, &catalog, "absent", 6u, values);
+  for (unsigned j = 0; j < sizeof values; ++j)
+    CHECK(values[j] == SHELL_FLOW_NO_OWNER);
+
   uint8_t owner = graph.points[commands.invocation[1]].owner;
   CHECK(commands.invocation_count == 2);
   for (const char *name = "abcd"; *name; ++name) {

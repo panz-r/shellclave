@@ -1567,6 +1567,9 @@ typedef struct {
   uint8_t
       materialized_slot[SHELL_DEP_MAX_NODES]; /* Shared byte class slot + 1. */
   void *materialized; /* Compact demand-owned immutable value classes. */
+  shell_dep_printf_scalar_ref_t target[SHELL_DEP_MAX_NODES];
+  uint8_t target_count;
+
 } shell_flow_literal_scalar_catalog_t;
 
 void shell_flow_literal_scalar_catalog_build(
@@ -1580,6 +1583,12 @@ void shell_flow_literal_scalar_catalog_destroy(
 bool shell_flow_literal_scalar_catalog_bytes(
     const shell_flow_literal_scalar_catalog_t *catalog, uint8_t source,
     const char **bytes, size_t *length) SHELL_NONNULL(1, 3, 4);
+
+/* False means this projection has no modeled producer for the name;
+ * avoid scheduling a reaching-value query for such a scalar. */
+bool shell_flow_literal_scalar_catalog_has_target(
+    const shell_flow_literal_scalar_catalog_t *catalog, const char *name,
+    size_t length) SHELL_NONNULL(1, 2);
 
 void shell_flow_literal_scalar_origin_with_catalog(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
