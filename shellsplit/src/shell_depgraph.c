@@ -9192,9 +9192,23 @@ static SHELL_NONNULL(2) shell_wait_result_state_t
 static SHELL_NONNULL(1) bool dep_optind_reset_value(const char *text,
                                                     size_t length) {
   dep_static_word_t value;
-  return length && length <= UINT32_MAX &&
-         dep_static_word(&(dep_token_t){text, (uint32_t)length}, &value) &&
-         dep_static_word_is(&value, "1");
+  if (!length || length > UINT32_MAX ||
+      !dep_static_word(&(dep_token_t){text, (uint32_t)length}, &value) ||
+      value.length > sizeof(value.head))
+    return false;
+  size_t at = 0u, end = value.length;
+  while (at < end && (value.head[at] == ' ' || value.head[at] == '\t'))
+    ++at;
+  while (at < end &&
+         (value.head[end - 1u] == ' ' || value.head[end - 1u] == '\t'))
+    --end;
+  if (at < end && value.head[at] == '+')
+    ++at;
+  while (at < end && value.head[at] == '0')
+    ++at;
+  /* Leading zeros can change the radix, but not a value with just one
+   * nonzero digit. Do not interpret expansion or arithmetic expressions. */
+  return at + 1u == end && value.head[at] == '1';
 }
 
 static SHELL_NONNULL(1) bool dep_literal_optind_reset(const dep_token_t *word) {

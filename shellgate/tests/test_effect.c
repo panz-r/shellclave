@@ -13978,6 +13978,12 @@ static void test_explicit_option_batches_require_successful_cursor_reset(void) {
   check(gate, "OPTIND=1 getopts q \"choice\" -q", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "getopts q \"choice\" -q", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
         rule.id);
+  check(gate, "OPTIND='+01' && getopts q choice -q", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "OPTIND=' 001 ' && getopts q choice -q", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "OPTIND=+001 getopts q choice -q", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "OPTIND=+001 && getopts q choice -q; getopts q choice -q",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "OPTIND=1 && getopts q choice -q", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "OPTIND='1' && getopts q choice -q", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "OPTIND=$'\\x31' && getopts q choice -q", SG_EFFECT_NO_MATCH, 0,
