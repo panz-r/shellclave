@@ -13096,6 +13096,18 @@ static SHELL_NONNULL(1, 3) bool bound_positional_join_extent(
   return known;
 }
 
+static SHELL_NONNULL(1, 3) bool bound_positional_slice_extent(
+    effect_bound_scalar_lookup_t *query, shell_word_positional_slice_t slice,
+    size_t *width) {
+  const shell_flow_positional_frame_t *frame = bound_positional_reaching(query);
+  if (!frame)
+    return false;
+  shell_flow_positional_frame_t span = {.owner = SHELL_FLOW_NO_OWNER,
+                                        .count = frame->count};
+  return shell_reached_positional_slice_frame(&span, slice) &&
+         bound_positional_join_extent(query, span, width);
+}
+
 typedef struct {
   effect_bound_scalar_lookup_t *query;
   bool measure;
@@ -13391,6 +13403,12 @@ static SHELL_NONNULL(1, 2, 3, 4) bool build_measured_effect_shape(
             shell_word_quoted_positional_reference(cmd->tokens[i],
                                                    cmd->token_lens[i], &index))
           measured = bound_positional_extent(&query, index, &width);
+        shell_word_positional_slice_t slice;
+        if (!measured && *error == SG_OK &&
+            shell_word_quoted_positional_slice(cmd->tokens[i],
+                                               cmd->token_lens[i], &slice) &&
+            slice.joined)
+          measured = bound_positional_slice_extent(&query, slice, &width);
         else if (!measured && *error == SG_OK &&
                  shell_word_passive_positional_assignment_value(
                      cmd->tokens[i], cmd->token_lens[i])) {
