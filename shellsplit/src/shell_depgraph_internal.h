@@ -75,6 +75,16 @@ bool shell_dep_literal_positional_shift(const shell_dep_cmd_t *cmd,
 uint8_t
 shell_dep_scalar_length_count_return(const shell_dep_scalar_length_test_t *test,
                                      uint64_t count) SHELL_NONNULL(1);
+typedef struct {
+  unsigned index;
+  const char *literal;
+  size_t literal_length;
+  bool equal_on_success;
+} shell_dep_positional_string_test_t;
+/* Only empty/nonempty and literal comparison, never pattern matching. */
+bool shell_dep_positional_string_test(const shell_dep_cmd_t *cmd,
+                                      shell_dep_positional_string_test_t *out)
+    SHELL_NONNULL(1, 2);
 bool shell_dep_positional_presence_test(const shell_dep_cmd_t *cmd,
                                         unsigned *index, bool *set_on_success)
     SHELL_NONNULL(1, 2, 3);

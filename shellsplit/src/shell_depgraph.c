@@ -31022,7 +31022,9 @@ bool shell_dep_flow_passive_scalar_predicate(const shell_dep_cmd_t *cmd) {
   uint8_t status;
   bool success;
   unsigned positional_index;
-  return shell_dep_positional_presence_test(cmd, &positional_index, &success) ||
+  shell_dep_positional_string_test_t positional_string;
+  return shell_dep_positional_string_test(cmd, &positional_string) ||
+         shell_dep_positional_presence_test(cmd, &positional_index, &success) ||
          shell_dep_positional_length_test(cmd, &length_test,
                                           &positional_index) ||
          shell_dep_scalar_presence_test(cmd, &name, &length, &success) ||
@@ -32239,6 +32241,48 @@ bool shell_dep_positional_presence_test(const shell_dep_cmd_t *cmd,
   *index = number.value;
   *set_on_success = !cmd->conditional_negated;
   return true;
+}
+
+bool shell_dep_positional_string_test(const shell_dep_cmd_t *cmd,
+                                      shell_dep_positional_string_test_t *out) {
+  if (cmd->kind != SHELL_COMMAND_CONDITIONAL ||
+      cmd->conditional_truth != SHELL_CONDITIONAL_UNKNOWN)
+    return false;
+  shell_conditional_predicate_t pred = cmd->conditional_predicate;
+  bool unary = pred == SHELL_CONDITIONAL_STRING_EMPTY ||
+               pred == SHELL_CONDITIONAL_STRING_NONEMPTY;
+  bool equality = pred == SHELL_CONDITIONAL_STRING_EQUAL ||
+                  pred == SHELL_CONDITIONAL_STRING_NOT_EQUAL;
+  if ((!unary && !equality) ||
+      cmd->conditional_operand_count != (unary ? 1u : 2u))
+    return false;
+  for (unsigned side = 0; side < cmd->conditional_operand_count; ++side) {
+    unsigned index;
+    if (!shell_word_positional_assignment_reference(
+            cmd->conditional_operands[side],
+            cmd->conditional_operand_lengths[side], &index) ||
+        !index)
+      continue;
+    const char *literal = "";
+    size_t width = 0u;
+    if (equality) {
+      size_t literal_width = cmd->conditional_operand_lengths[side ^ 1u];
+      literal = cmd->conditional_operands[side ^ 1u];
+      if (!literal || !shell_word_visit_static_argument(literal, literal_width,
+                                                        NULL, NULL, &width))
+        continue;
+      width = literal_width;
+    }
+    *out = (shell_dep_positional_string_test_t){
+        .index = index,
+        .literal = literal,
+        .literal_length = width,
+        .equal_on_success = (pred == SHELL_CONDITIONAL_STRING_EMPTY ||
+                             pred == SHELL_CONDITIONAL_STRING_EQUAL) !=
+                            cmd->conditional_negated};
+    return true;
+  }
+  return false;
 }
 
 bool shell_dep_positional_length_test(const shell_dep_cmd_t *cmd,

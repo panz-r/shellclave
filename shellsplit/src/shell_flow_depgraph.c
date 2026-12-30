@@ -1788,6 +1788,22 @@ static bool control_positional_length_path(const char *bytes, size_t length,
   return true;
 }
 
+typedef struct {
+  const char *literal;
+  size_t length;
+  bool equal_on_success;
+} control_positional_string_projection_t;
+
+static bool control_positional_string_path(const char *bytes, size_t length,
+                                           size_t *value, void *context) {
+  const control_positional_string_projection_t *query = context;
+  bool equal = length == query->length &&
+               (!length || !memcmp(bytes, query->literal, length));
+  *value = equal == query->equal_on_success ? SHELL_STATUS_SUCCESS
+                                            : SHELL_STATUS_FAILURE;
+  return true;
+}
+
 /* Positional count guards query only the selected reached fields. Byte
  * and character bounds stay distinct; a missing or opaque input cannot
  * remove a possible raw return. The original emitter still owns inversion. */
@@ -1800,13 +1816,15 @@ static SHELL_NONNULL(1, 2, 3) unsigned control_refine_positional_returns(
     shell_dep_scalar_length_test_t test;
     unsigned index;
     bool set_on_success;
+    shell_dep_positional_string_test_t string;
     if (stage->kind == CONTROL_PREDICATE &&
         shell_flow_returning_mask(stage->flags) == SHELL_STATUS_EITHER &&
         control_scalar_guard_stage(dep, shape, owner + 1u) &&
         (shell_dep_positional_length_test(&dep->nodes[owner].cmd, &test,
                                           &index) ||
          shell_dep_positional_presence_test(&dep->nodes[owner].cmd, &index,
-                                            &set_on_success)))
+                                            &set_on_success) ||
+         shell_dep_positional_string_test(&dep->nodes[owner].cmd, &string)))
       shell_flow_owner_insert(&guards, owner);
   }
   if (shell_flow_owner_next(&guards, 0u) == SHELL_FLOW_NO_OWNER)
@@ -1840,6 +1858,33 @@ static SHELL_NONNULL(1, 2, 3) unsigned control_refine_positional_returns(
       stage->flags = (uint8_t)(stage->flags & ~(CONTROL_RETURNS_SUCCESS |
                                                 CONTROL_RETURNS_FAILURE)) |
                      shell_flow_returning_flags(selected);
+      result |= CONTROL_GUARDS_CHANGED;
+      continue;
+    }
+    shell_dep_positional_string_test_t string;
+    if (shell_dep_positional_string_test(&dep->nodes[owner].cmd, &string)) {
+      char literal[8192];
+      size_t literal_length = 0u, verdict;
+      bool known;
+      if ((string.literal_length &&
+           !shell_word_write_static_argument(
+               string.literal, string.literal_length, literal, sizeof literal,
+               &literal_length)) ||
+          string.index > frames[owner].count ||
+          !shell_reached_positional_field_project_limited(
+              dep, flow, &schedule, frames, owner, string.index, &verdict,
+              &known, &remaining, control_positional_string_path,
+              &(control_positional_string_projection_t){
+                  literal, literal_length, string.equal_on_success},
+              NULL, NULL) ||
+          !known) {
+        result |= CONTROL_GUARDS_UNRESOLVED;
+        continue;
+      }
+      control_stage_t *stage = &shape->stages[owner];
+      stage->flags = (uint8_t)(stage->flags & ~(CONTROL_RETURNS_SUCCESS |
+                                                CONTROL_RETURNS_FAILURE)) |
+                     shell_flow_returning_flags((uint8_t)verdict);
       result |= CONTROL_GUARDS_CHANGED;
       continue;
     }
