@@ -15393,11 +15393,13 @@ bool shell_dep_read_empty_ifs_prefix(const shell_dep_node_t *from,
          !(to->cmd.read_outcomes & SHELL_DEP_READ_UNPROVED);
 }
 
-bool shell_dep_read_local_inline_value(const shell_dep_graph_t *graph,
-                                       uint32_t owner,
-                                       shell_dep_read_literal_value_t *out,
-                                       char *bytes, size_t capacity,
-                                       size_t *length) {
+typedef bool (*dep_read_literal_frame_t)(const shell_dep_graph_t *, uint32_t,
+                                         dep_read_record_t *);
+
+static SHELL_NONNULL(1, 3, 4, 6, 7) bool dep_read_literal_value(
+    const shell_dep_graph_t *graph, uint32_t owner,
+    shell_dep_read_literal_value_t *out, char *bytes, size_t capacity,
+    size_t *length, dep_read_literal_frame_t frame) {
   if (owner >= graph->node_count || graph->status != SHELL_DEP_STATUS_OK)
     return false;
   const shell_dep_node_t *node = &graph->nodes[owner];
@@ -15420,13 +15422,21 @@ bool shell_dep_read_local_inline_value(const shell_dep_graph_t *graph,
     return false; /* Framing alone is not the selected scalar value. */
   char scratch[256];
   dep_read_record_t record = {.output = scratch, .capacity = sizeof scratch};
-  if (!dep_read_local_inline_record(graph, owner, &record) ||
-      record.first.bytes > capacity)
+  if (!frame(graph, owner, &record) || record.first.bytes > capacity)
     return false;
   memcpy(bytes, scratch, record.first.bytes);
   *length = record.first.bytes;
   *out = (shell_dep_read_literal_value_t){name, width, record.first.terminated};
   return true;
+}
+
+bool shell_dep_read_local_inline_value(const shell_dep_graph_t *graph,
+                                       uint32_t owner,
+                                       shell_dep_read_literal_value_t *out,
+                                       char *bytes, size_t capacity,
+                                       size_t *length) {
+  return dep_read_literal_value(graph, owner, out, bytes, capacity, length,
+                                dep_read_local_inline_record);
 }
 
 bool shell_dep_read_local_inline_line(const shell_dep_graph_t *graph,
@@ -36123,7 +36133,7 @@ static SHELL_NONNULL(1, 3) bool dep_read_local_process_record(
   bool high_delimiter =
       record->delimiter > 127u &&
       record->character_mode == SHELL_DEP_ENTRY_CHARACTERS_UTF8;
-  if (!record->raw || high_delimiter ||
+  if (record->output || !record->raw || high_delimiter ||
       (record->count &&
        record->character_mode != SHELL_DEP_ENTRY_CHARACTERS_C_POSIX)) {
     /* Without a locale attestation, the same sink admits only ASCII until
@@ -36139,7 +36149,7 @@ static SHELL_NONNULL(1, 3) bool dep_read_local_process_record(
       *record = framed;
       return true;
     }
-    if (!record->raw || high_delimiter)
+    if (record->output || !record->raw || high_delimiter)
       return false; /* A byte search would also match UTF-8 continuation bytes.
                      */
   }
@@ -36165,6 +36175,15 @@ static SHELL_NONNULL(1, 3) bool dep_read_local_process_record(
   else
     record->first = (shell_dep_text_first_record_t){first.bytes, first.newline};
   return true;
+}
+
+bool shell_dep_read_local_process_value(const shell_dep_graph_t *graph,
+                                        uint32_t owner,
+                                        shell_dep_read_literal_value_t *out,
+                                        char *bytes, size_t capacity,
+                                        size_t *length) {
+  return dep_read_literal_value(graph, owner, out, bytes, capacity, length,
+                                dep_read_local_process_record);
 }
 
 bool shell_dep_read_local_process_record(const shell_dep_graph_t *graph,

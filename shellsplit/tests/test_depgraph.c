@@ -20434,6 +20434,42 @@ TEST(literal_inline_read_value_preserves_data_and_separates_eof) {
   pass_count++;
 }
 
+TEST(literal_process_read_value_uses_the_same_record_stream) {
+  static const struct {
+    const char *source, *expected;
+    bool complete;
+  } cases[] = {
+      {"IFS= read -r item < <(printf ' a b \\n')", " a b ", true},
+      {"IFS= read -r item < <(echo é)", "é", true},
+      {"IFS= read -d : item < <(printf '%s%s' 'a\\' ':b:')", "a:b", true},
+      {"IFS= read -N 7 item < <(printf 'ab')", "ab", false},
+      {"IFS= read -r item < <(printf 'abc')", "abc", false},
+      {"IFS= read -r item < <(printf 'a\\000b\\n')", NULL, false},
+      {"read -r item < <(printf ' a b \\n')", NULL, false},
+      {"IFS= read -r item < <(produce)", NULL, false},
+  };
+  for (size_t j = 0; j < sizeof cases / sizeof *cases; ++j) {
+    shell_dep_graph_t graph;
+    ASSERT(parse(cases[j].source, &graph) == SHELL_DEP_OK);
+    int owner = find_nth_cmd(&graph, 0);
+    ASSERT(owner >= 0);
+    shell_dep_read_literal_value_t request = {.name_length = 777u};
+    char bytes[256];
+    size_t length = 999u;
+    bool ok = shell_dep_read_local_process_value(&graph, owner, &request, bytes,
+                                                 sizeof bytes, &length);
+    ASSERT(ok == (cases[j].expected != NULL));
+    if (!ok) {
+      ASSERT(length == 999u && request.name_length == 777u);
+      continue;
+    }
+    ASSERT(length == strlen(cases[j].expected) &&
+           !memcmp(bytes, cases[j].expected, length) &&
+           request.complete == cases[j].complete);
+  }
+  pass_count++;
+}
+
 TEST(read_target_proof_excludes_split_or_restored_destinations) {
   static const char *scripts[] = {
       "read -r <queue",
@@ -43183,6 +43219,7 @@ int main(int argc, char **argv) {
   RUN(read_local_process_source_is_one_whole_child_on_the_read_descriptor);
   RUN(read_local_process_line_keeps_a_partial_record_distinct_from_empty_eof);
   RUN(nonraw_read_record_stream_matches_escape_and_count_semantics);
+  RUN(literal_process_read_value_uses_the_same_record_stream);
   RUN(literal_inline_read_value_preserves_data_and_separates_eof);
   RUN(read_target_proof_excludes_split_or_restored_destinations);
   RUN(validation_rejects_wrong_side_of_local_pipe);

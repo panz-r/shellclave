@@ -3959,6 +3959,15 @@ bool shell_dep_read_local_process_line(const shell_dep_graph_t *graph,
  * uses a fully framed supported printf cycle or a literal option-free echo,
  * with the same strict character decoder as inline input. Non-raw records
  * stream through the same escape decoder as inline input. */
+/* Exact bounded scalar frame, conditional on delivery from the independently
+ * certified own process-substitution literal producer, with empty IFS. */
+bool shell_dep_read_local_process_value(const shell_dep_graph_t *graph,
+                                        uint32_t owner,
+                                        shell_dep_read_literal_value_t *out,
+                                        char *bytes, size_t capacity,
+                                        size_t *length)
+    SHELL_NONNULL(1, 3, 4, 6);
+
 bool shell_dep_read_local_process_record(const shell_dep_graph_t *graph,
                                          uint32_t owner,
                                          shell_dep_text_first_record_t *out)
