@@ -15531,6 +15531,73 @@ bool shell_dep_read_literal_ifs_prefix(const shell_dep_node_t *from,
              from->doc.value_len ? from->doc.value : "", from->doc.value_len);
 }
 
+typedef struct {
+  size_t begin, end, next;
+} dep_read_field_t;
+
+static SHELL_NONNULL(1, 2,
+                     3) bool dep_read_ifs_delimits(const dep_read_ifs_t *ifs,
+                                                   const uint8_t *quoted,
+                                                   const char *bytes,
+                                                   size_t position) {
+  return !(quoted[position / 8u] & (1u << (position % 8u))) &&
+         dep_read_ifs_contains(ifs, (unsigned char)bytes[position]);
+}
+static SHELL_NONNULL(1, 2,
+                     3) bool dep_read_ifs_whitespace(const dep_read_ifs_t *ifs,
+                                                     const uint8_t *quoted,
+                                                     const char *bytes,
+                                                     size_t position) {
+  return dep_read_ifs_white((unsigned char)bytes[position]) &&
+         dep_read_ifs_delimits(ifs, quoted, bytes, position);
+}
+
+/* One Bash splitting step: trim initial IFS whitespace, stop at the first
+ * unquoted separator, consume the separator group (one nonwhitespace
+ * delimiter together with adjacent IFS whitespace). Consecutive
+ * nonwhitespace delimiters therefore still contribute empty fields. */
+static SHELL_NONNULL(1, 2, 3) dep_read_field_t
+    dep_read_ifs_first(const dep_read_ifs_t *ifs, const uint8_t *quoted,
+                       const char *bytes, size_t begin, size_t length) {
+  while (begin < length && dep_read_ifs_whitespace(ifs, quoted, bytes, begin))
+    ++begin;
+  size_t end = begin;
+  while (end < length && !dep_read_ifs_delimits(ifs, quoted, bytes, end))
+    ++end;
+  size_t next = end;
+  while (next < length && dep_read_ifs_whitespace(ifs, quoted, bytes, next))
+    ++next;
+  if (next < length && dep_read_ifs_delimits(ifs, quoted, bytes, next))
+    ++next;
+  while (next < length && dep_read_ifs_whitespace(ifs, quoted, bytes, next))
+    ++next;
+  return (dep_read_field_t){begin, end, next};
+}
+
+/* The last destination gets the first field alone when the remaining
+ * input has no further field. Otherwise it keeps the original remainder,
+ * including its internal and trailing nonwhitespace separators. */
+static SHELL_NONNULL(1, 2, 3) dep_read_field_t
+    dep_read_ifs_last(const dep_read_ifs_t *ifs, const uint8_t *quoted,
+                      const char *bytes, size_t begin, size_t length) {
+  dep_read_field_t first =
+      dep_read_ifs_first(ifs, quoted, bytes, begin, length);
+  if (first.next != length) {
+    first.end = length;
+    /* A last destination spanning several fields takes Bash's dequoted
+     * remainder, then trims trailing IFS whitespace. Quoting still
+     * protects a trailing space in a single field (the other branch)
+     * and still determines whether this is a remainder at all. */
+    while (first.end > first.begin) {
+      unsigned char last = (unsigned char)bytes[first.end - 1u];
+      if (!dep_read_ifs_white(last) || !dep_read_ifs_contains(ifs, last))
+        break;
+      --first.end;
+    }
+  }
+  return first;
+}
+
 typedef bool (*dep_read_literal_frame_t)(const shell_dep_graph_t *, uint32_t,
                                          dep_read_record_t *);
 
@@ -15593,17 +15660,11 @@ static SHELL_NONNULL(1, 3, 4, 6, 7) bool dep_read_literal_value(
    * an unsplit value even when the caller supplied no IFS premise. */
   size_t begin = 0, end = record.first.bytes;
   if (!empty && !implicit && !record.ignore_delimiter) {
-    if (!local_ifs || ifs.nonwhite || !node->cmd.read_plain_target_argument)
+    if (!local_ifs || !node->cmd.read_plain_target_argument)
       return false;
-    /* With one named target and only IFS whitespace, Bash keeps the
-     * internal separators and removes only the outer unquoted IFS run. */
-    while (begin < end && !(quoted[begin / 8u] & (1u << (begin % 8u))) &&
-           dep_read_ifs_contains(&ifs, (unsigned char)scratch[begin]))
-      ++begin;
-    while (end > begin &&
-           !(quoted[(end - 1u) / 8u] & (1u << ((end - 1u) % 8u))) &&
-           dep_read_ifs_contains(&ifs, (unsigned char)scratch[end - 1u]))
-      --end;
+    dep_read_field_t last = dep_read_ifs_last(&ifs, quoted, scratch, 0u, end);
+    begin = last.begin;
+    end = last.end;
   }
   /* The caller receives the assigned value, not the pre-split record.
    * Check its capacity only after trimming, and commit all outputs together. */
