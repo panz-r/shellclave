@@ -26729,11 +26729,10 @@ static SHELL_NONNULL(1, 2, 3) uint16_t
   if (!status || group->case_clause_count == 1u)
     return status;
   const shell_case_clause_t *fallback = &parsed->case_clauses[first->next];
-  /* Two direct bodies retain lexical order in the existing command
+  /* Direct command lists retain lexical head order in the existing
    * census. A nested group needs a separate ordered-head certificate. */
-  if (first->terminator != SHELL_CASE_END_BREAK || first->command_count != 1u ||
-      first->group_count || fallback->command_count != 1u ||
-      fallback->group_count ||
+  if (first->terminator != SHELL_CASE_END_BREAK || !first->command_count ||
+      first->group_count || !fallback->command_count || fallback->group_count ||
       fallback->body_start - fallback->patterns_start != 2u ||
       source[fallback->patterns_start] != '*' ||
       source[fallback->body_start - 1u] != ')')
