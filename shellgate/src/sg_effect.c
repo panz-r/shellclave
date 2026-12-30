@@ -21588,20 +21588,23 @@ static SHELL_NONNULL(1)
   return scalar;
 }
 
-static bool env_bound_scalar_value(const char *name, size_t length,
-                                   uint8_t owner, const char **value,
-                                   size_t *value_length, void *context) {
+static shell_word_scalar_binding_t
+env_bound_scalar_binding(const char *name, size_t length, uint8_t owner,
+                         const char **value, size_t *value_length,
+                         void *context) {
   env_bound_scalar_t *query = context;
   entry_scalar_arguments_t *scalar = env_bound_arguments(query);
   if (!scalar)
-    return false;
-  const entry_scalar_argument_t *known = entry_scalar_argument(
-      query->flow->graph, scalar, name, length, owner, query->error);
-  if (!known)
-    return false;
-  *value = known->value;
-  *value_length = known->length;
-  return true;
+    return SHELL_WORD_SCALAR_UNKNOWN;
+  return entry_scalar_binding(query->flow->graph, scalar, name, length, owner,
+                              query->error, value, value_length);
+}
+
+static bool env_bound_scalar_value(const char *name, size_t length,
+                                   uint8_t owner, const char **value,
+                                   size_t *value_length, void *context) {
+  return env_bound_scalar_binding(name, length, owner, value, value_length,
+                                  context) == SHELL_WORD_SCALAR_SET;
 }
 
 static bool env_bound_scalar_document_value(uint8_t owner, uint8_t document,
@@ -21882,12 +21885,12 @@ typedef struct {
   uint8_t owner;
 } local_assignment_value_t;
 
-static bool local_assignment_lookup(const char *name, size_t width,
-                                    const char **value, size_t *length,
-                                    void *context) {
+static shell_word_scalar_binding_t
+local_assignment_lookup(const char *name, size_t width, const char **value,
+                        size_t *length, void *context) {
   local_assignment_value_t *local = context;
-  return env_bound_scalar_value(name, width, local->owner, value, length,
-                                &local->query);
+  return env_bound_scalar_binding(name, width, local->owner, value, length,
+                                  &local->query);
 }
 
 enum { PREFIX_VALUE_UNKNOWN = 1u, PREFIX_VALUE_BUSY, PREFIX_VALUE_KNOWN };
@@ -21902,19 +21905,21 @@ static SHELL_NONNULL(1, 2, 3, 4) bool materialize_prefix_operand(
     prefix_materialization_t *query, env_prefix_operand_t *operand,
     const char **value, size_t *length);
 
-static bool prefix_assignment_lookup(const char *name, size_t width,
-                                     const char **value, size_t *length,
-                                     void *context) {
+static shell_word_scalar_binding_t
+prefix_assignment_lookup(const char *name, size_t width, const char **value,
+                         size_t *length, void *context) {
   prefix_materialization_t *query = context;
   env_prefix_operand_t *earlier =
       prefix_predecessor(query->index, query->owner, name, width, query->before,
                          query->index->scalar->visits, query->parent.error);
   if (*query->parent.error != SG_OK)
-    return false;
+    return SHELL_WORD_SCALAR_UNKNOWN;
   if (earlier)
-    return materialize_prefix_operand(query, earlier, value, length);
-  return env_bound_scalar_value(name, width, query->owner, value, length,
-                                &query->parent);
+    return materialize_prefix_operand(query, earlier, value, length)
+               ? SHELL_WORD_SCALAR_SET
+               : SHELL_WORD_SCALAR_UNKNOWN;
+  return env_bound_scalar_binding(name, width, query->owner, value, length,
+                                  &query->parent);
 }
 
 /* Strictly earlier source positions bound recursion by the retained
@@ -21947,10 +21952,10 @@ static SHELL_NONNULL(1, 2, 3, 4) bool materialize_prefix_operand(
   nested.before = (uintptr_t)doc->name;
   if (!shell_dep_doc_write_exact_scalar_value(doc, bytes, sizeof bytes,
                                               &written) &&
-      !shell_word_write_bound_assignment_value(
+      !shell_word_write_bound_binding_value(
           doc->value, doc->value_len, prefix_assignment_lookup, &nested,
-          query->parent.flow->graph->entry_character_mode, bytes, sizeof bytes,
-          &written)) {
+          query->parent.flow->graph->entry_character_mode, true, bytes,
+          sizeof bytes, &written)) {
     operand->value_state = PREFIX_VALUE_UNKNOWN;
     return false;
   }
@@ -22019,9 +22024,9 @@ static SHELL_NONNULL(1, 2, 6, 7) shell_flow_env_alternatives_t
     goto opaque;
   if (count == 1u) {
     local_assignment_value_t query = {{&view, scalar, error}, owner};
-    if (!shell_word_write_bound_assignment_value(
+    if (!shell_word_write_bound_binding_value(
             local->value, local->value_len, local_assignment_lookup, &query,
-            ctx->graph->entry_character_mode, storage,
+            ctx->graph->entry_character_mode, true, storage,
             SG_EFFECT_MAX_OPERAND_TEXT, &length))
       goto opaque;
   } else {
