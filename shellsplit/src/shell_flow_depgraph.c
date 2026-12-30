@@ -26,7 +26,7 @@ static SHELL_NONNULL(1) bool control_incoming_stdin(
 
 /* The supported pristine executor has no predeclared readonly, array
  * or named-reference attributes for ordinary imported environment names.
- * Certify only the first commandless assignment, with no redirections. */
+ * Certify only an uninterrupted entry prefix, with no redirections. */
 static SHELL_NONNULL(1) bool control_entry_scalar_candidate(
     const shell_dep_node_t *node) {
   return node->type == SHELL_NODE_CMD &&
@@ -82,20 +82,56 @@ static SHELL_NONNULL(1, 2, 3) uint8_t
 /* Follow the normalized list through transparent operations, not a second
  * scalar-state pass. Both admitted locale outcomes must agree before the
  * default length comparison can exclude a route. */
-static SHELL_NONNULL(1, 2, 3) void control_entry_scalar_guard(
-    const shell_dep_graph_t *dep, control_shape_t *model, const char *value,
-    size_t length) {
+static SHELL_NONNULL(1, 2) void control_entry_scalar_guard(
+    const shell_dep_graph_t *dep, control_shape_t *model) {
   if (!model->head)
     return;
   uint8_t from = model->head - 1u;
   if (model->stages[from].kind != CONTROL_ENTRY_SCALAR_STORE)
     return;
-  uint8_t document = model->stages[from].job_capture_document;
   uint8_t next = model->next[from];
-  if (!document || !next ||
-      model->connector[next - 1u] == CONTROL_ON_FAILURE)
+  for (; next && model->stages[next - 1u].kind == CONTROL_ENTRY_SCALAR_STORE;
+       next = model->next[next - 1u]) {
+  }
+  if (!next || model->connector[next - 1u] == CONTROL_ON_FAILURE)
     return;
-  const shell_dep_doc_t *doc = &dep->nodes[document - 1u].doc;
+
+  /* Select a name from the actual first observer, not from the source
+   * order of unrelated assignments. An opaque operation before that
+   * observer must still satisfy the existing preservation proof. */
+  uint8_t observation = next;
+  if (model->stages[observation - 1u].kind == CONTROL_IF &&
+      !(model->stages[observation - 1u].flags & CONTROL_SETUP))
+    observation = model->body[observation - 1u];
+  const shell_dep_doc_t *first =
+      &dep->nodes[model->stages[from].job_capture_document - 1u].doc;
+  const char *name = first->name;
+  size_t name_length = first->name_len;
+  if (observation &&
+      model->stages[observation - 1u].kind == CONTROL_PREDICATE) {
+    const shell_dep_cmd_t *cmd = &dep->nodes[observation - 1u].cmd;
+    shell_dep_scalar_length_test_t test;
+    if (shell_dep_scalar_length_test(cmd, &test)) {
+      name = test.name;
+      name_length = test.name_length;
+    } else {
+      (void)shell_dep_scalar_string_test_name(cmd, &name, &name_length);
+    }
+  }
+  const shell_dep_doc_t *doc = NULL;
+  for (uint8_t at = model->head; at != next; at = model->next[at - 1u]) {
+    const control_stage_t *stage = &model->stages[at - 1u];
+    const shell_dep_doc_t *store =
+        &dep->nodes[stage->job_capture_document - 1u].doc;
+    if (shell_dep_doc_env_name_equals(store, name, name_length))
+      doc = store;
+  }
+  if (!doc)
+    return;
+  char value[CONTROL_LITERAL_ENTRY_SCALAR_BYTES];
+  size_t length;
+  if (!control_literal_entry_scalar(doc, value, &length))
+    return;
   next = control_scalar_first_observer(dep, model, doc, next);
   /* Opening setup, a later elif, or an opaque intervening statement does
    * not qualify as the first predicate. */
@@ -550,7 +586,7 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
   uint8_t process_writer[SHELL_DEP_MAX_NODES] = {0};
   char entry_scalar[CONTROL_LITERAL_ENTRY_SCALAR_BYTES];
   size_t entry_scalar_length = 0;
-  uint8_t entry_scalar_owner = 0;
+  unsigned entry_scalar_stores = 0;
   for (uint32_t i = 0; i < g->node_count; ++i) {
     const shell_dep_node_t *node = &g->nodes[i];
     if (node->type != SHELL_NODE_CMD ||
@@ -706,12 +742,9 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
       continue;
     }
     if (control_entry_scalar_candidate(node)) {
-      if (entry_scalar_owner)
-        return false;
-      /* Groups are published before their members and may occupy lower
-       * source-owner IDs than an earlier root-list command. Defer the
-       * entry check to the already normalized root head. */
-      entry_scalar_owner = (uint8_t)(i + 1u);
+      /* Group owners may precede earlier root-list commands. Check the
+       * prefix after list links, not in publication order. */
+      ++entry_scalar_stores;
       stage[i] = CONTROL_STAGE;
       model->stages[i] = (control_stage_t){.kind = CONTROL_ENTRY_SCALAR_STORE,
                                            .flags = CONTROL_RETURNS_SUCCESS};
@@ -1200,9 +1233,18 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
         shell_flow_owner_insert(enclosing_setup, (uint8_t)i);
     }
   }
-  if (entry_scalar_owner && entry_scalar_owner != model->head)
+  unsigned prefix_stores = 0;
+  for (uint8_t at = model->head;
+       at && model->stages[at - 1u].kind == CONTROL_ENTRY_SCALAR_STORE;
+       at = model->next[at - 1u]) {
+    if (++prefix_stores > entry_scalar_stores ||
+        !model->stages[at - 1u].job_capture_document ||
+        (at != model->head && model->connector[at - 1u] != CONTROL_SEQUENCE))
+      return false;
+  }
+  if (prefix_stores != entry_scalar_stores)
     return false;
-  control_entry_scalar_guard(g, model, entry_scalar, entry_scalar_length);
+  control_entry_scalar_guard(g, model);
   control_fresh_initial_capture_save(g, model);
   return true;
 }

@@ -3785,14 +3785,18 @@ typedef struct {
 static SHELL_NONNULL(1, 2, 3) bool flow_job_capture_matches(
     const shell_dep_graph_t *dep, const shell_flow_point_t *point,
     const char *name, size_t length) {
-  const shell_dep_doc_t *doc = &dep->nodes[point->job_capture_document].doc;
-  return length == doc->name_len && !memcmp(name, doc->name, length);
+  uint8_t document = point->kind == SHELL_FLOW_ENTRY_SCALAR_STORE
+                         ? point->entry_scalar_document
+                         : point->job_capture_document;
+  const shell_dep_doc_t *doc = &dep->nodes[document].doc;
+  return shell_dep_doc_env_name_equals(doc, name, length);
 }
 
 static SHELL_NONNULL(1, 2, 3) bool flow_job_clobbers_scalar(
     const shell_dep_graph_t *dep, const shell_flow_point_t *point,
     const char *name, size_t length) {
   return ((point->kind == SHELL_FLOW_JOB_CAPTURE ||
+           point->kind == SHELL_FLOW_ENTRY_SCALAR_STORE ||
            point->kind == SHELL_FLOW_DECIMAL_CAPTURE_SAVE) &&
           flow_job_capture_matches(dep, point, name, length)) ||
          (point->kind == SHELL_FLOW_INVOKE &&

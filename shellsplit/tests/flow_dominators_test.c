@@ -4907,6 +4907,8 @@ static void entry_scalar_origin_is_shared_until_any_possible_write(void) {
     bool live;
   } cases[] = {
       {"label='éé'; [[ ${#label} -le 3 ]] && show \"$label\"", true},
+      {"label=abc; other=def; extra=ghi; show \"$label\"", true},
+      {"label=abc; label=def; show \"$label\"", false},
       {"label=abc; maybe; :; show \"$label\"", true},
       {"label=abc; printf -v label data; show \"$label\"", false},
       {"label=abc; maybe && printf -v label data; show \"$label\"", false},

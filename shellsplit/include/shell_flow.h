@@ -85,7 +85,8 @@ typedef struct {
     uint8_t job_capture_document;  /* SHELL_FLOW_JOB_CAPTURE ENVVAR node ID. */
     uint8_t optind_reset_document; /* SHELL_FLOW_OPTIND_RESET ENVVAR node ID. */
     uint8_t decimal_capture_document; /* Source ENVVAR node ID. */
-    uint8_t entry_scalar_document;    /* Literal ENVVAR store, at entry only. */
+    uint8_t
+        entry_scalar_document; /* Literal ENVVAR store in the entry prefix. */
   };
 } shell_flow_point_t;
 
