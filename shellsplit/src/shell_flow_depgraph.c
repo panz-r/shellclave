@@ -1082,6 +1082,13 @@ bool shell_flow_program_from_depgraph(
         from->type == SHELL_NODE_DOC && from->doc.kind == SHELL_DOC_ENVVAR &&
         to->type == SHELL_NODE_CMD &&
         model->stages[e->to].kind == CONTROL_RETURN) {
+      const char *presence;
+      size_t presence_length;
+      bool set_on_success;
+      if (shell_dep_scalar_presence_test(&to->cmd, &presence, &presence_length,
+                                         &set_on_success) &&
+          shell_dep_doc_env_name_equals(&from->doc, presence, presence_length))
+        continue;
       shell_dep_scalar_string_test_t test;
       if (shell_dep_scalar_string_test(&to->cmd, &test) &&
           shell_dep_doc_env_name_equals(&from->doc, test.name,

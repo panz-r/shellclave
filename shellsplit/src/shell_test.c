@@ -3308,6 +3308,26 @@ bool shell_test_static_presence_name(const char **word, size_t *width) {
          shell_builtin_plain_scalar_name(*word, *width);
 }
 
+bool shell_test_scalar_presence(const shell_test_value_t *words, size_t count,
+                                bool bracket, const char **name, size_t *length,
+                                bool *set_on_success) {
+  if (!count || count > 4u ||
+      (bracket && !test_source_equals(&words[count - 1u], "]")))
+    return false;
+  size_t end = count - bracket;
+  unsigned first = end == 3u && test_source_equals(&words[0], "!") ? 1u : 0u;
+  if (end != first + 2u || !test_source_equals(&words[first], "-v"))
+    return false;
+  const char *word = words[first + 1u].source;
+  size_t width = words[first + 1u].length;
+  if (!shell_test_static_presence_name(&word, &width))
+    return false;
+  *name = word;
+  *length = width;
+  *set_on_success = !first;
+  return true;
+}
+
 bool shell_test_counted_string_equality_words(const shell_test_value_t *words,
                                               size_t count, bool bracket,
                                               unsigned operands[2],
@@ -3670,6 +3690,14 @@ unsigned shell_test_literal_return(const shell_test_program_t *program,
   *file_polarity = 0;
   if (metadata_lanes)
     *metadata_lanes = 0;
+  const char *presence;
+  size_t presence_length;
+  bool set_on_success;
+  if (program->word_count && !program->admission_error &&
+      shell_test_scalar_presence(program->words, program->word_count,
+                                 program->bracket, &presence, &presence_length,
+                                 &set_on_success))
+    return SHELL_TEST_FALSE | SHELL_TEST_TRUE;
   shell_dep_scalar_string_test_t scalar;
   unsigned operand;
   if (program->word_count && !program->admission_error &&

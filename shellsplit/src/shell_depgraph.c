@@ -29641,6 +29641,15 @@ uint8_t shell_dep_bound_scalar_numeric_pair_return(
 bool shell_dep_scalar_presence_test(const shell_dep_cmd_t *cmd,
                                     const char **name, size_t *length,
                                     bool *set_on_success) {
+  if (cmd->kind == SHELL_COMMAND_SIMPLE) {
+    shell_test_value_t words[5];
+    unsigned count;
+    bool bracket;
+    if (!dep_retained_scalar_test_words(cmd, words, &count, &bracket))
+      return false;
+    return shell_test_scalar_presence(words, count, bracket, name, length,
+                                      set_on_success);
+  }
   if (cmd->kind != SHELL_COMMAND_CONDITIONAL ||
       cmd->conditional_predicate != SHELL_CONDITIONAL_VARIABLE_SET ||
       cmd->conditional_operand_count != 1u || cmd->conditional_unresolved ||

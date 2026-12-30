@@ -14143,7 +14143,6 @@ static void parent_async_launch_continuation(void) {
 
 static void fixed_return_omissions(void) {
   static const char *const scripts[] = {
-      "builtin test -v NAME",
       "test -v 9223372036854775808",
       "command -- test -e \"$target\"",
       "test -e present -a malformed -eq 1",
@@ -14179,6 +14178,17 @@ static void fixed_return_omissions(void) {
       if (graph.nodes[i].type == SHELL_NODE_CMD)
         CHECK(!graph.nodes[i].cmd.status_builtin_return);
   }
+  const char admitted_presence[] = "builtin test -v NAME";
+  CHECK(shellsplit_test_dep_graph_parse(
+            admitted_presence, sizeof admitted_presence - 1u, "/project", NULL,
+            &graph) == SHELL_DEP_OK);
+  CHECK(shell_dep_graph_validate(&graph).valid);
+  for (uint32_t i = 0; i < graph.node_count; ++i)
+    if (graph.nodes[i].type == SHELL_NODE_CMD)
+      CHECK(graph.nodes[i].cmd.status_builtin_return ==
+            SHELL_DEP_RETURN_EITHER);
+  shell_flow_graph_t presence_flow;
+  CHECK(shell_flow_graph_build(&graph, &presence_flow));
   const char dynamic_position[] = "command -- test -v \"$index\"";
   /* An expanded name can be a subscript lookup, not just an index. */
   CHECK(shellsplit_test_dep_graph_parse(

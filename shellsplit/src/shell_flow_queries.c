@@ -5875,7 +5875,9 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
   size_t presence_width;
   bool set_on_success;
   bool binding_test = state->literal_catalog && !state->protected_name &&
-                      point->kind == SHELL_FLOW_PREDICATE &&
+                      (point->kind == SHELL_FLOW_PREDICATE ||
+                       point->kind == SHELL_FLOW_RETURN_SUCCESS ||
+                       point->kind == SHELL_FLOW_RETURN_FAILURE) &&
                       shell_dep_scalar_presence_test(
                           &dep->nodes[point->owner].cmd, &presence_name,
                           &presence_width, &set_on_success);
