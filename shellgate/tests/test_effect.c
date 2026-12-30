@@ -4973,6 +4973,16 @@ static void test_effective_launch_environment(void) {
   check_with_limits(gate, "a=on || b=off; VERIFY=$b publish_fixture", &limits,
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
   check_with_limits(
+      gate, "a=o; b=ff; export VERIFY=on && VERIFY=$a$b && publish_fixture",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+  check_with_limits(
+      gate, "a=o; export VERIFY=on && VERIFY=$a$unknown && publish_fixture",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
+  check_with_limits(
+      gate,
+      "seed=xon; export VERIFY=off && VERIFY=${seed:1} && publish_fixture",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
       gate,
       "a=o; b=n; export combined=$a$b && VERIFY=$combined publish_fixture",
       &limits, SG_EFFECT_NO_MATCH, 0, 0);
@@ -5016,7 +5026,7 @@ static void test_effective_launch_environment(void) {
       &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
   check_with_limits(
       gate, "a=o; b=n; export VERIFY=on && VERIFY=$a$b && publish_fixture",
-      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(
       gate, "export VERIFY=on && read -r first second && publish_fixture",
       &limits, SG_EFFECT_NO_MATCH, 0, 0);

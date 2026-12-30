@@ -2156,6 +2156,22 @@ void shell_flow_env_bound_value_index_build(
     shell_flow_env_scalar_value_fn lookup, void *context, bool exec_entry,
     shell_flow_env_value_index_t *out) SHELL_NONNULL(1, 2, 3, 5, 7, 10);
 
+/* Optional demand projection of an actual successful store's materialized
+ * assignment document in the same graph catalog. It supplies bytes only;
+ * export membership and raw success still come from the environment flow. */
+typedef bool (*shell_flow_env_document_value_fn)(uint8_t document,
+                                                 const char **value,
+                                                 size_t *value_length,
+                                                 void *context);
+void shell_flow_env_bound_value_index_build_with_documents(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule, const char *name, size_t length,
+    shell_flow_env_scalar_value_fn lookup, void *context, bool exec_entry,
+    shell_flow_env_value_index_t *out,
+    shell_flow_env_document_value_fn document_value)
+    SHELL_NONNULL(1, 2, 3, 5, 7, 10);
+
 shell_flow_env_presence_t
 shell_flow_env_value_presence(const shell_flow_env_value_index_t *index,
                               uint8_t owner) SHELL_NONNULL(1);
