@@ -20701,6 +20701,18 @@ static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
                                 clause->helper_value_argument, &start);
   if (located != FACT_YES)
     return proved_helper_only ? FACT_UNKNOWN : located;
+  if (clause->kind == SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PREFIX) {
+    fact_truth_t proof = FACT_YES;
+    for (size_t j = start; j < shape->used; ++j) {
+      fact_truth_t prefix = shape_field_prefix(
+          &shape->fields[j], clause->operand_model->helper_value_prefix);
+      if (prefix == FACT_YES)
+        return FACT_NO;
+      if (prefix == FACT_UNKNOWN)
+        proof = FACT_UNKNOWN;
+    }
+    return proof;
+  }
   size_t target = logical_operand_slot(shape->used - head,
                                        clause->helper_marked_field_argument,
                                        clause->marked_field_from_end);
@@ -20876,7 +20888,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
        scoped_path_tail_kind(clause->kind) ||
        helper_wrapper_file_operand_kind(clause->kind) ||
        helper_origin_kind(clause->kind) ||
-       clause->kind == SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL)) {
+       clause->kind == SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL ||
+       clause->kind == SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PREFIX)) {
     effect_measured_shape_t candidate;
     if (!build_measured_effect_shape(node, subjects, error, &candidate))
       return FACT_UNKNOWN;
@@ -20912,7 +20925,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
         : helper_origin_kind(clause->kind)
             ? shape_helper_origin_property(clause, &candidate, node, subjects,
                                            error, proved_helper_only)
-        : clause->kind == SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL
+        : (clause->kind == SG_EFFECT_COMMAND_HELPER_ARG_IN_MARKED_TAIL ||
+           clause->kind == SG_EFFECT_COMMAND_HELPER_DATA_TAIL_NO_PREFIX)
             ? shape_helper_marked_property(clause, &candidate, node, subjects,
                                            proved_helper_only)
             : shape_data_tail_proof(clause, &candidate, node,

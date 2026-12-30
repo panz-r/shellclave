@@ -54203,6 +54203,24 @@ static void test_helper_no_option_prefix_in_selected_data(void) {
         "delegate_fixture -- archive_fixture --label --data --data safe "
         "\"$field\"",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 61121);
+  shell_dep_limits_t shape_limits = SHELL_DEP_LIMITS_DEFAULT;
+  shape_limits.capture_launch_env = true;
+  check_with_limits(gate,
+                    "read -r v && delegate_fixture -- archive_fixture --label "
+                    "--data --data safe \"data$v\"",
+                    &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "read -r v && delegate_fixture -- archive_fixture --label "
+                    "--data --data safe \"-$v\"",
+                    &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "read -r v && delegate_fixture -- archive_fixture --label "
+                    "--data --data safe \"$v\"",
+                    &shape_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "read -r v && delegate_fixture -- archive_fixture --label "
+                    "\"$v\" --data safe next",
+                    &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
   size_t bytes = sg_gate_evaluate_size_hint(224);
   char *buffer = malloc(bytes);
   CHECK(buffer);
