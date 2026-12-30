@@ -42133,6 +42133,7 @@ static SHELL_NONNULL(1, 2) sg_error_t
 typedef struct {
   lazy_scalar_main_t main;
   snapshot_restore_memo_t **snapshot;
+  background_parent_cache_t *parent;
   command_subject_index_t *subjects;
   uint32_t *visits;
 } lazy_scalar_entry_t;
@@ -42144,8 +42145,26 @@ static sg_error_t prepare_scalar_entry(void *context) {
   prepare_scalar_main(&entry->main);
   if (entry->main.scalar->flow || entry->main.scalar->capture_building)
     return SG_OK;
-  return prepare_entry_scalar_capture(entry->main.dep, entry->snapshot,
-                                      entry->subjects, entry->visits);
+  sg_error_t error = prepare_entry_scalar_capture(
+      entry->main.dep, entry->snapshot, entry->subjects, entry->visits);
+  if (error != SG_OK || entry->main.scalar->flow)
+    return error;
+  /* The parent continuation is already shared with background route and
+   * wait queries. Borrow it only when the ordinary/capture graph is not
+   * available. Its launch-point value query admits simple root snapshots,
+   * and does not treat an unrepresented child as an invocation. */
+  background_parent_cache_t *parent = entry->parent;
+  error = prepare_background_parent(entry->main.dep, 1u, entry->visits, parent);
+  if (error != SG_OK || !parent->available)
+    return error;
+  error = background_parent_commands(parent, entry->visits);
+  if (error != SG_OK)
+    return error;
+  ensure_flow_schedule(&parent->graph, &parent->reached, &parent->schedule);
+  entry->main.scalar->flow = &parent->graph;
+  entry->main.scalar->phases = &parent->commands;
+  entry->main.scalar->schedule = &parent->schedule.value;
+  return SG_OK;
 }
 
 static SHELL_NONNULL(1, 2, 3, 5) const uint32_t *snapshot_restore_origins(
@@ -46608,6 +46627,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12, 13, 14) sg_error_t
       .main = {graph, &entry_scalar, &flow, &reached, &commands, &schedule,
                &model_checked, &modeled, &commands_indexed},
       .snapshot = snapshot_restore,
+      .parent = &background_parent,
       .subjects = &subjects,
       .visits = &visits};
   entry_scalar.prepare_main = prepare_scalar_entry;

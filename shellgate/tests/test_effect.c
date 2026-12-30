@@ -41798,6 +41798,38 @@ static void test_disjoint_background_output_operands(void) {
         "else build_fixture --output a & fi",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, 4852);
 
+  check(gate,
+        "target=a; build_fixture --output \"$target\" & build_fixture --output "
+        "b &",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "target=a; build_fixture --output \"$target\" & build_fixture --output "
+        "./a &",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "target=a; build_fixture --output \"$target\" & target=b || exit; "
+        "build_fixture --output \"$target\" &",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "target=a; build_fixture --output \"$target\" & target=./a || exit; "
+        "build_fixture --output \"$target\" &",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "target=a; build_fixture --output \"$target\" >log & build_fixture "
+        "--output b &",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.background_use_parent_routes = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "target=a; build_fixture --output \"$target\" & target=b || exit; "
+        "build_fixture --output \"$target\" &",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "target=a; build_fixture --output \"$target\" & target=./a || exit; "
+        "build_fixture --output \"$target\" &",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  rule.background_use_parent_routes = false;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_effect_rule_t invalid = rule;
   invalid.join = SG_EFFECT_JOIN_FILE;
   CHECK(sg_gate_set_effect_rules(gate, &invalid, 1) == SG_ERR_INVALID);
