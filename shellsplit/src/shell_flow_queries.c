@@ -5404,9 +5404,17 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) bool flow_getopts_progress_limited(
       if (!shell_flow_point_contains(&reached, to)) {
         incoming[to] = state;
         shell_flow_point_insert(&reached, to);
-      } else if (incoming[to].owner != state.owner ||
-                 !flow_getopts_cursor_same(incoming[to].cursor, state.cursor))
+      } else if (!flow_getopts_cursor_same(incoming[to].cursor, state.cursor))
         incoming[to] = unknown;
+      else if (incoming[to].owner != state.owner &&
+               (incoming[to].owner == SHELL_FLOW_NO_OWNER ||
+                state.owner == SHELL_FLOW_NO_OWNER ||
+                !shell_dep_getopts_literal_batch_same(
+                    &batches[incoming[to].owner], &batches[state.owner],
+                    remaining, &limited)))
+        incoming[to] = unknown;
+      if (limited)
+        return false;
     }
   }
   return true;
