@@ -41067,6 +41067,26 @@ static void test_declared_data_tail(void) {
         SG_VERDICT_DENY, 7313);
   check(gate, "collect_items --mode \"$payload\"", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 7313);
+  check_with_limits(gate, "read -r v && collect_items --mode \"data$v\"",
+                    &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "read -r v && collect_items --mode \"-$v\"",
+                    &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "read -r v && collect_items --mode \"$v\" -literal",
+                    &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate, "read -r v && collect_items --mode \"$v\" plain",
+                    &shape_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  model.argument = 1u;
+  rule.first.argument_marker = "--";
+  rule.first.argument_marker_length = 2u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "read -r v && collect_items -- \"data$v\"",
+                    &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "read -r v && collect_items -- \"-$v\"",
+                    &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  model.argument = 2u;
+  rule.first.argument_marker = NULL;
+  rule.first.argument_marker_length = 0u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   fields = (field_resolution_t){.argv = "5:plain,2:-x,"};
   CHECK(sg_gate_set_expand_word_netargv(gate, resolve_effect_fields, &fields) ==
         SG_OK);

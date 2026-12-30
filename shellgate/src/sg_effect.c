@@ -20307,6 +20307,37 @@ static SHELL_NONNULL(1, 2, 3) fact_truth_t
   const sg_effect_operand_model_t *model = clause->operand_model;
   sg_effect_operand_bytes_t marker = {clause->argument_marker,
                                       clause->argument_marker_length};
+  if (clause->kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX) {
+    size_t index = model->argument;
+    if (marker.length) {
+      sg_effect_operand_model_t layout = *model;
+      layout.operand_prefix = (sg_effect_operand_bytes_t){0};
+      index = SIZE_MAX;
+      fact_truth_t located =
+          shape_option_window_tail(&layout, shape, marker, &index);
+      if (located != FACT_YES) {
+        if (located == FACT_NO && index == shape->used)
+          return model->data_window_offset ? FACT_UNKNOWN : FACT_YES;
+        return located;
+      }
+      if (index >= shape->used ||
+          model->data_window_offset >= shape->used - index)
+        return FACT_UNKNOWN;
+      index += model->data_window_offset;
+    }
+    if (index > shape->used)
+      return FACT_UNKNOWN;
+    fact_truth_t answer = FACT_YES;
+    for (size_t at = index; at < shape->used; ++at) {
+      fact_truth_t prefix =
+          shape_field_prefix(&shape->fields[at], model->operand_prefix);
+      if (prefix == FACT_YES)
+        return FACT_NO;
+      if (prefix == FACT_UNKNOWN)
+        answer = FACT_UNKNOWN;
+    }
+    return answer;
+  }
   if (clause->kind == SG_EFFECT_COMMAND_ARG_TAIL_IS_DATA) {
     size_t index = operand_slot_for_width(model, shape->used);
     return index > 1u && index < shape->used
@@ -20350,7 +20381,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
       (clause->kind == SG_EFFECT_COMMAND_ARGV_TAIL ||
        clause->kind == SG_EFFECT_COMMAND_ARG_TAIL_IS_DATA ||
        clause->kind == SG_EFFECT_COMMAND_ARG_TAIL_AFTER_MARKER ||
-       clause->kind == SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL)) {
+       clause->kind == SG_EFFECT_COMMAND_ARG_IN_MARKED_TAIL ||
+       clause->kind == SG_EFFECT_COMMAND_ARG_TAIL_NO_PREFIX)) {
     effect_measured_shape_t candidate;
     if (!build_measured_effect_shape(node, subjects, error, &candidate))
       return FACT_UNKNOWN;
