@@ -529,12 +529,22 @@ static SHELL_NONNULL(1, 4) void bound_quoted_fragment(const char *source,
   bound_quoted_word_t *word = context;
   const char *name, *value;
   size_t width, count;
-  char decimal[3u * sizeof(size_t)];
+  char decimal[SHELL_SCALAR_OPERAND_BYTES];
   bool known = false;
   if (!word->rejected && quoted) {
     if (named_parameter_fragment(source, length, &name, &width))
       known = word->lookup(name, width, &value, &count, word->context);
-    else if (length >= 3u && !memcmp(source, "${#", 3u)) {
+    else if (shell_source_dollar_arithmetic_open(source, length, 0, NULL)) {
+      /* The same pure constant arithmetic proof used in parameter
+       * operands emits signed decimal data, never reinterpreted syntax.
+       * Source admission still rejects variable reads and mutations. */
+      size_t after = 0;
+      count = 0;
+      value = decimal;
+      known = shell_scalar_constant_arithmetic_operand(source, length, &after,
+                                                       decimal, &count) &&
+              after == length;
+    } else if (length >= 3u && !memcmp(source, "${#", 3u)) {
       value = decimal;
       known = bound_quoted_length(source, length, word, decimal, &count);
     } else
