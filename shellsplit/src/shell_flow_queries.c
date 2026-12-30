@@ -1400,6 +1400,17 @@ static SHELL_NONNULL(1, 2) uint8_t
   return SHELL_FLOW_NO_OWNER;
 }
 
+/* A launch-only cohort supplies a parent snapshot to each admitted simple
+ * external member. It does not certify their invocation or intra-pipeline
+ * ordering. Exclude child/compound setup and explicit redirections. */
+static SHELL_NONNULL(1) bool flow_scalar_cohort_snapshot_admitted(
+    const shell_dep_cmd_t *cmd) {
+  return shell_dep_pipeline_cohort_external(cmd) && !cmd->group_depth &&
+         !cmd->backgrounded && !cmd->has_redirections &&
+         cmd->effective_command_known && !cmd->effective_command_token &&
+         cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT;
+}
+
 void shell_flow_pipeline_launch_index_build(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
     const shell_flow_point_set_t *reached,
@@ -5199,6 +5210,15 @@ static SHELL_NONNULL(1) bool flow_scalar_launch_snapshot_admitted(
            cmd->effective_command_token);
 }
 
+static SHELL_NONNULL(3, 4, 5) void flow_scalar_observe_value(
+    uint8_t owner, uint8_t doc, uint8_t *documents,
+    shell_flow_owner_set_t *seen, shell_flow_owner_set_t *mixed) {
+  if (shell_flow_owner_contains(seen, owner) && documents[owner] != doc)
+    shell_flow_owner_insert(mixed, owner);
+  documents[owner] = doc;
+  shell_flow_owner_insert(seen, owner);
+}
+
 void shell_flow_literal_scalar_origin_scoped(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
     const shell_flow_command_index_t *commands,
@@ -5247,10 +5267,25 @@ void shell_flow_literal_scalar_origin_scoped(
                           !(cmd->group_kinds & SHELL_GROUP_SUBSHELL)
                       ? saved[at] - 1u
                       : SHELL_FLOW_NO_OWNER;
-    if (shell_flow_owner_contains(&seen, owner) && documents[owner] != doc)
-      shell_flow_owner_insert(&mixed, owner);
-    documents[owner] = doc;
-    shell_flow_owner_insert(&seen, owner);
+    flow_scalar_observe_value(owner, doc, documents, &seen, &mixed);
+  }
+  /* The same sparse launch cohort walk used for inherited environment
+   * observations; the incoming scalar state precedes its continuation.
+   * Later parent points still see the existing pipeline barrier. */
+  uint16_t cursor = 0;
+  for (uint16_t at; (at = flow_next_launch_cohort(dep, flow, &cursor)) !=
+                    SHELL_FLOW_NO_POINT;) {
+    if (!state.last[at])
+      continue;
+    uint8_t doc =
+        saved[at] && saved[at] <= dep->node_count && !(attributes[at] & 1u)
+            ? saved[at] - 1u
+            : SHELL_FLOW_NO_OWNER;
+    uint8_t member = flow->points[at].owner;
+    for (uint8_t owner; (owner = flow_next_cohort_external(dep, &member)) !=
+                        SHELL_FLOW_NO_OWNER;)
+      if (flow_scalar_cohort_snapshot_admitted(&dep->nodes[owner].cmd))
+        flow_scalar_observe_value(owner, doc, documents, &seen, &mixed);
   }
   for (uint8_t owner = shell_flow_owner_next(&mixed, 0u);
        owner != SHELL_FLOW_NO_OWNER;

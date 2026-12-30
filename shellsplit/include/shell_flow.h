@@ -1639,7 +1639,9 @@ void shell_flow_scalar_copy_origin_with_catalog(
 /* Exact literal value source for a selected ordinary scalar at each
  * reached parent invocation or passive local predicate. A parent-only
  * projection also supplies admitted simple root launches with no setup:
- * these are inherited scalar snapshots, not child invocation facts. Source is a
+ * these are inherited scalar snapshots, not child invocation facts. A
+ * launch-only synchronous pipeline similarly admits simple root external
+ * members with no explicit setup. Source is a
  * retained literal ENVVAR document
  * or an independently certified literal Bash printf -v, complete own
  * inline read or captured stdout producer. Equal
