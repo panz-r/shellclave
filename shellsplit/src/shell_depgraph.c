@@ -33762,6 +33762,8 @@ typedef struct {
   shell_dep_text_first_line_t *literal_first_line;
   dep_printf_literal_args_t *literal_args;
   bool literal_escaped_operand, literal_data_rejected, pending_operand_escape;
+  uint8_t operand_radix, operand_digits, operand_max_digits;
+  unsigned operand_number;
 } dep_printf_format_t;
 
 static SHELL_NONNULL(1) void dep_text_extent_append(
@@ -33821,13 +33823,54 @@ static SHELL_NONNULL(1) bool dep_printf_simple_escape(unsigned char *byte) {
   }
 }
 
+/* A numeric data escape emits one byte, never live format syntax. Hex
+ * requires one or two digits. Octal allows one to three digits after an
+ * optional leading zero, which alone requests an unmodeled NUL. */
+static SHELL_NONNULL(1) bool dep_printf_operand_number_emit(
+    dep_printf_format_t *format) {
+  format->operand_radix = 0;
+  return format->operand_digits &&
+         dep_printf_literal_emit(format, (unsigned char)format->operand_number);
+}
+
 static SHELL_NONNULL(3) bool dep_printf_string_byte(unsigned char byte,
                                                     size_t position,
                                                     void *context) {
   (void)position;
   dep_printf_format_t *format = context;
+  if (format->operand_radix) {
+    unsigned digit = dep_printf_hex_nibble(byte);
+    if (digit < format->operand_radix) {
+      format->operand_number =
+          format->operand_number * format->operand_radix + digit;
+      if (++format->operand_digits != format->operand_max_digits ||
+          dep_printf_operand_number_emit(format))
+        return true;
+      format->literal_data_rejected = true;
+      return false;
+    }
+    if (!dep_printf_operand_number_emit(format)) {
+      format->literal_data_rejected = true;
+      return false;
+    }
+  }
   if (format->pending_operand_escape) {
     format->pending_operand_escape = false;
+    if (byte == 'x') {
+      format->operand_radix = 16u;
+      format->operand_digits = 0u;
+      format->operand_max_digits = 2u;
+      format->operand_number = 0u;
+      return true;
+    }
+    if (byte >= '0' && byte <= '7') {
+      format->operand_radix = 8u;
+      format->operand_digits = 1u;
+      /* A leading zero is the prefix in %b data, unlike format octal. */
+      format->operand_max_digits = byte == '0' ? 4u : 3u;
+      format->operand_number = (unsigned)(byte - '0');
+      return true;
+    }
     if (!dep_printf_simple_escape(&byte)) {
       format->literal_data_rejected = true;
       return false;
@@ -33869,10 +33912,12 @@ static SHELL_NONNULL(1) bool dep_printf_literal_string(
   format->literal_escaped_operand = escaped_operand;
   format->literal_data_rejected = false;
   format->pending_operand_escape = false;
+  format->operand_radix = 0u;
   return shell_word_visit_static_argument(
              data->command->tokens[at], data->command->token_lens[at],
              dep_printf_string_byte, format, &decoded) &&
-         !format->literal_data_rejected && !format->pending_operand_escape;
+         !format->literal_data_rejected && !format->pending_operand_escape &&
+         (!format->operand_radix || dep_printf_operand_number_emit(format));
 }
 
 /* Observe bytes only for the literal subset of the existing formatter
