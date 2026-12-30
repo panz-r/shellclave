@@ -12430,6 +12430,20 @@ test_read_inline_delivery_waives_only_empty_or_complete_records(void) {
         "IFS= read -r item < <(printf record) || "
         "{ [[ ${#item} -ge 2 ]] && ingest \"$item\"; }",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "IFS= read -rN3 -n 8 -d : item <<<'a:b'", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "IFS= read -rn8 -N 3 -d : item <<<'a:b'", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "IFS= read -rN8 item <<<'payload'", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "IFS= read -rN9 item <<<'payload'", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "IFS= read -rn2 item <<<'payload'", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "IFS= read -r -n 9 -d : item <<<'payload'", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "IFS= read -r -n 8 -d : item <<<'one:two'", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "IFS= read -rn2 -d : item <<<$'\\303\\251'", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
   check(gate, "IFS= read -r item < <(printf record) || ingest \"$other\"",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "IFS= read -r item < <(printf '%s')", SG_EFFECT_NO_MATCH, 0, 0);

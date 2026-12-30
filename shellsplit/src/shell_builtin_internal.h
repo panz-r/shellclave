@@ -957,6 +957,7 @@ typedef struct {
    * 0 is not this template, 1 nonnegative, 2 negative. Literal decimal suffixes
    * invalidate the template rather than guessing overflow/wrapping results. */
   uint8_t number_scalar, timeout_scalar, payload_scalar;
+  bool exact_count; /* -N ignores the delimiter; -n does not. */
   shell_builtin_read_number_t number, timeout, payload;
 } shell_builtin_read_option_t;
 
@@ -1025,6 +1026,7 @@ static inline SHELL_NONNULL(2) bool shell_builtin_read_option_byte(
     break;
   case 'n':
   case 'N':
+    scan->exact_count = byte == 'N';
     scan->operand = true;
     scan->operand_kind = SHELL_READ_NUMBER;
     break;

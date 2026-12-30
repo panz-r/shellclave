@@ -3796,13 +3796,15 @@ typedef struct {
 } shell_dep_text_first_line_t;
 
 typedef struct {
-  size_t bytes; /* Raw bytes before the first effective delimiter. */
-  bool terminated;
+  size_t bytes;    /* Raw payload bytes in the selected initial frame. */
+  bool terminated; /* Delimiter or certified count completed the frame. */
 } shell_dep_text_first_record_t;
 
 /* A certified raw read of its own newly opened literal inline input.
  * The default LF or an explicitly admitted single ASCII delimiter frames
- * the first record; bytes are before IFS processing and depend on delivery. */
+ * the first record. Positive -n counts can finish it earlier for ASCII
+ * input; -N ignores the delimiter and needs its full positive count.
+ * Bytes are before IFS processing and depend on delivery. */
 bool shell_dep_read_local_inline_record(const shell_dep_graph_t *graph,
                                         uint32_t owner,
                                         shell_dep_text_first_record_t *out)
