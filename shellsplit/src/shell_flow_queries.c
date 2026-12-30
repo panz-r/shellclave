@@ -2691,6 +2691,114 @@ const shell_dep_word_value_t *shell_reached_vector_materialize(
   return &row->value;
 }
 
+/* Intern a complete actual derived netargv record in the same bounded
+ * byte arena as ordinary frames. Source coordinates remain occurrence-local. */
+static SHELL_NONNULL(1, 2, 4, 5) const shell_dep_word_value_t
+    *reached_netargv_materialize(shell_reached_vector_cache_t *cache,
+                                 const unsigned char *bytes, size_t used,
+                                 uint32_t *remaining, bool *limited) {
+  for (const shell_reached_vector_row_t *row = cache->rows; row;
+       row = row->next) {
+    if (row->value.length != used)
+      continue;
+    if (used + 1u > *remaining) {
+      *limited = true;
+      return NULL;
+    }
+    *remaining -= (uint32_t)(used + 1u);
+    if (!used || !memcmp(row->value.netargv, bytes, used))
+      return &row->value;
+  }
+  size_t size = sizeof(shell_reached_vector_row_t) + used;
+  if (size > SHELL_REACHED_VECTOR_CACHE - cache->bytes)
+    return NULL;
+  shell_reached_vector_row_t *row = malloc(size);
+  if (!row)
+    return NULL;
+  memcpy(row->bytes, bytes, used);
+  row->frame =
+      (shell_flow_positional_frame_t){SHELL_FLOW_NO_OWNER, 0u, UINT8_MAX};
+  row->value = (shell_dep_word_value_t){.netargv = (const char *)row->bytes,
+                                        .length = used,
+                                        .resolved = true,
+                                        .dynamic = true,
+                                        .pathname_quote_protected = true};
+  shell_netstring_iter_t iter;
+  shell_netstring_view_t field;
+  if (shell_netstring_iter_init(&iter, row->bytes, used) !=
+      SHELL_NETSTRING_OK) {
+    free(row);
+    return NULL;
+  }
+  while (shell_netstring_iter_next(&iter, &field) == SHELL_NETSTRING_OK) {
+    if (!row->value.count) {
+      row->value.first = (const char *)field.payload;
+      row->value.first_length = field.payload_length;
+    }
+    row->value.display_length += row->value.count != 0u;
+    ++row->value.count;
+    for (size_t j = 0; j < field.payload_length; ++j)
+      row->value.display_length +=
+          shell_expand_display_byte_plain(field.payload[j]) ? 1u : 4u;
+  }
+  row->next = cache->rows;
+  cache->rows = row;
+  cache->bytes += size;
+  return &row->value;
+}
+
+const shell_dep_word_value_t *shell_reached_affixed_vector_materialize(
+    const shell_dep_graph_t *dep, shell_flow_positional_frame_t frame,
+    const shell_word_positional_affix_t *affix,
+    shell_reached_vector_cache_t *cache, uint32_t *remaining, bool *limited) {
+  const shell_dep_word_value_t *base =
+      shell_reached_vector_materialize(dep, frame, cache, remaining, limited);
+  if (!base)
+    return NULL;
+  size_t cost = base->length + affix->prefix_length + affix->suffix_length + 1u;
+  if (cost > *remaining) {
+    *limited = true;
+    return NULL;
+  }
+  *remaining -= (uint32_t)cost;
+  unsigned char bytes[SHELL_REACHED_VECTOR_CAPACITY];
+  char scratch[SHELL_REACHED_VECTOR_CAPACITY];
+  size_t used = 0u;
+  if (!base->count) {
+    size_t width = affix->prefix_length + affix->suffix_length;
+    memcpy(scratch, affix->prefix, affix->prefix_length);
+    memcpy(scratch + affix->prefix_length, affix->suffix, affix->suffix_length);
+    if (shell_netstring_write(bytes, sizeof bytes, scratch, width, &used) !=
+        SHELL_NETSTRING_OK)
+      return NULL;
+  } else {
+    shell_netstring_iter_t iter;
+    shell_netstring_view_t field;
+    if (shell_netstring_iter_init(&iter, base->netargv, base->length) !=
+        SHELL_NETSTRING_OK)
+      return NULL;
+    for (size_t n = 0; n < base->count; ++n) {
+      if (shell_netstring_iter_next(&iter, &field) != SHELL_NETSTRING_OK)
+        return NULL;
+      size_t prefix = !n ? affix->prefix_length : 0u,
+             suffix = n + 1u == base->count ? affix->suffix_length : 0u;
+      if (prefix + suffix > sizeof scratch ||
+          field.payload_length > sizeof scratch - prefix - suffix)
+        return NULL;
+      memcpy(scratch, affix->prefix, prefix);
+      memcpy(scratch + prefix, field.payload, field.payload_length);
+      memcpy(scratch + prefix + field.payload_length, affix->suffix, suffix);
+      size_t encoded;
+      if (shell_netstring_write(bytes + used, sizeof bytes - used, scratch,
+                                prefix + field.payload_length + suffix,
+                                &encoded) != SHELL_NETSTRING_OK)
+        return NULL;
+      used += encoded;
+    }
+  }
+  return reached_netargv_materialize(cache, bytes, used, remaining, limited);
+}
+
 void shell_reached_vector_destroy(shell_reached_vector_cache_t *cache) {
   while (cache->rows) {
     shell_reached_vector_row_t *row = cache->rows;

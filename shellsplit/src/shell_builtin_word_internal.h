@@ -1587,6 +1587,7 @@ enum {
   /* Assignment RHS only: no field splitting or pathname expansion. */
   SHELL_WORD_VISIT_ASSIGNMENT_TRANSFORMS = 8u,
   SHELL_WORD_VISIT_POSITIONAL_TRANSFORMS = 16u,
+  SHELL_WORD_VISIT_POSITIONAL_VECTOR = 32u,
 };
 
 static inline SHELL_NONNULL(1, 3, 4) bool shell_builtin_visit_word_mode(
@@ -1692,6 +1693,12 @@ static inline SHELL_NONNULL(1, 3, 4) bool shell_builtin_visit_word_mode(
             quote == '"')
           scalar = shell_builtin_positional_transform(word + position,
                                                       after - position);
+        if (!scalar && (mode & SHELL_WORD_VISIT_POSITIONAL_VECTOR) &&
+            quote == '"') {
+          size_t span = after - position;
+          scalar = (span == 2u && !memcmp(word + position, "$@", 2u)) ||
+                   (span == 4u && !memcmp(word + position, "${@}", 4u));
+        }
         if (!scalar)
           return false;
       }

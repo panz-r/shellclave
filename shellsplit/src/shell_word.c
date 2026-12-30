@@ -326,6 +326,76 @@ bool shell_word_quoted_positional_slice(const char *text, size_t length,
   return true;
 }
 
+typedef struct {
+  shell_word_positional_affix_t *out;
+  bool vector, rejected;
+} positional_affix_scan_t;
+
+static bool positional_affix_byte(unsigned char byte, void *context) {
+  positional_affix_scan_t *scan = context;
+  size_t *length =
+      scan->vector ? &scan->out->suffix_length : &scan->out->prefix_length;
+  char *bytes = scan->vector ? scan->out->suffix : scan->out->prefix;
+  if (!byte || *length == SHELL_POSITIONAL_AFFIX_BYTES || scan->rejected)
+    return false;
+  bytes[(*length)++] = (char)byte;
+  return true;
+}
+
+static void positional_affix_fragment(const char *source, size_t length,
+                                      bool quoted, void *context) {
+  positional_affix_scan_t *scan = context;
+  if (!quoted || scan->vector ||
+      !shell_word_special_reference(source, length, "@", false))
+    scan->rejected = true;
+  else
+    scan->vector = true;
+}
+
+/* A separate explicit empty quote pair contributes a scalar even when
+ * the adjacent protected list is empty. Limit the proof to contiguous
+ * empty pairs and one whole protected vector; never infer empty source
+ * fragments from a decoder that only reports emitted bytes. */
+static SHELL_NONNULL(1) bool positional_empty_sibling(const char *text,
+                                                      size_t length) {
+  size_t at = 0u;
+  bool vector = false, empty = false;
+  while (at < length) {
+    size_t width = 0u;
+    if (length - at >= 4u && !memcmp(text + at, "\"$@\"", 4u))
+      width = 4u;
+    else if (length - at >= 6u && !memcmp(text + at, "\"${@}\"", 6u))
+      width = 6u;
+    if (width) {
+      if (vector)
+        return false;
+      vector = true;
+      at += width;
+    } else if (length - at >= 2u && (text[at] == '"' || text[at] == '\'') &&
+               text[at + 1u] == text[at]) {
+      empty = true;
+      at += 2u;
+    } else
+      return false;
+  }
+  return vector && empty;
+}
+
+bool shell_word_positional_affixes(const char *text, size_t length,
+                                   shell_word_positional_affix_t *out) {
+  out->prefix_length = out->suffix_length = 0u;
+  positional_affix_scan_t scan = {.out = out};
+  return shell_builtin_visit_word_mode(
+             text, length, positional_affix_byte, positional_affix_fragment,
+             &scan,
+             SHELL_WORD_VISIT_POSITIONAL_VECTOR |
+                 SHELL_WORD_VISIT_REJECT_EMPTY_PROCESS,
+             NULL) &&
+         scan.vector && !scan.rejected &&
+         (out->prefix_length || out->suffix_length ||
+          positional_empty_sibling(text, length));
+}
+
 bool shell_word_positional_join_width(const char *ifs, size_t length,
                                       shell_dep_entry_character_mode_t mode,
                                       size_t *width) {

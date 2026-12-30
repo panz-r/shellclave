@@ -1,5 +1,6 @@
 #include "../src/shell_dep_metadata_internal.h"
 #include "../src/shell_flow_program_internal.h"
+#include "../src/shell_reached_positional_internal.h"
 #include "../src/shell_status_internal.h"
 #include "depgraph_test_workspace.h"
 #include "shell_flow.h"
@@ -10091,13 +10092,23 @@ static void positional_vector_views(void) {
   const uint8_t owner = 1u;
   CHECK(frames[owner].count == 2);
   uint32_t remaining = UINT32_MAX;
-  bool known;
+  bool known, limited = false;
   char bytes[8];
   size_t width;
   CHECK(shell_flow_positional_field_limited(&dep, &flow, &schedule, owner, 2,
                                             bytes, sizeof bytes, &width, &known,
                                             &remaining));
   CHECK(known && width == 1 && bytes[0] == 'b');
+  shell_reached_vector_cache_t cache = {0};
+  shell_word_positional_affix_t affix;
+  CHECK(shell_word_positional_affixes("x\"$@\"y", 6, &affix));
+  const shell_dep_word_value_t *wrapped =
+      shell_reached_affixed_vector_materialize(&dep, frames[owner], &affix,
+                                               &cache, &remaining, &limited);
+  CHECK(wrapped && wrapped->length == 10 &&
+        !memcmp(wrapped->netargv, "2:xa,2:by,", 10));
+  CHECK(!limited);
+  shell_reached_vector_destroy(&cache);
 }
 
 static void literal_reaching_positional_frames(void) {

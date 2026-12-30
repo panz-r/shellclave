@@ -17,6 +17,11 @@ const shell_dep_word_value_t *shell_reached_vector_materialize(
     const shell_dep_graph_t *dep, shell_flow_positional_frame_t frame,
     shell_reached_vector_cache_t *cache, uint32_t *remaining, bool *limited)
     SHELL_NONNULL(1, 3, 4, 5);
+const shell_dep_word_value_t *shell_reached_affixed_vector_materialize(
+    const shell_dep_graph_t *dep, shell_flow_positional_frame_t frame,
+    const shell_word_positional_affix_t *affix,
+    shell_reached_vector_cache_t *cache, uint32_t *remaining, bool *limited)
+    SHELL_NONNULL(1, 3, 4, 5, 6);
 void shell_reached_vector_destroy(shell_reached_vector_cache_t *cache)
     SHELL_NONNULL(1);
 

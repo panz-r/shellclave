@@ -125,6 +125,18 @@ bool shell_word_quoted_positional_slice(const char *text, size_t length,
                                         shell_word_positional_slice_t *out)
     SHELL_NONNULL(1, 3);
 
+/* One protected positional list with exact inert literal affixes. A
+ * vector's first and last actual fields own the surrounding bytes. */
+enum { SHELL_POSITIONAL_AFFIX_BYTES = 256u };
+typedef struct {
+  char prefix[SHELL_POSITIONAL_AFFIX_BYTES],
+      suffix[SHELL_POSITIONAL_AFFIX_BYTES];
+  size_t prefix_length, suffix_length;
+} shell_word_positional_affix_t;
+bool shell_word_positional_affixes(const char *text, size_t length,
+                                   shell_word_positional_affix_t *out)
+    SHELL_NONNULL(1, 3);
+
 /* Exact first IFS character for a quoted positional join. An empty
  * assigned IFS has width zero; unset/default is selected by the caller.
  * A high-byte separator must use the proved character mode, never the
