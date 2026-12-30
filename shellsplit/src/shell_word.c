@@ -330,6 +330,73 @@ bool shell_word_visit_quoted_references(
          !scan.unproved;
 }
 
+/* One quoted ordinary scalar surrounded by fixed bytes is an injective
+ * field composition. Stream the prefix comparison and retain only the
+ * bounded remaining suffix; the recovered middle borrows the observed
+ * field, never reinterprets its bytes as Bash source. */
+typedef struct {
+  const char *observed, *name;
+  size_t length, prefix, suffix, name_length;
+  char suffix_bytes[SHELL_SCALAR_OPERAND_BYTES];
+  bool rejected;
+} inverse_scalar_word_t;
+
+static bool inverse_scalar_literal(unsigned char byte, void *context) {
+  inverse_scalar_word_t *word = context;
+  if (word->rejected || !byte)
+    return false;
+  if (!word->name) {
+    if (word->prefix == word->length ||
+        byte != (unsigned char)word->observed[word->prefix])
+      return false;
+    ++word->prefix;
+  } else {
+    if (word->suffix == sizeof word->suffix_bytes ||
+        word->suffix == word->length - word->prefix)
+      return false;
+    word->suffix_bytes[word->suffix++] = (char)byte;
+  }
+  return true;
+}
+
+static SHELL_NONNULL(1, 4) void inverse_scalar_fragment(const char *text,
+                                                        size_t length,
+                                                        bool quoted,
+                                                        void *context) {
+  inverse_scalar_word_t *word = context;
+  const char *name;
+  size_t width;
+  if (word->name || !quoted ||
+      !named_parameter_fragment(text, length, &name, &width) ||
+      !shell_builtin_plain_scalar_name(name, width)) {
+    word->rejected = true;
+    return;
+  }
+  word->name = name;
+  word->name_length = width;
+}
+
+bool shell_word_inverse_quoted_scalar_affix(
+    const char *text, size_t length, const char *observed,
+    size_t observed_length, const char **name, size_t *name_length,
+    const char **value, size_t *value_length) {
+  inverse_scalar_word_t word = {.observed = observed,
+                                .length = observed_length};
+  if (!shell_builtin_visit_origin_word(text, length, inverse_scalar_literal,
+                                       inverse_scalar_fragment, &word) ||
+      word.rejected || !word.name || (!word.prefix && !word.suffix) ||
+      word.suffix >= observed_length - word.prefix ||
+      !shell_test_span_equal(word.suffix_bytes,
+                             observed + observed_length - word.suffix,
+                             word.suffix))
+    return false;
+  *name = word.name;
+  *name_length = word.name_length;
+  *value = observed + word.prefix;
+  *value_length = observed_length - word.prefix - word.suffix;
+  return true;
+}
+
 typedef struct {
   shell_word_scalar_lookup_fn lookup;
   void *context;

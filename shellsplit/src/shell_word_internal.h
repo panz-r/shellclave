@@ -176,6 +176,17 @@ bool shell_word_visit_quoted_references(
     shell_word_named_reference_visitor_t visitor, void *context)
     SHELL_NONNULL(1, 3);
 
+/* Invert a single quote-protected ordinary scalar embedded in fixed word
+ * affixes against an already observed exact field. At least one literal
+ * affix and a nonempty middle must remain. Borrow the name from source and
+ * value from the observed span. Multiple reads, transforms, splitting and
+ * unmatched affixes are not an invertible certificate. Outputs unchanged
+ * on false; the caller separately proves the relevant equality route. */
+bool shell_word_inverse_quoted_scalar_affix(
+    const char *text, size_t length, const char *observed,
+    size_t observed_length, const char **name, size_t *name_length,
+    const char **value, size_t *value_length) SHELL_NONNULL(1, 3, 5, 6, 7, 8);
+
 typedef bool (*shell_word_scalar_lookup_fn)(const char *name, size_t length,
                                             const char **value,
                                             size_t *value_length,

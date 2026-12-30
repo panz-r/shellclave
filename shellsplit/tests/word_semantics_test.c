@@ -8731,6 +8731,39 @@ static int run_literal_env_prefixes(void) {
   }
   return 0;
 }
+static void invert_one_quoted_scalar_affix(void) {
+  static const struct {
+    const char *source, *observed, *expected;
+  } cases[] = {
+      {"pre:\"$value\"", "pre:abc", "abc"},
+      {"\"$value\".txt", "abc.txt", "abc"},
+      {"\"x:${value}:y\"", "x:abc:y", "abc"},
+      {"$'\\t'\"$value\"'-x'", "\tabc-x", "abc"},
+      {"pre:\"$value\"", "wrong:abc", NULL},
+      {"pre:\"$value\"-x", "pre:abc-y", NULL},
+      {"pre:\"$value\"", "pre:", NULL},
+      {"pre:\"$value\"\"$value\"", "pre:abcabc", NULL},
+      {"pre:$value", "pre:abc", NULL},
+      {"\"${value:-x}\".txt", "abc.txt", NULL},
+      {"*\"$value\"", "*abc", NULL},
+      {"\"$RANDOM\".txt", "1.txt", NULL},
+  };
+  for (size_t j = 0; j < sizeof cases / sizeof *cases; ++j) {
+    const char *name = NULL, *value = NULL;
+    size_t width = 99, length = 99;
+    bool result = shell_word_inverse_quoted_scalar_affix(
+        cases[j].source, strlen(cases[j].source), cases[j].observed,
+        strlen(cases[j].observed), &name, &width, &value, &length);
+    CHECK(result == (cases[j].expected != NULL));
+    if (result) {
+      CHECK(width == 5 && !memcmp(name, "value", 5));
+      CHECK(length == strlen(cases[j].expected) &&
+            !memcmp(value, cases[j].expected, length));
+    } else
+      CHECK(!name && !value && width == 99 && length == 99);
+  }
+}
+
 static void positional_word_boundaries(void) {
   static const struct {
     const char *source;
@@ -8758,6 +8791,7 @@ static void positional_word_boundaries(void) {
 
 int main(int argc, char **argv) {
   positional_word_boundaries();
+  invert_one_quoted_scalar_affix();
   int status = 0;
   status |= run_semantics(argc, argv);
 #ifdef SHELLSPLIT_TEST_SOURCE_SCANS
