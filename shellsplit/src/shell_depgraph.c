@@ -16571,17 +16571,21 @@ bool shell_dep_literal_builtin_preserves_scalar(const shell_dep_cmd_t *cmd,
   if (!cmd->effective_command_known ||
       cmd->effective_command_token >= cmd->token_count ||
       !dep_builtin_return_wrapper(cmd->effective_command_wrapper) ||
-      cmd->kind != SHELL_COMMAND_SIMPLE || cmd->has_redirections ||
-      cmd->backgrounded || cmd->status_pipeline ||
-      cmd->pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
+      cmd->kind != SHELL_COMMAND_SIMPLE || cmd->backgrounded ||
+      cmd->status_pipeline || cmd->pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
       (cmd->group_kinds & SHELL_GROUP_SUBSHELL))
     return false;
   unsigned head = cmd->effective_command_token;
   dep_token_t target = {cmd->tokens[head], cmd->token_lens[head]};
-  if (shell_dep_flow_passive_scalar_predicate(cmd))
+  if (!cmd->has_redirections && shell_dep_flow_passive_scalar_predicate(cmd))
     return true;
-  if (!dep_token_static_equals(&target, "printf") &&
-      !dep_token_static_equals(&target, ":") &&
+  if (dep_token_static_equals(&target, "printf"))
+    return (!cmd->has_redirections ||
+            shell_dep_literal_setup_preserves_scalars(cmd)) &&
+           dep_printf_preserves_parent_scalar(cmd, name, length);
+  if (cmd->has_redirections)
+    return false;
+  if (!dep_token_static_equals(&target, ":") &&
       !dep_token_static_equals(&target, "true") &&
       !dep_token_static_equals(&target, "false"))
     return false;

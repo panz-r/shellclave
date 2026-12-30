@@ -4954,6 +4954,25 @@ static void test_effective_launch_environment(void) {
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
   CHECK(sg_result_deciding_policy(&result).effect_rule_id == 60100);
   check_with_limits(
+      gate,
+      "export VERIFY=on && printf -v VERIFY '%s' off >out && publish_fixture",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+  check_with_limits(
+      gate,
+      "export VERIFY=off && printf -v VERIFY '%s' on >out && publish_fixture",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export VERIFY=on && { printf -v VERIFY '%s' off >out || "
+                    "publish_fixture; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
+  check_with_limits(
+      gate, "export VERIFY=on && printf '%s' debug >out && publish_fixture",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "export VERIFY=on && printf -v OTHER '%s' off >out && publish_fixture",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
       gate, "export VERIFY=on && printf '%s' \"$unknown\" && publish_fixture",
       &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate,

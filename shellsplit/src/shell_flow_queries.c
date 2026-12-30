@@ -7290,7 +7290,9 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
      * variable, not its export attribute or the other exported names.
      * Temporary assignment and isolated-child interactions are separate. */
     shell_dep_printf_assignment_request_t write;
-    if (!cmd->has_redirections && !cmd->backgrounded && !cmd->status_pipeline &&
+    if ((!cmd->has_redirections ||
+         shell_dep_literal_setup_preserves_scalars(cmd)) &&
+        !cmd->backgrounded && !cmd->status_pipeline &&
         !(cmd->group_kinds & SHELL_GROUP_SUBSHELL) &&
         shell_dep_printf_assignment_request(dep, owner, &write)) {
       if (!prefixes_ready) {

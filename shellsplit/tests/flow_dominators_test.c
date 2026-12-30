@@ -18279,6 +18279,14 @@ static void env_printf_assignment_changes_only_selected_export_value(void) {
     const char *script, *value;
     bool opaque, absent;
   } cases[] = {
+      {"export TRACK=old && printf -v TRACK '%s' new >file && build", "new",
+       false, false},
+      {"export TRACK=old && printf -v OTHER '%s' new >file && build", "old",
+       false, false},
+      {"export TRACK=old && { printf -v TRACK '%s' new >file || build; }", NULL,
+       true, false},
+      {"export TRACK=old && printf '%s' line >file && build", "old", false,
+       false},
       {"export TRACK=old && printf -v TRACK '%s' new && build", "new", false,
        false},
       {"export TRACK=old && printf -v OTHER '%s' new && build", "old", false,
