@@ -18649,6 +18649,7 @@ static void test_label_bounds_actual_argv_bytes(void) {
   st_policy_t *label = command_policy("label *");
   add_command_pattern(label, "label * tail");
   add_command_pattern(label, "label * * tail");
+  add_command_pattern(label, "label * * * tail");
   sg_effect_operand_model_t model = {
       .shape_policy = label,
       .command = OPERAND_TEXT("label"),
@@ -18708,8 +18709,14 @@ static void test_label_bounds_actual_argv_bytes(void) {
 
   st_policy_t *literal = command_policy("label abc tail");
   add_command_pattern(literal, "label * xyz tail");
+  add_command_pattern(literal, "label a {*}a * tail");
   member.first.owner_policy = literal;
   CHECK(sg_gate_set_effect_rules(gate, &member, 1) == SG_OK);
+  check_with_limits(gate, "set -- a \"$unknown\" && label \"$@\"\"$@\" tail",
+                    &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, member.id);
+  check_with_limits(gate, "set -- b \"$unknown\" && label \"$@\"\"$@\" tail",
+                    &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+
   check_with_limits(gate, "set -- \"$unknown\" xyz && label \"$@\" tail",
                     &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, member.id);
   check_with_limits(gate, "set -- \"$unknown\" abc && label \"$@\" tail",
@@ -18795,6 +18802,13 @@ static void test_label_bounds_actual_argv_bytes(void) {
   size_t shape_hits = sg_test_effect_shape_hits();
   check_with_limits(gate, "v=abc; if probe; then v=xyz; fi; label \"$v\"",
                     &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "if probe; then set -- a; else set -- b; fi; label \"$@\"\"$@\"",
+      &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "if probe; then set -- ab; else set -- xy; fi; label \"$@\"\"$@\"",
+      &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+
   check_with_limits(
       gate, "if probe; then set -- a; else set -- b; fi; label \"x$@y\"",
       &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);

@@ -3122,6 +3122,30 @@ void shell_reached_argument_map_clear(
     }
 }
 
+bool shell_reached_positional_repeated_field(unsigned count,
+                                             unsigned repetitions,
+                                             unsigned selected, unsigned *first,
+                                             unsigned *second,
+                                             unsigned *copies) {
+  if (!count || count > SHELL_DEP_MAX_TOKENS || repetitions < 2u ||
+      repetitions > SHELL_DEP_MAX_TOKENS)
+    return false;
+  unsigned stride = count - 1u, fields = 1u + repetitions * stride;
+  if (selected >= fields)
+    return false;
+  if (!stride ||
+      (selected && selected + 1u != fields && !(selected % stride))) {
+    *first = count;
+    *second = 1u;
+    *copies = stride ? 2u : repetitions;
+  } else {
+    *first = selected + 1u == fields ? count : selected % stride + 1u;
+    *second = 0u;
+    *copies = 1u;
+  }
+  return true;
+}
+
 bool shell_reached_positional_slice_frame(shell_flow_positional_frame_t *frame,
                                           shell_word_positional_slice_t slice) {
   if (slice.bounded && !slice.limit) {

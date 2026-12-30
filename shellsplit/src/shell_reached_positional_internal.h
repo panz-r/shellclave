@@ -101,6 +101,14 @@ void shell_reached_argument_map_clear(
     shell_reached_vector_cache_t *cache,
     shell_reached_scalar_argument_t *map[SHELL_DEP_MAX_NODES])
     SHELL_NONNULL(1, 2);
+/* Map a logical field of a repeated protected positional vector back to
+ * its one or two original coordinates. A one-element vector repeats that
+ * one field; adjacent nontrivial vectors concatenate only their edges. */
+bool shell_reached_positional_repeated_field(unsigned count,
+                                             unsigned repetitions,
+                                             unsigned selected, unsigned *first,
+                                             unsigned *second, unsigned *copies)
+    SHELL_NONNULL(4, 5, 6);
 bool shell_reached_positional_slice_frame(shell_flow_positional_frame_t *frame,
                                           shell_word_positional_slice_t slice)
     SHELL_NONNULL(1);

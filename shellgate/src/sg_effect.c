@@ -13429,6 +13429,136 @@ static bool append_partial_positional_span(
   return true;
 }
 
+/* A repeated quoted vector joins adjacent edge fields; it does not
+ * concatenate the whole list or create a synthetic placeholder field.
+ * Track exact prefix/suffix around the unknown segments of one boundary. */
+static bool append_partial_positional_concat(
+    effect_bound_scalar_lookup_t *query, effect_measured_shape_t *shape,
+    effect_argv_cursor_t *cursor, size_t *used, size_t *opaque_encoded,
+    size_t *opaque_fields, size_t *prefix_used, uint8_t token,
+    unsigned source_field, unsigned first, unsigned second, unsigned copies) {
+  char piece[EFFECT_ARGV_CAPACITY], actual[EFFECT_ARGV_CAPACITY];
+  size_t width = 0u, prefix = 0u, suffix = 0u;
+  bool all_exact = true, all_measured = true;
+  for (unsigned j = 0; j < copies; ++j) {
+    unsigned index = j ? second : first;
+    size_t length;
+    bool exact =
+        bound_positional_index(query, index, piece, sizeof piece, &length);
+    if (*query->error != SG_OK)
+      return false;
+    bool measured = exact || bound_positional_extent(query, index, &length);
+    if (*query->error != SG_OK)
+      return false;
+    if (measured) {
+      if (length > sizeof actual - width)
+        return false;
+      width += length;
+    } else
+      all_measured = false;
+    if (exact) {
+      if (length > sizeof actual - prefix - suffix)
+        return false;
+      if (all_exact) {
+        memcpy(actual + prefix, piece, length);
+        prefix += length;
+      } else {
+        memcpy(actual + prefix + suffix, piece, length);
+        suffix += length;
+      }
+    } else {
+      all_exact = false;
+      suffix = 0u;
+    }
+  }
+  st_argv_shape_field_t fact = {0};
+  if (all_exact || (all_measured && prefix + suffix == width)) {
+    size_t before = cursor->used;
+    if (!append_effect_word(shape->known, cursor, NULL, actual, width))
+      return false;
+    shell_netstring_iter_t iter;
+    shell_netstring_view_t field;
+    if (shell_netstring_iter_init(&iter, shape->known + before,
+                                  cursor->used - before) !=
+            SHELL_NETSTRING_OK ||
+        shell_netstring_iter_next(&iter, &field) != SHELL_NETSTRING_OK ||
+        memchr(field.payload, 0, field.payload_length))
+      return false;
+    fact.data = (const char *)field.payload;
+    fact.length = field.payload_length;
+  } else {
+    fact.opaque = true;
+    fact.length = all_measured ? width : SIZE_MAX;
+    if (prefix + suffix > sizeof shape->prefixes - *prefix_used)
+      return false;
+    if (prefix) {
+      fact.prefix = shape->prefixes + *prefix_used;
+      fact.prefix_length = prefix;
+      memcpy(shape->prefixes + *prefix_used, actual, prefix);
+      *prefix_used += prefix;
+    }
+    if (suffix) {
+      fact.suffix = shape->prefixes + *prefix_used;
+      fact.suffix_length = suffix;
+      memcpy(shape->prefixes + *prefix_used, actual + prefix, suffix);
+      *prefix_used += suffix;
+    }
+    if (all_measured) {
+      size_t digits = 1u;
+      for (size_t n = width; n >= 10u; n /= 10u)
+        ++digits;
+      if (width > EFFECT_ARGV_CAPACITY ||
+          digits + 2u > EFFECT_ARGV_CAPACITY - width ||
+          width + digits + 2u > EFFECT_ARGV_CAPACITY - *opaque_encoded)
+        return false;
+      *opaque_encoded += width + digits + 2u;
+    }
+    ++*opaque_fields;
+  }
+  shape->tokens[*used] = token;
+  shape->source_fields[*used] = (uint8_t)source_field;
+  shape->fields[(*used)++] = fact;
+  return true;
+}
+
+static bool append_partial_repeated_positional(
+    effect_bound_scalar_lookup_t *query, effect_measured_shape_t *shape,
+    effect_argv_cursor_t *cursor, size_t *used, size_t *opaque_encoded,
+    size_t *opaque_fields, size_t *prefix_used, uint8_t token, unsigned count,
+    unsigned repetitions) {
+  if (count == UINT8_MAX)
+    return false;
+  if (!count)
+    return true;
+  unsigned stride = count - 1u, fields = 1u + repetitions * stride;
+  if (fields > ST_MAX_CMD_TOKENS - *used)
+    return false;
+  for (unsigned j = 0; j < fields; ++j) {
+    unsigned first, second, copies;
+    if (!shell_reached_positional_repeated_field(count, repetitions, j, &first,
+                                                 &second, &copies))
+      return false;
+    if (copies != 1u) {
+      if (!append_partial_positional_concat(
+              query, shape, cursor, used, opaque_encoded, opaque_fields,
+              prefix_used, token, j, first, second, copies))
+        return false;
+    } else {
+      unsigned source = first;
+      size_t field = *used;
+      if (!append_partial_positional_span(
+              query, shape, cursor, used, opaque_encoded, opaque_fields, token,
+              (shell_flow_positional_frame_t){.owner = SHELL_FLOW_NO_OWNER,
+                                              .skipped = (uint8_t)(source - 1u),
+                                              .count = 1u},
+              NULL, prefix_used))
+        return false;
+      shape->source_fields[field] = (uint8_t)j;
+    }
+  }
+  return true;
+}
+
 static SHELL_NONNULL(1, 2, 3, 4) bool build_measured_effect_shape(
     const shell_dep_node_t *node, command_subject_index_t *subjects,
     sg_error_t *error, effect_measured_shape_t *shape) {
@@ -13477,6 +13607,18 @@ static SHELL_NONNULL(1, 2, 3, 4) bool build_measured_effect_shape(
       shell_word_positional_affix_t affix;
       bool affixed = shell_word_positional_affixes(cmd->tokens[i],
                                                    cmd->token_lens[i], &affix);
+      unsigned repetitions;
+      if (shell_word_repeated_positional_vectors(
+              cmd->tokens[i], cmd->token_lens[i], &repetitions)) {
+        const shell_flow_positional_frame_t *frame =
+            bound_positional_reaching(&query);
+        if (!frame ||
+            !append_partial_repeated_positional(
+                &query, shape, &cursor, &used, &opaque_encoded, &opaque_fields,
+                &prefix_used, (uint8_t)i, frame->count, repetitions))
+          return false;
+        continue;
+      }
       if (whole || sliced || affixed) {
         const shell_flow_positional_frame_t *frame =
             bound_positional_reaching(&query);
