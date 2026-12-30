@@ -15018,6 +15018,39 @@ static void test_absent_status_is_not_generic_failure(void) {
   st_policy_free(commands);
 }
 
+static void test_exact_status_reuses_alternating_route_proofs(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  st_policy_t *lookup = command_policy("lookup");
+  st_policy_t *create = command_policy("create");
+  sg_effect_rule_t rules[64];
+  for (size_t j = 0; j < sizeof rules / sizeof *rules; ++j) {
+    rules[j] = (sg_effect_rule_t){
+        .id = 61100u + j,
+        .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = create},
+        .second = {.kind = SG_EFFECT_COMMAND, .owner_policy = lookup},
+        .prior_status_byte = 1u,
+        .prior_status_latest = (j & 1u) != 0,
+        .action = SG_EFFECT_REQUIRE_PRIOR_EXACT_STATUS,
+        .outcome = SG_VERDICT_DENY,
+    };
+  }
+  CHECK(sg_gate_set_effect_rules(gate, rules, sizeof rules / sizeof *rules) ==
+        SG_OK);
+  const char source[] = "lookup; case $? in 1) create;; esac";
+  CHECK(shell_dep_graph_parse(source, sizeof source - 1u, "/project", NULL,
+                              &graph) == SHELL_DEP_OK);
+  shellsplit_test_source_scan_reset();
+  sg_effect_result_t effect;
+  CHECK(sg_gate_evaluate_effects(gate, &graph, SHELL_DEP_OK, &effect) == SG_OK);
+  CHECK(effect.status == SG_EFFECT_NO_MATCH);
+  CHECK(shellsplit_test_metadata_work(
+            SHELLSPLIT_TEST_WORK_FLOW_EDGE_CUT_TRAVERSAL) == 2u);
+  sg_gate_free(gate);
+  st_policy_free(create);
+  st_policy_free(lookup);
+}
+
 static void test_accounting_before_process_handoff(void) {
   sg_gate_t *gate = sg_gate_new();
   CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
@@ -73484,6 +73517,7 @@ int main(void) {
   test_finite_background_updates_compare_both_serializations();
   test_wait_result_consumer_requires_the_right_producer();
   test_background_outstanding_limit_retires_at_most_one_child();
+  test_exact_status_reuses_alternating_route_proofs();
   test_accounting_before_process_handoff();
   test_prior_success();
   test_umask_policy();

@@ -28492,11 +28492,22 @@ typedef struct {
   const st_policy_t *producer;
   shell_flow_point_set_t uncovered;
   uint8_t byte;
+  bool latest, latest_setup;
+} prior_exact_status_result_t;
+
+typedef struct {
+  prior_exact_status_result_t slot[2];
   shell_flow_status_guard_index_t guards;
   bool guards_ready;
-  bool latest;
-  bool latest_setup;
+  uint8_t most_recent;
 } prior_exact_status_memo_t;
+
+static SHELL_NONNULL(1) bool prior_exact_status_key(
+    const prior_exact_status_result_t *result, const st_policy_t *producer,
+    uint8_t byte, bool latest, bool latest_setup) {
+  return result->producer == producer && result->byte == byte &&
+         result->latest == latest && result->latest_setup == latest_setup;
+}
 
 typedef struct {
   const st_policy_t *policy;
@@ -29727,8 +29738,12 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11) sg_error_t
     *visits += charge;
     bool latest = step->rule.prior_status_latest;
     bool latest_setup = step->rule.prior_status_latest_setup;
-    if (memo->producer != producer || memo->byte != byte ||
-        memo->latest != latest || memo->latest_setup != latest_setup) {
+    uint8_t slot = memo->most_recent;
+    if (!prior_exact_status_key(&memo->slot[slot], producer, byte, latest,
+                                latest_setup))
+      slot ^= 1u;
+    prior_exact_status_result_t *cached = &memo->slot[slot];
+    if (!prior_exact_status_key(cached, producer, byte, latest, latest_setup)) {
       if (!memo->guards_ready) {
         if (!*reverse_ready) {
           if (flow->point_count > SG_EFFECT_MAX_VISITS - *visits)
@@ -29820,16 +29835,18 @@ static SHELL_NONNULL(1, 2, 5, 6, 7, 8, 9, 10, 11) sg_error_t
           }
         }
       }
-      shell_flow_forward_edge_cut_index(flow, &roots, &cuts, &memo->uncovered);
-      memo->producer = producer;
-      memo->byte = byte;
-      memo->latest = latest;
-      memo->latest_setup = latest_setup;
+      shell_flow_forward_edge_cut_index(flow, &roots, &cuts,
+                                        &cached->uncovered);
+      cached->producer = producer;
+      cached->byte = byte;
+      cached->latest = latest;
+      cached->latest_setup = latest_setup;
     }
+    memo->most_recent = slot;
     for (uint16_t at = 0; at < flow->point_count; ++at) {
       const shell_flow_point_t *point = &flow->points[at];
       if (point->kind == SHELL_FLOW_INVOKE &&
-          shell_flow_point_contains(&memo->uncovered, at) &&
+          shell_flow_point_contains(&cached->uncovered, at) &&
           (prior_success_target(&query, point->owner) || query.error != SG_OK))
         break;
     }

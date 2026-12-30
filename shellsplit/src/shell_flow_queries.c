@@ -2251,6 +2251,9 @@ void shell_flow_forward_edge_cut_index(const shell_flow_graph_t *graph,
                                        const shell_flow_point_set_t *roots,
                                        const shell_flow_edge_cuts_t *cuts,
                                        shell_flow_point_set_t *out) {
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+  shellsplit_test_metadata_charge(SHELLSPLIT_TEST_WORK_FLOW_EDGE_CUT_TRAVERSAL);
+#endif
   (void)flow_forward_filtered_search(graph, roots, NULL, cuts, out, NULL, NULL);
 }
 
