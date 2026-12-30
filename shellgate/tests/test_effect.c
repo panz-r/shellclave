@@ -15853,6 +15853,24 @@ static void test_label_bounds_actual_argv_bytes(void) {
   check_with_limits(gate, "value=abcd; produce | label \"$value\"",
                     &pipeline_values, SG_EFFECT_MATCH, SG_VERDICT_DENY,
                     rule.id);
+  check(gate, "test \"$value\" = abc && label \"$value\"", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "test \"$value\" = abcd && label \"$value\"", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "[ abc != \"$value\" ] || label \"$value\"", SG_EFFECT_NO_MATCH,
+        0, 0);
+  check(gate, "[ abcd != \"$value\" ] || label \"$value\"", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "test \"$value\" = abc || label \"$value\"", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "test \"$value\" = abc; label \"$value\"", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "test ! \"$value\" != abcd && copy=\"$value\" && label \"$copy\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "test \"$value\" = abc && test \"$value\" = abcd && label abcd",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "test \"$value\" = '' && label \"$value\"", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
   check(gate, "label 'éa'", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "label 'éé'", SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate, "label $'\\xc3\\xa9\\xc3\\xa9'", SG_EFFECT_MATCH, SG_VERDICT_DENY,

@@ -4261,6 +4261,7 @@ typedef struct {
   const uint8_t *literal_values;
   const shell_dep_printf_assignment_request_t *literal_writes;
   const shell_dep_printf_scalar_ref_t *literal_copies;
+  const shell_dep_scalar_equality_witness_t *literal_equalities;
   /* A separate symbolic fact over the same transfer: a selected value
    * was obtained by reading this protected name, not merely equal to it. */
   const char *protected_name;
@@ -4586,12 +4587,15 @@ bool shell_flow_literal_scalar_source_bytes(const shell_dep_graph_t *dep,
     return shell_dep_doc_write_exact_scalar_value(&node->doc, bytes, capacity,
                                                   length);
   shell_dep_printf_assignment_request_t request;
+  shell_dep_scalar_equality_witness_t equal;
   return node->type == SHELL_NODE_CMD &&
          (shell_dep_printf_literal_assignment_bytes(dep, source, &request,
                                                     bytes, capacity, length) ||
           flow_literal_read_bytes(dep, source, &request, bytes, capacity,
                                   length) ||
-          flow_literal_captured_bytes(dep, source, bytes, capacity, length));
+          flow_literal_captured_bytes(dep, source, bytes, capacity, length) ||
+          shell_dep_scalar_equality_witness_bytes(&node->cmd, &equal, bytes,
+                                                  capacity, length));
 }
 
 /* Canonical decoded literal documents, not store occurrence identities.
@@ -4625,6 +4629,7 @@ void shell_flow_literal_scalar_catalog_build(
   memset(catalog->materialized_slot, 0, sizeof catalog->materialized_slot);
   memset(catalog->writes, 0, sizeof catalog->writes);
   memset(catalog->copies, 0, sizeof catalog->copies);
+  memset(catalog->equalities, 0, sizeof catalog->equalities);
   uint8_t *representatives = catalog->representatives;
   shell_dep_printf_assignment_request_t *writes = catalog->writes;
   shell_flow_owner_set_t prefixed = {0};
@@ -4677,6 +4682,16 @@ void shell_flow_literal_scalar_catalog_build(
           !shell_flow_owner_contains(&prefixed, point->owner))
         doc = point->owner;
     }
+    if ((point->kind == SHELL_FLOW_PREDICATE ||
+         point->kind == SHELL_FLOW_RETURN_FAILURE) &&
+        point->owner < dep->node_count &&
+        dep->nodes[point->owner].type == SHELL_NODE_CMD) {
+      const char *name;
+      size_t length;
+      if (shell_dep_scalar_string_test_name(&dep->nodes[point->owner].cmd,
+                                            &name, &length))
+        doc = point->owner;
+    }
     if (doc >= SHELL_DEP_MAX_NODES || doc >= dep->node_count ||
         shell_flow_owner_contains(&selected, doc))
       continue;
@@ -4713,6 +4728,11 @@ void shell_flow_literal_scalar_catalog_build(
         exact =
             flow_literal_read_bytes(dep, doc, &writes[doc], keys[used].bytes,
                                     sizeof keys[used].bytes, &length);
+      if (!exact && dep->nodes[doc].type == SHELL_NODE_CMD &&
+          !shell_flow_owner_contains(&captured, doc))
+        exact = shell_dep_scalar_equality_witness_bytes(
+            &dep->nodes[doc].cmd, &catalog->equalities[doc], keys[used].bytes,
+            sizeof keys[used].bytes, &length);
       if (!exact) {
         if (dep->nodes[doc].type == SHELL_NODE_CMD &&
             !shell_flow_owner_contains(&captured, doc))
@@ -4756,6 +4776,9 @@ void shell_flow_literal_scalar_catalog_build(
     } else if (writes[owner].name) {
       name = writes[owner].name;
       width = writes[owner].name_length;
+    } else if (catalog->equalities[owner].name) {
+      name = catalog->equalities[owner].name;
+      width = catalog->equalities[owner].name_length;
     }
     if (name)
       catalog->target[catalog->target_count++] =
@@ -5015,9 +5038,27 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
         copy[j] = attributes & (2u << j) ? SHELL_FLOW_NO_OWNER
                                          : FLOW_JOB_WAIT_RESULT_TOKEN;
   }
+  const shell_dep_scalar_equality_witness_t *equality =
+      state->literal_equalities && point->owner < dep->node_count
+          ? &state->literal_equalities[point->owner]
+          : NULL;
   shell_flow_adjacency_t next = shell_flow_outgoing(graph, at);
   for (uint16_t e = 0; e < next.count; ++e) {
     uint16_t to = next.points[e];
+    bool equality_edge = false;
+    if (equality && equality->name) {
+      if (point->kind == SHELL_FLOW_RETURN_SUCCESS)
+        equality_edge = equality->equal_on_success;
+      else if (point->kind == SHELL_FLOW_RETURN_FAILURE)
+        equality_edge = !equality->equal_on_success;
+      else if (point->kind == SHELL_FLOW_PREDICATE) {
+        bool normalized = equality->equal_on_success !=
+                          dep->nodes[point->owner].cmd.pipeline_negated;
+        equality_edge =
+            shell_flow_returning_edge_status(point, (uint8_t)e) ==
+            (normalized ? SHELL_STATUS_SUCCESS : SHELL_STATUS_FAILURE);
+      }
+    }
     uint8_t old = state->last[to];
     uint8_t joined = flow_job_join(old, last);
     bool changed = old != joined;
@@ -5032,6 +5073,10 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
           state->length == write->name_length &&
           !memcmp(state->name, write->name, state->length))
         value = copied;
+      if (equality_edge && !(attributes & 1u) &&
+          state->length == equality->name_length &&
+          !memcmp(state->name, equality->name, state->length))
+        value = state->literal_values[point->owner];
       joined = flow_job_join(old, value);
       changed |= old != joined;
       state->saved[to] = joined;
@@ -5043,6 +5088,10 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
           state->copy[j].length == write->name_length &&
           !memcmp(state->copy[j].name, write->name, write->name_length))
         value = copied;
+      if (equality_edge && !(attributes & (2u << j)) &&
+          state->copy[j].length == equality->name_length &&
+          !memcmp(state->copy[j].name, equality->name, state->copy[j].length))
+        value = state->literal_values[point->owner];
       joined = flow_job_join(old, value);
       changed |= old != joined;
       state->copy[j].input[to] = joined;
@@ -5261,7 +5310,8 @@ void shell_flow_literal_scalar_origin_scoped(
                             .length = length,
                             .literal_values = catalog->representatives,
                             .literal_writes = catalog->writes,
-                            .literal_copies = catalog->copies};
+                            .literal_copies = catalog->copies,
+                            .literal_equalities = catalog->equalities};
   uint8_t *histories = flow_prepare_job_copies(dep, flow, &state);
   flow_job_propagate(dep, flow, schedule, &state);
   free(histories);
