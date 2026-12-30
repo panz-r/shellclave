@@ -10223,12 +10223,27 @@ size_t sg_test_effect_argv_frame_hits(void) {
 #endif
 
 typedef struct {
-  bool ready;
+  const char *name;
+  size_t name_length;
   shell_flow_entry_scalar_index_t projection;
   const shell_dep_doc_t *document;
   char value[256];
   size_t length;
 } entry_scalar_argument_t;
+
+typedef struct {
+  const shell_flow_graph_t *flow;
+  const shell_flow_command_index_t *phases;
+  const shell_flow_schedule_t *schedule;
+  uint32_t *visits;
+  entry_scalar_argument_t slot[2];
+  unsigned recent;
+} entry_scalar_arguments_t;
+
+static SHELL_NONNULL(1, 2, 3, 5) const entry_scalar_argument_t
+    *entry_scalar_argument(const shell_dep_graph_t *graph,
+                           entry_scalar_arguments_t *memo, const char *name,
+                           size_t width, sg_error_t *error);
 
 typedef struct {
   const shell_dep_graph_t *graph;
@@ -10237,7 +10252,7 @@ typedef struct {
   scalar_origin_context_t *scalar_origins;
   document_key_context_t *document_keys;
   effect_argv_cache_status_t *argv_cache;
-  const entry_scalar_argument_t *entry_scalar;
+  entry_scalar_arguments_t *entry_scalar;
   const st_policy_t *policy[2];
   uint8_t truth[2][SHELL_DEP_MAX_NODES];
   uint8_t replace;
@@ -12478,26 +12493,28 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool entry_scalar_byte_requirement(
     const shell_dep_node_t *node, const sg_effect_clause_t *clause,
     command_subject_index_t *subjects, sg_error_t *error,
     fact_truth_t *result) {
-  const entry_scalar_argument_t *scalar = subjects->entry_scalar;
   const sg_effect_operand_model_t *model = clause->operand_model;
   const shell_dep_cmd_t *cmd = &node->cmd;
-  if (!scalar || !scalar->document || cmd->token_count != 2u ||
+  if (!subjects->entry_scalar || cmd->token_count != 2u ||
       model->data_window_marker.length ||
-      operand_slot_for_width(model, 2u) != 1u ||
-      !shell_flow_owner_contains(&scalar->projection.live,
-                                 (uint8_t)(node - subjects->graph->nodes)))
+      operand_slot_for_width(model, 2u) != 1u)
     return false;
   const char *name;
   size_t name_length;
   if (!shell_word_quoted_named_parameter(cmd->tokens[1], cmd->token_lens[1],
-                                         &name, &name_length) ||
-      !shell_dep_doc_env_name_equals(scalar->document, name, name_length))
+                                         &name, &name_length))
     return false;
   char head[EFFECT_ARGV_CAPACITY];
   size_t head_length;
   const shell_dep_word_value_t *head_value;
   if (modeled_operand_scope(node, model, subjects->arguments, head, sizeof head,
                             &head_length, &head_value) != FACT_YES)
+    return false;
+  const entry_scalar_argument_t *scalar = entry_scalar_argument(
+      subjects->graph, subjects->entry_scalar, name, name_length, error);
+  if (!scalar ||
+      !shell_flow_owner_contains(&scalar->projection.live,
+                                 (uint8_t)(node - subjects->graph->nodes)))
     return false;
   unsigned char argv[EFFECT_ARGV_CAPACITY];
   effect_argv_cursor_t cursor = {0};
@@ -13109,6 +13126,47 @@ static fact_truth_t clause_test(const shell_dep_graph_t *g,
  * the same policy-plan limit. Check the limit before visiting any graph edge or
  * node candidate. */
 #define SG_EFFECT_MAX_VISITS (UINT32_C(1) << 22)
+
+/* Both byte and assignment requirements use the same named reaching
+ * projection. Keep two recent names, including missing names, rather than
+ * rebuild an origin traversal for alternating rules. */
+static SHELL_NONNULL(1, 2, 3, 5) const entry_scalar_argument_t
+    *entry_scalar_argument(const shell_dep_graph_t *graph,
+                           entry_scalar_arguments_t *memo, const char *name,
+                           size_t width, sg_error_t *error) {
+  if (!memo->flow)
+    return NULL;
+  unsigned slot = memo->recent;
+  for (unsigned j = 0; j < 2; ++j, slot ^= 1u) {
+    const entry_scalar_argument_t *row = &memo->slot[slot];
+    if (row->name && row->name_length == width &&
+        !memcmp(row->name, name, width)) {
+      memo->recent = slot;
+      return row->document ? row : NULL;
+    }
+  }
+  uint32_t charge = 4u * memo->flow->point_count;
+  if (charge > SG_EFFECT_MAX_VISITS - *memo->visits) {
+    *error = SG_ERR_TRUNC;
+    return NULL;
+  }
+  *memo->visits += charge;
+  memo->recent ^= 1u;
+  entry_scalar_argument_t *row = &memo->slot[memo->recent];
+  row->name = name;
+  row->name_length = width;
+  row->document = NULL;
+  shell_flow_entry_scalar_named_index_build(graph, memo->flow, memo->phases,
+                                            memo->schedule, name, width,
+                                            &row->projection);
+  if (row->projection.document < graph->node_count) {
+    const shell_dep_doc_t *doc = &graph->nodes[row->projection.document].doc;
+    if (shell_dep_doc_write_literal_prefix(doc, row->value, sizeof row->value,
+                                           &row->length))
+      row->document = doc;
+  }
+  return row->document ? row : NULL;
+}
 
 static void consider(sg_effect_result_t *best, int *rank,
                      const sg_effect_step_t *step, fact_truth_t truth,
@@ -14692,7 +14750,7 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
                                   const shell_dep_graph_t *graph,
                                   const shell_flow_command_index_t *phases,
                                   printf_assignment_memo_t *memo,
-                                  const entry_scalar_argument_t *entry_scalar,
+                                  entry_scalar_arguments_t *entry_scalar,
                                   uint32_t *visits, sg_effect_result_t *best,
                                   int *rank) {
   sg_effect_operand_bytes_t target = step->rule.first.printf_assignment_target;
@@ -14728,18 +14786,28 @@ static SHELL_NONNULL(1, 2, 4, 5, 6, 7, 8) sg_error_t
       shell_dep_printf_literal_assignment_t assignment;
       bool extent_known;
       status = PRINTF_ASSIGNMENT_SCANNED;
-      bool observed;
-      if (entry_scalar->document &&
-          shell_flow_owner_contains(&entry_scalar->projection.live,
-                                    (uint8_t)owner)) {
-        const shell_dep_doc_t *doc = entry_scalar->document;
+      const entry_scalar_argument_t *scalar = NULL;
+      if (entry_scalar->flow) {
+        const shell_flow_graph_t *flow = entry_scalar->flow;
+        uint16_t at = flow->points[SHELL_FLOW_ENTRY_ID].successor[0];
+        const shell_dep_doc_t *first =
+            &graph->nodes[flow->points[at].entry_scalar_document].doc;
+        scalar = entry_scalar_argument(graph, entry_scalar, first->name,
+                                       first->name_len, &error);
+        if (error != SG_OK)
+          return error;
+      }
+      bool observed = false;
+      if (scalar &&
+          shell_flow_owner_contains(&scalar->projection.live, (uint8_t)owner)) {
+        const shell_dep_doc_t *doc = scalar->document;
         observed = shell_dep_printf_bound_assignment_evidence(
-            graph, owner, doc->name, doc->name_len, entry_scalar->value,
-            entry_scalar->length, &assignment, &extent_known);
-      } else {
+            graph, owner, doc->name, doc->name_len, scalar->value,
+            scalar->length, &assignment, &extent_known);
+      }
+      if (!observed)
         observed = shell_dep_printf_assignment_evidence(
             graph, owner, &assignment, &extent_known);
-      }
       if (observed) {
         memo->request[owner] = (shell_dep_printf_assignment_request_t){
             .name = assignment.name, .name_length = assignment.name_length};
@@ -45124,7 +45192,7 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
   }
   shell_flow_exit_trap_index_t exit_trap;
   bool exit_trap_ready = false;
-  entry_scalar_argument_t entry_scalar = {0};
+  entry_scalar_arguments_t entry_scalar = {.visits = &visits};
   command_subject_index_t subjects = {.graph = graph,
                                       .entry_scalar = &entry_scalar,
                                       .arguments = arguments,
@@ -46138,30 +46206,17 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12) sg_error_t
       continue;
     }
     if (queries & (SG_FLOW_UNARY_COMMAND | SG_FLOW_SETUP_LIMIT)) {
-      if (modeled && commands_indexed && !entry_scalar.ready &&
+      if (modeled && commands_indexed && !entry_scalar.flow &&
           (step->rule.first.kind == SG_EFFECT_COMMAND_ARG_BYTE_COUNT ||
            step->rule.first.kind == SG_EFFECT_COMMAND_PRINTF_ASSIGNMENT)) {
-        entry_scalar.ready = true;
         const shell_flow_point_t *start = &flow.points[SHELL_FLOW_ENTRY_ID];
         if (start->successor_count == 1u &&
             flow.points[start->successor[0]].kind ==
                 SHELL_FLOW_ENTRY_SCALAR_STORE) {
-          uint32_t charge = 4u * flow.point_count;
-          if (charge > SG_EFFECT_MAX_VISITS - visits)
-            return SG_ERR_TRUNC;
-          visits += charge;
           ensure_flow_schedule(&flow, &reached, &schedule);
-          shell_flow_entry_scalar_index_build(graph, &flow, &commands,
-                                              &schedule.value,
-                                              &entry_scalar.projection);
-          if (entry_scalar.projection.document < graph->node_count) {
-            const shell_dep_doc_t *doc =
-                &graph->nodes[entry_scalar.projection.document].doc;
-            if (shell_dep_doc_write_literal_prefix(doc, entry_scalar.value,
-                                                   sizeof entry_scalar.value,
-                                                   &entry_scalar.length))
-              entry_scalar.document = doc;
-          }
+          entry_scalar.flow = &flow;
+          entry_scalar.phases = &commands;
+          entry_scalar.schedule = &schedule.value;
         }
       }
       if (command_test_context_action(step->rule.action) ||
