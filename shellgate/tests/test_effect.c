@@ -59511,6 +59511,23 @@ static void test_shape_short_setting_value(void) {
   check_with_limits(gate,
                     "read -r v && transport_fixture -sX\"$v\" --profile=strict",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  model.setting_opaque_value_options =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("2:-C,");
+  model.setting_named_profile_values =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("2:-C,7:managed,6:strict,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "read -r v && transport_fixture -sCunknown\"$v\"",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate, "read -r v && transport_fixture -sCunknown\"$v\" --profile=strict",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  model.setting_opaque_value_grammars =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("2:-C,4:next,");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate, "read -r v && transport_fixture -Cunknown\"$v\" --profile=strict",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  model.setting_opaque_value_grammars = (sg_effect_operand_bytes_t){0};
   model.setting_first_explicit_wins = true;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate, "read -r v && transport_fixture -sLold\"$v\"",

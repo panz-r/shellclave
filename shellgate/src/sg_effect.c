@@ -18042,10 +18042,7 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
                   clause->operand_model->window_stop_at_double_dash))
             continue;
           if (!pending_profile && short_grammar && actual->prefix_length > 1u &&
-              actual->prefix[0] == '-' && actual->prefix[1] != '-' &&
-              opaque_setting_controls_disjoint(
-                  actual, groups, stop,
-                  clause->operand_model->window_stop_at_double_dash, 0u)) {
+              actual->prefix[0] == '-' && actual->prefix[1] != '-') {
             shell_netstring_view_t known = {
                 .payload = (const unsigned char *)actual->prefix,
                 .payload_length = actual->prefix_length};
@@ -18054,8 +18051,12 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
             unsigned code = offset ? known.payload[offset - 1u] : 0u;
             bool selected = offset && short_option.length &&
                             code == (unsigned char)short_option.data[1];
-            if (offset &&
-                !(installed_short_control(short_grammar, code) >> 8u)) {
+            unsigned profile_slot =
+                installed_short_control(short_grammar, code) >> 8u;
+            if (offset && opaque_setting_controls_disjoint(
+                              actual, groups, stop,
+                              clause->operand_model->window_stop_at_double_dash,
+                              profile_slot)) {
               st_argv_shape_field_t payload =
                   opaque_setting_payload(actual, offset);
               if (!payload.length ||
@@ -18068,6 +18069,19 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
                     position, offset - 1u, &origin_cursor, origin);
                 if (flags != SETTING_MATCH)
                   return flags;
+              }
+              if (profile_slot) {
+                bool may_reset;
+                if (opaque_value_form(
+                        opaque_mode_at(opaque_modes, profile_slot - 1u),
+                        true) != OPAQUE_OPTION_WITH_VALUE ||
+                    !setting_source_literal(origin, position, literal_controls,
+                                            &origin_cursor) ||
+                    !opaque_profile_has_stable_unknown_layer(
+                        installed, (uint8_t)profile_slot, &payload, &may_reset))
+                  return SETTING_UNPROVED;
+                select_unknown_profile(&selection, installed, may_reset);
+                continue;
               }
               if (!selected) {
                 if (!setting_source_literal(origin, position, literal_controls,
