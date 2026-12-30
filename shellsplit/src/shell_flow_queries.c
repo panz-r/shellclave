@@ -4626,11 +4626,19 @@ static SHELL_NONNULL(1) uint16_t
  * Do not interpret conditional patterns, special $! roles or setup. */
 static SHELL_NONNULL(1, 2) bool flow_passive_peer_equality(
     const shell_dep_cmd_t *cmd, shell_dep_scalar_comparison_t *out) {
-  return cmd->kind == SHELL_COMMAND_SIMPLE && !cmd->has_redirections &&
-         !cmd->status_pipeline && !cmd->backgrounded &&
-         !(cmd->group_kinds & SHELL_GROUP_SUBSHELL) &&
-         shell_dep_scalar_string_comparison(cmd, out) && out->left &&
-         out->right;
+  if ((cmd->kind != SHELL_COMMAND_SIMPLE &&
+       cmd->kind != SHELL_COMMAND_CONDITIONAL) ||
+      cmd->has_redirections || cmd->status_pipeline || cmd->backgrounded ||
+      (cmd->group_kinds & SHELL_GROUP_SUBSHELL) ||
+      !shell_dep_scalar_string_comparison(cmd, out) || !out->left ||
+      !out->right)
+    return false;
+  /* The conditional recipe requires a quoted right-hand scalar and
+   * therefore excludes pattern interpretation. Its inner negation is
+   * separate from a surrounding list/pipeline negation. */
+  if (cmd->kind == SHELL_COMMAND_CONDITIONAL)
+    out->unequal ^= cmd->conditional_negated;
+  return true;
 }
 
 void shell_flow_literal_scalar_catalog_build(

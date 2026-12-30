@@ -15895,6 +15895,19 @@ static void test_label_bounds_actual_argv_bytes(void) {
         SG_VERDICT_DENY, rule.id);
   check(gate, "[[ \"$value\" == a* ]] && label \"$value\"", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, rule.id);
+  check(gate, "known=abc; [[ \"$value\" == \"$known\" ]] && label \"$value\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "known=abcd; [[ \"$value\" == \"$known\" ]] && label \"$value\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "known=abcd; [[ \"$known\" != \"$value\" ]] || label \"$value\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "known=abcd; [[ ! \"$value\" != \"$known\" ]] && label \"$value\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  const char unquoted_pattern[] =
+      "known=abcd; [[ \"$value\" == $known ]] && label \"$value\"";
+  CHECK(shell_dep_graph_parse(unquoted_pattern, sizeof unquoted_pattern - 1u,
+                              "/project", NULL, &graph) == SHELL_DEP_EPARSE);
   check(gate, "label 'éa'", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "label 'éé'", SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate, "label $'\\xc3\\xa9\\xc3\\xa9'", SG_EFFECT_MATCH, SG_VERDICT_DENY,
