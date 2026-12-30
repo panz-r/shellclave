@@ -6698,6 +6698,7 @@ typedef struct {
   const uint64_t *const *transitions;
   uint64_t (*transfer)(void *context, uint16_t point, uint64_t incoming);
   void *transfer_context;
+  uint64_t *arrived; /* Borrowed input delta for mapped cyclic flow. */
   uint64_t *emitted; /* Borrowed scratch only for mapped cyclic flow. */
 } flow_barrier_view_t;
 
@@ -7082,6 +7083,8 @@ static SHELL_NONNULL(1, 4) uint16_t flow_label_barrier_worklist(
   uint64_t after[SHELL_FLOW_MAX_POINTS];
   uint16_t n = graph->point_count;
   memset(after, 0, n * sizeof(*after));
+  if (barrier.arrived)
+    memset(barrier.arrived, 0, n * sizeof(*barrier.arrived));
   if (barrier.emitted)
     memset(barrier.emitted, 0, n * sizeof(*barrier.emitted));
   flow_scheduled_work_t work;
@@ -7092,6 +7095,8 @@ static SHELL_NONNULL(1, 4) uint16_t flow_label_barrier_worklist(
       continue;
     if (targeted && index->component[id] < target_component)
       continue;
+    if (barrier.arrived)
+      barrier.arrived[id] = seeds[id];
     uint64_t seed = flow_label_transfer(0, seeds[id], barrier, id, first_label);
     if (seed) {
       after[id] = seed;
@@ -7118,6 +7123,13 @@ static SHELL_NONNULL(1, 4) uint16_t flow_label_barrier_worklist(
       uint64_t added;
       if (barrier.transfer ||
           (barrier.transitions && barrier.transitions[to])) {
+        if (barrier.arrived) {
+          uint64_t delta = carried & ~barrier.arrived[to];
+          barrier.arrived[to] |= carried;
+          carried = delta;
+          if (!carried)
+            continue;
+        }
         /* Comparing pre-transition bits with the post-transition set
          * would lose legal state changes on a back edge. */
         added = flow_label_transfer(carried, 0, barrier, to, first_label) &
@@ -7307,13 +7319,14 @@ uint16_t shell_flow_state_violation(const shell_flow_graph_t *graph,
     return SHELL_FLOW_NO_POINT;
   uint64_t seeds[SHELL_FLOW_MAX_POINTS] = {0};
   seeds[start] = initial;
-  uint64_t emitted[SHELL_FLOW_MAX_POINTS];
+  uint64_t emitted[SHELL_FLOW_MAX_POINTS], arrived[SHELL_FLOW_MAX_POINTS];
   return label_barrier_observed(
       graph, schedule, seeds,
       (flow_forward_observations_t){.uniform_mask = observe.always,
                                     .selected_mask = observe.at_selected,
                                     .selected = observe.selected},
-      (flow_barrier_view_t){.transitions = transitions, .emitted = emitted},
+      (flow_barrier_view_t){
+          .transitions = transitions, .emitted = emitted, .arrived = arrived},
       1u);
 }
 
@@ -7380,7 +7393,7 @@ uint16_t shell_flow_stack_violation_metered(
     const shell_flow_point_set_t *observe, uint32_t limit, uint32_t *units,
     bool *exhausted) {
   uint64_t seeds[SHELL_FLOW_MAX_POINTS] = {0};
-  uint64_t emitted[SHELL_FLOW_MAX_POINTS];
+  uint64_t emitted[SHELL_FLOW_MAX_POINTS], arrived[SHELL_FLOW_MAX_POINTS];
   seeds[start] = 1u; /* Empty stack shares the ordinary state-zero bit. */
   flow_retained_stack_t stack = {.events = events, .limit = limit};
   uint16_t at = label_barrier_observed(
@@ -7390,7 +7403,8 @@ uint16_t shell_flow_stack_violation_metered(
                                     .selected = observe},
       (flow_barrier_view_t){.transfer = flow_stack_transition,
                             .transfer_context = &stack,
-                            .emitted = emitted},
+                            .emitted = emitted,
+                            .arrived = arrived},
       1u);
   *units = stack.units;
   *exhausted = stack.exhausted;

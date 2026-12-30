@@ -4275,6 +4275,33 @@ static void retained_stack_transfer_handles_back_edges(void) {
         SHELL_FLOW_NO_POINT);
 }
 
+static void retained_stack_meter_consumes_each_cyclic_input_once(void) {
+  /* All three predecessor arrivals at 3 carry the same empty stack.
+   * In particular, entering the body again after popping is not a new
+   * input, and must not spend the remaining transition budget. */
+  shell_flow_graph_t graph = {
+      .point_count = 6,
+      .points = {{.successor_count = 2, .successor = {1, 2}},
+                 {.successor_count = 1, .successor = {3}},
+                 {.successor_count = 1, .successor = {3}},
+                 {.successor_count = 1, .successor = {4}},
+                 {.successor_count = 2, .successor = {3, 5}},
+                 {.successor_count = 0}}};
+  const uint8_t events[] = {0, 0, 0, 9, 64 + 9, 0};
+  shell_flow_point_set_t reached, exits = {0};
+  shell_flow_point_insert(&exits, 5);
+  shell_flow_forward_index(&graph, 0, &reached);
+  shell_flow_schedule_t schedule;
+  shell_flow_schedule_build(&graph, &reached, &schedule);
+  CHECK(!schedule.acyclic);
+  uint32_t units;
+  bool exhausted;
+  CHECK(shell_flow_stack_violation_metered(&graph, &schedule, 0, events, &exits,
+                                           2, &units,
+                                           &exhausted) == SHELL_FLOW_NO_POINT);
+  CHECK(units == 2 && !exhausted);
+}
+
 static void finite_protocol_checks_each_reached_commit(void) {
   shell_flow_graph_t graph = {
       .point_count = 5,
@@ -21993,6 +22020,7 @@ int main(void) {
   retained_errexit_contract_controls_all_compatible_projections();
   barrier_origins_split_only_definite_wait_epochs();
   finite_protocol_checks_each_reached_commit();
+  retained_stack_meter_consumes_each_cyclic_input_once();
   retained_stack_transfer_handles_back_edges();
   parent_launch_cohorts_match_pair_connectivity();
   plain_scalar_comparison_keeps_both_boolean_routes();
