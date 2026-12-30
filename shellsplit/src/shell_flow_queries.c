@@ -7567,6 +7567,22 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
       actions[owner] = SHELL_FLOW_ENV_UNKNOWN;
       continue;
     }
+    shell_dep_getopts_scalar_effect_t options =
+        shell_dep_getopts_scalar_effect(cmd, name, length);
+    if (options != SHELL_DEP_GETOPTS_SCALAR_NOT_PARENT) {
+      if (!prefixes_ready) {
+        prefixed = flow_scalar_prefixed_owners(dep);
+        prefixes_ready = true;
+      }
+      if (shell_flow_owner_contains(&prefixed, owner) ||
+          options == SHELL_DEP_GETOPTS_SCALAR_OPAQUE)
+        actions[owner] = SHELL_FLOW_ENV_UNKNOWN;
+      else if (options == SHELL_DEP_GETOPTS_SCALAR_REPLACE) {
+        actions[owner] = SHELL_FLOW_ENV_PRESENT;
+        shell_flow_owner_insert(&replace, owner);
+      }
+      continue;
+    }
     /* A supported foreground printf -v request owns only one ordinary
      * variable, not its export attribute or the other exported names.
      * Temporary assignment and isolated-child interactions are separate. */

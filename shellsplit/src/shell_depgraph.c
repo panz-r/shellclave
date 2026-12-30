@@ -2070,11 +2070,11 @@ static SHELL_NONNULL(3) bool dep_static_word_match_byte(unsigned char byte,
 /* Shell builtin roles apply after quote removal, but never after runtime
  * expansion. Keep the comparison allocation-free so route resolution can
  * recognize a static spelling such as e'x'ec without copying its word. */
-static SHELL_NONNULL(1, 2) bool dep_token_static_equals(const dep_token_t *tok,
-                                                        const char *expected) {
+static SHELL_NONNULL(1, 2) bool dep_token_static_span_equals(
+    const dep_token_t *tok, const char *expected, size_t width) {
   dep_static_word_match_t match = {
       .expected = expected,
-      .expected_length = strlen(expected),
+      .expected_length = width,
       .matches = true,
   };
   size_t decoded_length = 0;
@@ -2083,6 +2083,11 @@ static SHELL_NONNULL(1, 2) bool dep_token_static_equals(const dep_token_t *tok,
                                        &decoded_length) &&
          match.matches && match.position == match.expected_length &&
          decoded_length == match.expected_length;
+}
+
+static SHELL_NONNULL(1, 2) bool dep_token_static_equals(const dep_token_t *tok,
+                                                        const char *expected) {
+  return dep_token_static_span_equals(tok, expected, strlen(expected));
 }
 
 typedef struct {
@@ -14671,7 +14676,8 @@ static bool dep_getopts_passive_scalar_field(const char *text, size_t width) {
   return true;
 }
 
-static shell_dep_getopts_form_t dep_getopts_form(dep_builtin_argv_t argv) {
+static shell_dep_getopts_form_t dep_getopts_form(dep_builtin_argv_t argv,
+                                                 dep_token_t *destination) {
   unsigned operand = 0, vectors = 0;
   bool end_options = false, rejected = false;
   shell_builtin_getopts_t roles = {.phases = SHELL_GETOPTS_OPTIONS};
@@ -14745,6 +14751,8 @@ static shell_dep_getopts_form_t dep_getopts_form(dep_builtin_argv_t argv) {
           dep_static_word_is(&decoded, "OPTIND") ||
           dep_static_word_is(&decoded, "OPTARG"))
         return SHELL_DEP_GETOPTS_UNPROVED;
+      if (destination)
+        *destination = token;
     }
     ++operand;
   }
@@ -14889,7 +14897,7 @@ static SHELL_NONNULL(1, 2, 4) uint8_t dep_static_builtin_argv_return(
     if (dep_getopts_usage_failure(tokens, command))
       return SHELL_DEP_RETURN_FAILURE;
     shell_dep_getopts_form_t form = dep_getopts_form(
-        (dep_builtin_argv_t){.source = tokens, .next = command + 1u});
+        (dep_builtin_argv_t){.source = tokens, .next = command + 1u}, NULL);
     if (form == SHELL_DEP_GETOPTS_REJECTED_BEFORE_SCAN)
       return SHELL_DEP_RETURN_FAILURE;
     if (form == SHELL_DEP_GETOPTS_EXPLICIT ||
@@ -16409,7 +16417,9 @@ static bool dep_builtin_return_wrapper(shell_dep_command_wrapper_t wrapper) {
          wrapper == SHELL_DEP_COMMAND_SEARCH;
 }
 
-shell_dep_getopts_form_t shell_dep_getopts_form(const shell_dep_cmd_t *cmd) {
+static SHELL_NONNULL(1) shell_dep_getopts_form_t
+    dep_getopts_parent_form(const shell_dep_cmd_t *cmd,
+                            dep_token_t *destination) {
   unsigned at = cmd->effective_command_token;
   if (!cmd->effective_command_known || at >= cmd->token_count ||
       !cmd->tokens[at] ||
@@ -16420,7 +16430,31 @@ shell_dep_getopts_form_t shell_dep_getopts_form(const shell_dep_cmd_t *cmd) {
           &(dep_token_t){cmd->tokens[at], cmd->token_lens[at]}, "getopts"))
     return SHELL_DEP_GETOPTS_NOT_PARENT;
   return dep_getopts_form(
-      (dep_builtin_argv_t){.retained = cmd, .next = at + 1u});
+      (dep_builtin_argv_t){.retained = cmd, .next = at + 1u}, destination);
+}
+
+shell_dep_getopts_form_t shell_dep_getopts_form(const shell_dep_cmd_t *cmd) {
+  return dep_getopts_parent_form(cmd, NULL);
+}
+
+shell_dep_getopts_scalar_effect_t
+shell_dep_getopts_scalar_effect(const shell_dep_cmd_t *cmd, const char *name,
+                                size_t length) {
+  dep_token_t destination = {0};
+  shell_dep_getopts_form_t form = dep_getopts_parent_form(cmd, &destination);
+  if (form == SHELL_DEP_GETOPTS_NOT_PARENT)
+    return SHELL_DEP_GETOPTS_SCALAR_NOT_PARENT;
+  if (form == SHELL_DEP_GETOPTS_UNPROVED)
+    return SHELL_DEP_GETOPTS_SCALAR_OPAQUE;
+  if (form == SHELL_DEP_GETOPTS_REJECTED_BEFORE_SCAN)
+    return SHELL_DEP_GETOPTS_SCALAR_NONE;
+  if (length == 6u &&
+      (!memcmp(name, "OPTARG", 6u) || !memcmp(name, "OPTIND", 6u)))
+    return SHELL_DEP_GETOPTS_SCALAR_OPAQUE;
+  return destination.start &&
+                 dep_token_static_span_equals(&destination, name, length)
+             ? SHELL_DEP_GETOPTS_SCALAR_REPLACE
+             : SHELL_DEP_GETOPTS_SCALAR_NONE;
 }
 
 static SHELL_NONNULL(1) bool dep_pipeline_direct_argv(
@@ -16551,6 +16585,10 @@ bool shell_dep_job_analysis_preserves_scalar(const shell_dep_cmd_t *cmd,
     return dep_printf_preserves_parent_scalar(cmd, name, length);
   if (dep_read_poll_only(cmd))
     return true;
+  shell_dep_getopts_scalar_effect_t option_effect =
+      shell_dep_getopts_scalar_effect(cmd, name, length);
+  if (option_effect != SHELL_DEP_GETOPTS_SCALAR_NOT_PARENT)
+    return option_effect == SHELL_DEP_GETOPTS_SCALAR_NONE;
   if (!cmd->status_builtin_return)
     return false;
   /* A source-certified no-operand Boolean builtin has no scalar effect.

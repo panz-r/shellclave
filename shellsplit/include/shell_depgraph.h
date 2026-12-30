@@ -4157,6 +4157,20 @@ typedef enum {
 shell_dep_getopts_form_t shell_dep_getopts_form(const shell_dep_cmd_t *cmd)
     SHELL_NONNULL(1);
 
+/* Actual output ownership, not a cursor or exact assigned-byte proof.
+ * Ordinary destination replacement differs from the implicit OPTARG
+ * unset/assignment and special OPTIND update. A pre-scan rejection has
+ * no data-phase writes. */
+typedef enum {
+  SHELL_DEP_GETOPTS_SCALAR_NOT_PARENT,
+  SHELL_DEP_GETOPTS_SCALAR_OPAQUE,
+  SHELL_DEP_GETOPTS_SCALAR_NONE,
+  SHELL_DEP_GETOPTS_SCALAR_REPLACE,
+} shell_dep_getopts_scalar_effect_t;
+shell_dep_getopts_scalar_effect_t
+shell_dep_getopts_scalar_effect(const shell_dep_cmd_t *cmd, const char *name,
+                                size_t length) SHELL_NONNULL(1, 2);
+
 const char *shell_dep_edge_type_name(shell_dep_edge_type_t type);
 const char *shell_dep_node_type_name(shell_dep_node_type_t type);
 const char *shell_dep_doc_kind_name(shell_dep_doc_kind_t kind);

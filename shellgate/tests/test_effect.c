@@ -4937,6 +4937,9 @@ static void test_effective_launch_environment(void) {
   add_command_pattern(commands, "probe");
   add_command_pattern(commands, "wait -fn -p * -- *");
   add_command_pattern(commands, "builtin wait -fn -p * -- *");
+  add_command_pattern(commands, "getopts * * *");
+  add_command_pattern(commands, "getopts *");
+  add_command_pattern(commands, "builtin getopts * * *");
   add_command_pattern(commands, "false");
   st_policy_t *owner = command_policy("publish_fixture");
   add_command_pattern(owner, "command -- publish_fixture");
@@ -4964,6 +4967,19 @@ static void test_effective_launch_environment(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "a=on || b=off; VERIFY=$b publish_fixture", &limits,
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
+  check_with_limits(
+      gate, "export VERIFY=on && { getopts a VERIFY -a; publish_fixture; }",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate,
+                    "export VERIFY=off && { builtin getopts a V'E'RIFY -a; "
+                    "publish_fixture; }",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
+  check_with_limits(
+      gate, "export VERIFY=on && { getopts a other -a; publish_fixture; }",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "export VERIFY=off && { getopts -z || publish_fixture; }",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
   check_with_limits(gate,
                     "export VERIFY=on && { probe & wait -fn -p VERIFY -- "
                     "\"$!\"; publish_fixture; }",
