@@ -321,6 +321,13 @@ bool shell_word_write_completed_binding_value(
 enum { SHELL_WORD_POSITIONAL_JOINED_REQUEST = SHELL_DEP_MAX_TOKENS + 1u };
 typedef shell_word_scalar_binding_t (*shell_word_positional_lookup_fn)(
     unsigned index, const char **value, size_t *length, void *context);
+shell_word_references_status_t
+shell_word_collect_completed_positional_references(
+    const char *text, size_t length, shell_word_scalar_binding_lookup_fn lookup,
+    shell_word_positional_lookup_fn positional, void *context,
+    shell_dep_entry_character_mode_t characters, bool assignment, char *scratch,
+    size_t capacity, size_t *written, shell_word_reference_set_t *out)
+    SHELL_NONNULL(1, 3, 4, 8, 10, 11);
 bool shell_word_write_completed_positional_value(
     const char *text, size_t length, shell_word_scalar_binding_lookup_fn lookup,
     shell_word_positional_lookup_fn positional, void *context,

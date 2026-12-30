@@ -9734,6 +9734,34 @@ static SHELL_NONNULL(1, 2, 3, 5, 7, 8) uint8_t
              : FLOW_SCALAR_SET_NONEMPTY_TOKEN;
 }
 
+static shell_word_scalar_binding_t flow_catalog_replacement_binding(
+    uint8_t owner, const char *name, size_t width, const char **value,
+    size_t *length, uint32_t *remaining, bool *limited, void *context) {
+  flow_catalog_lookup_t *base = context;
+  if (base->flow->points[base->at].owner == owner)
+    return flow_catalog_binding_at(name, width, value, length, base);
+  uint16_t at = SHELL_FLOW_NO_POINT;
+  for (uint16_t j = 0; j < base->schedule->order.count; ++j) {
+    uint16_t candidate = base->schedule->order.points[j];
+    if (!flow_catalog_charge(1u, remaining, limited))
+      return SHELL_WORD_SCALAR_UNKNOWN;
+    if (base->flow->points[candidate].owner != owner ||
+        base->flow->points[candidate].kind != SHELL_FLOW_INVOKE)
+      continue;
+    if (at != SHELL_FLOW_NO_POINT)
+      return SHELL_WORD_SCALAR_UNKNOWN;
+    at = candidate;
+  }
+  if (at == SHELL_FLOW_NO_POINT)
+    return SHELL_WORD_SCALAR_UNKNOWN;
+  flow_catalog_lookup_t input = *base;
+  input.at = at;
+  input.count = 0u;
+  input.remaining = remaining;
+  input.limited = limited;
+  return flow_catalog_binding_at(name, width, value, length, &input);
+}
+
 static SHELL_NONNULL(1, 2, 4, 5, 7, 8) bool flow_catalog_materialize_read_fields(
     const shell_dep_graph_t *dep, shell_flow_literal_scalar_catalog_t *catalog,
     uint8_t owner, const shell_dep_read_literal_fields_t *frame, unsigned *used,
@@ -10019,9 +10047,10 @@ static SHELL_NONNULL(1, 2, 3, 4) bool flow_catalog_materialize_stores(
             &limited);
         if (!exact && index && !limited &&
             positional[point->owner].owner == SHELL_FLOW_NO_OWNER) {
-          if (!shell_flow_positional_field_with_frames_limited(
+          if (!shell_reached_positional_field_with_bindings_limited(
                   dep, flow, &schedule, positional, point->owner, index, actual,
-                  sizeof actual, &written, &exact, remaining))
+                  sizeof actual, &written, &exact, remaining,
+                  flow_catalog_replacement_binding, &query))
             return false;
         }
         if (exact && written <= sizeof bytes) {
@@ -10045,12 +10074,21 @@ static SHELL_NONNULL(1, 2, 3, 4) bool flow_catalog_materialize_stores(
             .frames = positional,
             .frame = positional[point->owner],
             .remaining = remaining,
-            .owner = point->owner};
-        if (shell_word_write_completed_positional_value(
+            .owner = point->owner,
+            .lookup = flow_catalog_replacement_binding,
+            .lookup_context = &query};
+        shell_word_reference_set_t contributors;
+        shell_word_references_status_t rendered =
+            shell_word_collect_completed_positional_references(
                 doc->value, doc->value_len, selected_replacement_named,
                 selected_replacement_position, &input,
-                dep->entry_character_mode, bytes, sizeof bytes, &written))
+                dep->entry_character_mode, true, bytes, sizeof bytes, &written,
+                &contributors);
+        if (rendered != SHELL_WORD_REFERENCES_UNPROVED) {
           flow_catalog_intern_composed(catalog, id, bytes, written, &used);
+          if (rendered == SHELL_WORD_REFERENCES_COMPLETE)
+            flow_catalog_add_contributors(dep, catalog, id, &contributors);
+        }
         if (input.limited)
           return false;
         continue;

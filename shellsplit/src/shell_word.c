@@ -670,7 +670,9 @@ static SHELL_NONNULL(1,
                      2) void bound_scalar_contributes(bound_quoted_word_t *word,
                                                       const char *name,
                                                       size_t width) {
-  if (word->contributor)
+  unsigned index;
+  if (word->contributor &&
+      !(word->positional && positional_decimal_span(name, width, &index)))
     word->contributor(name, width, word->contributor_context);
 }
 
@@ -1662,6 +1664,25 @@ shell_word_references_status_t shell_word_collect_completed_binding_references(
                                collect_origin_reference, &collect, assignment,
                                scratch, capacity, written, lookup, true, false,
                                NULL))
+    return SHELL_WORD_REFERENCES_UNPROVED;
+  return collect.overflow ? SHELL_WORD_REFERENCES_OVERFLOW
+                          : SHELL_WORD_REFERENCES_COMPLETE;
+}
+
+shell_word_references_status_t
+shell_word_collect_completed_positional_references(
+    const char *text, size_t length, shell_word_scalar_binding_lookup_fn lookup,
+    shell_word_positional_lookup_fn positional, void *context,
+    shell_dep_entry_character_mode_t characters, bool assignment, char *scratch,
+    size_t capacity, size_t *written, shell_word_reference_set_t *out) {
+  out->count = 0u;
+  if (length > UINT16_MAX)
+    return SHELL_WORD_REFERENCES_UNPROVED;
+  reference_collection_t collect = {text, out, false};
+  if (!write_bound_scalar_word(text, length, NULL, context, characters,
+                               collect_origin_reference, &collect, assignment,
+                               scratch, capacity, written, lookup, true, false,
+                               positional))
     return SHELL_WORD_REFERENCES_UNPROVED;
   return collect.overflow ? SHELL_WORD_REFERENCES_OVERFLOW
                           : SHELL_WORD_REFERENCES_COMPLETE;

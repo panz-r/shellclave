@@ -14995,6 +14995,19 @@ static void test_reaching_positional_vector_command_policy(void) {
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate, "set -- au dit; item=\"$1$2\" && logtool discard \"$item\"",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(
+      gate,
+      "part=au && set -- dit && item=\"$part$1\" && logtool discard \"$item\"",
+      SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "part=au && set -- \"$part\" dit && item=\"$1$2\" && logtool discard "
+        "\"$item\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "part=oth && set -- er && item=\"$part$1\" && part=au && logtool "
+        "discard \"$item\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+
   check(gate, "set -- dit; item=au\"$1\" && logtool discard \"$item\"",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate, "set --; item=\"${1:-audit}\" && logtool discard \"$item\"",
@@ -15029,6 +15042,14 @@ static void test_reaching_positional_vector_command_policy(void) {
         "set -- other audit; item=\"$2\" && shift && logtool discard \"$item\"",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   check(gate, "set -- other; item=\"$1\" && logtool discard \"$item\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "part=audit && set -- \"$part\" && item=\"$1\" && part=other && "
+        "logtool discard \"$item\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "part=other && set -- \"$part\" && part=audit && item=\"$1\" && "
+        "logtool discard \"$item\"",
         SG_EFFECT_NO_MATCH, 0, 0);
 
   check(gate, "set -- au dit; set -- \"$1$2\" && logtool discard \"$1\"",
