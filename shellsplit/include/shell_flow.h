@@ -1656,6 +1656,18 @@ bool shell_flow_wait_result_candidate_owners(
     const shell_flow_schedule_t *schedule, uint16_t invocation,
     shell_flow_wait_result_candidates_t *out) SHELL_NONNULL(1, 2, 3, 4, 6);
 
+/* Same parent source proof for a complete ordered or next-job pair,
+ * including forms without a result variable. Leave outputs unchanged
+ * when the request shape is not certified. No retirement is inferred. */
+bool shell_flow_wait_pair_owners(const shell_dep_graph_t *dep,
+                                 const shell_flow_graph_t *graph,
+                                 const shell_flow_command_index_t *commands,
+                                 const shell_flow_schedule_t *schedule,
+                                 uint16_t invocation,
+                                 shell_flow_wait_result_candidates_t *out,
+                                 bool *next_job)
+    SHELL_NONNULL(1, 2, 3, 4, 6, 7);
+
 /* Points whose incoming value for this wait's result scalar was freshly
  * assigned by this exact raw successful return on every route reaching
  * them. Setup failure, nonzero returns and later possible writes cannot

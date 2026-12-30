@@ -4686,18 +4686,16 @@ void shell_flow_saved_job_wait_index_build(
   flow_job_wait_index(dep, graph, commands, schedule, &state, out);
 }
 
-static SHELL_NONNULL(1, 2, 3, 4, 6) bool flow_wait_result_candidates(
+static SHELL_NONNULL(1, 2, 3, 4, 6, 7) void flow_wait_request_candidates(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
     const shell_flow_command_index_t *commands,
     const shell_flow_schedule_t *schedule, uint16_t invocation,
+    const shell_dep_wait_result_request_t *request,
     shell_flow_wait_result_candidates_t *out,
     uint8_t (*captures)[SHELL_FLOW_MAX_POINTS]) {
-  const shell_flow_point_t *point = &graph->points[invocation];
   shell_flow_wait_result_candidates_t selected = {
+      .request = *request,
       .owners = {SHELL_FLOW_NO_OWNER, SHELL_FLOW_NO_OWNER}};
-  if (!shell_dep_wait_parent_result_request(&dep->nodes[point->owner].cmd,
-                                            &selected.request))
-    return false;
   unsigned count =
       selected.request.last_pid ? 1u : selected.request.named_count;
   /* Cycles can reenter a source owner with a different process instance.
@@ -4707,7 +4705,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 6) bool flow_wait_result_candidates(
       uint8_t owner = graph->points[commands->invocation[i]].owner;
       if (!shell_dep_job_analysis_preserves_parent(&dep->nodes[owner].cmd)) {
         *out = selected;
-        return true;
+        return;
       }
     }
     for (unsigned i = 0; i < count; ++i) {
@@ -4733,6 +4731,36 @@ static SHELL_NONNULL(1, 2, 3, 4, 6) bool flow_wait_result_candidates(
     }
   }
   *out = selected;
+}
+
+static SHELL_NONNULL(1, 2, 3, 4, 6) bool flow_wait_result_candidates(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule, uint16_t invocation,
+    shell_flow_wait_result_candidates_t *out,
+    uint8_t (*captures)[SHELL_FLOW_MAX_POINTS]) {
+  shell_dep_wait_result_request_t request;
+  if (!shell_dep_wait_parent_result_request(
+          &dep->nodes[graph->points[invocation].owner].cmd, &request))
+    return false;
+  flow_wait_request_candidates(dep, graph, commands, schedule, invocation,
+                               &request, out, captures);
+  return true;
+}
+
+bool shell_flow_wait_pair_owners(const shell_dep_graph_t *dep,
+                                 const shell_flow_graph_t *graph,
+                                 const shell_flow_command_index_t *commands,
+                                 const shell_flow_schedule_t *schedule,
+                                 uint16_t invocation,
+                                 shell_flow_wait_result_candidates_t *out,
+                                 bool *next_job) {
+  shell_dep_wait_result_request_t request;
+  if (!shell_dep_wait_parent_pair_request(
+          &dep->nodes[graph->points[invocation].owner].cmd, &request, next_job))
+    return false;
+  flow_wait_request_candidates(dep, graph, commands, schedule, invocation,
+                               &request, out, NULL);
   return true;
 }
 
