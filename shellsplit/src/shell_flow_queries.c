@@ -4758,6 +4758,7 @@ bool shell_flow_literal_scalar_catalog_build_limited(
   memset(catalog->materialized_slot, 0, sizeof catalog->materialized_slot);
   memset(catalog->writes, 0, sizeof catalog->writes);
   catalog->assigned_read_failures = (shell_flow_owner_set_t){0};
+  catalog->bound_printf = (shell_flow_owner_set_t){0};
   memset(catalog->copies, 0, sizeof catalog->copies);
   memset(catalog->equalities, 0, sizeof catalog->equalities);
   memset(catalog->peer_equalities, 0, sizeof catalog->peer_equalities);
@@ -4925,8 +4926,11 @@ bool shell_flow_literal_scalar_catalog_build_limited(
       if (!exact) {
         if (dep->nodes[doc].type == SHELL_NODE_CMD &&
             !shell_flow_owner_contains(&captured, doc))
-          shell_dep_printf_scalar_copy_request(dep, doc, &writes[doc],
-                                               &catalog->copies[doc]);
+          if (!shell_dep_printf_scalar_copy_request(dep, doc, &writes[doc],
+                                                    &catalog->copies[doc]) &&
+              shell_dep_printf_passive_assignment_request(dep, doc,
+                                                          &writes[doc]))
+            shell_flow_owner_insert(&catalog->bound_printf, doc);
         continue;
       }
       keys[used].document = doc;
@@ -5934,6 +5938,9 @@ static SHELL_NONNULL(1, 2, 3, 4) bool flow_catalog_materialize_stores(
   unsigned candidates = 0u, used = 0u;
   for (uint16_t at = 0; at < flow->point_count; ++at) {
     const shell_flow_point_t *point = &flow->points[at];
+    if (point->kind == SHELL_FLOW_INVOKE &&
+        shell_flow_owner_contains(&catalog->bound_printf, point->owner))
+      ++candidates;
     for (uint8_t link = flow_composed_first(dep, point, catalog); link;
          link = flow_composed_next(point, link, catalog)) {
       uint8_t id = link - 1u;
@@ -5973,6 +5980,24 @@ static SHELL_NONNULL(1, 2, 3, 4) bool flow_catalog_materialize_stores(
                                    .budget = &budget,
                                    .remaining = remaining,
                                    .limited = &limited};
+    if (point->kind == SHELL_FLOW_INVOKE && used < capacity &&
+        shell_flow_owner_contains(&catalog->bound_printf, point->owner) &&
+        !catalog->materialized_slot[point->owner]) {
+      const shell_dep_cmd_t *cmd = &dep->nodes[point->owner].cmd;
+      for (uint32_t token = cmd->effective_command_token + 1u;
+           token < cmd->token_count; ++token)
+        if (!flow_catalog_charge(cmd->token_lens[token] + 1u, remaining,
+                                 &limited))
+          break;
+      char bytes[sizeof(((flow_literal_value_key_t *)0)->bytes)];
+      size_t written;
+      shell_dep_printf_assignment_request_t write;
+      if (!limited && shell_dep_printf_bound_assignment_bytes(
+                          dep, point->owner, &write, bytes, sizeof bytes,
+                          &written, flow_catalog_lookup_at, &query))
+        flow_catalog_intern_composed(catalog, point->owner, bytes, written,
+                                     &used);
+    }
     for (uint8_t link = flow_composed_first(dep, point, catalog);
          link && budget && !limited;
          link = flow_composed_next(point, link, catalog)) {

@@ -35079,6 +35079,8 @@ typedef struct {
   uint8_t character_mode;
   uint16_t first_delimiter; /* Encoded delimiter and record constraints. */
   const dep_printf_scalar_set_t *scalars;
+  shell_word_scalar_lookup_fn lookup;
+  void *lookup_context;
   dep_read_record_t *read_record;
   dep_printf_record_recipe_t *record_recipe;
   dep_printf_literal_run_t *runs; /* Optional format recipe, never argv. */
@@ -35365,8 +35367,10 @@ static SHELL_NONNULL(1, 3, 4, 6) bool dep_printf_composed_field(
     size_t *length) {
   return memchr(token->start, '$', token->len) &&
          shell_word_write_bound_quoted_argument(
-             token->start, token->len, dep_printf_lookup_scalar,
-             (void *)args->scalars, mode, bytes, capacity, length);
+             token->start, token->len,
+             args->lookup ? args->lookup : dep_printf_lookup_scalar,
+             args->lookup ? args->lookup_context : (void *)args->scalars, mode,
+             bytes, capacity, length);
 }
 
 static SHELL_NONNULL(1) bool dep_printf_literal_operand(
@@ -36412,7 +36416,8 @@ static SHELL_NONNULL(1, 3) bool dep_printf_record_cycles(
  * assignments and captured stdout borrow the exact same format replay. */
 static SHELL_NONNULL(1, 5, 7) bool dep_printf_materialize_bytes(
     const shell_dep_cmd_t *cmd, uint32_t at, bool after_options,
-    uint8_t character_mode, char *bytes, size_t capacity, size_t *length) {
+    uint8_t character_mode, char *bytes, size_t capacity, size_t *length,
+    shell_word_scalar_lookup_fn lookup, void *context) {
   dep_token_t format = {cmd->tokens[at], cmd->token_lens[at]};
   if (shell_source_argument_has_dynamic_syntax(format.start, format.len))
     return false;
@@ -36420,6 +36425,8 @@ static SHELL_NONNULL(1, 5, 7) bool dep_printf_materialize_bytes(
   dep_printf_literal_args_t args = {.command = cmd,
                                     .next = at + 1u,
                                     .character_mode = character_mode,
+                                    .lookup = lookup,
+                                    .lookup_context = context,
                                     .record_recipe = &output};
   /* All actual argv fields must be certified, even those skipped by an
    * output escape that ends formatting early. */
@@ -36441,6 +36448,42 @@ static SHELL_NONNULL(1, 5, 7) bool dep_printf_materialize_bytes(
   return true;
 }
 
+bool shell_dep_printf_passive_assignment_request(
+    const shell_dep_graph_t *graph, uint32_t owner,
+    shell_dep_printf_assignment_request_t *request) {
+  const shell_dep_cmd_t *cmd =
+      dep_stdout_builtin_request(graph, owner, "printf");
+  uint32_t at;
+  dep_token_t identifier;
+  bool end;
+  if (!cmd || !dep_printf_assignment_target(cmd, &at, &identifier, &end) ||
+      !dep_printf_preserves_parent_scalar(cmd, "", 0u))
+    return false;
+  *request =
+      (shell_dep_printf_assignment_request_t){identifier.start, identifier.len};
+  return true;
+}
+
+bool shell_dep_printf_bound_assignment_bytes(
+    const shell_dep_graph_t *graph, uint32_t owner,
+    shell_dep_printf_assignment_request_t *request, char *bytes,
+    size_t capacity, size_t *length, shell_word_scalar_lookup_fn lookup,
+    void *context) {
+  const shell_dep_cmd_t *cmd =
+      dep_stdout_builtin_request(graph, owner, "printf");
+  uint32_t at;
+  dep_token_t identifier;
+  bool end;
+  if (!cmd || !dep_printf_assignment_target(cmd, &at, &identifier, &end) ||
+      !dep_printf_preserves_parent_scalar(cmd, "", 0u) ||
+      !dep_printf_materialize_bytes(cmd, at, end, graph->entry_character_mode,
+                                    bytes, capacity, length, lookup, context))
+    return false;
+  *request =
+      (shell_dep_printf_assignment_request_t){identifier.start, identifier.len};
+  return true;
+}
+
 bool shell_dep_printf_literal_assignment_bytes(
     const shell_dep_graph_t *graph, uint32_t owner,
     shell_dep_printf_assignment_request_t *request, char *bytes,
@@ -36454,7 +36497,7 @@ bool shell_dep_printf_literal_assignment_bytes(
       !dep_printf_assignment_target(cmd, &at, &identifier, &after_options) ||
       !dep_printf_materialize_bytes(cmd, at, after_options,
                                     graph->entry_character_mode, bytes,
-                                    capacity, length))
+                                    capacity, length, NULL, NULL))
     return false;
   *request =
       (shell_dep_printf_assignment_request_t){identifier.start, identifier.len};
@@ -36471,7 +36514,7 @@ bool shell_dep_literal_stdout_bytes(const shell_dep_graph_t *graph,
   if (cmd)
     return dep_printf_materialize_bytes(cmd, at, after_options,
                                         graph->entry_character_mode, bytes,
-                                        capacity, length);
+                                        capacity, length, NULL, NULL);
   cmd = dep_stdout_builtin_request(graph, owner, "echo");
   if (!cmd)
     return false;

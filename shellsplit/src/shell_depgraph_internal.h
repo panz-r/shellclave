@@ -7,6 +7,20 @@
 #include "shell_expand_internal.h"
 #include "shell_tokenizer_full_internal.h"
 
+#include "shell_word_internal.h"
+
+/* Static ordinary -v destination and complete passive data-field grammar.
+ * The bound variant borrows exact incoming bytes from the caller and uses
+ * the same literal format replay as constant assignment/stdout. */
+bool shell_dep_printf_passive_assignment_request(
+    const shell_dep_graph_t *graph, uint32_t owner,
+    shell_dep_printf_assignment_request_t *request) SHELL_NONNULL(1, 3);
+bool shell_dep_printf_bound_assignment_bytes(
+    const shell_dep_graph_t *graph, uint32_t owner,
+    shell_dep_printf_assignment_request_t *request, char *bytes,
+    size_t capacity, size_t *length, shell_word_scalar_lookup_fn lookup,
+    void *context) SHELL_NONNULL(1, 3, 4, 6, 7);
+
 /* Passive source read incidence in a certified export assignment. */
 bool shell_dep_env_reads_scalar(const shell_dep_cmd_t *cmd, const char *name,
                                 size_t length) SHELL_NONNULL(1, 2);
