@@ -987,8 +987,15 @@ bool shell_flow_program_from_depgraph(
    * actual write document before validating read edges, which may have
    * been published before that document's own edge. */
   uint8_t passive_store_document[SHELL_DEP_MAX_NODES] = {0};
+  uint8_t read_ifs_source[SHELL_DEP_MAX_NODES] = {0};
   for (uint32_t j = 0; j < g->edge_count; ++j) {
     const shell_dep_edge_t *edge = &g->edges[j];
+    if (stage[edge->to] == CONTROL_STAGE &&
+        shell_dep_read_passive_ifs_prefix(&g->nodes[edge->from],
+                                          &g->nodes[edge->to], edge))
+      read_ifs_source[edge->to] = read_ifs_source[edge->to]
+                                      ? SHELL_FLOW_NO_OWNER
+                                      : (uint8_t)(edge->from + 1u);
     if (edge->type != SHELL_EDGE_ENV || edge->dir != SHELL_DIR_FORWARD ||
         edge->flags ||
         model->stages[edge->to].kind != CONTROL_ENTRY_SCALAR_STORE)
@@ -1044,6 +1051,19 @@ bool shell_flow_program_from_depgraph(
     if (shell_dep_read_passive_ifs_prefix(from, to, e) &&
         stage[e->to] == CONTROL_STAGE)
       continue;
+    /* The same unique passive IFS assignment owns its named RHS
+     * dependencies. These reads cannot supply another setup or invoke a
+     * command, and unrelated expansions remain outside this admission. */
+    if (e->type == SHELL_EDGE_ENV && e->flags == SHELL_DEP_EDGE_FLAG_ENV_READ &&
+        from->type == SHELL_NODE_DOC && from->doc.kind == SHELL_DOC_ENVVAR &&
+        to->type == SHELL_NODE_CMD && read_ifs_source[e->to] &&
+        read_ifs_source[e->to] != SHELL_FLOW_NO_OWNER) {
+      const shell_dep_doc_t *ifs = &g->nodes[read_ifs_source[e->to] - 1u].doc;
+      if (ifs->value &&
+          shell_word_assignment_uses_scalar(ifs->value, ifs->value_len,
+                                            from->doc.name, from->doc.name_len))
+        continue;
+    }
     /* The cohort producer independently certified that each retained
      * prefix is either literal or a plain scalar read. Preserve those
      * dependencies without requiring a second argv or prefix scan here. */

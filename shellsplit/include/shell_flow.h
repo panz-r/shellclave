@@ -1586,6 +1586,9 @@ typedef struct {
       multi_read_assigned_failures, multi_read_unsplit;
   /* Sparse actual target occurrences from one decoded finite read record.
    * Entries carry scalar value-class/presence tokens, not launch IDs. */
+  /* Unique passive temporary IFS RHS documents selected for actual
+   * deferred scalar-value materialization at the read invocation. */
+  uint8_t read_dynamic_ifs[SHELL_DEP_MAX_NODES];
   uint16_t read_fact_start[SHELL_DEP_MAX_NODES], read_fact_count;
   uint8_t read_fact_width[SHELL_DEP_MAX_NODES], read_value_count;
   /* IDs above the actual graph node census are catalog-only byte classes,

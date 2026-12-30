@@ -5083,6 +5083,7 @@ bool shell_flow_literal_scalar_catalog_build_limited(
     shell_flow_literal_scalar_catalog_t *catalog, uint32_t *remaining) {
   catalog->materialized = NULL;
   catalog->read_facts = NULL;
+  memset(catalog->read_dynamic_ifs, 0, sizeof catalog->read_dynamic_ifs);
   catalog->read_fact_count = 0u;
   catalog->read_value_count = 0u;
   memset(catalog->read_fact_start, 0, sizeof catalog->read_fact_start);
@@ -5513,6 +5514,29 @@ bool shell_flow_literal_scalar_catalog_build_limited(
        owner = shell_flow_owner_next(&read_owners, (uint8_t)(owner + 1u))) {
     const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
     shell_dep_read_target_index_t targets;
+    if (!catalog->materialized_slot[owner] && writes[owner].name &&
+        shell_dep_read_static_target_index(cmd, &targets) &&
+        (targets.count == 1u || targets.implicit)) {
+      const shell_dep_doc_t *ifs =
+          shell_dep_read_temporary_ifs_document(dep, owner);
+      if (ifs && ifs->value && ifs->value_len &&
+          shell_word_passive_assignment_value(ifs->value, ifs->value_len)) {
+        shell_word_reference_set_t refs;
+        if (shell_word_collect_assignment_copy_references(
+                ifs->value, ifs->value_len, &refs) ==
+                SHELL_WORD_REFERENCES_COMPLETE &&
+            refs.count) {
+          /* The graph node array is a bounded census; the returned doc is
+           * a member of its tagged union, not the start of the node. */
+          for (uint8_t source = 0; source < dep->node_count; ++source)
+            if (dep->nodes[source].type == SHELL_NODE_DOC &&
+                &dep->nodes[source].doc == ifs) {
+              catalog->read_dynamic_ifs[owner] = source + 1u;
+              break;
+            }
+        }
+      }
+    }
     if (!shell_dep_read_static_target_index(cmd, &targets) ||
         targets.count < 2u)
       continue;
@@ -7136,6 +7160,9 @@ static SHELL_NONNULL(1, 2, 3, 4) bool flow_catalog_materialize_stores(
   for (uint16_t at = 0; at < flow->point_count; ++at) {
     const shell_flow_point_t *point = &flow->points[at];
     if (point->kind == SHELL_FLOW_INVOKE &&
+        catalog->read_dynamic_ifs[point->owner])
+      ++candidates;
+    if (point->kind == SHELL_FLOW_INVOKE &&
         (shell_flow_owner_contains(&catalog->bound_printf, point->owner) ||
          flow_catalog_printf_unset_copy_candidate(dep, catalog, point->owner)))
       ++candidates;
@@ -7183,6 +7210,37 @@ static SHELL_NONNULL(1, 2, 3, 4) bool flow_catalog_materialize_stores(
                                    .budget = &budget,
                                    .remaining = remaining,
                                    .limited = &limited};
+    if (point->kind == SHELL_FLOW_INVOKE && !limited && used < capacity &&
+        catalog->read_dynamic_ifs[point->owner]) {
+      const shell_dep_doc_t *ifs =
+          &dep->nodes[catalog->read_dynamic_ifs[point->owner] - 1u].doc;
+      char bytes[256];
+      size_t length;
+      shell_word_reference_set_t contributors;
+      shell_dep_read_literal_fields_t frame;
+      if (flow_catalog_charge(ifs->value_len + 1u, remaining, &limited) &&
+          shell_word_collect_completed_binding_references(
+              ifs->value, ifs->value_len, flow_catalog_binding_at, &query,
+              dep->entry_character_mode, true, bytes, sizeof bytes, &length,
+              &contributors) != SHELL_WORD_REFERENCES_UNPROVED &&
+          shell_dep_read_local_literal_fields_bound_ifs(
+              dep, point->owner, bytes, length, &frame) &&
+          frame.count == 1u &&
+          (frame.complete ||
+           shell_flow_owner_contains(&catalog->assigned_read_failures,
+                                     point->owner))) {
+        /* The fallback writer retained assignment presence on a possible
+         * raw failure. The completed actual frame instead supplies exact
+         * bytes only on raw success, never on a failed delivery. */
+        if (frame.complete)
+          catalog->assigned_read_failures.bits[point->owner / 8u] &=
+              (uint8_t)~(1u << (point->owner % 8u));
+        const shell_dep_read_literal_field_t *field = &frame.fields[0];
+        flow_catalog_intern_composed(catalog, point->owner,
+                                     frame.bytes + field->offset, field->length,
+                                     &used);
+      }
+    }
     if (point->kind == SHELL_FLOW_INVOKE && !limited && used < capacity &&
         shell_flow_owner_contains(&catalog->fresh_getopts, point->owner) &&
         catalog->writes[point->owner].name &&
