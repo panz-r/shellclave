@@ -13017,6 +13017,11 @@ compose_positional_binding(unsigned index, const char **value, size_t *length,
                            void *context) {
   bound_positional_composition_t *composition = context;
   *value = composition->value;
+  if (index == SHELL_WORD_POSITIONAL_JOINED_REQUEST)
+    return bound_positional_joined(composition->query, composition->value,
+                                   sizeof composition->value, length)
+               ? SHELL_WORD_SCALAR_SET
+               : SHELL_WORD_SCALAR_UNKNOWN;
   if (!index)
     return bound_positional_count(composition->query, composition->value,
                                   sizeof composition->value, length)

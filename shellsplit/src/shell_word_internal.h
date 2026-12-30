@@ -284,6 +284,7 @@ bool shell_word_write_completed_binding_value(
  * are separate from exact bytes; plain reads still need a present value. No $@
  * list composition, unquoted splitting, or new ordinary-variable provenance is
  * implied. */
+enum { SHELL_WORD_POSITIONAL_JOINED_REQUEST = SHELL_DEP_MAX_TOKENS + 1u };
 typedef shell_word_scalar_binding_t (*shell_word_positional_lookup_fn)(
     unsigned index, const char **value, size_t *length, void *context);
 bool shell_word_write_completed_positional_value(

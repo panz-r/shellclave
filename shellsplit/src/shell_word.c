@@ -1061,6 +1061,10 @@ static SHELL_NONNULL(1, 4) void bound_quoted_fragment(const char *source,
         known = true;
       }
     } else if (word->positional &&
+               shell_word_special_reference(source, length, "*", false)) {
+      known = word->positional(SHELL_WORD_POSITIONAL_JOINED_REQUEST, &value,
+                               &count, word->context) == SHELL_WORD_SCALAR_SET;
+    } else if (word->positional &&
                shell_word_special_reference(source, length, "#", false)) {
       known = word->positional(0u, &value, &count, word->context) ==
               SHELL_WORD_SCALAR_SET;
