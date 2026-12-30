@@ -18091,6 +18091,23 @@ static void test_declared_scalar_numeric_and_destination_value(void) {
                     "v=abc; if probe; then v=xyz; fi; bounded_fixture --value "
                     "registry=https://outside.invalid/release \"$v\"",
                     &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "v=abcdefg; if probe; then v=uvwxyzq; fi; bounded_fixture "
+                    "--value \"registry=https://external.invalid/$v\"",
+                    &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate,
+      "v=abcdefgh; if probe; then v=uvwxyzqr; fi; bounded_fixture --value "
+      "\"registry=https://$v.invalid/releasX\"",
+      &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "v=abc; if probe; then v=xyz; fi; bounded_fixture --value "
+                    "\"registry=https://internal.invalid/$v\"",
+                    &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "v=abcdefg; if probe; then v=uvwxyzq; fi; bounded_fixture "
+                    "--value \"registry=https://internal.invalid/$v\"",
+                    &shape_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(context_shape);
   st_policy_free(typed_shape);

@@ -13035,7 +13035,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool modeled_opaque_shape_value(
       (skip == count && !scalar_byte_property(clause->kind)))
     return false;
   if (fields[selected].opaque) {
-    if (!scalar_byte_property(clause->kind))
+    if (!scalar_byte_property(clause->kind) &&
+        clause->kind != SG_EFFECT_COMMAND_DESTINATION_IS)
       return false;
     /* A sentinel is excluded by an actual different fixed byte or by
      * insufficient total length, not by the mere fact a count is known. */
@@ -13087,6 +13088,19 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool modeled_opaque_shape_value(
                            (int)clause->forbidden_operand_byte, leading)) ||
         (trailing && memchr(field->suffix + field->suffix_length - trailing,
                             (int)clause->forbidden_operand_byte, trailing)))
+      property = FACT_NO;
+    else if (leading + trailing == count)
+      property = FACT_YES;
+  } else if (clause->kind == SG_EFFECT_COMMAND_DESTINATION_IS) {
+    size_t leading =
+        field->prefix_length > skip ? field->prefix_length - skip : 0u;
+    size_t trailing =
+        field->suffix_length < count ? field->suffix_length : count;
+    if (count != clause->destination_length ||
+        (leading &&
+         memcmp(field->prefix + skip, clause->destination, leading)) ||
+        (trailing && memcmp(field->suffix + field->suffix_length - trailing,
+                            clause->destination + count - trailing, trailing)))
       property = FACT_NO;
     else if (leading + trailing == count)
       property = FACT_YES;
