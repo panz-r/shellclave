@@ -14631,11 +14631,9 @@ static shell_dep_getopts_form_t dep_getopts_form(dep_builtin_argv_t argv) {
     if (operand == 1) {
       /* A failed store to a special or malformed name can occur after
        * advancing the real parser; it is not a pre-scan rejection. */
-      uint8_t shape = SHELL_READ_TARGET_START;
-      for (size_t j = 0; shape && j < width; ++j)
-        shape = shell_builtin_read_target_byte(shape, (unsigned char)word[j]);
+      /* The shared role scanner already validated the decoded target
+       * as a writable scalar; raw quotation does not change its name. */
       if (!(role & SHELL_BUILTIN_ROLE_WRITE) ||
-          shape != SHELL_READ_TARGET_NAME ||
           dep_static_word_is(&decoded, "OPTIND") ||
           dep_static_word_is(&decoded, "OPTARG"))
         return SHELL_DEP_GETOPTS_UNPROVED;

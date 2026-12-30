@@ -13927,6 +13927,12 @@ static void test_explicit_option_batches_require_successful_cursor_reset(void) {
       .outcome = SG_VERDICT_DENY,
   };
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "OPTIND=1 && getopts 'q' \"choice\" '-q'", SG_EFFECT_NO_MATCH, 0,
+        0);
+  check(gate, "OPTIND=1 && getopts q cho'ice' -q", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "OPTIND=1 getopts q \"choice\" -q", SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "getopts q \"choice\" -q", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
+        rule.id);
   check(gate, "OPTIND=1 && getopts q choice -q", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "OPTIND='1' && getopts q choice -q", SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "OPTIND=$'\\x31' && getopts q choice -q", SG_EFFECT_NO_MATCH, 0,
