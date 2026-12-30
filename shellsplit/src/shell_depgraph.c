@@ -35371,7 +35371,7 @@ static SHELL_NONNULL(1, 3, 4, 6) bool dep_printf_composed_field(
   if (!memchr(token->start, '$', token->len))
     return false;
   if (args->binding)
-    return shell_word_write_bound_binding_value(
+    return shell_word_write_completed_binding_value(
         token->start, token->len, args->binding, args->lookup_context, mode,
         false, bytes, capacity, length);
   return shell_word_write_bound_quoted_argument(
@@ -35428,7 +35428,7 @@ static SHELL_NONNULL(1) bool dep_printf_literal_operand(
       conversion == 's' && memchr(token.start, '$', token.len)) {
     shell_word_reference_set_t refs;
     shell_word_references_status_t rendered =
-        data->binding ? shell_word_collect_bound_binding_references(
+        data->binding ? shell_word_collect_completed_binding_references(
                             token.start, token.len, data->binding,
                             data->lookup_context, data->character_mode, false,
                             computed, sizeof computed, &exact_length, &refs)

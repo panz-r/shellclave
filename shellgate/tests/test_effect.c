@@ -4970,6 +4970,22 @@ static void test_effective_launch_environment(void) {
   check_with_limits(gate, "export VERIFY=off && publish_fixture", &limits,
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
   CHECK(sg_result_deciding_policy(&result).effect_rule_id == 60100);
+  check_with_limits(gate,
+                    "unset -v seed && printf -v item '%s' \"on$seed\" && "
+                    "VERIFY=$item publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "unset -v seed && printf -v item '%b' \"on$seed\" && "
+                    "VERIFY=$item publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "unset -v seed && printf -v item '%s' \"on${seed:1}\" && "
+                    "VERIFY=$item publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "unset -v seed && printf -v item '%s' \"on${#seed}\" && "
+                    "VERIFY=$item publish_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
   {
     char script[2800];
     const char prefix[] = "seed=; read -r seed < <(printf '%s' '";
