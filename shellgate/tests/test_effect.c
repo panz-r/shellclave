@@ -4962,6 +4962,18 @@ static void test_effective_launch_environment(void) {
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "a=on || b=off; VERIFY=$b publish_fixture", &limits,
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate, "a=o b=n VERIFY=$a$b publish_fixture", &limits,
+                    SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "a=o b=ff VERIFY=\"$a$b\" publish_fixture", &limits,
+                    SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate, "seed=xon; a=\"${seed:1}\" VERIFY=$a publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "a=o b=n VERIFY=$a$b OTHER=$unknown publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "a=o b=$unknown VERIFY=$a$b publish_fixture", &limits,
+                    SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate, "a=o b=n c=$a$b a=off VERIFY=$c publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "a=o; b=n; VERIFY=$a$b publish_fixture", &limits,
                     SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate, "a=o; b=ff; VERIFY=$a$b publish_fixture", &limits,

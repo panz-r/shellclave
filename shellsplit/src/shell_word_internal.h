@@ -237,6 +237,11 @@ bool shell_word_write_bound_quoted_argument(
     char *destination, size_t capacity, size_t *written)
     SHELL_NONNULL(1, 3, 6, 8);
 
+/* Certify an ordinary assignment RHS containing only passive scalar
+ * fragments, without observing its actual value. */
+bool shell_word_passive_assignment_value(const char *text, size_t length)
+    SHELL_NONNULL(1);
+
 /* Assignment context adds bare named reference fragments to the same
  * bounded scalar composer, without argv splitting. Complex transforms
  * remain in the explicitly quote-protected subset. Tilde and process

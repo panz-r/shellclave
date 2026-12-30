@@ -13649,7 +13649,9 @@ static bool same_setting_test(setting_test_t left, setting_test_t right) {
 
 typedef struct {
   const shell_dep_doc_t *doc;
-  uint8_t owner;
+  uint8_t owner, value_state;
+  uint16_t value_length;
+  uint32_t value_offset;
 } env_prefix_operand_t;
 
 typedef struct {
@@ -13663,6 +13665,10 @@ typedef struct {
   uint16_t prefix_order_count;
   bool prefix_order_ready, prefix_order_exec;
   shell_flow_owner_set_t prefix_blocked;
+  char **prefix_value_arena; /* Evaluation wrapper owns the optional arena. */
+  uint32_t prefix_value_used, prefix_value_capacity, prefix_value_generation;
+  const shell_flow_graph_t *prefix_value_flow;
+  bool prefix_value_ready;
   /* Zero: untested. 1..count: selected row. UINT8_MAX: unknown. */
   uint8_t effective[2][SHELL_DEP_MAX_NODES];
   /* Three bits per row, one-based indices. A zero order compares raw
@@ -21684,17 +21690,6 @@ static SHELL_NONNULL(3) void prepare_env_presence(
   index->presence_ready = true;
 }
 
-static SHELL_NONNULL(1, 2,
-                     3) bool env_prefix_copy_source(const shell_dep_doc_t *doc,
-                                                    const char **name,
-                                                    size_t *width) {
-  return !doc->flags && doc->value &&
-         (shell_word_bare_named_parameter(doc->value, doc->value_len, name,
-                                          width) ||
-          shell_word_quoted_named_parameter(doc->value, doc->value_len, name,
-                                            width));
-}
-
 static int env_prefix_order_key(const env_prefix_operand_t *p, uint8_t owner,
                                 const char *name, size_t length,
                                 uintptr_t before) {
@@ -21733,6 +21728,7 @@ static SHELL_NONNULL(1, 2, 3) bool prepare_prefix_order(
   }
   *visits += cost;
   index->prefix_order_count = 0u;
+  index->prefix_value_ready = false;
   index->prefix_blocked = (shell_flow_owner_set_t){0};
   for (uint32_t j = 0; j < graph->edge_count; ++j) {
     const shell_dep_edge_t *edge = &graph->edges[j];
@@ -21747,13 +21743,13 @@ static SHELL_NONNULL(1, 2, 3) bool prepare_prefix_order(
       continue;
     }
     index->prefix_order[index->prefix_order_count++] =
-        (env_prefix_operand_t){doc, (uint8_t)edge->to};
-    const char *name;
+        (env_prefix_operand_t){.doc = doc, .owner = (uint8_t)edge->to};
     size_t width;
     char bytes[SG_EFFECT_MAX_OPERAND_TEXT];
-    if (doc->flags || (!env_prefix_copy_source(doc, &name, &width) &&
-                       !shell_dep_doc_write_exact_scalar_value(
-                           doc, bytes, sizeof bytes, &width)))
+    if (doc->flags || !doc->value ||
+        (!shell_word_passive_assignment_value(doc->value, doc->value_len) &&
+         !shell_dep_doc_write_exact_scalar_value(doc, bytes, sizeof bytes,
+                                                 &width)))
       shell_flow_owner_insert(&index->prefix_blocked, edge->to);
   }
   qsort(index->prefix_order, index->prefix_order_count,
@@ -21766,7 +21762,7 @@ static SHELL_NONNULL(1, 2, 3) bool prepare_prefix_order(
 /* Return the previous assignment to the actual RHS name. Its position
  * must precede the selected assignment, not just precede the command.
  * Following these predecessors cannot revisit an occurrence. */
-static SHELL_NONNULL(1, 3, 6, 7) const shell_dep_doc_t *prefix_predecessor(
+static SHELL_NONNULL(1, 3, 6, 7) env_prefix_operand_t *prefix_predecessor(
     env_prefix_index_t *index, uint8_t owner, const char *name, size_t length,
     uintptr_t before, uint32_t *visits, sg_error_t *error) {
   uint16_t lo = 0u, hi = index->prefix_order_count;
@@ -21785,9 +21781,9 @@ static SHELL_NONNULL(1, 3, 6, 7) const shell_dep_doc_t *prefix_predecessor(
   }
   if (!lo)
     return NULL;
-  const env_prefix_operand_t *entry = &index->prefix_order[lo - 1u];
+  env_prefix_operand_t *entry = &index->prefix_order[lo - 1u];
   return entry->owner == owner && prefix_name_matches(entry->doc, name, length)
-             ? entry->doc
+             ? entry
              : NULL;
 }
 
@@ -21802,6 +21798,95 @@ static bool local_assignment_lookup(const char *name, size_t width,
   local_assignment_value_t *local = context;
   return env_bound_scalar_value(name, width, local->owner, value, length,
                                 &local->query);
+}
+
+enum { PREFIX_VALUE_UNKNOWN = 1u, PREFIX_VALUE_BUSY, PREFIX_VALUE_KNOWN };
+typedef struct {
+  env_bound_scalar_t parent;
+  env_prefix_index_t *index;
+  uint8_t owner;
+  uintptr_t before;
+} prefix_materialization_t;
+
+static SHELL_NONNULL(1, 2, 3, 4) bool materialize_prefix_operand(
+    prefix_materialization_t *query, env_prefix_operand_t *operand,
+    const char **value, size_t *length);
+
+static bool prefix_assignment_lookup(const char *name, size_t width,
+                                     const char **value, size_t *length,
+                                     void *context) {
+  prefix_materialization_t *query = context;
+  env_prefix_operand_t *earlier =
+      prefix_predecessor(query->index, query->owner, name, width, query->before,
+                         query->index->scalar->visits, query->parent.error);
+  if (*query->parent.error != SG_OK)
+    return false;
+  if (earlier)
+    return materialize_prefix_operand(query, earlier, value, length);
+  return env_bound_scalar_value(name, width, query->owner, value, length,
+                                &query->parent);
+}
+
+/* Strictly earlier source positions bound recursion by the retained
+ * prefix count. Cache each evaluated occurrence only once in the
+ * demand-owned arena; recursive lookup borrows bytes for the immediate
+ * fragment, and the composer consumes them before the next lookup. */
+static SHELL_NONNULL(1, 2, 3, 4) bool materialize_prefix_operand(
+    prefix_materialization_t *query, env_prefix_operand_t *operand,
+    const char **value, size_t *length) {
+  env_prefix_index_t *index = query->index;
+  if (operand->value_state == PREFIX_VALUE_KNOWN) {
+    *value = *index->prefix_value_arena + operand->value_offset;
+    *length = operand->value_length;
+    return true;
+  }
+  if (operand->value_state)
+    return false;
+  operand->value_state = PREFIX_VALUE_BUSY;
+  const shell_dep_doc_t *doc = operand->doc;
+  uint32_t charge = 1u + doc->value_len;
+  uint32_t *visits = index->scalar->visits;
+  if (charge > SG_EFFECT_MAX_VISITS - *visits) {
+    *query->parent.error = SG_ERR_TRUNC;
+    return false;
+  }
+  *visits += charge;
+  char bytes[SG_EFFECT_MAX_OPERAND_TEXT];
+  size_t written;
+  prefix_materialization_t nested = *query;
+  nested.before = (uintptr_t)doc->name;
+  if (!shell_dep_doc_write_exact_scalar_value(doc, bytes, sizeof bytes,
+                                              &written) &&
+      !shell_word_write_bound_assignment_value(
+          doc->value, doc->value_len, prefix_assignment_lookup, &nested,
+          query->parent.flow->graph->entry_character_mode, bytes, sizeof bytes,
+          &written)) {
+    operand->value_state = PREFIX_VALUE_UNKNOWN;
+    return false;
+  }
+  uint32_t needed = index->prefix_value_used + (uint32_t)written;
+  if (needed > index->prefix_value_capacity || !*index->prefix_value_arena) {
+    uint32_t capacity = index->prefix_value_capacity
+                            ? index->prefix_value_capacity * 2u
+                            : SG_EFFECT_MAX_OPERAND_TEXT;
+    if (capacity < needed)
+      capacity = needed;
+    char *arena = realloc(*index->prefix_value_arena, capacity);
+    if (!arena) {
+      *query->parent.error = SG_ERR_MEMORY;
+      return false;
+    }
+    *index->prefix_value_arena = arena;
+    index->prefix_value_capacity = capacity;
+  }
+  operand->value_offset = index->prefix_value_used;
+  operand->value_length = (uint16_t)written;
+  memcpy(*index->prefix_value_arena + index->prefix_value_used, bytes, written);
+  index->prefix_value_used = needed;
+  operand->value_state = PREFIX_VALUE_KNOWN;
+  *value = *index->prefix_value_arena + operand->value_offset;
+  *length = written;
+  return true;
 }
 
 /* A temporary local assignment replaces the whole inherited set, not just
@@ -21828,71 +21913,55 @@ static SHELL_NONNULL(1, 2, 6, 7) shell_flow_env_alternatives_t
     out.count = 1;
     return out;
   }
-  /* Evaluate only the selected pure assignment dependency chain. For
-   * multiple prefixes require an independently passive source census:
-   * a sibling's effectful expansion must not be presumed irrelevant. */
-  const char *name, *actual;
-  size_t width;
   uint8_t count = index->prefix_count[owner];
-  if (count == 1u && !local->flags && local->value) {
-    env_flow_context_t view = *ctx;
-    entry_scalar_arguments_t *scalar = index->scalar;
-    if (scalar && !scalar->flow && scalar->prepare_main)
-      *error = scalar->prepare_main(scalar->main_context);
-    if (!view.flow && scalar)
-      view.flow = scalar->flow;
+  if (!count || local->flags || !local->value)
+    goto opaque;
+  if (count > 1u && (!prepare_prefix_order(ctx->graph, index, error) ||
+                     shell_flow_owner_contains(&index->prefix_blocked, owner)))
+    goto opaque;
+  env_flow_context_t view = *ctx;
+  entry_scalar_arguments_t *scalar = index->scalar;
+  if (scalar && !scalar->flow && scalar->prepare_main)
+    *error = scalar->prepare_main(scalar->main_context);
+  if (!view.flow && scalar)
+    view.flow = scalar->flow;
+  if (*error != SG_OK || !scalar)
+    goto opaque;
+  if (count == 1u) {
     local_assignment_value_t query = {{&view, scalar, error}, owner};
-    if (*error == SG_OK &&
-        shell_word_write_bound_assignment_value(
+    if (!shell_word_write_bound_assignment_value(
             local->value, local->value_len, local_assignment_lookup, &query,
             ctx->graph->entry_character_mode, storage,
-            SG_EFFECT_MAX_OPERAND_TEXT, &length)) {
-      out.literals[0] = (shell_flow_env_literal_t){storage, length};
-      out.count = 1u;
-      return out;
+            SG_EFFECT_MAX_OPERAND_TEXT, &length))
+      goto opaque;
+  } else {
+    /* The cache belongs to the exact incoming flow and assignment
+     * census. A context without a retained flow identity cannot reuse
+     * a previously cached capture strengthening. */
+    if (!index->prefix_value_ready || !ctx->flow ||
+        index->prefix_value_flow != ctx->flow ||
+        index->prefix_value_generation != ctx->generation) {
+      index->prefix_value_ready = true;
+      index->prefix_value_flow = ctx->flow;
+      index->prefix_value_generation = ctx->generation;
+      index->prefix_value_used = 0u;
+      for (uint16_t j = 0; j < index->prefix_order_count; ++j)
+        index->prefix_order[j].value_state = 0u;
     }
-    goto opaque;
+    env_prefix_operand_t *selected =
+        prefix_predecessor(index, owner, local->name, local->name_len,
+                           (uintptr_t)local->name + 1u, scalar->visits, error);
+    const char *actual;
+    prefix_materialization_t query = {
+        {&view, scalar, error}, index, owner, (uintptr_t)local->name};
+    if (!selected || selected->doc != local || *error != SG_OK ||
+        !materialize_prefix_operand(&query, selected, &actual, &length))
+      goto opaque;
+    memcpy(storage, actual, length);
   }
-  if (count > 1u && env_prefix_copy_source(local, &name, &width)) {
-    if (count > 1u) {
-      if (!prepare_prefix_order(ctx->graph, index, error) ||
-          shell_flow_owner_contains(&index->prefix_blocked, owner))
-        goto opaque;
-      const shell_dep_doc_t *selected = local;
-      for (;;) {
-        const shell_dep_doc_t *previous = prefix_predecessor(
-            index, owner, name, width, (uintptr_t)selected->name,
-            index->scalar->visits, error);
-        if (*error != SG_OK)
-          goto opaque;
-        if (!previous)
-          break;
-        if (shell_dep_doc_write_exact_scalar_value(
-                previous, storage, SG_EFFECT_MAX_OPERAND_TEXT, &length)) {
-          out.literals[0] = (shell_flow_env_literal_t){storage, length};
-          out.count = 1u;
-          return out;
-        }
-        if (!env_prefix_copy_source(previous, &name, &width))
-          goto opaque;
-        selected = previous;
-      }
-    }
-    env_flow_context_t view = *ctx;
-    entry_scalar_arguments_t *scalar = index->scalar;
-    if (scalar && !scalar->flow && scalar->prepare_main)
-      *error = scalar->prepare_main(scalar->main_context);
-    if (!view.flow && scalar)
-      view.flow = scalar->flow;
-    env_bound_scalar_t query = {&view, scalar, error};
-    if (env_bound_scalar_value(name, width, owner, &actual, &length, &query) &&
-        length <= SG_EFFECT_MAX_OPERAND_TEXT) {
-      memcpy(storage, actual, length);
-      out.literals[0] = (shell_flow_env_literal_t){storage, length};
-      out.count = 1;
-      return out;
-    }
-  }
+  out.literals[0] = (shell_flow_env_literal_t){storage, length};
+  out.count = 1u;
+  return out;
 opaque:
   out.opaque_value = true;
   return out;
@@ -46818,7 +46887,8 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12, 13, 14) sg_error_t
                 effect_argv_cache_status_t *argv_cache,
                 background_reset_schedule_t *reset_schedule,
                 snapshot_restore_memo_t **snapshot_restore,
-                shell_flow_literal_scalar_catalog_t *scalar_catalog) {
+                shell_flow_literal_scalar_catalog_t *scalar_catalog,
+                char **prefix_value_arena) {
   effect_file_join_t file_join;
   file_join.kind = SG_EFFECT_NONE;
   effect_incidence_t incidence;
@@ -46895,6 +46965,9 @@ static SHELL_NONNULL(1, 2, 3, 6, 7, 8, 9, 11, 12, 13, 14) sg_error_t
   env_prefix.active_flow = NULL;
   env_prefix.active_generation = 0u;
   env_prefix.prefix_order_ready = false;
+  env_prefix.prefix_value_ready = false;
+  env_prefix.prefix_value_arena = prefix_value_arena;
+  env_prefix.prefix_value_used = env_prefix.prefix_value_capacity = 0u;
   /* Key-only pipe rules need this table without preparing an environment
    * census. A changed census invalidates agreement, not the table itself. */
   env_prefix.pipe_orders[0] = env_prefix.pipe_orders[1] = 0;
@@ -48574,10 +48647,12 @@ sg_error_t sg_effect_eval(const sg_effect_plan_t *plan,
   background_reset_schedule_t reset_schedule = {0};
   snapshot_restore_memo_t *snapshot_restore = NULL;
   shell_flow_literal_scalar_catalog_t scalar_catalog = {0};
+  char *prefix_value_arena = NULL;
   sg_error_t error = effect_eval(
       plan, graph, out, arguments, can_trace ? &context : NULL, &keys,
       &environment_rows, &limit_rows, &setup_limit_rows, covers, &argv_cache,
-      &reset_schedule, &snapshot_restore, &scalar_catalog);
+      &reset_schedule, &snapshot_restore, &scalar_catalog, &prefix_value_arena);
+  free(prefix_value_arena);
   shell_flow_literal_scalar_catalog_destroy(&scalar_catalog);
   if (snapshot_restore)
     free(snapshot_restore->copy_input);
