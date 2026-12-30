@@ -4391,6 +4391,20 @@ bool shell_flow_scalar_copy_source(const shell_dep_graph_t *dep,
              &dep->nodes[point->job_capture_document].doc, name, length);
 }
 
+static SHELL_NONNULL(1, 2) bool flow_literal_scalar_scope_barrier(
+    const shell_dep_graph_t *dep, const shell_flow_point_t *point) {
+  const shell_dep_node_t *node =
+      point->owner < dep->node_count ? &dep->nodes[point->owner] : NULL;
+  bool child = node && ((node->type == SHELL_NODE_CMD &&
+                         (node->cmd.group_kinds & SHELL_GROUP_SUBSHELL)) ||
+                        (node->type == SHELL_NODE_GROUP &&
+                         node->group.kind == SHELL_GROUP_SUBSHELL));
+  return child || point->kind == SHELL_FLOW_SCOPE_ENTRY ||
+         point->kind == SHELL_FLOW_SCOPE_RESTORE ||
+         point->kind == SHELL_FLOW_TEMP_OPTIND_SETUP ||
+         point->kind == SHELL_FLOW_PIPELINE_STATUS;
+}
+
 static SHELL_NONNULL(1, 2, 3, 4, 6) void flow_project_entry_scalar(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
     const shell_flow_command_index_t *commands,
@@ -4412,20 +4426,13 @@ static SHELL_NONNULL(1, 2, 3, 4, 6) void flow_project_entry_scalar(
     const shell_flow_point_t *point = &flow->points[at];
     const shell_dep_node_t *node =
         point->owner < dep->node_count ? &dep->nodes[point->owner] : NULL;
-    bool child = node && ((node->type == SHELL_NODE_CMD &&
-                           (node->cmd.group_kinds & SHELL_GROUP_SUBSHELL)) ||
-                          (node->type == SHELL_NODE_GROUP &&
-                           node->group.kind == SHELL_GROUP_SUBSHELL));
     bool can_change_on_setup =
         point->kind == SHELL_FLOW_FILE_SETUP &&
         !(node && node->type == SHELL_NODE_CMD &&
           shell_dep_literal_setup_preserves_scalars(&node->cmd));
-    if (child ||
+    if (flow_literal_scalar_scope_barrier(dep, point) ||
         flow_job_clobbers_scalar(dep, point, doc->name, doc->name_len) ||
-        point->kind == SHELL_FLOW_SCOPE_ENTRY ||
-        point->kind == SHELL_FLOW_SCOPE_RESTORE || can_change_on_setup ||
-        point->kind == SHELL_FLOW_TEMP_OPTIND_SETUP ||
-        point->kind == SHELL_FLOW_PIPELINE_STATUS)
+        can_change_on_setup)
       shell_flow_point_insert(&barriers, at);
   }
   shell_flow_barrier_origin_index(flow, schedule, SHELL_FLOW_ENTRY_ID,
@@ -4474,6 +4481,58 @@ void shell_flow_entry_scalar_named_index_build(
       selected = at;
   }
   flow_project_entry_scalar(dep, flow, commands, schedule, selected, out);
+}
+
+void shell_flow_literal_scalar_origin_index(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule, const char *name, size_t length,
+    uint8_t documents[SHELL_DEP_MAX_NODES]) {
+  shell_flow_point_set_t barriers;
+  uint16_t pristine[SHELL_FLOW_MAX_POINTS], origins[SHELL_FLOW_MAX_POINTS];
+  flow_capture_pristine_names(dep, flow, schedule, name, length, pristine);
+  flow_capture_barriers(dep, flow, name, length, &barriers);
+  for (uint16_t at = 0; at < flow->point_count; ++at)
+    if (flow_literal_scalar_scope_barrier(dep, &flow->points[at]))
+      shell_flow_point_insert(&barriers, at);
+  shell_flow_barrier_origin_index(flow, schedule, SHELL_FLOW_ENTRY_ID,
+                                  &barriers, origins);
+  memset(documents, SHELL_FLOW_NO_OWNER, SHELL_DEP_MAX_NODES);
+  shell_flow_owner_set_t mixed = {0}, seen = {0};
+  uint8_t literal[SHELL_FLOW_MAX_POINTS];
+  memset(literal, SHELL_FLOW_NO_OWNER, flow->point_count);
+  for (uint16_t at = 0; at < flow->point_count; ++at) {
+    const shell_flow_point_t *point = &flow->points[at];
+    if (pristine[at] != SHELL_FLOW_ENTRY_ID)
+      continue;
+    if (point->kind == SHELL_FLOW_ENTRY_SCALAR_STORE) {
+      uint8_t alias = flow->entry_scalar_alias_value[point->owner];
+      literal[at] = alias ? alias - 1u : point->entry_scalar_document;
+    } else if (point->kind == SHELL_FLOW_JOB_CAPTURE &&
+               !dep->nodes[point->owner].cmd.status_job_handle_copy &&
+               !dep->nodes[point->owner].cmd.status_last_job_capture) {
+      /* The normalized later literal store alone uses this successful
+       * save recipe without either job-handle certificate. */
+      literal[at] = point->job_capture_document;
+    }
+  }
+  for (uint16_t j = 0; j < commands->invocation_count; ++j) {
+    uint16_t at = commands->invocation[j], origin = origins[at];
+    uint8_t owner = flow->points[at].owner;
+    const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
+    uint8_t doc = origin < flow->point_count && !cmd->status_pipeline &&
+                          !(cmd->group_kinds & SHELL_GROUP_SUBSHELL)
+                      ? literal[origin]
+                      : SHELL_FLOW_NO_OWNER;
+    if (shell_flow_owner_contains(&seen, owner) && documents[owner] != doc)
+      shell_flow_owner_insert(&mixed, owner);
+    documents[owner] = doc;
+    shell_flow_owner_insert(&seen, owner);
+  }
+  for (uint8_t owner = shell_flow_owner_next(&mixed, 0u);
+       owner != SHELL_FLOW_NO_OWNER;
+       owner = shell_flow_owner_next(&mixed, (uint8_t)(owner + 1u)))
+    documents[owner] = SHELL_FLOW_NO_OWNER;
 }
 
 void shell_flow_saved_decimal_capture_sources(

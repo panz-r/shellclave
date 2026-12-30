@@ -5771,6 +5771,43 @@ static void later_plain_literal_store_has_a_separate_failure_path(void) {
   }
 }
 
+static void later_literal_values_use_common_reaching_origin_query(void) {
+  static shell_dep_graph_t dep;
+  static const struct {
+    const char *source, *expected;
+  } cases[] = {
+      {"value=old; inspect; value=blue && consume", "blue"},
+      {"value=old; inspect; value=blue; consume", NULL},
+      {"value=old; inspect; value=blue || consume", "old"},
+  };
+  for (unsigned j = 0; j < sizeof cases / sizeof *cases; ++j) {
+    CHECK(shellsplit_test_dep_graph_parse(cases[j].source,
+                                          strlen(cases[j].source), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    shell_flow_graph_t graph;
+    CHECK(shell_flow_graph_build(&dep, &graph));
+    shell_flow_point_set_t reached;
+    shell_flow_schedule_t schedule;
+    shell_flow_command_index_t commands;
+    shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_schedule_build(&graph, &reached, &schedule);
+    shell_flow_command_index_build(&graph, &reached, &commands);
+    uint8_t docs[SHELL_DEP_MAX_NODES];
+    shell_flow_literal_scalar_origin_index(&dep, &graph, &commands, &schedule,
+                                           "value", 5u, docs);
+    CHECK(commands.invocation_count == 2);
+    uint8_t doc = docs[graph.points[commands.invocation[1]].owner];
+    if (!cases[j].expected)
+      CHECK(doc == SHELL_FLOW_NO_OWNER);
+    else {
+      CHECK(doc < dep.node_count);
+      CHECK(dep.nodes[doc].doc.value_len == strlen(cases[j].expected));
+      CHECK(!memcmp(dep.nodes[doc].doc.value, cases[j].expected,
+                    strlen(cases[j].expected)));
+    }
+  }
+}
+
 static void named_entry_scalar_uses_its_latest_prefix_store(void) {
   static shell_dep_graph_t dep;
   static const char source[] =
@@ -22800,6 +22837,7 @@ int main(void) {
   immediate_scalar_guard_keeps_exact_bytes_and_agreeing_counts();
   scalar_length_uses_only_the_attested_exec_locale_lane();
   later_plain_literal_store_has_a_separate_failure_path();
+  later_literal_values_use_common_reaching_origin_query();
   named_entry_scalar_uses_its_latest_prefix_store();
   entry_scalar_origin_is_shared_until_any_possible_write();
   unproved_decimal_range_replaces_but_does_not_attest_register();
