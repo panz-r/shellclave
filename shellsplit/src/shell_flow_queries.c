@@ -4927,8 +4927,15 @@ static SHELL_NONNULL(1, 2) void flow_catalog_add_printf_contributors(
 
 static SHELL_NONNULL(1) uint8_t
     flow_getopts_optarg_token(const shell_dep_getopts_fresh_result_t *result) {
-  return result->optarg_present ? FLOW_SCALAR_SET_OPAQUE_TOKEN
-                                : FLOW_SCALAR_UNSET_TOKEN;
+  if (!result->optarg_present)
+    return FLOW_SCALAR_UNSET_TOKEN;
+  if (!result->optarg_length_known)
+    return FLOW_SCALAR_SET_OPAQUE_TOKEN;
+  if (!result->optarg_length)
+    return FLOW_SCALAR_SET_EMPTY_TOKEN;
+  return result->optarg_length <= FLOW_SCALAR_BYTE_COUNT_MAX
+             ? (uint8_t)(FLOW_SCALAR_BYTE_COUNT_BASE + result->optarg_length)
+             : FLOW_SCALAR_SET_NONEMPTY_TOKEN;
 }
 
 static SHELL_NONNULL(1, 2) void flow_catalog_add_target_name(

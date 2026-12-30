@@ -4971,6 +4971,22 @@ static void test_effective_launch_environment(void) {
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
   CHECK(sg_result_deciding_policy(&result).effect_rule_id == 60100);
   check_with_limits(gate,
+                    "OPTIND=1 && getopts a: choice -a '' && "
+                    "VERIFY=${OPTARG-on} publish_fixture",
+                    &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate,
+                    "OPTIND=1 && getopts a: choice -a x && "
+                    "VERIFY=${OPTARG:+on} publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "OPTIND=1 && getopts :a: choice -a && VERIFY=${OPTARG:+on} "
+                    "publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "OPTIND=1 && getopts a: choice -a \"$unknown\" && "
+                    "VERIFY=${OPTARG:+on} publish_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate,
                     "OPTARG=on; OPTIND=1 && getopts a choice -a && "
                     "VERIFY=$OPTARG publish_fixture",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
@@ -17276,6 +17292,16 @@ static void test_label_bounds_actual_argv_bytes(void) {
   model.from_end = false;
   model.argument = 1u;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(
+      gate, "OPTIND=1 && getopts a: choice -a long && label \"$OPTARG\"",
+      &length_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "OPTIND=1 && getopts a: choice -a ab && label \"$OPTARG\"",
+                    &length_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "OPTIND=1 && getopts a: choice -a \"$unknown\" && label \"$OPTARG\"",
+      &length_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   length_limits.entry_character_mode = SHELL_DEP_ENTRY_CHARACTERS_UTF8;
   CHECK(sg_gate_set_entry_character_mode(
             gate, SHELL_DEP_ENTRY_CHARACTERS_UTF8) == SG_OK);
