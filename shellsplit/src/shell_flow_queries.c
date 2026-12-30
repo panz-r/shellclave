@@ -4157,6 +4157,9 @@ static uint8_t flow_job_join(uint8_t old, uint8_t after) {
 /* A selected scalar can demand a transitive set of saved-child copies.
  * Track no more than logarithmically many additional names and allocate
  * their histories only when this query actually discovers them. */
+enum { FLOW_JOB_WAIT_RESULT_TOKEN = SHELL_FLOW_NO_OWNER - 1u };
+_Static_assert(SHELL_DEP_MAX_NODES < FLOW_JOB_WAIT_RESULT_TOKEN,
+               "symbolic result token is distinct from biased launch IDs");
 enum { FLOW_JOB_COPY_LANES = 10 };
 _Static_assert(SHELL_FLOW_MAX_POINTS < (1u << FLOW_JOB_COPY_LANES),
                "job query lane budget must cover graph logarithm");
@@ -4173,6 +4176,10 @@ typedef struct {
   uint8_t *saved;       /* Optional second lane for one named scalar. */
   uint16_t *attributes; /* One bit per tracked name, on demand. */
   flow_job_copy_lane_t copy[FLOW_JOB_COPY_LANES];
+  /* Optional symbolic source for an already certified raw wait result.
+   * This token is not a launch owner and survives only successful copies. */
+  shell_dep_wait_scalar_t result_seed;
+  uint16_t result_point;
   unsigned copy_count;
   const char *name;
   size_t length;
@@ -4210,6 +4217,12 @@ static SHELL_NONNULL(1, 2, 3) bool flow_pristine_name_clobbered(
   if (point->kind == SHELL_FLOW_INVOKE)
     opaque = !shell_dep_job_analysis_preserves_scalar(
         &dep->nodes[point->owner].cmd, name, length);
+  if (point->kind == SHELL_FLOW_INVOKE && opaque) {
+    shell_dep_wait_result_request_t request;
+    if (shell_dep_wait_parent_result_request(&dep->nodes[point->owner].cmd,
+                                             &request))
+      opaque = false; /* A certified result write installs no attributes. */
+  }
   if (point->kind == SHELL_FLOW_FILE_SETUP)
     opaque = !shell_dep_literal_setup_preserves_scalars(
         &dep->nodes[point->owner].cmd);
@@ -4532,6 +4545,18 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
       if (flow_job_clobbers_scalar(dep, point, state->copy[j].name,
                                    state->copy[j].length))
         copy[j] = SHELL_FLOW_NO_OWNER;
+  }
+  if (state->result_seed.name && at == state->result_point) {
+    const shell_dep_wait_scalar_t *seed = &state->result_seed;
+    if (state->saved && state->length == seed->length &&
+        !memcmp(state->name, seed->name, seed->length))
+      saved =
+          attributes & 1u ? SHELL_FLOW_NO_OWNER : FLOW_JOB_WAIT_RESULT_TOKEN;
+    for (unsigned j = 0; j < state->copy_count; ++j)
+      if (state->copy[j].length == seed->length &&
+          !memcmp(state->copy[j].name, seed->name, seed->length))
+        copy[j] = attributes & (2u << j) ? SHELL_FLOW_NO_OWNER
+                                         : FLOW_JOB_WAIT_RESULT_TOKEN;
   }
   shell_flow_adjacency_t next = shell_flow_outgoing(graph, at);
   for (uint16_t e = 0; e < next.count; ++e) {
@@ -4863,6 +4888,8 @@ static SHELL_NONNULL(1, 2) unsigned flow_wait_operand_candidates(
   return result;
 }
 
+enum { FLOW_WAIT_RESULT_ALIAS = 4u };
+
 typedef struct {
   const char *name;
   size_t length;
@@ -4886,7 +4913,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) void flow_wait_predicate_aliases(
     const shell_flow_schedule_t *schedule,
     const shell_flow_wait_result_candidates_t *candidates,
     uint8_t captures[2][SHELL_FLOW_MAX_POINTS],
-    uint8_t aliases[2][SHELL_FLOW_MAX_POINTS]) {
+    uint8_t aliases[2][SHELL_FLOW_MAX_POINTS], uint16_t success) {
   flow_wait_alias_use_t *uses = NULL;
   size_t count = 0u;
   unsigned roles =
@@ -4944,14 +4971,19 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6) void flow_wait_predicate_aliases(
       flow_job_state_t state = {.saved = saved,
                                 .attributes = attributes,
                                 .name = name,
-                                .length = length};
+                                .length = length,
+                                .result_seed = candidates->request.result,
+                                .result_point = success};
       uint8_t *histories = flow_prepare_job_copies(dep, graph, &state);
       flow_job_propagate(dep, graph, schedule, &state);
       free(histories);
-      for (size_t j = first; j < end; ++j)
+      for (size_t j = first; j < end; ++j) {
+        if (saved[uses[j].at] == FLOW_JOB_WAIT_RESULT_TOKEN)
+          aliases[uses[j].side][uses[j].at] |= FLOW_WAIT_RESULT_ALIAS;
         for (unsigned k = 0; k < roles; ++k)
           if (saved[uses[j].at] == candidates->owners[k] + 1u)
             aliases[uses[j].side][uses[j].at] |= (uint8_t)(1u << k);
+      }
     }
     first = end;
   }
@@ -4982,7 +5014,7 @@ bool shell_flow_wait_result_routes(
       return false;
   uint8_t aliases[2][SHELL_FLOW_MAX_POINTS] = {{0}};
   flow_wait_predicate_aliases(dep, graph, schedule, candidates, captures,
-                              aliases);
+                              aliases, success);
   memset(routes, 0, graph->point_count * sizeof routes[0]);
   enum { MAY_ALIAS = 1u, DISTINCT = 2u };
   uint8_t distinct[SHELL_FLOW_MAX_POINTS] = {[SHELL_FLOW_ENTRY_ID] = MAY_ALIAS};
@@ -5004,14 +5036,17 @@ bool shell_flow_wait_result_routes(
       const shell_dep_cmd_t *cmd = &dep->nodes[point->owner].cmd;
       shell_dep_scalar_comparison_t comparison;
       if (shell_dep_scalar_string_comparison(cmd, &comparison)) {
-        unsigned left = aliases[0][at], right = aliases[1][at];
+        unsigned left = aliases[0][at] & selected;
+        unsigned right = aliases[1][at] & selected;
         guard = count == 2u && candidates->owners[0] != candidates->owners[1] &&
                 (left | right) == selected && !(left & right);
         if (before & selected) {
-          if (flow_wait_same_scalar(comparison.left, comparison.left_length,
+          if ((aliases[0][at] & FLOW_WAIT_RESULT_ALIAS) ||
+              flow_wait_same_scalar(comparison.left, comparison.left_length,
                                     result))
             equal_candidates = right;
-          else if (flow_wait_same_scalar(comparison.right,
+          else if ((aliases[1][at] & FLOW_WAIT_RESULT_ALIAS) ||
+                   flow_wait_same_scalar(comparison.right,
                                          comparison.right_length, result))
             equal_candidates = left;
         }
