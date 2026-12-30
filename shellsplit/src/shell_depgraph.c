@@ -16094,6 +16094,27 @@ bool shell_dep_literal_command_preserves_scalar(const shell_dep_cmd_t *cmd,
          shell_dep_job_analysis_preserves_scalar(cmd, name, length);
 }
 
+bool shell_dep_literal_builtin_preserves_scalar(const shell_dep_cmd_t *cmd,
+                                                const char *name,
+                                                size_t length) {
+  if (!cmd->effective_command_known ||
+      cmd->effective_command_token >= cmd->token_count ||
+      !dep_builtin_return_wrapper(cmd->effective_command_wrapper) ||
+      cmd->kind != SHELL_COMMAND_SIMPLE || cmd->has_redirections ||
+      cmd->backgrounded || cmd->status_pipeline ||
+      cmd->pipeline_time_mode != SHELL_PIPE_TIME_NONE ||
+      (cmd->group_kinds & SHELL_GROUP_SUBSHELL))
+    return false;
+  unsigned head = cmd->effective_command_token;
+  dep_token_t target = {cmd->tokens[head], cmd->token_lens[head]};
+  if (!dep_token_static_equals(&target, "printf") &&
+      !dep_token_static_equals(&target, ":") &&
+      !dep_token_static_equals(&target, "true") &&
+      !dep_token_static_equals(&target, "false"))
+    return false;
+  return shell_dep_literal_command_preserves_scalar(cmd, name, length);
+}
+
 /* A wrapped builtin return still needs literal arguments and admitted
  * physical setup. Reuse the effective lookup certificate and the same
  * argument check as the direct external shape. */

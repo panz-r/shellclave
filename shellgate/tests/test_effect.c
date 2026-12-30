@@ -12403,6 +12403,21 @@ test_read_inline_delivery_waives_only_empty_or_complete_records(void) {
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "IFS= read -r item < <(printf 'record\\n') <queue",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "IFS= read -r item < <(printf record) || { :; ingest \"$item\"; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "IFS= read -r item < <(printf record) || "
+        "{ printf -v note '%s' debug; ingest \"$item\"; }",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "IFS= read -r item < <(printf record) || "
+        "{ printf -v item '%s' debug; ingest \"$item\"; }",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(
+      gate,
+      "IFS= read -r item < <(printf record) || { false && ingest \"$item\"; }",
+      SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "IFS= read -r item < <(printf record) || ingest \"$other\"",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "IFS= read -r item < <(printf '%s')", SG_EFFECT_NO_MATCH, 0, 0);

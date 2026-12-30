@@ -3783,6 +3783,12 @@ shell_dep_command_path_word_origin(const shell_dep_graph_t *graph,
  * the call assigned it, what bytes it received, or its later value. */
 bool shell_dep_read_plain_target(const shell_dep_cmd_t *cmd, const char **name,
                                  size_t *length) SHELL_NONNULL(1, 2, 3);
+/* A bounded Bash builtin invocation can preserve a selected scalar while
+ * returning its own status. No descriptor setup, wrappers that replace
+ * the shell, scope transition, or unproved argv writes are certified. */
+bool shell_dep_literal_builtin_preserves_scalar(const shell_dep_cmd_t *cmd,
+                                                const char *name, size_t length)
+    SHELL_NONNULL(1, 2);
 
 typedef struct {
   size_t bytes; /* Supplied raw bytes before the first LF, excluding it. */

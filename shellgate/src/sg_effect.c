@@ -28738,6 +28738,14 @@ static SHELL_NONNULL(1, 2, 4) bool same_read_recovery_reached(
   if (!shell_dep_read_plain_target(
           &graph->nodes[flow->points[source].owner].cmd, &name, &length))
     return true;
+  shell_flow_owner_set_t transparent = {0};
+  for (uint16_t at = 0; at < flow->point_count; ++at) {
+    const shell_flow_point_t *point = &flow->points[at];
+    if (point->kind == SHELL_FLOW_INVOKE &&
+        shell_dep_literal_builtin_preserves_scalar(
+            &graph->nodes[point->owner].cmd, name, length))
+      shell_flow_owner_insert(&transparent, point->owner);
+  }
   shell_flow_point_set_t roots = {0}, deadlines = {0}, reached;
   shell_flow_edge_cuts_t cuts = {0};
   shell_flow_point_insert(&roots, source);
@@ -28779,6 +28787,12 @@ static SHELL_NONNULL(1, 2, 4) bool same_read_recovery_reached(
       if (shell_dep_scalar_string_comparison(cmd, &comparison))
         continue; /* Passive; neither result proves the record empty. */
     }
+    if (!complete &&
+        (point->kind == SHELL_FLOW_INVOKE ||
+         point->kind == SHELL_FLOW_RETURN_SUCCESS ||
+         point->kind == SHELL_FLOW_RETURN_FAILURE) &&
+        shell_flow_owner_contains(&transparent, point->owner))
+      continue;
     if (!complete)
       shell_flow_point_insert(&deadlines, at);
     for (uint8_t e = 0; e < point->successor_count; ++e)
