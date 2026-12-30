@@ -3751,10 +3751,25 @@ static bool positional_field_byte(unsigned char byte, size_t offset,
   return true;
 }
 
+/* Nested composed replacement queries are demand-only and share a single
+ * visit budget. The depth cap bounds transient stack space even when a
+ * source occurrence was lowered at more than one status port. */
+static bool flow_positional_field_impl(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_schedule_t *schedule,
+    const shell_flow_positional_frame_t *frames, uint8_t owner, unsigned index,
+    char *destination, size_t capacity, size_t *written, bool *known,
+    uint32_t *remaining, unsigned depth);
+
 typedef struct {
   const shell_dep_graph_t *dep;
+  const shell_flow_graph_t *flow;
+  const shell_flow_schedule_t *schedule;
+  const shell_flow_positional_frame_t *frames;
   shell_flow_positional_frame_t frame;
   uint32_t *remaining;
+  uint8_t owner;
+  unsigned depth;
   bool limited;
   char value[SHELL_REACHED_VECTOR_CAPACITY];
 } selected_replacement_composition_t;
@@ -3778,6 +3793,16 @@ selected_replacement_position(unsigned index, const char **value,
   if (reached_positional_scalar_bytes(c->dep, c->frame, index, c->value, length,
                                       c->remaining, &c->limited))
     return SHELL_WORD_SCALAR_SET;
+  if (index && index != SHELL_WORD_POSITIONAL_JOINED_REQUEST && !c->limited &&
+      (c->frame.count == UINT8_MAX || index <= c->frame.count)) {
+    bool known;
+    if (!flow_positional_field_impl(
+            c->dep, c->flow, c->schedule, c->frames, c->owner, index, c->value,
+            sizeof c->value, length, &known, c->remaining, c->depth + 1u))
+      c->limited = true;
+    else if (known)
+      return SHELL_WORD_SCALAR_SET;
+  }
   if (index && index != SHELL_WORD_POSITIONAL_JOINED_REQUEST &&
       c->frame.count != UINT8_MAX)
     return index > c->frame.count ? SHELL_WORD_SCALAR_UNSET
@@ -3785,15 +3810,16 @@ selected_replacement_position(unsigned index, const char **value,
   return SHELL_WORD_SCALAR_UNKNOWN;
 }
 
-bool shell_flow_positional_field_with_frames_limited(
+static bool flow_positional_field_impl(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
     const shell_flow_schedule_t *schedule,
     const shell_flow_positional_frame_t *frames, uint8_t owner, unsigned index,
     char *destination, size_t capacity, size_t *written, bool *known,
-    uint32_t *remaining) {
+    uint32_t *remaining, unsigned depth) {
   *known = false;
   *written = 0u;
-  if (!schedule->acyclic || !index || index > SHELL_DEP_MAX_TOKENS)
+  if (depth >= 8u || !schedule->acyclic || !index ||
+      index > SHELL_DEP_MAX_TOKENS)
     return true;
   uint32_t base_charge = 3u * flow->point_count;
   if (base_charge > *remaining)
@@ -4112,6 +4138,11 @@ bool shell_flow_positional_field_with_frames_limited(
               }
               selected_replacement_composition_t composition = {
                   .dep = dep,
+                  .flow = flow,
+                  .schedule = schedule,
+                  .frames = frames,
+                  .owner = point->owner,
+                  .depth = depth,
                   .frame = frames[point->owner],
                   .remaining = remaining};
               char actual[SHELL_REACHED_VECTOR_CAPACITY];
@@ -4180,6 +4211,17 @@ bool shell_flow_positional_field_with_frames_limited(
     *written = extent;
   }
   return true;
+}
+
+bool shell_flow_positional_field_with_frames_limited(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_schedule_t *schedule,
+    const shell_flow_positional_frame_t *frames, uint8_t owner, unsigned index,
+    char *destination, size_t capacity, size_t *written, bool *known,
+    uint32_t *remaining) {
+  return flow_positional_field_impl(dep, flow, schedule, frames, owner, index,
+                                    destination, capacity, written, known,
+                                    remaining, 0u);
 }
 
 bool shell_flow_positional_field_limited(const shell_dep_graph_t *dep,
