@@ -12820,7 +12820,8 @@ static SHELL_NONNULL(1, 2) const shell_dep_word_value_t
   shell_flow_positional_frame_t frame = *reached;
   if (sliced && !shell_reached_positional_slice_frame(&frame, slice))
     return NULL;
-  if (frame.owner == SHELL_FLOW_NO_OWNER && frame.count)
+  if (frame.count == UINT8_MAX ||
+      (!whole && frame.owner == SHELL_FLOW_NO_OWNER && frame.count))
     return NULL;
   uint32_t remaining = SG_EFFECT_MAX_VISITS - *memo->visits;
   bool limited = false;
@@ -12831,6 +12832,11 @@ static SHELL_NONNULL(1, 2) const shell_dep_word_value_t
                       &limited)
       : affixed ? shell_reached_affixed_vector_materialize(
                       query->subjects->graph, frame, &affix,
+                      &query->subjects->argv_cache->positional_rows, &remaining,
+                      &limited)
+      : whole   ? shell_reached_selected_vector_materialize(
+                      query->subjects->graph, memo->flow, memo->schedule,
+                      memo->positional, query->owner, frame,
                       &query->subjects->argv_cache->positional_rows, &remaining,
                       &limited)
                 : shell_reached_vector_materialize(

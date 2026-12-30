@@ -10100,6 +10100,11 @@ static void positional_vector_views(void) {
                                             &remaining));
   CHECK(known && width == 1 && bytes[0] == 'b');
   shell_reached_vector_cache_t cache = {0};
+  const shell_dep_word_value_t *base =
+      shell_reached_selected_vector_materialize(&dep, &flow, &schedule, frames,
+                                                owner, frames[owner], &cache,
+                                                &remaining, &limited);
+  CHECK(base && base->length == 8 && !memcmp(base->netargv, "1:a,1:b,", 8));
   shell_word_positional_affix_t affix;
   CHECK(shell_word_positional_affixes("x\"$@\"y", 6, &affix));
   const shell_dep_word_value_t *wrapped =

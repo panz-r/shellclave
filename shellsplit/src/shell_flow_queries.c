@@ -2801,6 +2801,38 @@ static SHELL_NONNULL(1, 2, 4, 5) const shell_dep_word_value_t
   return &row->value;
 }
 
+const shell_dep_word_value_t *shell_reached_selected_vector_materialize(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_schedule_t *schedule,
+    const shell_flow_positional_frame_t *frames, uint8_t owner,
+    shell_flow_positional_frame_t frame, shell_reached_vector_cache_t *cache,
+    uint32_t *remaining, bool *limited) {
+  if (frame.owner != SHELL_FLOW_NO_OWNER || !frame.count)
+    return shell_reached_vector_materialize(dep, frame, cache, remaining,
+                                            limited);
+  if (frame.count == UINT8_MAX)
+    return NULL;
+  unsigned char bytes[SHELL_REACHED_VECTOR_CAPACITY];
+  char field[SHELL_REACHED_VECTOR_CAPACITY];
+  size_t used = 0u;
+  for (unsigned index = 1u; index <= frame.count; ++index) {
+    size_t width, encoded;
+    bool known;
+    if (!shell_flow_positional_field_with_frames_limited(
+            dep, flow, schedule, frames, owner, frame.skipped + index, field,
+            sizeof field, &width, &known, remaining)) {
+      *limited = true;
+      return NULL;
+    }
+    if (!known ||
+        shell_netstring_write(bytes + used, sizeof bytes - used, field, width,
+                              &encoded) != SHELL_NETSTRING_OK)
+      return NULL;
+    used += encoded;
+  }
+  return reached_netargv_materialize(cache, bytes, used, remaining, limited);
+}
+
 const shell_dep_word_value_t *shell_reached_affixed_vector_materialize(
     const shell_dep_graph_t *dep, shell_flow_positional_frame_t frame,
     const shell_word_positional_affix_t *affix,
@@ -3432,10 +3464,10 @@ bool shell_reached_positional_prepare(
       if (shell_expand_positional_word(cmd->tokens[token],
                                        cmd->token_lens[token]) ==
           SHELL_POSITIONAL_WORD_VECTOR) {
-        if ((frame.owner != SHELL_FLOW_NO_OWNER || !frame.count) &&
-            !out->values[owner])
-          out->values[owner] = shell_reached_vector_materialize(
-              dep, frame, &out->cache, remaining, &limited);
+        if (frame.count != UINT8_MAX && !out->values[owner])
+          out->values[owner] = shell_reached_selected_vector_materialize(
+              dep, &flow, &schedule, out->frames, owner, frame, &out->cache,
+              remaining, &limited);
       } else {
         shell_word_positional_slice_t slice;
         if (shell_word_quoted_positional_slice(
