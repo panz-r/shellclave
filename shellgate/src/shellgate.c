@@ -2529,7 +2529,7 @@ sg_error_t sg_gate_evaluate(sg_gate_t *gate, const char *cmd, size_t cmd_len,
   shell_reached_positional_arguments_t reached = {0};
   sg_error_t status =
       sg_gate_evaluate_body(gate, cmd, cmd_len, buf, buf_size, out, &reached);
-  shell_reached_vector_destroy(&reached.cache);
+  shell_reached_positional_destroy(&reached);
   if (status != SG_ERR_INVALID && shell_source_work_exhausted()) {
     memset(out, 0, sizeof(*out));
     out->verdict = SG_VERDICT_UNDETERMINED;
