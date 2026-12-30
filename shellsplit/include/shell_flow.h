@@ -3140,6 +3140,17 @@ uint16_t shell_flow_state_violation(const shell_flow_graph_t *graph,
                                     const uint64_t *const *transitions)
     SHELL_NONNULL(1, 2, 6);
 
+/* Check ordered push/pop keys in the shared forward schedule. Events
+ * encode 0 (identity), 1..63 (push) or 65..127 (pop of event - 64).
+ * At most 62 distinct reached nonempty stacks are interned. An unmodeled
+ * key, capacity exhaustion or unequal pop yields a conservative witness;
+ * selected checkpoints require the empty stack on every incoming route. */
+uint16_t shell_flow_stack_violation(const shell_flow_graph_t *graph,
+                                    const shell_flow_schedule_t *schedule,
+                                    uint16_t start, const uint8_t *events,
+                                    const shell_flow_point_set_t *observe)
+    SHELL_NONNULL(1, 2, 4, 5);
+
 /* Same forward sparse query with masks held by command owner. Only a
  * selected raw phase may read the owner mask; the same owner's ordinary
  * invocation and other return phase keep the existing incoming facts. */

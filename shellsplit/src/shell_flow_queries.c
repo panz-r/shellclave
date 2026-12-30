@@ -1,3 +1,4 @@
+#include "shell_avl_index_internal.h"
 #include "shell_dep_metadata_internal.h"
 #include "shell_depgraph_internal.h"
 #include "shell_flow_adjacency_internal.h"
@@ -6360,6 +6361,8 @@ typedef struct {
   const shell_flow_point_set_t *clear_all;
   const shell_flow_point_set_t *stop_after;
   const uint64_t *const *transitions;
+  uint64_t (*transfer)(void *context, uint16_t point, uint64_t incoming);
+  void *transfer_context;
   uint64_t *emitted; /* Borrowed scratch only for mapped cyclic flow. */
 } flow_barrier_view_t;
 
@@ -6643,6 +6646,8 @@ static inline uint64_t flow_label_transfer(uint64_t before, uint64_t seed,
     for (; bits; bits &= bits - 1u)
       output |= rows[shell_ctz64(bits)];
     bits = output;
+  } else if (bits && barrier.transfer) {
+    bits = barrier.transfer(barrier.transfer_context, at, bits);
   }
   return bits & ~flow_stop_mask(barrier, at, base);
 }
@@ -6776,7 +6781,8 @@ static SHELL_NONNULL(1, 4) uint16_t flow_label_barrier_worklist(
         continue;
       uint64_t carried = flow_label_edge_transfer(barrier, id, e, bits);
       uint64_t added;
-      if (barrier.transitions && barrier.transitions[to]) {
+      if (barrier.transfer ||
+          (barrier.transitions && barrier.transitions[to])) {
         /* Comparing pre-transition bits with the post-transition set
          * would lose legal state changes on a back edge. */
         added = flow_label_transfer(carried, 0, barrier, to, first_label) &
@@ -6973,6 +6979,75 @@ uint16_t shell_flow_state_violation(const shell_flow_graph_t *graph,
                                     .selected_mask = observe.at_selected,
                                     .selected = observe.selected},
       (flow_barrier_view_t){.transitions = transitions, .emitted = emitted},
+      1u);
+}
+
+enum { FLOW_STACK_CAP = 62u, FLOW_STACK_POP = 64u };
+
+typedef struct {
+  const uint8_t *events;
+  uint32_t root, used;
+  uint16_t packed[FLOW_STACK_CAP]; /* Parent ID in high byte, top key low. */
+  shell_avl_node_t table[FLOW_STACK_CAP];
+} flow_retained_stack_t;
+
+static int flow_stack_compare(const void *context, uint32_t i,
+                              const void *input) {
+  const uint16_t *stack = context;
+  return (int)stack[i] - (int)*(const uint16_t *)input;
+}
+
+static uint64_t flow_stack_transition(void *context, uint16_t at,
+                                      uint64_t incoming) {
+  flow_retained_stack_t *stack = context;
+  unsigned event = stack->events[at];
+  if (!event)
+    return incoming;
+  const uint64_t invalid = UINT64_C(1) << 63u;
+  if (event == FLOW_STACK_POP || event >= FLOW_STACK_POP * 2u ||
+      (incoming & invalid))
+    return invalid;
+  uint64_t out = 0u;
+  while (incoming) {
+    unsigned state = shell_ctz64(incoming);
+    incoming &= incoming - 1u;
+    if (event > FLOW_STACK_POP) {
+      if (!state ||
+          (stack->packed[state - 1u] & 255u) != event - FLOW_STACK_POP)
+        return invalid;
+      out |= UINT64_C(1) << (stack->packed[state - 1u] >> 8u);
+      continue;
+    }
+    const uint16_t pair = (uint16_t)((state << 8u) | event);
+    uint32_t found = 0;
+    stack->root = shell_avl_insert(stack->table, stack->root, stack->used + 1u,
+                                   FLOW_STACK_CAP, flow_stack_compare,
+                                   stack->packed, &pair, &found);
+    if (!found)
+      return invalid;
+    if (found > stack->used)
+      stack->packed[stack->used++] = pair;
+    out |= UINT64_C(1) << found;
+  }
+  return out;
+}
+
+uint16_t shell_flow_stack_violation(const shell_flow_graph_t *graph,
+                                    const shell_flow_schedule_t *schedule,
+                                    uint16_t start, const uint8_t *events,
+                                    const shell_flow_point_set_t *observe) {
+  uint64_t seeds[SHELL_FLOW_MAX_POINTS] = {0};
+  uint64_t emitted[SHELL_FLOW_MAX_POINTS];
+  seeds[start] = 1u; /* Empty stack shares the ordinary state-zero bit. */
+  flow_retained_stack_t stack = {.events = events};
+  return label_barrier_observed(
+      graph, schedule, seeds,
+      (flow_forward_observations_t){.uniform_mask = UINT64_C(1) << 63u,
+                                    .selected_mask = ~UINT64_C(1),
+                                    .selected = observe},
+      (flow_barrier_view_t){.transfer = flow_stack_transition,
+                            .transfer_context = &stack,
+                            .emitted = emitted},
       1u);
 }
 

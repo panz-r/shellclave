@@ -4175,6 +4175,33 @@ static void exit_visit_count_range_handles_branching_and_cycles(void) {
   CHECK(count.reached && count.minimum == 0 && count.maximum == 0);
 }
 
+static void retained_stack_transfer_handles_back_edges(void) {
+  shell_flow_graph_t graph = {
+      .point_count = 5,
+      .points = {{.successor_count = 1, .successor = {1}},
+                 {.successor_count = 1, .successor = {2}},
+                 {.successor_count = 1, .successor = {3}},
+                 {.successor_count = 2, .successor = {1, 4}},
+                 {.successor_count = 0}}};
+  shell_flow_point_set_t reached, exits = {0};
+  shell_flow_schedule_t schedule;
+  uint8_t events[] = {0, 7, 64 + 7, 0, 0};
+  shell_flow_point_insert(&exits, 4);
+  shell_flow_forward_index(&graph, 0, &reached);
+  shell_flow_schedule_build(&graph, &reached, &schedule);
+  CHECK(!schedule.acyclic);
+  CHECK(shell_flow_stack_violation(&graph, &schedule, 0, events, &exits) ==
+        SHELL_FLOW_NO_POINT);
+  events[2] = 64 + 8;
+  CHECK(shell_flow_stack_violation(&graph, &schedule, 0, events, &exits) == 2);
+  events[2] = 64 + 7;
+  graph.points[1].successor_count = 2;
+  graph.points[1].successor[1] = 1;
+  shell_flow_schedule_build(&graph, &reached, &schedule);
+  CHECK(shell_flow_stack_violation(&graph, &schedule, 0, events, &exits) !=
+        SHELL_FLOW_NO_POINT);
+}
+
 static void finite_protocol_checks_each_reached_commit(void) {
   shell_flow_graph_t graph = {
       .point_count = 5,
@@ -21893,6 +21920,7 @@ int main(void) {
   retained_errexit_contract_controls_all_compatible_projections();
   barrier_origins_split_only_definite_wait_epochs();
   finite_protocol_checks_each_reached_commit();
+  retained_stack_transfer_handles_back_edges();
   plain_scalar_comparison_keeps_both_boolean_routes();
   wait_termination_index_separates_success_from_failed_setup();
   pending_launch_limit_credits_each_eligible_wait_once();

@@ -11822,7 +11822,7 @@ static void test_declared_restore_pops_the_latest_save_key(void) {
   check(gate,
         "push_env A; push_env B; push_env C; push_env A; pop_env A; "
         "pop_env C; pop_env B; pop_env A",
-        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+        SG_EFFECT_NO_MATCH, 0, 0);
   check(gate,
         "push_env A; push_env B; push_env A; push_env B; "
         "pop_env B; pop_env A; pop_env B; pop_env A",
@@ -11834,6 +11834,16 @@ static void test_declared_restore_pops_the_latest_save_key(void) {
   check(gate,
         "push_env A; push_env B; pop_env B; pop_env A; "
         "push_env C; push_env D; pop_env C; pop_env D",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "push_env A; push_env B; push_env C; push_env D; "
+        "if probe; then push_env E; pop_env E; else push_env F; pop_env F; fi; "
+        "pop_env D; pop_env C; pop_env B; pop_env A",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "push_env A; push_env B; push_env C; push_env D; "
+        "if probe; then push_env E; pop_env E; else push_env F; pop_env E; fi; "
+        "pop_env D; pop_env C; pop_env B; pop_env A",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "push_env A; pop_env \"$x\"", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY,
         rule.id);

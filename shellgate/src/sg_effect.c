@@ -41367,6 +41367,28 @@ static SHELL_NONNULL(1, 2, 6, 7, 8, 9, 10) sg_error_t eval_lifo_restore(
   free(table);
   if (at == SHELL_FLOW_NO_POINT)
     return SG_OK;
+  /* A dense layer can overflow before reaching 62 actual distinct
+   * stacks. Reuse the same flow schedule and authored phase census; only
+   * intern stacks reached by this script, never enumerate full routes. */
+  uint32_t sparse_charge =
+      flow->point_count * (schedule->value.acyclic ? 16u : 16u * 64u);
+  if (sparse_charge > SG_EFFECT_MAX_VISITS - *visits)
+    return SG_ERR_TRUNC;
+  *visits += sparse_charge;
+  uint8_t sparse[SHELL_FLOW_MAX_POINTS] = {0};
+  for (unsigned lane = 0; lane < 3u; ++lane) {
+    reached_command_phase_t points = reached_command_phase(
+        commands,
+        (sg_effect_protocol_phase_t)(SG_EFFECT_PROTOCOL_INVOCATION + lane));
+    for (uint16_t j = 0; j < points.count; ++j) {
+      uint16_t phase = points.points[j];
+      sparse[phase] = events.owner[lane][flow->points[phase].owner];
+    }
+  }
+  at = shell_flow_stack_violation(flow, &schedule->value, SHELL_FLOW_ENTRY_ID,
+                                  sparse, &exits);
+  if (at == SHELL_FLOW_NO_POINT)
+    return SG_OK;
   witness = flow->points[at].owner;
 report:
   consider(best, rank, step, FACT_UNKNOWN, UINT32_MAX, UINT32_MAX,
