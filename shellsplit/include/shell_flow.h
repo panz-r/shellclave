@@ -2420,10 +2420,23 @@ void shell_flow_getopts_index_build(const shell_dep_graph_t *dep,
                                     shell_flow_getopts_index_t *out)
     SHELL_NONNULL(1, 2, 3, 4);
 
-/* Index supported Bash parser batches whose invocation can only be
- * reached with a fresh cursor. Resets on alternate routes can jointly
- * cover a merge. The caller supplies the full reached set. One forward
- * closure and O(points + owners) transient space; no per-rule walk. */
+typedef struct {
+  uint8_t owner, skipped;
+} shell_flow_positional_frame_t;
+
+/* A unique actual literal positional replacement reaching each invocation
+ * in this represented parent region. This is a demand-only exact frame,
+ * not a proof of the entry argv, cursor freshness or current function
+ * activation. Opaque, incompatible and cyclic histories remain unproved. */
+void shell_flow_positional_frames(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_schedule_t *schedule,
+    shell_flow_positional_frame_t frames[SHELL_DEP_MAX_NODES])
+    SHELL_NONNULL(1, 2, 3, 4);
+
+/* Identify getopts batches reached only with a fresh cursor. Resets on
+ * alternate paths can jointly cover a merge. Supply the full reached set.
+ * One forward closure uses O(points + owners) temporary space. */
 void shell_flow_getopts_fresh_batches(const shell_dep_graph_t *dep,
                                       const shell_flow_graph_t *flow,
                                       const shell_flow_point_set_t *reached,

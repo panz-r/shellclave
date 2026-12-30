@@ -10075,6 +10075,46 @@ static void direct_status_case_producer(void) {
   }
 }
 
+static void literal_reaching_positional_frames(void) {
+  static const struct {
+    const char *script;
+    bool known;
+    unsigned skip;
+  } cases[] = {
+      {"set -- -a on; OPTIND=1; getopts a: choice", true, 0u},
+      {"set -- -a off; set -- -a on; getopts a: choice", true, 0u},
+      {"if probe; then set -- -a on; fi; getopts a: choice", false, 0u},
+      {"if probe; then set -- -a on; else set -- -a off; fi; getopts a: choice",
+       false, 0u},
+      {"set -- -a on; shift; getopts a: choice", false, 0u},
+      {"set -- -a on; getopts a: choice; getopts a: choice", true, 0u},
+  };
+  static shell_dep_graph_t dep;
+  shell_flow_graph_t flow;
+  shell_flow_point_set_t reached;
+  shell_flow_schedule_t schedule;
+  for (unsigned j = 0; j < sizeof cases / sizeof *cases; ++j) {
+    CHECK(shellsplit_test_dep_graph_parse(cases[j].script,
+                                          strlen(cases[j].script), "/project",
+                                          NULL, &dep) == SHELL_DEP_OK);
+    CHECK(shell_flow_graph_build(&dep, &flow));
+    shell_flow_forward_index(&flow, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_schedule_build(&flow, &reached, &schedule);
+    shell_flow_positional_frame_t frames[SHELL_DEP_MAX_NODES];
+    shell_flow_positional_frames(&dep, &flow, &schedule, frames);
+    int owner = -1;
+    for (unsigned k = 0; k < dep.node_count; ++k)
+      if (dep.nodes[k].type == SHELL_NODE_CMD &&
+          shell_dep_getopts_form(&dep.nodes[k].cmd) ==
+              SHELL_DEP_GETOPTS_POSITIONAL)
+        owner = (int)k;
+    CHECK(owner >= 0);
+    CHECK((frames[owner].owner != SHELL_FLOW_NO_OWNER) == cases[j].known);
+    if (cases[j].known)
+      CHECK(frames[owner].skipped == cases[j].skip);
+  }
+}
+
 static void entry_positional_suffix(void) {
   static const struct {
     const char *script;
@@ -24079,6 +24119,7 @@ int main(void) {
   case_incoming_status_dispatch();
   exact_incoming_status_edge();
   direct_status_case_producer();
+  literal_reaching_positional_frames();
   entry_positional_suffix();
   excluded_case_commands();
   wide_case_routes();

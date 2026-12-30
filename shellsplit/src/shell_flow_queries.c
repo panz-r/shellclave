@@ -2413,6 +2413,103 @@ void shell_flow_getopts_index_build(const shell_dep_graph_t *dep,
     out->fresh_batches.bits[j] &= (uint8_t)~blocked.bits[j];
 }
 
+static bool flow_positional_same(shell_flow_positional_frame_t a,
+                                 shell_flow_positional_frame_t b) {
+  return a.owner == b.owner &&
+         (a.owner == SHELL_FLOW_NO_OWNER || a.skipped == b.skipped);
+}
+
+static SHELL_NONNULL(1) bool flow_positional_mutator(
+    const shell_dep_cmd_t *cmd) {
+  unsigned head = cmd->effective_command_token;
+  return cmd->effective_command_known && head < cmd->token_count &&
+         (shell_source_word_static_equals(cmd->tokens[head],
+                                          cmd->token_lens[head], "set") ||
+          shell_source_word_static_equals(cmd->tokens[head],
+                                          cmd->token_lens[head], "shift") ||
+          shell_source_word_static_equals(cmd->tokens[head],
+                                          cmd->token_lens[head], "source") ||
+          shell_source_word_static_equals(cmd->tokens[head],
+                                          cmd->token_lens[head], ".") ||
+          shell_source_word_static_equals(cmd->tokens[head],
+                                          cmd->token_lens[head], "eval"));
+}
+
+void shell_flow_positional_frames(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_schedule_t *schedule,
+    shell_flow_positional_frame_t frames[SHELL_DEP_MAX_NODES]) {
+  const shell_flow_positional_frame_t unknown = {SHELL_FLOW_NO_OWNER, 0u};
+  for (unsigned j = 0; j < SHELL_DEP_MAX_NODES; ++j)
+    frames[j] = unknown;
+  if (!schedule->acyclic)
+    return;
+  shell_flow_owner_set_t setters = {0}, seen = {0};
+  for (uint8_t owner = 0; owner < dep->node_count; ++owner) {
+    unsigned first;
+    if (dep->nodes[owner].type == SHELL_NODE_CMD &&
+        shell_dep_literal_positional_set(&dep->nodes[owner].cmd, &first))
+      shell_flow_owner_insert(&setters, owner);
+  }
+  shell_flow_point_set_t reached = {0};
+  shell_flow_positional_frame_t incoming[SHELL_FLOW_MAX_POINTS];
+  incoming[SHELL_FLOW_ENTRY_ID] = unknown;
+  shell_flow_point_insert(&reached, SHELL_FLOW_ENTRY_ID);
+  for (uint16_t j = 0; j < schedule->order.count; ++j) {
+    uint16_t at = schedule->order.points[j];
+    if (!shell_flow_point_contains(&reached, at))
+      continue;
+    const shell_flow_point_t *point = &flow->points[at];
+    shell_flow_positional_frame_t frame = incoming[at];
+    uint8_t owner = point->owner;
+    const shell_dep_cmd_t *cmd =
+        owner < dep->node_count && dep->nodes[owner].type == SHELL_NODE_CMD
+            ? &dep->nodes[owner].cmd
+            : NULL;
+    if (cmd && point->kind == SHELL_FLOW_INVOKE) {
+      if (shell_flow_owner_contains(&seen, owner)) {
+        if (!flow_positional_same(frames[owner], frame))
+          frames[owner] = unknown;
+      } else {
+        shell_flow_owner_insert(&seen, owner);
+        frames[owner] = frame;
+      }
+    }
+    switch (point->kind) {
+    case SHELL_FLOW_INVOKE:
+      if (!cmd || flow_positional_mutator(cmd) ||
+          (shell_dep_getopts_form(cmd) == SHELL_DEP_GETOPTS_NOT_PARENT &&
+           !shell_dep_optind_unset_reset(cmd) &&
+           !shell_dep_job_analysis_preserves_scalar(cmd, "OPTIND", 6u)))
+        frame = unknown;
+      break;
+    case SHELL_FLOW_RETURN_SUCCESS:
+      if (cmd && shell_flow_owner_contains(&setters, owner))
+        frame = (shell_flow_positional_frame_t){owner, 0u};
+      break;
+    case SHELL_FLOW_FILE_SETUP:
+      if (!cmd || !shell_dep_literal_setup_preserves_scalars(cmd))
+        frame = unknown;
+      break;
+    case SHELL_FLOW_SCOPE_ENTRY:
+    case SHELL_FLOW_SCOPE_RESTORE:
+    case SHELL_FLOW_PIPELINE_STATUS:
+      frame = unknown;
+      break;
+    default:
+      break;
+    }
+    for (uint8_t e = 0; e < point->successor_count; ++e) {
+      uint16_t to = point->successor[e];
+      if (!shell_flow_point_contains(&reached, to)) {
+        incoming[to] = frame;
+        shell_flow_point_insert(&reached, to);
+      } else if (!flow_positional_same(incoming[to], frame))
+        incoming[to] = unknown;
+    }
+  }
+}
+
 void shell_flow_getopts_fresh_batches(const shell_dep_graph_t *dep,
                                       const shell_flow_graph_t *flow,
                                       const shell_flow_point_set_t *reached,
