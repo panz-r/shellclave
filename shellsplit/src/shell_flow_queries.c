@@ -5514,9 +5514,10 @@ bool shell_flow_literal_scalar_catalog_build_limited(
        owner = shell_flow_owner_next(&read_owners, (uint8_t)(owner + 1u))) {
     const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
     shell_dep_read_target_index_t targets;
-    if (!catalog->materialized_slot[owner] && writes[owner].name &&
+    if (!catalog->materialized_slot[owner] &&
+        !catalog->read_fact_start[owner] &&
         shell_dep_read_static_target_index(cmd, &targets) &&
-        (targets.count == 1u || targets.implicit)) {
+        (targets.count > 1u || writes[owner].name)) {
       const shell_dep_doc_t *ifs =
           shell_dep_read_temporary_ifs_document(dep, owner);
       if (ifs && ifs->value && ifs->value_len &&
@@ -7071,6 +7072,17 @@ static SHELL_NONNULL(1, 2, 3, 5) bool flow_composed_selected(
                                      doc->name_len) == id;
 }
 
+static SHELL_NONNULL(1, 3, 5) void flow_catalog_append_composed(
+    shell_flow_literal_scalar_catalog_t *catalog, uint8_t id, const char *bytes,
+    size_t length, unsigned *used) {
+  flow_literal_value_key_t *keys = catalog->materialized;
+  keys[*used].document = id;
+  keys[*used].length = (uint16_t)length;
+  memcpy(keys[*used].bytes, bytes, length);
+  catalog->representatives[id] = id + 1u;
+  catalog->materialized_slot[id] = (uint8_t)(++*used);
+}
+
 static SHELL_NONNULL(1, 3, 5) void flow_catalog_intern_composed(
     shell_flow_literal_scalar_catalog_t *catalog, uint8_t id, const char *bytes,
     size_t length, unsigned *used) {
@@ -7081,11 +7093,7 @@ static SHELL_NONNULL(1, 3, 5) void flow_catalog_intern_composed(
       catalog->materialized_slot[id] = (uint8_t)(j + 1u);
       return;
     }
-  keys[*used].document = id;
-  keys[*used].length = (uint16_t)length;
-  memcpy(keys[*used].bytes, bytes, length);
-  catalog->representatives[id] = id + 1u;
-  catalog->materialized_slot[id] = (uint8_t)(++*used);
+  flow_catalog_append_composed(catalog, id, bytes, length, used);
 }
 
 typedef struct {
@@ -7147,6 +7155,79 @@ static SHELL_NONNULL(1, 3) bool flow_catalog_bind_printf_writer(
   return true;
 }
 
+/* An auxiliary actual value can borrow an existing canonical key
+ * without consuming a spare class ID. Otherwise allocate one catalog-only
+ * ID, limited by the actual graph census and independently charged work.
+ * Return a typed presence/count when exact bytes do not fit. */
+static SHELL_NONNULL(1, 2, 3, 5, 7, 8) uint8_t
+    flow_catalog_intern_auxiliary(const shell_dep_graph_t *dep,
+                                  shell_flow_literal_scalar_catalog_t *catalog,
+                                  const char *bytes, size_t length,
+                                  unsigned *used, unsigned capacity,
+                                  uint32_t *remaining, bool *limited) {
+  if (!length)
+    return FLOW_SCALAR_SET_EMPTY_TOKEN;
+  const flow_literal_value_key_t *keys = catalog->materialized;
+  for (unsigned j = 0; j < *used; ++j) {
+    if (!flow_catalog_charge(1u, remaining, limited))
+      return SHELL_FLOW_NO_OWNER;
+    if (keys[j].length == length && !memcmp(keys[j].bytes, bytes, length))
+      return catalog->representatives[keys[j].document];
+  }
+  if (*used < capacity &&
+      dep->node_count + catalog->read_value_count < SHELL_DEP_MAX_NODES) {
+    uint8_t id = (uint8_t)(dep->node_count + catalog->read_value_count++);
+    flow_catalog_append_composed(catalog, id, bytes, length, used);
+    return id + 1u;
+  }
+  return length <= FLOW_SCALAR_BYTE_COUNT_MAX
+             ? (uint8_t)(FLOW_SCALAR_BYTE_COUNT_BASE + length)
+             : FLOW_SCALAR_SET_NONEMPTY_TOKEN;
+}
+
+static SHELL_NONNULL(1, 2, 4, 5, 7, 8) bool flow_catalog_materialize_read_fields(
+    const shell_dep_graph_t *dep, shell_flow_literal_scalar_catalog_t *catalog,
+    uint8_t owner, const shell_dep_read_literal_fields_t *frame, unsigned *used,
+    unsigned capacity, uint32_t *remaining, bool *limited) {
+  if (!flow_catalog_charge(frame->count, remaining, limited))
+    return false;
+  const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
+  shell_dep_read_literal_value_t primary;
+  char bytes[256];
+  size_t length;
+  if (*used < capacity &&
+      shell_dep_read_literal_fields_primary(cmd, frame, &primary, bytes,
+                                            sizeof bytes, &length)) {
+    catalog->writes[owner] = (shell_dep_printf_assignment_request_t){
+        primary.name, primary.name_length};
+    if (!frame->complete)
+      shell_flow_owner_insert(&catalog->assigned_read_failures, owner);
+    else
+      catalog->assigned_read_failures.bits[owner / 8u] &=
+          (uint8_t)~(1u << (owner % 8u));
+    flow_catalog_intern_composed(catalog, owner, bytes, length, used);
+  }
+  if (frame->count == 1u)
+    return true;
+  unsigned needed = catalog->read_fact_count + frame->count;
+  flow_read_target_fact_t *facts =
+      realloc(catalog->read_facts, needed * sizeof *facts);
+  if (!facts)
+    return true;
+  catalog->read_facts = facts;
+  catalog->read_fact_start[owner] = catalog->read_fact_count + 1u;
+  catalog->read_fact_width[owner] = frame->count;
+  for (unsigned j = 0; j < frame->count; ++j) {
+    const shell_dep_read_literal_field_t *field = &frame->fields[j];
+    uint8_t value = flow_catalog_intern_auxiliary(
+        dep, catalog, frame->bytes + field->offset, field->length, used,
+        capacity, remaining, limited);
+    facts[catalog->read_fact_count++] =
+        (flow_read_target_fact_t){field->target_token, value};
+  }
+  return !*limited;
+}
+
 /* This runs only when a reaching-value catalog has been requested and
  * actual composed store occurrences exist. One reachable DAG schedule
  * orders the write recipes; RHS names borrow the same scalar transfer
@@ -7160,8 +7241,12 @@ static SHELL_NONNULL(1, 2, 3, 4) bool flow_catalog_materialize_stores(
   for (uint16_t at = 0; at < flow->point_count; ++at) {
     const shell_flow_point_t *point = &flow->points[at];
     if (point->kind == SHELL_FLOW_INVOKE &&
-        catalog->read_dynamic_ifs[point->owner])
-      ++candidates;
+        catalog->read_dynamic_ifs[point->owner]) {
+      shell_dep_read_target_index_t targets;
+      if (shell_dep_read_static_target_index(&dep->nodes[point->owner].cmd,
+                                             &targets))
+        candidates += targets.implicit ? 1u : targets.count;
+    }
     if (point->kind == SHELL_FLOW_INVOKE &&
         (shell_flow_owner_contains(&catalog->bound_printf, point->owner) ||
          flow_catalog_printf_unset_copy_candidate(dep, catalog, point->owner)))
@@ -7190,8 +7275,8 @@ static SHELL_NONNULL(1, 2, 3, 4) bool flow_catalog_materialize_stores(
   if (!schedule.acyclic)
     return true;
   unsigned capacity = used + candidates;
-  if (capacity > dep->node_count + catalog->read_value_count)
-    capacity = dep->node_count + catalog->read_value_count;
+  if (capacity > SHELL_DEP_MAX_NODES)
+    capacity = SHELL_DEP_MAX_NODES;
   flow_literal_value_key_t *keys =
       realloc(catalog->materialized, capacity * sizeof *keys);
   if (!keys)
@@ -7225,20 +7310,14 @@ static SHELL_NONNULL(1, 2, 3, 4) bool flow_catalog_materialize_stores(
               &contributors) != SHELL_WORD_REFERENCES_UNPROVED &&
           shell_dep_read_local_literal_fields_bound_ifs(
               dep, point->owner, bytes, length, &frame) &&
-          frame.count == 1u &&
           (frame.complete ||
            shell_flow_owner_contains(&catalog->assigned_read_failures,
+                                     point->owner) ||
+           shell_flow_owner_contains(&catalog->multi_read_assigned_failures,
                                      point->owner))) {
-        /* The fallback writer retained assignment presence on a possible
-         * raw failure. The completed actual frame instead supplies exact
-         * bytes only on raw success, never on a failed delivery. */
-        if (frame.complete)
-          catalog->assigned_read_failures.bits[point->owner / 8u] &=
-              (uint8_t)~(1u << (point->owner % 8u));
-        const shell_dep_read_literal_field_t *field = &frame.fields[0];
-        flow_catalog_intern_composed(catalog, point->owner,
-                                     frame.bytes + field->offset, field->length,
-                                     &used);
+        (void)flow_catalog_materialize_read_fields(dep, catalog, point->owner,
+                                                   &frame, &used, capacity,
+                                                   remaining, &limited);
       }
     }
     if (point->kind == SHELL_FLOW_INVOKE && !limited && used < capacity &&
