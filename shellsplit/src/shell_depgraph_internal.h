@@ -76,6 +76,16 @@ bool shell_dep_getopts_fresh_positional_result(
     const shell_dep_cmd_t *cmd, const shell_dep_cmd_t *setter, unsigned skipped,
     shell_dep_getopts_fresh_result_t *out) SHELL_NONNULL(1, 2, 4);
 
+/* One exact literal parser step at a separately certified data cursor.
+ * NULL setter selects explicit argv; otherwise setter/skipped name the
+ * actual positional frame. This API never discovers cursor freshness. */
+bool shell_dep_getopts_literal_result_at(const shell_dep_cmd_t *cmd,
+                                         const shell_dep_cmd_t *setter,
+                                         unsigned skipped,
+                                         shell_dep_getopts_cursor_t cursor,
+                                         shell_dep_getopts_fresh_result_t *out)
+    SHELL_NONNULL(1, 5);
+
 bool shell_dep_getopts_fresh_literal_result(
     const shell_dep_cmd_t *cmd, shell_dep_getopts_fresh_result_t *out)
     SHELL_NONNULL(1, 2);

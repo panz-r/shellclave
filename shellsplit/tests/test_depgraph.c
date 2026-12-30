@@ -20276,6 +20276,37 @@ TEST(fresh_getopts_reports_actual_next_cursor) {
   pass_count++;
 }
 
+TEST(literal_getopts_advances_selected_cluster_and_argument_cursor) {
+  shell_dep_graph_t graph;
+  ASSERT(parse("getopts ab:c: choice -abfoo -c bar -- rest", &graph) ==
+         SHELL_DEP_OK);
+  int owner = find_nth_cmd(&graph, 0);
+  ASSERT(owner >= 0);
+  shell_dep_getopts_fresh_result_t result;
+  const shell_dep_cmd_t *cmd = &graph.nodes[owner].cmd;
+  ASSERT(shell_dep_getopts_fresh_literal_result(cmd, &result));
+  ASSERT(result.option == 'a' && result.next.argument == 0u &&
+         result.next.offset == 2u);
+  ASSERT(
+      shell_dep_getopts_literal_result_at(cmd, NULL, 0u, result.next, &result));
+  ASSERT(result.option == 'b' && result.optarg_bytes_known &&
+         result.optarg_length == 3u &&
+         !memcmp(result.optarg_bytes, "foo", 3u) &&
+         result.next.argument == 1u && result.next.offset == 1u);
+  ASSERT(
+      shell_dep_getopts_literal_result_at(cmd, NULL, 0u, result.next, &result));
+  ASSERT(result.option == 'c' && result.optarg_bytes_known &&
+         result.optarg_length == 3u &&
+         !memcmp(result.optarg_bytes, "bar", 3u) &&
+         result.next.argument == 3u && result.next.offset == 1u);
+  ASSERT(
+      shell_dep_getopts_literal_result_at(cmd, NULL, 0u, result.next, &result));
+  ASSERT(result.raw_return == SHELL_DEP_RETURN_FAILURE &&
+         result.option == '?' && result.next.argument == 4u &&
+         result.next.offset == 1u);
+  pass_count++;
+}
+
 TEST(fresh_getopts_retains_actual_bounded_optarg_bytes) {
   static const struct {
     const char *script, *value;
@@ -43726,6 +43757,7 @@ int main(int argc, char **argv) {
   RUN(getopts_proves_only_a_bounded_parent_request_shape);
   RUN(fresh_getopts_accepts_only_an_actual_literal_positional_frame);
   RUN(fresh_getopts_reports_actual_next_cursor);
+  RUN(literal_getopts_advances_selected_cluster_and_argument_cursor);
   RUN(fresh_getopts_retains_actual_bounded_optarg_bytes);
   RUN(read_local_inline_line_does_not_infer_an_inherited_cursor);
   RUN(read_local_process_source_is_one_whole_child_on_the_read_descriptor);

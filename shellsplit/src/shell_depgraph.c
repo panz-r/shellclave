@@ -17063,7 +17063,7 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool dep_getopts_fresh_fields(
     dep_static_word_t *optstring, dep_static_word_t *first, unsigned *following,
     shell_word_scalar_binding_lookup_fn binding, void *context,
     shell_dep_entry_character_mode_t characters, const shell_dep_cmd_t *setter,
-    unsigned skipped) {
+    unsigned skipped, shell_dep_getopts_cursor_t cursor) {
   shell_dep_getopts_form_t form = dep_getopts_parent_form(cmd, NULL);
   if (form != (setter ? SHELL_DEP_GETOPTS_POSITIONAL
                       : SHELL_DEP_GETOPTS_EXPLICIT) ||
@@ -17088,14 +17088,18 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) bool dep_getopts_fresh_fields(
       return false;
     data = setter;
     first_data += skipped;
-    if (first_data == setter->token_count) {
-      *first = (dep_static_word_t){0};
-      *following = first_data;
-      return true;
-    }
   }
-  if (first_data >= data->token_count ||
-      !dep_getopts_completed_word(data, first_data, first,
+  if (cursor.argument > data->token_count - first_data)
+    return false;
+  first_data += cursor.argument;
+  if (first_data == data->token_count) {
+    if (cursor.offset != 1u)
+      return false;
+    *first = (dep_static_word_t){0};
+    *following = first_data;
+    return true;
+  }
+  if (!dep_getopts_completed_word(data, first_data, first,
                                   setter ? NULL : binding, context, characters))
     return false;
   *following = first_data + 1u;
@@ -17112,7 +17116,7 @@ static SHELL_NONNULL(1, 4) void dep_getopts_long_optarg(
     shell_dep_entry_character_mode_t characters) {
   if (out->optarg_length > sizeof out->optarg_bytes)
     return;
-  char value[sizeof out->optarg_bytes + 2u];
+  char value[sizeof out->optarg_bytes + sizeof(((dep_static_word_t *)0)->head)];
   size_t written;
   bool known = shell_word_write_static_argument(
       cmd->tokens[at], cmd->token_lens[at], value, sizeof value, &written);
@@ -17130,33 +17134,42 @@ static SHELL_NONNULL(1, 2) bool dep_getopts_fresh_result(
     const shell_dep_cmd_t *cmd, shell_dep_getopts_fresh_result_t *out,
     shell_word_scalar_binding_lookup_fn binding, void *context,
     shell_dep_entry_character_mode_t characters, const shell_dep_cmd_t *setter,
-    unsigned skipped) {
+    unsigned skipped, shell_dep_getopts_cursor_t cursor) {
   *out = (shell_dep_getopts_fresh_result_t){0};
   dep_static_word_t optstring, first;
   unsigned following;
   if (!dep_getopts_fresh_fields(cmd, out, &optstring, &first, &following,
-                                binding, context, characters, setter, skipped))
+                                binding, context, characters, setter, skipped,
+                                cursor))
     return false;
   const shell_dep_cmd_t *data = setter ? setter : cmd;
   shell_word_scalar_binding_lookup_fn data_binding = setter ? NULL : binding;
-  out->next = (shell_dep_getopts_cursor_t){0u, 1u};
+  out->next = cursor;
+  if (!cursor.offset || cursor.offset >= sizeof first.head)
+    return false;
+  if (cursor.offset != 1u && (first.length <= cursor.offset ||
+                              first.head[0] != '-' || first.head[1] == '-'))
+    return false;
   if (!first.length || first.head[0] != '-' || first.length == 1u ||
       (first.length == 2u && first.head[1] == '-')) {
     if (first.length == 2u && first.head[0] == '-' && first.head[1] == '-')
-      out->next.argument = 1u;
+      ++out->next.argument;
     out->option = '?';
     out->raw_return = SHELL_DEP_RETURN_FAILURE;
     return true;
   }
-  if (first.head[1] == '-' || first.head[1] == ':' || first.head[1] == '?' ||
-      (unsigned char)first.head[1] > 127u)
+  unsigned char current = (unsigned char)first.head[cursor.offset];
+  if (current == '-' || current == ':' || current == '?' || current > 127u)
     return false;
   /* A no-argument or invalid option advances one byte in its cluster;
    * finishing the cluster advances one actual argument. */
-  out->next = first.length > 2u ? (shell_dep_getopts_cursor_t){0u, 2u}
-                                : (shell_dep_getopts_cursor_t){1u, 1u};
-  const char *selected =
-      memchr(optstring.head, first.head[1], optstring.length);
+  size_t after = (size_t)cursor.offset + 1u;
+  if (first.length > after)
+    out->next.offset = (uint16_t)after;
+  else
+    out->next =
+        (shell_dep_getopts_cursor_t){(uint8_t)(cursor.argument + 1u), 1u};
+  const char *selected = memchr(optstring.head, current, optstring.length);
   if (!selected) {
     /* Unknown option is a successful parser step with question mark.
      * Leading colon changes the implicit argument, not the return. */
@@ -17167,22 +17180,23 @@ static SHELL_NONNULL(1, 2) bool dep_getopts_fresh_result(
     out->optarg_length_known = out->optarg_present;
     if (out->optarg_present) {
       out->optarg_bytes_known = true;
-      out->optarg_bytes[0] = first.head[1];
+      out->optarg_bytes[0] = (char)current;
     }
     return true;
   }
   if (selected + 1u < optstring.head + optstring.length && selected[1] == ':') {
-    out->next = (shell_dep_getopts_cursor_t){1u, 1u};
-    if (first.length > 2u) {
+    out->next =
+        (shell_dep_getopts_cursor_t){(uint8_t)(cursor.argument + 1u), 1u};
+    if (first.length > after) {
       out->optarg_present = true;
-      out->optarg_length = first.length - 2u;
+      out->optarg_length = first.length - after;
       out->optarg_length_known = true;
       if (first.length <= sizeof first.head) {
-        memcpy(out->optarg_bytes, first.head + 2u, out->optarg_length);
+        memcpy(out->optarg_bytes, first.head + after, out->optarg_length);
         out->optarg_bytes_known = true;
       } else
-        dep_getopts_long_optarg(data, following - 1u, 2u, out, data_binding,
-                                context, characters);
+        dep_getopts_long_optarg(data, following - 1u, (unsigned)after, out,
+                                data_binding, context, characters);
     } else {
       dep_static_word_t argument;
       if (following >= data->token_count) {
@@ -17194,11 +17208,11 @@ static SHELL_NONNULL(1, 2) bool dep_getopts_fresh_result(
         out->optarg_length_known = silent;
         if (silent) {
           out->optarg_bytes_known = true;
-          out->optarg_bytes[0] = first.head[1];
+          out->optarg_bytes[0] = (char)current;
         }
         return true;
       }
-      out->next.argument = 2u;
+      ++out->next.argument;
       if (dep_getopts_completed_word(data, following, &argument, data_binding,
                                      context, characters)) {
         out->optarg_present = true;
@@ -17224,7 +17238,7 @@ static SHELL_NONNULL(1, 2) bool dep_getopts_fresh_result(
       }
     }
   }
-  out->option = (unsigned char)first.head[1];
+  out->option = current;
   out->raw_return = SHELL_DEP_RETURN_SUCCESS;
   return true;
 }
@@ -17232,21 +17246,31 @@ static SHELL_NONNULL(1, 2) bool dep_getopts_fresh_result(
 bool shell_dep_getopts_fresh_literal_result(
     const shell_dep_cmd_t *cmd, shell_dep_getopts_fresh_result_t *out) {
   return dep_getopts_fresh_result(cmd, out, NULL, NULL,
-                                  SHELL_DEP_ENTRY_CHARACTERS_EITHER, NULL, 0u);
+                                  SHELL_DEP_ENTRY_CHARACTERS_EITHER, NULL, 0u,
+                                  (shell_dep_getopts_cursor_t){0u, 1u});
 }
 bool shell_dep_getopts_fresh_bound_result(
     const shell_dep_cmd_t *cmd, shell_dep_getopts_fresh_result_t *out,
     shell_word_scalar_binding_lookup_fn binding, void *context,
     shell_dep_entry_character_mode_t characters) {
   return dep_getopts_fresh_result(cmd, out, binding, context, characters, NULL,
-                                  0u);
+                                  0u, (shell_dep_getopts_cursor_t){0u, 1u});
 }
 
 bool shell_dep_getopts_fresh_positional_result(
     const shell_dep_cmd_t *cmd, const shell_dep_cmd_t *setter, unsigned skipped,
     shell_dep_getopts_fresh_result_t *out) {
   return dep_getopts_fresh_result(
-      cmd, out, NULL, NULL, SHELL_DEP_ENTRY_CHARACTERS_EITHER, setter, skipped);
+      cmd, out, NULL, NULL, SHELL_DEP_ENTRY_CHARACTERS_EITHER, setter, skipped,
+      (shell_dep_getopts_cursor_t){0u, 1u});
+}
+
+bool shell_dep_getopts_literal_result_at(
+    const shell_dep_cmd_t *cmd, const shell_dep_cmd_t *setter, unsigned skipped,
+    shell_dep_getopts_cursor_t cursor, shell_dep_getopts_fresh_result_t *out) {
+  return dep_getopts_fresh_result(cmd, out, NULL, NULL,
+                                  SHELL_DEP_ENTRY_CHARACTERS_EITHER, setter,
+                                  skipped, cursor);
 }
 
 shell_dep_getopts_scalar_effect_t
