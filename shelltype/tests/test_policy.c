@@ -2869,6 +2869,17 @@ static int policy_test_positive_opaque_field_shape(void) {
       {.data = "other", .length = 5}};
   ASSERT(!st_policy_may_match_argv_shape(policy, incompatible_prefix, 3));
   ASSERT(st_policy_may_match_argv_shape(policy, compatible_prefix, 3));
+  const st_argv_shape_field_t fixed_predecessor[] = {
+      {.data = "context", .length = 7},
+      {.opaque = true, .length = 2, .prefix = "x", .prefix_length = 1},
+      {.data = "2", .length = 1}};
+  ASSERT(st_policy_proves_argv_shape(policy, fixed_predecessor, 3));
+  ASSERT_OK(test_st_policy_add(policy, "signal * #signal"));
+  const st_argv_shape_field_t not_signal[] = {
+      {.data = "signal", .length = 6},
+      {.opaque = true, .length = 2, .prefix = "x", .prefix_length = 1},
+      {.data = "2", .length = 1}};
+  ASSERT(!st_policy_may_match_argv_shape(policy, not_signal, 3));
   st_policy_free(policy);
   st_policy_ctx_release(ctx);
   return 1;

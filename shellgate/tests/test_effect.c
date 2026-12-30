@@ -17969,6 +17969,9 @@ static void test_declared_scalar_numeric_and_destination_value(void) {
   check_with_limits(gate,
                     "v=abc; if probe; then v=xyz; fi; bounded_fixture \"$v\" 2",
                     &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "v=s; if probe; then v=k; fi; bounded_fixture \"x$v\" 2",
+                    &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
   rule.first.maximum_decimal = 30u;
   model.operand_prefix = (sg_effect_operand_bytes_t)OPERAND_TEXT("seconds=");
   model.shape_policy = owner;

@@ -2257,17 +2257,30 @@ st_arg_context_t st_arg_context_after(const char *text, size_t length) {
 /* Contexts are derived from the same fixed spellings as concrete
  * classification. A measured opaque predecessor excludes only impossible
  * lengths; NONE remains a conservative possibility for any width. */
-uint8_t st_arg_context_width_mask(size_t width) {
-  if (width == SIZE_MAX)
-    return (uint8_t)((1u << ST_ARG_CONTEXT_COUNT) - 1u);
+static SHELL_NONNULL(1) bool context_word_possible(const char *word,
+                                                   size_t width,
+                                                   const char *prefix,
+                                                   size_t prefix_length) {
+  size_t length = strlen(word);
+  return (width == SIZE_MAX || width == length) && prefix_length <= length &&
+         (!prefix_length || !memcmp(word, prefix, prefix_length));
+}
+uint8_t st_arg_context_shape_mask(size_t width, const char *prefix,
+                                  size_t prefix_length) {
   uint8_t mask = UINT8_C(1) << ST_ARG_CONTEXT_NONE;
-  if (width >= 3u)
+  bool long_option = width == SIZE_MAX || width >= 3u;
+  for (size_t j = 0; long_option && j < prefix_length; ++j) {
+    unsigned char byte = (unsigned char)prefix[j];
+    long_option =
+        j < 2u ? byte == '-' : (shell_ascii_alnum(byte) || byte == '-');
+  }
+  if (long_option)
     mask |= UINT8_C(1) << ST_ARG_CONTEXT_LONG_OPTION;
   for (const char *const *word = signal_context_words; *word; ++word)
-    if (strlen(*word) == width)
+    if (context_word_possible(*word, width, prefix, prefix_length))
       mask |= UINT8_C(1) << ST_ARG_CONTEXT_SIGNAL;
   for (const char *const *word = regex_context_words; *word; ++word)
-    if (strlen(*word) == width)
+    if (context_word_possible(*word, width, prefix, prefix_length))
       mask |= UINT8_C(1) << ST_ARG_CONTEXT_REGEX;
   return mask;
 }
