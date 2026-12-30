@@ -18101,6 +18101,31 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
               continue;
             }
           }
+          if (!pending_profile && !short_grammar && short_option.length &&
+              actual->prefix_length >= short_option.length &&
+              shape_field_prefix(actual, short_option) == FACT_YES &&
+              opaque_setting_controls_disjoint(
+                  actual, groups, stop,
+                  clause->operand_model->window_stop_at_double_dash, 0u)) {
+            st_argv_shape_field_t payload =
+                opaque_setting_payload(actual, short_option.length);
+            if (!payload.length ||
+                (payload.length == SIZE_MAX && !payload.prefix_length &&
+                 !payload.suffix_length))
+              return SETTING_UNPROVED;
+            shell_netstring_view_t known = {
+                .payload = (const unsigned char *)actual->prefix,
+                .payload_length = actual->prefix_length};
+            bool eligible = explicit_setting_control_source(
+                &installed->spec, origin, position, &known, short_option.length,
+                false, &origin_cursor);
+            select_explicit_setting(
+                &selection, NULL, 0,
+                eligible && !key ? opaque_setting_value_evidence(
+                                       &payload, explicit_setting_test(clause))
+                                 : SETTING_UNPROVED);
+            continue;
+          }
           /* An independently known non-option can end an operand-stopped
            * scan, but cannot end a pending value's consumption. */
           opaque_stop = stop_at_operand && !expect_value && !pending_profile &&
