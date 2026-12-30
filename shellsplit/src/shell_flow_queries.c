@@ -2357,7 +2357,8 @@ void shell_flow_getopts_index_build(const shell_dep_graph_t *dep,
         if (form == SHELL_DEP_GETOPTS_REJECTED_BEFORE_SCAN ||
             (form == SHELL_DEP_GETOPTS_NOT_PARENT &&
              (shell_dep_job_analysis_preserves_scalar(cmd, "OPTIND", 6u) ||
-              shell_dep_literal_positional_set(cmd, &first_positional))))
+              shell_dep_literal_positional_set(cmd, &first_positional) ||
+              shell_dep_literal_positional_shift(cmd, &first_positional))))
           continue;
       }
       break;
@@ -2437,6 +2438,16 @@ static SHELL_NONNULL(1) bool flow_positional_mutator(
                                           cmd->token_lens[head], "eval"));
 }
 
+static bool flow_positional_invocation_preserves(const shell_dep_cmd_t *cmd,
+                                                 bool shifting) {
+  return cmd &&
+         (shifting ||
+          (!flow_positional_mutator(cmd) &&
+           (shell_dep_getopts_form(cmd) != SHELL_DEP_GETOPTS_NOT_PARENT ||
+            shell_dep_optind_unset_reset(cmd) ||
+            shell_dep_job_analysis_preserves_scalar(cmd, "OPTIND", 6u))));
+}
+
 void shell_flow_positional_frames(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
     const shell_flow_schedule_t *schedule,
@@ -2477,17 +2488,25 @@ void shell_flow_positional_frames(
         frames[owner] = frame;
       }
     }
+    unsigned shift;
+    bool shifting = cmd && shell_dep_literal_positional_shift(cmd, &shift);
     switch (point->kind) {
     case SHELL_FLOW_INVOKE:
-      if (!cmd || flow_positional_mutator(cmd) ||
-          (shell_dep_getopts_form(cmd) == SHELL_DEP_GETOPTS_NOT_PARENT &&
-           !shell_dep_optind_unset_reset(cmd) &&
-           !shell_dep_job_analysis_preserves_scalar(cmd, "OPTIND", 6u)))
+      if (!flow_positional_invocation_preserves(cmd, shifting))
         frame = unknown;
       break;
     case SHELL_FLOW_RETURN_SUCCESS:
       if (cmd && shell_flow_owner_contains(&setters, owner))
         frame = (shell_flow_positional_frame_t){owner, 0u};
+      else if (shifting && frame.owner != SHELL_FLOW_NO_OWNER) {
+        const shell_dep_cmd_t *source = &dep->nodes[frame.owner].cmd;
+        /* A frame owner came from the certified literal-set census. */
+        unsigned first = source->effective_command_token + 2u;
+        if (frame.skipped + shift > source->token_count - first)
+          frame = unknown;
+        else
+          frame.skipped += (uint8_t)shift;
+      }
       break;
     case SHELL_FLOW_FILE_SETUP:
       if (!cmd || !shell_dep_literal_setup_preserves_scalars(cmd))

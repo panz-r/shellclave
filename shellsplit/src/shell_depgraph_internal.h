@@ -53,6 +53,11 @@ typedef struct {
   char optarg_bytes[256];
   size_t optarg_length;
 } shell_dep_getopts_fresh_result_t;
+/* A literal nonnegative shift amount; successful shift consumes exactly
+ * this many positions, while a failed request leaves the vector intact. */
+bool shell_dep_literal_positional_shift(const shell_dep_cmd_t *cmd,
+                                        unsigned *count) SHELL_NONNULL(1, 2);
+
 /* Exact literal positional replacement, with the first actual data
  * occurrence (possibly equal to token_count for an empty vector).
  * Scope/reachability and cursor freshness are separate caller proofs. */

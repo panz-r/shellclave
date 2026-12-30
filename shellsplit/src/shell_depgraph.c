@@ -16991,6 +16991,47 @@ static SHELL_NONNULL(1, 3) bool dep_getopts_completed_word(
   return true;
 }
 
+bool shell_dep_literal_positional_shift(const shell_dep_cmd_t *cmd,
+                                        unsigned *count) {
+  unsigned head = cmd->effective_command_token;
+  if (!cmd->effective_command_known || cmd->kind != SHELL_COMMAND_SIMPLE ||
+      !dep_builtin_return_wrapper(cmd->effective_command_wrapper) ||
+      cmd->backgrounded || cmd->status_pipeline || cmd->has_redirections ||
+      (cmd->group_kinds & SHELL_GROUP_SUBSHELL) || head >= cmd->token_count ||
+      !dep_token_static_equals(
+          &(dep_token_t){cmd->tokens[head], cmd->token_lens[head]}, "shift"))
+    return false;
+  unsigned arg = head + 1u;
+  if (arg < cmd->token_count &&
+      dep_token_static_equals(
+          &(dep_token_t){cmd->tokens[arg], cmd->token_lens[arg]}, "--"))
+    ++arg;
+  unsigned value = 1u;
+  if (arg != cmd->token_count) {
+    if (arg + 1u != cmd->token_count)
+      return false;
+    char bytes[32];
+    size_t written;
+    if (!shell_word_write_static_argument(cmd->tokens[arg],
+                                          cmd->token_lens[arg], bytes,
+                                          sizeof bytes, &written))
+      return false;
+    size_t j = written && bytes[0] == '+' ? 1u : 0u;
+    if (j == written)
+      return false;
+    value = 0u;
+    for (; j < written; ++j) {
+      if (!shell_ascii_digit((unsigned char)bytes[j]))
+        return false;
+      value = 10u * value + (unsigned)(bytes[j] - '0');
+      if (value > SHELL_DEP_MAX_TOKENS)
+        return false;
+    }
+  }
+  *count = value;
+  return true;
+}
+
 bool shell_dep_literal_positional_set(const shell_dep_cmd_t *cmd,
                                       unsigned *first) {
   unsigned head = cmd->effective_command_token;
@@ -17451,8 +17492,9 @@ bool shell_dep_job_analysis_preserves_scalar(const shell_dep_cmd_t *cmd,
       cmd->effective_command_token >= cmd->token_count)
     return false;
   unsigned first_positional;
-  if (shell_dep_literal_positional_set(cmd, &first_positional))
-    return true; /* Exact set -- changes positional data, not named scalars. */
+  if (shell_dep_literal_positional_set(cmd, &first_positional) ||
+      shell_dep_literal_positional_shift(cmd, &first_positional))
+    return true; /* Certified positional edits do not replace named scalars. */
   unsigned head = cmd->effective_command_token;
   const dep_token_t target = {cmd->tokens[head], cmd->token_lens[head]};
   /* The independently certified -v list may unset its actual names,

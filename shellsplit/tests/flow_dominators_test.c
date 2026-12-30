@@ -10086,7 +10086,9 @@ static void literal_reaching_positional_frames(void) {
       {"if probe; then set -- -a on; fi; getopts a: choice", false, 0u},
       {"if probe; then set -- -a on; else set -- -a off; fi; getopts a: choice",
        false, 0u},
-      {"set -- -a on; shift; getopts a: choice", false, 0u},
+      {"set -- -a on; shift && getopts a: choice", true, 1u},
+      {"set -- dummy -a on; shift 1 && getopts a: choice", true, 1u},
+      {"set -- -a on; shift 5 || getopts a: choice", true, 0u},
       {"set -- -a on; getopts a: choice; getopts a: choice", true, 0u},
   };
   static shell_dep_graph_t dep;
