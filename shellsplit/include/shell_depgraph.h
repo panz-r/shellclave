@@ -3971,9 +3971,9 @@ typedef enum {
 } shell_dep_getopts_form_t;
 
 /* Classify the request, not the current cursor or the scanner's return.
- * Only a covered literal optstring, plain destination (other than OPTIND
- * and OPTARG), and fully literal explicit data certify a new explicit
- * batch shape. The general stateful builtin remains unproved. */
+ * A covered literal optstring and a plain destination are required. The
+ * positional form may be implicit or use exactly one whole quoted vector
+ * as the sole data tail. This never resolves its fields or option results. */
 shell_dep_getopts_form_t shell_dep_getopts_form(const shell_dep_cmd_t *cmd)
     SHELL_NONNULL(1);
 

@@ -14625,6 +14625,17 @@ static shell_dep_getopts_form_t dep_getopts_form(dep_builtin_argv_t argv) {
   while (dep_builtin_take_word(&argv, &token)) {
     const char *word = token.start;
     size_t width = token.len;
+    if (!rejected && operand == 2u &&
+        shell_expand_positional_word(word, width) ==
+            SHELL_POSITIONAL_WORD_VECTOR) {
+      dep_token_t extra;
+      /* With no arguments the splice disappears and the builtin reads
+       * the same empty positional vector implicitly. Extra words, joined
+       * forms and affixes are not the same request. */
+      return dep_builtin_take_word(&argv, &extra)
+                 ? SHELL_DEP_GETOPTS_UNPROVED
+                 : SHELL_DEP_GETOPTS_POSITIONAL;
+    }
     dep_static_word_t decoded;
     if (!word || !dep_static_word(&token, &decoded))
       return SHELL_DEP_GETOPTS_UNPROVED;
