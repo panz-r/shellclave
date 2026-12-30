@@ -69,8 +69,9 @@ typedef struct {
   /* A suffix of pure command bodies. Every nonfinal body continues into
    * the next one, and pattern dispatch can enter an interior body. */
   bool optional_fallthrough;
-  bool trailing_empty; /* A later empty arm resets the returning status. */
-  bool empty_success;  /* A selected arm is empty, or no pattern may match. */
+  uint8_t optional_prefix; /* Selected bodies that stop before that suffix. */
+  bool trailing_empty;     /* A later empty arm resets the returning status. */
+  bool empty_success; /* A selected arm is empty, or no pattern may match. */
 } shell_case_dispatch_t;
 
 /* Plan dispatch for a case group in an unchanged parse of source. possible

@@ -97,6 +97,7 @@ typedef struct {
     uint8_t pipeline_kind;
     uint8_t job_capture_document;
   };
+  uint8_t case_optional_prefix;
   uint16_t case_status_literal; /* Nonzero byte plus one. */
 } control_stage_t;
 

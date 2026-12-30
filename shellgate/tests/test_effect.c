@@ -11674,6 +11674,14 @@ test_case_handler_policy_distinguishes_exclusive_and_forced_arms(void) {
         "case $state in urgent) page_team 'team alpha' ;; "
         "normal) enqueue \"normal inbox\" ;; esac",
         SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "case $state in dry) preflight ;; urgent) page_team ;& "
+        "normal) enqueue ;; esac",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "case $state in dry) page_team ;; notice) record notice ;& "
+        "normal) enqueue ;; esac",
+        SG_EFFECT_NO_MATCH, 0, 0);
   const char *argv = "6:urgent,";
   CHECK(sg_gate_set_expand_word_netargv(gate, resolve_case_policy_value,
                                         &argv) == SG_OK);

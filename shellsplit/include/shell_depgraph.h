@@ -1372,6 +1372,7 @@ typedef struct {
   /* In the certified mixed-entry case, each nonfinal body falls through
    * to the next; that body is also a possible direct entry. */
   bool status_case_optional_fallthrough;
+  uint8_t status_case_optional_prefix; /* Bodies before the forced suffix. */
   /* Effective timing mode for this compound's local syntactic pipeline. A
    * later compound member inherits the mode without becoming a direct timing
    * target; only an incoming TIME edge identifies the CMD/GROUP carrying the

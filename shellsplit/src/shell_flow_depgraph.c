@@ -459,6 +459,7 @@ static SHELL_NONNULL(1) control_stage_t
                     ? CONTROL_CASE_OPTIONAL_FALLTHROUGH
                     : 0),
       .case_bodies = node->group.status_case_body_count,
+      .case_optional_prefix = node->group.status_case_optional_prefix,
       .case_status_literal = node->group.case_status_literal};
 }
 

@@ -571,7 +571,9 @@ static SHELL_NONNULL(1) bool control_lists(const control_builder_t *b,
                          b->base[body - 1u]);
           ++leaf;
           bool force_next =
-              remaining && (recipe.flags & CONTROL_CASE_OPTIONAL_FALLTHROUGH);
+              remaining && (recipe.flags & CONTROL_CASE_OPTIONAL_FALLTHROUGH) &&
+              (unsigned)recipe.case_bodies - remaining >
+                  recipe.case_optional_prefix;
           uint16_t body_success =
               force_next ? b->base[shape->case_next_body[body - 1u] - 1u]
                          : success;

@@ -5722,21 +5722,29 @@ static SHELL_NONNULL(1, 2, 3) bool case_plain_launch_body(
   return true;
 }
 
-static SHELL_NONNULL(1, 2, 3) bool case_optional_fallthrough_chain(
-    const char *source, const shell_parse_result_t *parsed,
-    const shell_group_t *group) {
+static SHELL_NONNULL(1, 2, 3) uint16_t
+    case_optional_fallthrough_chain(const char *source,
+                                    const shell_parse_result_t *parsed,
+                                    const shell_group_t *group) {
   if (!group->end || group->case_clause_count < 2u)
-    return false;
-  for (uint16_t at = group->case_first_clause; at != UINT16_MAX;) {
+    return UINT16_MAX;
+  uint16_t first_force = UINT16_MAX, ordinal = 0;
+  for (uint16_t at = group->case_first_clause; at != UINT16_MAX; ++ordinal) {
     const shell_case_clause_t *arm = &parsed->case_clauses[at];
     at = arm->next;
-    if (!case_plain_launch_body(source, parsed, arm) ||
-        (at != UINT16_MAX ? arm->terminator != SHELL_CASE_END_FALLTHROUGH
-                          : arm->terminator != SHELL_CASE_END_BREAK &&
-                                arm->terminator != SHELL_CASE_END_IMPLICIT))
-      return false;
+    if (!case_plain_launch_body(source, parsed, arm))
+      return UINT16_MAX;
+    if (at != UINT16_MAX && arm->terminator == SHELL_CASE_END_FALLTHROUGH) {
+      if (first_force == UINT16_MAX)
+        first_force = ordinal;
+      continue;
+    }
+    if ((at != UINT16_MAX && first_force != UINT16_MAX) ||
+        (arm->terminator != SHELL_CASE_END_BREAK &&
+         (at != UINT16_MAX || arm->terminator != SHELL_CASE_END_IMPLICIT)))
+      return UINT16_MAX;
   }
-  return true;
+  return first_force;
 }
 
 shell_error_t shell_case_select_arms(const char *source,
@@ -5986,13 +5994,22 @@ shell_error_t shell_case_select_arms(const char *source,
        (shell_source_word_parameter_name(unresolved_word, unresolved_length,
                                          &scalar, &scalar_length) &&
         !shell_ascii_digit((unsigned char)scalar[0]))) &&
-      case_optional_fallthrough_chain(source, parsed, group)) {
-    /* The selector may enter either arm, or miss both. Independent state
-     * projections can safely give the second arm the entry descriptor/CWD
-     * facts because neither launch changes them. Its control link is kept. */
-    result.optional_fallthrough = true;
-    result.sequential = false;
-    result.choices = result.body_choices;
+      !pending_empty_result) {
+    const uint16_t first_force =
+        case_optional_fallthrough_chain(source, parsed, group);
+    if (first_force != UINT16_MAX) {
+      uint8_t prefix = 0;
+      for (uint16_t arm = 0; arm < first_force; ++arm)
+        prefix += selected[arm];
+      if (result.body_choices > (unsigned)prefix + 1u) {
+        /* Direct breaking handlers retain their old exits. A selected
+         * forced suffix cannot alter parent descriptor or CWD state. */
+        result.optional_fallthrough = true;
+        result.optional_prefix = prefix;
+        result.sequential = false;
+        result.choices = result.body_choices;
+      }
+    }
   }
   if ((result.sequential && uncertain) || pending_empty_result)
     return SHELL_EPARSE;
