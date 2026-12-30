@@ -5683,7 +5683,8 @@ shell_error_t shell_case_select_arms(const char *source,
     return SHELL_ETRUNC;
   case_selector_affixes_t affixes =
       case_selector_affixes(unresolved_word, unresolved_length);
-  bool use_affixes = (affixes.prefix_length || affixes.suffix_length ||
+  bool use_affixes = !subject &&
+                     (affixes.prefix_length || affixes.suffix_length ||
                       affixes.middle_length[0] || affixes.middle_length[1]) &&
                      case_selector_ordinary_arms(parsed, group);
   bool remaining = true;
@@ -5694,7 +5695,8 @@ shell_error_t shell_case_select_arms(const char *source,
   bool prove_missing_suffix = false;
   bool suffix_may_force = false, suffix_must_force = false;
   bool selected[SHELL_MAX_CASE_CLAUSES];
-  shell_case_dispatch_t result = {.first_body = UINT16_MAX};
+  shell_case_dispatch_t result = {.first_body = UINT16_MAX,
+                                  .passive_selector = affixes.prefix != NULL};
   uint16_t next = group->case_first_clause;
   uint16_t misses[SHELL_MAX_CASE_CLAUSES], miss_count = 0;
   uint16_t collapsed_until = 0;

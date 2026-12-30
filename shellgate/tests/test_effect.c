@@ -11595,6 +11595,16 @@ static void test_sparse_dispatch_requires_each_authored_id_once(void) {
   st_policy_free(dispatch);
 }
 
+static shell_expand_status_t
+resolve_case_policy_value(const shell_expand_word_request_t *request,
+                          const char **argv, size_t *length, void *context) {
+  CHECK(request->purpose == SHELL_EXPAND_WORD_CASE_SUBJECT);
+  const char *value = *(const char **)context;
+  *argv = value;
+  *length = strlen(value);
+  return SHELL_EXPAND_RESOLVED;
+}
+
 static void
 test_case_handler_policy_distinguishes_exclusive_and_forced_arms(void) {
   sg_gate_t *gate = sg_gate_new();
@@ -11614,8 +11624,38 @@ test_case_handler_policy_distinguishes_exclusive_and_forced_arms(void) {
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check(gate, "case $state in urgent) page_team ;; normal) enqueue ;; esac",
         SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "case \"ticket-${state}\" in ticket-urgent) page_team ;; "
+        "ticket-normal) enqueue ;; esac",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "case \"$group:${state}:v2\" in urgent:*:v2) page_team ;; "
+        "*:normal:v2) enqueue ;; esac",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "case \"ticket-${state:-urgent}\" in ticket-urgent) page_team ;; "
+        "ticket-normal) enqueue ;; esac",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   check(gate, "case urgent in urgent) page_team ;& normal) enqueue ;; esac",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.action = SG_EFFECT_DENY_IF_SHARED_COMMAND_ROUTE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  const char *argv = "6:urgent,";
+  CHECK(sg_gate_set_expand_word_netargv(gate, resolve_case_policy_value,
+                                        &argv) == SG_OK);
+  const char *source =
+      "case $state in urgent) page_team ;& normal) enqueue ;; esac";
+  size_t n = strlen(source), bytes = sg_gate_evaluate_size_hint(n);
+  char *buffer = malloc(bytes);
+  CHECK(buffer);
+  CHECK(sg_gate_evaluate(gate, source, n, buffer, bytes, &result) == SG_OK);
+  CHECK(result.effect.status == SG_EFFECT_MATCH &&
+        result.effect.rule_id == rule.id &&
+        result.effect.verdict == SG_VERDICT_DENY);
+  argv = "6:normal,";
+  CHECK(sg_gate_evaluate(gate, source, n, buffer, bytes, &result) == SG_OK);
+  CHECK(result.effect.status == SG_EFFECT_NO_MATCH);
+  free(buffer);
   sg_gate_free(gate);
   st_policy_free(urgent);
   st_policy_free(ordinary);

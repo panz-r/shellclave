@@ -26735,15 +26735,19 @@ static SHELL_NONNULL(1, 2, 4, 5) shell_dep_error_t
   dep_case_plan_t *plan = context->cases;
   shell_error_t parsed = shell_case_select_arms(
       context->cmd, context->fast, &context->fast->groups[group], subject,
-      length, eligible && !subject ? word->start : NULL,
-      eligible && !subject ? word->len : 0,
+      length, eligible && !literal_selector ? word->start : NULL,
+      eligible && !literal_selector ? word->len : 0,
       plan->possible + plan->arm_base[group], &plan->group[group]);
   if (parsed == SHELL_OK) {
     bool incoming = eligible && !subject &&
                     dep_case_incoming_status(word->start, word->len);
+    /* The callback supplies bytes, not control. Only the same passive
+     * source roles qualify after resolution; arbitrary expansions may
+     * have effects while obtaining even an exact selector value. */
     plan->status_selector[group] =
-        eligible && (literal_selector || incoming ||
-                     (!subject && dep_case_status_scalar(word)));
+        eligible &&
+        (literal_selector || incoming || plan->group[group].passive_selector ||
+         dep_case_status_scalar(word));
     graph->nodes[owner].group.case_selector_unresolved = eligible && !subject;
     graph->nodes[owner].group.case_reads_incoming_status = incoming;
     if (incoming)

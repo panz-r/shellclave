@@ -778,12 +778,12 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
         return false;
       continue;
     }
-    /* The only new non-routing observation is a certified case's scalar
-     * selector read. Drain no other ENV role through this exception. */
+    /* A certified case retains its scalar dependency even after a resolver
+     * supplies bytes. This read only dispatches and adds no setup stage. */
     if (e->type == SHELL_EDGE_ENV && e->flags == SHELL_DEP_EDGE_FLAG_ENV_READ &&
         from->type == SHELL_NODE_DOC && from->doc.kind == SHELL_DOC_ENVVAR &&
         to->type == SHELL_NODE_GROUP && to->group.kind == SHELL_GROUP_CASE &&
-        to->group.case_selector_unresolved && stage[e->to] == CONTROL_STAGE)
+        stage[e->to] == CONTROL_STAGE)
       continue;
     /* The selected read evaluator already applied command-local IFS to
      * the input and assignment alternatives. Its exact empty prefix is

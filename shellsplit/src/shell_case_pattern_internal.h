@@ -61,8 +61,11 @@ typedef struct {
   uint16_t choices; /* Reachable arms plus a possible no-match continuation. */
   uint8_t body_choices; /* Selected nonempty arms, saturated at UINT8_MAX. */
   uint16_t
-      first_body;  /* First selected arm with a retained body, or UINT16_MAX. */
-  bool sequential; /* One resolved path through nonbreaking terminators. */
+      first_body; /* First selected arm with a retained body, or UINT16_MAX. */
+  /* The borrowed word consists solely of inert quoted bytes and simple
+   * scalar holes. This certifies dispatch shape, not the selector value. */
+  bool passive_selector;
+  bool sequential;     /* One resolved path through nonbreaking terminators. */
   bool trailing_empty; /* A later empty arm resets the returning status. */
   bool empty_success;  /* A selected arm is empty, or no pattern may match. */
 } shell_case_dispatch_t;
