@@ -10276,6 +10276,7 @@ typedef struct {
   const shell_flow_schedule_t *schedule;
   uint32_t *visits;
   shell_flow_literal_scalar_catalog_t *catalog;
+  const shell_flow_owner_set_t *launch_setup;
   bool catalog_ready, capture_checked, capture_building;
   sg_error_t (*prepare_main)(void *context);
   void *main_context;
@@ -13333,9 +13334,9 @@ static SHELL_NONNULL(1, 2, 3, 6) const entry_scalar_argument_t
   row->name_length = width;
   row->value = NULL;
   row->decoded_document = SHELL_FLOW_NO_OWNER;
-  shell_flow_literal_scalar_origin_with_catalog(graph, memo->flow, memo->phases,
-                                                memo->schedule, memo->catalog,
-                                                name, width, row->documents);
+  shell_flow_literal_scalar_origin_scoped(
+      graph, memo->flow, memo->phases, memo->schedule, memo->catalog, name,
+      width, memo->launch_setup, row->documents);
   return entry_scalar_argument_value(memo->catalog, row, owner);
 }
 
@@ -42164,6 +42165,7 @@ static sg_error_t prepare_scalar_entry(void *context) {
   entry->main.scalar->flow = &parent->graph;
   entry->main.scalar->phases = &parent->commands;
   entry->main.scalar->schedule = &parent->schedule.value;
+  entry->main.scalar->launch_setup = &parent->enclosing_setup;
   return SG_OK;
 }
 

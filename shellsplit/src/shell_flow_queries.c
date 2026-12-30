@@ -5183,12 +5183,13 @@ static SHELL_NONNULL(1, 2, 3) uint8_t *flow_prepare_job_copies(
   return histories;
 }
 
-void shell_flow_literal_scalar_origin_with_catalog(
+void shell_flow_literal_scalar_origin_scoped(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
     const shell_flow_command_index_t *commands,
     const shell_flow_schedule_t *schedule,
     const shell_flow_literal_scalar_catalog_t *catalog, const char *name,
-    size_t length, uint8_t documents[SHELL_DEP_MAX_NODES]) {
+    size_t length, const shell_flow_owner_set_t *enclosing_setup,
+    uint8_t documents[SHELL_DEP_MAX_NODES]) {
   if (!shell_flow_literal_scalar_catalog_has_target(catalog, name, length)) {
     memset(documents, SHELL_FLOW_NO_OWNER, SHELL_DEP_MAX_NODES);
     return;
@@ -5216,12 +5217,17 @@ void shell_flow_literal_scalar_origin_with_catalog(
     } else if (j < launch_end) {
       at = commands->async_launch[j - invocation_end];
       const shell_dep_cmd_t *cmd = &dep->nodes[flow->points[at].owner].cmd;
-      /* An isolated simple root launch inherits the parent scalar snapshot.
+      /* An isolated simple launch inherits the parent scalar snapshot.
        * Do not interpret setup, compound/sibling execution or child writes.
        * This is a launch-time value observation, not an invocation claim. */
-      if (!cmd->status_async_atom || !cmd->backgrounded || cmd->group_depth ||
-          cmd->status_pipeline || cmd->has_redirections ||
-          cmd->kind != SHELL_COMMAND_SIMPLE || !cmd->effective_command_known ||
+      if (!cmd->status_async_atom || !cmd->backgrounded ||
+          (cmd->group_depth &&
+           (!enclosing_setup ||
+            shell_flow_owner_contains(enclosing_setup,
+                                      flow->points[at].owner))) ||
+          (cmd->group_kinds & SHELL_GROUP_SUBSHELL) || cmd->status_pipeline ||
+          cmd->has_redirections || cmd->kind != SHELL_COMMAND_SIMPLE ||
+          !cmd->effective_command_known ||
           cmd->effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT ||
           cmd->effective_command_token)
         continue;
@@ -5246,6 +5252,16 @@ void shell_flow_literal_scalar_origin_with_catalog(
        owner != SHELL_FLOW_NO_OWNER;
        owner = shell_flow_owner_next(&mixed, (uint8_t)(owner + 1u)))
     documents[owner] = SHELL_FLOW_NO_OWNER;
+}
+
+void shell_flow_literal_scalar_origin_with_catalog(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule,
+    const shell_flow_literal_scalar_catalog_t *catalog, const char *name,
+    size_t length, uint8_t documents[SHELL_DEP_MAX_NODES]) {
+  shell_flow_literal_scalar_origin_scoped(
+      dep, flow, commands, schedule, catalog, name, length, NULL, documents);
 }
 
 /* A protected source read is a symbolic origin, not a byte-class token.

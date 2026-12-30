@@ -1608,6 +1608,18 @@ void shell_flow_literal_scalar_origin_with_catalog(
     size_t length, uint8_t sources[SHELL_DEP_MAX_NODES])
     SHELL_NONNULL(1, 2, 3, 4, 5, 6, 8);
 
+/* The enclosing-setup census must come from the same parent graph's
+ * scoped builder. A non-NULL census additionally admits simple launches
+ * inside modeled same-shell compounds without enclosing setup. NULL keeps
+ * the root-launch-only admission; no child execution is asserted. */
+void shell_flow_literal_scalar_origin_scoped(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_command_index_t *commands,
+    const shell_flow_schedule_t *schedule,
+    const shell_flow_literal_scalar_catalog_t *catalog, const char *name,
+    size_t length, const shell_flow_owner_set_t *enclosing_setup,
+    uint8_t sources[SHELL_DEP_MAX_NODES]) SHELL_NONNULL(1, 2, 3, 4, 5, 6, 9);
+
 /* At each invocation, prove the selected scalar's value was copied from
  * the supplied ordinary protected name, directly or through a bounded chain
  * of admitted successful scalar copies on every represented incoming route.

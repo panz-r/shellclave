@@ -6022,6 +6022,47 @@ static void parent_launch_inherits_exact_scalar_snapshot(void) {
         SHELL_FLOW_NO_OWNER);
 }
 
+static void parent_launch_uses_enclosing_setup_census(void) {
+  static shell_dep_graph_t dep;
+  static const struct {
+    const char *source;
+    bool proved;
+  } cases[] = {
+      {"value=first; if probe; then consume \"$value\" & fi", true},
+      {"value=first; { consume \"$value\" & }", true},
+      {"value=first; { consume \"$value\" & } >out", false},
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_output_opens = true;
+  for (size_t j = 0; j < sizeof cases / sizeof *cases; ++j) {
+    CHECK(shellsplit_test_dep_graph_parse(cases[j].source,
+                                          strlen(cases[j].source), "/project",
+                                          &limits, &dep) == SHELL_DEP_OK);
+    shell_flow_graph_t graph;
+    shell_flow_owner_set_t setup;
+    CHECK(shell_flow_parent_graph_build_scoped(&dep, &graph, &setup));
+    shell_flow_point_set_t reached;
+    shell_flow_schedule_t schedule;
+    shell_flow_command_index_t commands;
+    shell_flow_forward_index(&graph, SHELL_FLOW_ENTRY_ID, &reached);
+    shell_flow_schedule_build(&graph, &reached, &schedule);
+    shell_flow_command_index_build(&graph, &reached, &commands);
+    CHECK(commands.async_launch_count == 1u);
+    uint8_t owner = graph.points[commands.async_launch[0]].owner;
+    shell_flow_literal_scalar_catalog_t catalog;
+    shell_flow_literal_scalar_catalog_build(&dep, &graph, &catalog);
+    uint8_t values[SHELL_DEP_MAX_NODES];
+    shell_flow_literal_scalar_origin_with_catalog(
+        &dep, &graph, &commands, &schedule, &catalog, "value", 5u, values);
+    CHECK(values[owner] == SHELL_FLOW_NO_OWNER);
+    shell_flow_literal_scalar_origin_scoped(&dep, &graph, &commands, &schedule,
+                                            &catalog, "value", 5u, &setup,
+                                            values);
+    CHECK((values[owner] != SHELL_FLOW_NO_OWNER) == cases[j].proved);
+    shell_flow_literal_scalar_catalog_destroy(&catalog);
+  }
+}
+
 static void later_scalar_copy_retains_one_fallible_store(void) {
   static shell_dep_graph_t dep;
   const char source[] = "seed=red; inspect; copy=\"$seed\" && consume";
@@ -23168,6 +23209,7 @@ int main(void) {
   immediate_scalar_guard_keeps_exact_bytes_and_agreeing_counts();
   scalar_length_uses_only_the_attested_exec_locale_lane();
   parent_launch_inherits_exact_scalar_snapshot();
+  parent_launch_uses_enclosing_setup_census();
   scalar_copy_origin_is_not_byte_equality();
   literal_value_catalog_is_shared_across_named_queries();
   later_scalar_copy_retains_one_fallible_store();

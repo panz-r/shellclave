@@ -41828,6 +41828,18 @@ static void test_disjoint_background_output_operands(void) {
         "target=a; build_fixture --output \"$target\" & target=./a || exit; "
         "build_fixture --output \"$target\" &",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "target=a; if probe; then build_fixture --output \"$target\" & fi; "
+        "build_fixture --output b &",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "target=a; if probe; then build_fixture --output \"$target\" & fi; "
+        "build_fixture --output ./a &",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "target=a; { build_fixture --output \"$target\" & }; build_fixture "
+        "--output b &",
+        SG_EFFECT_NO_MATCH, 0, 0);
   rule.background_use_parent_routes = false;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_effect_rule_t invalid = rule;
