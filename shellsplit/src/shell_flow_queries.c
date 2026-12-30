@@ -2416,10 +2416,42 @@ void shell_flow_getopts_index_build(const shell_dep_graph_t *dep,
     out->fresh_batches.bits[j] &= (uint8_t)~blocked.bits[j];
 }
 
-static bool flow_positional_same(shell_flow_positional_frame_t a,
-                                 shell_flow_positional_frame_t b) {
-  return a.owner == b.owner &&
-         (a.owner == SHELL_FLOW_NO_OWNER || a.skipped == b.skipped);
+static SHELL_NONNULL(1, 4, 5) bool flow_positional_same(
+    const shell_dep_graph_t *dep, shell_flow_positional_frame_t a,
+    shell_flow_positional_frame_t b, uint32_t *remaining, bool *limited) {
+  if (a.owner == b.owner &&
+      (a.owner == SHELL_FLOW_NO_OWNER || a.skipped == b.skipped))
+    return true;
+  if (a.owner == SHELL_FLOW_NO_OWNER || b.owner == SHELL_FLOW_NO_OWNER)
+    return false;
+  const shell_dep_cmd_t *left = &dep->nodes[a.owner].cmd,
+                        *right = &dep->nodes[b.owner].cmd;
+  /* Both owners came from the same certified literal-set census. */
+  unsigned first = left->effective_command_token + 2u + a.skipped;
+  unsigned second = right->effective_command_token + 2u + b.skipped;
+  if (left->token_count - first != right->token_count - second)
+    return false;
+  /* Compare the actual remaining field vector, never a hash or joined
+   * string. Charge each bounded exact decode before visiting source. */
+  for (; first < left->token_count; ++first, ++second) {
+    uint64_t cost =
+        (uint64_t)left->token_lens[first] + right->token_lens[second] + 1u;
+    if (cost > *remaining) {
+      *limited = true;
+      return false;
+    }
+    *remaining -= (uint32_t)cost;
+    char l[256], r[256];
+    size_t ln, rn;
+    if (!shell_word_write_static_argument(
+            left->tokens[first], left->token_lens[first], l, sizeof l, &ln) ||
+        !shell_word_write_static_argument(right->tokens[second],
+                                          right->token_lens[second], r,
+                                          sizeof r, &rn) ||
+        ln != rn || memcmp(l, r, ln))
+      return false;
+  }
+  return true;
 }
 
 static SHELL_NONNULL(1) bool flow_positional_mutator(
@@ -2448,20 +2480,35 @@ static bool flow_positional_invocation_preserves(const shell_dep_cmd_t *cmd,
             shell_dep_job_analysis_preserves_scalar(cmd, "OPTIND", 6u))));
 }
 
-void shell_flow_positional_frames(
+bool shell_flow_positional_frames_limited(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
     const shell_flow_schedule_t *schedule,
-    shell_flow_positional_frame_t frames[SHELL_DEP_MAX_NODES]) {
+    shell_flow_positional_frame_t frames[SHELL_DEP_MAX_NODES],
+    uint32_t *remaining) {
   const shell_flow_positional_frame_t unknown = {SHELL_FLOW_NO_OWNER, 0u};
   for (unsigned j = 0; j < SHELL_DEP_MAX_NODES; ++j)
     frames[j] = unknown;
   if (!schedule->acyclic)
-    return;
+    return true;
+  bool limited = false;
   shell_flow_owner_set_t setters = {0}, seen = {0};
   for (uint8_t owner = 0; owner < dep->node_count; ++owner) {
+    if (dep->nodes[owner].type != SHELL_NODE_CMD)
+      continue;
+    const shell_dep_cmd_t *cmd = &dep->nodes[owner].cmd;
+    unsigned head = cmd->effective_command_token;
+    if (!cmd->effective_command_known || head >= cmd->token_count ||
+        !shell_source_word_static_equals(cmd->tokens[head],
+                                         cmd->token_lens[head], "set"))
+      continue;
+    for (unsigned j = head + 1u; j < cmd->token_count; ++j) {
+      uint64_t cost = (uint64_t)cmd->token_lens[j] + 1u;
+      if (cost > *remaining)
+        return false;
+      *remaining -= (uint32_t)cost;
+    }
     unsigned first;
-    if (dep->nodes[owner].type == SHELL_NODE_CMD &&
-        shell_dep_literal_positional_set(&dep->nodes[owner].cmd, &first))
+    if (shell_dep_literal_positional_set(cmd, &first))
       shell_flow_owner_insert(&setters, owner);
   }
   shell_flow_point_set_t reached = {0};
@@ -2481,7 +2528,8 @@ void shell_flow_positional_frames(
             : NULL;
     if (cmd && point->kind == SHELL_FLOW_INVOKE) {
       if (shell_flow_owner_contains(&seen, owner)) {
-        if (!flow_positional_same(frames[owner], frame))
+        if (!flow_positional_same(dep, frames[owner], frame, remaining,
+                                  &limited))
           frames[owner] = unknown;
       } else {
         shell_flow_owner_insert(&seen, owner);
@@ -2520,15 +2568,30 @@ void shell_flow_positional_frames(
     default:
       break;
     }
+    if (limited)
+      return false;
     for (uint8_t e = 0; e < point->successor_count; ++e) {
       uint16_t to = point->successor[e];
       if (!shell_flow_point_contains(&reached, to)) {
         incoming[to] = frame;
         shell_flow_point_insert(&reached, to);
-      } else if (!flow_positional_same(incoming[to], frame))
+      } else if (!flow_positional_same(dep, incoming[to], frame, remaining,
+                                       &limited))
         incoming[to] = unknown;
     }
+    if (limited)
+      return false;
   }
+  return true;
+}
+
+void shell_flow_positional_frames(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
+    const shell_flow_schedule_t *schedule,
+    shell_flow_positional_frame_t frames[SHELL_DEP_MAX_NODES]) {
+  uint32_t remaining = UINT32_MAX;
+  (void)shell_flow_positional_frames_limited(dep, flow, schedule, frames,
+                                             &remaining);
 }
 
 void shell_flow_getopts_fresh_batches(const shell_dep_graph_t *dep,
@@ -5429,7 +5492,9 @@ bool shell_flow_literal_scalar_catalog_build_limited(
     shell_flow_schedule_t schedule;
     shell_flow_forward_index(flow, SHELL_FLOW_ENTRY_ID, &reached);
     shell_flow_schedule_build(flow, &reached, &schedule);
-    shell_flow_positional_frames(dep, flow, &schedule, positional);
+    if (!shell_flow_positional_frames_limited(dep, flow, &schedule, positional,
+                                              remaining))
+      return false;
   }
   catalog->fresh_getopts = fresh_options;
   unsigned key_capacity = count;

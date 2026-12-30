@@ -10084,6 +10084,12 @@ static void literal_reaching_positional_frames(void) {
       {"set -- -a on; OPTIND=1; getopts a: choice", true, 0u},
       {"set -- -a off; set -- -a on; getopts a: choice", true, 0u},
       {"if probe; then set -- -a on; fi; getopts a: choice", false, 0u},
+      {"if probe; then set -- -a on; else set -- '-a' 'on'; fi; getopts a: "
+       "choice",
+       true, 0u},
+      {"if probe; then set -- -a 'on off'; else set -- -a on off; fi; getopts "
+       "a: choice",
+       false, 0u},
       {"if probe; then set -- -a on; else set -- -a off; fi; getopts a: choice",
        false, 0u},
       {"set -- -a on; shift && getopts a: choice", true, 1u},

@@ -5185,6 +5185,16 @@ static void test_effective_launch_environment(void) {
                     "set -- -a off; shift 5 || { OPTIND=1 && getopts a: choice "
                     "&& VERIFY=$OPTARG publish_fixture; }",
                     &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+  check_with_limits(
+      gate,
+      "if probe; then set -- -a on; else set -- '-a' 'on'; fi; OPTIND=1 && "
+      "getopts a: choice && VERIFY=$OPTARG publish_fixture",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "if probe; then set -- -a on; else set -- -a off; fi; OPTIND=1 && "
+      "getopts a: choice && VERIFY=$OPTARG publish_fixture",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
   check_with_limits(gate,
                     "OPTIND=1 && getopts a: choice -a '' && "
                     "VERIFY=${OPTARG-on} publish_fixture",
