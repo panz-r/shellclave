@@ -15033,13 +15033,51 @@ static SHELL_NONNULL(1) const shell_dep_cmd_t *dep_read_plain_raw_command(
   const shell_dep_cmd_t *cmd = &node->cmd;
   const char *name;
   size_t length;
-  if (cmd->read_plain_target_argument != 2u ||
-      cmd->token_count != cmd->effective_command_token + 3u ||
-      !shell_dep_read_plain_target(cmd, &name, &length))
+  if (!shell_dep_read_plain_target(cmd, &name, &length))
     return NULL;
-  unsigned arg = cmd->effective_command_token + 1u;
-  dep_token_t flag = {cmd->tokens[arg], cmd->token_lens[arg]};
-  return dep_token_static_equals(&flag, "-r") ? cmd : NULL;
+  unsigned target =
+      cmd->effective_command_token + cmd->read_plain_target_argument;
+  if (cmd->token_count != target + 1u)
+    return NULL;
+  bool raw = false, fd_operand = false;
+  for (unsigned at = cmd->effective_command_token + 1u; at < target; ++at) {
+    const char *word = cmd->tokens[at];
+    uint32_t width = cmd->token_lens[at];
+    shell_builtin_read_option_t roles;
+    if (!shell_builtin_read_scan_word(word, width, &roles) ||
+        roles.unresolved || roles.attached_dynamic || roles.parameter ||
+        roles.process_path)
+      return NULL;
+    if (fd_operand) {
+      if (shell_builtin_read_number_value(&roles.number, false, true) ==
+          SHELL_READ_VALUE_INVALID)
+        return NULL;
+      fd_operand = false;
+      continue;
+    }
+    if (roles.end)
+      return raw && at + 1u == target &&
+                     dep_token_static_equals(&(dep_token_t){word, width}, "--")
+                 ? cmd
+                 : NULL;
+    if (!roles.option || !roles.valid || roles.readline || roles.position < 2u)
+      return NULL;
+    raw |= roles.raw;
+    if (roles.operand) {
+      if (roles.operand_kind != SHELL_READ_FD)
+        return NULL;
+      if (roles.attached_static) {
+        if (shell_builtin_read_number_value(&roles.payload, false, true) ==
+            SHELL_READ_VALUE_INVALID)
+          return NULL;
+      } else {
+        fd_operand = true;
+      }
+    }
+  }
+  /* The read plan still owns which literal open supplied this invocation;
+   * a numeric option is not itself proof of a descriptor binding. */
+  return raw && !fd_operand ? cmd : NULL;
 }
 
 bool shell_dep_read_local_inline_line(const shell_dep_graph_t *graph,
@@ -21929,7 +21967,9 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7, 8) bool dep_publish_read_inputs(
               const shell_dep_edge_t *original =
                   &workspace->original_edges[dep_resource_index(route.value)];
               local &=
-                  original->to == owner && original->target_fd == 0u &&
+                  !dep_resource_depth(route.value) && original->to == owner &&
+                  display.value == physical.value &&
+                  original->target_fd == physical.value &&
                   shell_dep_inline_input(graph->nodes[found - 1u].doc.kind);
             }
           }

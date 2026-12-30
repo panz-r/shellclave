@@ -937,7 +937,7 @@ static inline uint8_t shell_builtin_read_target_dynamic(uint8_t shapes) {
 
 typedef struct {
   size_t position;
-  bool option, valid, operand, array, readline, end;
+  bool option, valid, operand, array, readline, end, raw;
   bool attached_static, attached_dynamic, unresolved;
   unsigned operand_kind;
   /* Read projection omits scalar fragments; process paths contribute '/'.
@@ -1035,6 +1035,8 @@ static inline SHELL_NONNULL(2) bool shell_builtin_read_option_byte(
     scan->readline = true;
     break;
   case 'r':
+    scan->raw = true;
+    break;
   case 's':
     break;
   default:

@@ -20085,7 +20085,7 @@ TEST(read_local_inline_line_does_not_infer_an_inherited_cursor) {
       {"{ read -r line; read -r line; } <<'END'\nfirst\nEND", 1, 0, false,
        false},
       {"read -r line <queue", 0, 0, false, false},
-      {"read -r -u3 line 3<<< 'other'", 0, 0, false, false},
+      {"read -r -u3 line 3<<< 'other'", 0, 5, true, true},
       {"read line <<< 'no-raw-option'", 0, 0, false, false},
       {"read -r line <<< 'overwritten' <queue", 0, 0, false, false},
   };
