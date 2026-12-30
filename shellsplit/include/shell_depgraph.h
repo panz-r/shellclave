@@ -4098,6 +4098,12 @@ uint8_t shell_dep_bound_scalar_numeric_pair_return(
 
 /* A source-certified scalar or status observer whose predicate itself
  * cannot write scalar state. Any physical setup is assessed separately. */
+/* Static ordinary scalar presence, with the primary's own negation
+ * applied but not the surrounding pipeline inversion. */
+bool shell_dep_scalar_presence_test(const shell_dep_cmd_t *cmd,
+                                    const char **name, size_t *length,
+                                    bool *set_on_success)
+    SHELL_NONNULL(1, 2, 3, 4);
 bool shell_dep_flow_passive_scalar_predicate(const shell_dep_cmd_t *cmd)
     SHELL_NONNULL(1);
 
