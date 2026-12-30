@@ -3970,21 +3970,30 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
     copy[j] = state->copy[j].input[at];
   if (state->saved && point->kind == SHELL_FLOW_JOB_CAPTURE) {
     const shell_dep_doc_t *doc = &dep->nodes[point->job_capture_document].doc;
-    bool last_capture = shell_dep_job_capture_document(doc);
-    if (shell_dep_doc_env_name_equals(doc, state->name, state->length)) {
-      saved = last_capture ? last : SHELL_FLOW_NO_OWNER;
-      const char *source;
-      size_t length;
-      if (!last_capture && shell_dep_job_copy_document(doc, &source, &length))
+    uint8_t transferred = SHELL_FLOW_NO_OWNER;
+    const char *source;
+    size_t length;
+    if (shell_dep_job_capture_document(doc)) {
+      transferred = last;
+    } else if (shell_dep_job_copy_document(doc, &source, &length)) {
+      if (length == state->length && !memcmp(source, state->name, length))
+        transferred = saved;
+      else
         for (unsigned j = 0; j < state->copy_count; ++j)
           if (length == state->copy[j].length &&
-              !memcmp(source, state->copy[j].name, length))
-            saved = copy[j];
+              !memcmp(source, state->copy[j].name, length)) {
+            transferred = copy[j];
+            break;
+          }
     }
+    /* Read the old value before writing either destination. This also
+     * preserves identity copies without treating an absent source as a PID. */
+    if (shell_dep_doc_env_name_equals(doc, state->name, state->length))
+      saved = transferred;
     for (unsigned j = 0; j < state->copy_count; ++j)
       if (shell_dep_doc_env_name_equals(doc, state->copy[j].name,
                                         state->copy[j].length))
-        copy[j] = last_capture ? last : SHELL_FLOW_NO_OWNER;
+        copy[j] = transferred;
   } else {
     if (state->saved &&
         flow_job_clobbers_scalar(dep, point, state->name, state->length))
@@ -4102,38 +4111,51 @@ void shell_flow_last_job_wait_index_build(
   flow_job_wait_index(dep, graph, commands, schedule, &state, out);
 }
 
+/* Walk explicitly named copy operands outwards from the selected cell.
+ * Only two additional lanes are borrowed, independent of graph size.
+ * The flow transfer, not discovery order, decides whether a source
+ * was initialized before the destination read it. */
+static SHELL_NONNULL(1, 2, 3, 4) void flow_prepare_job_copies(
+    const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
+    flow_job_state_t *state, uint8_t (*copy)[SHELL_FLOW_MAX_POINTS]) {
+  for (unsigned current = 0; current <= state->copy_count; ++current) {
+    const char *name = current ? state->copy[current - 1u].name : state->name;
+    size_t length = current ? state->copy[current - 1u].length : state->length;
+    for (uint16_t at = 0; at < graph->point_count; ++at) {
+      const shell_flow_point_t *point = &graph->points[at];
+      if (point->kind != SHELL_FLOW_JOB_CAPTURE ||
+          !flow_job_capture_matches(dep, point, name, length))
+        continue;
+      const char *source;
+      size_t width;
+      if (!shell_dep_job_copy_document(
+              &dep->nodes[point->job_capture_document].doc, &source, &width) ||
+          (width == state->length && !memcmp(state->name, source, width)))
+        continue;
+      unsigned lane = 0u;
+      while (lane < state->copy_count &&
+             (state->copy[lane].length != width ||
+              memcmp(state->copy[lane].name, source, width)))
+        ++lane;
+      if (lane == state->copy_count && lane < FLOW_JOB_COPY_LANES) {
+        state->copy[lane] = (flow_job_copy_lane_t){copy[lane], source, width};
+        ++state->copy_count;
+      }
+    }
+    if (state->copy_count == FLOW_JOB_COPY_LANES)
+      break; /* Untracked copies stay unknown at their individual store. */
+  }
+}
+
 void shell_flow_saved_job_wait_index_build(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
     const shell_flow_command_index_t *commands,
     const shell_flow_schedule_t *schedule, const char *name, size_t length,
     shell_flow_last_job_wait_index_t *out) {
   uint8_t saved[SHELL_FLOW_MAX_POINTS] = {0};
-  flow_job_state_t state = {.saved = saved, .name = name, .length = length};
   uint8_t copy[FLOW_JOB_COPY_LANES][SHELL_FLOW_MAX_POINTS] = {{0}};
-  for (uint16_t at = 0; at < graph->point_count; ++at) {
-    const shell_flow_point_t *point = &graph->points[at];
-    if (point->kind != SHELL_FLOW_JOB_CAPTURE ||
-        !flow_job_capture_matches(dep, point, name, length))
-      continue;
-    const char *source;
-    size_t width;
-    if (!shell_dep_job_copy_document(
-            &dep->nodes[point->job_capture_document].doc, &source, &width))
-      continue;
-    if (width == length && !memcmp(name, source, width))
-      continue; /* Identity writes are not yet a preservation certificate. */
-    unsigned lane = 0u;
-    while (lane < state.copy_count &&
-           (state.copy[lane].length != width ||
-            memcmp(state.copy[lane].name, source, width)))
-      ++lane;
-    if (lane == state.copy_count && lane < FLOW_JOB_COPY_LANES) {
-      state.copy[lane] = (flow_job_copy_lane_t){copy[lane], source, width};
-      ++state.copy_count;
-    }
-    /* A third source stays unknown at its own store, not on both known
-     * lanes before reaching it. */
-  }
+  flow_job_state_t state = {.saved = saved, .name = name, .length = length};
+  flow_prepare_job_copies(dep, graph, &state, copy);
   flow_job_wait_index(dep, graph, commands, schedule, &state, out);
 }
 
