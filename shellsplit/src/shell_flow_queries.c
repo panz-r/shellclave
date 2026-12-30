@@ -7074,11 +7074,13 @@ typedef enum {
   FLOW_GETOPTS_SCALAR,
   FLOW_GETOPTS_VECTOR,
   FLOW_GETOPTS_JOIN,
+  FLOW_GETOPTS_AFFIX,
 } flow_getopts_data_kind_t;
 typedef struct {
   flow_getopts_data_kind_t kind;
   unsigned fields;
   shell_flow_positional_frame_t span;
+  shell_word_positional_affix_t affix;
 } flow_getopts_data_word_t;
 
 static bool flow_getopts_data_word(const shell_dep_cmd_t *cmd, unsigned token,
@@ -7105,6 +7107,11 @@ static bool flow_getopts_data_word(const shell_dep_cmd_t *cmd, unsigned token,
     out->fields = count;
   } else if (positional == SHELL_POSITIONAL_WORD_JOINED) {
     out->kind = FLOW_GETOPTS_JOIN;
+  } else if (shell_word_positional_affixes(word, width, &out->affix)) {
+    if (count == UINT8_MAX)
+      return false;
+    out->kind = FLOW_GETOPTS_AFFIX;
+    out->fields = count ? count : 1u;
   }
   return true;
 }
@@ -7239,6 +7246,20 @@ static bool flow_getopts_actual_data_read(unsigned selected, char *bytes,
         actual->dep, actual->flow, actual->schedule, actual->frames,
         actual->owner, word.span, bytes, capacity, written, actual->remaining,
         0u, false, actual->lookup, actual->lookup_context, &actual->limited);
+  case FLOW_GETOPTS_AFFIX: {
+    size_t prefix = !index ? word.affix.prefix_length : 0u;
+    size_t suffix = index + 1u == word.fields ? word.affix.suffix_length : 0u;
+    size_t width = 0u;
+    if (prefix + suffix > capacity ||
+        (frame.count &&
+         !flow_getopts_position_read(actual, index + 1u, bytes + prefix,
+                                     capacity - prefix - suffix, &width)))
+      return false;
+    memcpy(bytes, word.affix.prefix, prefix);
+    memcpy(bytes + prefix + width, word.affix.suffix, suffix);
+    *written = prefix + width + suffix;
+    return true;
+  }
   case FLOW_GETOPTS_SCALAR: {
     if (shell_word_write_static_argument(cmd->tokens[token],
                                          cmd->token_lens[token], bytes,

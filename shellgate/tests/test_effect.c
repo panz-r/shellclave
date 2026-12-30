@@ -15945,6 +15945,23 @@ static void test_literal_getopts_continuation_observes_selected_option(void) {
         "OPTIND=1 && set -- off && getopts a: choice -a \"$@\" && logtool "
         "discard \"$OPTARG\"",
         SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "OPTIND=1 && set -- off extra && getopts a: choice \"-a$@\" && "
+        "logtool discard \"$OPTARG\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "OPTIND=1 && set -- on extra && getopts a: choice \"-a$@\" && "
+        "logtool discard \"$OPTARG\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "OPTIND=1 && set -- of && getopts a: choice -a \"$@f\" && "
+        "logtool discard \"$OPTARG\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "OPTIND=1 && set -- && getopts a: choice \"-a$@off\" && "
+        "logtool discard \"$OPTARG\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+
   CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
                                           ~SHELL_FEAT_ARITH) == SG_OK);
   check(gate,
