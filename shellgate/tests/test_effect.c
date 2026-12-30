@@ -14317,6 +14317,29 @@ static void test_declared_getter_restores_the_original_scalar(void) {
         "old=$(get_mode) || exit; set_mode test; "
         "set_mode \"$old\" >\"$receipt\" || set_mode \"$old\"",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  st_policy_t *wrapped_getter = command_policy("command -- get_mode");
+  add_command_pattern(wrapped_getter, "builtin printf %s blue");
+  check(gate,
+        "old=$(command -- get_mode) || exit; set_mode test; set_mode \"$old\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.snapshot_getter = wrapped_getter;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate,
+        "old=$(command -- get_mode) || exit; set_mode test; set_mode \"$old\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate,
+        "old=$(builtin printf %%s blue) || exit; set_mode test; set_mode "
+        "\"$old\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(
+      gate,
+      "old=$(builtin printf %s blue) || exit; set_mode test; set_mode \"$old\"",
+      SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "old=$(get_mode) || exit; set_mode test; set_mode \"$old\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  rule.snapshot_getter = getter;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  st_policy_free(wrapped_getter);
   rule.snapshot_getter = NULL;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   sg_gate_free(gate);

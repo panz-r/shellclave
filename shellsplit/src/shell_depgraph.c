@@ -35717,9 +35717,11 @@ bool shell_dep_single_capture_assignment(
       producer->backgrounded || producer->status_pipeline ||
       producer->pipeline_negated || producer->pipeline_time_mode ||
       !producer->effective_command_known || !producer->token_count ||
-      producer->effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT ||
-      producer->effective_command_token || producer->group_depth ||
-      !dep_pipeline_literal_arguments(producer))
+      (producer->effective_command_wrapper != SHELL_DEP_COMMAND_DIRECT &&
+       producer->effective_command_wrapper != SHELL_DEP_COMMAND_SEARCH &&
+       producer->effective_command_wrapper != SHELL_DEP_COMMAND_BUILTIN) ||
+      producer->effective_command_token >= producer->token_count ||
+      producer->group_depth || !dep_pipeline_literal_arguments(producer))
     return false;
   const shell_dep_doc_t *capture = &graph->nodes[assigned - 1u].doc;
   if (capture->flags || !capture->value || !capture->name ||
