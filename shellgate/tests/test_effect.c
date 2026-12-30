@@ -12200,6 +12200,16 @@ static void test_declared_fifo_requires_async_open_before_parent_peer(void) {
       "consume <fifo & alpha & if a=$!; then beta & if b=$!; then "
       "wait -fn -p id -- \"$a\" \"$other\"; fi; fi; produce >>fifo; wait",
       &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate,
+      "consume <fifo & alpha & if a=$!; then beta & if b=$!; then "
+      "wait -n -p id -- \"$a\" \"$b\"; fi; fi; produce >>fifo; wait",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "consume <fifo & if a=$!; then beta & if b=$!; then "
+      "wait -n -p id -- \"$a\" \"$b\"; fi; fi; produce >>fifo; wait",
+      &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(reader);
   st_policy_free(writer);
@@ -13162,6 +13172,25 @@ static void test_background_outstanding_limit_retires_at_most_one_child(void) {
         "render a & if a=$!; then other & if b=$!; then render b & "
         "if wait -fn -p id -- \"$a\" \"$b\"; then render c & fi; fi; fi",
         SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  st_policy_t *wait_head = command_policy("wait");
+  sg_effect_rule_t scoped[] = {
+      rule,
+      {.id = rule.id + 1u,
+       .first = {.kind = SG_EFFECT_COMMAND, .owner_policy = wait_head},
+       .second = {.kind = SG_EFFECT_COMMAND, .owner_policy = submit},
+       .action = SG_EFFECT_REQUIRE_WAIT_LAUNCH_SOURCE,
+       .outcome = SG_VERDICT_DENY},
+  };
+  CHECK(sg_gate_set_effect_rules(gate, scoped, 2) == SG_OK);
+  shellsplit_test_source_scan_reset();
+  check(gate,
+        "render a & if a=$!; then render b & if b=$!; then "
+        "if wait -fn -p id -- \"$a\" \"$b\"; then render c & fi; fi; fi",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  CHECK(shellsplit_test_metadata_work(SHELLSPLIT_TEST_WORK_PARENT_WAIT_PAIR) ==
+        2u);
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  st_policy_free(wait_head);
   rule.max_attempts = 0;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
   check(gate,

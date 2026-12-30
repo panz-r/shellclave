@@ -31336,6 +31336,11 @@ typedef struct {
   shell_flow_owner_set_t enclosing_setup, candidate_launches, reached_launches;
   shell_flow_owner_set_t checked_roles, possible_writers, possible_readers;
   shell_flow_owner_set_t unjoined_launches, optimistically_unjoined_launches;
+  shell_flow_owner_set_t checked_wait_pairs;
+  bool wait_pair_invocations_ready;
+  uint16_t wait_pair_invocation[SHELL_DEP_MAX_NODES];
+  uint8_t wait_pair_owner[2][SHELL_DEP_MAX_NODES];
+  uint8_t wait_pair_latest[SHELL_DEP_MAX_NODES];
 } background_parent_cache_t;
 
 #ifdef SHELLGATE_TEST_ALLOCATOR
@@ -33547,6 +33552,8 @@ static SHELL_NONNULL(1, 3, 4) sg_error_t
   cache->commands_ready = false;
   cache->lock_partition[0].ready = cache->lock_partition[1].ready = false;
   cache->wait_phases_ready = cache->outstanding_waits_ready = false;
+  cache->checked_wait_pairs = (shell_flow_owner_set_t){0};
+  cache->wait_pair_invocations_ready = false;
   cache->direct_wait_ready = false;
   cache->ordered = cache->reverse_indexed = false;
   cache->pair.forward_grade = cache->pair.reverse_grade =
@@ -33574,6 +33581,60 @@ static SHELL_NONNULL(1, 2) sg_error_t
     ++test_background_parent_censuses;
 #endif
   }
+  return SG_OK;
+}
+
+/* One policy-neutral selection for the parent graph. Lifecycle consumers
+ * can ask for the latest-instance mask without recomputing ownership.
+ * Owner IDs are biased by one; zero includes every incomplete pair. */
+static SHELL_NONNULL(1, 2, 4, 5) sg_error_t
+    prepare_selected_wait_pair(const shell_dep_graph_t *graph,
+                               background_parent_cache_t *parent, uint8_t owner,
+                               uint32_t *visits, uint8_t pair[2],
+                               uint8_t *latest) {
+  if (!shell_flow_owner_contains(&parent->checked_wait_pairs, owner)) {
+    shell_flow_owner_insert(&parent->checked_wait_pairs, owner);
+    parent->wait_pair_owner[0][owner] = parent->wait_pair_owner[1][owner] = 0u;
+    parent->wait_pair_latest[owner] = 0u;
+    shell_dep_wait_result_request_t request;
+    if (shell_dep_wait_parent_result_request(&graph->nodes[owner].cmd,
+                                             &request) &&
+        request.named_count == 2u) {
+      uint32_t charge = 43u * parent->graph.point_count;
+      if (charge > SG_EFFECT_MAX_VISITS - *visits)
+        return SG_ERR_TRUNC;
+      *visits += charge;
+#ifdef SHELLSPLIT_TEST_SOURCE_SCANS
+      shellsplit_test_metadata_charge(SHELLSPLIT_TEST_WORK_PARENT_WAIT_PAIR);
+#endif
+      if (!parent->wait_pair_invocations_ready) {
+        memset(parent->wait_pair_invocation, 0,
+               graph->node_count * sizeof(parent->wait_pair_invocation[0]));
+        for (uint16_t j = 0; j < parent->commands.invocation_count; ++j) {
+          uint16_t at = parent->commands.invocation[j];
+          parent->wait_pair_invocation[parent->graph.points[at].owner] = at;
+        }
+        parent->wait_pair_invocations_ready = true;
+      }
+      ensure_flow_schedule(&parent->graph, &parent->reached, &parent->schedule);
+      uint16_t at = parent->wait_pair_invocation[owner];
+      shell_flow_wait_result_candidates_t result;
+      if (at &&
+          shell_flow_wait_result_candidate_owners(
+              graph, &parent->graph, &parent->commands, &parent->schedule.value,
+              at, &result) &&
+          result.owners[0] != SHELL_FLOW_NO_OWNER &&
+          result.owners[1] != SHELL_FLOW_NO_OWNER) {
+        parent->wait_pair_owner[0][owner] = result.owners[0] + 1u;
+        parent->wait_pair_owner[1][owner] = result.owners[1] + 1u;
+        parent->wait_pair_latest[owner] = result.latest_mask;
+      }
+    }
+  }
+  pair[0] = parent->wait_pair_owner[0][owner];
+  pair[1] = parent->wait_pair_owner[1][owner];
+  if (latest)
+    *latest = parent->wait_pair_latest[owner];
   return SG_OK;
 }
 
@@ -33622,49 +33683,7 @@ typedef struct {
   bool saved_ready;
   sg_effect_operand_bytes_t saved_name;
   shell_flow_last_job_wait_index_t saved;
-  shell_flow_owner_set_t checked_pair;
-  uint8_t pair[2][SHELL_DEP_MAX_NODES];
 } wait_launch_memo_t;
-
-/* Keep the same bounded parent candidate proof for every consumer.
- * Source IDs are biased by one; zero includes every incomplete pair. */
-static SHELL_NONNULL(1, 2, 3, 5, 6) sg_error_t
-    prepare_selected_wait_pair(const shell_dep_graph_t *graph,
-                               background_parent_cache_t *parent,
-                               wait_launch_memo_t *memo, uint8_t owner,
-                               uint32_t *visits, uint8_t pair[2]) {
-  if (!shell_flow_owner_contains(&memo->checked_pair, owner)) {
-    shell_flow_owner_insert(&memo->checked_pair, owner);
-    shell_dep_wait_result_request_t request;
-    if (shell_dep_wait_parent_result_request(&graph->nodes[owner].cmd,
-                                             &request) &&
-        request.named_count == 2u) {
-      uint32_t charge = 43u * parent->graph.point_count;
-      if (charge > SG_EFFECT_MAX_VISITS - *visits)
-        return SG_ERR_TRUNC;
-      *visits += charge;
-      ensure_flow_schedule(&parent->graph, &parent->reached, &parent->schedule);
-      for (uint16_t j = 0; j < parent->commands.invocation_count; ++j) {
-        uint16_t at = parent->commands.invocation[j];
-        if (parent->graph.points[at].owner != owner)
-          continue;
-        shell_flow_wait_result_candidates_t result;
-        if (shell_flow_wait_result_candidate_owners(
-                graph, &parent->graph, &parent->commands,
-                &parent->schedule.value, at, &result) &&
-            result.owners[0] != SHELL_FLOW_NO_OWNER &&
-            result.owners[1] != SHELL_FLOW_NO_OWNER) {
-          memo->pair[0][owner] = result.owners[0] + 1u;
-          memo->pair[1][owner] = result.owners[1] + 1u;
-        }
-        break;
-      }
-    }
-  }
-  pair[0] = memo->pair[0][owner];
-  pair[1] = memo->pair[1][owner];
-  return SG_OK;
-}
 
 /* Resolve a selective wait to its source launch without asserting that the
  * named instance has exited or that wait will retire it. */
@@ -33686,7 +33705,7 @@ static SHELL_NONNULL(1, 2, 3, 5, 6) sg_error_t
   if (!shell_dep_wait_named_job_request(cmd, &name, &length)) {
     uint8_t pair[2];
     sg_error_t error =
-        prepare_selected_wait_pair(graph, parent, memo, owner, visits, pair);
+        prepare_selected_wait_pair(graph, parent, owner, visits, pair, NULL);
     if (error == SG_OK && pair[0] && pair[0] == pair[1])
       *launch = pair[0] - 1u;
     return error;
@@ -34497,11 +34516,8 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
         shell_flow_point_insert(&waits->last_success, match);
     }
   }
-  /* The two named operands of a forced next-job wait may refer to a
-   * single latest instance. Prove this at its invocation before giving
-   * that raw-success port exactly the existing single-child credit. */
-  uint16_t invocation[SHELL_DEP_MAX_NODES];
-  bool indexed = false;
+  /* A force-wait raw success may receive a retirement credit. Its
+   * candidate identities are the same ones used for ownership and FIFO. */
   for (uint16_t i = 0; acyclic && i < parent->commands.success_count; ++i) {
     uint16_t at = parent->commands.success[i];
     uint8_t owner = parent->graph.points[at].owner;
@@ -34510,35 +34526,20 @@ static SHELL_NONNULL(1, 2, 3) sg_error_t
                                               &request) ||
         request.named_count != 2u || !request.force)
       continue;
-    unsigned charge = 39u * points;
-    if (charge > SG_EFFECT_MAX_VISITS - *visits)
-      return SG_ERR_TRUNC;
-    *visits += charge;
-    if (!indexed) {
-      memset(invocation, 0, graph->node_count * sizeof invocation[0]);
-      for (uint16_t j = 0; j < parent->commands.invocation_count; ++j) {
-        uint16_t p = parent->commands.invocation[j];
-        invocation[parent->graph.points[p].owner] = p;
-      }
-      indexed = true;
-    }
-    shell_flow_wait_result_candidates_t relation;
-    if (invocation[owner] &&
-        shell_flow_wait_result_candidate_owners(
-            graph, &parent->graph, &parent->commands, &parent->schedule.value,
-            invocation[owner], &relation) &&
-        relation.owners[0] != SHELL_FLOW_NO_OWNER &&
-        relation.owners[1] != SHELL_FLOW_NO_OWNER) {
-      waits->pair_launch[0][owner] = (uint8_t)(relation.owners[0] + 1u);
-      waits->pair_launch[1][owner] = (uint8_t)(relation.owners[1] + 1u);
-      if (relation.owners[0] == relation.owners[1]) {
-        /* Two spellings of a single owner permit the same one-credit
-         * request, even if a later independent job is now latest. */
-        waits->named_launch[owner] = (uint8_t)(relation.owners[0] + 1u);
-        if (relation.latest_mask == 3u)
-          shell_flow_point_insert(&waits->last_success, at);
-        shell_flow_point_insert(&waits->saved_success, at);
-      }
+    uint8_t pair[2], latest;
+    sg_error_t error =
+        prepare_selected_wait_pair(graph, parent, owner, visits, pair, &latest);
+    if (error != SG_OK)
+      return error;
+    if (!pair[0] || !pair[1])
+      continue;
+    waits->pair_launch[0][owner] = pair[0];
+    waits->pair_launch[1][owner] = pair[1];
+    if (pair[0] == pair[1]) {
+      waits->named_launch[owner] = pair[0];
+      if (latest == 3u)
+        shell_flow_point_insert(&waits->last_success, at);
+      shell_flow_point_insert(&waits->saved_success, at);
     }
   }
   /* Reuse the same direct-last provenance only when an older saved
@@ -35023,14 +35024,17 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8, 9) sg_error_t eval_fifo_rendezvous(
       return error;
     if (launch != SHELL_FLOW_NO_OWNER && !edge_for_owner[launch])
       continue;
-    if (launch == SHELL_FLOW_NO_OWNER && wait == SHELL_DEP_WAIT_OTHER &&
-        selective_forced_pair_request(&graph->nodes[who].cmd)) {
-      error = prepare_outstanding_waits(graph, parent, visits);
+    if (launch == SHELL_FLOW_NO_OWNER && wait == SHELL_DEP_WAIT_OTHER) {
+      uint8_t pair[2];
+      error =
+          prepare_selected_wait_pair(graph, parent, who, visits, pair, NULL);
       if (error != SG_OK)
         return error;
-      uint8_t a = parent->outstanding_waits.pair_launch[0][who];
-      uint8_t b = parent->outstanding_waits.pair_launch[1][who];
-      if (a && b && !edge_for_owner[a - 1u] && !edge_for_owner[b - 1u])
+      /* It does not have to force termination to be independent of
+       * this blocking-open cohort. A complete selection entirely
+       * outside it is sufficient; either in-cohort candidate blocks. */
+      if (pair[0] && pair[1] && !edge_for_owner[pair[0] - 1u] &&
+          !edge_for_owner[pair[1] - 1u])
         continue;
     }
     shell_flow_point_insert(&barriers, at);
@@ -35141,8 +35145,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5, 6, 7, 8) sg_error_t
             : FACT_UNKNOWN;
     if (launch == SHELL_FLOW_NO_OWNER && phases && subject == FACT_YES) {
       uint8_t pair[2];
-      error = prepare_selected_wait_pair(graph, parent, memo, (uint8_t)owner,
-                                         visits, pair);
+      error = prepare_selected_wait_pair(graph, parent, (uint8_t)owner, visits,
+                                         pair, NULL);
       if (error != SG_OK)
         return error;
       if (pair[0] && pair[1]) {
