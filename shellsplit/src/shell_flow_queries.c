@@ -6996,9 +6996,14 @@ void shell_flow_cpu_limit_index_build(
  * still prove presence, but a route where it is absent loses that fact. */
 enum {
   FLOW_ENV_EXACT = SHELL_FLOW_ENV_UNKNOWN + 1u,
+  /* Bash can mark an unset name as exported even though a child has
+   * no value for it. Keep the known attribute rather than equating it
+   * with an unknown or definitely unexported variable. */
+  FLOW_ENV_EXPORTED_MAYBE_SET = UINT8_MAX - 1u,
   FLOW_ENV_EXPORT_NAME = UINT8_MAX, /* A transfer tag, never a value. */
 };
-_Static_assert(FLOW_ENV_EXACT + SHELL_DEP_MAX_NODES <= FLOW_ENV_EXPORT_NAME,
+_Static_assert(FLOW_ENV_EXACT + SHELL_DEP_MAX_NODES <=
+                   FLOW_ENV_EXPORTED_MAYBE_SET,
                "environment value IDs exclude the transfer tag");
 
 static inline uint8_t flow_env_join(uint8_t left, uint8_t right) {
@@ -7009,6 +7014,9 @@ static inline uint8_t flow_env_join(uint8_t left, uint8_t right) {
   if (left == SHELL_FLOW_ENV_ABSENT || right == SHELL_FLOW_ENV_ABSENT ||
       left == SHELL_FLOW_ENV_UNKNOWN || right == SHELL_FLOW_ENV_UNKNOWN)
     return SHELL_FLOW_ENV_UNKNOWN;
+  if (left == FLOW_ENV_EXPORTED_MAYBE_SET ||
+      right == FLOW_ENV_EXPORTED_MAYBE_SET)
+    return FLOW_ENV_EXPORTED_MAYBE_SET;
   return SHELL_FLOW_ENV_PRESENT;
 }
 
@@ -7035,6 +7043,13 @@ static uint32_t flow_env_exact_join(uint32_t left, uint32_t right) {
     return left;
   if (left == SHELL_FLOW_ENV_UNKNOWN || right == SHELL_FLOW_ENV_UNKNOWN)
     return SHELL_FLOW_ENV_UNKNOWN;
+  if (flow_env_has(left, FLOW_ENV_EXPORTED_MAYBE_SET) ||
+      flow_env_has(right, FLOW_ENV_EXPORTED_MAYBE_SET)) {
+    if (flow_env_has(left, SHELL_FLOW_ENV_ABSENT) ||
+        flow_env_has(right, SHELL_FLOW_ENV_ABSENT))
+      return SHELL_FLOW_ENV_UNKNOWN;
+    return FLOW_ENV_EXPORTED_MAYBE_SET;
+  }
   for (; right; right >>= 8) {
     uint8_t atom = (uint8_t)right;
     if (flow_env_has(left, atom))
@@ -7080,6 +7095,14 @@ static uint32_t flow_env_replace_value(uint32_t before, uint8_t value) {
                       : 0u);
 }
 
+/* An attempt can leave an exported-but-unset name without a value.
+ * Only a certified successful write proves that it now has one. */
+static uint32_t flow_env_attempt_value(uint32_t before) {
+  return before == FLOW_ENV_EXPORTED_MAYBE_SET
+             ? before
+             : flow_env_replace_value(before, SHELL_FLOW_ENV_PRESENT);
+}
+
 /* Zero is the unreached meet identity, not proof of absence. Invocation
  * can start an opaque transition; a successful return assigns a constant
  * for the matching scalar only. Reaching an open cannot commit a change. */
@@ -7090,7 +7113,7 @@ static inline uint32_t flow_env_after(const shell_flow_point_t *point,
   /* A substitution may assign data even when it returns failure. Only
    * the separate successful store port establishes materialized bytes. */
   if (point->kind == SHELL_FLOW_CAPTURE_ATTEMPT && actions[point->owner])
-    return flow_env_replace_value(before, SHELL_FLOW_ENV_PRESENT);
+    return flow_env_attempt_value(before);
   if ((point->kind == SHELL_FLOW_ENTRY_SCALAR_STORE ||
        point->kind == SHELL_FLOW_JOB_CAPTURE ||
        point->kind == SHELL_FLOW_CAPTURE_SUCCESS) &&
@@ -7099,7 +7122,7 @@ static inline uint32_t flow_env_after(const shell_flow_point_t *point,
   if (point->kind == SHELL_FLOW_INVOKE) {
     uint8_t action = actions[point->owner];
     if (shell_flow_owner_contains(replace, point->owner))
-      return flow_env_replace_value(before, SHELL_FLOW_ENV_PRESENT);
+      return flow_env_attempt_value(before);
     if (action == FLOW_ENV_EXPORT_NAME) {
       /* A previously exported value stays unchanged. An absent entry
        * might acquire an untracked local scalar, even on partial failure. */
@@ -7113,6 +7136,16 @@ static inline uint32_t flow_env_after(const shell_flow_point_t *point,
     uint8_t action = actions[point->owner];
     if (shell_flow_owner_contains(replace, point->owner))
       return flow_env_replace_value(before, action);
+    if (action == FLOW_ENV_EXPORT_NAME) {
+      /* Successful attribute setting guarantees export membership even
+       * if the name has no value yet. A later successful assignment can
+       * therefore establish presence without manufacturing an earlier
+       * child-visible value. */
+      if (before == SHELL_FLOW_ENV_UNKNOWN ||
+          flow_env_has(before, SHELL_FLOW_ENV_ABSENT))
+        return FLOW_ENV_EXPORTED_MAYBE_SET;
+      return before;
+    }
     if (action && action != FLOW_ENV_EXPORT_NAME)
       return action;
   }
@@ -7197,7 +7230,7 @@ static SHELL_NONNULL(1, 5, 6) uint8_t flow_env_declare_literal(
 /* Plain writes are represented by dedicated successful store points.
  * Their failures bypass the store, rather than inheriting the new value.
  * Only reached occurrences consume space in the existing value pool. */
-static SHELL_NONNULL(1, 2, 3, 5, 6, 7) bool flow_env_scalar_stores(
+static SHELL_NONNULL(1, 2, 3, 5, 7) bool flow_env_scalar_stores(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *graph,
     const char *name, size_t length, uint8_t actions[SHELL_DEP_MAX_NODES],
     shell_flow_env_value_index_t *exact, uint8_t table[256]) {
@@ -7237,12 +7270,14 @@ static SHELL_NONNULL(1, 2, 3, 5, 6, 7) bool flow_env_scalar_stores(
     size_t written;
     uint8_t value = SHELL_FLOW_ENV_PRESENT;
     bool known =
-        captured ? graph->capture_producer[point->owner] &&
-                       flow_literal_captured_bytes(
-                           dep, graph->capture_producer[point->owner] - 1u,
-                           bytes, sizeof bytes, &written)
-                 : shell_dep_doc_write_exact_scalar_value(
-                       &dep->nodes[target].doc, bytes, sizeof bytes, &written);
+        exact &&
+        (captured
+             ? graph->capture_producer[point->owner] &&
+                   flow_literal_captured_bytes(
+                       dep, graph->capture_producer[point->owner] - 1u, bytes,
+                       sizeof bytes, &written)
+             : shell_dep_doc_write_exact_scalar_value(
+                   &dep->nodes[target].doc, bytes, sizeof bytes, &written));
     if (known)
       value = flow_env_intern_value(bytes, written, exact, table);
     actions[point->owner] = value;
@@ -7381,6 +7416,7 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
     if (!action || action == SHELL_FLOW_ENV_UNKNOWN)
       continue;
     if (action == FLOW_ENV_EXPORT_NAME) {
+      generates = true;
       /* A successful bare export exposes the already set ordinary value.
        * Lookup at the same invocation, not the later exported observation.
        * If unset or unproved, preserve the existing conservative recipe. */
@@ -7432,7 +7468,7 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
                                    exact, table, selected, context);
     }
   }
-  if (exact)
+  if (exact || generates)
     generates |=
         flow_env_scalar_stores(dep, graph, name, length, actions, exact, table);
   if (!generates)
@@ -7477,7 +7513,9 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
       if (exact)
         exact->alternatives[owner] = incoming[at];
       else
-        launch[owner] = (uint8_t)incoming[at];
+        launch[owner] = incoming[at] == FLOW_ENV_EXPORTED_MAYBE_SET
+                            ? SHELL_FLOW_ENV_UNKNOWN
+                            : (uint8_t)incoming[at];
     }
   }
   if (exec_entry)
@@ -7497,7 +7535,9 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
       if (exact)
         exact->alternatives[owner] = incoming[at];
       else
-        launch[owner] = (uint8_t)incoming[at];
+        launch[owner] = incoming[at] == FLOW_ENV_EXPORTED_MAYBE_SET
+                            ? SHELL_FLOW_ENV_UNKNOWN
+                            : (uint8_t)incoming[at];
     }
   }
   /* Parent launches read the incoming environment at their own point.
@@ -7508,7 +7548,9 @@ static SHELL_NONNULL(1, 2, 3, 6) void flow_env_index_build(
     if (exact)
       exact->alternatives[owner] = incoming[at];
     else
-      launch[owner] = (uint8_t)incoming[at];
+      launch[owner] = incoming[at] == FLOW_ENV_EXPORTED_MAYBE_SET
+                          ? SHELL_FLOW_ENV_UNKNOWN
+                          : (uint8_t)incoming[at];
   }
 }
 
@@ -7581,7 +7623,8 @@ shell_flow_env_presence_t
 shell_flow_env_value_presence(const shell_flow_env_value_index_t *index,
                               uint8_t owner) {
   uint32_t facts = index->alternatives[owner];
-  if (!facts || facts == SHELL_FLOW_ENV_UNKNOWN)
+  if (!facts || facts == SHELL_FLOW_ENV_UNKNOWN ||
+      facts == FLOW_ENV_EXPORTED_MAYBE_SET)
     return SHELL_FLOW_ENV_UNKNOWN;
   if (facts == SHELL_FLOW_ENV_ABSENT)
     return SHELL_FLOW_ENV_ABSENT;
@@ -7593,7 +7636,7 @@ bool shell_flow_env_known_value(const shell_flow_env_value_index_t *index,
                                 uint8_t owner, const char **value,
                                 size_t *length) {
   uint32_t fact = index->alternatives[owner];
-  if (fact < FLOW_ENV_EXACT || fact > UINT8_MAX)
+  if (fact < FLOW_ENV_EXACT || fact >= FLOW_ENV_EXPORTED_MAYBE_SET)
     return false;
   unsigned literal = fact - FLOW_ENV_EXACT;
   *value = index->values + index->offset[literal];
@@ -7606,7 +7649,8 @@ shell_flow_env_value_alternatives(const shell_flow_env_value_index_t *index,
                                   uint8_t owner) {
   uint32_t state = index->alternatives[owner];
   shell_flow_env_alternatives_t out = {0};
-  if (!state || state == SHELL_FLOW_ENV_UNKNOWN) {
+  if (!state || state == SHELL_FLOW_ENV_UNKNOWN ||
+      state == FLOW_ENV_EXPORTED_MAYBE_SET) {
     out.may_be_absent = out.opaque_value = true;
     return out;
   }

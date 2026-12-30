@@ -18175,6 +18175,8 @@ static void env_scalar_store_replaces_exported_value(void) {
       {"export TRACK=$((2+2)) TRACK && build", "4", NULL, false},
       {"export -n TRACK=$((2+2)) && build", NULL, NULL, true},
       {"declare -x TRACK=pre\"$((2+2))\" && build", "pre4", NULL, false},
+      {"export TRACK && TRACK=new && build", "new", NULL, false},
+      {"export TRACK && { TRACK=new && build; }", "new", NULL, false},
   };
   shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
   limits.capture_launch_env = true;
@@ -18410,6 +18412,13 @@ static void env_export_copy_establishes_presence_without_value_guess(void) {
                     "TRACK") == SHELL_FLOW_ENV_PRESENT);
   CHECK(last_export("unset TRACK && { export TRACK=\"$unknown\" || build; }",
                     "TRACK") == SHELL_FLOW_ENV_UNKNOWN);
+  CHECK(last_export("export TRACK && TRACK=new && build", "TRACK") ==
+        SHELL_FLOW_ENV_PRESENT);
+  CHECK(last_export("export TRACK && build", "TRACK") ==
+        SHELL_FLOW_ENV_UNKNOWN);
+  CHECK(last_export("if probe; then export TRACK=old; else export TRACK; fi && "
+                    "TRACK=new && build",
+                    "TRACK") == SHELL_FLOW_ENV_PRESENT);
 }
 
 /* Only the back edge is synthetic. Reuse actual parsed command metadata
