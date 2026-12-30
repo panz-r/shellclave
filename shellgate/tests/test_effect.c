@@ -15013,6 +15013,18 @@ static void test_reaching_positional_vector_command_policy(void) {
         "if probe; then set -- one audit; else set -- two other; fi; logtool "
         "discard \"$2\"",
         SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "set -- au dit; logtool discard \"$1$2\"", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "set -- dit; logtool discard au\"$1\"", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  check(gate, "part=au && set -- dit && logtool discard \"$part$1\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "set -- au; logtool discard \"$1$2\"", SG_EFFECT_NO_MATCH, 0, 0);
+  rule.first.path = "/project/audit2";
+  rule.first.path_length = sizeof("/project/audit2") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "set -- audit more; logtool discard \"$1$#\"", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
   rule.first.path = "/project/2";
   rule.first.path_length = sizeof("/project/2") - 1u;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);

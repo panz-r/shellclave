@@ -12882,12 +12882,12 @@ static SHELL_NONNULL(1, 2, 4) bool bound_positional_count(
   return true;
 }
 
-static SHELL_NONNULL(1, 4, 6) bool bound_positional_index(
-    effect_bound_scalar_lookup_t *query, unsigned index, bool vector,
-    char *scratch, size_t capacity, size_t *width) {
+static SHELL_NONNULL(1, 3, 5) bool bound_positional_index(
+    effect_bound_scalar_lookup_t *query, unsigned index, char *scratch,
+    size_t capacity, size_t *width) {
   unsigned first;
   const shell_dep_cmd_t *setter = bound_positional_frame(query, &first);
-  if (!setter && !vector && *query->error == SG_OK) {
+  if (!setter && *query->error == SG_OK) {
     entry_scalar_arguments_t *memo = query->subjects->entry_scalar;
     if (!memo->flow || !memo->schedule || memo->capture_building)
       return false;
@@ -12902,8 +12902,7 @@ static SHELL_NONNULL(1, 4, 6) bool bound_positional_index(
     *memo->visits = SG_EFFECT_MAX_VISITS - remaining;
     return known;
   }
-  if (!setter || index > setter->token_count - first ||
-      (vector && setter->token_count - first != 1u))
+  if (!setter || index > setter->token_count - first)
     return false;
   unsigned at = first + index - 1u;
   entry_scalar_arguments_t *memo = query->subjects->entry_scalar;
@@ -12990,7 +12989,38 @@ static SHELL_NONNULL(1, 3, 5, 6) bool bound_positional_field(
   else if (!shell_word_quoted_positional_reference(
                cmd->tokens[token], cmd->token_lens[token], &index))
     return false;
-  return bound_positional_index(query, index, vector, scratch, capacity, width);
+  if (vector) {
+    const shell_flow_positional_frame_t *frame =
+        bound_positional_reaching(query);
+    if (!frame || frame->owner == SHELL_FLOW_NO_OWNER || frame->count != 1u)
+      return false;
+  }
+  return bound_positional_index(query, index, scratch, capacity, width);
+}
+
+typedef struct {
+  effect_bound_scalar_lookup_t *query;
+  /* The word visitor copies this exact fragment before the next lookup. */
+  char value[EFFECT_ARGV_CAPACITY];
+} bound_positional_composition_t;
+
+static shell_word_scalar_binding_t
+compose_ordinary_binding(const char *name, size_t width, const char **value,
+                         size_t *length, void *context) {
+  bound_positional_composition_t *composition = context;
+  return effect_bound_scalar_binding_lookup(name, width, value, length,
+                                            composition->query);
+}
+
+static bool compose_positional_binding(unsigned index, const char **value,
+                                       size_t *length, void *context) {
+  bound_positional_composition_t *composition = context;
+  *value = composition->value;
+  return index ? bound_positional_index(composition->query, index,
+                                        composition->value,
+                                        sizeof composition->value, length)
+               : bound_positional_count(composition->query, composition->value,
+                                        sizeof composition->value, length);
 }
 
 /* A single unresolved lexical token can contribute one exact field only
@@ -13021,11 +13051,12 @@ static SHELL_NONNULL(1, 3, 5, 6, 7) bool bound_effect_field(
     return binding == SHELL_WORD_SCALAR_SET;
   }
   *value = scratch;
-  return shell_word_write_completed_binding_value(
-      cmd->tokens[token], cmd->token_lens[token],
-      effect_bound_scalar_binding_lookup, query,
-      query->subjects->graph->entry_character_mode, false, scratch, capacity,
-      width);
+  bound_positional_composition_t composition;
+  composition.query = query;
+  return shell_word_write_completed_positional_value(
+      cmd->tokens[token], cmd->token_lens[token], compose_ordinary_binding,
+      compose_positional_binding, &composition,
+      query->subjects->graph->entry_character_mode, scratch, capacity, width);
 }
 
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7) bool append_bound_effect_argv(

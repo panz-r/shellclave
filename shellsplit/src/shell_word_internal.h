@@ -279,6 +279,19 @@ bool shell_word_write_completed_binding_value(
     void *context, shell_dep_entry_character_mode_t characters, bool assignment,
     char *destination, size_t capacity, size_t *written)
     SHELL_NONNULL(1, 3, 7, 9);
+/* The positional lookup is a separately proved frame query. Index zero
+ * requests the current count, not the script's $0. Only present indexed
+ * values and the exact count are accepted here. No $@ list composition,
+ * unquoted splitting, or new ordinary-variable provenance is implied. */
+typedef bool (*shell_word_positional_lookup_fn)(unsigned index,
+                                                const char **value,
+                                                size_t *length, void *context);
+bool shell_word_write_completed_positional_value(
+    const char *text, size_t length, shell_word_scalar_binding_lookup_fn lookup,
+    shell_word_positional_lookup_fn positional, void *context,
+    shell_dep_entry_character_mode_t characters, char *destination,
+    size_t capacity, size_t *written) SHELL_NONNULL(1, 3, 4, 7, 9);
+
 /* Measure the exact byte count of the same completed passive word. The
  * count-only lane never returns synthetic bytes or data provenance. */
 bool shell_word_measure_completed_binding_value(
