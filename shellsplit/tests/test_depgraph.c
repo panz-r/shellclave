@@ -20129,7 +20129,10 @@ TEST(read_local_process_source_is_one_whole_child_on_the_read_descriptor) {
       {"read -r item < <(printf data) <queue", 0, false},
       {"read -r item <queue < <(printf data)", 0, true},
       {"exec 3< <(printf data); read -r item <&3", 2, false},
-      {"read -r -u3 item 3< <(printf data)", 0, false},
+      {"read -r -u3 item 3< <(printf data)", 0, true},
+      {"read -r -u3 item 3< <(printf data) 3<queue", 0, false},
+      {"read -r -u4 item 3< <(printf data) 4<&3", 0, false},
+      {"read -r -u4 item 4< <(printf data) 3<queue", 0, true},
   };
   for (unsigned j = 0; j < sizeof cases / sizeof *cases; ++j) {
     shell_dep_graph_t graph;

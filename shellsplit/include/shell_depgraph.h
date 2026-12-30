@@ -1273,7 +1273,7 @@ typedef struct {
    * targets, and temporary bindings restored before the next stage. */
   uint8_t read_plain_target_argument;
   /* One-based single producer of the read's own process-substitution
-   * input on fd 0. No promise about bytes, writer lifetime or EOF. */
+   * input on the selected numeric fd. No guarantee about bytes or EOF. */
   uint8_t read_input_local_process_source;
   /* Union of modeled post-setup fd-0 bindings for these launches. Zero
    * means unavailable capture, not a closed descriptor. This does not certify
@@ -3830,8 +3830,8 @@ bool shell_dep_printf_literal_first_line(const shell_dep_graph_t *graph,
                                          shell_dep_text_first_line_t *out)
     SHELL_NONNULL(1, 3);
 
-/* A single-target read -r whose own fd 0 process substitution has one
- * covered Bash printf or option-free, backslash-free literal Bash echo.
+/* A single-target read -r whose own selected numeric process input has
+ * one covered Bash printf or option-free, backslash-free literal Bash echo.
  * Relate the first source line
  * to this descriptor before IFS processing. A compound producer, alias from
  * another open, external command or unresolved format is not evidence.

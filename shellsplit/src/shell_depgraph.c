@@ -22081,10 +22081,13 @@ static SHELL_NONNULL(1, 3, 4, 5, 6, 7, 8) bool dep_publish_read_inputs(
               route.kind == DEP_ROUTE_UNAVAILABLE)
             continue;
           if (process_matches) {
-            process_matches = route.kind == DEP_ROUTE_DYNAMIC &&
-                              !dep_resource_depth(route.value) &&
-                              dep_resource_index(route.value) == process_edge &&
-                              display.value == 0u && physical.value == 0u;
+            process_matches =
+                route.kind == DEP_ROUTE_DYNAMIC &&
+                !dep_resource_depth(route.value) &&
+                dep_resource_index(route.value) == process_edge &&
+                display.value == physical.value &&
+                workspace->original_edges[process_edge].target_fd ==
+                    physical.value;
             observed_process |= process_matches;
           }
           if (!different) {
@@ -25819,7 +25822,7 @@ static SHELL_NONNULL(1, 5, 6, 8, 9, 11) shell_dep_error_t
                        consumer_node, position, false, dep_fd_numeric(2))))
       return SHELL_DEP_ETRUNC;
     const shell_dep_edge_t *edge = &out->edges[route_edge];
-    if (input && redirect == DEP_REDIRECT_IN && redirected_fd == 0u &&
+    if (input && redirect == DEP_REDIRECT_IN && !named_setup &&
         out->nodes[consumer_node].type == SHELL_NODE_CMD &&
         edge->source_fd == 1u && out->nodes[edge->from].type == SHELL_NODE_CMD)
       bound->single_input_producer = dep_closed_single_process_stage(subgraph);

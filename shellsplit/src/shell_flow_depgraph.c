@@ -1140,8 +1140,8 @@ bool shell_flow_program_from_depgraph(const shell_dep_graph_t *g,
     }
     if (e->type == SHELL_EDGE_SUBST && e->dir == SHELL_DIR_FORWARD &&
         !e->flags && process_reader[e->from] == e->to + 1u &&
-        e->source_fd == 1u && e->target_fd == 0u)
-      continue; /* Original stdin pipe, not a parent control-flow edge. */
+        e->source_fd == 1u && e->target_fd <= SHELL_DEP_FD_MAX)
+      continue; /* Certified numeric process input, not a parent CFG edge. */
     if (e->type == SHELL_EDGE_ARG || control_inherited_io(e, from, to) ||
         control_file_io(e, from, to) ||
         control_retained_binding(g, e, from, to))
