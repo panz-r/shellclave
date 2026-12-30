@@ -3616,9 +3616,10 @@ bool shell_test_scalar_numeric(const shell_test_value_t *words, size_t count,
   return false;
 }
 
-bool shell_test_scalar_length(const shell_test_value_t *words, size_t count,
-                              bool bracket, shell_dep_scalar_length_test_t *out,
-                              unsigned *operand) {
+static bool test_scalar_length_mode(const shell_test_value_t *words,
+                                    size_t count, bool bracket,
+                                    shell_dep_scalar_length_test_t *out,
+                                    unsigned *operand, unsigned *index) {
   unsigned first;
   shell_numeric_comparison_t comparison;
   if (!test_scalar_numeric_shape(words, count, bracket, &first, &comparison))
@@ -3632,7 +3633,9 @@ bool shell_test_scalar_length(const shell_test_value_t *words, size_t count,
       continue;
     const char *name = word->source + 4u;
     size_t width = word->length - 6u;
-    if (!shell_wait_result_plain_name(name, width))
+    if (index ? !shell_word_positional_length_reference(word->source,
+                                                        word->length, index)
+              : !shell_wait_result_plain_name(name, width))
       return false;
     const shell_test_value_t *bound = &words[first + 2u * (side ^ 1u)];
     shell_test_number_t number = {0};
@@ -3657,6 +3660,19 @@ bool shell_test_scalar_length(const shell_test_value_t *words, size_t count,
     return true;
   }
   return false;
+}
+
+bool shell_test_scalar_length(const shell_test_value_t *words, size_t count,
+                              bool bracket, shell_dep_scalar_length_test_t *out,
+                              unsigned *operand) {
+  return test_scalar_length_mode(words, count, bracket, out, operand, NULL);
+}
+
+bool shell_test_positional_length(const shell_test_value_t *words, size_t count,
+                                  bool bracket,
+                                  shell_dep_scalar_length_test_t *out,
+                                  unsigned *operand, unsigned *index) {
+  return test_scalar_length_mode(words, count, bracket, out, operand, index);
 }
 
 /* Reconstruct the same independent contradiction from retained source,
@@ -3724,9 +3740,13 @@ unsigned shell_test_literal_return(const shell_test_program_t *program,
        (numeric.peer && !program->words[operand + 2u].known)))
     return SHELL_TEST_FALSE | SHELL_TEST_TRUE;
   shell_dep_scalar_length_test_t length;
+  unsigned positional_index;
   if (program->word_count && !program->admission_error &&
-      shell_test_scalar_length(program->words, program->word_count,
-                               program->bracket, &length, &operand) &&
+      (shell_test_scalar_length(program->words, program->word_count,
+                                program->bracket, &length, &operand) ||
+       shell_test_positional_length(program->words, program->word_count,
+                                    program->bracket, &length, &operand,
+                                    &positional_index)) &&
       !program->words[operand].known)
     return SHELL_TEST_FALSE | SHELL_TEST_TRUE;
   if (program->uncertain || program->proven_error ||

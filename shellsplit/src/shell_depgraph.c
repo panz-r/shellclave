@@ -32288,6 +32288,14 @@ bool shell_dep_positional_string_test(const shell_dep_cmd_t *cmd,
 bool shell_dep_positional_length_test(const shell_dep_cmd_t *cmd,
                                       shell_dep_scalar_length_test_t *out,
                                       unsigned *index) {
+  if (cmd->kind == SHELL_COMMAND_SIMPLE) {
+    shell_test_value_t words[5];
+    unsigned count;
+    bool bracket;
+    return dep_retained_scalar_test_words(cmd, words, &count, &bracket) &&
+           shell_test_positional_length(words, count, bracket, out, NULL,
+                                        index);
+  }
   if (cmd->kind == SHELL_COMMAND_ARITHMETIC) {
     shell_arithmetic_length_comparison_t arithmetic;
     if (!cmd->arithmetic_expression ||

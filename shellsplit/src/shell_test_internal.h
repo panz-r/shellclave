@@ -248,6 +248,12 @@ bool shell_test_scalar_length(const shell_test_value_t *words, size_t count,
                               bool bracket, shell_dep_scalar_length_test_t *out,
                               unsigned *operand) SHELL_NONNULL(1, 4);
 
+bool shell_test_positional_length(const shell_test_value_t *words, size_t count,
+                                  bool bracket,
+                                  shell_dep_scalar_length_test_t *out,
+                                  unsigned *operand, unsigned *index)
+    SHELL_NONNULL(1, 4, 6);
+
 unsigned shell_test_affix_contradiction(const shell_test_value_t *words,
                                         unsigned count, bool bracket)
     SHELL_NONNULL(1);
