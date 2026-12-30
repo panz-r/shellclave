@@ -17301,6 +17301,7 @@ static SHELL_NONNULL(1) void apply_setting_marker(
 typedef struct {
   const shell_dep_node_t *node;
   const shell_command_arguments_t *arguments;
+  const effect_measured_shape_t *shape; /* Optional complete logical argv. */
   size_t first;
   const shell_dep_graph_t *graph;
   sg_effect_operand_bytes_t profile_helper_directory;
@@ -17645,15 +17646,36 @@ static SHELL_NONNULL(1, 2, 4) setting_evidence_t
   bool stop_at_operand = clause->operand_model->setting_stop_at_operand;
   const sg_installed_short_grammar_t *short_grammar = installed->short_grammar;
   shell_netstring_iter_t iter;
-  shell_netstring_iter_init(&iter, frames, length);
+  if (!origin.shape)
+    shell_netstring_iter_init(&iter, frames, length);
   setting_selection_t selection = {
       .last = absent_marker ? SETTING_MATCH : SETTING_ABSENT,
       .first_explicit = installed->spec.setting_first_explicit_wins,
       .first_configuration = installed->spec.setting_first_configuration_wins};
   for (;;) {
     shell_netstring_view_t field;
-    shell_netstring_status_t status = shell_netstring_iter_next(&iter, &field);
     size_t position = field_index++;
+    shell_netstring_status_t status;
+    if (origin.shape) {
+      if (position == origin.shape->used)
+        status = SHELL_NETSTRING_DONE;
+      else {
+        const st_argv_shape_field_t *actual = &origin.shape->fields[position];
+        if (actual->opaque) {
+          /* The preceding exact option already owns this entire field.
+           * Its bytes cannot become another option, reset or terminator. */
+          if (!skip_value)
+            return SETTING_UNPROVED;
+          skip_value = false;
+          continue;
+        }
+        field = (shell_netstring_view_t){
+            .payload = (const unsigned char *)actual->data,
+            .payload_length = actual->length};
+        status = SHELL_NETSTRING_OK;
+      }
+    } else
+      status = shell_netstring_iter_next(&iter, &field);
     bool at_field = status == SHELL_NETSTRING_OK;
     bool stop_marker =
         at_field &&
@@ -18706,8 +18728,40 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) setting_projection_t
     return (setting_projection_t){
         SETTING_UNPROVED,
         modeled_operand_subject(node, clause, SHAPE_UNPROVED, error, subjects)};
-  if (scope == EFFECT_ARGV_INEXACT)
-    return (setting_projection_t){SETTING_UNPROVED, FACT_UNKNOWN};
+  if (scope == EFFECT_ARGV_INEXACT) {
+    effect_measured_shape_t candidate;
+    if (helper_last_setting_kind(clause->kind) || *error != SG_OK ||
+        !build_measured_effect_shape(node, subjects, error, &candidate))
+      return (setting_projection_t){SETTING_UNPROVED, FACT_UNKNOWN};
+    bool proved = st_policy_proves_argv_shape(model->shape_policy,
+                                              candidate.fields, candidate.used);
+    if ((!proved || clause->owner_policy != model->shape_policy) &&
+        !st_policy_may_match_argv_shape(clause->owner_policy, candidate.fields,
+                                        candidate.used))
+      return (setting_projection_t){SETTING_UNPROVED, FACT_NO};
+    if (!proved || model->argument > candidate.used)
+      return (setting_projection_t){SETTING_UNPROVED, FACT_UNKNOWN};
+    setting_evidence_t alternate = SETTING_UNTESTED;
+    setting_origin_view_t origin = {.node = node,
+                                    .arguments = subjects->arguments,
+                                    .graph = subjects->graph,
+                                    .shape = &candidate,
+                                    .first = model->argument,
+                                    .alternate_evidence = &alternate};
+    setting_evidence_t evidence = scan_setting_lanes(
+        clause, candidate.known, candidate.known_used,
+        (const sg_installed_operand_model_t *)model, origin, NULL);
+    fact_truth_t subject =
+        evidence == SETTING_MATCH && alternate == SETTING_UNTESTED
+            ? FACT_UNKNOWN
+        : clause->owner_policy == model->shape_policy ||
+                st_policy_proves_argv_shape(clause->owner_policy,
+                                            candidate.fields, candidate.used)
+            ? FACT_YES
+            : FACT_UNKNOWN;
+    return (setting_projection_t){
+        (uint8_t)(evidence | (alternate << SETTING_EVIDENCE_BITS)), subject};
+  }
   fact_truth_t shape = framed_command_test(node, model->shape_policy, argv,
                                            cursor.used, subjects, error);
   if (*error != SG_OK)

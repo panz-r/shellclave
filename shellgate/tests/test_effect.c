@@ -59211,6 +59211,19 @@ static void test_declared_last_verification_marker(void) {
                     SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4916);
   model.rejecting_marker = (sg_effect_operand_bytes_t)OPERAND_TEXT("item");
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_ERR_INVALID);
+  model.rejecting_marker =
+      (sg_effect_operand_bytes_t)OPERAND_TEXT("--no-verify");
+  add_command_pattern(owner, "marker_fixture peer --label * --verify");
+  add_command_pattern(owner, "marker_fixture peer --label * --no-verify");
+  add_command_pattern(shape, "marker_fixture peer --label * --verify");
+  add_command_pattern(shape, "marker_fixture peer --label * --no-verify");
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "read -r v && marker_fixture peer --label \"$v\" --verify",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate, "read -r v && marker_fixture peer --label \"$v\" --no-verify",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
   sg_gate_free(gate);
   st_policy_free(shape);
   st_policy_free(owner);
@@ -59286,6 +59299,42 @@ static void test_declared_last_verification_pair(void) {
   sg_gate_free(gate);
   st_policy_free(shape);
   st_policy_free(owner);
+}
+
+static void test_shape_setting_scope(void) {
+  sg_gate_t *gate = sg_gate_new();
+  CHECK(gate && sg_gate_set_cwd(gate, "/project") == SG_OK);
+  CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
+  st_policy_t *commands = command_policy("scope_fixture * *");
+  st_policy_t *owner = command_policy("scope_fixture --selected *");
+  st_policy_t *shape = command_policy("scope_fixture --selected *");
+  CHECK(sg_gate_add_policy_borrowed(gate, commands, SG_VERDICT_ALLOW) == SG_OK);
+  const sg_effect_operand_model_t model = {
+      .shape_policy = shape,
+      .command = OPERAND_TEXT("scope_fixture"),
+      .argument = 2u,
+      .accepting_marker = OPERAND_TEXT("--verify"),
+      .rejecting_marker = OPERAND_TEXT("--no-verify"),
+  };
+  sg_effect_rule_t rule = {
+      .id = 69280,
+      .action = SG_EFFECT_REQUIRE,
+      .outcome = SG_VERDICT_DENY,
+      .first = {.kind = SG_EFFECT_COMMAND_LAST_MARKER_IS,
+                .owner_policy = owner,
+                .operand_model = &model},
+  };
+  shell_dep_limits_t limits = SHELL_DEP_LIMITS_DEFAULT;
+  limits.capture_launch_env = true;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate, "read -r v && scope_fixture --unrelated \"$v\"",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate, "read -r v && scope_fixture --selected \"$v\"",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  sg_gate_free(gate);
+  st_policy_free(commands);
+  st_policy_free(owner);
+  st_policy_free(shape);
 }
 
 static void test_declared_last_setting_set(void) {
@@ -78729,6 +78778,7 @@ int main(void) {
   test_declared_last_verification_setting();
   test_declared_last_verification_marker();
   test_declared_last_verification_pair();
+  test_shape_setting_scope();
   test_declared_last_setting_set();
   test_declared_marker_absence();
   test_opaque_config_short_clusters();
