@@ -485,7 +485,7 @@ typedef struct {
   char *out;
   size_t capacity, used;
   shell_dep_entry_character_mode_t characters;
-  bool saw, rejected, assignment, completed;
+  bool saw, rejected, assignment, completed, measure;
 } bound_quoted_word_t;
 
 static SHELL_NONNULL(1,
@@ -500,7 +500,9 @@ static bool bound_quoted_literal(unsigned char byte, void *context) {
   bound_quoted_word_t *word = context;
   if (!byte || word->used == word->capacity || word->rejected)
     return false;
-  word->out[word->used++] = (char)byte;
+  if (!word->measure)
+    word->out[word->used] = (char)byte;
+  ++word->used;
   return true;
 }
 
@@ -920,6 +922,8 @@ static SHELL_NONNULL(1, 4) void bound_quoted_fragment(const char *source,
       known = binding == SHELL_WORD_SCALAR_SET;
       if (known)
         bound_scalar_contributes(word, name, width);
+      else if (binding == SHELL_WORD_SCALAR_SET_BYTE_COUNT && word->measure)
+        known = true;
       else if ((binding == SHELL_WORD_SCALAR_UNSET ||
                 binding == SHELL_WORD_SCALAR_EMPTY_OR_UNSET) &&
                word->completed) {
@@ -942,12 +946,13 @@ static SHELL_NONNULL(1, 4) void bound_quoted_fragment(const char *source,
               bound_quoted_trim(source, length, word, &value, &count);
   }
   if (!known || count > word->capacity - word->used ||
-      memchr(value, 0, count)) {
+      (value ? memchr(value, 0, count) != NULL : !word->measure)) {
     word->rejected = true;
     return;
   }
   word->saw = true;
-  memcpy(word->out + word->used, value, count);
+  if (!word->measure)
+    memcpy(word->out + word->used, value, count);
   word->used += count;
 }
 
@@ -956,7 +961,7 @@ static SHELL_NONNULL(1, 9, 11) bool write_bound_scalar_word(
     void *context, shell_dep_entry_character_mode_t characters,
     shell_word_named_reference_visitor_t contributor, void *contributor_context,
     bool assignment, char *destination, size_t capacity, size_t *written,
-    shell_word_scalar_binding_lookup_fn binding, bool completed) {
+    shell_word_scalar_binding_lookup_fn binding, bool completed, bool measure) {
   bound_quoted_word_t word = {.lookup = lookup,
                               .binding = binding,
                               .context = context,
@@ -966,7 +971,8 @@ static SHELL_NONNULL(1, 9, 11) bool write_bound_scalar_word(
                               .capacity = capacity,
                               .characters = characters,
                               .assignment = assignment,
-                              .completed = completed};
+                              .completed = completed,
+                              .measure = measure};
   /* Assignment context suppresses splitting, but tilde expansion and
    * process substitutions are not part of this bounded RHS grammar. */
   if (assignment && (memchr(text, '~', length) || memchr(text, '<', length) ||
@@ -992,7 +998,7 @@ bool shell_word_write_bound_quoted_argument(
     char *destination, size_t capacity, size_t *written) {
   return write_bound_scalar_word(text, length, lookup, context, characters,
                                  NULL, NULL, false, destination, capacity,
-                                 written, NULL, false);
+                                 written, NULL, false, false);
 }
 
 bool shell_word_write_bound_assignment_value(
@@ -1001,7 +1007,7 @@ bool shell_word_write_bound_assignment_value(
     char *destination, size_t capacity, size_t *written) {
   return write_bound_scalar_word(text, length, lookup, context, characters,
                                  NULL, NULL, true, destination, capacity,
-                                 written, NULL, false);
+                                 written, NULL, false, false);
 }
 
 bool shell_word_write_bound_binding_value(
@@ -1010,7 +1016,7 @@ bool shell_word_write_bound_binding_value(
     char *destination, size_t capacity, size_t *written) {
   return write_bound_scalar_word(text, length, NULL, context, characters, NULL,
                                  NULL, assignment, destination, capacity,
-                                 written, lookup, false);
+                                 written, lookup, false, false);
 }
 
 bool shell_word_write_completed_binding_value(
@@ -1019,7 +1025,17 @@ bool shell_word_write_completed_binding_value(
     char *destination, size_t capacity, size_t *written) {
   return write_bound_scalar_word(text, length, NULL, context, characters, NULL,
                                  NULL, assignment, destination, capacity,
-                                 written, lookup, true);
+                                 written, lookup, true, false);
+}
+
+bool shell_word_measure_completed_binding_value(
+    const char *text, size_t length, shell_word_scalar_binding_lookup_fn lookup,
+    void *context, shell_dep_entry_character_mode_t characters, bool assignment,
+    size_t *written) {
+  char unused;
+  return write_bound_scalar_word(text, length, NULL, context, characters, NULL,
+                                 NULL, assignment, &unused, SIZE_MAX, written,
+                                 lookup, true, true);
 }
 
 typedef struct {
@@ -1176,7 +1192,7 @@ shell_word_references_status_t shell_word_collect_bound_quoted_references(
   reference_collection_t collect = {text, out, false};
   if (!write_bound_scalar_word(text, length, lookup, context, characters,
                                collect_origin_reference, &collect, false,
-                               scratch, capacity, written, NULL, false))
+                               scratch, capacity, written, NULL, false, false))
     return SHELL_WORD_REFERENCES_UNPROVED;
   return collect.overflow ? SHELL_WORD_REFERENCES_OVERFLOW
                           : SHELL_WORD_REFERENCES_COMPLETE;
@@ -1192,7 +1208,7 @@ shell_word_references_status_t shell_word_collect_bound_assignment_references(
   reference_collection_t collect = {text, out, false};
   if (!write_bound_scalar_word(text, length, lookup, context, characters,
                                collect_origin_reference, &collect, true,
-                               scratch, capacity, written, NULL, false))
+                               scratch, capacity, written, NULL, false, false))
     return SHELL_WORD_REFERENCES_UNPROVED;
   return collect.overflow ? SHELL_WORD_REFERENCES_OVERFLOW
                           : SHELL_WORD_REFERENCES_COMPLETE;
@@ -1209,7 +1225,8 @@ shell_word_references_status_t shell_word_collect_bound_binding_references(
   reference_collection_t collect = {text, out, false};
   if (!write_bound_scalar_word(text, length, NULL, context, characters,
                                collect_origin_reference, &collect, assignment,
-                               scratch, capacity, written, lookup, false))
+                               scratch, capacity, written, lookup, false,
+                               false))
     return SHELL_WORD_REFERENCES_UNPROVED;
   return collect.overflow ? SHELL_WORD_REFERENCES_OVERFLOW
                           : SHELL_WORD_REFERENCES_COMPLETE;
@@ -1226,7 +1243,7 @@ shell_word_references_status_t shell_word_collect_completed_binding_references(
   reference_collection_t collect = {text, out, false};
   if (!write_bound_scalar_word(text, length, NULL, context, characters,
                                collect_origin_reference, &collect, assignment,
-                               scratch, capacity, written, lookup, true))
+                               scratch, capacity, written, lookup, true, false))
     return SHELL_WORD_REFERENCES_UNPROVED;
   return collect.overflow ? SHELL_WORD_REFERENCES_OVERFLOW
                           : SHELL_WORD_REFERENCES_COMPLETE;

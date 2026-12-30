@@ -6699,6 +6699,15 @@ static SHELL_NONNULL(1, 2, 3, 4) bool flow_catalog_materialize_stores(
         flow_catalog_intern_composed(catalog, id, bytes, written, &used);
         if (rendered == SHELL_WORD_REFERENCES_COMPLETE)
           flow_catalog_add_contributors(dep, catalog, id, &contributors);
+      } else if (flow_catalog_charge(doc->value_len, remaining, &limited) &&
+                 shell_word_measure_completed_binding_value(
+                     doc->value, doc->value_len, flow_catalog_binding_at,
+                     &query, dep->entry_character_mode, true, &written) &&
+                 written > 0u && written <= FLOW_SCALAR_BYTE_COUNT_MAX) {
+        /* This is an actual successful store's value class, not a byte
+         * arena slot. No contributor set is published from measurement. */
+        catalog->representatives[id] =
+            (uint8_t)(FLOW_SCALAR_BYTE_COUNT_BASE + written);
       }
     }
   }
