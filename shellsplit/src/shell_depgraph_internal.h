@@ -83,6 +83,20 @@ bool shell_dep_getopts_fresh_positional_result(
     const shell_dep_cmd_t *cmd, const shell_dep_cmd_t *setter, unsigned skipped,
     shell_dep_getopts_fresh_result_t *out) SHELL_NONNULL(1, 2, 4);
 
+/* An independent actual positional count establishes each logical field's
+ * existence even if its value cannot be decoded. A selected read reports
+ * exact bytes only; it never creates fake source syntax or a fake argument. */
+typedef bool (*shell_dep_getopts_data_read_fn)(unsigned index, char *bytes,
+                                               size_t capacity, size_t *written,
+                                               void *context);
+bool shell_dep_getopts_reached_result_at(const shell_dep_cmd_t *cmd,
+                                         unsigned count,
+                                         shell_dep_getopts_data_read_fn read,
+                                         void *context,
+                                         shell_dep_getopts_cursor_t cursor,
+                                         shell_dep_getopts_fresh_result_t *out)
+    SHELL_NONNULL(1, 3, 6);
+
 /* A bounded actual literal option-parser batch view. It borrows the
  * optstring and actual data fields, independently of destination spelling,
  * parser cursor, and raw return. NULL data means no published view. */

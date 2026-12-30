@@ -6771,6 +6771,31 @@ static SHELL_NONNULL(1, 2) void flow_catalog_add_printf_contributors(
 }
 
 typedef struct {
+  const shell_dep_graph_t *dep;
+  const shell_flow_graph_t *flow;
+  const shell_flow_schedule_t *schedule;
+  const shell_flow_positional_frame_t *frames;
+  uint32_t *remaining;
+  uint8_t owner;
+  bool limited;
+} flow_getopts_actual_data_t;
+
+static bool flow_getopts_actual_data_read(unsigned index, char *bytes,
+                                          size_t capacity, size_t *written,
+                                          void *context) {
+  flow_getopts_actual_data_t *actual = context;
+  bool known;
+  if (!shell_flow_positional_field_with_frames_limited(
+          actual->dep, actual->flow, actual->schedule, actual->frames,
+          actual->owner, index + 1u, bytes, capacity, written, &known,
+          actual->remaining)) {
+    actual->limited = true;
+    return false;
+  }
+  return known;
+}
+
+typedef struct {
   uint8_t owner, pending_return;
   shell_dep_getopts_cursor_t cursor;
 } flow_getopts_progress_t;
@@ -7400,6 +7425,21 @@ bool shell_flow_literal_scalar_catalog_build_limited(
                            &dep->nodes[doc].cmd, &option)) &&
                 (option.raw_return == SHELL_DEP_RETURN_SUCCESS ||
                  option.raw_return == SHELL_DEP_RETURN_FAILURE);
+        if (!exact && needs_positional && positional[doc].count != UINT8_MAX &&
+            shell_flow_owner_contains(&fresh_options, doc) &&
+            shell_dep_getopts_form(&dep->nodes[doc].cmd) ==
+                SHELL_DEP_GETOPTS_POSITIONAL) {
+          flow_getopts_actual_data_t actual = {
+              dep, flow, &cursor_schedule, positional, remaining, doc, false};
+          exact = shell_dep_getopts_reached_result_at(
+              &dep->nodes[doc].cmd, positional[doc].count,
+              flow_getopts_actual_data_read, &actual,
+              (shell_dep_getopts_cursor_t){0u, 1u}, &option);
+          if (actual.limited) {
+            free(keys);
+            return false;
+          }
+        }
         if (!exact && progress[doc].offset) {
           const shell_dep_cmd_t *setter =
               positional[doc].owner != SHELL_FLOW_NO_OWNER &&
