@@ -15644,7 +15644,9 @@ static void test_label_bounds_actual_argv_bytes(void) {
   CHECK(sg_gate_set_suggestions(gate, false) == SG_OK);
   CHECK(sg_gate_set_reject_mask(
             gate, SG_REJECT_MASK_DEFAULT &
-                      ~(SHELL_FEAT_CONDITIONALS | SHELL_FEAT_ARITH)) == SG_OK);
+                      ~(SHELL_FEAT_CONDITIONALS | SHELL_FEAT_ARITH |
+                        SHELL_FEAT_HERESTRING | SHELL_FEAT_HEREDOC |
+                        SHELL_FEAT_PROCESS_SUB)) == SG_OK);
   st_policy_t *label = command_policy("label *");
   sg_effect_operand_model_t model = {
       .shape_policy = label,
@@ -15839,6 +15841,20 @@ static void test_label_bounds_actual_argv_bytes(void) {
         SG_VERDICT_DENY, rule.id);
   check(gate, "value=$(probe) && label \"$value\"", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, rule.id);
+  check(gate, "IFS= read -r value <<< 'abc' && label \"$value\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
+  check(gate, "IFS= read -r value <<< 'abcd' && label \"$value\"",
+        SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check(gate, "IFS= read -r value <<< 'abc'; label \"$value\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "IFS= read -r -N 7 value <<< 'abc' || label \"$value\"",
+        SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  check(gate, "read -r value <<< 'abc' && label \"$value\"", SG_EFFECT_UNKNOWN,
+        SG_VERDICT_DENY, rule.id);
+  check(gate,
+        "IFS= read -r value <<< 'abcd' && test \"${#value}\" -le 3 && label "
+        "\"$value\"",
+        SG_EFFECT_NO_MATCH, 0, 0);
   check(gate, "label \"$value\"", SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_effect_rule_t bounds[] = {rule, rule};
   bounds[1].id++;

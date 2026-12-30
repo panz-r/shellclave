@@ -4517,6 +4517,19 @@ static SHELL_NONNULL(1, 3, 5) bool flow_literal_captured_bytes(
   return true;
 }
 
+static SHELL_NONNULL(1, 3, 4, 6) bool flow_literal_read_bytes(
+    const shell_dep_graph_t *dep, uint8_t owner,
+    shell_dep_printf_assignment_request_t *write, char *bytes, size_t capacity,
+    size_t *length) {
+  shell_dep_read_literal_value_t read;
+  if (!shell_dep_read_local_inline_value(dep, owner, &read, bytes, capacity,
+                                         length) ||
+      !read.complete)
+    return false;
+  *write = (shell_dep_printf_assignment_request_t){read.name, read.name_length};
+  return true;
+}
+
 bool shell_flow_literal_scalar_source_bytes(const shell_dep_graph_t *dep,
                                             uint8_t source, char *bytes,
                                             size_t capacity, size_t *length) {
@@ -4530,6 +4543,8 @@ bool shell_flow_literal_scalar_source_bytes(const shell_dep_graph_t *dep,
   return node->type == SHELL_NODE_CMD &&
          (shell_dep_printf_literal_assignment_bytes(dep, source, &request,
                                                     bytes, capacity, length) ||
+          flow_literal_read_bytes(dep, source, &request, bytes, capacity,
+                                  length) ||
           flow_literal_captured_bytes(dep, source, bytes, capacity, length));
 }
 
@@ -4573,7 +4588,8 @@ void shell_flow_literal_scalar_catalog_build(
       const shell_dep_cmd_t *cmd = &dep->nodes[point->owner].cmd;
       if (!cmd->status_pipeline && !cmd->backgrounded &&
           (!cmd->has_redirections ||
-           shell_dep_literal_setup_preserves_scalars(cmd)) &&
+           shell_dep_literal_setup_preserves_scalars(cmd) ||
+           (cmd->status_file_redirections && cmd->read_input_origin_local)) &&
           !(cmd->group_kinds & SHELL_GROUP_SUBSHELL) &&
           !shell_flow_owner_contains(&prefixed, point->owner))
         doc = point->owner;
@@ -4605,6 +4621,12 @@ void shell_flow_literal_scalar_catalog_build(
             dep, doc, &writes[doc], keys[used].bytes, sizeof keys[used].bytes,
             &length);
       }
+      if (!exact && dep->nodes[doc].type == SHELL_NODE_CMD &&
+          !shell_flow_owner_contains(&captured, doc) &&
+          dep->nodes[doc].cmd.read_input_origin_local)
+        exact =
+            flow_literal_read_bytes(dep, doc, &writes[doc], keys[used].bytes,
+                                    sizeof keys[used].bytes, &length);
       if (!exact) {
         if (dep->nodes[doc].type == SHELL_NODE_CMD &&
             !shell_flow_owner_contains(&captured, doc))
@@ -4719,8 +4741,10 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
           : NULL;
   bool copy_writer = source_write && source_write->name;
   bool exact_writer = write && write->name && point->kind == SHELL_FLOW_INVOKE;
+  bool exact_writer_setup =
+      write && write->name && point->kind == SHELL_FLOW_FILE_SETUP;
   uint16_t attributes = state->attributes ? state->attributes[at] : 0u;
-  if (state->attributes && !exact_writer) {
+  if (state->attributes && !exact_writer && !exact_writer_setup) {
     if (flow_pristine_name_clobbered(dep, point, state->name, state->length))
       attributes |= 1u;
     for (unsigned j = 0; j < state->copy_count; ++j)
@@ -4789,7 +4813,7 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
       if (shell_dep_doc_env_name_equals(doc, state->copy[j].name,
                                         state->copy[j].length))
         copy[j] = (attributes & (2u << j)) ? SHELL_FLOW_NO_OWNER : transferred;
-  } else if (!exact_writer) {
+  } else if (!exact_writer && !exact_writer_setup) {
     bool opaque_scope =
         state->literal_values && flow_literal_scalar_scope_barrier(dep, point);
     if (state->saved &&

@@ -1581,7 +1581,8 @@ void shell_flow_literal_scalar_origin_with_catalog(
 /* Exact literal value source for a selected ordinary scalar at each
  * reached parent invocation or passive local predicate. Source is a
  * retained literal ENVVAR document
- * or an independently certified literal Bash printf -v command. Equal
+ * or an independently certified literal Bash printf -v, complete own
+ * inline read or captured stdout producer. Equal
  * decoded values share one representative, not a store identity. */
 void shell_flow_literal_scalar_origin_index(
     const shell_dep_graph_t *dep, const shell_flow_graph_t *flow,
