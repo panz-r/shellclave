@@ -4971,6 +4971,39 @@ static void test_effective_launch_environment(void) {
                     SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
   CHECK(sg_result_deciding_policy(&result).effect_rule_id == 60100);
   check_with_limits(gate,
+                    "known=; test \"$seed\" != \"$known\" && "
+                    "VERIFY=${seed:+on} publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "unset -v known && [[ \"$seed\" == \"$known\" ]] || "
+                    "VERIFY=${seed:+on} publish_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate,
+                    "known=; [[ \"$seed\" == \"$known\" ]] || "
+                    "VERIFY=${seed:+on} publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "known=red; test \"$seed\" != \"$known\" && "
+                    "VERIFY=${seed:+on} publish_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate,
+                    "known=red; if probe; then known=blue; fi; test \"$seed\" "
+                    "= \"$known\" && VERIFY=${seed:+on} publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "known=red; if probe; then known=blue; fi; test \"$seed\" "
+                    "= \"$known\" && VERIFY=${seed:-on} publish_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
+  check_with_limits(
+      gate,
+      "known=red; if probe; then known=blue; fi; test \"$seed\" = \"$known\" "
+      "&& [[ \"$next\" == \"$seed\" ]] && VERIFY=${next:+on} publish_fixture",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "known=red; if probe; then known=; fi; test \"$seed\" = "
+                    "\"$known\" && VERIFY=${seed:+on} publish_fixture",
+                    &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate,
                     "known=; test \"$seed\" = \"$known\" && VERIFY=${seed:-on} "
                     "publish_fixture",
                     &limits, SG_EFFECT_NO_MATCH, 0, 0);

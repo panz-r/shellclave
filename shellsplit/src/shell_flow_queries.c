@@ -5403,8 +5403,8 @@ static SHELL_NONNULL(1, 2, 3) uint8_t
     flow_scalar_peer_value(const flow_job_state_t *state,
                            const shell_dep_scalar_comparison_t *peer,
                            const char *name, size_t width, uint16_t attributes,
-                           uint8_t saved, const uint8_t *copy,
-                           uint8_t current) {
+                           uint8_t saved, const uint8_t *copy, uint8_t current,
+                           bool equal) {
   const char *other;
   size_t length;
   if (width == peer->left_length && !memcmp(name, peer->left, width)) {
@@ -5417,12 +5417,22 @@ static SHELL_NONNULL(1, 2, 3) uint8_t
     return current;
   uint8_t token = flow_named_scalar_binding_token(state, other, length,
                                                   attributes, saved, copy);
+  if (!equal) {
+    if (flow_scalar_nullish_token(state->literal_catalog, token, true) &&
+        !flow_scalar_nonempty_token(state->literal_catalog, current, true))
+      return FLOW_SCALAR_SET_NONEMPTY_TOKEN;
+    return current;
+  }
   if (flow_scalar_nullish_token(state->literal_catalog, token, true)) {
     if (flow_scalar_nullish_token(state->literal_catalog, current, true))
       return current;
     return flow_scalar_set_token(current, true) ? FLOW_SCALAR_SET_EMPTY_TOKEN
                                                 : FLOW_SCALAR_NULLISH_TOKEN;
   }
+  if (token == FLOW_SCALAR_SET_NONEMPTY_TOKEN)
+    return flow_scalar_nonempty_token(state->literal_catalog, current, true)
+               ? current
+               : FLOW_SCALAR_SET_NONEMPTY_TOKEN;
   const char *bytes;
   size_t count;
   if (!token || token == SHELL_FLOW_NO_OWNER ||
@@ -5824,6 +5834,9 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
     bool peer_edge =
         peer && peer->left &&
         flow_scalar_equality_edge(dep, point, (uint8_t)e, !peer->unequal);
+    bool peer_unequal_edge =
+        peer && peer->left &&
+        flow_scalar_equality_edge(dep, point, (uint8_t)e, peer->unequal);
     bool nonempty_edge =
         presence_test && flow_scalar_equality_edge(
                              dep, point, (uint8_t)e,
@@ -5861,9 +5874,10 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
           state->length == equality->name_length &&
           !memcmp(state->name, equality->name, state->length))
         value = state->literal_values[point->owner];
-      if (peer_edge && !(attributes & 1u))
-        value = flow_scalar_peer_value(state, peer, state->name, state->length,
-                                       attributes, saved, copy, value);
+      if ((peer_edge || peer_unequal_edge) && !(attributes & 1u))
+        value =
+            flow_scalar_peer_value(state, peer, state->name, state->length,
+                                   attributes, saved, copy, value, peer_edge);
       if (nonempty_edge && !(attributes & 1u) &&
           state->length == presence.name_length &&
           !memcmp(state->name, presence.name, state->length) &&
@@ -5905,10 +5919,10 @@ static SHELL_NONNULL(1, 2, 4) void flow_last_job_step(
           state->copy[j].length == equality->name_length &&
           !memcmp(state->copy[j].name, equality->name, state->copy[j].length))
         value = state->literal_values[point->owner];
-      if (peer_edge && !(attributes & (2u << j)))
+      if ((peer_edge || peer_unequal_edge) && !(attributes & (2u << j)))
         value = flow_scalar_peer_value(state, peer, state->copy[j].name,
                                        state->copy[j].length, attributes, saved,
-                                       copy, value);
+                                       copy, value, peer_edge);
       if (nonempty_edge && !(attributes & (2u << j)) &&
           state->copy[j].length == presence.name_length &&
           !memcmp(state->copy[j].name, presence.name, state->copy[j].length) &&
