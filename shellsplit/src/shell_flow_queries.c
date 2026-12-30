@@ -4956,8 +4956,8 @@ typedef struct {
   uint8_t target_token, value;
 } flow_read_target_fact_t;
 
-/* Intern auxiliary values before canonical sorting without assigning
- * them a graph owner. */
+/* Pending read fields and OPTARG share the same actual byte-class
+ * allocation before canonical sorting. Neither invents a graph owner. */
 static SHELL_NONNULL(1, 2, 4, 5, 6, 7) uint8_t
     flow_catalog_pending_auxiliary(shell_flow_literal_scalar_catalog_t *catalog,
                                    const char *bytes, size_t length,
@@ -5297,7 +5297,7 @@ bool shell_flow_literal_scalar_catalog_build_limited(
          doc != SHELL_FLOW_NO_OWNER;
          doc = shell_flow_owner_next(&selected, (uint8_t)(doc + 1u))) {
       size_t length;
-      bool exact;
+      bool exact, primary_recorded = false;
       if (dep->nodes[doc].type == SHELL_NODE_DOC) {
         exact = shell_dep_doc_write_exact_scalar_value(
             &dep->nodes[doc].doc, keys[used].bytes, sizeof keys[used].bytes,
@@ -5316,7 +5316,20 @@ bool shell_flow_literal_scalar_catalog_build_limited(
           writes[doc] = option.target;
           catalog->getopts_optarg[doc] = flow_getopts_optarg_token(&option);
           keys[used].bytes[0] = (char)option.option;
+          keys[used].document = doc;
+          keys[used++].length = 1u;
           length = 1u;
+          primary_recorded = true;
+          if (option.optarg_bytes_known) {
+            uint8_t value = flow_catalog_pending_auxiliary(
+                catalog, option.optarg_bytes, option.optarg_length, remaining,
+                &keys, &used, &key_capacity, count, dep->node_count);
+            if (value == SHELL_FLOW_NO_OWNER) {
+              free(keys);
+              return false;
+            }
+            catalog->getopts_optarg[doc] = value;
+          }
           if (option.raw_return == SHELL_DEP_RETURN_FAILURE)
             shell_flow_owner_insert(&catalog->getopts_terminal_failures, doc);
         } else
@@ -5324,7 +5337,7 @@ bool shell_flow_literal_scalar_catalog_build_limited(
               dep, doc, &writes[doc], keys[used].bytes, sizeof keys[used].bytes,
               &length);
       }
-      bool read_projected = false, primary_recorded = false;
+      bool read_projected = false;
       if (!exact &&
           (shell_flow_owner_contains(&read_candidates, doc) ||
            shell_flow_owner_contains(&read_failure_candidates, doc))) {
@@ -5444,6 +5457,11 @@ bool shell_flow_literal_scalar_catalog_build_limited(
         catalog->materialized_slot[keys[j].document] = unique + 1u;
       }
       keys[unique++] = keys[first];
+    }
+    for (uint8_t owner = 0; owner < dep->node_count; ++owner) {
+      uint8_t value = catalog->getopts_optarg[owner];
+      if (value && value <= SHELL_DEP_MAX_NODES)
+        catalog->getopts_optarg[owner] = representatives[value - 1u];
     }
     if (unique) {
       flow_literal_value_key_t *compact = realloc(keys, unique * sizeof *keys);

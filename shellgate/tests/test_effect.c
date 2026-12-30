@@ -5105,6 +5105,22 @@ static void test_effective_launch_environment(void) {
       gate,
       "seed=on; OPTIND=1 getopts ab choice -a || VERIFY=$seed publish_fixture",
       &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "OPTIND=1 && getopts a: choice -a on && VERIFY=$OPTARG publish_fixture",
+      &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "OPTIND=1 && getopts a: choice -aoff && VERIFY=$OPTARG publish_fixture",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, 60100);
+  check_with_limits(gate,
+                    "OPTIND=1 && getopts :a: choice -a && VERIFY=on${OPTARG#a} "
+                    "publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "OPTIND=1 && getopts :a choice -z && VERIFY=on${OPTARG#z} "
+                    "publish_fixture",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   check_with_limits(gate,
                     "OPTIND=1 && getopts a: choice -a '' && "
                     "VERIFY=${OPTARG-on} publish_fixture",
