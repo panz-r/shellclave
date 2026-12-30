@@ -20586,6 +20586,30 @@ TEST(literal_read_ignores_static_terminal_text_on_nonterminal_input) {
   pass_count++;
 }
 
+TEST(literal_read_unsplit_does_not_require_a_supported_ifs_alphabet) {
+  const char *scripts[] = {
+      "IFS='é' read -r -N2 item <<< 'ab cd'",
+      "IFS='é' read -r <<< 'ab cd'",
+      "IFS='é' read -r item <<< 'ab cd'",
+  };
+  shell_dep_graph_t graph;
+  shell_dep_read_literal_fields_t frame;
+  for (unsigned j = 0; j < sizeof scripts / sizeof *scripts; ++j) {
+    ASSERT(parse(scripts[j], &graph) == SHELL_DEP_OK);
+    int owner = find_nth_cmd(&graph, 0);
+    ASSERT(owner >= 0);
+    ASSERT(shell_dep_read_local_literal_fields(&graph, owner, &frame) ==
+           (j < 2u));
+    if (j < 2u) {
+      ASSERT(frame.count == 1u && frame.complete);
+      ASSERT(frame.fields[0].length == (j ? 5u : 2u));
+      ASSERT(!memcmp(frame.bytes + frame.fields[0].offset, "ab cd",
+                     frame.fields[0].length));
+    }
+  }
+  pass_count++;
+}
+
 TEST(literal_read_frame_retains_ordered_target_slices) {
   const char *source = "IFS=' :' read -r a b c <<< ' a::b c: '";
   shell_dep_graph_t graph;
@@ -43400,6 +43424,7 @@ int main(int argc, char **argv) {
   RUN(counted_scalar_equality_supplies_literal_on_one_raw_lane);
   RUN(literal_inline_read_value_preserves_data_and_separates_eof);
   RUN(literal_read_ignores_static_terminal_text_on_nonterminal_input);
+  RUN(literal_read_unsplit_does_not_require_a_supported_ifs_alphabet);
   RUN(literal_read_frame_retains_ordered_target_slices);
   RUN(literal_read_capacity_applies_after_ifs_trimming);
   RUN(read_target_proof_excludes_split_or_restored_destinations);

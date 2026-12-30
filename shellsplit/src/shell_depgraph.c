@@ -15649,18 +15649,6 @@ static SHELL_NONNULL(1, 3, 4) bool dep_read_literal_fields(
   if (node->type != SHELL_NODE_CMD ||
       !shell_dep_read_static_target_index(&node->cmd, &targets))
     return false;
-  bool local_ifs = false;
-  dep_read_ifs_t ifs = {0};
-  for (uint32_t j = 0; j < graph->edge_count; ++j) {
-    const shell_dep_edge_t *edge = &graph->edges[j];
-    if (edge->to != owner ||
-        !dep_read_ifs_edge(&graph->nodes[edge->from], node, edge))
-      continue;
-    if (local_ifs || !dep_read_ifs_literal(&graph->nodes[edge->from].doc, &ifs))
-      return false;
-    local_ifs = true;
-  }
-  bool empty = local_ifs && !ifs.bits[0] && !ifs.bits[1];
   shell_dep_read_literal_fields_t result = {0};
   uint8_t quoted[SHELL_DEP_READ_LITERAL_BYTES / 8u] = {0};
   dep_read_record_t record = {.output = result.bytes,
@@ -15668,6 +15656,23 @@ static SHELL_NONNULL(1, 3, 4) bool dep_read_literal_fields(
                               .quoted = quoted};
   if (!frame(graph, owner, &record))
     return false;
+  bool local_ifs = false;
+  dep_read_ifs_t ifs = {0};
+  /* Neither implicit REPLY nor exact -N is split. Their actual assigned
+   * frame is independent of the temporary IFS character alphabet. */
+  if (!targets.implicit && !record.ignore_delimiter) {
+    for (uint32_t j = 0; j < graph->edge_count; ++j) {
+      const shell_dep_edge_t *edge = &graph->edges[j];
+      if (edge->to != owner ||
+          !dep_read_ifs_edge(&graph->nodes[edge->from], node, edge))
+        continue;
+      if (local_ifs ||
+          !dep_read_ifs_literal(&graph->nodes[edge->from].doc, &ifs))
+        return false;
+      local_ifs = true;
+    }
+  }
+  bool empty = local_ifs && !ifs.bits[0] && !ifs.bits[1];
   bool unsplit = empty || targets.implicit || record.ignore_delimiter;
   if (!unsplit && !local_ifs)
     return false;
