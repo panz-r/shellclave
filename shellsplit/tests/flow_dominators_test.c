@@ -10107,6 +10107,11 @@ static void positional_vector_views(void) {
                                                &cache, &remaining, &limited);
   CHECK(wrapped && wrapped->length == 10 &&
         !memcmp(wrapped->netargv, "2:xa,2:by,", 10));
+  const shell_dep_word_value_t *twice =
+      shell_reached_repeated_vector_materialize(&dep, frames[owner], 2, &cache,
+                                                &remaining, &limited);
+  CHECK(twice && twice->length == 13 &&
+        !memcmp(twice->netargv, "1:a,2:ba,1:b,", 13));
   CHECK(!limited);
   shell_reached_vector_destroy(&cache);
 }

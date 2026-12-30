@@ -381,6 +381,25 @@ static SHELL_NONNULL(1) bool positional_empty_sibling(const char *text,
   return vector && empty;
 }
 
+bool shell_word_repeated_positional_vectors(const char *text, size_t length,
+                                            unsigned *count) {
+  unsigned found = 0u;
+  for (size_t at = 0u; at < length;) {
+    if (length - at >= 4u && !memcmp(text + at, "\"$@\"", 4u))
+      at += 4u;
+    else if (length - at >= 6u && !memcmp(text + at, "\"${@}\"", 6u))
+      at += 6u;
+    else
+      return false;
+    if (++found > SHELL_DEP_MAX_TOKENS)
+      return false;
+  }
+  if (found < 2u)
+    return false;
+  *count = found;
+  return true;
+}
+
 bool shell_word_positional_affixes(const char *text, size_t length,
                                    shell_word_positional_affix_t *out) {
   out->prefix_length = out->suffix_length = 0u;

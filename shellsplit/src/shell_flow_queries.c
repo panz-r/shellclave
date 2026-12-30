@@ -2799,6 +2799,59 @@ const shell_dep_word_value_t *shell_reached_affixed_vector_materialize(
   return reached_netargv_materialize(cache, bytes, used, remaining, limited);
 }
 
+const shell_dep_word_value_t *shell_reached_repeated_vector_materialize(
+    const shell_dep_graph_t *dep, shell_flow_positional_frame_t frame,
+    unsigned repetitions, shell_reached_vector_cache_t *cache,
+    uint32_t *remaining, bool *limited) {
+  const shell_dep_word_value_t *base =
+      shell_reached_vector_materialize(dep, frame, cache, remaining, limited);
+  if (!base || !base->count)
+    return base;
+  size_t fields = 1u + repetitions * (base->count - 1u);
+  if (fields > SHELL_DEP_MAX_TOKENS)
+    return NULL;
+  uint64_t cost = (uint64_t)base->length * repetitions + fields;
+  if (cost > *remaining) {
+    *limited = true;
+    return NULL;
+  }
+  *remaining -= (uint32_t)cost;
+  unsigned char bytes[SHELL_REACHED_VECTOR_CAPACITY];
+  char pending[SHELL_REACHED_VECTOR_CAPACITY];
+  size_t used = 0u, width = 0u;
+  for (unsigned j = 0; j < repetitions; ++j) {
+    shell_netstring_iter_t iter;
+    shell_netstring_view_t field;
+    if (shell_netstring_iter_init(&iter, base->netargv, base->length) !=
+        SHELL_NETSTRING_OK)
+      return NULL;
+    for (size_t n = 0; n < base->count; ++n) {
+      if (shell_netstring_iter_next(&iter, &field) != SHELL_NETSTRING_OK)
+        return NULL;
+      /* Adjacent quoted lists concatenate the previous list's last field
+       * and the next list's first field, even when either is empty. */
+      if (n) {
+        size_t encoded;
+        if (shell_netstring_write(bytes + used, sizeof bytes - used, pending,
+                                  width, &encoded) != SHELL_NETSTRING_OK)
+          return NULL;
+        used += encoded;
+        width = 0u;
+      }
+      if (field.payload_length > sizeof pending - width)
+        return NULL;
+      memcpy(pending + width, field.payload, field.payload_length);
+      width += field.payload_length;
+    }
+  }
+  size_t encoded;
+  if (shell_netstring_write(bytes + used, sizeof bytes - used, pending, width,
+                            &encoded) != SHELL_NETSTRING_OK)
+    return NULL;
+  return reached_netargv_materialize(cache, bytes, used + encoded, remaining,
+                                     limited);
+}
+
 void shell_reached_vector_destroy(shell_reached_vector_cache_t *cache) {
   while (cache->rows) {
     shell_reached_vector_row_t *row = cache->rows;
@@ -3254,6 +3307,7 @@ bool shell_reached_positional_prepare(
       unsigned index;
       shell_word_positional_slice_t slice;
       shell_word_positional_affix_t affix;
+      unsigned repetitions;
       const char *name;
       size_t width;
       bool positional =
@@ -3264,7 +3318,10 @@ bool shell_reached_positional_prepare(
           shell_word_quoted_positional_slice(
               node->cmd.tokens[token], node->cmd.token_lens[token], &slice) ||
           shell_word_positional_affixes(node->cmd.tokens[token],
-                                        node->cmd.token_lens[token], &affix);
+                                        node->cmd.token_lens[token], &affix) ||
+          shell_word_repeated_positional_vectors(node->cmd.tokens[token],
+                                                 node->cmd.token_lens[token],
+                                                 &repetitions);
       const shell_dep_word_value_t *value =
           shell_command_argument_value(node, arguments, token);
       bool composed = reached_composition_candidate(&node->cmd, token, value);
@@ -3349,6 +3406,21 @@ bool shell_reached_positional_prepare(
                 value = shell_reached_vector_materialize(
                     dep, selected, &out->cache, remaining, &limited);
             }
+            if (value)
+              (void)shell_reached_argument_record(&out->cache, out->scalars,
+                                                  owner, token, value);
+          }
+          if (limited)
+            return false;
+          continue;
+        }
+        unsigned repetitions;
+        if (shell_word_repeated_positional_vectors(
+                cmd->tokens[token], cmd->token_lens[token], &repetitions)) {
+          if (frame.owner != SHELL_FLOW_NO_OWNER || !frame.count) {
+            const shell_dep_word_value_t *value =
+                shell_reached_repeated_vector_materialize(
+                    dep, frame, repetitions, &out->cache, remaining, &limited);
             if (value)
               (void)shell_reached_argument_record(&out->cache, out->scalars,
                                                   owner, token, value);

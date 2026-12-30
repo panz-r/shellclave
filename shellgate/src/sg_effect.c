@@ -12806,7 +12806,11 @@ static SHELL_NONNULL(1, 2) const shell_dep_word_value_t
   bool affixed = !whole && !sliced &&
                  shell_word_positional_affixes(cmd->tokens[token],
                                                cmd->token_lens[token], &affix);
-  if (!whole && !sliced && !affixed)
+  unsigned repetitions = 0u;
+  bool repeated = !whole && !sliced && !affixed &&
+                  shell_word_repeated_positional_vectors(
+                      cmd->tokens[token], cmd->token_lens[token], &repetitions);
+  if (!whole && !sliced && !affixed && !repeated)
     return NULL;
   const shell_flow_positional_frame_t *reached =
       bound_positional_reaching(query);
@@ -12821,14 +12825,18 @@ static SHELL_NONNULL(1, 2) const shell_dep_word_value_t
   uint32_t remaining = SG_EFFECT_MAX_VISITS - *memo->visits;
   bool limited = false;
   const shell_dep_word_value_t *value =
-      affixed ? shell_reached_affixed_vector_materialize(
-                    query->subjects->graph, frame, &affix,
-                    &query->subjects->argv_cache->positional_rows, &remaining,
-                    &limited)
-              : shell_reached_vector_materialize(
-                    query->subjects->graph, frame,
-                    &query->subjects->argv_cache->positional_rows, &remaining,
-                    &limited);
+      repeated  ? shell_reached_repeated_vector_materialize(
+                      query->subjects->graph, frame, repetitions,
+                      &query->subjects->argv_cache->positional_rows, &remaining,
+                      &limited)
+      : affixed ? shell_reached_affixed_vector_materialize(
+                      query->subjects->graph, frame, &affix,
+                      &query->subjects->argv_cache->positional_rows, &remaining,
+                      &limited)
+                : shell_reached_vector_materialize(
+                      query->subjects->graph, frame,
+                      &query->subjects->argv_cache->positional_rows, &remaining,
+                      &limited);
   *memo->visits = SG_EFFECT_MAX_VISITS - remaining;
   if (limited)
     *query->error = SG_ERR_TRUNC;

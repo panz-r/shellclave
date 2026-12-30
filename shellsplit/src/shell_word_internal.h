@@ -133,6 +133,13 @@ typedef struct {
       suffix[SHELL_POSITIONAL_AFFIX_BYTES];
   size_t prefix_length, suffix_length;
 } shell_word_positional_affix_t;
+/* A contiguous composition of two or more whole quoted positional vectors.
+ * Their boundary fields concatenate; an empty current vector contributes no
+ * fields at all. No unquoted or intervening scalar syntax is admitted. */
+bool shell_word_repeated_positional_vectors(const char *text, size_t length,
+                                            unsigned *count)
+    SHELL_NONNULL(1, 3);
+
 bool shell_word_positional_affixes(const char *text, size_t length,
                                    shell_word_positional_affix_t *out)
     SHELL_NONNULL(1, 3);

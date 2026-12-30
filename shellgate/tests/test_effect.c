@@ -15210,6 +15210,15 @@ static void test_reaching_positional_vector_command_policy(void) {
         SG_VERDICT_DENY, rule.id);
   check(gate, "set -- discard audit; logtool \"$@\"''", SG_EFFECT_MATCH,
         SG_VERDICT_DENY, rule.id);
+  check(gate, "set --; logtool \"$@\"\"$@\" discard audit", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  rule.first.path = "/project/auditaudit";
+  rule.first.path_length = sizeof("/project/auditaudit") - 1u;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check(gate, "set -- audit; logtool discard \"$@\"\"$@\"", SG_EFFECT_MATCH,
+        SG_VERDICT_DENY, rule.id);
+  rule.first.path = "/project/audit";
+  rule.first.path_length = sizeof("/project/audit") - 1u;
   rule.first.kind = SG_EFFECT_COMMAND_ARG_SOURCE_LITERAL;
   rule.first.path = NULL;
   rule.first.path_length = 0u;
