@@ -4933,6 +4933,17 @@ static void test_admitted_helper_scopes_wrapper_environment(void) {
                     "RELEASE_KEY=fixture delegate_fixture --label -- "
                     "publish_fixture artifact",
                     &limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  check_with_limits(
+      gate,
+      "v=abc; if probe; then v=xyz; fi; RELEASE_KEY=fixture delegate_fixture "
+      "--label \"$v\" -- publish_fixture artifact",
+      &limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "v=abc; if probe; then v=xyz; fi; RELEASE_KEY=fixture "
+                    "delegate_fixture --label \"$v\" -- other_fixture artifact",
+                    &limits, SG_EFFECT_NO_MATCH, 0, 0);
   rule.action = SG_EFFECT_DENY_IF;
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   check_with_limits(gate,
@@ -52199,6 +52210,25 @@ static void test_declared_helper_after_option_window(void) {
         SG_VERDICT_DENY, 60243);
   check(gate, "launch_fixture -- \"$helper\" report", SG_EFFECT_UNKNOWN,
         SG_VERDICT_DENY, 60243);
+  CHECK(sg_gate_set_reject_mask(gate, SG_REJECT_MASK_DEFAULT &
+                                          ~SHELL_FEAT_CONDITIONALS) == SG_OK);
+  shell_dep_limits_t shape_limits = SHELL_DEP_LIMITS_DEFAULT;
+  shape_limits.capture_launch_env = true;
+  check_with_limits(gate,
+                    "v=abc; if probe; then v=xyz; fi; launch_fixture --label "
+                    "\"$v\" -- read_fixture report",
+                    &shape_limits, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(gate,
+                    "v=abc; if probe; then v=xyz; fi; launch_fixture --label "
+                    "\"$v\" -- read_fixture other",
+                    &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "v=abc; if probe; then v=xyz; fi; launch_fixture --label "
+                    "\"$v\" read_fixture report",
+                    &shape_limits, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(
+      gate, "v=abc; if probe; then v=xyz; fi; launch_fixture -- \"$v\" report",
+      &shape_limits, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, rule.id);
   sg_effect_rule_t both[] = {rule, rule};
   both[1].id = 60244;
   both[1].first.argument_marker = "::";

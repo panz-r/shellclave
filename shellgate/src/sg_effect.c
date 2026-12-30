@@ -20134,6 +20134,48 @@ static SHELL_NONNULL(1, 2, 3, 5) fact_truth_t
                            cursor->used - (size_t)(field.record - argv), error);
 }
 
+/* Wrapper and helper are independent trie subjects over one actual
+ * logical shape. The helper head must be an exact nonempty field, not a
+ * wildcard claim about a dynamically selected executable. */
+static SHELL_NONNULL(1, 2) fact_truth_t
+    shape_helper_membership(const sg_effect_clause_t *clause,
+                            const effect_measured_shape_t *shape,
+                            bool as_scope) {
+  const sg_effect_operand_model_t *model = clause->operand_model;
+  sg_effect_operand_bytes_t marker = {clause->argument_marker,
+                                      clause->argument_marker_length};
+  size_t index = operand_slot_for_width(model, shape->used);
+  if (marker.length) {
+    fact_truth_t located =
+        shape_option_window_tail(model, shape, marker, &index);
+    if (located != FACT_YES)
+      return as_scope ? FACT_UNKNOWN : located;
+  }
+  if (!index || index >= shape->used || shape->fields[index].opaque)
+    return FACT_UNKNOWN;
+  if (!shape->fields[index].length)
+    return as_scope || !marker.length ? FACT_UNKNOWN : FACT_NO;
+  const st_argv_shape_field_t *tail = shape->fields + index;
+  size_t width = shape->used - index;
+  if (st_policy_proves_argv_shape(clause->peer_policy, tail, width))
+    return FACT_YES;
+  return st_policy_may_match_argv_shape(clause->peer_policy, tail, width)
+             ? FACT_UNKNOWN
+             : FACT_NO;
+}
+
+static SHELL_NONNULL(1, 2, 3, 4) fact_truth_t
+    opaque_helper_scope(const shell_dep_node_t *node,
+                        const sg_effect_clause_t *clause,
+                        command_subject_index_t *subjects, sg_error_t *error) {
+  effect_measured_shape_t shape;
+  if (!build_measured_effect_shape(node, subjects, error, &shape) ||
+      !st_policy_proves_argv_shape(clause->operand_model->shape_policy,
+                                   shape.fields, shape.used))
+    return FACT_UNKNOWN;
+  return shape_helper_membership(clause, &shape, true);
+}
+
 static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
     declared_helper_scope(const shell_dep_node_t *node,
                           const sg_effect_clause_t *clause,
@@ -20144,6 +20186,8 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
   effect_argv_cursor_t cursor = {0};
   effect_argv_scope_t scope =
       frame_modeled_argv(node, model, storage, subjects, argv, &cursor, error);
+  if (scope == EFFECT_ARGV_INEXACT && *error == SG_OK)
+    return opaque_helper_scope(node, clause, subjects, error);
   if (scope != EFFECT_ARGV_EXACT)
     return scope == EFFECT_ARGV_OUTSIDE ? FACT_NO : FACT_UNKNOWN;
   if (framed_command_test(node, model->shape_policy, argv, cursor.used,
@@ -20167,6 +20211,30 @@ static SHELL_NONNULL(1, 2, 3, 4, 5) fact_truth_t
       frame_modeled_argv(node, model, storage, subjects, argv, &cursor, error);
   if (scope == EFFECT_ARGV_OUTSIDE)
     return FACT_NO;
+  if (scope == EFFECT_ARGV_INEXACT && *error == SG_OK &&
+      clause->kind == SG_EFFECT_COMMAND_ARGV_TAIL) {
+    effect_measured_shape_t candidate;
+    if (!build_measured_effect_shape(node, subjects, error, &candidate))
+      return FACT_UNKNOWN;
+    fact_truth_t shape =
+        st_policy_proves_argv_shape(model->shape_policy, candidate.fields,
+                                    candidate.used)
+            ? FACT_YES
+            : FACT_UNKNOWN;
+    fact_truth_t proof =
+        shape == FACT_YES
+            ? shape_helper_membership(clause, &candidate, positive_scope)
+            : FACT_UNKNOWN;
+    if (*error != SG_OK || (!positive_scope && proof == FACT_YES))
+      return FACT_NO;
+    fact_truth_t subject =
+        clause->owner_policy == model->shape_policy
+            ? shape
+            : memoized_command_test(subjects, node, clause->owner_policy,
+                                    error);
+    return positive_scope ? (subject < proof ? subject : proof)
+                          : requirement_violation(subject, proof);
+  }
   if (positive_scope && scope != EFFECT_ARGV_EXACT)
     return FACT_UNKNOWN;
   if (scope == EFFECT_ARGV_UNPROVED_SCOPE)
