@@ -41,12 +41,21 @@ bool shell_dep_read_later_target(const shell_dep_cmd_t *cmd, const char *name,
 bool shell_dep_getopts_ordinary_target(const shell_dep_cmd_t *cmd,
                                        const char **name, size_t *width)
     SHELL_NONNULL(1, 2, 3);
+/* Actual data-word position (zero-based) and next option-byte offset
+ * (one-based after the hyphen). This is not a source token or OPTIND
+ * assignment. A caller must separately establish the real parser frame. */
+typedef struct {
+  uint8_t argument;
+  uint16_t offset;
+} shell_dep_getopts_cursor_t;
+
 /* One selected scan result under an independently proved fresh cursor.
  * A bounded complete argument can be retained; presence and length remain
  * independent of exact bytes for an opaque or larger actual OPTARG role. The
  * raw return remains independent of setup. */
 typedef struct {
   shell_dep_printf_assignment_request_t target;
+  shell_dep_getopts_cursor_t next;
   unsigned char option;
   uint8_t raw_return;
   bool optarg_present, optarg_length_known, optarg_bytes_known;

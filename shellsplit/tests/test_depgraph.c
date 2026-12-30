@@ -20251,6 +20251,31 @@ TEST(fresh_getopts_accepts_only_an_actual_literal_positional_frame) {
   pass_count++;
 }
 
+TEST(fresh_getopts_reports_actual_next_cursor) {
+  static const struct {
+    const char *script;
+    unsigned argument, offset;
+  } cases[] = {
+      {"getopts ab choice -ab", 0u, 2u},   {"getopts ab choice -a", 1u, 1u},
+      {"getopts :a choice -za", 0u, 2u},   {"getopts a: choice -aon", 1u, 1u},
+      {"getopts a: choice -a on", 2u, 1u}, {"getopts :a: choice -a", 1u, 1u},
+      {"getopts a choice --", 1u, 1u},     {"getopts a choice data", 0u, 1u},
+      {"getopts a choice ''", 0u, 1u},
+  };
+  shell_dep_graph_t graph;
+  for (unsigned j = 0; j < sizeof cases / sizeof *cases; ++j) {
+    ASSERT(parse(cases[j].script, &graph) == SHELL_DEP_OK);
+    int owner = find_nth_cmd(&graph, 0);
+    shell_dep_getopts_fresh_result_t result;
+    ASSERT(owner >= 0);
+    ASSERT(shell_dep_getopts_fresh_literal_result(&graph.nodes[owner].cmd,
+                                                  &result));
+    ASSERT(result.next.argument == cases[j].argument &&
+           result.next.offset == cases[j].offset);
+  }
+  pass_count++;
+}
+
 TEST(fresh_getopts_retains_actual_bounded_optarg_bytes) {
   static const struct {
     const char *script, *value;
@@ -43700,6 +43725,7 @@ int main(int argc, char **argv) {
   RUN(ordinary_test_character_count_preserves_decimal_comparison);
   RUN(getopts_proves_only_a_bounded_parent_request_shape);
   RUN(fresh_getopts_accepts_only_an_actual_literal_positional_frame);
+  RUN(fresh_getopts_reports_actual_next_cursor);
   RUN(fresh_getopts_retains_actual_bounded_optarg_bytes);
   RUN(read_local_inline_line_does_not_infer_an_inherited_cursor);
   RUN(read_local_process_source_is_one_whole_child_on_the_read_descriptor);

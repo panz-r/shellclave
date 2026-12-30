@@ -17139,8 +17139,11 @@ static SHELL_NONNULL(1, 2) bool dep_getopts_fresh_result(
     return false;
   const shell_dep_cmd_t *data = setter ? setter : cmd;
   shell_word_scalar_binding_lookup_fn data_binding = setter ? NULL : binding;
+  out->next = (shell_dep_getopts_cursor_t){0u, 1u};
   if (!first.length || first.head[0] != '-' || first.length == 1u ||
       (first.length == 2u && first.head[1] == '-')) {
+    if (first.length == 2u && first.head[0] == '-' && first.head[1] == '-')
+      out->next.argument = 1u;
     out->option = '?';
     out->raw_return = SHELL_DEP_RETURN_FAILURE;
     return true;
@@ -17148,6 +17151,10 @@ static SHELL_NONNULL(1, 2) bool dep_getopts_fresh_result(
   if (first.head[1] == '-' || first.head[1] == ':' || first.head[1] == '?' ||
       (unsigned char)first.head[1] > 127u)
     return false;
+  /* A no-argument or invalid option advances one byte in its cluster;
+   * finishing the cluster advances one actual argument. */
+  out->next = first.length > 2u ? (shell_dep_getopts_cursor_t){0u, 2u}
+                                : (shell_dep_getopts_cursor_t){1u, 1u};
   const char *selected =
       memchr(optstring.head, first.head[1], optstring.length);
   if (!selected) {
@@ -17165,6 +17172,7 @@ static SHELL_NONNULL(1, 2) bool dep_getopts_fresh_result(
     return true;
   }
   if (selected + 1u < optstring.head + optstring.length && selected[1] == ':') {
+    out->next = (shell_dep_getopts_cursor_t){1u, 1u};
     if (first.length > 2u) {
       out->optarg_present = true;
       out->optarg_length = first.length - 2u;
@@ -17190,6 +17198,7 @@ static SHELL_NONNULL(1, 2) bool dep_getopts_fresh_result(
         }
         return true;
       }
+      out->next.argument = 2u;
       if (dep_getopts_completed_word(data, following, &argument, data_binding,
                                      context, characters)) {
         out->optarg_present = true;
