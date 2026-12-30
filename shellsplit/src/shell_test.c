@@ -3308,9 +3308,9 @@ bool shell_test_static_presence_name(const char **word, size_t *width) {
          shell_builtin_plain_scalar_name(*word, *width);
 }
 
-bool shell_test_scalar_presence(const shell_test_value_t *words, size_t count,
+static bool test_presence_shape(const shell_test_value_t *words, size_t count,
                                 bool bracket, const char **name, size_t *length,
-                                bool *set_on_success) {
+                                bool *set_on_success, bool positional) {
   if (!count || count > 4u ||
       (bracket && !test_source_equals(&words[count - 1u], "]")))
     return false;
@@ -3320,12 +3320,28 @@ bool shell_test_scalar_presence(const shell_test_value_t *words, size_t count,
     return false;
   const char *word = words[first + 1u].source;
   size_t width = words[first + 1u].length;
-  if (!shell_test_static_presence_name(&word, &width))
+  if (positional ? (!word || shell_word_static_name_kind(word, width) !=
+                                 SHELL_WORD_NAME_POSITIONAL)
+                 : !shell_test_static_presence_name(&word, &width))
     return false;
   *name = word;
   *length = width;
   *set_on_success = !first;
   return true;
+}
+
+bool shell_test_scalar_presence(const shell_test_value_t *words, size_t count,
+                                bool bracket, const char **name, size_t *length,
+                                bool *set_on_success) {
+  return test_presence_shape(words, count, bracket, name, length,
+                             set_on_success, false);
+}
+bool shell_test_positional_presence(const shell_test_value_t *words,
+                                    size_t count, bool bracket,
+                                    const char **name, size_t *length,
+                                    bool *set_on_success) {
+  return test_presence_shape(words, count, bracket, name, length,
+                             set_on_success, true);
 }
 
 bool shell_test_counted_string_equality_words(const shell_test_value_t *words,

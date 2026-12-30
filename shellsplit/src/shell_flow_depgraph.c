@@ -186,6 +186,7 @@ static SHELL_NONNULL(1, 2) bool control_scalar_guard_stage(
   shell_dep_scalar_string_test_t string;
   shell_dep_scalar_comparison_t pair;
   unsigned index;
+  bool set_on_success;
   return stage->kind == CONTROL_RETURN &&
          dep->nodes[next - 1u].type == SHELL_NODE_CMD &&
          (!(stage->flags & CONTROL_SETUP) ||
@@ -195,6 +196,8 @@ static SHELL_NONNULL(1, 2) bool control_scalar_guard_stage(
           shell_dep_scalar_length_test(&dep->nodes[next - 1u].cmd, &test) ||
           shell_dep_positional_length_test(&dep->nodes[next - 1u].cmd, &test,
                                            &index) ||
+          shell_dep_positional_presence_test(&dep->nodes[next - 1u].cmd, &index,
+                                             &set_on_success) ||
           shell_dep_scalar_string_test(&dep->nodes[next - 1u].cmd, &string) ||
           (shell_dep_scalar_string_comparison(&dep->nodes[next - 1u].cmd,
                                               &pair) &&

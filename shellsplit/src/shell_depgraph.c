@@ -32226,20 +32226,33 @@ static bool dep_positional_index_byte(unsigned char byte, size_t offset,
 
 bool shell_dep_positional_presence_test(const shell_dep_cmd_t *cmd,
                                         unsigned *index, bool *set_on_success) {
-  if (cmd->kind != SHELL_COMMAND_CONDITIONAL ||
-      cmd->conditional_predicate != SHELL_CONDITIONAL_POSITIONAL_SET ||
-      cmd->conditional_operand_count != 1u || cmd->conditional_unresolved ||
-      cmd->conditional_truth != SHELL_CONDITIONAL_UNKNOWN)
-    return false;
+  const char *word;
+  size_t width;
+  if (cmd->kind == SHELL_COMMAND_SIMPLE) {
+    shell_test_value_t words[5];
+    unsigned count;
+    bool bracket;
+    if (!dep_retained_scalar_test_words(cmd, words, &count, &bracket) ||
+        !shell_test_positional_presence(words, count, bracket, &word, &width,
+                                        set_on_success))
+      return false;
+  } else {
+    if (cmd->kind != SHELL_COMMAND_CONDITIONAL ||
+        cmd->conditional_predicate != SHELL_CONDITIONAL_POSITIONAL_SET ||
+        cmd->conditional_operand_count != 1u || cmd->conditional_unresolved ||
+        cmd->conditional_truth != SHELL_CONDITIONAL_UNKNOWN)
+      return false;
+    word = cmd->conditional_operands[0];
+    width = cmd->conditional_operand_lengths[0];
+    *set_on_success = !cmd->conditional_negated;
+  }
   dep_positional_index_t number = {0};
   size_t decoded;
-  if (!shell_word_visit_static_argument(
-          cmd->conditional_operands[0], cmd->conditional_operand_lengths[0],
-          dep_positional_index_byte, &number, &decoded) ||
+  if (!shell_word_visit_static_argument(word, width, dep_positional_index_byte,
+                                        &number, &decoded) ||
       !number.seen)
     return false;
   *index = number.value;
-  *set_on_success = !cmd->conditional_negated;
   return true;
 }
 

@@ -224,6 +224,11 @@ bool shell_test_static_presence_name(const char **word, size_t *width)
 bool shell_test_scalar_presence(const shell_test_value_t *words, size_t count,
                                 bool bracket, const char **name, size_t *length,
                                 bool *set_on_success) SHELL_NONNULL(1, 4, 5, 6);
+bool shell_test_positional_presence(const shell_test_value_t *words,
+                                    size_t count, bool bracket,
+                                    const char **name, size_t *length,
+                                    bool *set_on_success)
+    SHELL_NONNULL(1, 4, 5, 6);
 bool shell_test_scalar_observation(const shell_test_value_t *words,
                                    size_t count, bool bracket,
                                    shell_dep_scalar_string_test_t *out,
