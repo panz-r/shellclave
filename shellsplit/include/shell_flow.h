@@ -1644,7 +1644,7 @@ void shell_flow_scalar_copy_origin_with_catalog(
  * projection also supplies admitted simple root launches with no setup:
  * these are inherited scalar snapshots, not child invocation facts. A
  * launch-only synchronous pipeline similarly admits simple root external
- * members with no explicit setup. Source is a
+ * members with only certified scalar-transparent descriptor setup. Source is a
  * retained literal ENVVAR document
  * or an independently certified literal Bash printf -v, complete own
  * inline read or captured stdout producer. Equal

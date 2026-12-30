@@ -61860,6 +61860,30 @@ static void test_protected_diagnostic_origin(void) {
   const char routed[] =
       "diagnose_fixture --message \"$PRIVATE_LABEL\" 2>&1 | record_diagnostics";
   CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  shell_dep_limits_t pipeline = SHELL_DEP_LIMITS_DEFAULT;
+  pipeline.capture_launch_pipeline = true;
+  check_with_limits(
+      gate,
+      "PRIVATE_LABEL=red; copy=\"$PRIVATE_LABEL\"; diagnose_fixture --message "
+      "\"$copy\" 2>&1 | record_diagnostics",
+      &pipeline, SG_EFFECT_MATCH, SG_VERDICT_DENY, rule.id);
+  check_with_limits(gate,
+                    "PRIVATE_LABEL=red; copy=\"$PRIVATE_LABEL\"; "
+                    "diagnose_fixture --message \"$copy\" | record_diagnostics",
+                    &pipeline, SG_EFFECT_NO_MATCH, 0, 0);
+  check_with_limits(
+      gate,
+      "PRIVATE_LABEL=red; copy=\"$PRIVATE_LABEL\"; diagnose_fixture --message "
+      "\"$copy\" 2>log | record_diagnostics",
+      &pipeline, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_DENY_IF;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
+  check_with_limits(gate,
+                    "PRIVATE_LABEL=red; copy=red; diagnose_fixture --message "
+                    "\"$copy\" 2>&1 | record_diagnostics",
+                    &pipeline, SG_EFFECT_NO_MATCH, 0, 0);
+  rule.action = SG_EFFECT_REQUIRE;
+  CHECK(sg_gate_set_effect_rules(gate, &rule, 1) == SG_OK);
   sg_effect_result_t unknown =
       check(gate, routed, SG_EFFECT_UNKNOWN, SG_VERDICT_DENY, 4872);
   CHECK(unknown.first_edge < graph.edge_count);

@@ -1402,17 +1402,20 @@ static SHELL_NONNULL(1, 2) uint8_t
 
 /* A launch-only cohort supplies a parent snapshot to each admitted simple
  * external member. It does not certify their invocation or intra-pipeline
- * ordering. Exclude child/compound setup and explicit redirections. */
+ * ordering. A separately certified ordinary numbered descriptor setup
+ * is scalar-transparent; opaque and persistent parent setup remain excluded. */
 static SHELL_NONNULL(1) bool flow_scalar_cohort_snapshot_admitted(
     const shell_dep_cmd_t *cmd) {
   return shell_dep_pipeline_cohort_external(cmd) && !cmd->group_depth &&
-         !cmd->backgrounded && !cmd->has_redirections &&
+         !cmd->backgrounded &&
+         (!cmd->has_redirections || (cmd->status_file_redirections &&
+                                     !cmd->status_persistent_parent_setup)) &&
          cmd->effective_command_known && !cmd->effective_command_token &&
          cmd->effective_command_wrapper == SHELL_DEP_COMMAND_DIRECT;
 }
 
-/* A complete cohort of admitted external, setup-free root stages has
- * no parent-shell scalar mutation. This reuses the already validated
+/* A complete cohort of admitted external root stages with only transparent
+ * setup has no parent-shell scalar mutation. This reuses the already validated
  * read-only argv/launch certificates; it never infers an external effect.
  * Mixed builtin, local setup, and incomplete cohorts keep the barrier. */
 static SHELL_NONNULL(1, 2) bool flow_pipeline_preserves_parent_scalars(
