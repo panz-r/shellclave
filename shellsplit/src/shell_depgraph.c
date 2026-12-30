@@ -35265,12 +35265,13 @@ static SHELL_NONNULL(3) bool dep_echo_literal_byte(unsigned char byte,
 static SHELL_NONNULL(1) bool dep_echo_literal_shape(
     const shell_dep_graph_t *graph, uint32_t owner,
     shell_dep_text_extent_t *extent, shell_dep_text_first_line_t *first,
-    uint16_t delimiter) {
+    uint16_t delimiter, dep_read_record_t *record) {
   const shell_dep_cmd_t *cmd = dep_stdout_builtin_request(graph, owner, "echo");
   if (!cmd)
     return false;
   dep_echo_literal_t echo = {.text = {.literal_extent = extent,
                                       .literal_first_line = first,
+                                      .read_record = record,
                                       .first_delimiter = delimiter + 1u},
                              .first_operand = true};
   size_t decoded;
@@ -35293,7 +35294,7 @@ bool shell_dep_literal_stdout_extent(const shell_dep_graph_t *graph,
   if (shell_dep_printf_literal_extent(graph, owner, out))
     return true;
   shell_dep_text_extent_t literal = {0};
-  if (!dep_echo_literal_shape(graph, owner, &literal, NULL, '\n'))
+  if (!dep_echo_literal_shape(graph, owner, &literal, NULL, '\n', NULL))
     return false;
   *out = literal;
   return true;
@@ -35335,6 +35336,12 @@ static SHELL_NONNULL(1, 3) bool dep_read_local_process_record(
       *record = utf8;
       return true;
     }
+    utf8 = *record;
+    if (dep_echo_literal_shape(graph, producer, NULL, NULL, '\n', &utf8) &&
+        !utf8.utf8_bytes) {
+      *record = utf8;
+      return true;
+    }
   }
   const uint16_t delimiter =
       (record->ignore_delimiter ? DEP_PRINTF_RECORD_NO_DELIMITER
@@ -35350,7 +35357,7 @@ static SHELL_NONNULL(1, 3) bool dep_read_local_process_record(
   shell_dep_text_first_line_t first = {0};
   if (!dep_printf_literal_shape(graph, producer, NULL, &first, delimiter)) {
     first = (shell_dep_text_first_line_t){0};
-    if (!dep_echo_literal_shape(graph, producer, NULL, &first, delimiter))
+    if (!dep_echo_literal_shape(graph, producer, NULL, &first, delimiter, NULL))
       return false;
   }
   if (record->count && first.bytes >= record->count)
